@@ -388,7 +388,7 @@ def _exact_case_first(rows: list[WikiSymbol], dotted: str) -> list[WikiSymbol]:
     return [r for r in rows if _names_query(dotted, None, r.qualified_name)] or rows
 
 
-def _file_head(base: str) -> tuple[str, bool]:
+def file_head(base: str) -> tuple[str, bool]:
     """``(name half, whether a file head was split off)`` for a discriminator-free id.
 
     The head before the first ``::`` is a file when it has a path separator or
@@ -412,7 +412,7 @@ def _pathless_qualified_name(symbol_id: str) -> str | None:
     one, so ``Validate::notNull#1`` answers with the whole overload set.
     """
     base = split_symbol_id(symbol_id)[0]
-    if _file_head(base)[1]:
+    if file_head(base)[1]:
         return None
     dotted = name_variants(base)[0] if base else ""
     return dotted if "." in dotted else None
@@ -581,8 +581,8 @@ def _served_by_id(target: str, served: Any) -> bool:
 
 
 def _queried_name(target: str) -> str:
-    """The name half of *target*: after a file head (see ``_file_head``), else the whole target."""
-    return _file_head(split_symbol_id(target.strip())[0])[0]
+    """The name half of *target*: after a file head (see ``file_head``), else the whole target."""
+    return file_head(split_symbol_id(target.strip())[0])[0]
 
 
 def match_note(target: str, served: Any, match_count: int) -> str | None:

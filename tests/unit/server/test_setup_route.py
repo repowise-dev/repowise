@@ -481,6 +481,28 @@ async def test_an_indexed_commit_gone_from_history_is_reported_missing(
     assert (index["state"], index["indexed_commit_missing"]) == ("behind", True)
 
 
+@pytest.mark.anyio
+async def test_the_file_count_is_the_files_the_index_read(
+    app, local: AsyncClient, repo: dict, cli: FakeCli
+) -> None:
+    # Import targets are file nodes too; every other "files" figure leaves them out.
+    from repowise.core.persistence.crud import batch_upsert_graph_nodes, count_files
+
+    nodes = [
+        {"node_id": "app.py", "node_type": "file", "language": "python"},
+        {"node_id": "util.py", "node_type": "file", "language": "python", "has_error": True},
+        {"node_id": "flask", "node_type": "file", "language": "external"},
+        {"node_id": "gone/x.py", "node_type": "file", "language": "unknown", "has_error": True},
+    ]
+    async with app.state.session_factory() as session:
+        await batch_upsert_graph_nodes(session, repo["id"], nodes)
+        await session.commit()
+        stats_files = await count_files(session, repo["id"])
+    index = (await local.get(f"/api/repos/{repo['id']}/setup")).json()["index"]
+    assert index["file_count"] == stats_files == 2
+    assert index["parse_error_files"] == ["util.py"]
+
+
 # -- writes ----------------------------------------------------------------------
 
 
@@ -821,7 +843,9 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     body = (await local.get(f"/api/repos/{repo['id']}/setup")).json()
     assert body["setup_available"] is True
     steps = body["setup"]
-    assert steps["open"] == len(steps["actions"]) >= 1
+    # Every step is listed; the count is their rungs, plus the agent rung until it calls.
+    rungs = {a["rung"] for a in steps["actions"] if a["rung"] in range(1, 6)}
+    assert steps["actions"] and steps["open"] == len(rungs | {2})
     assert "coverage_found" in {a["rule"] for a in steps["actions"]}
     assert {a["tier"] for a in steps["actions"]} == {"improve_signal"}
     # No agent call yet: steps are listed, the pass is not offered.
@@ -859,6 +883,25 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     assert (steps["onboarding_step"] or {}).get("stage") != "connect_agent"
     assert steps["unlocks"]["always_load"] is True
     assert "always_load_suggested" in {a["rule"] for a in steps["actions"]}
+
+
+def test_each_plugin_step_carries_its_catalog_entry() -> None:
+    """Title, payoff and mark come from the catalog by the step's `plugin` id, so no surface keeps a copy."""
+    from repowise.core.plugins.catalog import entry
+
+    sentry = entry("sentry")
+    assert sentry is not None
+    entries = setup_status._plugin_entries(
+        [{"rule": "plugin_suggested", "plugin": "sentry"}, {"rule": "coverage_found"}, {"plugin": "nope"}]
+    )
+    assert entries == {
+        "sentry": {
+            "title": sentry.title,
+            "unlocks": sentry.unlocks,
+            "mark": sentry.mark,
+            "docs": sentry.docs,
+        }
+    }
 
 
 @pytest.mark.anyio

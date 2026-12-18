@@ -35,12 +35,18 @@ def _finding(kind: str, impact: float) -> SimpleNamespace:
     )
 
 
-def _run(monkeypatch, *args: str) -> tuple[str, str]:
+def _run(monkeypatch, *args: str, stored: list[SimpleNamespace] | None = None) -> tuple[str, str]:
     metric = HealthFileMetricData(
-        file_path="src/a.py", score=7.0, max_ccn=12, max_nesting=2, nloc=40,
-        has_test_file=False, defect_score=7.0,
+        file_path="src/a.py",
+        score=7.0,
+        max_ccn=12,
+        max_nesting=2,
+        nloc=40,
+        has_test_file=False,
+        defect_score=7.0,
     )
-    stored = [_finding("complex_method", 2.0), _finding("dry_violation", 1.0)]
+    if stored is None:
+        stored = [_finding("complex_method", 2.0), _finding("dry_violation", 1.0)]
 
     @asynccontextmanager
     async def _session(_path):
@@ -84,7 +90,7 @@ def _run(monkeypatch, *args: str) -> tuple[str, str]:
 
 def test_json_keeps_withheld_findings_so_it_explains_its_score(monkeypatch) -> None:
     stdout, _ = _run(monkeypatch, "--format", "json")
-    payload = json.loads(stdout[stdout.index("{"):])
+    payload = json.loads(stdout[stdout.index("{") :])
     by_kind = {f["biomarker_type"]: f for f in payload["findings"]}
     assert set(by_kind) == {"complex_method", "dry_violation"}
     # A stored reading names the analyzer its snapshot recorded, not this binary's.
@@ -97,3 +103,19 @@ def test_table_lists_only_served_findings(monkeypatch) -> None:
     _, out = _run(monkeypatch)
     assert "complex_method" in out
     assert "dry_violation" not in out
+
+
+def test_json_lists_history_markers_as_context_beside_the_findings(monkeypatch) -> None:
+    """A history marker still explains the score, in its own list, never
+    ranked among the findings; the table names it only as context."""
+    stored = [_finding("change_entropy", 3.0), _finding("complex_method", 2.0)]
+    stdout, _ = _run(monkeypatch, "--format", "json", stored=stored)
+    payload = json.loads(stdout[stdout.index("{") :])
+    assert [f["biomarker_type"] for f in payload["findings"]] == ["complex_method"]
+    assert [f["biomarker_type"] for f in payload["history_context"]] == ["change_entropy"]
+
+    _, out = _run(monkeypatch, stored=stored)
+    rows = [line for line in out.splitlines() if "src/a.py" in line and "│" in line]
+    assert any("complex_method" in r for r in rows)
+    assert not any("change_entropy" in r for r in rows)
+    assert "History context, not ranked: 1 marker on 1 file (Change entropy 1)" in out

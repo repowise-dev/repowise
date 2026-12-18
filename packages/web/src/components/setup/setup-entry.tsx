@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils/cn";
 import type { RepoResponse } from "@/lib/api/types";
 import { setupHref } from "@/components/settings/settings-groups";
-import { deriveSetup, ESSENTIALS_TOTAL } from "./setup-rows";
+import { ladderFacts, ladderProgress } from "./setup-rows";
 import { useSetupData } from "./use-setup";
 
 /** The workspace Setup page, where the entry goes with no indexed repo active. */
@@ -28,29 +28,21 @@ export function setupEntryRepoId(
 }
 
 /**
- * Where setup stands for one repo. The ring counts the three essentials, as
- * the Setup page does. Once they are done, `more` is the finish-setup pass's
- * step count while the server offers it: the same steps, and the same offer,
- * behind `repowise next --prompt setup` and the SessionStart line. Those are
- * optional improvements, so they never fill the ring.
+ * Where setup stands for one repo: the served ladder's rungs done of its
+ * rungs, the one count the Setup page, Overview and the workspace show too.
+ * A quiet done state once every rung is done.
  */
-export type SetupProgress =
-  | { state: "essentials"; done: number; total: number }
-  | { state: "more"; count: number }
-  | { state: "done" };
+export type SetupProgress = { state: "ladder"; done: number; total: number } | { state: "done" };
 
 /** Null with no repo, and until the repo's setup is read. */
 export function useSetupProgress(repoId: string | undefined): SetupProgress | null {
   // The server caches this payload (a minute fresh, five stale), so a page
   // load asking for it does not rerun doctor.
   const { data } = useSetupData(repoId ?? null);
-  if (!data) return null;
-  // Only the count is needed here, so the copy-shaping options stay inert.
-  const view = deriveSetup(data, { repoName: "", now: Date.now(), relative: () => "" });
-  if (!view.allDone) return { state: "essentials", done: view.doneCount, total: ESSENTIALS_TOTAL };
-  const steps = data.setup;
-  if (steps?.offer === "finish_setup" && steps.open > 0) return { state: "more", count: steps.open };
-  return { state: "done" };
+  const facts = data ? ladderFacts(data) : null;
+  if (!facts) return null;
+  const { done, total } = ladderProgress(facts);
+  return done === total ? { state: "done" } : { state: "ladder", done, total };
 }
 
 /** The Setup entry for the sidebar and mobile nav: where it links, and its progress. */
@@ -64,8 +56,7 @@ export function useSetupEntry(repos: RepoResponse[], activeRepoId: string | unde
 export function useSetupProgressText(progress: SetupProgress | null): string {
   const t = useTranslations("setup.pill");
   if (!progress) return "";
-  if (progress.state === "essentials") return t("essentials", { done: progress.done, total: progress.total });
-  if (progress.state === "more") return t("moreLong", { count: progress.count });
+  if (progress.state === "ladder") return t("ladder", { done: progress.done, total: progress.total });
   return t("done");
 }
 
@@ -105,30 +96,23 @@ export function SetupRing({
 const NAV_COUNT = "font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]";
 
 /**
- * What trails the expanded Setup row: "2/3" and the ring while an essential
- * is open, the bare count ("5") once only the optional pass is left, a quiet
- * check after. The words ride in the tooltip and the screen-reader text.
- * Progress, not an alert: no colour, no motion.
+ * What trails the expanded Setup row: "2/5" and the ring while a rung is
+ * open, a quiet check after. The words ride in the tooltip and the
+ * screen-reader text. Progress, not an alert: no colour, no motion.
  */
 export function SetupProgressMark({ progress }: { progress: SetupProgress | null }) {
   const text = useSetupProgressText(progress);
   if (!progress) return null;
   return (
     <span className="ml-auto inline-flex shrink-0 items-center gap-1.5" title={text}>
-      {progress.state === "essentials" && (
+      {progress.state === "ladder" ? (
         <>
           <span className={NAV_COUNT} aria-hidden>
             {progress.done}/{progress.total}
           </span>
           <SetupRing done={progress.done} total={progress.total} />
         </>
-      )}
-      {progress.state === "more" && (
-        <span className={NAV_COUNT} aria-hidden>
-          {progress.count}
-        </span>
-      )}
-      {progress.state === "done" && (
+      ) : (
         <Check className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" aria-hidden />
       )}
       <span className="sr-only">, {text}</span>
@@ -136,9 +120,9 @@ export function SetupProgressMark({ progress }: { progress: SetupProgress | null
   );
 }
 
-/** Collapsed: a small ring on the icon while an essential is open; nothing otherwise. */
+/** Collapsed: a small ring on the icon while a rung is open; nothing otherwise. */
 export function SetupRingBadge({ progress }: { progress: SetupProgress | null }) {
-  if (progress?.state !== "essentials") return null;
+  if (progress?.state !== "ladder") return null;
   return (
     <SetupRing
       done={progress.done}

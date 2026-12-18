@@ -573,3 +573,20 @@ def test_a_scoped_npm_subpath_still_resolves_to_its_package() -> None:
     assert _links(declarations, [_Node("external:@scope/pkg/a/b")]) == [
         ("external:@scope/pkg/a/b", "npm", "@scope/pkg")
     ]
+
+
+def test_spring_web_subpackages_link_to_the_artifact_that_ships_them() -> None:
+    artifacts = ("spring-web", "spring-webflux", "spring-websocket")
+    declarations = [
+        _Declaration(f"org.springframework:{name}", ecosystem="maven", declared_in="pom.xml")
+        for name in artifacts
+    ]
+    nodes = [
+        _Node("external:org.springframework.web.client.RestTemplate"),
+        _Node("external:org.springframework.web.reactive.function.client.WebClient"),
+        _Node("external:org.springframework.web.socket.WebSocketHandler"),
+    ]
+
+    assert [name for _, _, name in _links(declarations, nodes)] == [
+        f"org.springframework:{name}" for name in artifacts
+    ]

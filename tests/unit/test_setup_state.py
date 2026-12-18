@@ -16,6 +16,7 @@ from repowise.core.setup_state import (
     MCP_SETUP_LINE,
     offered_steps,
     read_setup_state,
+    record_agent_call,
     record_setup,
     write_setup_state,
 )
@@ -61,7 +62,7 @@ def test_rungs_done_never_shrink_and_completed_follows_the_last_read(tmp_path: P
         tmp_path, {"open": 2, "offer": "finish_setup", "completed": False, "rungs_done": [4]}
     )
     state = read_setup_state(tmp_path)
-    assert state["rungs_done"] == [1, 2, 3, 4]
+    assert state["rungs_reached"] == [1, 2, 3, 4] == state["rungs_done"]
     assert state["completed"] is False and offered_steps(tmp_path) == 2
     # A block without the agent fact leaves the stored one.
     assert state["agent"] == agent
@@ -127,3 +128,89 @@ def test_the_mcp_instructions_carry_the_line_only_while_offered(tmp_path: Path) 
     assert "setup" not in brief
     _offered(tmp_path, offer=None)
     assert _setup_extra(str(tmp_path)) == []
+
+
+def test_suggestions_unlock_from_the_view_else_the_last_answer(tmp_path) -> None:
+    from repowise.core.setup_state import suggestions_unlocked
+
+    (tmp_path / ".repowise").mkdir()
+    assert suggestions_unlocked(tmp_path) is False
+    record_setup(tmp_path, {"open": 0, "unlocks": {"suggested_settings": True}})
+    assert suggestions_unlocked(tmp_path) is True
+    locked = {"setup": {"unlocks": {"suggested_settings": False}}}
+    assert suggestions_unlocked(tmp_path, locked) is False
+
+
+def test_a_rung_with_a_step_open_is_stored_reached_not_done(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    record_setup(tmp_path, {"open": 0, "completed": True, "rungs_done": [1, 3, 4, 6, 7]})
+    # Coverage opens rung 4 again (its files crossed the floor); no agent has called.
+    record_setup(
+        tmp_path,
+        {"open": 1, "completed": True, "rungs_reached": [1, 3, 4, 6, 7], "rungs_open": [4],
+         "agent": {"state": "none", "first_call_at": None, "configured": []}},
+    )
+    state = read_setup_state(tmp_path)
+    assert state["rungs_reached"] == [1, 3, 4, 6, 7]
+    assert state["rungs_done"] == [1, 3, 6, 7] and state["rungs_open"] == [4]
+    from repowise.core.analysis.actions.setup import stored_rungs_done
+
+    # The sticky set is what the next read starts from, so the step stays quiet.
+    assert stored_rungs_done(state) == {1, 3, 4, 6, 7}
+
+
+def _fresh(root: Path, **extra) -> None:
+    """The answer ``init`` stores: read before any agent called."""
+    agent = {"state": "none", "first_call_at": None, "configured": []}
+    record_setup(
+        root,
+        {"open": 3, "offer": None, "rungs_open": [1, 3], "agent": agent, **extra},
+    )
+
+
+def test_an_agent_call_offers_the_pass_on_the_last_answer_at_once(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    _fresh(tmp_path)
+    assert offered_steps(tmp_path) == 0
+
+    record_agent_call(tmp_path, "2026-12-09T10:00:00.000000Z")
+
+    state = read_setup_state(tmp_path)
+    assert state["agent"]["state"] == "called"
+    assert state["agent"]["first_call_at"] == "2026-12-09T10:00:00.000000Z"
+    # The agent rung is done: two rungs left, and the pass is offered.
+    assert state["open"] == 2 and offered_steps(tmp_path) == 2
+
+    # A later call changes nothing: the next full read owns the answer.
+    record_agent_call(tmp_path, "2026-12-09T11:00:00.000000Z")
+    assert read_setup_state(tmp_path)["agent"]["first_call_at"] == "2026-12-09T10:00:00.000000Z"
+
+
+@pytest.mark.parametrize("extra", [{"dismissed": True}, {"rungs_open": []}])
+def test_an_agent_call_offers_nothing_once_dismissed_or_with_no_row_left(
+    tmp_path: Path, extra: dict
+) -> None:
+    (tmp_path / ".repowise").mkdir()
+    _fresh(tmp_path, **extra)
+
+    record_agent_call(tmp_path, "2026-12-09T10:00:00.000000Z")
+
+    assert read_setup_state(tmp_path)["agent"]["state"] == "called"
+    assert offered_steps(tmp_path) == 0
+
+
+def test_an_agent_call_with_no_answer_writes_nothing(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    record_agent_call(tmp_path, "2026-12-09T10:00:00.000000Z")
+    assert read_setup_state(tmp_path) == {}
+
+
+def test_an_agent_call_never_stores_an_offer_with_no_step_to_count(tmp_path: Path) -> None:
+    # Rung 4 is held open only by a snooze: the agent rung was the one step counted.
+    (tmp_path / ".repowise").mkdir()
+    _fresh(tmp_path, open=1, rungs_open=[4])
+
+    record_agent_call(tmp_path, "2026-12-09T10:00:00.000000Z")
+
+    state = read_setup_state(tmp_path)
+    assert state["open"] == 0 and state["offer"] is None

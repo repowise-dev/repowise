@@ -23,6 +23,8 @@ export function nextStep({
 export interface NextStepCopy {
   next: string;
   stepOf: (step: number, total: number) => string;
+  /** The host's setup count, in place of "Step n of total" when it passes one. */
+  progress: (done: number, total: number) => string;
   agentTitle: string;
   agentBody: string;
   agentAction: string;
@@ -40,6 +42,7 @@ export interface NextStepCopy {
 export const NEXT_STEP_COPY: NextStepCopy = {
   next: "Next",
   stepOf: (step, total) => `Step ${step} of ${total}`,
+  progress: (done, total) => `${done} of ${total} setup steps done`,
   agentTitle: "Connect your agent",
   agentBody:
     "Your coding agent reads this index over MCP: who calls a function, what a change risks, which decisions govern a file, before it edits.",
@@ -68,6 +71,11 @@ export interface NextStepCardProps {
   agentHref: string;
   /** The host's sync setup (Setup's sync row). */
   syncHref: string;
+  /**
+   * The host's one setup count (e.g. ladder rungs done of rungs), shown in
+   * place of the card's own "Step n of total" so every surface counts alike.
+   */
+  progress?: { done: number; total: number } | undefined;
   LinkComponent?: React.ElementType | undefined;
   copy?: Partial<NextStepCopy> | undefined;
 }
@@ -95,6 +103,7 @@ export function NextStepCard({
   agentConnected,
   agentHref,
   syncHref,
+  progress,
   LinkComponent,
   copy,
 }: NextStepCardProps) {
@@ -119,7 +128,11 @@ export function NextStepCard({
         <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="flex gap-2 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
             <span>{c.next}</span>
-            {total > 1 ? <span>{c.stepOf(number, total)}</span> : null}
+            {progress ? (
+              <span>{c.progress(progress.done, progress.total)}</span>
+            ) : total > 1 ? (
+              <span>{c.stepOf(number, total)}</span>
+            ) : null}
           </span>
           <h2 id="next-step" className="m-0 text-[15px] font-semibold text-[var(--color-text-primary)]">
             {title}

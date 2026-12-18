@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -114,8 +113,10 @@ async def _no_error_runs(session: Any, repo_id: str, root: Path) -> dict[str, An
 async def _connect(root: Path, tracker: CatalogEntry) -> dict[str, Any]:
     """*tracker*'s first step left from its catalog row (install, a setting, a
     first sync) and what it unlocks; the evidence plan when the row cannot be
-    read or reads synced with no run stored."""
+    read or reads synced with no run stored. A workspace member other than
+    the default names itself in the command (``member_command``)."""
     from repowise.core.evidence.setup import SETUP_COMMAND
+    from repowise.server.mcp_server._meta import member_command
 
     try:
         row = await asyncio.to_thread(_catalog_row, root, tracker.id)
@@ -123,20 +124,18 @@ async def _connect(root: Path, tracker: CatalogEntry) -> dict[str, Any]:
         _log.debug("get_health: plugin catalog read failed", exc_info=True)
         row = None
     if row is None or row.next_command is None:
-        return {"plugin": tracker.id, "command": SETUP_COMMAND}
-    return {"plugin": tracker.id, "unlocks": tracker.unlocks, "command": row.next_command}
+        return {"plugin": tracker.id, "command": member_command(SETUP_COMMAND, root)}
+    command = member_command(row.next_command, root)
+    return {"plugin": tracker.id, "unlocks": tracker.unlocks, "command": command}
 
 
 def _catalog_row(root: Path, entry_id: str) -> CatalogRow | None:
     """*entry_id*'s catalog row for the checkout at *root*."""
     from repowise.core.plugins.catalog import catalog_rows
-    from repowise.core.repo_config import load_repo_env
 
-    # Settings resolve as a sync run in *root* would see them: the process
-    # environment over the checkout's own .env (the server loaded only the one
-    # it started in). Signals only order rows, and the tracker is chosen already.
-    environ = {**load_repo_env(root), **os.environ}
-    rows = catalog_rows(root, signals={}, environ=environ)
+    # Settings resolve as a sync run in *root* would see them (the catalog reads
+    # the checkout's own .env). Signals only order rows, and the tracker is chosen already.
+    rows = catalog_rows(root, signals={})
     return next((r for r in rows if r.entry.id == entry_id), None)
 
 

@@ -27,7 +27,11 @@ from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
-from .resolvers.dotnet.namespace_map import declared_namespaces, scan_type_declarations
+from .resolvers.dotnet.namespace_map import (
+    declared_namespaces,
+    enclosing_namespaces,
+    scan_type_declarations,
+)
 from .resolvers.jvm_gradle import (
     SourceSetGraph,
     build_source_set_graph,
@@ -373,9 +377,7 @@ def _csharp_lookup_levels(
     level and a file declaring two namespaces sees both chains.
     """
     chain = {
-        ns.rsplit(".", depth)[0]
-        for ns in declared_namespaces(text)
-        for depth in range(ns.count(".") + 1)
+        outer for ns in declared_namespaces(text) for outer in enclosing_namespaces(ns) if outer
     }
     innermost_first = sorted(chain, key=lambda ns: -ns.count("."))
     # ``using static`` names a type, whose members are not types in scope.
@@ -402,7 +404,7 @@ def _type_argument_count(line: str, at: int) -> int:
 class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
-    def _init_workspace_indexes(self, repo_path: str | None) -> None:
+    def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
         # Rust cross-crate resolution
         self._repo_path = repo_path
         self._rust_crate_src: dict[str, str] | None = None  # lazy
@@ -422,9 +424,10 @@ class LanguageStrategiesMixin:
         # {Dart class id: the named constructors its body declares}
         self._dart_constructors: dict[str, frozenset[str]] = {}
 
-        # JVM same-package resolution (lazy JvmWorkspaceIndex)
-        self._jvm_index: Any = None
-        self._jvm_index_built = False
+        # JVM same-package resolution: the JvmWorkspaceIndex the build's warmup
+        # made over these files, else one built here on first use.
+        self._jvm_index: Any = jvm_index
+        self._jvm_index_built = jvm_index is not None
 
         # Apex project namespaces (lazy ApexNamespaces)
         self._apex_namespaces: Any = None
@@ -1501,7 +1504,7 @@ class LanguageStrategiesMixin:
         receiver-less copy was before the grammar captured the path.
         """
         receiver = call.receiver_name or ""
-        if "." not in receiver:
+        if "." not in receiver or not receiver[:1].isupper():
             return None
         type_id = self._java_written_type(file_path, caller_id, receiver)
         if type_id is None:

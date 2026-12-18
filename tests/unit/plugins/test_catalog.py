@@ -23,11 +23,20 @@ _PLUGINS = Path(__file__).resolve().parents[3] / "plugins"
 
 
 def test_entries_are_listed_once_in_rung_order_with_payoff_copy() -> None:
+    from repowise.server.routers.telemetry import VIEWS
+
     assert [e.id for e in CATALOG] == ["sentry", "opentelemetry", "postgres", "linear", "forge"]
     assert entry("postgres") is CATALOG[2] and entry("nope") is None
     for e in CATALOG:
         assert e.rung == 5 and e.kinds and e.docs.startswith("https://docs.repowise.dev/")
         assert e.unlocks.endswith(".")
+        # The short line a page's step band says, held to the rule payoffs' shape.
+        assert len(e.payoff) <= 72 and e.payoff.endswith("."), e.id
+        assert not any(c in e.payoff for c in ";:—–"), e.id
+        assert e.view in VIEWS
+        # Production data lands on Production; issue history marks commits as fixes.
+        production = "issue_link" not in e.kinds or "error_event" in e.kinds
+        assert e.view == ("repo.production" if production else "repo.commits"), e.id
         # No em or en dash, no clause-break hyphen, no semicolon.
         assert not any(c in e.unlocks for c in ("\u2014", "\u2013", " - ", ";"))
         if e.id != "opentelemetry":  # every source runs through `sources sync`
@@ -70,9 +79,26 @@ def _declared(item_id: str) -> tuple[Setting, ...]:
 def test_the_settings_asked_before_install_are_the_plugins_own(item) -> None:
     declared = _declared(item.id)
     assert declared
-    keys = {s.key for s in declared}
-    assert set(item.settings) <= keys
-    assert {s.key for s in declared if s.default is None} <= set(item.settings)
+    # Exactly the ones it requires, so the steps read the same once it is installed.
+    assert set(item.settings) == {s.key for s in declared if s.default is None}
+
+
+@pytest.mark.parametrize("item", [e for e in CATALOG if e.package], ids=lambda e: e.id)
+def test_the_settings_steps_read_the_same_once_the_plugin_is_installed(item) -> None:
+    from repowise.core.plugins.catalog import CatalogRow, missing_settings
+    from repowise.core.settings.plugins import source_values
+
+    _, _, missing = source_values(_declared(item.id), {}, {})
+    planned = PlannedSource(_EVIDENCE, item.id, object(), {}, None, tuple(missing))
+    after = CatalogRow(
+        item, "needs_settings", missing=tuple(source_sync.not_configured(planned)["missing"])
+    )
+    before = CatalogRow(item, "not_installed")
+
+    def asked(row):  # in step order: the settings an agent sets, then the secret
+        return [m["key"] for m in sorted(missing_settings(row), key=lambda m: m["secret"])]
+
+    assert asked(before) == asked(after) and asked(before)
 
 
 # --- state rows ---------------------------------------------------------------
@@ -143,6 +169,24 @@ def test_each_state_starts_at_the_first_missing_step(tmp_path, registered) -> No
         "not_applicable",
         "git remote add origin <url>",
     )
+
+
+def test_one_stored_seam_does_not_connect_a_source_whose_other_seam_never_stored(
+    tmp_path, registered
+) -> None:
+    # Sentry's issue pass stored an empty batch; its error fetch never reached Sentry.
+    registered += [_planned("sentry"), _planned("sentry", _ISSUES)]
+    record_result(tmp_path, registered[1], {"state": "stored", "batches": 1, "message": None}, None)
+    failed = {"state": "unavailable", "batches": 0, "message": "Sentry did not answer"}
+    record_result(tmp_path, registered[0], failed, None)
+
+    assert _states(tmp_path)["sentry"] == ("not_synced", "repowise sources sync --source sentry")
+    # Every surface reads one state: the source counts as never synced, and only that.
+    assert source_sync.sources_by_sync(tmp_path, {}) == (("sentry",), ())
+
+    record_result(tmp_path, registered[0], {"state": "stored", "batches": 1, "message": None}, "1")
+    assert _states(tmp_path)["sentry"] == ("synced", None)
+    assert source_sync.sources_by_sync(tmp_path, {}) == ((), ("sentry",))
 
 
 def test_a_stored_error_run_connects_opentelemetry(tmp_path, registered) -> None:
@@ -232,6 +276,28 @@ async def test_signals_name_the_package_and_manifest_that_production_code_declar
         "sentry": Signal("sentry", "error_reporter:sentry", "sentry-sdk in requirements.txt"),
         "postgres": Signal("postgres", "postgres_driver", "psycopg2-binary in requirements.txt"),
         "forge": Signal("forge", "forge_remote", "remote on github.com"),
+    }
+
+
+async def test_signals_read_the_registry_package_of_an_alias(indexed) -> None:
+    from repowise.core.persistence.models import ExternalSystem
+
+    root, factory, repo_id = indexed
+    await _add(factory, repo_id, files=(("web/src/index.ts", "production"),))
+    async with get_session(factory) as session:
+        session.add_all(
+            ExternalSystem(repository_id=repo_id, name=name, package=package, ecosystem="npm",
+                           declared_in="web/package.json", is_dev_dep=False)
+            for name, package in (("db", "pg"), ("errors", "@sentry/node"))
+        )  # fmt: skip
+        await session.commit()
+
+    async with get_session(factory) as session:
+        signals = await load_signals(session, repo_id, root)
+
+    assert signals == {
+        "postgres": Signal("postgres", "postgres_driver", "pg in web/package.json"),
+        "sentry": Signal("sentry", "error_reporter:sentry", "@sentry/node in web/package.json"),
     }
 
 

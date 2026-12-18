@@ -133,7 +133,9 @@ def test_the_ingest_line_resolves_from_the_repository_root(tmp_path: Path, monke
     monkeypatch.chdir(tmp_path)
 
     args = shlex.split(line)[3:]
-    assert [p.resolve() for p in expand_report_args(args, Path())] == [(svc / "coverage.out").resolve()]
+    assert [p.resolve() for p in expand_report_args(args, Path())] == [
+        (svc / "coverage.out").resolve()
+    ]
 
 
 def test_coverage_and_test_timings_measured_at_head_end_the_loop(tmp_path: Path) -> None:
@@ -141,17 +143,33 @@ def test_coverage_and_test_timings_measured_at_head_end_the_loop(tmp_path: Path)
     (tmp_path / "coverage.xml").write_text("<coverage/>")
     timed = RuntimeInputs(measured=frozenset({("pytest tests", "a" * 40)}))
 
-    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, coverage_commit="a" * 40, coverage_only=True)
+    plan = evidence_setup(
+        tmp_path, indexed=True, head="a" * 40, coverage_commit="a" * 40, coverage_only=True
+    )
 
     assert plan["next_call"] is None
     assert plan["reason"].endswith("nothing left to run.")
-    assert evidence_setup(tmp_path, indexed=True, head="a" * 40, coverage_commit="b" * 40)["next_call"]
+    assert evidence_setup(tmp_path, indexed=True, head="a" * 40, coverage_commit="b" * 40)[
+        "next_call"
+    ]
     # Coverage alone at HEAD still runs the tests once more, for their timings.
-    again = evidence_setup(tmp_path, indexed=True, head="a" * 40, coverage_commit="a" * 40,
-                           runtime=RuntimeInputs(measured=frozenset({("python tests", "a" * 40)})))
-    assert again["next_call"]["steps"][-2]["run"].startswith('repowise evidence add junit.xml --workload "pytest tests"')
-    done = evidence_setup(tmp_path, indexed=True, head="a" * 40, coverage_commit="a" * 40,
-                          runtime=replace(timed, measured=timed.measured | {("python tests", "a" * 40)}))
+    again = evidence_setup(
+        tmp_path,
+        indexed=True,
+        head="a" * 40,
+        coverage_commit="a" * 40,
+        runtime=RuntimeInputs(measured=frozenset({("python tests", "a" * 40)})),
+    )
+    assert again["next_call"]["steps"][-2]["run"].startswith(
+        'repowise evidence add junit.xml --workload "pytest tests"'
+    )
+    done = evidence_setup(
+        tmp_path,
+        indexed=True,
+        head="a" * 40,
+        coverage_commit="a" * 40,
+        runtime=replace(timed, measured=timed.measured | {("python tests", "a" * 40)}),
+    )
     assert done["next_call"] is None
 
 
@@ -202,7 +220,10 @@ def test_reports_of_every_unit_are_ingested_in_one_call(tmp_path: Path) -> None:
 
     plan = evidence_setup(tmp_path, indexed=True, head="a" * 40)
 
-    assert plan["next_call"]["steps"][0]["run"] == "repowise coverage add a/coverage.out b/coverage.out"
+    assert (
+        plan["next_call"]["steps"][0]["run"]
+        == "repowise coverage add a/coverage.out b/coverage.out"
+    )
 
 
 def test_each_unit_says_how_its_tests_write_junit_timings(tmp_path: Path) -> None:
@@ -332,7 +353,9 @@ def test_timed_targets_reuses_passed_go_mains_without_rebuilding_build_facts(
     app.mkdir(parents=True)
     (app / "main.go").write_text("package main\n\nfunc main() {}\n")
     (app / "h.go").write_text("package main\n\nfunc Helper() {}\n")
-    (app / "h_test.go").write_text("package main\n\nimport \"testing\"\n\nfunc BenchmarkH(b *testing.B) {}\n")
+    (app / "h_test.go").write_text(
+        'package main\n\nimport "testing"\n\nfunc BenchmarkH(b *testing.B) {}\n'
+    )
 
     constructions = 0
     real_build_facts = published_packages.BuildFacts
@@ -347,19 +370,27 @@ def test_timed_targets_reuses_passed_go_mains_without_rebuilding_build_facts(
     stacks = detect_repo_stacks(tmp_path, None)
     mains = detect_go_mains(tmp_path, stacks)
     first = timed_targets(
-        tmp_path, ["cmd/app/h.go"], units=None, runtime=RuntimeInputs(), stacks=stacks, go_mains=mains
+        tmp_path,
+        ["cmd/app/h.go"],
+        units=None,
+        runtime=RuntimeInputs(),
+        stacks=stacks,
+        go_mains=mains,
     )
     second = timed_targets(
-        tmp_path, ["cmd/app/h.go"], units=None, runtime=RuntimeInputs(), stacks=stacks, go_mains=mains
+        tmp_path,
+        ["cmd/app/h.go"],
+        units=None,
+        runtime=RuntimeInputs(),
+        stacks=stacks,
+        go_mains=mains,
     )
 
     assert constructions == 1
     assert first == second
 
 
-def test_detect_go_mains_skips_build_facts_for_non_go_repos(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_detect_go_mains_skips_build_facts_for_non_go_repos(tmp_path: Path, monkeypatch) -> None:
     from repowise.core.analysis import published_packages
     from repowise.core.evidence.setup import detect_go_mains
     from repowise.core.test_runners.stacks import detect_repo_stacks
@@ -491,6 +522,21 @@ def test_a_waiting_wsgi_app_is_named_once_beside_the_lead(tmp_path: Path) -> Non
 _SENTRY = RuntimeInputs(error_reporters=(("sentry", "requirements.txt"),))
 
 
+def _sentry_installed(monkeypatch, sources) -> None:
+    """repowise-sentry as installed with *sources* registered; none: not installed."""
+    from repowise.core import source_sync
+    from repowise.core.registry import plugins
+
+    monkeypatch.setattr(source_sync, "plan_sources", lambda *a, **k: sources)
+    monkeypatch.setattr(plugins, "load_plugins", lambda: [])
+
+
+@pytest.fixture
+def no_sentry(monkeypatch) -> None:
+    _sentry_installed(monkeypatch, [])
+
+
+@pytest.mark.usefixtures("no_sentry")
 def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_path: Path) -> None:
     plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
 
@@ -498,10 +544,9 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     assert plan["errors"] == {"source": "sentry", "declared_in": ["requirements.txt"]}
     errors = plan["next_call"]
     assert [s["run"] for s in errors["steps"]] == [
-        "pip install repowise-sentry",
-        "repowise config set plugins.sentry.org <org>",
-        "repowise config set plugins.sentry.projects <project>",
-        "repowise config set plugins.sentry.runtime_root <path>",
+        "repowise plugins add sentry",
+        "repowise config set plugins.sentry.org '<value>'",
+        "repowise config set plugins.sentry.projects '<value>'",
         "repowise sources sync --source sentry",
     ]
     # The token comes from .repowise/.env: a placeholder in the step would win over it.
@@ -518,10 +563,43 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     )
     assert "Never ask for the token in the chat and never make one up" in errors["purpose"]
     assert "SENTRY_RELEASE=<sha>" in errors["purpose"]
+    # An organization off sentry.io names its instance where the token goes.
+    assert "REPOWISE_PLUGIN_SENTRY_BASE_URL" in errors["purpose"]
     assert set(errors) == {"purpose", "steps"}
     assert plan["reason"] is None
 
 
+def test_a_set_up_sentry_offer_starts_at_its_first_sync(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.source_sync import PlannedSource, fetching_seams
+
+    ready = PlannedSource(fetching_seams()[0], "sentry", object(), {}, None)
+    _sentry_installed(monkeypatch, [ready])
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
+    assert [s["run"] for s in plan["next_call"]["steps"]] == [
+        "repowise sources sync --source sentry"
+    ]
+
+
+def test_a_synced_sentry_with_no_error_stored_offers_the_sync(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.plugins import catalog
+
+    real = catalog.catalog_rows
+
+    def synced(root, **kw):
+        return [
+            catalog.CatalogRow(r.entry, "synced") if r.entry.id == "sentry" else r
+            for r in real(root, **kw)
+        ]
+
+    _sentry_installed(monkeypatch, [])
+    monkeypatch.setattr(catalog, "catalog_rows", synced)
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
+    assert [s["run"] for s in plan["next_call"]["steps"]] == [
+        "repowise sources sync --source sentry"
+    ]
+
+
+@pytest.mark.usefixtures("no_sentry")
 def test_runnable_steps_come_before_the_error_tracker(tmp_path: Path) -> None:
     _python(tmp_path)
     without = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=RuntimeInputs())
@@ -531,7 +609,7 @@ def test_runnable_steps_come_before_the_error_tracker(tmp_path: Path) -> None:
     assert plan["next_call"] == without["next_call"]
     # Not the call yet, so `errors` carries its steps.
     assert plan["errors"]["source"] == "sentry"
-    assert plan["errors"]["steps"][0]["run"] == "pip install repowise-sentry"
+    assert plan["errors"]["steps"][0]["run"] == "repowise plugins add sentry"
     assert "errors" not in without
     assert {k: v for k, v in plan.items() if k != "errors"} == without
 

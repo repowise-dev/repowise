@@ -42,8 +42,9 @@ def _load_persisted_coverage_map(repo_path: object, *, borrowed: bool = False) -
 
 
 def _load_fix_first(repo_path: object, *, limit: int) -> tuple[Any, Any] | None:
-    """The stored Fix-first head and the items' stored counts, or ``None``
-    when the store cannot answer.
+    """The head of the stored Fix-first queue (its due items, never the
+    backlog) and the items' stored counts, or ``None`` when the store cannot
+    answer.
 
     Best-effort like the coverage read: a missing repo row or an older store
     leaves the report without the section; the report itself still prints.
@@ -57,7 +58,7 @@ def _load_fix_first(repo_path: object, *, limit: int) -> tuple[Any, Any] | None:
             if opened is None:
                 return None
             session, repo_id = opened
-            queue = await load_fix_first(session, repo_id, limit=limit)
+            queue = await load_fix_first(session, repo_id, limit=limit, part="queue")
             counts = await unit_counts(session, repo_id, "items", shown=len(queue.items))
             return queue, counts
 

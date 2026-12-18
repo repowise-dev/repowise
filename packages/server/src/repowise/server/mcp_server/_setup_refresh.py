@@ -7,6 +7,12 @@ list. So an agent on the core profile never saw the finish-setup offer. Its
 first successful call now runs the same full read in the background, and the
 offer reaches the handshake of its next session.
 
+The first session of a fresh install carries no offer: its handshake comes
+before any call, and the pass is offered only once an agent has called. Its
+first call stores that call on the last answer at once (``_mark_called``),
+so the second session's handshake offers the pass even when the first ended
+before the background read finished.
+
 The refresh never touches the response: it runs as its own task after the
 call returns and swallows every failure. It runs at most once per session,
 and never while another refresh of the same checkout is running.
@@ -81,6 +87,25 @@ def _needed(root: str) -> bool:
     return True
 
 
+def _mark_called(root: str) -> None:
+    """Store the call on the last answer before the refresh starts.
+
+    A one-shot session (``claude -p``) can end before the background read
+    lands, and its next session's handshake would then never carry the
+    offer. Marking the call is one small file write, so it is done here, in
+    the call's own turn.
+    """
+    from datetime import UTC, datetime
+
+    from repowise.core.savings.contracts import utc_text
+    from repowise.core.setup_state import record_agent_call
+
+    try:
+        record_agent_call(root, utc_text(datetime.now(UTC)))
+    except Exception:  # best-effort: the call already answered
+        logger.debug("setup call mark failed", exc_info=True)
+
+
 def _offering(root: str) -> bool:
     """Whether the last answer offers the pass, which each later session refreshes."""
     from repowise.core.setup_state import FINISH_SETUP_OFFER, read_setup_state
@@ -116,6 +141,7 @@ def schedule_setup_refresh(result: Any) -> None:
     if not has_repo_index(root) or not _needed(root):
         _settled.add(root)
         return
+    _mark_called(root)
     # The task must not write into the finished call's interaction.
     context = contextvars.copy_context()
     context.run(interaction._CURRENT.set, None)

@@ -12,7 +12,7 @@ from repowise.core.persistence.database import VECTORS_DIRNAME
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, StoreDrift, open_store
-from .evidence import evidence_rows
+from .evidence import evidence_rows, plugin_rows
 from .index_data import index_data_check
 
 _REPAIR = "repowise doctor --repair"
@@ -101,6 +101,29 @@ async def _all_pages_for_reconciliation(session: object, repo_id: str) -> list:
     return list(result.all())
 
 
+async def _other_repository_decision_vector_ids(session, repo_id: str) -> set[str]:
+    """Decision vector ids owned by another repository in a shared store."""
+    from sqlalchemy import select
+
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+    from repowise.core.persistence.models import REKEYED_REASON, DecisionAlias, DecisionRecord
+
+    canonical = select(DecisionRecord.id).where(DecisionRecord.repository_id != repo_id)
+    retained = (
+        select(DecisionAlias.alias_id)
+        .join(DecisionRecord, DecisionRecord.id == DecisionAlias.decision_id)
+        .where(
+            DecisionAlias.repository_id != repo_id,
+            DecisionAlias.reason == REKEYED_REASON,
+            DecisionRecord.repository_id != repo_id,
+        )
+    )
+    return {
+        f"{DECISION_VECTOR_PREFIX}{key}"
+        for key in await session.scalars(canonical.union(retained))
+    }
+
+
 async def _other_repository_ids(session: object, repo_id: str) -> set[str]:
     """Page ids whose row belongs to another repository in the same store.
 
@@ -131,6 +154,7 @@ class _SqlSide(NamedTuple):
     vector_indexable_ids: set[str]
     stub_count: int
     other_repository_ids: set[str]
+    other_repository_vector_ids: set[str]
 
 
 async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
@@ -181,21 +205,24 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     # embed the stub and quietly burn the retry. FTS still indexes the stub, so
     # this is the vector side only, and only MISSING.
     stub_ids = {p.id for p in pages if _is_stub_fallback_row(p)}
+    other_pages = await _other_repository_ids(session, repo_id)
+    other_vectors = other_pages | await _other_repository_decision_vector_ids(session, repo_id)
     return _SqlSide(
         sql_ids,
         vector_sql_ids,
         indexable_ids,
         indexable_ids - stub_ids,
         len(stub_ids),
-        await _other_repository_ids(session, repo_id),
+        other_pages,
+        other_vectors,
     )
 
 
 def _store_present(store_dir: _DoctorPath) -> bool:
-    """A vector store on disk, or a LanceDB one from an earlier version to convert."""
-    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
+    """A vector store on disk, or a LanceDB one from before 0.63 that needs a reindex."""
+    from repowise.core.persistence.vector_store.numpy_store import legacy_store_needs_reindex
 
-    return store_dir.exists() or legacy_store_present(store_dir)
+    return store_dir.exists() or legacy_store_needs_reindex(store_dir)
 
 
 async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
@@ -263,7 +290,7 @@ async def _reconcile(
             # missing. Only no index and a mock embedder (fast mode, nothing
             # embedded yet) has nothing to compare.
             missing_from_vector=missing_from_vector,
-            orphaned_vector=vs_ids - sql.vector_sql_ids - sql.other_repository_ids,
+            orphaned_vector=vs_ids - sql.vector_sql_ids - sql.other_repository_vector_ids,
             missing_from_fts=sql.indexable_ids - fts_ids if fts_ids else set(),
             orphaned_fts=fts_ids - sql.sql_ids - sql.other_repository_ids,
             vector_store_empty=(
@@ -271,7 +298,7 @@ async def _reconcile(
                 and vs_error is None
                 and not vs_ids
             ),
-            shared_vector=vs_ids & sql.other_repository_ids,
+            shared_vector=vs_ids & sql.other_repository_vector_ids,
             decision_rekey_pending=has_pending_decision_rekey(store_dir),
         ),
         sql.stub_count,
@@ -473,7 +500,7 @@ def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
     """Checks 8-10, in order. Fills ``ctx.drift`` and the drift highlight.
 
     The index-data and evidence rows run under ``--quick`` too: stamp reads,
-    row counts and two keyed reads.
+    row counts and two keyed reads. The plugin rows do not.
     """
     checks: list[DoctorCheck] = []
     if ctx.db_ok and ctx.state_ok:
@@ -481,6 +508,9 @@ def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
         checks.extend(evidence_rows(ctx))
     if ctx.quick:
         return checks
+    if ctx.db_ok and ctx.state_ok:
+        # Not under --quick: Setup reads the quick rows and lists plugins on its own rung.
+        checks.extend(plugin_rows(ctx))
     if ctx.db_ok and ctx.page_count > 0:
         checks.extend(_consistency_rows(ctx))
     if ctx.db_ok:

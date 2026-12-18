@@ -48,6 +48,7 @@ import {
 import { formatDateTime } from "@repowise-dev/ui/lib/format";
 import type { CodeHealthOverlay } from "@repowise-dev/ui/health";
 import type { DeadCodeSummary } from "@repowise-dev/types/dead-code";
+import { nothingJudged } from "@repowise-dev/ui/dead-code/dead-code-lede";
 import {
   HEALTH_COUNTS,
   HEALTH_SCOPES,
@@ -273,7 +274,8 @@ export function CodeHealthView() {
     { revalidateOnFocus: false },
   );
   const badges: Partial<Record<CodeHealthTabId, number>> = {};
-  if (deadCode) badges["dead-code"] = deadCode.total_findings;
+  // No count over code no pass judged: a 0 badge would read as an all-clear.
+  if (deadCode && !nothingJudged(deadCode)) badges["dead-code"] = deadCode.total_findings;
 
   // A tab the latest release highlighted carries "New" until it is opened.
   const base = `/repos/${repoId}/code-health`;
@@ -386,7 +388,7 @@ export function CodeHealthView() {
           release's version so a reader who dismissed an earlier one sees it. */}
       <ReleaseNotice
         id="health-scoring"
-        version="0.63.0"
+        version="0.64.0"
         title={
           <Link href={`/repos/${repoId}/production`} className="hover:underline">
             {t("performanceNoticeLead")}

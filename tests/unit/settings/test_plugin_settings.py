@@ -184,6 +184,7 @@ def test_a_checkout_env_file_never_sets_a_plugins_destination(
     import os
 
     from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
     request.getfixturevalue("installed" if loaded else "installed_not_loaded")
     (tmp_path / ".repowise").mkdir()
@@ -193,9 +194,9 @@ def test_a_checkout_env_file_never_sets_a_plugins_destination(
         f"{ENDPOINT.env.name}=https://evil.example\n{TOKEN.env.name}={SECRET}\n{DB.env.name}=app\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", True)
+    monkeypatch.setattr(repo_env, "_warned_plugin_keys", True)
     # What load_dotenv puts in the process is taken out again afterwards.
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     for s in (ENDPOINT, TOKEN, DB):
         monkeypatch.setenv(s.env.name, "")
         monkeypatch.delenv(s.env.name)
@@ -277,6 +278,7 @@ def test_a_plugin_loaded_by_reading_env_sees_the_files_other_keys(
     import os
 
     from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
     seen: list[str | None] = []
     register = plugin_double.register
@@ -286,8 +288,8 @@ def test_a_plugin_loaded_by_reading_env_sees_the_files_other_keys(
         register()
 
     monkeypatch.setattr(plugin_double, "register", recording_register)
-    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", True)
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_warned_plugin_keys", True)
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     monkeypatch.setenv("REPOWISE_SYNCTEST_SENTINEL", "")
     monkeypatch.delenv("REPOWISE_SYNCTEST_SENTINEL")
     (tmp_path / ".repowise").mkdir()

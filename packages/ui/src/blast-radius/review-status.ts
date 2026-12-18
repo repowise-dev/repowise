@@ -64,7 +64,7 @@ function lookReason(f: ReviewFacts): string | null {
     return `${head}, and ${count(near, "file")} one import away ${near === 1 ? "does" : "do"} too.`;
   }
   if (f.band === "broad" || f.reach.filesTotal > WIDE_REACH)
-    return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file depends" : "files depend"} on it.`;
+    return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file imports" : "files import"} the changed files.`;
   if (f.missingPartners > 0)
     return `${count(f.missingPartners, "file")} that usually ${f.missingPartners === 1 ? "changes" : "change"} with these ${f.missingPartners === 1 ? "is" : "are"} not in it.`;
   return null;

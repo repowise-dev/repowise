@@ -36,6 +36,7 @@ _LISTING = {
             ],
             "storage": {"applied": [], "pending": []},
             "version": "0.2.0",
+            "description": "Postgres statement stats for repowise.",
             "configured": False,
             "missing": [
                 {
@@ -68,6 +69,40 @@ _LISTING = {
                 "message": None,
             },
         }
+    ],
+    "available": [
+        {
+            "id": "sentry",
+            "title": "Sentry",
+            "package": "repowise-sentry",
+            "unlocks": "Each production error names the function it was raised in.",
+            "state": "needs_settings",
+            "signal": {"detector": "error_reporter:sentry", "evidence": "sentry-sdk in requirements.txt"},
+            "missing": [
+                {
+                    "key": "REPOWISE_PLUGIN_SENTRY_TOKEN",
+                    "env": "REPOWISE_PLUGIN_SENTRY_TOKEN",
+                    "fix": "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN",
+                }
+            ],
+            "next_command": "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN",
+            "verify": "repowise sources sync --source sentry",
+            "docs": "https://docs.repowise.dev/plugins",
+            "mark": "sentry",
+        },
+        {
+            "id": "forge",
+            "title": "GitHub or GitLab issues",
+            "package": None,
+            "unlocks": "A commit linked to a bug issue counts as a fix.",
+            "state": "synced",
+            "signal": None,
+            "missing": [],
+            "next_command": None,
+            "verify": "repowise sources sync --source forge",
+            "docs": "https://docs.repowise.dev/plugins#forge",
+            "mark": "github",
+        },
     ],
     "seams": {"evidence-source": {"default": None, "implementations": ["pgstat"]}},
     "document_extractors": {},
@@ -138,6 +173,16 @@ async def test_listing_is_the_cli_json_with_no_secret_value(
     (source,) = body["sources"]
     assert source["last_sync"]["batches"] == 2
     assert (body["syncing"], body["sync_error"]) == ([], None)
+
+
+@pytest.mark.anyio
+async def test_listing_carries_the_catalog_and_each_plugin_description(
+    client: AsyncClient, repo: dict, cli: FakeCli
+) -> None:
+    body = (await client.get(f"/api/repos/{repo['id']}/plugins")).json()
+    assert body["plugins"][0]["description"] == "Postgres statement stats for repowise."
+    # The catalog passes through with the CLI's field names and order.
+    assert body["available"] == _LISTING["available"]
 
 
 @pytest.mark.anyio

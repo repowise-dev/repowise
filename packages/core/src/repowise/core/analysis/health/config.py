@@ -172,7 +172,7 @@ def glob_narrowed_by_gitignore_semantics(pattern: str) -> bool:
     return any(match.end() != len(pattern) for match in _LONE_STAR.finditer(head))
 
 
-def _compile_glob(pattern: str) -> Any:
+def compile_glob(pattern: str) -> Any:
     """Compile one path glob to a matcher, using gitignore semantics.
 
     One engine for every glob a user writes — the same one the exclusion
@@ -238,7 +238,7 @@ class HealthRule:
 
     def __post_init__(self) -> None:
         if self.matcher is None:
-            self.matcher = _compile_glob(self.path_glob)
+            self.matcher = compile_glob(self.path_glob)
 
     def matches(self, path: str) -> bool:
         return bool(self.matcher.match_file(path))

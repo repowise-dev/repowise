@@ -113,7 +113,8 @@ def evidence_group() -> None:
     "workload",
     default=None,
     help="What ran, e.g. 'cli build'. Required, except for an error file that names one "
-    "service (an OpenTelemetry service.name, a repowise-sentry export's project): its "
+    "service (an OpenTelemetry service.name, a repowise-sentry export's or an "
+    "errors-export's project): its "
     "name is used.",
 )
 @click.option(
@@ -231,7 +232,7 @@ def evidence_add(
     FILE is a repowise-evidence-v1 document, or a profile, benchmark
     results or a test report as the tool wrote them (Speedscope JSON, Go pprof,
     V8 .cpuprofile, collapsed stacks, Python cProfile/pstats, pytest-benchmark,
-    hyperfine or Vitest
+    hyperfine, BenchmarkDotNet or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
     psql --csv, a Micrometer Prometheus scrape), detected from its content. Several
@@ -312,7 +313,13 @@ def evidence_add(
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt, unset)
     if payload["stored"]:
+        from repowise.cli.commands.next_cmd import next_pointer, pointer_line
+
         _refresh_agent_files(repo_path, notices)
+        payload["next"] = next_pointer(repo_path)
+        line = pointer_line(payload["next"])
+        if line and fmt != "json":
+            notices.print(line)
     if fmt == "json":
         emit_json(payload)
     if not payload["stored"]:

@@ -149,6 +149,9 @@ def env(monkeypatch) -> dict:
         lambda _p: ([_check("<agent>", not st["refresh"], "", check_id="agent")], st["refresh"]),
     )
     monkeypatch.setattr(
+        integrations, "_agent_calls_check", lambda _p: _check("<calls>", True, "", check_id="calls")
+    )
+    monkeypatch.setattr(
         _render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>")
     )
     monkeypatch.setattr("repowise.cli.platform.credentials.load", lambda: None)
@@ -184,6 +187,7 @@ HEALTHY_ORDER = [
     "<registration>",
     "<mcp>",
     "<agent>",
+    "<calls>",
 ]
 
 
@@ -268,6 +272,7 @@ def test_unindexed_repo_rows(env, monkeypatch, tmp_path) -> None:
         "<registration>",
         "<mcp>",
         "<agent>",
+        "<calls>",
     ]
     got = _by_name(rows)
     assert got[".repowise/ directory"][0] is False

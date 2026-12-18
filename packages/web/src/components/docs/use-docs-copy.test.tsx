@@ -115,9 +115,7 @@ describe("docs copy", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("names a model found on this machine and leads with its agent prompt", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
+  it("carries the page's hosted tip as a quiet link", () => {
     inLocale(
       "en",
       enMessages,
@@ -126,12 +124,11 @@ describe("docs copy", () => {
         count={83}
         running={false}
         onClick={vi.fn()}
-        ready={{ source: "Uses your Anthropic key", prompt: "Write the docs with a model." }}
+        link={{ label: "Or use repowise.dev, model included", href: "https://repowise.dev/hosted" }}
       />,
     );
-    expect(screen.getByText(/A model is ready\. Uses your Anthropic key\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("Write the docs with a model."));
+    const link = screen.getByRole("link", { name: "Or use repowise.dev, model included" });
+    expect(link.getAttribute("href")).toBe("https://repowise.dev/hosted");
   });
 
   it("stays silent once any page carries model prose", () => {

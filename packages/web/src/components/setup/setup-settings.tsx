@@ -9,12 +9,13 @@ import { RowPromptAction } from "@repowise-dev/ui/health/row-prompt-action";
 import { SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
 import { hostedLink } from "@/lib/hosted";
 import type { RepoResponse } from "@/lib/api/types";
-import { SETTINGS_LINK, SettingsBlock, repoSettingsHref } from "@/components/settings/settings-groups";
+import { SETTINGS_LINK, SettingsBlock, repoSettingsHref, setupRepos } from "@/components/settings/settings-groups";
 import { McpToolsSummary } from "@/components/settings/mcp-tools-section";
-import { AttentionPrompt, StatusDot, useSetupText } from "./setup-row";
-import { agentListRows, type SetupRow } from "./setup-rows";
+import { SetupPrompt, StatusDot, useSetupText } from "./setup-row";
+import { agentListRows, allRows, type SetupRow } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
 import { useSetupData, useSetupView } from "./use-setup";
+import { SetupRing, useSetupProgress, useSetupProgressText } from "./setup-entry";
 
 /**
  * One Setup row as a settings row: what it is, its status and one line of
@@ -46,7 +47,7 @@ function SetupSettingRow({
       }
     >
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-        {row.action?.kind === "prompt" ? <AttentionPrompt row={row} /> : action}
+        {row.action?.kind === "prompt" ? <SetupPrompt row={row} /> : action}
         {row.action?.kind !== "prompt" && <RowPromptAction onClick={onOpenPrompt} subject={title} />}
       </div>
     </SettingsRow>
@@ -104,7 +105,7 @@ export function RepoSetupRows({
   const { data } = useSetupData(repoId);
   const view = useSetupView(repoId, repoName, data);
   const rows = useMemo(() => {
-    const all = view ? [...view.attention, ...view.essentials, ...view.optional, ...view.depth] : [];
+    const all = view ? allRows(view) : [];
     return ids.flatMap((id) => all.filter((r) => r.id === id));
   }, [view, ids]);
   return <SetupRowsBlock repoId={repoId} rows={rows} />;
@@ -185,7 +186,7 @@ function RepoLinkRows({
   detail?: (repo: RepoResponse) => ReactNode;
 }) {
   const t = useTranslations("setup.settings");
-  const indexed = repos.filter((r) => !r.id.startsWith("ws:") && r.workspace_status !== "needs_index");
+  const indexed = setupRepos(repos);
   if (indexed.length === 0) {
     return <p className="text-xs text-[var(--color-text-tertiary)]">{t("noRepos")}</p>;
   }
@@ -209,7 +210,7 @@ function RepoLinkRows({
   );
 }
 
-/** Global Setup: each repository's Setup page. */
+/** Global Setup: each repository's place on the ladder, and its Setup page. */
 export function SetupRepoLinks({ repos }: { repos: RepoResponse[] }) {
   const t = useTranslations("setup.settings");
   return (
@@ -218,7 +219,22 @@ export function SetupRepoLinks({ repos }: { repos: RepoResponse[] }) {
       hrefFor={(id) => repoSettingsHref(id, "setup")}
       linkLabel={t("openSetup")}
       linkAria={(repo) => t("openSetupFor", { repo })}
+      // A missing checkout has no setup to read.
+      detail={(repo) => (repo.workspace_status === "missing_dir" ? null : <RepoLadderLine repoId={repo.id} />)}
     />
+  );
+}
+
+/** One repository's setup count, the same one its sidebar entry shows. */
+function RepoLadderLine({ repoId }: { repoId: string }) {
+  const progress = useSetupProgress(repoId);
+  const text = useSetupProgressText(progress);
+  if (!progress) return null;
+  return (
+    <span className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+      {progress.state === "ladder" && <SetupRing done={progress.done} total={progress.total} />}
+      {text}
+    </span>
   );
 }
 

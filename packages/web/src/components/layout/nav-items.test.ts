@@ -55,6 +55,14 @@ describe("viewIdFor", () => {
     expect(viewIdFor("/repos/secret-repo/files/src/secret.py")).toBe("repo.files");
     expect(viewIdFor("/repos/secret-repo/production")).toBe("repo.production");
     expect(viewIdFor("/repos/secret-repo/settings")).toBe("repo.settings");
+    expect(viewIdFor("/repos/secret-repo/settings/agents")).toBe("repo.settings");
+  });
+
+  it("gives the Setup and Plugins tabs a view of their own", () => {
+    expect(viewIdFor("/repos/secret-repo/settings/setup")).toBe("repo.setup");
+    expect(viewIdFor("/repos/secret-repo/settings/plugins")).toBe("repo.plugins");
+    expect(viewIdFor("/repos/secret-repo/settings/setupx")).toBe("repo.settings");
+    expect(viewIdFor("/settings/setup")).toBe("global.settings");
   });
 
   it("reports nothing off the nav", () => {

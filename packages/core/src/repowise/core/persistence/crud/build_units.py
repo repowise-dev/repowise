@@ -3,20 +3,80 @@
 A repository's units are written whole by every run that collected them and
 read back into the same :class:`BuildUnitIndex`, so no reader re-reads a
 manifest. An ecosystem whose reader failed keeps the rows it already had.
+A unit's :class:`UnitFacts` are one JSON value in ``build_units.facts_json``
+(:func:`facts_to_json`), NULL when it declares none.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
+from dataclasses import asdict
 
 from sqlalchemy import Select, and_, delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...build_units import BuildUnit, BuildUnitIndex
+from ...build_units import BuildUnit, BuildUnitIndex, UnitFacts
+from ...ingestion.declared_versions import DeclaredVersion
 from ..models import BuildUnitDep, BuildUnitFile, BuildUnitRow
 from ._shared import _BATCH_SIZE
 
 _TABLES = (BuildUnitFile.__table__, BuildUnitDep.__table__, BuildUnitRow.__table__)
+
+
+def _version_dict(version: DeclaredVersion) -> dict:
+    out = asdict(version)
+    if not out["via"]:
+        del out["via"]
+    return out
+
+
+def facts_to_json(facts: UnitFacts) -> str | None:
+    """*facts* as the stored JSON object, None when empty. Empty keys are left out.
+
+    ``{"runtimes": [{"id", "version", "file", "line", "via"?}], "frameworks":
+    [...], "sdk": {...}, "project_style": "sdk" | "legacy"}``.
+    """
+    if not facts:
+        return None
+    out: dict = {}
+    if facts.runtimes:
+        out["runtimes"] = [_version_dict(v) for v in facts.runtimes]
+    if facts.frameworks:
+        out["frameworks"] = [_version_dict(v) for v in facts.frameworks]
+    if facts.sdk is not None:
+        out["sdk"] = _version_dict(facts.sdk)
+    if facts.project_style:
+        out["project_style"] = facts.project_style
+    return json.dumps(out, sort_keys=True)
+
+
+_VERSION_FIELDS = ("id", "version", "file", "line", "via")
+
+
+def _version(data: dict) -> DeclaredVersion:
+    return DeclaredVersion(**{k: data[k] for k in _VERSION_FIELDS if k in data})
+
+
+def facts_from_json(text: str | None) -> UnitFacts:
+    """The :class:`UnitFacts` a ``facts_json`` value holds; empty for NULL.
+
+    Keys this version does not know are ignored, and a value it cannot read
+    gives empty facts rather than failing the whole read of the units.
+    """
+    if not text:
+        return UnitFacts()
+    try:
+        data = json.loads(text)
+        sdk = data.get("sdk")
+        return UnitFacts(
+            runtimes=tuple(_version(v) for v in data.get("runtimes", ())),
+            frameworks=tuple(_version(v) for v in data.get("frameworks", ())),
+            sdk=_version(sdk) if sdk else None,
+            project_style=data.get("project_style", ""),
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return UnitFacts()
 
 
 async def replace_build_units(
@@ -42,6 +102,7 @@ async def replace_build_units(
             "root": unit.root,
             "manifest": unit.manifest,
             "source": unit.source,
+            "facts_json": facts_to_json(unit.facts),
         }
         for unit in index.units.values()
     ]
@@ -131,6 +192,7 @@ async def _read(
             manifest=row.manifest,
             source=row.source,
             deps=tuple(sorted(deps.get(row.unit_id, ()))),
+            facts=facts_from_json(row.facts_json),
         )
         for row in await session.execute(
             select(
@@ -140,6 +202,7 @@ async def _read(
                 BuildUnitRow.root,
                 BuildUnitRow.manifest,
                 BuildUnitRow.source,
+                BuildUnitRow.facts_json,
             ).where(unit_filter)
         )
     }

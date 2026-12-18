@@ -259,8 +259,10 @@ async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, 
 async def production_dependencies(
     session: Any, repository_id: str, label: Callable[[str, str], str | None]
 ) -> tuple[tuple[str, str, str], ...]:
-    """``(label, package, manifest)`` for each stored runtime dependency that
-    ``label(name, ecosystem)`` names, declared by a manifest of production code, sorted.
+    """``(label, package, manifest)`` for each stored runtime dependency whose
+    registry package ``label(package, ecosystem)`` names, declared by a manifest
+    of production code, sorted. The package is the stored ``package`` of an alias
+    or rename, else the dependency's ``name``.
 
     The rules of :func:`error_reporters`, which reads it with
     :func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`.
@@ -270,17 +272,23 @@ async def production_dependencies(
     from ..persistence.models import ExternalSystem
 
     rows = await session.execute(
-        select(ExternalSystem.name, ExternalSystem.ecosystem, ExternalSystem.declared_in).where(
+        select(
+            ExternalSystem.name,
+            ExternalSystem.package,
+            ExternalSystem.ecosystem,
+            ExternalSystem.declared_in,
+        ).where(
             ExternalSystem.repository_id == repository_id,
             ExternalSystem.is_dev_dep.is_(False),
         )
     )
-    found = {
-        (named, row.name, row.declared_in)
-        for row in rows
-        if (named := label(row.name, row.ecosystem)) is not None
-        and not _dev_requirements(row.declared_in)
-    }
+    found: set[tuple[str, str, str]] = set()
+    for row in rows:
+        # An alias or rename is labelled by the registry package it stands for.
+        package = row.package or row.name
+        named = label(package, row.ecosystem)
+        if named is not None and not _dev_requirements(row.declared_in):
+            found.add((named, package, row.declared_in))
     folders = {posixpath.dirname(m) for _, _, m in found}
     # One indexed lookup per folder that declares one: a repository has a handful.
     production = {f for f in folders if await _holds_production_code(session, repository_id, f)}

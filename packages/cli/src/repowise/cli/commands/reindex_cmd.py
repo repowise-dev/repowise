@@ -26,7 +26,17 @@ _INPUT_TOO_LONG_RETRIES = 4
 @click.option(
     "--embedder",
     type=click.Choice(
-        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock", "auto"]
+        [
+            "gemini",
+            "openai",
+            "openrouter",
+            "ollama",
+            "fastembed",
+            "edenai",
+            "litellm",
+            "mock",
+            "auto",
+        ]
     ),
     default="auto",
     help="Embedder to use. 'auto' keeps the repo's embedder, or detects one from env keys "
@@ -119,9 +129,9 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
 
     store_dir = vectors_dir(repo_path)
     _refuse_mock_over_semantic_store(store_dir, embedder_impl)
-    # No conversion of a LanceDB store from an earlier version: this run writes
-    # every row itself, and it is the recovery when that store cannot be read.
-    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, convert_legacy=False)
+    # A LanceDB store from before 0.63 is not refused: this run writes every
+    # row itself, and it is the fix for an index that has only that store.
+    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, refuse_legacy=False)
     # An interrupted decision rekey is settled before anything below resets
     # or rewrites the store.
     try:
@@ -608,7 +618,11 @@ async def _embed_one_with_input_recovery(
     from repowise.core.persistence.vector_store import cap_embed_text
 
     page_id, text, metadata = item
-    candidate = cap_embed_text(page_id, text)
+    candidate = cap_embed_text(
+        page_id,
+        text,
+        embedder=getattr(vector_store, "_embedder", None),
+    )
     for attempt in range(_INPUT_TOO_LONG_RETRIES + 1):
         try:
             await vector_store.embed_and_upsert(page_id, candidate, metadata)  # type: ignore[attr-defined]

@@ -53,8 +53,8 @@ export function actionHref(
       return attentionSourceHref("dead_code", prefix);
     case "setup":
       // The Setup page (under the repo's settings) names each row by the
-      // rule that raises it.
-      return `${prefix}/settings/setup#${action.rule}`;
+      // rule that raises it, and a plugin's row by its catalog id.
+      return `${prefix}/settings/setup#${action.plugin ? `plugin-${action.plugin}` : action.rule}`;
     default:
       return prefix;
   }

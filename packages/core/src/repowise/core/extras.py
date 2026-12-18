@@ -119,6 +119,9 @@ class InstallPlan:
     #: upgrade``, which drops what :attr:`command` adds in place. Empty when
     #: nothing more is needed, or the tool's receipt cannot be written back.
     keep: str = ""
+    #: A command to run before :attr:`command`: the plugin's own dependencies, when
+    #: :attr:`command` installs a source checkout's copy with ``--no-deps``.
+    first: str = ""
 
     @property
     def command(self) -> str:
@@ -367,6 +370,17 @@ def plan_plugin(
     *overrides* (:func:`plan_packages`'s keyword arguments) exist for tests.
     """
     plan = plan_packages(package, (package,), **overrides)
+    if plan.method == EDITABLE and (local := _checkout_plugin(package)) is not None:
+        # A source checkout runs code that may not be on PyPI yet, so it installs
+        # the checkout's copy. Before a release the checkout's own version is
+        # older than the plugin's repowise pin, which no resolver can meet: then
+        # the plugin goes in with --no-deps, after its other dependencies.
+        others, pin_met = _checkout_requirements(local)
+        if pin_met:
+            return plan_packages(package, ("-e", str(local)), **overrides)
+        edit = plan_packages(package, ("--no-deps", "-e", str(local)), **overrides)
+        first = plan_packages(package, others, **overrides).command if others else ""
+        return replace(edit, first=first)
     if plan.method != UV_TOOL:
         return plan
     if installed is None:
@@ -375,6 +389,42 @@ def plan_plugin(
         installed = tuple(_dist_name(d) for d in plugin_distributions().values())
     receipt = Path(prefix if prefix is not None else sys.prefix) / "uv-receipt.toml"
     return replace(plan, keep=_uv_tool_keep(receipt, (*installed, package)))
+
+
+def _checkout_plugin(package: str, start: Path | None = None) -> Path | None:
+    """``plugins/<package>`` in the source checkout repowise runs from, None when absent.
+
+    Looked for in every directory above *start* (default this module's file),
+    so it is found from wherever the checkout sits.
+    """
+    here = (start or Path(__file__)).resolve()
+    for parent in here.parents:
+        candidate = parent / "plugins" / package
+        if (candidate / "pyproject.toml").is_file():
+            return candidate
+    return None
+
+
+def _checkout_requirements(local: Path) -> tuple[tuple[str, ...], bool]:
+    """The plugin at *local*'s requirements other than repowise, and whether the
+    running repowise meets its repowise pin (False when either cannot be read)."""
+    import tomllib
+    from importlib.metadata import PackageNotFoundError, version
+
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    try:
+        project = tomllib.loads((local / "pyproject.toml").read_text(encoding="utf-8"))
+        reqs = [Requirement(r) for r in project.get("project", {}).get("dependencies", [])]
+        running = version("repowise")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, InvalidRequirement):
+        return (), False
+    except PackageNotFoundError:
+        running = None
+    others = tuple(str(r) for r in reqs if _canonical(r.name) != "repowise")
+    pins = [r.specifier for r in reqs if _canonical(r.name) == "repowise"]
+    met = running is not None and all(p.contains(running, prereleases=True) for p in pins)
+    return others, met
 
 
 #: Receipt fields :func:`_uv_tool_keep` writes back; a requirement with any

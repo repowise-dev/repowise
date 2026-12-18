@@ -104,10 +104,14 @@ export function CoverageView({
   adapter,
   copy,
   coverageCommand,
+  setupStepShown = false,
 }: {
   adapter: CodeHealthAdapter;
   copy?: CoverageViewCopy | undefined;
   coverageCommand?: string | undefined;
+  /** The host shows the coverage setup step above the view, so the view does
+   *  not ask for a report a second time. */
+  setupStepShown?: boolean | undefined;
 }) {
   const { openPrompt, promptModal } = useAiPromptAction();
   // One file from a row, or every file a list shows, through the shared modal.
@@ -173,9 +177,10 @@ export function CoverageView({
           onOpenFile={openFilePage}
           unreachedTitle={copy?.unreachedTitle}
           coverageCommand={coverageCommand}
+          addReportShown={!setupStepShown}
         />
       ) : !data || data.summary.file_count === 0 ? (
-        <NoCoverageState coverageCommand={coverageCommand} />
+        <NoCoverageState coverageCommand={setupStepShown ? undefined : coverageCommand} />
       ) : (
         // A report was ingested. `data.inferred` may also be present: when the
         // report never mentioned some files, the graph answers for exactly

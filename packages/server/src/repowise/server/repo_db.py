@@ -76,6 +76,25 @@ def _state_list(app_state, name: str) -> list:
     return existing
 
 
+def repo_session_factories(app_state, primary=None) -> list:
+    """Every database that can hold repository rows: each repo's own first.
+
+    A repo registered through ``POST /api/repos`` keeps a registry row in the
+    primary database, so a lookup that read the primary first would match that
+    mirror instead of the repo's own file. ``primary`` is passed explicitly by
+    callers that hold it rather than on ``app_state``.
+    """
+    base = primary if primary is not None else getattr(app_state, "session_factory", None)
+    factories = [
+        factory
+        for factory in (getattr(app_state, "workspace_sessions", None) or {}).values()
+        if factory is not base
+    ]
+    if base is not None:
+        factories.append(base)
+    return factories
+
+
 async def ensure_repo_registration(
     app_state,
     *,

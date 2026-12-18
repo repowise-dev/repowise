@@ -456,8 +456,10 @@ class CallResolver(
         return_type_chain_languages: frozenset[str] | None = None,
         partial_fragments: dict[tuple[str, str], tuple[str, ...]] | None = None,
         csharp_project_usings: dict[str, frozenset[str]] | None = None,
+        dotnet_index: Any | None = None,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
+        jvm_index: Any | None = None,
         source_map: dict[str, bytes] | None = None,
     ) -> None:
         # {repo path: bytes} of the revision under analysis, when it is not the
@@ -475,6 +477,9 @@ class CallResolver(
         # {C# file: the namespaces its project's global usings and MSBuild
         # ``<Using>`` items bring in}, from the builder's .NET project index.
         self._csharp_project_usings = csharp_project_usings or {}
+        # The builder's ``DotNetProjectIndex``; without one no C# name is
+        # bound to a type outside the repo (``CSharpTypeVisibility``).
+        self._dotnet_index = dotnet_index
         self._return_type_chain_languages = (
             PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
             if return_type_chain_languages is None
@@ -674,7 +679,7 @@ class CallResolver(
         # Keep reference for cross-language checks in Tier 3
         self._parsed_files = parsed_files
 
-        self._init_workspace_indexes(repo_path)
+        self._init_workspace_indexes(repo_path, jvm_index)
         if cpp_index is not None:
             # The C/C++ workspace index the build's warmup already made over
             # these files; without it one is built here on first use.
@@ -820,7 +825,8 @@ class CallResolver(
         """
         if sym.language != "csharp":
             return None
-        extended = csharp_extension_receiver(sym.signature)
+        # A static member of a C# 14 ``extension(T)`` block has no ``this``.
+        extended = csharp_extension_receiver(sym.signature) or sym.extension_receiver
         bare = extended.partition("`")[0] if extended else None
         if bare is None or not is_resolvable_type_name(bare, "csharp"):
             return None
@@ -2810,6 +2816,10 @@ class CallResolver(
 
         handled, hit = self._receiver_class_call(file_path, call, caller_id)
         if handled:
+            return True, hit
+
+        hit = self._csharp_static_extension_call(file_path, call, caller_id)
+        if hit is not None:
             return True, hit
 
         hit = self._unclassed_receiver_call(file_path, call, caller_id)

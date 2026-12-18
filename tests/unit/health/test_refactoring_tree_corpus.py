@@ -147,3 +147,20 @@ def test_a_split_offered_on_go_is_classified_not_dropped() -> None:
 def test_composition_is_deterministic_across_runs() -> None:
     for _, root in archetype_roots():
         assert compose_tree(root) == compose_tree(root)
+
+
+def test_a_vendored_or_generated_file_gets_no_plan(tmp_path, monkeypatch):
+    """A copied library or a generator's output is refactored upstream: the
+    origin the health pass decided (content and checkout included, not the
+    path alone) keeps every detector off it."""
+    import shutil
+
+    from repowise.core.analysis.health import engine
+
+    from .refactoring_tree_fixture import TREES_DIR, plans_for_tree
+
+    shutil.copytree(TREES_DIR / "gopkg", tmp_path / "gopkg")
+    assert [p["refactoring_type"] for p in plans_for_tree(tmp_path / "gopkg")] == ["split_file"]
+    for origin in ("vendored", "generated"):
+        monkeypatch.setattr(engine, "code_origin", lambda *a, _o=origin, **k: _o)
+        assert plans_for_tree(tmp_path / "gopkg") == []

@@ -174,6 +174,20 @@ class TestLanguageDetection:
     def test_special_makefile(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "Makefile") == "makefile"
 
+    @pytest.mark.parametrize("name", ["SConstruct", "SConscript"])
+    def test_scons_build_scripts_are_python(self, tmp_path: Path, name: str) -> None:
+        assert _detect_language(tmp_path / name) == "python"
+
+    def test_scons_build_scripts_are_traversed(self, tmp_path: Path) -> None:
+        (tmp_path / "SConstruct").write_text("SConscript(['sys/SConscript'])\n")
+        (tmp_path / "sys").mkdir()
+        (tmp_path / "sys" / "SConscript").write_text("Import('env')\nenv.Library('l', ['a.cc'])\n")
+        (tmp_path / "sys" / "a.cc").write_text("int a() { return 0; }\n")
+        files = {info.path: info.language for info in FileTraverser(tmp_path).traverse()}
+        assert files["SConstruct"] == "python"
+        assert files["sys/SConscript"] == "python"
+        assert files["sys/a.cc"] == "cpp"
+
     def test_unknown_extension(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "binary.elf") == "unknown"
 
@@ -845,6 +859,18 @@ class TestFileTraverser:
         assert files["tests/test_demo.py"] is True
         assert files["tools/test_cli.py"] is True
 
+    def test_pytest_toml_testpaths_set_the_test_roots(self, tmp_path: Path) -> None:
+        """#7421: pytest 9's ``pytest.toml`` and ``.pytest.toml`` are read like ``pytest.ini``."""
+        (tmp_path / "pytest.toml").write_text('[pytest]\ntestpaths = ["checks"]\n')
+        for rel in ("checks/test_one.py", "src/test_one.py", "tools/test_cli.py"):
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text("def test_one():\n    pass\n")
+        (tmp_path / "tools" / ".pytest.toml").write_text("[pytest]\n")
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert files["checks/test_one.py"] is True
+        assert files["src/test_one.py"] is False
+        assert files["tools/test_cli.py"] is True
+
     def test_test_helper_directories_are_test_material(self, tmp_path: Path) -> None:
         """#3244: helper dirs only tests import are not production code, unless
         the directory is a package root of its own (preact's ``test-utils/``)."""
@@ -1110,6 +1136,132 @@ class TestNestedGitignore:
         assert not any("a/artifacts" in p for p in paths)
         # b/artifacts is not excluded — different directory, no .gitignore there
         assert any("keep.py" in p for p in paths)
+
+    def test_nested_gitignore_applies_below_its_own_directory(self, tmp_path: Path) -> None:
+        # Git matches a nested .gitignore against every path under its
+        # directory, relative to it, not only against its direct children.
+        pkg = tmp_path / "pkg"
+        (pkg / "src" / "gen").mkdir(parents=True)
+        (pkg / "docs" / "build").mkdir(parents=True)
+        (pkg / ".gitignore").write_text(
+            "gen/\n*.generated.ts\nsrc/local_settings.py\ndocs/build/\n"
+        )
+        (pkg / "src" / "main.py").write_text("pass")
+        (pkg / "src" / "gen" / "out.py").write_text("pass")
+        (pkg / "src" / "types.generated.ts").write_text("export type T = string;")
+        (pkg / "src" / "local_settings.py").write_text("pass")
+        (pkg / "docs" / "build" / "page.py").write_text("pass")
+        traverser = FileTraverser(tmp_path)
+        paths = {f.path for f in traverser.traverse()}
+        assert paths == {"pkg/src/main.py"}
+        assert traverser.dir_chain_skipped(Path("pkg/src/gen"))
+        assert traverser.dir_chain_skipped(Path("pkg/docs/build"))
+
+    def test_deeper_nested_gitignore_negation_wins(self, tmp_path: Path) -> None:
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("*.py\n")
+        (pkg / "src" / ".gitignore").write_text("!keep.py\n")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (pkg / "src" / "drop.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/keep.py"}
+
+    @pytest.mark.parametrize(
+        ("rules", "kept"),
+        [
+            ("src/gen/**\n!src/gen/keep.py\n", {"pkg/src/gen/keep.py"}),
+            ("src/gen/\n!src/gen/**\n", set()),
+        ],
+    )
+    def test_a_double_star_rule_names_the_contents_not_the_directory(
+        self, tmp_path: Path, rules: str, kept: set[str]
+    ) -> None:
+        gen = tmp_path / "pkg" / "src" / "gen"
+        gen.mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text(rules)
+        (gen / "keep.py").write_text("pass")
+        (gen / "drop.py").write_text("pass")
+        assert {f.path for f in FileTraverser(tmp_path).traverse()} == kept
+
+    def test_nested_gitignore_negation_overrides_root_rule(self, tmp_path: Path) -> None:
+        # A nested .gitignore outranks the root one in git.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("!keep.py\n")
+        (pkg / "keep.py").write_text("pass")
+        (pkg / "drop.py").write_text("pass")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (tmp_path / "keep.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/keep.py", "pkg/src/keep.py"}
+
+    def test_nested_dir_negation_does_not_reinclude_files_under_a_root_file_rule(
+        self, tmp_path: Path
+    ) -> None:
+        # `!src/` matches the directory only. Git still applies the root `*.py`
+        # to the files inside it, so `git status` ignores pkg/src/a.py.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        (tmp_path / "pkg" / "src").mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text("!src/\n")
+        (tmp_path / "pkg" / "src" / "a.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "a.md").write_text("# a")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert "pkg/src/a.py" not in paths
+        assert "pkg/src/a.md" in paths
+
+    def test_nested_negation_cannot_reach_into_a_dir_a_root_rule_excludes(
+        self, tmp_path: Path
+    ) -> None:
+        # Git never descends into an excluded directory, so `!out.py` on the
+        # file cannot bring back pkg/src/gen/out.py, tracked sibling or not.
+        (tmp_path / ".gitignore").write_text("gen/\n")
+        (tmp_path / "pkg" / "src" / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / "src" / ".gitignore").write_text("!out.py\n")
+        (tmp_path / "pkg" / "src" / "gen" / "out.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "main.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/main.py"}
+
+    def test_nested_negation_cannot_reach_into_a_kept_ignored_dir(self, tmp_path: Path) -> None:
+        # The same layout with a tracked file in gen/: the directory is walked
+        # for it, but git still ignores the untracked out.py beside it.
+        (tmp_path / ".gitignore").write_text("gen/\n")
+        (tmp_path / "pkg" / "src" / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / "src" / ".gitignore").write_text("!out.py\n")
+        (tmp_path / "pkg" / "src" / "gen" / "out.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "gen" / "tracked.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "main.py").write_text("pass")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pkg/src/gen/tracked.py", "pkg/src/main.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/gen/tracked.py", "pkg/src/main.py"}
+
+    def test_deeper_negation_cannot_reach_into_a_kept_dir_a_shallower_nested_rule_excludes(
+        self, tmp_path: Path
+    ) -> None:
+        # pkg/.gitignore excludes gen/; pkg/src/.gitignore's `!out.py` is
+        # deeper but cannot re-include a file whose directory is excluded.
+        src = tmp_path / "pkg" / "src"
+        (src / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text("gen/\n")
+        (src / ".gitignore").write_text("!out.py\n")
+        (src / "gen" / "out.py").write_text("pass")
+        (src / "gen" / "tracked.py").write_text("pass")
+        (src / "main.py").write_text("pass")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pkg/src/gen/tracked.py", "pkg/src/main.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/gen/tracked.py", "pkg/src/main.py"}
 
     def test_nested_gitignore_and_repowise_ignore_merge(self, tmp_path: Path) -> None:
         pkg = tmp_path / "pkg"
@@ -1652,8 +1804,8 @@ class TestEntryPointFlag:
         infos = self._structure_files(
             tmp_path,
             {
-                "cmd/daemon/daemon.go": "package main\n\nfunc main() {}\n",
-                "cmd/tool/tool.go": "package main\n" + filler + "func main() {\n}\n",
+                "cmd/daemon/daemon.go": "package main\n\nfunc main() { run() }\n",
+                "cmd/tool/tool.go": "package main\n" + filler + "func main() {\n\trun()\n}\n",
                 "cmd/daemon/flags.go": "package main\n\nvar debug bool\n",
                 "ipn/server.go": "package ipn\n\nfunc Serve() {}\n",
                 "crates/api/src/lib.rs": "pub fn f() {}\n",
@@ -1714,7 +1866,7 @@ class TestEntryPointFlag:
         # disagreed both ways. Union: neither side loses one it had.
         files = {
             "src/bootstrap.rb": "puts 1",  # ranking-only stem, now flagged
-            "src/cli.go": "package main\n\nfunc main() {}\n",
+            "src/cli.go": "package main\n\nfunc main() { run() }\n",
             "src/entry.ts": "export const x = 1;",
             "run.py": "print('x')",  # flag-only stems must survive
             "start.js": "console.log(1);",
@@ -1872,6 +2024,24 @@ class TestUnknownLanguageFileRecording:
 
         assert traverser.stats.skipped_unknown_language == 2
         assert traverser.stats.unknown_language_files == []
+
+    def test_records_every_template_ahead_of_a_full_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A repo full of .xml fills the capped list; its templates still count.
+        monkeypatch.setattr(traverser_mod, "_MAX_UNKNOWN_LANGUAGE_PATHS", 1)
+        for name in ("a.xml", "b.xml", "login.ftl", "cart.html.erb", "nav.hbs"):
+            (tmp_path / name).write_text("text\n")
+        traverser = FileTraverser(tmp_path)
+        assert list(traverser.traverse()) == []
+
+        unread = traverser.stats.unindexed_source_files()
+        assert unread[:3] == [
+            ("cart.html.erb", "template"),
+            ("login.ftl", "template"),
+            ("nav.hbs", "template"),
+        ]
+        assert len(unread) == 4
 
     def test_stays_off_the_size_skip_list(self, tmp_path: Path) -> None:
         # The two lists are separate so unparsed docs never crowd the

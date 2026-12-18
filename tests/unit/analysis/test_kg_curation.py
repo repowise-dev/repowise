@@ -75,6 +75,7 @@ def _make_graph_builder(
 
     builder = MagicMock()
     builder.graph.return_value = g
+    builder.file_subgraph.return_value = g
     builder.pagerank.return_value = pagerank
     builder.betweenness_centrality.return_value = betweenness or {}
     builder.community_detection.return_value = communities
@@ -522,10 +523,13 @@ class TestCuratedTour:
                 continue  # overview maps to a layer only when a README exists
             assert step["layer_id"] in ids
 
-    def test_covers_most_layers(self, large_repo):
+    def test_covers_the_layers_the_walk_reaches(self, large_repo):
+        # The chain runs forward from the CLI, so the API, Data and Utility
+        # layers get a face; Service and UI sit before it, out of reach.
         kg = _curate(large_repo, enabled=True)
         covered = {s["layer_id"] for s in kg.tour if s["kind"] != "overview"}
-        assert len(covered) / len(_layer_ids(kg)) >= 0.90
+        assert {"layer:cli", "layer:api", "layer:data", "layer:utility"} <= covered
+        assert not {"layer:service", "layer:ui"} & covered
 
     def test_orders_are_contiguous(self, large_repo):
         kg = _curate(large_repo, enabled=True)
@@ -576,7 +580,7 @@ class TestCuratedTour:
             if s["kind"] == "code" and s["layer_id"] != "layer:test"
         )
         assert kg.tour.index(test_steps[0]) > last_runtime
-        assert "verified" in test_steps[0]["reason"]
+        assert test_steps[0]["target_path"] == "tests"
 
     def test_no_stack_position_claims(self, flow_repo, large_repo):
         # Reasons state evidence, never sort position ("Top of the stack"
@@ -659,6 +663,83 @@ class TestCuratedTour:
         assert len(barrel_steps) <= 1, [s["target_path"] for s in kg.tour]
         # Demoting the barrels did not empty the walk of real code.
         assert any(s["target_path"] in code for s in kg.tour)
+
+
+class TestTourEntriesAndFaces:
+    def test_an_entry_named_library_file_never_opens_the_tour(self):
+        # litestream regression: the root package's server.go (an optional
+        # HTTP server, not a program start) opened the tour on its name alone.
+        repo = build_repo(
+            ["cmd/app/main.go", "server.go", "db.go", "replica.go"],
+            entries={"cmd/app/main.go"},
+            edges=[
+                ("cmd/app/main.go", "server.go"),
+                ("cmd/app/main.go", "db.go"),
+                ("db.go", "replica.go"),
+            ],
+            pagerank={"server.go": 0.1, "db.go": 0.5, "replica.go": 0.3},
+        )
+        kg = _curate(repo, enabled=True)
+        code = [s for s in kg.tour if s["kind"] == "code" and s["layer_id"] != "layer:test"]
+        assert code[0]["target_path"] == "cmd/app/main.go"
+        entries = [s["target_path"] for s in code if "entry point —" in s["reason"]]
+        assert entries == ["cmd/app/main.go"]
+        # Ranked by centrality once it is not an entry, not lifted by its name.
+        order = [s["target_path"] for s in code]
+        assert order.index("db.go") < order.index("server.go")
+
+    def test_a_second_entry_opens_the_tour_only_when_it_leads_somewhere_new(self):
+        # A hook over the same core adds nothing; the web app beside the CLI does.
+        core = [f"src/core/m{i}.py" for i in range(10)]
+        web = [f"web/src/v{i}.ts" for i in range(4)]
+        repo = build_repo(
+            ["src/cli/main.py", "src/cli/hook.py", "web/src/app.ts", *core, *web],
+            entries={"src/cli/main.py", "src/cli/hook.py", "web/src/app.ts"},
+            edges=[
+                *(("src/cli/main.py", m) for m in core),
+                *(("src/cli/hook.py", m) for m in core[:3]),
+                *(("web/src/app.ts", v) for v in web),
+            ],
+        )
+        kg = _curate(repo, enabled=True)
+        entries = [s["target_path"] for s in kg.tour if "entry point —" in s["reason"]]
+        assert entries == ["src/cli/main.py", "web/src/app.ts"]
+
+    def test_an_entry_that_reaches_nothing_ranks_last_and_never_opens_the_tour(self):
+        # pino regression: bin.js only prints that the CLI moved and exits.
+        repo = build_repo(
+            ["bin.js", "pino.js", "lib/levels.js", "lib/tools.js"],
+            entries={"bin.js", "pino.js"},
+            edges=[("pino.js", "lib/levels.js"), ("pino.js", "lib/tools.js")],
+            pagerank={"bin.js": 0.9},
+        )
+        kg = _curate(repo, enabled=True)
+        assert kg.project["entry_points"] == ["pino.js", "bin.js"]
+        entries = [s["target_path"] for s in kg.tour if "entry point —" in s["reason"]]
+        assert entries == ["pino.js"]
+
+    def test_a_layer_face_is_where_the_walk_enters_it_not_its_most_used_file(self):
+        # repowise regression: a widely imported leaf stood for its layer.
+        cmds = [f"src/cli/cmd{i}.py" for i in range(12)]
+        repo = build_repo(
+            ["src/cli/main.py", *cmds, "src/models/store.py", "src/models/base.py"],
+            entries={"src/cli/main.py"},
+            edges=[
+                *(("src/cli/main.py", c) for c in cmds),
+                ("src/cli/main.py", "src/models/store.py"),
+                ("src/models/store.py", "src/models/base.py"),
+                *((c, "src/models/base.py") for c in cmds[1:]),
+            ],
+            pagerank={
+                **dict.fromkeys(cmds, 0.05),
+                "src/models/base.py": 0.9,
+                "src/models/store.py": 0.01,
+            },
+        )
+        kg = _curate(repo, enabled=True)
+        (face,) = [s for s in kg.tour if s["layer_id"] == "layer:data"]
+        assert face["target_path"] == "src/models/store.py"
+        assert face["reason"] == "Where the walk reaches the Data layer, 1 import from where it starts."
 
 
 class TestEntryPointFallback:
@@ -812,136 +893,76 @@ class TestSummaryFloorDeferral:
 
 
 # ---------------------------------------------------------------------------
-# Closing-stop selection (suite anchors, descriptors, polyglot)
+# The test-suite stop: where the tests live, never one test file
 # ---------------------------------------------------------------------------
 
 
-def _closing_stops(kg) -> list[dict]:
-    return [s for s in kg.tour if "test suite" in s["reason"]]
+def _test_stop(kg) -> dict:
+    (stop,) = [s for s in kg.tour if s["layer_id"] == "layer:test"]
+    return stop
 
 
-class TestClosingStopParity:
-    def test_descriptor_never_faces_the_suite(self):
-        # gson regression: a shallow JPMS module-info.java sits in the Test
-        # layer; the closing stop must face a real camel test instead.
-        repo = build_repo(
-            [
-                "src/main/java/com/x/App.java",
-                "src/main/java/com/x/Core.java",
-                "jpms/src/test/java/module-info.java",
-                "src/test/java/com/x/core/AppTest.java",
-            ],
-            entries={"src/main/java/com/x/App.java"},
-            edges=[("src/main/java/com/x/App.java", "src/main/java/com/x/Core.java")],
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "src/test/java/com/x/core/AppTest.java"
-
-    def test_fixture_file_never_faces_the_suite(self):
-        # gson regression: same-package edges gave the test tree's
-        # ParameterizedTypeFixtures.java the highest pagerank — but a
-        # fixtures file holds test data, it doesn't verify behavior.
-        repo = build_repo(
-            [
-                "src/main/java/com/x/App.java",
-                "src/main/java/com/x/Core.java",
-                "src/test/java/com/x/TypeFixtures.java",
-                "src/test/java/com/x/CoreTest.java",
-            ],
-            entries={"src/main/java/com/x/App.java"},
-            edges=[
-                ("src/main/java/com/x/App.java", "src/main/java/com/x/Core.java"),
-                # Tests lean on the fixture file — its rank dwarfs the test's.
-                ("src/test/java/com/x/CoreTest.java", "src/test/java/com/x/TypeFixtures.java"),
-            ],
-            pagerank={"src/test/java/com/x/TypeFixtures.java": 0.9},
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "src/test/java/com/x/CoreTest.java"
-
-    def test_fixture_convention_does_not_leak_to_other_languages(self):
-        # The Fixture/Fixtures camel rule is declared by java — a python
-        # file with the same shape stays an eligible suite face.
+class TestTestSuiteStop:
+    def test_points_at_the_test_folder_not_a_file(self):
+        # pino/datasette regression: one test file (basic.test.js, conftest.py)
+        # was presented as "the test suite".
         repo = build_repo(
             [
                 "src/app.py",
                 "src/core.py",
-                "tests/DataFixtures.py",
-            ],
-            entries={"src/app.py"},
-            edges=[("src/app.py", "src/core.py")],
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "tests/DataFixtures.py"
-
-    def test_ruby_suite_anchor_wins(self):
-        repo = build_repo(
-            [
-                "lib/app.rb",
-                "lib/core.rb",
-                "test/test_helper.rb",
-                "test/app_test.rb",
-            ],
-            entries={"lib/app.rb"},
-            edges=[("lib/app.rb", "lib/core.rb")],
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "test/test_helper.rb"
-
-    def test_runner_face_preserved_without_anchor(self):
-        # django-style: no conftest, the suite runner is the shallowest
-        # dominant-language file — it must keep facing the suite.
-        repo = build_repo(
-            [
-                "src/app.py",
-                "src/core.py",
-                "tests/runtests.py",
-                "tests/test_deep/test_one.py",
-            ],
-            entries={"src/app.py"},
-            edges=[("src/app.py", "src/core.py")],
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "tests/runtests.py"
-
-    def test_polyglot_closing_reason_mentions_other_suites(self):
-        # 6 python + 4 ts code files (40% ts) with a ts test tree: the stop
-        # faces the python suite but names the TypeScript one.
-        repo = build_repo(
-            [
-                "src/a.py", "src/b.py", "src/c.py", "src/d.py", "src/e.py", "src/f.py",
-                "web/x.ts", "web/y.ts", "web/z.ts", "web/w.ts",
                 "tests/conftest.py",
-                "web/__tests__/x.test.ts",
+                "tests/test_app.py",
+                "tests/unit/test_core.py",
+                "tests/fixtures/data.py",
             ],
-            entries={"src/a.py"},
-            edges=[("src/a.py", "src/b.py")],
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "tests/conftest.py"
-        assert "TypeScript test suite lives alongside it" in closing[0]["reason"]
-
-    def test_monoglot_reason_unchanged(self):
-        repo = build_repo(
-            ["src/app.py", "src/core.py", "tests/conftest.py"],
             entries={"src/app.py"},
             edges=[("src/app.py", "src/core.py")],
         )
+        stop = _test_stop(_curate(repo, enabled=True))
+        assert stop["target_path"] == "tests"
+        assert stop["page_type"] == "module_page"
+        assert stop["reason"] == "The test suite: all 4 test files sit under tests/."
+
+    def test_largest_test_tree_wins_and_the_rest_are_counted(self):
+        # jbang shape: unit tests in src/test, integration tests in src/it.
+        repo = build_repo(
+            [
+                "src/main/java/x/App.java",
+                "src/main/java/x/Core.java",
+                "src/main/java/x/Util.java",
+                "src/test/java/x/AppTest.java",
+                "src/test/java/x/CoreTest.java",
+                "src/test/java/x/UtilTest.java",
+                "src/it/java/x/AppIT.java",
+            ],
+            entries={"src/main/java/x/App.java"},
+        )
+        stop = _test_stop(_curate(repo, enabled=True))
+        assert stop["target_path"] == "src/test"
+        assert "holds 3 of the 4 test files; the rest sit in 1 other folder" in stop["reason"]
+
+    def test_tests_beside_the_code_name_the_folder_holding_most(self):
+        # Go keeps tests next to the code: no folder is a test tree.
+        repo = build_repo(
+            [
+                "db.go",
+                "db_test.go",
+                "replica.go",
+                "replica_test.go",
+                "s3/client.go",
+                "s3/client_test.go",
+            ],
+            entries={"db.go"},
+        )
+        stop = _test_stop(_curate(repo, enabled=True))
+        assert stop["target_path"] == "."
+        assert stop["reason"].startswith("The test suite sits beside the code it verifies:")
+        assert "the repository root holds the most test files (2 of 3)" in stop["reason"]
+
+    def test_no_tests_no_stop(self):
+        repo = build_repo(["src/app.py", "src/core.py"], entries={"src/app.py"})
         kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert closing[0]["reason"] == "The test suite — how the system's behavior is verified."
+        assert not [s for s in kg.tour if s["layer_id"] == "layer:test"]
 
 
 class TestNonInfraCodeTyping:
@@ -1090,72 +1111,6 @@ class TestHonestDegradation:
         assert kg.project["graph_mode"] == "flow"
 
 
-class TestClosingStopHarnessExclusion:
-    def test_shared_harness_never_faces_the_suite(self):
-        # okio/Alamofire/scopt regression: the base class or helper every
-        # test imports (AbstractFileSystemTest, BaseTestCase, SpecUtil)
-        # carries the suite's highest pagerank — but it is what the suite
-        # runs ON, not where tests start.
-        repo = build_repo(
-            [
-                "src/app.py",
-                "src/core.py",
-                "tests/harness.py",
-                "tests/test_one.py",
-                "tests/test_two.py",
-            ],
-            entries={"src/app.py"},
-            edges=[
-                ("src/app.py", "src/core.py"),
-                ("tests/test_one.py", "tests/harness.py"),
-                ("tests/test_two.py", "tests/harness.py"),
-            ],
-            pagerank={"tests/harness.py": 0.9},
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] in ("tests/test_one.py", "tests/test_two.py")
-
-    def test_single_importer_helper_excluded(self):
-        # okio's CipherFactory.kt: even ONE test-file importer marks a
-        # helper — leaf tests import helpers, nothing imports leaf tests.
-        repo = build_repo(
-            [
-                "src/app.py",
-                "tests/util.py",
-                "tests/test_one.py",
-            ],
-            entries={"src/app.py"},
-            edges=[("tests/test_one.py", "tests/util.py")],
-            pagerank={"tests/util.py": 0.9},
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "tests/test_one.py"
-
-    def test_test_project_dir_wins_over_shared_helpers(self):
-        # Polly regression: test/Shared/TestCancellation.cs is shallower
-        # than the .Specs project files, but the declared test-project
-        # convention (.Tests/.Specs) is where the suite lives.
-        repo = build_repo(
-            [
-                "src/Core/App.cs",
-                "src/Core/Core.cs",
-                "test/Shared/TestCancellation.cs",
-                "test/Acme.Specs/RetrySpecs.cs",
-            ],
-            entries={"src/Core/App.cs"},
-            edges=[("src/Core/App.cs", "src/Core/Core.cs")],
-            pagerank={"test/Shared/TestCancellation.cs": 0.9},
-        )
-        kg = _curate(repo, enabled=True)
-        closing = _closing_stops(kg)
-        assert len(closing) == 1
-        assert closing[0]["target_path"] == "test/Acme.Specs/RetrySpecs.cs"
-
-
 class TestSupportDirExclusion:
     def test_doc_site_entries_never_surface(self):
         # libuv/Polly regression: docs/code/*/main.c snippets and docfx
@@ -1202,16 +1157,6 @@ class TestFanoutCollapse:
             edge_type="imports", imported_names=["Harness"],
         )
         return SimpleNamespace(graph=lambda: g)
-
-    def test_fanout_groups_excluded_from_pairs(self):
-        from repowise.core.analysis.kg_curation import _import_pairs_excluding_fanout
-
-        pairs = set(_import_pairs_excluding_fanout(self._gb()))
-        # chi regression: a package fan-out is not evidence that each
-        # sibling file is individually referenced.
-        assert ("tests/test_x.py", "pkg/a.py") not in pairs
-        assert ("tests/test_x.py", "tests/harness.py") in pairs
-        assert ("tests/test_y.py", "tests/harness.py") in pairs
 
     def test_anchor_rank_counts_relationships_not_edges(self):
         from repowise.core.analysis.kg_curation import _anchor_fanout_rank

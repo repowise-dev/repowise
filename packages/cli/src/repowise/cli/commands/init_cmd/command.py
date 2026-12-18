@@ -165,9 +165,12 @@ def _check_folder_coverage(
     "--embedder",
     "embedder_name",
     default=None,
-    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock"]),
+    type=click.Choice(
+        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "litellm", "mock"]
+    ),
     help=(
-        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | mock "
+        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | "
+        "litellm | mock "
         "(default: auto-detect)."
     ),
 )
@@ -323,8 +326,9 @@ def _check_folder_coverage(
         "(`hooks.search_digest`); re-reading an unchanged, unedited file comes "
         "back as a pointer to the earlier read (`hooks.read_reread`). One "
         "consent, and this flag decides all four without a prompt. Default: "
-        "on. Interactive runs ask; --yes and non-interactive runs install it "
-        "and print how to turn it off. A repo that opted out stays off, and "
+        "on. Interactive runs ask; --yes installs it and prints how to turn it "
+        "off; a run with no terminal installs nothing user-level unless this "
+        "flag or --yes is passed. A repo that opted out stays off, and "
         "--no-editor-setup installs nothing. In workspace mode the verdict "
         "applies to every selected repo."
     ),
@@ -357,7 +361,8 @@ def _check_folder_coverage(
         ".repowise/ is touched, and 'repowise agents print-config <agent>' prints the config "
         "to connect a client by hand. REPOWISE_SKIP_EDITOR_SETUP=1 does the "
         "same thing for CI and sandboxes, and wins: with it set, --editor-setup "
-        "does not turn setup back on."
+        "does not turn setup back on. A run with no terminal writes the "
+        "user-level half only with --yes."
     ),
 )
 @click.option(
@@ -525,8 +530,8 @@ def _check_folder_coverage(
         "and one short line per step anywhere else. 'json' writes one JSON event "
         "per line to stdout (stages, steps, warnings) and ends with a summary "
         "line: status, mode, restart_required, restart_hosts, spend, warnings, "
-        "files_written, next commands, long_running, first_prompt, mcp_tools "
-        "and connect. Human text goes "
+        "files_written, next commands, long_running, first_prompt, mcp_tools, "
+        "connect and onboarding. Human text goes "
         "to stderr."
     ),
 )

@@ -16,13 +16,14 @@ have one, so a new rule is a visible gap rather than a silent placeholder.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from repowise.core.analysis.actions.rules._text import code, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
-from repowise.core.analysis.health.fix_first.text import basename
+from repowise.core.analysis.health.fix_first.text import basename, imports_it
 from repowise.core.analysis.health.grading import format_score
 from repowise.core.analysis.security.paths import is_provider_key
 
@@ -132,10 +133,11 @@ def _perf(item: Item) -> str:
     return " ".join([head, *tail])
 
 
-#: Fix-first counts quoted after the title: the fact's label, and the noun it counts.
+#: Fix-first counts quoted after the title: the fact's label, and how a count reads.
+#: An item is a function or class, so importers count its file's.
 _FIX_FACTS = (
-    ("files that import its file", "file", " import{s} it"),
-    ("changes in 90 days", "change", " in 90 days"),
+    ("files that import its file", lambda n: imports_it(n, function=True)),
+    ("changes in 90 days", lambda n: f"{plural(n, 'change')} in 90 days"),
 )
 
 
@@ -156,10 +158,10 @@ def _fix(item: Item) -> str:
         size = str(facts["size"])
         # A title that already states the size keeps only the finding's name.
         detail.append(str(facts["finding"]) + ("" if size.split(",")[0] in head else f", {size}"))
-    for key, noun, tail in _FIX_FACTS:
+    for key, reads in _FIX_FACTS:
         n = _count(facts.get(key))
         if n:
-            detail.append(plural(n, noun) + tail.format(s="" if n != 1 else "s"))
+            detail.append(reads(n))
     if detail:
         parts.append("; ".join(detail) + ".")
     return " ".join(parts)
@@ -168,10 +170,11 @@ def _fix(item: Item) -> str:
 def _lowest(item: Item) -> str:
     f = item.title_facts
     lines = f" over {plural(int(f['nloc']), 'line')}" if f.get("nloc") else ""
-    return (
-        f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files. "
-        "Open its health page for the findings behind the score."
-    )
+    head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
+    if not item.locations:
+        return head
+    command = code(f"repowise health --file {shlex.quote(item.locations[0].path)}")
+    return f"{head} {command} lists the findings behind the score."
 
 
 def _file_name(item: Item) -> str | None:
@@ -257,8 +260,9 @@ def _vendored(item: Item) -> str:
 def _bus_factor(item: Item) -> str:
     f = item.title_facts
     return (
-        f"{_num(f.get('bus_factor_1'))} of {plural(int(f.get('components') or 0), 'component')} "
-        "rest on one person. Pair a second reviewer on them."
+        f"In {_num(f.get('bus_factor_1'))} of "
+        f"{plural(int(f.get('components') or 0), 'component')}, one person is the primary "
+        "owner of over half the owned files. Pair a second reviewer on them."
     )
 
 
@@ -453,11 +457,14 @@ def _ownership_intro(block: SectionBlock) -> str:
     n = int(block.facts.get("components") or 0)
     single = sum(int(i.title_facts.get("bus_factor_1") or 0) for i in block.items)
     if not single:
-        return f"No component of {_num(n)} rests on one person. Owners are counted, never named."
-    rest = "rests" if single == 1 else "rest"
+        return (
+            f"In none of {plural(n, 'component')} is one person the primary owner of over "
+            "half the owned files. Owners are counted, never named."
+        )
     return (
-        f"{_num(single)} of {plural(n, 'component')} {rest} on one person: a standing risk "
-        "to plan around, not a task to finish. Owners are counted, never named."
+        f"In {_num(single)} of {plural(n, 'component')}, one person is the primary owner of "
+        "over half the owned files: a standing risk to plan around, not a task to finish. Owners "
+        "are counted, never named."
     )
 
 

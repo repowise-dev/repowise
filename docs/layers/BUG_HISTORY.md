@@ -1,7 +1,8 @@
 # Bug-fix history
 
-Repowise records which files and which functions have been fixed, how
-recently, and how often. You get a per-file fix count over a trailing 180-day
+Use bug-fix history to see which files and functions keep breaking before you
+edit them. Repowise records which files and which functions have been fixed,
+how recently, and how often. You get a per-file fix count over a trailing 180-day
 window, a per-symbol breakdown, a decayed **bug magnet** flag, and the age of
 the most recent fix.
 
@@ -58,8 +59,8 @@ A commit whose subject matches the fix keywords (`fix`, `bug`, `patch`,
 `resolves`, `closes #N`, `fixes #N`, and none of `docs`, `typo`, `bump`,
 `deps`, `chore`, `lint`, `format`, `style`) is a candidate. So is a commit an
 [issue source](../reference/PLUGINS_REFERENCE.md#writing-an-issue-source) links to a `bug`
-or `incident` issue, whatever its subject says; `get_context` then quotes the
-issue in `fix_history.linked_issues`. Its `-U0` diff is then classified, and
+or `incident` issue, whatever its subject says, and `get_context` then quotes
+the issue in `fix_history.linked_issues`. Its `-U0` diff is then classified, and
 only `code_fix` counts:
 
 | Shape | Counted | Example |
@@ -71,10 +72,9 @@ only `code_fix` counts:
 | `comment_only` | no | code files touched, but only comments or docstrings changed |
 | `empty` | no | merge commits and no-op diffs |
 
-The comment-only rule is line level: a commit that rewords a docstring in a
+The comment-only rule is line level, so a commit that rewords a docstring in a
 `.py` file is not a bug fix. Both the filtered count (`prior_defect_count`)
-and the raw keyword count (`prior_defect_raw_count`) are stored, so the
-difference stays inspectable.
+and the raw keyword count (`prior_defect_raw_count`) are stored.
 
 ### The bug magnet flag
 
@@ -88,8 +88,8 @@ bug_magnet = mass >= 3.0
 Only a same-day fix is worth a full 1.0, so three fixes spread over a couple of
 weeks land near 2.9 and do not flag. In practice the flag needs four recent
 fixes, or three very recent ones. It is meant to interrupt someone mid-edit, so
-it is kept rare. The rollup is recomputed for the whole repo on every index and
-update, because decay ages it even when nothing in the file changes.
+it is kept rare. Decay ages it on every index and update, even when nothing in
+the file changes.
 
 ### Recency is part of the claim
 
@@ -149,7 +149,7 @@ never more. To turn hooks off, see [HOOKS.md](../agent/HOOKS.md).
   reads as clean.
 - **Per-symbol counts drift on old fixes**, because symbol spans come from the
   current tree.
-- **In a workspace**, the hook's lookup does not filter by repository; where
+- **In a workspace**, the hook's lookup does not filter by repository. Where
   member repos lack their own `.repowise`, it falls silent.
 - **The hook notice's effect on agent behaviour is unmeasured.**
 
@@ -163,7 +163,7 @@ on the health score are in
 
 - **Agent hook**: the pre-edit notice, in both the Claude Code and Codex hook
   paths.
-- **MCP**: `defect_profile` on `get_risk`; `fix_history.overlap` on
+- **MCP**: `defect_profile` on `get_risk`, and `fix_history.overlap` on
   `get_change_risk`.
 - **CLI**: `repowise risk --target FILE`.
 - **Dashboard**: the health drawer's collapsed **Bug history** section

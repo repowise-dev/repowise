@@ -61,7 +61,7 @@ from ..pytest_roots import (
     pytest_options,
     pytest_roots,
 )
-from ..support_paths import is_doc_or_config_path
+from ..support_paths import TEMPLATE_EXTENSIONS, is_doc_or_config_path
 from ..test_paths import is_test_related_path
 from .cobol.source import is_cobol_dclgen
 from .languages.registry import REGISTRY as _LANG_REGISTRY
@@ -115,7 +115,7 @@ class SkippedSourceFile(NamedTuple):
 
 
 class _DirIgnore(NamedTuple):
-    """One directory's nested ignore rules, matched against a child's name.
+    """One directory's nested ignore rules.
 
     Kept apart because they differ in authority: git never ignores a tracked
     file, so a ``.gitignore`` rule yields to the tracked set while a
@@ -202,6 +202,13 @@ class TraversalStats:
     workers would name a different subset on every run.
     """
 
+    template_files: list[str] = field(default_factory=list)
+    """Page and text templates no grammar reads (``_TEMPLATE_EXTENSIONS``).
+
+    Uncapped, for the reason ``generated_files`` is, and kept out of the capped
+    list above, which a repo full of ``.xml`` or ``.properties`` fills.
+    """
+
     def unindexed_source_files(self) -> list[tuple[str, str]]:
         """``(path, reason)`` for each dropped file the dead-code analyzer reads.
 
@@ -209,9 +216,11 @@ class TraversalStats:
         never read" (#1237). Generated files count too: they are skipped for
         being generated, not for naming nothing, so a header function called
         only from a jnigen ``.c`` is used. Sorted, so a read budget that runs
-        out skips the same files every run.
+        out skips the same files every run. Templates come first, so that
+        budget never runs out before them.
         """
         return [
+            *((path, TEMPLATE_REASON) for path in sorted(self.template_files)),
             *(
                 (s.path, s.reason)
                 for s in sorted(
@@ -227,6 +236,9 @@ log = structlog.get_logger(__name__)
 
 #: The root/per-directory ignore file, gitignore syntax.
 REPOWISE_IGNORE_FILENAME = ".repowiseIgnore"
+
+#: The :meth:`TraversalStats.unindexed_source_files` reason of a template.
+TEMPLATE_REASON = "template"
 
 #: Cap on the nested-repo names retained in :class:`TraversalStats`.
 _MAX_NESTED_REPO_PATHS = 50
@@ -250,8 +262,40 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".rst",
         ".topic",
         ".xml",
+        ".tld",  # a JSP tag library names its tag classes
     }
 )
+
+#: Page and text templates no grammar reads. One names the scripts, exports and
+#: classes it uses (``import { start } from "${url}/js/login.js"``), so it is
+#: reference-bearing too. HTML, Razor, PHP and Vue have language specs and are
+#: read as source.
+_TEMPLATE_EXTENSIONS: frozenset[str] = TEMPLATE_EXTENSIONS | {
+    ".eex",
+    ".erb",
+    ".ftl",
+    ".ftlh",
+    ".gohtml",
+    ".gsp",
+    ".haml",
+    ".handlebars",
+    ".heex",
+    ".jade",
+    ".jelly",
+    ".jsp",
+    ".jspf",
+    ".jspx",
+    ".jte",
+    ".leex",
+    ".liquid",
+    ".phtml",
+    ".pug",
+    ".slim",
+    ".tag",
+    ".twig",
+    ".vm",
+    ".xhtml",  # Jakarta Faces (Facelets) pages
+}
 
 # ---------------------------------------------------------------------------
 # Blocklists
@@ -480,16 +524,12 @@ class FileTraverser:
         self.max_file_size_bytes = max_file_size_kb * 1024
         self._extra_ignore_filename = extra_ignore_filename
         self._gitignore = load_gitignore_spec(self.repo_root)
-        self._extra_ignore = load_extra_ignore_spec(self.repo_root, extra_ignore_filename)
+        # Read once: the root file's lines feed both the spec and its re-includes.
+        root_ignore_lines = repowise_ignore_lines(self.repo_root, extra_ignore_filename)
+        self._extra_ignore = _compile_gitignore(root_ignore_lines)
         self._blocked_patterns = _BLOCKED_FILENAME_SPEC
         patterns = extra_exclude_patterns or []
         self._extra_exclude = _compile_gitignore(patterns)
-        root_ignore_lines: list[str] = []
-        root_ignore_file = self.repo_root / extra_ignore_filename
-        if root_ignore_file.exists():
-            root_ignore_lines = root_ignore_file.read_text(
-                encoding="utf-8", errors="ignore"
-            ).splitlines()
         self._reincluded_patterns: tuple[re.Pattern[str], ...] = _compile_reincluded_patterns(
             (*root_ignore_lines, *patterns)
         )
@@ -508,6 +548,9 @@ class FileTraverser:
         # rule is matched against the child name alone, so without this the
         # untracked files beside a tracked `.gitkeep` would slip in.
         self._ignored_tracked_dirs: set[str] = set()
+        # Per path component, so a deep tree judges each directory once.
+        self._gitignore_level_cache: dict[tuple[str, bool], str | None] = {}
+        self._gitignore_chain_cache: dict[tuple[str, ...], tuple[tuple[int, pathspec.PathSpec], ...]] = {}
         # Parsed even when submodules are included: the set exempts them from
         # the nested-repo skip, since an initialized submodule has a `.git` file.
         submodules = _parse_gitmodules(self.repo_root)
@@ -731,9 +774,10 @@ class FileTraverser:
     def _get_dir_ignore(self, dirpath: Path) -> _DirIgnore:
         """Return the per-directory ignore specs, loading and caching on first access.
 
-        The directory's nested ``.gitignore`` and ``.repowiseIgnore``, as git
-        applies a ``.gitignore`` to its own directory. Patterns are matched
-        against the immediate child name.
+        The directory's nested ``.gitignore`` and ``.repowiseIgnore``. The
+        ``.gitignore`` applies to every path below the directory, as in git
+        (see :meth:`_gitignore_excluded_by`); ``.repowiseIgnore`` patterns are
+        matched against the immediate child name.
 
         Read outside the lock and written under it, like
         :meth:`_console_script_tables`, since the callers are per-path workers.
@@ -798,8 +842,60 @@ class FileTraverser:
             return True
         if dir_ignore is not None and dir_ignore.extra.match_file(dir_slash):
             return True
-        nested = dir_ignore is not None and dir_ignore.gitignore.match_file(dir_slash)
-        return self._dir_gitignored(rel_str, nested)
+        # A root rule that names the directory prunes it even if a nested ``!``
+        # re-includes it, as before: git would list the files, the index keeps
+        # them out (pinned by TestTrackedFilesNeverGitignored).
+        by_level = self._gitignore_excluded_by(Path(rel_str), is_dir=True)
+        excluded = by_level is not None or self._gitignore.match_file(rel_str + "/")
+        return self._dir_gitignored(rel_str, excluded)
+
+    def _gitignore_excluded_by(self, rel_path: Path, *, is_dir: bool = False) -> str | None:
+        """Which ``.gitignore`` level excludes *rel_path*, as git decides it.
+
+        ``"nested"`` or ``"root"`` for the level whose rule excluded the path
+        or the first of its ancestor directories that is excluded; ``None``
+        when git would not ignore it. Git applies a directory's ``.gitignore``
+        to everything below it, each pattern relative to that directory, and
+        the deepest file with a matching rule decides, so ``pkg/.gitignore``
+        holding ``gen/`` reaches ``pkg/src/gen`` and a ``!`` rule nearer the
+        path overrides one further up. Each path component is judged on its
+        own, from the top: git never descends into an excluded directory, so
+        a ``!`` rule that matches only a file cannot re-include it, and a
+        ``!src/`` rule matches the directory, not the files below it.
+        """
+        parts = rel_path.parts
+        for end in range(1, len(parts) + 1):
+            as_dir = is_dir or end < len(parts)
+            prefix = "/".join(parts[:end])
+            key = (prefix, as_dir)
+            if key not in self._gitignore_level_cache:
+                self._gitignore_level_cache[key] = self._gitignore_level(parts, end, as_dir)
+            if (level := self._gitignore_level_cache[key]) is not None:
+                return level
+        return None
+
+    def _gitignore_level(self, parts: tuple[str, ...], end: int, as_dir: bool) -> str | None:
+        """The level that excludes ``parts[:end]`` itself, deepest file first."""
+        suffix = "/" if as_dir else ""
+        for depth, spec in self._gitignore_chain(parts[: end - 1]):
+            include = _own_gitignore_verdict(spec, "/".join(parts[depth:end]) + suffix)
+            if include is not None:
+                return "nested" if include else None
+        include = _own_gitignore_verdict(self._gitignore, "/".join(parts[:end]) + suffix)
+        return "root" if include else None
+
+    def _gitignore_chain(self, parts: tuple[str, ...]) -> tuple[tuple[int, pathspec.PathSpec], ...]:
+        """The nested ``.gitignore`` files with rules from *parts* up, deepest first, with their depth."""
+        if not parts:
+            return ()
+        chain = self._gitignore_chain_cache.get(parts)
+        if chain is None:
+            chain = self._gitignore_chain(parts[:-1])
+            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts)).gitignore
+            if spec.patterns:
+                chain = ((len(parts), spec), *chain)
+            self._gitignore_chain_cache[parts] = chain
+        return chain
 
     def _should_skip_dir(
         self,
@@ -819,13 +915,9 @@ class FileTraverser:
             return self._in_blocked_dir(rel_str, dir_ignore)
         return False
 
-    def _dir_gitignored(self, rel_str: str, nested_match: bool) -> bool:
+    def _dir_gitignored(self, rel_str: str, excluded: bool) -> bool:
         """Whether ``.gitignore`` prunes the directory, which it may not if git tracks a file in it."""
-        if not (
-            nested_match
-            or self._gitignore.match_file(rel_str + "/")
-            or self._in_ignored_tracked_dir(rel_str)
-        ):
+        if not (excluded or self._in_ignored_tracked_dir(rel_str)):
             return False
         if not self._is_tracked(rel_str, is_dir=True):
             return True
@@ -934,16 +1026,18 @@ class FileTraverser:
 
     def _root_gitignored(self, rel_str: str) -> bool:
         """Whether the root ``.gitignore`` (or a kept ignored dir) drops an untracked file."""
-        return (
-            self._gitignore.match_file(rel_str) or self._in_ignored_tracked_dir(rel_str)
-        ) and not self._is_tracked(rel_str)
+        by_level = self._gitignore_excluded_by(Path(rel_str))
+        ignored = by_level == "root" or self._in_ignored_tracked_dir(rel_str)
+        return ignored and not self._is_tracked(rel_str)
 
     def _dir_ignore_drops(self, abs_path: Path, rel_str: str) -> bool:
-        """Whether the parent directory's own ignore files drop the file, by name."""
+        """Whether nested ignore files drop the file: the parent's ``.repowiseIgnore``
+        by name, or a ``.gitignore`` in any directory above it."""
         dir_ignore = self._get_dir_ignore(abs_path.parent)
         if dir_ignore.extra.match_file(abs_path.name):
             return True
-        return dir_ignore.gitignore.match_file(abs_path.name) and not self._is_tracked(rel_str)
+        nested = self._gitignore_excluded_by(Path(rel_str)) == "nested"
+        return nested and not self._is_tracked(rel_str)
 
     def _resolve_language(
         self, abs_path: Path, rel_str: str, size_bytes: int
@@ -979,7 +1073,10 @@ class FileTraverser:
             self.stats.skipped_unknown_language += 1
             # Dead-code analysis reads these to see whether a symbol is named
             # in a file nothing parses. The graph is untouched either way.
-            if abs_path.suffix.lower() in _REFERENCE_BEARING_EXTENSIONS and (
+            suffix = abs_path.suffix.lower()
+            if suffix in _TEMPLATE_EXTENSIONS:
+                self.stats.template_files.append(rel_str)
+            elif suffix in _REFERENCE_BEARING_EXTENSIONS and (
                 not self._record_skipped_source(
                     self.stats.unknown_language_files,
                     _MAX_UNKNOWN_LANGUAGE_PATHS,
@@ -2161,9 +2258,7 @@ def _resolve_root_reincluded_patterns(
     """Compile root negation patterns from ignore file and exclude patterns."""
     lines: list[str] | tuple[str, ...] = ()
     if repo_root is not None:
-        root_ignore = repo_root / extra_ignore_filename
-        if root_ignore.exists():
-            lines = root_ignore.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = repowise_ignore_lines(repo_root, extra_ignore_filename)
     return _compile_reincluded_patterns((*lines, *(extra_exclude_patterns or ())))
 
 
@@ -2359,6 +2454,31 @@ def is_candidate_source_path(
     return suffix in document_extractor_claims()
 
 
+def _own_gitignore_verdict(spec: pathspec.PathSpec, path: str) -> bool | None:
+    """The last rule matching *path* itself: True ignore, False ``!``, None no rule.
+
+    pathspec lets every rule match what lies below the path it names, so
+    ``!src/`` also matches ``src/a.py``. Git matches a rule against a path and
+    reaches the files below only by excluding their directory, so a ``!`` for
+    a directory never re-includes the files in it. A match that runs past the
+    path (``ps_d``, the group pathspec puts on that tail) is not the path's own.
+    A ``dir/**`` rule has no such group and names what is in ``dir``, so it is
+    tried without the closing slash, which ``dir`` itself then fails.
+    """
+    for pattern in reversed(spec.patterns):
+        if pattern.include is None or pattern.regex is None:
+            continue
+        match = pattern.regex.match(path)
+        if match is None:
+            continue
+        if "ps_d" not in pattern.regex.groupindex:
+            if pattern.regex.match(path.removesuffix("/")):
+                return pattern.include
+        elif match.group("ps_d") is None or match.end("ps_d") == len(path):
+            return pattern.include
+    return None
+
+
 def _compile_gitignore(lines: Iterable[str]) -> pathspec.PathSpec:
     """Build a gitwildmatch ``PathSpec``, tolerating malformed patterns.
 
@@ -2396,10 +2516,19 @@ def load_gitignore_spec(repo_root: Path) -> pathspec.PathSpec:
     return _compile_gitignore(lines)
 
 
+def repowise_ignore_lines(root: Path, filename: str = REPOWISE_IGNORE_FILENAME) -> list[str]:
+    """The lines of the ignore file *filename* at *root*; [] when absent or unreadable.
+
+    The one reader of a root ``.repowiseIgnore``: the traverser, the git
+    indexer, query-time exclusion and the health reads all take its rules from
+    here, so a file the walk skips never comes back through another surface.
+    """
+    try:
+        return (root / filename).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+
+
 def load_extra_ignore_spec(repo_root: Path, filename: str) -> pathspec.PathSpec:
     """The ignore file *filename* at *repo_root* as a spec; empty when absent."""
-    ignore_file = repo_root / filename
-    lines: list[str] = []
-    if ignore_file.exists():
-        lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-    return _compile_gitignore(lines)
+    return _compile_gitignore(repowise_ignore_lines(repo_root, filename))

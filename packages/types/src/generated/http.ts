@@ -99,12 +99,14 @@ export interface ActionsSetup {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
+  /** Every rung with a step left is reached: the pass is offered again only when a step appears on a rung not reached yet. */
   completed?: boolean;
-  /** Setup ladder rungs done so far; a rung once done stays done. */
+  /** Setup ladder rungs done now: reached, with no step open on them, and the agent rung only once an agent has called. */
   rungs_done?: number[];
   /** Setup ladder rungs with a step left, shown or snoozed. */
   rungs_open?: number[];
+  /** Rungs done at some read; a step that appears later on one shows quietly. */
+  rungs_reached?: number[];
   agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
@@ -437,6 +439,21 @@ export interface ArtifactUpdateRequest {
   pinned: boolean;
 }
 
+/** One first-party catalog entry and its first step left here, as the CLI lists it. */
+export interface AvailableRow {
+  id: string;
+  title: string;
+  package?: string | null;
+  unlocks: string;
+  state: string;
+  signal?: CatalogSignal | null;
+  missing?: CatalogMissingSetting[];
+  next_command?: string | null;
+  verify: string;
+  docs: string;
+  mark: string;
+}
+
 export interface BenchmarkGroup {
   runs: BenchmarkRun[];
   rows: BenchmarkRow[];
@@ -486,6 +503,64 @@ export interface BlastRadiusResponse {
   structural_impact_scale: RiskScalarSemantics;
   overall_risk_score: number;
   overall_risk_score_compatibility: RiskCompatibilityField;
+}
+
+export interface BriefingChange {
+  id: string;
+  title: string;
+  headline?: string | null;
+  merged_at?: string | null;
+  production_lines?: number | null;
+}
+
+/**
+ * How much of the window the ranking read; ``structure_pending`` > 0 while
+ * the largest changes' structure is still being read.
+ */
+export interface BriefingCoverage {
+  changes: number;
+  structure_read: number;
+  structure_pending: number;
+  structure_failed?: number;
+  summaries: number;
+}
+
+export interface BriefingRanked {
+  component: string;
+  root?: string | null;
+  score: number;
+  highlight: boolean;
+}
+
+/** What the window did to the code's shape, measured; each row names its change. */
+export interface BriefingShape {
+  files: Record<string, number>;
+  files_added: Record<string, unknown>[];
+  dependencies: Record<string, unknown>[];
+  links: Record<string, unknown>[];
+  links_total?: number;
+}
+
+/** One of the window's top-ranked components and the changes behind it. */
+export interface BriefingTheme {
+  component: string;
+  title?: string | null;
+  root?: string | null;
+  score: number;
+  highlight: boolean;
+  signals: Record<string, number>;
+  changes: BriefingChange[];
+  more_changes?: number;
+}
+
+/** ``7d`` | ``30d`` | ``since``; ``until`` is the newest change a fixed window counts back from. */
+export interface BriefingWindow {
+  kind: string;
+  since?: string | null;
+  until?: string | null;
+  changes: number;
+  production_changes: number;
+  components_touched: number;
 }
 
 export interface C4ComponentResponse {
@@ -590,6 +665,19 @@ export interface CardRef {
   end_line?: number | null;
 }
 
+/** A setting the entry still needs; ``env`` is its variable when it has one. */
+export interface CatalogMissingSetting {
+  key: string;
+  fix: string;
+  env?: string | null;
+}
+
+/** Why the catalog suggests an entry for this repository. */
+export interface CatalogSignal {
+  detector: string;
+  evidence: string;
+}
+
 export interface ChangeAuthor {
   name: string;
   email: string;
@@ -629,6 +717,25 @@ export interface ChangeBlastRadiusResponse {
   missing_partners_total?: number | null;
   review?: ChangeReview | null;
   review_unavailable?: string | null;
+}
+
+/**
+ * What changed in a window: ranked themes, shape and what might break, and
+ * the model's prose over them when a model is configured.
+ */
+export interface ChangeBriefingResponse {
+  window: BriefingWindow;
+  depth: "plain" | "technical";
+  themes: BriefingTheme[];
+  might_break: Record<string, unknown>[];
+  might_break_total?: number;
+  shape: BriefingShape;
+  other_changes: number;
+  ranked: BriefingRanked[];
+  roots?: Record<string, string>;
+  coverage: BriefingCoverage;
+  prose?: string | null;
+  prose_status: string;
 }
 
 export interface ChangeCandidateModel {
@@ -791,6 +898,7 @@ export interface ChangeListItem {
   provenance?: ChangeProvenance | null;
   health?: HealthRollupResponse | null;
   touches_hotspot?: number;
+  headline?: string | null;
   evidence_summary?: ChangeEvidenceSummary | null;
 }
 
@@ -801,6 +909,15 @@ export interface ChangeListResponse {
   offset: number;
   attribution: boolean;
   checklists_built?: ChecklistsBuilt | null;
+}
+
+/** A change in plain words, written by the repository's configured model. */
+export interface ChangeNarrative {
+  headline: string;
+  before_after?: string | null;
+  mechanism?: string | null;
+  architecture?: string | null;
+  watch?: string | null;
 }
 
 /** Three-state AI provenance over the change's commits, with its coverage. */
@@ -831,10 +948,12 @@ export interface ChangeRecord {
   provenance?: ChangeProvenance | null;
   health?: ChangeHealthResponse | null;
   touches_hotspot?: number;
+  headline?: string | null;
   category_basis?: ChangeCategoryBasis | null;
   commits: string[];
   files: ChangeFile[];
   metadata: ChangeForgeMetadata;
+  summary?: ChangeNarrative | null;
   evidence?: ChangeEvidence | null;
   evidence_building?: boolean;
 }
@@ -1733,6 +1852,8 @@ export interface DeadCodeSummaryResponse {
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
   outside_production?: Record<string, unknown>;
+  judged_languages?: string[];
+  not_judged?: Record<string, number>;
 }
 
 /**
@@ -2604,6 +2725,7 @@ export interface FixContext {
 export interface FixEffortEstimate {
   bucket: "S" | "M" | "L" | "XL";
   basis: string;
+  lines?: number | null;
 }
 
 export interface FixFact {
@@ -2732,6 +2854,8 @@ export interface FixVerify {
   basis: "measured" | "inferred" | "unknown";
   prerequisite?: string | null;
   measure?: Record<string, unknown> | null;
+  command_tests?: number | null;
+  command_widened?: boolean;
 }
 
 /** Optional per-call provider/model overrides, as chat accepts. */
@@ -3706,6 +3830,10 @@ export interface NextAction {
   rung?: number | null;
   /** The web view a setup step's payoff shows on (e.g. repo.tests); None when no one view shows it. */
   view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (sentry, postgres, forge); None for any other step. */
+  plugin?: string | null;
+  /** One short line on what a setup step gives, for the band on its view; impact keeps the full account. None off the ladder. */
+  payoff?: string | null;
 }
 
 export interface NodeSearchResult {
@@ -3848,8 +3976,9 @@ export interface OwnershipEntry {
 /**
  * The package's stored advisories, strongest tier first.
  *
- * *imported* is False when no advisory document was ever imported, so an
- * empty list then means "not checked", not "no advisories".
+ * *imported* is False when no document that states advisories was imported
+ * (none at all, or a plain SBOM), so an empty list then means "not checked",
+ * not "no advisories".
  */
 export interface PackageAdvisoriesResponse {
   imported: boolean;
@@ -4525,6 +4654,7 @@ export interface PluginRow {
   seams?: string[];
   storage?: PluginStorage;
   version?: string | null;
+  description?: string | null;
   configured?: boolean;
   missing?: PluginMissingSetting[];
   settings?: PluginSettingState[];
@@ -4550,6 +4680,7 @@ export interface PluginsResponse {
   api_version: number;
   plugins?: PluginRow[];
   sources?: SourceRow[];
+  available?: AvailableRow[];
   seams?: Record<string, SeamRow>;
   document_extractors?: Record<string, string>;
   syncing?: string[];
@@ -5622,6 +5753,14 @@ export interface SetupOnboardingStep {
   command?: string | null;
 }
 
+/** A plugin a setup step connects, as the first-party catalog words it. */
+export interface SetupPluginEntry {
+  title: string;
+  unlocks: string;
+  mark: string;
+  docs: string;
+}
+
 /**
  * Whether each Read/search hook surface is on for this repo (``hooks.*`` flags).
  *
@@ -5676,12 +5815,14 @@ export interface SetupSteps {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
+  /** Every rung with a step left is reached: the pass is offered again only when a step appears on a rung not reached yet. */
   completed?: boolean;
-  /** Setup ladder rungs done so far; a rung once done stays done. */
+  /** Setup ladder rungs done now: reached, with no step open on them, and the agent rung only once an agent has called. */
   rungs_done?: number[];
   /** Setup ladder rungs with a step left, shown or snoozed. */
   rungs_open?: number[];
+  /** Rungs done at some read; a step that appears later on one shows quietly. */
+  rungs_reached?: number[];
   agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
@@ -5691,6 +5832,7 @@ export interface SetupSteps {
   synced_commits: number | null;
   unlocks: SetupUnlocks;
   actions?: NextAction[];
+  plugins?: Record<string, SetupPluginEntry>;
   onboarding_step?: SetupOnboardingStep | null;
   thresholds: SetupThresholds;
 }
@@ -6810,11 +6952,13 @@ export interface WorkspaceSetupRepo {
   agent_calls?: number | null;
   first_call_at?: string | null;
   sync?: boolean | null;
-  coverage?: "on" | "found" | "none" | null;
-  evidence?: "on" | "found" | "none" | null;
+  coverage?: "on" | "stale" | "found" | "none" | null;
+  evidence?: "on" | "stale" | "found" | "none" | null;
   open?: number;
   offer?: "finish_setup" | null;
   essentials_done?: boolean;
+  rungs_done?: number[];
+  rungs_open?: number[];
 }
 
 export interface WorkspaceSetupResponse {

@@ -1,6 +1,7 @@
 """Parse Rust ``Cargo.toml`` manifests.
 
-Captures ``[dependencies]``, ``[dev-dependencies]``, ``[build-dependencies]``.
+Captures ``[dependencies]``, ``[dev-dependencies]``, ``[build-dependencies]``,
+both at the top level and under every ``[target.<cfg or triple>]`` table.
 Workspace members and path/git dependencies are skipped — those are
 first-party containers, not external systems.
 """
@@ -24,7 +25,9 @@ ecosystem: str = "cargo"
 _SECTIONS: tuple[tuple[str, bool], ...] = (
     ("dependencies", False),
     ("dev-dependencies", True),
-    ("build-dependencies", False),
+    # Build dependencies only run in build.rs. A crate also declared under
+    # [dependencies] keeps its runtime record, as the first section wins.
+    ("build-dependencies", True),
 )
 
 
@@ -40,8 +43,16 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
 
-    for section, is_dev in _SECTIONS:
-        block = data.get(section)
+    # Platform-specific tables (``[target.'cfg(windows)'.dependencies]``) hold the
+    # same three sections. Sections stay the outer loop so a runtime declaration
+    # wins over a dev one wherever it sits.
+    targets = data.get("target")
+    tables = [data]
+    if isinstance(targets, dict):
+        tables.extend(t for t in targets.values() if isinstance(t, dict))
+
+    blocks = ((table.get(section), is_dev) for section, is_dev in _SECTIONS for table in tables)
+    for block, is_dev in blocks:
         if not isinstance(block, dict):
             continue
         for raw_name, spec in block.items():
@@ -52,6 +63,9 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 continue
             seen.add(name)
             version = _spec_version(spec)
+            package = _renamed_package(spec)
+            if package == name:
+                package = None
             records.append(
                 ExternalSystemRecord(
                     name=name,
@@ -59,12 +73,22 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                     declared_in=declared_in,
                     version=version,
                     display_name=display_name_for(name),
-                    category=classify(name),
-                    io_kind=classify_io_kind(name),
+                    category=classify(package or name),
+                    io_kind=classify_io_kind(package or name),
                     is_dev_dep=is_dev,
+                    package=package,
                 )
             )
     return records
+
+
+def _renamed_package(spec: object) -> str | None:
+    """The crate of a renamed dependency (``{ package = "tokio-postgres" }``), else None."""
+    if isinstance(spec, dict):
+        package = spec.get("package")
+        if isinstance(package, str):
+            return package.strip() or None
+    return None
 
 
 def _spec_version(spec: object) -> str | None:

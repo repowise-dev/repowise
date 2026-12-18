@@ -32,6 +32,7 @@ import { VersionFooter } from "./version-footer";
 import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
+import { useSidebarCollapsed } from "./use-sidebar-collapsed";
 import {
   SetupProgressMark,
   SetupRingBadge,
@@ -80,22 +81,7 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState<boolean | null>(null);
-  React.useEffect(() => {
-    try {
-      setCollapsed(window.localStorage.getItem("repowise:sidebar:collapsed") === "true");
-    } catch {
-      setCollapsed(false);
-    }
-  }, []);
-  React.useEffect(() => {
-    if (collapsed === null) return;
-    try {
-      window.localStorage.setItem("repowise:sidebar:collapsed", String(collapsed));
-    } catch {
-      // A blocked or full storage area should not make the sidebar unusable.
-    }
-  }, [collapsed]);
+  const [collapsed, toggleCollapsed] = useSidebarCollapsed();
   // Read here, not only in the Setup row: its page decides which row is marked.
   const setup = useSetupEntry(repos, derivedActiveRepoId);
 
@@ -120,7 +106,7 @@ export function Sidebar({
     });
   };
 
-  const isIconOnly = collapsed === true;
+  const isIconOnly = collapsed;
 
   return (
     <aside
@@ -147,12 +133,13 @@ export function Sidebar({
           </span>
         )}
         <button
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={toggleCollapsed}
           className={cn(
             "shrink-0 rounded-md p-2.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] transition-colors",
             !isIconOnly && "ml-auto",
           )}
           aria-label={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
+          title={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
           aria-expanded={!isIconOnly}
           aria-controls="sidebar-nav"
         >

@@ -7,9 +7,12 @@ import re
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
+from types import ModuleType
 
 import structlog
 from tree_sitter import Language, Node, Parser
+
+from repowise.core.platform.offline import is_offline, require_online
 
 from ..language_configs import LANGUAGE_CONFIGS
 from ..languages.registry import REGISTRY as _LANG_REGISTRY
@@ -23,7 +26,8 @@ QUERIES_DIR = Path(__file__).parent.parent / "queries"
 
 @cache
 def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | None, str | None]:
-    """Compile and return (Query, None) or (None, error_str).
+    """Compile and return (Query, None), (None, error_str), or (Query, what it
+    left out) when the grammar rejects some patterns.
 
     Cached process-wide so preflight and parsing workers never recompile the same query.
     """
@@ -50,12 +54,116 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
         extra_scm = QUERIES_DIR / f"{grammar_tag}.scm"
         if extra_scm.exists():
             scm_text = scm_text + "\n" + extra_scm.read_text(encoding="utf-8")
-    try:
-        from tree_sitter import Query  # type: ignore[attr-defined]
+    from tree_sitter import Query  # type: ignore[attr-defined]
 
-        return Query(language, scm_text), None
+    try:
+        return Query(language, _copy(scm_text)), None
     except Exception as exc:
-        return None, str(exc)
+        return _compile_accepted_patterns(Query, language, scm_text, str(exc))
+
+
+def _copy(text: str) -> str:
+    """A new string with *text*'s value.
+
+    ``Query`` writes NULs over the newlines of a source it fails to compile,
+    so a text that is read again afterwards is never handed to it.
+    """
+    return text.encode("utf-8").decode("utf-8")
+
+
+def _compile_accepted_patterns(
+    query_type: type, language: Language, scm_text: str, error: str
+) -> tuple[object | None, str]:
+    """The query without the patterns *language* rejects, and what was dropped.
+
+    A grammar release can rename or remove a node type (tree-sitter-c-sharp
+    0.25 removed ``tuple_pattern``), and one unknown node fails the whole
+    query, which would leave every file of the language with no symbols. Each
+    top-level pattern is compiled alone and only the rejected ones are left
+    out, so the language keeps everything else. A rejected pattern raises
+    ``QueryError``, a ``ValueError``.
+    """
+    patterns = _top_level_patterns(scm_text)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for pattern in patterns:
+        try:
+            query_type(language, _copy(pattern))
+        except ValueError:
+            dropped.append(" ".join(pattern.split())[:120])
+        else:
+            kept.append(pattern)
+    if not kept or not dropped:
+        return None, error
+    try:
+        query = query_type(language, _copy("\n".join(kept)))
+    except ValueError:
+        return None, error
+    return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
+
+
+def _is_bare_wildcard(scm_text: str, index: int) -> bool:
+    """Whether the ``_`` at *index* is a wildcard pattern, not part of a capture name."""
+    before = scm_text[index - 1] if index else " "
+    after = scm_text[index + 1 : index + 2] or " "
+    return before.isspace() and not (after.isalnum() or after in "_-.")
+
+
+@cache
+def parser_dependency_versions() -> str:
+    """Installed tree-sitter bindings, grammar wheels and sqlglot, with versions.
+
+    Their release changes what a file parses to, so caches of parse output key
+    on it. A distribution whose metadata cannot be read is skipped.
+    """
+    from importlib.metadata import distributions
+
+    rows: set[tuple[str, str]] = set()
+    for dist in distributions():
+        try:
+            name = (dist.metadata["Name"] or "").lower().replace("_", "-")
+            version = dist.version
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if name.startswith(_PARSER_DEPENDENCY_PREFIXES):
+            rows.add((name, version))
+    return repr(sorted(rows))
+
+
+#: Distributions that decide what a file parses to.
+_PARSER_DEPENDENCY_PREFIXES: tuple[str, ...] = ("tree-sitter", "repowise-grammars", "sqlglot")
+
+
+def _top_level_patterns(scm_text: str) -> list[str]:
+    """Each top-level pattern of a query, with the captures and quantifiers after it.
+
+    A pattern opens with ``(``, ``[``, a quoted token (``"+" @operator``) or the
+    ``_`` wildcard at depth 0 and runs to the next one. Comments (``;``) are skipped and a
+    bracket inside a string does not count.
+    """
+    starts: list[int] = []
+    depth = 0
+    index = 0
+    while index < len(scm_text):
+        char = scm_text[index]
+        if char == ";":
+            end = scm_text.find("\n", index)
+            index = len(scm_text) if end < 0 else end
+            continue
+        if char == '"':
+            if depth == 0:
+                starts.append(index)
+            index += 1
+            while index < len(scm_text) and scm_text[index] != '"':
+                index += 2 if scm_text[index] == "\\" else 1
+        elif char in "([" or (char == "_" and depth == 0 and _is_bare_wildcard(scm_text, index)):
+            if depth == 0:
+                starts.append(index)
+            depth += char != "_"
+        elif char in ")]":
+            depth -= 1
+        index += 1
+    return [scm_text[a:b] for a, b in zip(starts, [*starts[1:], len(scm_text)], strict=True)]
 
 
 @cache
@@ -70,8 +178,10 @@ def _load_compiled_query(lang: str, grammar_tag: str | None = None) -> object | 
     ERROR nodes.
     """
     query, err = _compile_query(lang, grammar_tag)
-    if err is not None:
+    if err is not None and query is None:
         log.warning("Failed to compile query", language=lang, error=err)
+    elif err is not None:
+        log.warning("Compiled query without patterns the grammar rejects", language=lang, error=err)
     return query
 
 
@@ -92,6 +202,14 @@ _PASSTHROUGH_LANGUAGES: frozenset[str] = _LANG_REGISTRY.unparseable_data_languag
 _RUNTIME_DOWNLOAD_PACKAGE = "tree_sitter_language_pack"
 # A pre-staged language-pack cache, for machines with no network.
 GRAMMAR_DIR_ENV = "REPOWISE_GRAMMAR_DIR"
+# Runtime grammars with no file language of their own, mapped to the languages
+# whose files are read with them: Apex re-parses queries passed as string
+# literals (``Database.query``, ``Search.query``) with them, and
+# ``.soql`` files are read with the SOQL grammar.
+EMBEDDED_RUNTIME_GRAMMARS: dict[str, tuple[str, ...]] = {
+    "soql": ("apex", "soql"),
+    "sosl": ("apex",),
+}
 
 # A transient download failure (5xx, timeout, reset) is tried this many times
 # in all, about 3s of backoff, before the language is given up for the process.
@@ -178,37 +296,137 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
     if not spec.grammar_package:
         return None
 
-    runtime = spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE:
+        return _load_runtime_grammar(tag, spec.grammar_loader, spec.grammar_loader_args, attempts)
     try:
         mod = __import__(spec.grammar_package)
-        if runtime:
-            _configure_grammar_dir(mod)
-            loaded = _download_with_retry(
-                mod, spec.grammar_loader, *spec.grammar_loader_args, attempts=attempts
-            )
-        else:
-            loaded = getattr(mod, spec.grammar_loader)(*spec.grammar_loader_args)
+        loaded = getattr(mod, spec.grammar_loader)(*spec.grammar_loader_args)
         # Standalone grammar wheels return a PyCapsule; shared grammar
         # packs may return the fully constructed Language directly.
         return loaded if isinstance(loaded, Language) else Language(loaded)
     except Exception as exc:
         _GRAMMAR_FAILURES[tag] = str(exc)
-        if runtime:
-            # Once per process: the failure is cached, so no file retries it.
-            log.warning(
-                "runtime grammar unavailable",
-                language=tag,
-                reason=str(exc),
-                fix=f"repowise grammars fetch <dir>, then set {GRAMMAR_DIR_ENV}",
-            )
-        else:
-            log.debug("tree-sitter language unavailable", language=tag, reason=str(exc))
+        log.debug("tree-sitter language unavailable", language=tag, reason=str(exc))
         return None
 
 
+def _load_runtime_grammar(
+    tag: str, loader: str, args: tuple[str, ...], attempts: int
+) -> Language | None:
+    """A language-pack grammar, read from ``$REPOWISE_GRAMMAR_DIR`` or the ``repowise-grammars`` wheel."""
+    try:
+        import tree_sitter_language_pack as pack
+
+        _configure_grammar_dir(pack)
+        _refuse_download_offline(pack, tag, args)
+        loaded = _download_with_retry(pack, loader, *args, attempts=attempts)
+        return loaded if isinstance(loaded, Language) else Language(loaded)
+    except Exception as exc:
+        _GRAMMAR_FAILURES[tag] = str(exc)
+        # Once per process: the failure is cached, so no file retries it.
+        log.warning(
+            "runtime grammar unavailable",
+            language=tag,
+            reason=str(exc),
+            fix=f"repowise grammars fetch <dir>, then set {GRAMMAR_DIR_ENV}",
+        )
+        return None
+
+
+def get_embedded_grammar(name: str, attempts: int = 1) -> Language | None:
+    """One of ``EMBEDDED_RUNTIME_GRAMMARS``, loaded once per process like any runtime grammar."""
+    if name in _EMBEDDED_LOADED:
+        return _EMBEDDED_LOADED[name]
+    if name in _GRAMMAR_FAILURES:
+        return None
+    language = _load_runtime_grammar(name, "get_language", (name,), attempts)
+    if language is not None:
+        _EMBEDDED_LOADED[name] = language
+    return language
+
+
+@cache
+def _bundled_grammar_dir(pack_version: str) -> str | None:
+    """The ``repowise-grammars`` wheel's grammar cache, when it holds this pack version's libraries.
+
+    ``None`` when the package is missing, was built from the sdist (no libraries)
+    or was built for another pack release: the pack then downloads on first use.
+    """
+    try:
+        import repowise_grammars
+    except ImportError:
+        return None
+    libs = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack" / f"v{pack_version}" / "libs"
+    held = {path.name for path in libs.iterdir()} if libs.is_dir() else set()
+    # Every grammar, so the pack never downloads a missing one into site-packages.
+    for _tag, _loader, name in _runtime_grammars():
+        if not any(f"tree_sitter_{name}." in file for file in held):
+            return None
+    return str(repowise_grammars.CACHE_DIR)
+
+
+def _runtime_grammars() -> list[tuple[str, str, str]]:
+    """``(tag, loader, name)`` for every grammar repowise loads from the language pack."""
+    names = [
+        (
+            spec.tag,
+            spec.grammar_loader,
+            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
+        )
+        for spec in _LANG_REGISTRY.all_specs()
+        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    ]
+    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
+    return names
+
+
+def grammar_pack_mismatch() -> str:
+    """Why the ``repowise-grammars`` wheel is not used, with the fix, or ``""``.
+
+    Set when the wheel holds grammars, but for another language-pack release
+    than the installed one: an upgrade keeps an older pack that satisfies the range.
+    """
+    if os.environ.get(GRAMMAR_DIR_ENV, "").strip():
+        return ""
+    try:
+        import repowise_grammars
+        import tree_sitter_language_pack as pack
+    except ImportError:
+        return ""
+    root = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack"
+    built_for = [path.parent.name[1:] for path in root.glob("v*/libs")]
+    if not built_for or pack.__version__ in built_for:
+        return ""
+    from repowise.core.extras import plan_packages
+
+    package = "tree-sitter-language-pack"
+    command = plan_packages(package, (f"{package}=={built_for[0]}",)).command
+    return (
+        f"The installed grammars are built for {package} {built_for[0]}, "
+        f"but {pack.__version__} is installed. Run: {command}"
+    )
+
+
+def _refuse_download_offline(pack: ModuleType, tag: str, args: tuple[str, ...]) -> None:
+    """Offline, fail before the pack downloads a grammar that is not on disk yet.
+
+    The fix (``grammars fetch``, then the grammar dir) is in the warning the
+    failure produces, so the error itself says why, and names the install that
+    fixes it when the grammars wheel and the pack do not match.
+    """
+    name = args[0] if args else tag
+    if is_offline() and name not in pack.downloaded_languages():
+        spec = _LANG_REGISTRY.get(tag)
+        require_online(
+            f"The {spec.display_name if spec else name} grammar", grammar_pack_mismatch()
+        )
+
+
 def _configure_grammar_dir(pack: object) -> None:
-    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR`` when it is set."""
-    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip()
+    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR``, else at the ``repowise-grammars`` wheel."""
+    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip() or _bundled_grammar_dir(
+        getattr(pack, "__version__", "")
+    )
     if grammar_dir:
         pack.configure(pack.PackConfig(cache_dir=grammar_dir))  # type: ignore[attr-defined]
 
@@ -236,17 +454,14 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
     # Not $REPOWISE_GRAMMAR_DIR: this stages a cache for another machine.
     pack.configure(pack.PackConfig(cache_dir=cache_dir))
     results: list[tuple[str, bool, str]] = []
-    for spec in _LANG_REGISTRY.all_specs():
-        if spec.grammar_package != _RUNTIME_DOWNLOAD_PACKAGE:
-            continue
-        name = spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag
+    for tag, loader, name in _runtime_grammars():
         try:
-            _download_with_retry(pack, spec.grammar_loader, name)
+            _download_with_retry(pack, loader, name)
         except Exception as exc:
             # A cached file that will not load is still a failed fetch.
-            results.append((spec.tag, False, str(exc) or type(exc).__name__))
+            results.append((tag, False, str(exc) or type(exc).__name__))
             continue
-        results.append((spec.tag, name in pack.downloaded_languages(), ""))
+        results.append((tag, name in pack.downloaded_languages(), ""))
     return results
 
 
@@ -254,6 +469,8 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 _LANGUAGE_REGISTRY: dict[str, Language] = {}
 # Failed tags and why; a failure is not retried per file.
 _GRAMMAR_FAILURES: dict[str, str] = {}
+# Loaded ``EMBEDDED_RUNTIME_GRAMMARS``, kept apart from the per-language registry.
+_EMBEDDED_LOADED: dict[str, Language] = {}
 
 # Languages already reported as having a config but no installed grammar:
 # one line per language per process, not one per file.
@@ -308,7 +525,9 @@ def missing_grammar_languages(language_tags: Iterable[str]) -> list[str]:
 def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]]:
     """Of *language_tags*, those whose tree-sitter queries fail to compile.
 
-    Scoped to what traversal discovered in the repo. Only checks languages with
+    A query that compiles without some patterns its grammar rejects is not
+    listed: its symbols are still extracted, and the loader logs what it left
+    out. Scoped to what traversal discovered in the repo. Only checks languages with
     a registered LanguageConfig and query file. Best-effort and bounded.
     """
     failed: list[tuple[str, str]] = []
@@ -319,15 +538,15 @@ def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]
             continue
         seen.add(tag)
 
-        _, err = _compile_query(tag)
-        if err is not None:
+        query, err = _compile_query(tag)
+        if query is None and err is not None:
             failed.append((tag, err))
             continue
 
         # Check grammar variants if applicable (e.g. tsx for typescript)
         if tag == "typescript":
-            _, tsx_err = _compile_query("typescript", grammar_tag="tsx")
-            if tsx_err is not None:
+            tsx_query, tsx_err = _compile_query("typescript", grammar_tag="tsx")
+            if tsx_query is None and tsx_err is not None:
                 failed.append((tag, f"tsx variant: {tsx_err}"))
 
     return sorted(failed, key=lambda x: x[0])
@@ -339,13 +558,20 @@ def unavailable_runtime_grammars(language_tags: Iterable[str]) -> list[tuple[str
     Loaded in the parent, which also fills the cache before the parse workers start.
     """
     failed: list[tuple[str, str]] = []
-    for tag in sorted(set(language_tags)):
+    tags = set(language_tags)
+    for tag in sorted(tags):
         if (
             tag in LANGUAGE_CONFIGS
             and downloads_grammar_at_runtime(tag)
             and _get_language(tag, attempts=_DOWNLOAD_ATTEMPTS) is None
         ):
             failed.append((tag, _GRAMMAR_FAILURES.get(tag, "not loadable")))
+    # Fill the cache for the query grammars too, so parse workers do not each
+    # download them. A failure is logged by the loader, not listed here: the
+    # callers count files per language and these grammars have none of their own.
+    for grammar, languages in EMBEDDED_RUNTIME_GRAMMARS.items():
+        if not tags.isdisjoint(languages):
+            get_embedded_grammar(grammar, attempts=_DOWNLOAD_ATTEMPTS)
     return failed
 
 
@@ -434,7 +660,10 @@ _KOTLIN_DECLARATION_HEAD = re.compile(
 #   getter takes no parameter: the last indent byte becomes ``;``;
 # - an assignment to a property named like a modifier (``final``, ``open``,
 #   ``override``, ...) at statement start, read as a class modifier: five
-#   indent bytes become ``this.``.
+#   indent bytes become ``this.``;
+# - a lambda whose first parameter is named like a modifier (``{ open ->``,
+#   ``{ final: Int ->``): the first byte of the name becomes ``_``. The body
+#   keeps its references, which parse as plain names.
 _KOTLIN_MISPARSED_SPANS = re.compile(
     rb"(?m)^[ \t]*(?P<ctor>(?:(?:@[\w.]+|public|private|internal|protected|expect|actual)[ \t]+)+)"
     rb"constructor[ \t]*\("
@@ -442,6 +671,10 @@ _KOTLIN_MISPARSED_SPANS = re.compile(
     rb"|(?m:^[ \t]*va[lr][ \t][^\n]*\n[ \t]*)(?P<stmt>[ \t])(?=get[ \t]*\([ \t]*[^)\s])"
     rb"|(?m:^[ \t]*?)(?P<prop>[ \t]{5})"
     rb"(?=(?:final|open|abstract|sealed|override|lateinit|internal)\b[ \t]*[+\-*/%]?=(?!=))"
+    rb"|(?<=\{)[ \t]*(?P<lparam>"
+    rb"(?:public|private|internal|protected|abstract|open|final|sealed|inline|noinline|"
+    rb"crossinline|tailrec|infix|external|suspend|override|lateinit|vararg)\b)"
+    rb"(?=[ \t]*(?:[,:][^\n{}]*)?->)"
 )
 
 
@@ -463,6 +696,8 @@ def _recover_kotlin_misparsed_spans(
                 rewritten[start:end] = b";"
             elif m.lastgroup == "prop":
                 rewritten[start:end] = b"this."
+            elif m.lastgroup == "lparam":
+                rewritten[start : start + 1] = b"_"
             else:
                 rewritten[start:end] = b" " * (end - start)
     if rewritten == source:

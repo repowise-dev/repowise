@@ -1,16 +1,18 @@
 """Vector store abstract base class and shared helpers.
 
 The concrete implementations live in sibling modules
-(:mod:`in_memory`, :mod:`lancedb_store`, :mod:`pgvector_store`) and are
+(:mod:`in_memory`, :mod:`numpy_store`, :mod:`pgvector_store`) and are
 re-exported from the package ``__init__`` so the historical import path
 ``repowise.core.persistence.vector_store`` keeps working unchanged.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
+import os
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -22,6 +24,7 @@ from ..search import FILE_VOCABULARY_KEY, SearchResult
 
 __all__ = [
     "EMBED_BATCH_MAX_ITEMS",
+    "EMBED_MAX_CHARS_ENV",
     "EMBED_TEXT_MAX_CHARS",
     "FILE_VOCABULARY_KEY",
     "STORED_SNIPPET_CHARS",
@@ -32,6 +35,7 @@ __all__ = [
     "consume_truncated_embed_count",
     "cosine_similarity",
     "embed_item",
+    "embed_text_max_chars",
     "iter_embed_chunks",
     "reset_truncated_embed_count",
     "truncated_embed_count",
@@ -91,6 +95,11 @@ EMBED_BATCH_MAX_ITEMS = 16
 # recovered by a bounded, smaller retry in the reindex command.
 EMBED_TEXT_MAX_CHARS = 16_000
 
+#: Lowers the cap for a model with a shorter input window, for example a
+#: self-hosted 512-token model behind an OpenAI-compatible server, which
+#: rejects every page cut at the default.
+EMBED_MAX_CHARS_ENV = "REPOWISE_EMBEDDING_MAX_CHARS"
+
 # How much of a page's content a vector row keeps for its evidence snippet.
 #
 # Defined here rather than in a backend because it belongs to the item every
@@ -132,16 +141,51 @@ def consume_truncated_embed_count() -> int:
         return count
 
 
-def cap_embed_text(page_id: str, text: str) -> str:
+def embed_text_max_chars() -> int:
+    """The per-input cap: ``$REPOWISE_EMBEDDING_MAX_CHARS`` when set, else the default."""
+    return _parse_max_chars(os.environ.get(EMBED_MAX_CHARS_ENV, "").strip())
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_max_chars(raw: str) -> int:
+    # Cached per value, so a bad setting warns once per process, not per page.
+    if not raw:
+        return EMBED_TEXT_MAX_CHARS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    # Only ever lowers the cap: the batch size above is safe for the default.
+    if 0 < value <= EMBED_TEXT_MAX_CHARS:
+        return value
+    logger.warning(
+        "%s=%r is not a whole number from 1 to %d; using %d",
+        EMBED_MAX_CHARS_ENV,
+        raw,
+        EMBED_TEXT_MAX_CHARS,
+        EMBED_TEXT_MAX_CHARS,
+    )
+    return EMBED_TEXT_MAX_CHARS
+
+
+def cap_embed_text(page_id: str, text: str, *, embedder: object | None) -> str:
     """Return text bounded for one embedding input and report any loss.
 
     Both batch and single-item writers use this helper. Previously only the
     batch path applied the cap, so a page could succeed during generation but
     fail during ``doctor --repair`` or reindex's per-item isolation depending
     solely on which writer happened to touch it.
+
+    A keyless run's text is cut without counting or logging it: its hash
+    vectors carry no meaning, so nothing searchable was lost.
     """
-    if len(text) <= EMBED_TEXT_MAX_CHARS:
+    cap = embed_text_max_chars()
+    if len(text) <= cap:
         return text
+    from repowise.core.providers.embedding import is_semantic_embedder
+
+    if not is_semantic_embedder(embedder):
+        return text[:cap]
     global _truncated_embed_count
     with _truncation_lock:
         _truncated_embed_count += 1
@@ -151,10 +195,10 @@ def cap_embed_text(page_id: str, text: str) -> str:
         "embed_text_truncated page_id=%s chars=%d chars_dropped=%d cap=%d",
         page_id,
         len(text),
-        len(text) - EMBED_TEXT_MAX_CHARS,
-        EMBED_TEXT_MAX_CHARS,
+        len(text) - cap,
+        cap,
     )
-    return text[:EMBED_TEXT_MAX_CHARS]
+    return text[:cap]
 
 
 def embed_item(
@@ -255,10 +299,12 @@ def _vocabulary(page_metadata: Mapping[str, object] | str | None) -> str:
 
 def iter_embed_chunks(
     items: list[tuple[str, str, dict]],
+    *,
+    embedder: object | None = None,
 ) -> Iterator[tuple[list[tuple[str, str, dict]], list[str]]]:
     """Yield ``(chunk, capped_texts)`` slices sized for one embedder request.
 
-    Text past :data:`EMBED_TEXT_MAX_CHARS` is dropped, and dropping it is
+    Text past :func:`embed_text_max_chars` is dropped, and dropping it is
     reported. The cap was sized when the largest page in a corpus was well
     under it, so for a long time it bound on nothing; a corpus whose page mix
     has since changed can push pages over it, and the characters past the cut
@@ -273,7 +319,9 @@ def iter_embed_chunks(
     """
     for start in range(0, len(items), EMBED_BATCH_MAX_ITEMS):
         chunk = items[start : start + EMBED_BATCH_MAX_ITEMS]
-        yield chunk, [cap_embed_text(page_id, text) for page_id, text, _ in chunk]
+        yield chunk, [
+            cap_embed_text(page_id, text, embedder=embedder) for page_id, text, _ in chunk
+        ]
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -341,7 +389,10 @@ class VectorStore(ABC):
         if not texts:
             return []
         out: list[list[float]] = []
-        for _chunk, capped_texts in iter_embed_chunks([("", t, {}) for t in texts]):
+        for _chunk, capped_texts in iter_embed_chunks(
+            [("", t, {}) for t in texts],
+            embedder=embedder,
+        ):
             out.extend(await embedder.embed(capped_texts, kind=kind))
         return out
 

@@ -451,8 +451,12 @@ def coverage_add(
     if outcome not in _STORED:
         raise failed_exit(_FAILURE_REASONS[outcome])
     from repowise.cli.commands.augment_cmd.coverage_reingest import sync_repo_hook
+    from repowise.cli.commands.next_cmd import next_pointer, pointer_line
 
     sync_repo_hook(repo_path, console)
+    line = pointer_line(next_pointer(repo_path))
+    if line:
+        console.print(line)
 
 
 def _discover_context_reports(repo_path: Path) -> list[Path]:

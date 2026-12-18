@@ -199,7 +199,7 @@ describe("reviewStatus", () => {
       result(Array.from({ length: 2400 }, (_, i) => ({ path: `src/m/f${i}.py`, depth: 2 }))),
       ["src/a.py"],
     );
-    expect(reviewStatus(facts({ reach: wide })).reason).toBe("2,000+ source files depend on it.");
+    expect(reviewStatus(facts({ reach: wide })).reason).toBe("2,000+ source files import the changed files.");
     expect(reviewStatus(facts({ missingPartners: 2 })).reason).toBe("2 files that usually change with these are not in it.");
   });
 

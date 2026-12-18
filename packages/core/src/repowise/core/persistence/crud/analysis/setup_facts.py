@@ -75,7 +75,7 @@ async def load_setup_facts(
 
     await read("coverage", lambda: _coverage_ingested(session, repo_id))
     await read("runtime", lambda: _runtime_stored(session, repo_id))
-    await read("errors", lambda: _error_reporters(session, repo_id))
+    await read("plugins", lambda: _plugin_signals(session, repo_id, root))
     await read("decisions", lambda: _background_records(session, repo_id))
     await read("history", lambda: _synced_commits(session, repo_id))
     if checkout is None:
@@ -112,9 +112,12 @@ def _configured(
     return tuple(n for n in last if isinstance(n, str)) if isinstance(last, list) else ()
 
 
-async def dismiss_setup(session: AsyncSession, repo_id: str) -> None:
-    """Record that the person declined the finish-setup pass."""
-    await set_action_state(session, repo_id, SETUP_STATE_ID, state="dismissed")
+async def dismiss_setup(session: AsyncSession, repo_id: str, *, dismissed: bool = True) -> None:
+    """Record that the person declined the finish-setup pass, or (*dismissed*
+    false) clear that answer so the pass is offered again."""
+    await set_action_state(
+        session, repo_id, SETUP_STATE_ID, state="dismissed" if dismissed else None
+    )
 
 
 # -- the index ----------------------------------------------------------------
@@ -134,10 +137,18 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
     return {"runtime_stored": row.first() is not None}
 
 
-async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
-    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
+async def _plugin_signals(session: AsyncSession, repo_id: str, root: Path) -> dict[str, Any]:
+    """Why the repository suggests each catalog entry, and whether an error run is stored.
 
-    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
+    The catalog rows themselves read the checkout (:func:`_plugins`).
+    """
+    from repowise.core.evidence.runtime_setup import errors_stored
+    from repowise.core.plugins.catalog import load_signals
+
+    return {
+        "errors_stored": await errors_stored(session, repo_id),
+        "plugin_signals": await load_signals(session, repo_id, root),
+    }
 
 
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:
@@ -204,6 +215,7 @@ def checkout_facts(
         ("settings", lambda: _settings(root, known.get("synced_commits") or 0)),
         ("model", lambda: _model(root)),
         ("sources", lambda: _sources(root)),
+        ("plugins", lambda: _plugins(root, known)),
     )
     for name, reader in readers:
         try:
@@ -233,6 +245,21 @@ def _sources(root: Path) -> dict[str, Any]:
 
     unsynced, synced = sources_by_sync(root)
     return {"unsynced_sources": unsynced, "source_synced": bool(synced)}
+
+
+def _plugins(root: Path, known: dict[str, Any]) -> dict[str, Any]:
+    """The catalog rows the index's signals suggest, each at its first missing step.
+
+    Nothing when the signals could not be read: that read is already named
+    unavailable, and the step reports it so.
+    """
+    from repowise.core.plugins.catalog import catalog_rows
+
+    signals = known.get("plugin_signals")
+    if signals is None:
+        return {}
+    rows = catalog_rows(root, signals=signals, errors_stored=bool(known.get("errors_stored")))
+    return {"plugins": tuple(r for r in rows if r.signal is not None)}
 
 
 def _found(
@@ -311,10 +338,12 @@ def _model(root: Path) -> dict[str, Any]:
         # one is. Docs written from code get the docs step instead. Cached:
         # get_overview and the Setup page read these facts per request.
         route = detect_free_route(root, cached=True)
-        free_route = (
-            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
-        )
-        return {"model_source": None, "free_route": free_route}
+        if route is None:
+            return {"model_source": None, "provider_none": _nothing_set_up(root)}
+        return {
+            "model_source": None,
+            "free_route": (route.provider, route.cli_name, route.uses(timed=False)),
+        }
     source = keyed_model_source(root)
     if source is None:
         # A signed-in agent CLI on a paid plan writes the docs with no key.
@@ -324,14 +353,43 @@ def _model(root: Path) -> dict[str, Any]:
             uses = route.uses(timed=False)
             source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
-        return {"model_source": None}
+        return {"model_source": None, "provider_none": _nothing_set_up(root)}
     provider, line = source
     return {"model_source": (provider, line, f"{model_command(scope)} --provider {provider}")}
 
 
+def _nothing_set_up(root: Path) -> bool:
+    """No provider is configured and no key or local model is set (the agent CLIs were probed).
+
+    Reads the config and the environment only, no probe of its own.
+    """
+    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.providers.llm.subscription import keyed_model_source
+
+    return keyed_model_source(root) is None and resolve_llm(root, autodetect=False).provider is None
+
+
+#: The time of the first call this process answered, per checkout, until the
+#: ledger records one: every response before then names the same time.
+_FIRST_CALL: dict[str, str] = {}
+
+
 def with_current_call(facts: SetupFacts) -> SetupFacts:
-    """*facts* as an agent's call sees them: that call is a call, ledger or not."""
-    return replace(facts, agent_calls=max(facts.agent_calls or 0, 1))
+    """*facts* as an agent's call sees them: that call is a call, ledger or not.
+
+    The ledger records a call after it answers, so the first call finds none:
+    it is the first call, made now, and ``setup.agent`` never reads called
+    with no time. The time is kept for the process, so two answers given
+    before the ledger catches up do not differ.
+    """
+    first = facts.first_call_at
+    if first is None:
+        from datetime import UTC, datetime
+
+        from repowise.core.savings.contracts import utc_text
+
+        first = _FIRST_CALL.setdefault(facts.root, utc_text(datetime.now(UTC)))
+    return replace(facts, agent_calls=max(facts.agent_calls or 0, 1), first_call_at=first)
 
 
 __all__ = ["checkout_facts", "dismiss_setup", "load_setup_facts", "with_current_call"]

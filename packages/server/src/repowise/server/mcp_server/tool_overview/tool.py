@@ -18,7 +18,7 @@ from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._call_tasks import cancel_and_wait
-from repowise.server.mcp_server._changes import overview_changes
+from repowise.server.mcp_server._changes import overview_briefing, overview_changes
 from repowise.server.mcp_server._components import component_list
 from repowise.server.mcp_server._failure_shield import _NOT_INDEXED_MARKER, _shape_not_indexed
 from repowise.server.mcp_server._helpers import (
@@ -146,6 +146,8 @@ async def get_overview(repo: str | None = None, include: list[str] | None = None
             )
         if "changes" in want:
             result["changes"] = await overview_changes(session, repository)
+            if briefing := await overview_briefing(ctx.session_factory, repository):
+                result["changes"]["briefing"] = briefing
 
         # The whole scope that every compact projection points at ships on
         # request; by default the overview carries the same digest as the rest.

@@ -15,6 +15,8 @@
  */
 
 import type { ChangelogHighlight } from "@/lib/api/meta";
+import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
+import { tourStart } from "@/lib/tour";
 
 const LAST_SEEN_KEY = "repowise:last-seen-server-version";
 const NEW_SURFACES_KEY = "repowise:new-surfaces";
@@ -89,7 +91,9 @@ export function hasPriorUse(): boolean {
     const store = window.localStorage;
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i);
-      if (key && /^repowise[:_]/.test(key) && !OWN_KEYS.has(key)) {
+      // The changes marker is written by the Overview itself, possibly on the
+      // very first visit, so it says nothing about earlier use either.
+      if (key && /^repowise[:_]/.test(key) && !OWN_KEYS.has(key) && !key.startsWith(SEEN_CHANGES_PREFIX)) {
         return true;
       }
     }
@@ -291,9 +295,9 @@ export function decideMoment(
 ): { moment: UpgradeMoment; preview: boolean } {
   const replay = previewMoment(search);
   if (replay) return { moment: replay, preview: true };
-  // `?tour=1` opens the welcome on this load: one dialog at a time, and the
+  // A tour link opens the welcome on this load: one dialog at a time, and the
   // upgrade (left unstored) waits for the next session.
-  if (sessionMomentTaken() || new URLSearchParams(search).get("tour") === "1") {
+  if (sessionMomentTaken() || tourStart(search)) {
     return { moment: "none", preview: false };
   }
   const moment = takeUpgradeMoment(version, highlights.length > 0);

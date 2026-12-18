@@ -16,6 +16,7 @@ import { FirstIndexExperience } from "@/components/repos/first-index-experience"
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
 import { AskAnythingRow } from "@/components/overview/ask-anything-row";
 import { NextActionsPanel } from "@/components/overview/next-actions-panel";
+import { SinceYouLooked } from "@/components/overview/since-you-looked";
 import { PublishOverviewSection } from "@/components/hosted/publish";
 import { WelcomeMoment } from "@/components/welcome/welcome-moment";
 import { welcomeFigures } from "@/lib/welcome-moment";
@@ -224,10 +225,13 @@ export default async function OverviewPage({ params }: Props) {
         // The ask box sits above the work list, with the "Your change" line after it.
         ask: (
           <>
-            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview)} />
+            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />
             <ReviewNudgeHost repoId={id} />
           </>
         ),
+        // A returning reader gets what changed since their last visit in
+        // place of the seven-day line; a first visit keeps the line too.
+        change: (weekLine) => <SinceYouLooked repoId={id} weekLine={weekLine} />,
         nextStep: (
           <NextStepHost repoId={id} />
         ),

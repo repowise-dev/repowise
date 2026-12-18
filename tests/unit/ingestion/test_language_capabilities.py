@@ -39,6 +39,16 @@ def test_ruby_special_filenames(filename: str) -> None:
     assert REGISTRY.from_filename(filename) == "ruby"
 
 
+@pytest.mark.parametrize("filename", ["SConstruct", "SConscript"])
+def test_python_special_filenames(filename: str) -> None:
+    assert REGISTRY.from_filename(filename) == "python"
+
+
+def test_scons_near_miss_names_are_not_python() -> None:
+    assert REGISTRY.from_filename("SConstruct.bak") is None
+    assert REGISTRY.from_filename("sconstruct") is None
+
+
 # ---------------------------------------------------------------------------
 # Parity goldens — derived unions == historical literals
 # ---------------------------------------------------------------------------
@@ -88,13 +98,6 @@ class TestParityGoldens:
         assert frozenset(
             {"conftest", "spec_helper", "test_helper"}
         ) == REGISTRY.test_fixture_stems()
-
-    def test_suite_anchor_stems(self) -> None:
-        # ruby (rspec/minitest helpers) and elixir (ExUnit's
-        # test_helper.exs) join python's conftest as closing-stop anchors.
-        assert REGISTRY.suite_anchor_stems() == frozenset(
-            {"conftest", "spec_helper", "test_helper"}
-        )
 
     def test_descriptor_filenames(self) -> None:
         # JPMS/javadoc descriptors: source files that declare, not implement.

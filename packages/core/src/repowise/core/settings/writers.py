@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -136,13 +137,24 @@ def current(
     return _unraised(s, data, lookup(data, s.key))
 
 
+#: A whole value like ``<value>`` or ``<your org>``: a command's blank left unfilled.
+_PLACEHOLDER = re.compile(r"<[^<>]+>")
+
+
 def parse_text(setting: Setting, text: str) -> Any:
     """A command-line value as the setting's type, before validation.
 
     Text settings take the text as it is. Lists take ``a,b`` or a YAML list;
     numbers, switches and mappings are read as YAML (``true``, ``12``,
-    ``{a: 1}``). The registry's check then decides.
+    ``{a: 1}``). The registry's check then decides. An unfilled placeholder
+    (``<value>``, ``<org>``) copied from a printed command is refused, so it is
+    never stored as the value.
     """
+    if _PLACEHOLDER.fullmatch(text.strip()):
+        raise ValueError(
+            f"{text.strip()} is a placeholder from a printed command. Put the real value "
+            "in its place."
+        )
     if setting.type == "str":
         return text
     if setting.type == "list" and not text.lstrip().startswith("["):
