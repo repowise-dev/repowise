@@ -96,3 +96,33 @@ def test_mark_at_a_workspace_root_marks_in_the_primary_repo(workspace: Path) -> 
     again = json.loads(out[out.index("{") :])
     marked = [i for s in again["sections"] for i in s["items"] if i["id"] == item["id"]]
     assert marked and marked[0]["status"] == "done"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("report", "--format", "md"),
+        ("report", "--prompt"),
+        ("report", "--since-last"),
+    ],
+)
+def test_workspace_notice_stays_off_stdout_reports(workspace: Path, args: tuple[str, ...]) -> None:
+    from repowise.cli.main import cli
+
+    result = CliRunner(mix_stderr=False).invoke(cli, list(args))
+    assert result.exit_code == 0, result.output
+    assert "[workspace]" not in result.stdout
+    assert "[workspace]" in result.stderr
+
+
+def test_unknown_repo_alias_under_mark_json_is_a_json_error(workspace: Path) -> None:
+    from repowise.cli.main import cli
+
+    result = CliRunner(mix_stderr=False).invoke(
+        cli, ["mark", "fl_000000000000", "done", "--json", "--repo", "nope"]
+    )
+    assert result.exit_code != 0
+    assert result.stdout.strip() == ""
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "usage_error"
+    assert "nope" in error["message"]

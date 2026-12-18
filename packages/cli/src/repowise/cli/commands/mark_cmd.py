@@ -114,9 +114,16 @@ def mark_command(
         raise click.UsageError("--days applies to snooze only.")
     if as_json:
         silence_logs_for_machine_output_until_close()  # stdout carries only the result
-    root = _mark_root(repo, repo_alias, no_workspace, as_json)
     try:
+        root = _mark_root(repo, repo_alias, no_workspace, as_json)
         out = run_async(_mark(root, item_id, status, reason, days))
+    except click.ClickException as exc:
+        # An unknown --repo alias or a bad workspace flag is raised while resolving.
+        if not as_json:
+            raise
+        error = {"error": {"code": "usage_error", "message": exc.format_message()}}
+        click.echo(json.dumps(error), err=True)
+        raise SystemExit(exc.exit_code) from None
     except MarkError as exc:
         if as_json:
             # stdout carries only a result; an error is JSON on stderr.

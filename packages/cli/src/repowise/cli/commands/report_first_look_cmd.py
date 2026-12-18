@@ -49,16 +49,16 @@ _WORKSPACE_OPTIONS = [
 ]
 
 
-def _report_root(path: str | None, repo_alias: str | None, no_workspace: bool, fmt: str) -> Path:
+def _report_root(path: str | None, repo_alias: str | None, no_workspace: bool) -> Path:
     """The repo to read: at a workspace root, the primary repo or the --repo alias."""
-    from repowise.cli.output import notice_console
 
     target = resolve_command_target(
         path=path,
         no_workspace_flag=no_workspace,
         repo_alias=repo_alias,
     )
-    return target.narrow(notice_console(fmt), command="report")
+    # The notice goes to stderr: markdown, prompt and since-last output is stdout.
+    return target.narrow(err_console, command="report")
 
 
 def first_look_estimate(provider: Any, model: str | None = None) -> str:
@@ -277,7 +277,7 @@ def first_look_command(
 
     if prompt and since_last:
         raise click.UsageError("--prompt and --since-last are separate views; pick one.")
-    root = _report_root(path, repo_alias, no_workspace, fmt)
+    root = _report_root(path, repo_alias, no_workspace)
     if llm and not _rewrite_with_model(root, yes):
         return
     to_stdout = not out_path and (fmt != "html" or since_last or prompt)
