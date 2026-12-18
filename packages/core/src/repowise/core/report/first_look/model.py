@@ -492,7 +492,9 @@ class FirstLookReport:
         }
 
     @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> FirstLookReport:
+    def from_json(cls, data: Mapping[str, Any], repository: str | None = None) -> FirstLookReport:
+        """The document *data*. A schema 1 one has its item ids scoped to
+        *repository*, the index's name for it now, else to the name it holds."""
         version = int(data.get("schema_version") or 0)
         if version > SCHEMA_VERSION:
             raise ValueError(
@@ -500,7 +502,7 @@ class FirstLookReport:
                 f"({SCHEMA_VERSION}); upgrade Repowise or rebuild the report"
             )
         if version < 2:
-            data = _scoped_v1(data)
+            data = _scoped_v1(data, repository)
         return cls(
             stamp=Stamp.from_json(data["stamp"]),
             repo=dict(data.get("repo") or {}),
@@ -512,14 +514,14 @@ class FirstLookReport:
         )
 
 
-def _scoped_v1(data: Mapping[str, Any]) -> dict[str, Any]:
+def _scoped_v1(data: Mapping[str, Any], repository: str | None) -> dict[str, Any]:
     """A schema 1 document with its unscoped item ids scoped to its repository.
 
     Every place a document holds an item id moves: each item, "Do these
     first" and the model's prose by item, so the stored report still compares
     with, and keeps its wording for, the items a newer report lists.
     """
-    repo = str((data.get("repo") or {}).get("name") or "")
+    repo = repository or str((data.get("repo") or {}).get("name") or "")
 
     def scope(value: Any) -> Any:
         return scoped_item_id(value, repo) if isinstance(value, str) else value

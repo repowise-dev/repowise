@@ -457,3 +457,6 @@ async def test_a_schema_1_report_reads_with_scoped_ids(async_session) -> None:
     assert list(read.top) == [scoped_item_id(old[t], name) for t in report.top]
     assert read.prose["items"] == {scoped_item_id(next(iter(old.values())), name): "kept"}
     assert read.stamp.schema_version == 2
+    # The index's name now wins over the one an older document holds.
+    renamed = FirstLookReport.from_json(doc, "renamed")
+    assert renamed.items()[0].id == scoped_item_id(next(iter(old.values())), "renamed")

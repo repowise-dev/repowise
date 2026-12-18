@@ -142,7 +142,7 @@ async def find_item(
 
     ctx = await load_context(session, repository_id, repo_root)
     wanted = {item_id, scoped_item_id(item_id, ctx.repository)}
-    stored = await load_report(session, repository_id)
+    stored = await load_report(session, repository_id, repository=ctx.repository)
     was = next((i for i in stored.items() if i.id in wanted), None) if stored else None
     collected, _ = await collect_sections(ctx, {was.section} if was is not None else None)
     now = next((i for c in collected.values() for i in c.items if i.id in wanted), None)
