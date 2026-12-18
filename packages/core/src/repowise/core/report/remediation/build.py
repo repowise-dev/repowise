@@ -359,6 +359,49 @@ def load_profile(sizer: str | None, sizing: Path | None) -> tuple[Sizer, dict[st
         raise RemediationError(f"{name}: {exc}") from exc
 
 
+def _still_referenced(
+    baseline: Mapping[str, Any], units: list[Unit], read: list[MemberEvidence]
+) -> list[Unit]:
+    """Baseline units whose file was deleted while other files still import it.
+
+    The work is not done: the deletion left references to remove (or the file to
+    restore). The unit stays open in its baseline package, with that as its step,
+    so the roadmap, the totals and the delta (which reads it as ``open``) agree.
+    """
+    referenced = _per_repo(read, "referenced", [])
+    here = {u["id"] for u in units}
+    out: list[Unit] = []
+    for old in baseline.get("units") or ():
+        path = ((old.get("locations") or [{}])[0]).get("path")
+        if old["id"] in here or old.get("status", "open") != "open" or not path:
+            continue
+        users = referenced(old["repo"], path) or []
+        if not users:
+            continue
+        more = f" and {len(users) - 1} more" if len(users) > 1 else ""
+        out.append(
+            cast(
+                Unit,
+                {
+                    **old,
+                    "facts": {
+                        **old["facts"],
+                        "extra": {
+                            **(old["facts"].get("extra") or {}),
+                            "still_referenced_from": users,
+                        },
+                    },
+                    "first_step": f"Remove the references to {path} left in {users[0]}{more}, "
+                    "or restore the file",
+                    "risk_if_not_done": [
+                        f"{path} was deleted, still referenced from {users[0]}{more}"
+                    ],
+                },
+            )
+        )
+    return out
+
+
 def _plan(
     read: list[MemberEvidence],
     sizer: Sizer,
@@ -366,7 +409,10 @@ def _plan(
     baseline: Mapping[str, Any] | None,
 ) -> Backlog:
     """Units linked and sized, planned (against *baseline* when given), packages sized."""
-    units = link_tests_first([u for m in read for u in m.units])
+    units = [u for m in read for u in m.units]
+    if baseline is not None:
+        units += _still_referenced(baseline, units, read)
+    units = link_tests_first(units)
     for unit in units:
         unit["effort"] = cast(Any, sizer.size_unit(cast(dict[str, Any], unit), profile))
     context = _context(read, units, profile)

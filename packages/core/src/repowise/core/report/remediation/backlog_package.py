@@ -168,7 +168,9 @@ def _title(group: Group) -> str:
     verb = "Remove live secrets" if secrets_only else _VERB[group.theme]
     part = f", part {group.part}" if group.part else ""
     if group.theme == "knowledge" and group.component is None:
-        components = {u.get("component") or "root" for u in group.units}
+        components = sorted({u.get("component") or "root" for u in group.units})
+        if len(components) == 1:
+            return f"{verb} in {components[0]} ({group.repo}){part}"
         return f"{verb}: {_plural(len(components), 'component')} ({group.repo}){part}"
     if group.small:
         return f"{verb}: small fixes ({group.repo}){part}"

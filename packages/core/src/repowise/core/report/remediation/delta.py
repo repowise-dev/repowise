@@ -333,6 +333,9 @@ class _Judge:
             row = {"state": "withdrawn", "reason": reason, "evidence": [f"marked {mark}"]}
         elif now is None:
             return None
+        elif ((now.get("facts") or {}).get("extra") or {}).get("still_referenced_from"):
+            # Carried open by the build: its file is gone, the references are not.
+            return self._deleted(unit["repo"], _location(unit)["path"])
         else:
             moved = f"moved: detected again as {new_id}" if new_id else "still detected"
             row = {"state": "open", "evidence": [moved]}

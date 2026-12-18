@@ -805,3 +805,25 @@ def test_one_scale_per_metric_and_no_repository_suffix_in_a_single_repo_document
     assert "**Terms.** Health is a file score from 1 to 10" in text
     assert "Hotspot health below 7 of 10" in text
     assert "never fewer than 13 (one a week)" in text
+
+
+def test_a_deleted_file_still_imported_stays_open_in_its_package() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.remediation.build import _still_referenced
+
+    doc = _fixture()
+    old = next(u for u in doc["units"] if u["locations"] and u["status"] == "open")
+    path = old["locations"][0]["path"]
+    member = SimpleNamespace(
+        alias=old["repo"],
+        referenced=lambda _repo, p: ["src/main.py", "src/cli.py"] if p == path else [],
+    )
+    (kept,) = _still_referenced(doc, [], [member])
+    assert kept["id"] == old["id"]
+    assert kept["facts"]["extra"]["still_referenced_from"] == ["src/main.py", "src/cli.py"]
+    assert kept["first_step"].startswith(f"Remove the references to {path} left in src/main.py")
+    # Present in this run, or nothing imports it: not carried.
+    assert _still_referenced(doc, [old], [member]) == []
+    member.referenced = lambda *_a: []
+    assert _still_referenced(doc, [], [member]) == []

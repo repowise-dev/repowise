@@ -276,13 +276,16 @@ COORDINATE_CAP = 5
 
 def first_engagement(packages: list[Package]) -> list[str]:
     """The packages to sell first: every open package of phases 0 and 1, else the
-    first :data:`FIRST_ENGAGEMENT_FALLBACK` of the earliest phase with work, in order."""
+    first :data:`FIRST_ENGAGEMENT_FALLBACK` code packages (not knowledge transfer) of
+    the earliest phase with code work, in order."""
     open_ = [p for p in packages if p["units"]]
     early = [p["id"] for p in open_ if p["phase"] in (0, 1)]
     if early or not open_:
         return early
-    phase = min(p["phase"] for p in open_)
-    return [p["id"] for p in open_ if p["phase"] == phase][:FIRST_ENGAGEMENT_FALLBACK]
+    # Code work leads a first engagement: knowledge transfer only when nothing else is open.
+    code = [p for p in open_ if p["theme"] != "knowledge"] or open_
+    phase = min(p["phase"] for p in code)
+    return [p["id"] for p in code if p["phase"] == phase][:FIRST_ENGAGEMENT_FALLBACK]
 
 
 def _coordinate(

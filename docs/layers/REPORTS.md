@@ -296,7 +296,7 @@ package never sits in an earlier phase than a package it depends on, or before i
 inside a phase. Inside a phase, packages run by disposition and declared criticality,
 then by their highest unit value, bug fixes in 6 months and commits in 90 days over
 their files, then by smaller effort. The proposed first engagement is phases 0 and 1,
-or the first two packages of the earliest phase with work when those are empty.
+or the first two code packages of the earliest phase with code work when those are empty.
 Packages that change the same file, or whose files import each other's, list each
 other under "schedule alongside", which never moves a phase. A one-unit package over
 the cap is marked to plan in stages.
