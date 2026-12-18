@@ -83,7 +83,10 @@ def _tree_for(root: Path, records: list[Any]) -> HeadTree | None:
         return None  # an empty answer is a git failure more often than an empty tree
     tree = HeadTree(tracked, root=root)
     # Only a live record's missing file pays for the rename walk: a retired one
-    # whose file is still gone would otherwise pay it on every run.
+    # whose file is still gone would otherwise pay it on every run. A retired
+    # record is held at its file's last path, so a restore needs no walk.
+    # Ceiling: a file that returns under a new name is found when an update
+    # re-reads it (the re-read points the record at the new path), not here.
     if all(tree.current(r.evidence_file) for r in records if r.status != "deprecated"):
         return tree
     renames = _history_renames(str(root))
