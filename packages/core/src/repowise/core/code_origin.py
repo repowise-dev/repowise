@@ -987,12 +987,17 @@ def _third_party_header(
     if names_file and (len(stem) < _MIN_SELF_NAME or stem not in squash(comments)):
         return False
     preserved = _preserved(header, comments)
-    licensed = _LICENSE_RE.search(comments) or (preserved and _LICENSE_LINK_RE.search(comments))
-    if not comments or not licensed:
+    if not _licensed(comments, preserved):
         return False
     if not _has_banner(preserved, comments, stem, names_file, allow_homepage=allow_homepage):
         return False
     return not (project and squash(project) in squash(comments))
+
+
+def _licensed(comments: str, preserved: bool) -> bool:
+    return bool(_LICENSE_RE.search(comments)) or (
+        preserved and bool(_LICENSE_LINK_RE.search(comments))
+    )
 
 
 def _preserved(header: str, comments: str) -> bool:
