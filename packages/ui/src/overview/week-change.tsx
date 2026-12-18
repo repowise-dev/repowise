@@ -133,7 +133,8 @@ export const WEEK_CHANGE_COPY: WeekChangeCopy = {
  * wall clock (its window then runs to now).
  */
 export function weekEndedBefore(until: Date, today: Date | null | undefined): string | null {
-  if (today == null) return null;
+  // The epoch is `newestSnapshot`'s "no snapshot": no window to name.
+  if (today == null || until.getTime() <= 0) return null;
   const day = (d: Date) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   if (day(until) >= day(today)) return null;
   return formatDateWith(until, { month: "short", day: "numeric", timeZone: "UTC" });

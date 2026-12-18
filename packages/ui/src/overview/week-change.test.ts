@@ -16,4 +16,8 @@ describe("weekEndedBefore", () => {
   it("keeps the last seven days without a wall clock", () => {
     expect(weekEndedBefore(indexed, undefined)).toBeNull();
   });
+
+  it("names no day for a window with no snapshot behind it", () => {
+    expect(weekEndedBefore(new Date(0), new Date("2026-12-18T09:00:00Z"))).toBeNull();
+  });
 });
