@@ -385,9 +385,9 @@ def lead_block(text: str) -> tuple[dict[str, str], str]:
     for line in _lead_lines(text):
         m = _FIELD_RE.match(line)
         key = heading_key(m.group(1)) if m else ""
-        if key in _FIELD_KEYS:
+        if m and key in _FIELD_KEYS:
             current = key
-            fields.setdefault(key, m.group(2).strip())  # type: ignore[union-attr]
+            fields.setdefault(key, m.group(2).strip())
         elif m and _is_label_line(line, m.group(1)):
             current = ""
         elif current is not None and line.strip() and not line.lstrip().startswith(("-", "*", "+")):
@@ -397,6 +397,20 @@ def lead_block(text: str) -> tuple[dict[str, str], str]:
             current = None
             prose.append(line)
     return fields, "\n".join(prose).strip()
+
+
+def adr_sections(body: str) -> tuple[dict[str, str], str]:
+    """``(sections, lead)``: :func:`split_headings` filled in from field lines.
+
+    A ``Status:``/``Decision:`` line under the title stands in for a missing
+    or empty section of that name; *lead* is the prose under the title.
+    """
+    sections = split_headings(body)
+    fields, lead = lead_block(body)
+    for key, value in fields.items():
+        if not sections.get(key):
+            sections[key] = value
+    return sections, lead
 
 
 def _is_label_line(line: str, label: str) -> bool:

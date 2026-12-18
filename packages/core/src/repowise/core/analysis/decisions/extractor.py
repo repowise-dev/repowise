@@ -36,13 +36,12 @@ from repowise.core.forges import detect_forge, get_forge
 
 from .adr import (
     _ADR_STATUS_MAP,
+    adr_sections,
     bullets,
     find_adr_files,
     is_decision_prose,
     is_numbered_adr,
-    lead_block,
     read_front_matter,
-    split_headings,
 )
 from .commit_mining import (
     _BATCH_MAX_TOKENS,
@@ -560,11 +559,7 @@ class DecisionExtractor:
         ``exact``.
         """
         status, title, body = read_front_matter(content)
-        sections = split_headings(body)
-        fields, lead = lead_block(body)
-        for key, value in fields.items():
-            if not sections.get(key):
-                sections[key] = value
+        sections, lead = adr_sections(body)
         title = _adr_title(title, body)
         status = status or sections.get("status", "")
 
