@@ -780,7 +780,11 @@ async def preflight_index(
 
         plans = approximate_generation_plan(file_count, coverage_pct=coverage_pct)
         est = estimate_cost(plans, provider["name"], provider["model"], repo_path=repo_path)
-        estimate = {"total_pages": est.total_pages, **cost_fields(est), "coverage_pct": coverage_pct}
+        estimate = {
+            "total_pages": est.total_pages,
+            **cost_fields(est),
+            "coverage_pct": coverage_pct,
+        }
 
     return {"provider": provider, "file_count": file_count, "estimate": estimate}
 
@@ -817,15 +821,15 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
 
     async def _mark_terminal(status: str, reason: str) -> None:
         try:
-            from repowise.core.persistence.crud import update_job_status
-
             async with get_session(session_factory) as session:
-                await update_job_status(
-                    session,
-                    job_id,
-                    status,
-                    error_message=reason[:500],
-                )
+                if status == "cancelled":
+                    await crud.cancel_job_if_status(
+                        session, job_id, expected_status="pending", reason=reason
+                    )
+                else:
+                    await crud.update_job_status(
+                        session, job_id, status, error_message=reason[:500]
+                    )
         except Exception:
             logger.exception("fallback_job_failure_record_failed", extra={"job_id": job_id})
 
@@ -866,9 +870,9 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
         bg_tasks.discard(t)
         job_tasks.pop(job_id, None)
         if t.cancelled():
-            # execute_job normally records "cancelled" itself; this covers a
-            # cancel that landed before its try block was entered.
-            _fire_and_track(_mark_terminal("cancelled", "Cancelled by user"))
+            # A worker that reached the claim handles its own row. The
+            # fallback only covers a task cancelled before it could start.
+            _fire_and_track(_mark_terminal("cancelled", "Worker cancelled"))
             return
         exc = t.exception()
         if exc is not None:

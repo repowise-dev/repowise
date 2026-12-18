@@ -26,6 +26,7 @@ from repowise.core.cancellation import (
 )
 from repowise.core.docs_mode import DocsMode
 from repowise.core.persistence.crud import (
+    cancel_job_if_status,
     claim_pending_job,
     get_repository,
     update_job_status,
@@ -431,9 +432,9 @@ async def execute_job(
     except asyncio.CancelledError:
         # Let the transaction finish so cleanup knows whether this worker won
         # the claim. Shield cleanup too in case the caller cancels again.
-        cleanup = asyncio.create_task(_cancel_committed_claim(claim, app_state, session_factory))
+        cleanup = asyncio.create_task(_cancel_committed_claim(claim, session_factory))
         await asyncio.shield(cleanup)
-        return
+        raise
     if job is None:
         logger.info("job_not_pending", job_id=job_id)
         return
@@ -450,18 +451,18 @@ async def _claim_job(session_factory: Any, job_id: str) -> GenerationJob | None:
 
 
 async def _cancel_committed_claim(
-    claim: asyncio.Task[GenerationJob | None], app_state: Any, session_factory: Any
+    claim: asyncio.Task[GenerationJob | None], session_factory: Any
 ) -> None:
     job = await claim
-    if job is not None:
-        await _finalize_job_status(
-            app_state,
-            session_factory,
-            None,
-            job.id,
-            status="cancelled",
-            error_message="Cancelled by user",
-        )
+    if job is None:
+        return
+    try:
+        async with get_session(session_factory) as session:
+            await cancel_job_if_status(
+                session, job.id, expected_status="running", reason="Worker cancelled"
+            )
+    except Exception:
+        logger.exception("job_claim_cancellation_not_recorded", job_id=job.id)
 
 
 async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_factory: Any) -> None:

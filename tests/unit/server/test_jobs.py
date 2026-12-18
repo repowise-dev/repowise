@@ -238,7 +238,10 @@ async def test_duplicate_dispatch_leaves_the_running_workers_token(client, app, 
 
 
 @pytest.mark.asyncio
-async def test_worker_cancelled_while_claim_returns_records_terminal_status(client, app, tmp_path):
+@pytest.mark.parametrize("cancel_via_api", [False, True])
+async def test_worker_cancelled_while_claim_returns_records_terminal_status(
+    client, app, tmp_path, cancel_via_api
+):
     job_id = await _create_pending_job(client, app, tmp_path)
     committed = asyncio.Event()
     release = asyncio.Event()
@@ -258,13 +261,22 @@ async def test_worker_cancelled_while_claim_returns_records_terminal_status(clie
         worker = asyncio.create_task(execute_job(job_id, app.state))
         try:
             await asyncio.wait_for(committed.wait(), timeout=5)
-            worker.cancel()
+            if cancel_via_api:
+                app.state.job_tasks = {job_id: worker}
+                response = await client.post(f"/api/jobs/{job_id}/cancel")
+                assert response.status_code == 200
+            else:
+                worker.cancel()
         finally:
             release.set()
-            await worker
+            with pytest.raises(asyncio.CancelledError):
+                await worker
 
     response = await client.get(f"/api/jobs/{job_id}")
     assert response.json()["status"] == "cancelled"
+    assert response.json()["error_message"] == (
+        "Cancelled by user" if cancel_via_api else "Worker cancelled"
+    )
     run.assert_not_awaited()
 
 

@@ -200,9 +200,7 @@ async def test_summary_freshness_when_one_side_is_unknown(
     no_git = await crud.upsert_repository(session, name="plain", local_path=str(plain))
     live_only_dir = _git_dir(tmp_path / "live")
     (live_only_dir / ".git" / "HEAD").write_text("b" * 40 + "\n", encoding="utf-8")
-    live_only = await crud.upsert_repository(
-        session, name="live", local_path=str(live_only_dir)
-    )
+    live_only = await crud.upsert_repository(session, name="live", local_path=str(live_only_dir))
     # Registration stamps head_commit from the live HEAD; clear it so no side
     # records what the index reflects.
     live_only.head_commit = None
@@ -307,9 +305,7 @@ async def test_update_repo_unknown_style_message(client: AsyncClient) -> None:
     )
     valid = ", ".join(s.name for s in list_styles())
     assert resp.status_code == 400
-    assert resp.json() == {
-        "detail": f"Unknown wiki_style 'bogus'. Valid styles: {valid}."
-    }
+    assert resp.json() == {"detail": f"Unknown wiki_style 'bogus'. Valid styles: {valid}."}
 
 
 @pytest.mark.asyncio
@@ -469,9 +465,7 @@ def _body(**selection) -> repos_module.GenerateRequestBody:
 )
 def test_generate_selection_rejections(selection: dict, detail: str) -> None:
     with pytest.raises(HTTPException) as exc:
-        repos_module._validate_generate_selection(
-            repos_module.GenerateSelectionBody(**selection)
-        )
+        repos_module._validate_generate_selection(repos_module.GenerateSelectionBody(**selection))
     assert exc.value.status_code == 400
     assert exc.value.detail == detail
 
@@ -795,7 +789,7 @@ async def test_launch_marks_an_early_cancel_cancelled(app, tmp_path: Path, monke
 
     job = await _job(app.state.session_factory, job_id)
     assert job.status == "cancelled"
-    assert job.error_message == "Cancelled by user"
+    assert job.error_message == "Worker cancelled"
 
 
 @pytest.mark.asyncio
@@ -872,9 +866,7 @@ async def test_file_content_indexed_by_health_metrics_only(
         session.add(HealthFileMetric(repository_id=repo["id"], file_path="m.py"))
         session.add(HealthFileMetric(repository_id=repo["id"], file_path="gone.py"))
 
-    ok = await client.get(
-        f"/api/repos/{repo['id']}/file-content", params={"file_path": "m.py"}
-    )
+    ok = await client.get(f"/api/repos/{repo['id']}/file-content", params={"file_path": "m.py"})
     assert ok.status_code == 200
     assert ok.text == "y = 2\n"
 
@@ -899,9 +891,7 @@ async def test_file_content_read_error_is_500(
         raise OSError("access denied")
 
     monkeypatch.setattr(Path, "read_text", denied)
-    resp = await client.get(
-        f"/api/repos/{repo['id']}/file-content", params={"file_path": "m.py"}
-    )
+    resp = await client.get(f"/api/repos/{repo['id']}/file-content", params={"file_path": "m.py"})
     monkeypatch.undo()
     assert resp.status_code == 500
     assert resp.json() == {"detail": "access denied"}
