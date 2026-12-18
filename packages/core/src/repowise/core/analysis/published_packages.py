@@ -31,7 +31,9 @@ What counts as published, per ecosystem:
   ``publish = false``.
 - Java/Kotlin: a Maven module whose pom, or an enclosing pom, deploys
   (``distributionManagement``, a release-signing or central-publishing plugin,
-  an OSS release parent); a Gradle module that applies a publishing plugin,
+  an OSS release parent), or, for the code contracts of a workspace, that the
+  build of another repository fetches (the dead-code pass reads one repository,
+  so it does not count such a module); a Gradle module that applies a publishing plugin,
   itself or through a convention plugin of the build (``buildSrc``,
   ``build-logic``) that applies one. When the repository releases its Gradle
   build (CI runs a publishing task, or its build logic signs or names a
@@ -56,14 +58,17 @@ import re
 import shlex
 import tomllib
 from collections import ChainMap
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.fsutils import repo_relative
+
+if TYPE_CHECKING:
+    from repowise.core.ingestion.external_systems.maven_model import MavenReactor
 
 #: The public-API analyzer's baseline file, beside the project or in a folder
 #: of its own (``.PublicAPI/``).
@@ -93,6 +98,14 @@ class BuildFacts:
             if rel is not None:
                 out["" if rel == "." else rel] = frozenset(filenames)
         return out
+
+    @cached_property
+    def maven_reactor(self) -> MavenReactor:
+        """The Maven model of every ``pom.xml`` in the tree."""
+        from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
+
+        root = Path(self.repo_root or ".")
+        return load_maven_reactor(root, [root / d / "pom.xml" for d in _dirs_with(self, "pom.xml")])
 
     def read(self, rel_dir: str, name: str, limit: int = -1) -> str | None:
         """The text of *name* in *rel_dir* (its first *limit* chars), or None when unreadable."""
@@ -1082,13 +1095,17 @@ def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | Non
     return None
 
 
-def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
+def _publishing(builds: Mapping[str, _Build], fetched: Collection[str] = ()) -> dict[str, str | None]:
     """A module publishes when it is no app and it, or a build enclosing it
-    (a parent pom, a root ``subprojects`` block), deploys."""
+    (a parent pom, a root ``subprojects`` block), deploys, or it is *fetched*."""
     return {
         d: build.name
         if not build.app
-        and (build.publishes_itself or any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
+        and (
+            d in fetched
+            or build.publishes_itself
+            or any(builds[k].deploys for k in _self_and_parents(d) if k in builds)
+        )
         else None
         for d, build in builds.items()
     }
@@ -1104,13 +1121,17 @@ def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]
     return gradle, poms
 
 
-def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
-    """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
+def jvm_published(facts: BuildFacts, fetched: Collection[str] = ()) -> dict[str, str | None]:
+    """Every Maven or Gradle module dir, mapped to its artifact when it publishes.
+
+    *fetched* names the Maven module dirs whose artifact the build of another
+    repository fetches: such a module publishes too, unless it is an app.
+    """
     gradle, poms = _jvm_builds(facts)
     published = _publishing(gradle)
     if gradle and _gradle_build_releases(facts):
         published |= _released_modules(facts, gradle)
-    return {**published, **_publishing(poms)}
+    return {**published, **_publishing(poms, fetched)}
 
 
 def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:
