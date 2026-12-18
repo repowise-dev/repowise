@@ -72,6 +72,8 @@ class IncrementalPersist(PersistRun):
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
+    # Set when the cleanup steps opened the store for deletes alone.
+    vector_store_delete_only: bool = False
     # Refusals from the deleted-file prune: the prune ran and stopped rather
     # than failing. The caller uses them to hold the sync pointer (#5410).
     prune_refusals: list[str] = field(default_factory=list)
@@ -682,6 +684,7 @@ async def open_vector_store(ctx: IncrementalPersist) -> None:
 
     # Delete-only access never embeds or checks dimensions.
     ctx.vector_store = NumpyVectorStore(_vectors_dir(ctx), embedder=MockEmbedder())
+    ctx.vector_store_delete_only = True
 
 
 async def clear_vector_debt_without_store(ctx: IncrementalPersist) -> None:
@@ -715,40 +718,20 @@ def _needs_vector_store(ctx: IncrementalPersist) -> bool:
 
 
 async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import section_fts_rows
     from repowise.core.persistence.search import FullTextSearch
 
     fts = FullTextSearch(ctx.engine)
     with timed(ctx.timings, "persist.fts"):
         await fts.ensure_index()
-        await fts.index_many(
-            [
-                (p.id, p.title, p.content, p.summary, p.target_path, p.digest)
-                for p in ctx.new_doc_pages
-            ]
-        )
+        await fts.index_many(section_fts_rows(ctx.new_doc_pages))
 
 
 async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
-    if ctx.vector_store is None:
-        return
-    from repowise.core.persistence.vector_store import embed_item
+    from repowise.core.ingestion.document_sections import embed_section_pages
 
-    doc_items = [
-        embed_item(
-            p.id,
-            title=p.title,
-            page_type=p.page_type,
-            target_path=p.target_path,
-            summary=p.summary,
-            content=p.content,
-            digest=p.digest,
-        )
-        for p in ctx.new_doc_pages
-    ]
-    doc_items = [it for it in doc_items if it is not None]
-    if doc_items:
-        with timed(ctx.timings, "persist.vectors"):
-            await ctx.vector_store.embed_batch(doc_items)
+    with timed(ctx.timings, "persist.vectors"):
+        await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
 
 
 def _record_debt(kind: str) -> Callable[[IncrementalPersist], None]:
@@ -804,7 +787,12 @@ CLEANUP_STEPS: tuple[Step, ...] = (
     Step(
         "Document sections vector embedding",
         embed_doc_sections_vector,
-        when=lambda ctx: bool(ctx.new_doc_pages) and ctx.vector_store is not None,
+        # Never into the delete-only store: its mock embedder writes noise vectors.
+        when=lambda ctx: (
+            bool(ctx.new_doc_pages)
+            and ctx.vector_store is not None
+            and not ctx.vector_store_delete_only
+        ),
     ),
 )
 

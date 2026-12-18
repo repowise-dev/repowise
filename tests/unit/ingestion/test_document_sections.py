@@ -518,3 +518,176 @@ async def test_workspace_member_document_sections_sync(tmp_path):
         await session.commit()
 
     await engine.dispose()
+
+
+def test_inline_triple_backticks_do_not_open_a_fence():
+    doc = "# Intro\n\nRun ```repowise init``` first, then read on for more detail.\n\n## Setup\n\nInstall the package with pip and configure your provider key.\n"
+    slugs = [s.slug for s in split_document_into_sections("README.md", doc)]
+    assert slugs == ["intro", "setup"]
+
+
+def test_longer_fence_is_not_closed_by_a_shorter_one():
+    doc = (
+        "# Usage\n\nThe example below nests a fence inside a fence.\n\n"
+        "````md\n```\n# not a heading\n```\n````\n\n"
+        "## After\n\nThis heading follows the outer fence and must still split here.\n"
+    )
+    slugs = [s.slug for s in split_document_into_sections("README.md", doc)]
+    assert slugs == ["usage", "after"]
+
+
+async def _section_db(tmp_path):
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/sections.db")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sf = create_session_factory(engine)
+    async with get_session(sf) as session:
+        session.add(Repository(id="repo-1", name="r", local_path=str(tmp_path)))
+        await session.commit()
+    return engine, sf
+
+
+def _parsed(*paths):
+    class _Info:
+        extractor_name = None
+        extractor_version = None
+
+        def __init__(self, path):
+            self.path = path
+
+    class _Parsed:
+        symbols = ()
+
+        def __init__(self, path):
+            self.file_info = _Info(path)
+
+    return {p: _Parsed(p) for p in paths}
+
+
+def _write(root, rel, text):
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+
+
+_DOC = "# Guide\n\nHow the guide is laid out for new readers of this repository.\n\n## Install\n\nInstall the package with pip, then run the init command once.\n"
+
+
+@pytest.mark.asyncio
+async def test_empty_parse_does_not_tombstone_documents_still_on_disk(tmp_path):
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    async with get_session(sf) as session:
+        written, _ = await sync_document_sections_sql(
+            session, "repo-1", tmp_path, _parsed("docs/guide.md")
+        )
+        await session.commit()
+    assert written
+    async with get_session(sf) as session:
+        _, obsolete = await sync_document_sections_sql(session, "repo-1", tmp_path, {})
+        await session.commit()
+        statuses = (
+            await session.execute(
+                select(Page.freshness_status).where(Page.page_type == "document_section")
+            )
+        ).scalars().all()
+    assert obsolete == []
+    assert set(statuses) == {"fresh"}
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_vendored_and_generated_documents_get_no_sections(tmp_path):
+    engine, sf = await _section_db(tmp_path)
+    for rel in ("README.md", "vendor/lib/README.md", "node_modules/pkg/README.md"):
+        _write(tmp_path, rel, _DOC)
+    async with get_session(sf) as session:
+        written, _ = await sync_document_sections_sql(
+            session,
+            "repo-1",
+            tmp_path,
+            _parsed("README.md", "vendor/lib/README.md", "node_modules/pkg/README.md"),
+        )
+        await session.commit()
+    assert {row.target_path for row in written} == {"README.md"}
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
+    """A changed file resyncs even when its old section rows sit in the identity map."""
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    parsed = _parsed("docs/guide.md")
+    async with get_session(sf) as session:
+        await sync_document_sections_sql(session, "repo-1", tmp_path, parsed)
+        await session.commit()
+    _write(tmp_path, "docs/guide.md", _DOC.replace("pip", "uv"))
+    async with get_session(sf) as session:
+        loaded = (await session.execute(select(Page))).scalars().all()
+        assert loaded
+        written, obsolete = await sync_document_sections_sql(session, "repo-1", tmp_path, parsed)
+        await session.commit()
+        install = await session.get(Page, "document_section:docs/guide.md#install")
+    assert obsolete == []
+    assert {row.id for row in written} == {
+        "document_section:docs/guide.md#guide",
+        "document_section:docs/guide.md#install",
+    }
+    assert "uv" in install.content
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_persist_pipeline_helper_hands_sections_to_the_caller(tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline.persist import persist_document_sections
+
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    result = SimpleNamespace(
+        parsed_files=list(_parsed("docs/guide.md").values()),
+        source_map={},
+        repo_path=str(tmp_path),
+    )
+    async with get_session(sf) as session:
+        obsolete = await persist_document_sections(result, session, "repo-1")
+        await session.commit()
+    assert obsolete == []
+    assert {row.target_path for row in result.document_section_pages} == {"docs/guide.md"}
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sections_stay_out_of_page_listings_and_counts(tmp_path):
+    from sqlalchemy import func
+
+    from repowise.core.persistence.crud import list_pages
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
+
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    async with get_session(sf) as session:
+        await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
+        await session.commit()
+        assert await list_pages(session, "repo-1") == []
+        assert len(await list_pages(session, "repo-1", page_type="document_section")) == 2
+        live = await session.scalar(select(func.count(Page.id)).where(live_page()))
+    assert live == 0
+    await engine.dispose()
+
+
+def test_section_embedding_skips_the_delete_only_vector_store():
+    from repowise.core.pipeline.incremental.persist_index import CLEANUP_STEPS
+
+    step = next(s for s in CLEANUP_STEPS if s.name == "Document sections vector embedding")
+
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(
+        new_doc_pages=[object()], vector_store=object(), vector_store_delete_only=True
+    )
+    assert not step.when(ctx)
+    ctx.vector_store_delete_only = False
+    assert step.when(ctx)

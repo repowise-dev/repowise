@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.document_extractors import is_extracted_document, source_fingerprint
 from repowise.core.ingestion.source_reader import read_source
 from repowise.core.persistence.models import Page
@@ -24,6 +25,10 @@ _log = logging.getLogger("repowise.core.ingestion.document_sections")
 _MAX_SECTION_CHARS = 3000
 _TINY_SECTION_CHARS = 40
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+)?$")
+_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+# Text nobody here wrote: sectioning it would let a copied library's README or
+# a generated reference outrank the repository's own docs.
+_SKIPPED_ORIGINS = frozenset({"vendored", "generated", "build"})
 
 
 @dataclass(slots=True)
@@ -32,6 +37,23 @@ class ExistingSection:
     target_path: str
     source_hash: str | None
     freshness_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class SectionRow:
+    """A written section page, detached from the session.
+
+    Callers index these after their session commits; an ORM row read then
+    would lazy-load on an expired instance.
+    """
+
+    id: str
+    page_type: str
+    title: str
+    content: str
+    summary: str
+    target_path: str
+    digest: str
 
 
 @dataclass(frozen=True)
@@ -57,13 +79,16 @@ def slugify(text: str) -> str:
 
 
 def _check_fence(stripped: str, fence: str) -> str:
+    """The fence open after *stripped*: ``""`` outside one, else its opener."""
     if fence:
         if stripped and set(stripped) == {fence[0]} and len(stripped) >= len(fence):
             return ""
         return fence
-    if stripped.startswith("```") or stripped.startswith("~~~"):
-        return stripped[:3]
-    return ""
+    m = _FENCE_OPEN_RE.match(stripped)
+    # A backtick opener's info string holds no backtick, so ```x``` is inline code.
+    if m is None or (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return ""
+    return m.group(1)
 
 
 def _parse_raw_sections(lines: list[str]) -> list[dict[str, Any]]:
@@ -390,11 +415,18 @@ async def _tombstone_deleted_files(
     root: Path,
     candidate_paths: set[str],
     existing_by_path: dict[str, list[ExistingSection]],
+    judged_paths: Container[str],
 ) -> list[str]:
+    """Tombstone the sections of files that are gone or no longer documents.
+
+    A file still on disk is only judged when this run parsed it: an empty or
+    partial parse must never read as every document having been deleted.
+    """
     obsolete: list[str] = []
     tombstone_ids: list[str] = []
     for target_path, old_pages in existing_by_path.items():
-        if target_path not in candidate_paths or not (root / target_path).exists():
+        gone = not (root / target_path).exists()
+        if gone or (target_path in judged_paths and target_path not in candidate_paths):
             for op in old_pages:
                 if op.freshness_status != "tombstone":
                     op.freshness_status = "tombstone"
@@ -417,7 +449,7 @@ async def _sync_file_sections(
     fp: str,
     old_pages: list[ExistingSection],
     repo_id: str,
-) -> tuple[list[Page], list[str]]:
+) -> tuple[list[SectionRow], list[str]]:
     is_extracted = is_extracted_document(root / rel_path)
     md_text = _read_document_markdown(root, rel_path, raw_bytes, is_extracted)
     if md_text is None:
@@ -425,24 +457,23 @@ async def _sync_file_sections(
 
     sections = split_document_into_sections(rel_path, md_text, is_extracted=is_extracted)
     now = datetime.now(UTC)
-    new_pages = []
-    current_ids = set()
+    new_pages = [_build_page(sec, repo_id, fp, is_extracted, now) for sec in sections]
+    current_ids = {page.id for page in new_pages}
+    # Replace the file's rows wholesale: one DELETE and one INSERT batch rather
+    # than a primary-key SELECT per section through ``session.merge``.
+    await _delete_section_rows(session, [op.id for op in old_pages])
+    session.add_all(new_pages)
+    await session.flush()
+    rows = [
+        SectionRow(p.id, p.page_type, p.title, p.content, p.summary, p.target_path, p.digest)
+        for p in new_pages
+    ]
+    return rows, [op.id for op in old_pages if op.id not in current_ids]
 
-    for sec in sections:
-        page = _build_page(sec, repo_id, fp, is_extracted, now)
-        current_ids.add(page.id)
-        merged = await session.merge(page)
-        new_pages.append(merged)
 
-    obsolete = []
-    to_delete = []
-    for op in old_pages:
-        if op.id not in current_ids:
-            to_delete.append(op.id)
-            obsolete.append(op.id)
-    if to_delete:
-        await session.execute(delete(Page).where(Page.id.in_(to_delete)))
-    return new_pages, obsolete
+async def _delete_section_rows(session: AsyncSession, ids: list[str]) -> None:
+    if ids:
+        await session.execute(delete(Page).where(Page.id.in_(ids)))
 
 
 def _resolve_file_map(parsed_files: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, Any]:
@@ -492,7 +523,7 @@ async def sync_document_sections_sql(
     source_map: Mapping[str, bytes] | None = None,
     *,
     changed_paths: Container[str] | None = None,
-) -> tuple[list[Page], list[str]]:
+) -> tuple[list[SectionRow], list[str]]:
     """Synchronize document sections into `wiki_pages`.
 
     Returns (new_pages, obsolete_page_ids) so callers can update FTS and vector stores
@@ -504,9 +535,9 @@ async def sync_document_sections_sql(
     candidate_paths = _find_candidate_paths(root, file_map)
     existing_by_path = await _load_existing_by_path(session, repo_id)
 
-    new_pages: list[Page] = []
+    new_pages: list[SectionRow] = []
     obsolete_ids: list[str] = await _tombstone_deleted_files(
-        session, root, candidate_paths, existing_by_path
+        session, root, candidate_paths, existing_by_path, file_map
     )
 
     for rel_path in sorted(candidate_paths):
@@ -518,6 +549,10 @@ async def sync_document_sections_sql(
         if item is None:
             continue
         raw_bytes, fp = item
+        if code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS:
+            await _delete_section_rows(session, [op.id for op in old_pages])
+            obsolete_ids.extend(op.id for op in old_pages)
+            continue
 
         # If sections already exist and their stored source_hash matches fp and they are fresh,
         # they are already up to date.
@@ -537,3 +572,31 @@ async def sync_document_sections_sql(
         obsolete_ids.extend(removed)
 
     return new_pages, obsolete_ids
+
+
+def section_fts_rows(pages: Sequence[SectionRow]) -> list[tuple[str, str, str, str | None, str | None, str]]:
+    """Section pages as :meth:`FullTextSearch.index_many` entries."""
+    return [(p.id, p.title, p.content, p.summary, p.target_path, p.digest) for p in pages]
+
+
+async def embed_section_pages(store: Any, pages: Sequence[SectionRow]) -> None:
+    """Embed section pages into *store*; a no-op without a store or pages."""
+    if store is None or not pages:
+        return
+    from repowise.core.persistence.vector_store import embed_item
+
+    items = [
+        embed_item(
+            p.id,
+            title=p.title,
+            page_type=p.page_type,
+            target_path=p.target_path,
+            summary=p.summary,
+            content=p.content,
+            digest=p.digest,
+        )
+        for p in pages
+    ]
+    items = [it for it in items if it is not None]
+    if items:
+        await store.embed_batch(items)

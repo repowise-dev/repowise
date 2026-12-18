@@ -209,6 +209,7 @@ async def persist_result(
     """
     from datetime import UTC, datetime
 
+    from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
     from repowise.core.persistence import (
         FullTextSearch,
         get_session,
@@ -230,6 +231,7 @@ async def persist_result(
     )
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
     from repowise.core.pipeline.persist import (
+        persist_document_sections,
         persist_routes,
         persist_statement_sites,
         persist_symbol_analysis,
@@ -338,6 +340,9 @@ async def persist_result(
             swept_page_ids += await sweep_store_hygiene(
                 session, repo.id, getattr(result, "parsed_files", None)
             )
+            swept_page_ids += await persist_document_sections(
+                result, session, repo.id, repo_path
+            )
             await apply_index_persistence(
                 session,
                 repo.id,
@@ -372,18 +377,6 @@ async def persist_result(
         clear_cleanup_debt(repo_path, "vectors", regenerated_ids)
         record_cleanup_debt(repo_path, "fts", set(swept_page_ids))
         persisted_repo_id = repo.id
-
-        # Document sections synchronization
-        from repowise.core.ingestion.document_sections import sync_document_sections_sql
-
-        new_doc_pages, obsolete_doc_ids = await sync_document_sections_sql(
-            session,
-            repo.id,
-            repo_path,
-            getattr(result, "parsed_files", None),
-            getattr(result, "source_map", None),
-        )
-        swept_page_ids = [*swept_page_ids, *obsolete_doc_ids]
 
         # Tombstone pages whose file is simply gone. The other tombstone path
         # reads a diff, and an init compares nothing, so until here a page
@@ -438,25 +431,8 @@ async def persist_result(
         # pages was deleted immediately before the commit that made its SQL side
         # durable, which is the ordering the invariant needs. Deleting after the
         # commits would leave a committed row whose embedding outlives it.
-        store = getattr(result, "vector_store", None)
-        if new_doc_pages and store is not None:
-            from repowise.core.persistence.vector_store import embed_item
-
-            doc_items = [
-                embed_item(
-                    p.id,
-                    title=p.title,
-                    page_type=p.page_type,
-                    target_path=p.target_path,
-                    summary=p.summary,
-                    content=p.content,
-                    digest=p.digest,
-                )
-                for p in new_doc_pages
-            ]
-            doc_items = [it for it in doc_items if it is not None]
-            if doc_items:
-                await store.embed_batch(doc_items)
+        new_doc_pages = getattr(result, "document_section_pages", None) or []
+        await embed_section_pages(getattr(result, "vector_store", None), new_doc_pages)
 
     # FTS deletes/indexing run outside the session: the FTS index lives in the
     # *same* SQLite file as the session, so touching it while the session still
@@ -481,12 +457,7 @@ async def persist_result(
             if fts is not None and result.generated_pages:
                 await fts.index_pages(result.generated_pages)
             if fts is not None and new_doc_pages:
-                await fts.index_many(
-                    [
-                        (p.id, p.title, p.content, p.summary, p.target_path, p.digest)
-                        for p in new_doc_pages
-                    ]
-                )
+                await fts.index_many(section_fts_rows(new_doc_pages))
             await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
     except Exception:
         await engine.dispose()
