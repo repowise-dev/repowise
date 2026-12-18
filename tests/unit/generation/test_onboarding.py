@@ -1490,3 +1490,17 @@ def test_a_tombstoned_page_is_not_a_next_link_target() -> None:
     contexts = {SLOT_GETTING_STARTED: object()}
     assert SLOT_HOW_IT_WORKS in _present_slots(gen("fresh"), [started, how], contexts)
     assert SLOT_HOW_IT_WORKS not in _present_slots(gen("tombstone"), [started, how], contexts)
+
+
+def test_doc_sources_keeps_capitalized_vendor_and_skips_vendored_dirs() -> None:
+    from repowise.core.generation.onboarding.docs import doc_sources
+
+    source_map = {
+        "docs/Vendor/guide.md": b"# Vendor Guide\n",
+        "docs/vendor/lib/guide.md": b"# Vendored\n",
+        "docs/node_modules/pkg/readme.md": b"# Node Modules\n",
+    }
+    docs = doc_sources(None, source_map)
+    assert "docs/Vendor/guide.md" in docs
+    assert "docs/vendor/lib/guide.md" not in docs
+    assert "docs/node_modules/pkg/readme.md" not in docs

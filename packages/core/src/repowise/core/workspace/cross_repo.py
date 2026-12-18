@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from ..co_change import CO_CHANGE_DECAY_TAU
+from ..code_origin import path_origin
 from ..fsutils import atomic_write_text
 from .config import WorkspaceConfig, ensure_workspace_data_dir
 from .manifests import (
@@ -136,16 +137,13 @@ _NOISE_FILE_PATTERNS: tuple[str, ...] = (
     "*.asset",
 )
 
-# Path segments (case-insensitive) that mark a file as generated/vendored/noise
-# wherever they appear in the path.
+# Path segments (case-insensitive) for noise directories not covered by
+# ``code_origin`` (build outputs and locale folders).
 _NOISE_DIR_SEGMENTS: frozenset[str] = frozenset(
     {
-        "node_modules",
         "dist",
         "build",
-        "vendor",
         "generated",
-        "__generated__",
         "locales",
         "locale",
         "localization",
@@ -153,6 +151,7 @@ _NOISE_DIR_SEGMENTS: frozenset[str] = frozenset(
         "translations",
     }
 )
+_NOISE_ORIGINS: frozenset[str] = frozenset({"vendored", "generated", "build"})
 
 
 def _is_noise_path(path: str) -> bool:
@@ -161,6 +160,8 @@ def _is_noise_path(path: str) -> bool:
     if {seg.lower() for seg in p.parts} & _NOISE_DIR_SEGMENTS:
         return True
     posix = p.as_posix()
+    if path_origin(posix) in _NOISE_ORIGINS:
+        return True
     name = p.name
     for pat in _NOISE_FILE_PATTERNS:
         if "/" in pat:
