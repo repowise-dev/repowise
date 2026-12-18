@@ -30,6 +30,7 @@ from repowise.core.generation.tour import (
 from repowise.core.ids import is_external
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from repowise.core.support_paths import is_support_path
+from repowise.core.test_paths import is_test_project_dir
 
 # Closing-stop anchors (conftest, spec_helper, test_helper, …) and
 # declaration descriptors (module-info.java) — both registry-declared.
@@ -38,9 +39,6 @@ _DESCRIPTOR_FILENAMES: frozenset[str] = _LANG_REGISTRY.descriptor_filenames()
 # Test-fixture filename shapes (FooFixtures.java) — case-sensitive,
 # per-extension; fixture files hold test data, they never face the suite.
 _FIXTURE_CAMEL_RES = _LANG_REGISTRY.camel_fixture_res_by_extension()
-# Test-project dir suffixes (.Tests/.Specs) — when present, the suite's
-# face must come from inside one.
-_TEST_PROJECT_DIR_SUFFIXES: tuple[str, ...] = _LANG_REGISTRY.test_dir_suffixes()
 
 # Honest-degradation thresholds. Density is import edges per dominant-language
 # file; resolution is internal targets over all targets. Repos below the file
@@ -621,10 +619,7 @@ def _in_dot_dir(path: str) -> bool:
 
 
 def _in_test_project(path: str) -> bool:
-    return any(
-        seg.endswith(_TEST_PROJECT_DIR_SUFFIXES) and len(seg) > 1
-        for seg in PurePosixPath(path).parts[:-1]
-    )
+    return any(is_test_project_dir(seg) for seg in PurePosixPath(path).parts[:-1])
 
 
 @dataclass

@@ -1479,6 +1479,32 @@ def test_deps_benchmarks_and_cargo_examples(path: str, expected: str) -> None:
     assert code_origin(path) == expected
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        # Dotted .NET test and benchmark projects, at any depth.
+        ("src/Quartz.Tests.Unit/TestAssemblySetup.cs", "test"),
+        ("src/core/Akka.Streams.Tests.Performance/FlowThroughput.cs", "test"),
+        ("src/Foo.Tests.Shared/Builders.cs", "test"),
+        ("src/Quartz.Benchmark/Program.cs", "tooling"),
+        ("src/Quartz.Benchmark.Competitors/Scheduler.cs", "tooling"),
+        ("src/Foo.Benchmarks/ParseBench.cs", "tooling"),
+        ("benchmarks/Foo/Program.cs", "tooling"),
+        ("src/Foo.Benchmarks.Tests/ParseBenchTests.cs", "test"),  # test wins
+        # Whole words after the first dot only.
+        ("src/MassTransit.Testing/InMemoryTestHarness.cs", "production"),
+        ("src/Foo.Benchmarking/Timer.cs", "production"),
+        ("src/Foo.Contest/Entry.cs", "production"),
+        ("src/Benchmark.Core/Runner.cs", "production"),
+        ("src/Foo.Core/Scheduler.cs", "production"),
+        # A lowercase dotted bundle keeps its classification.
+        ("plugins/org.foo.benchmark.model/src/Model.java", "production"),
+    ],
+)
+def test_dotted_dotnet_test_and_benchmark_projects(path: str, expected: str) -> None:
+    assert code_origin(path) == expected
+
+
 def _docs_site(tmp_path, folder: str, marker: str) -> None:
     (tmp_path / folder).mkdir(parents=True)
     (tmp_path / folder / marker).write_text("")
