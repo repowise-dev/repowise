@@ -770,6 +770,9 @@ def test_the_reason_there_is_no_open_work() -> None:
         unit["status"] = "ack"
     assert "every unit was answered or closed" in render_markdown(doc)
     doc["units"] = []
+    held = render_markdown(doc)
+    assert "which is not a clean bill" in held and "observation-only in this release" in held
+    doc["observations"] = {"counts": {}, "items": []}
     assert "nothing in scope cleared the finding precision table" in render_markdown(doc)
 
 
