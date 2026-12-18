@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -40,6 +41,7 @@ from repowise.core.index_scope import (
     stamp_index_scope,
 )
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT, clear_prune_refusal
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -304,8 +306,8 @@ async def persist_result(
     *timings* splits that span into its SQL and full-text halves, which the
     single ``persist`` number cannot distinguish.
     """
-    from datetime import UTC, datetime
 
+    from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
     from repowise.core.persistence import (
         FullTextSearch,
         refresh_planner_stats,
@@ -314,7 +316,6 @@ async def persist_result(
     from repowise.core.persistence.crud import (
         record_unindexed_submodules,
         take_deleted_decision_vector_ids,
-        upsert_generation_job,
     )
     from repowise.core.pipeline import (
         persist_analysis,
@@ -326,6 +327,7 @@ async def persist_result(
     )
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
     from repowise.core.pipeline.persist import (
+        persist_document_sections,
         persist_routes,
         persist_statement_sites,
         persist_symbol_analysis,
@@ -333,29 +335,42 @@ async def persist_result(
     )
     from repowise.core.pipeline.progress import substep
 
-    engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
+    repair_prune = PRUNE_REFUSED_AT in load_state(repo_path)
+    # A folder with no commit has no Git index to wait for; its traversal is
+    # the authoritative rewrite on its own.
+    repair_head = get_head_commit(repo_path) if repair_prune else None
+    if repair_head and getattr(result, "git_summary", None) is None:
+        raise RuntimeError("Cannot reconcile the refused prune without a successful Git index")
 
     # When a ResumeController persisted the INDEX phase incrementally during
     # the run, the graph + git + symbols are already on disk — write only the
     # analysis + generation outputs here (avoids re-persisting a rehydrated
     # graph and a redundant full index write).
     index_done = bool(getattr(result, "index_persisted_incrementally", False))
+    if repair_prune and index_done:
+        raise RuntimeError("A refused prune needs a fresh full traversal, not a checkpoint")
+    engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
 
     persisted_repo_id: str = _repo_id
+    # A held prune's repair keeps the old sync time until recovery finishes.
+    prior_synced_at: Any = None
     debt_fts: set[str] = set()
     # Vector ids of decision records the analysis domain deleted; the
     # generation domain drops them with the rest of its vector deletes.
     decision_vector_ids: set[str] = set()
 
     async def _repository(session: AsyncSession) -> str:
+        nonlocal prior_synced_at
         # Only the primitive ID crosses this transaction boundary. The factory
         # already configures the underlying sync session with expiry disabled.
         repo = await upsert_repository(
             session,
             name=result.repo_name,
             local_path=str(repo_path),
-            stamp_head=True,
+            stamp_head=not repair_prune,
         )
+        if repair_prune:
+            prior_synced_at = repo.updated_at
         # Persist the detected tech stack into the repository's settings
         # blob. Merge into any pre-existing settings so we don't clobber
         # unrelated state (workspace flags, etc.). Done here rather than
@@ -432,6 +447,9 @@ async def persist_result(
             swept_page_ids += await sweep_store_hygiene(
                 session, persisted_repo_id, getattr(result, "parsed_files", None)
             )
+            swept_page_ids += await persist_document_sections(
+                result, session, persisted_repo_id, repo_path
+            )
             await apply_index_persistence(
                 session,
                 persisted_repo_id,
@@ -462,6 +480,14 @@ async def persist_result(
         record_cleanup_debt(repo_path, "vectors", vector_ids)
         await _delete_page_vectors(engine, repo_path, store, vector_ids)
         clear_cleanup_debt(repo_path, "vectors", vector_ids)
+        if prior_synced_at is not None:
+            # Git totals write a sync timestamp. Keep the old one until recovery
+            # finishes, so a failed recovery cannot advertise a fresh sync.
+            from repowise.core.persistence.models import Repository
+
+            repo = await session.get(Repository, persisted_repo_id)
+            if repo is not None:
+                repo.updated_at = prior_synced_at
         clear_cleanup_debt(repo_path, "vectors", regenerated_ids)
         record_cleanup_debt(repo_path, "fts", set(swept_page_ids))
         debt_fts = set(debt["fts"]) | set(swept_page_ids)
@@ -489,27 +515,7 @@ async def persist_result(
         return tombstoned
 
     async def _job(session: AsyncSession) -> None:
-        # Record a completed GenerationJob so the web UI can show
-        # "last synced" / "last re-indexed" timestamps.
-        now = datetime.now(UTC)
-        _pages = result.generated_pages or []
-        page_count = len(_pages)
-        # A page that fell back to its stub has a row, so it counts towards the
-        # total, but the model never wrote it. Counting it as completed is what
-        # would let a run that lost half its pages report a clean sweep to the
-        # web UI, which reads this row rather than the job checkpoint.
-        stub_fallbacks = count_stub_fallbacks(_pages)
-        job = await upsert_generation_job(
-            session,
-            repository_id=persisted_repo_id,
-            status="completed",
-            total_pages=page_count,
-            config={"mode": "full_resync", "source": "cli_init"},
-        )
-        job.completed_pages = page_count - stub_fallbacks
-        job.failed_pages = stub_fallbacks
-        job.started_at = now
-        job.finished_at = now
+        await _record_completed_init_job(session, persisted_repo_id, result.generated_pages)
 
     async def _full_text(fts: Any, swept_page_ids: list[str]) -> None:
         with timed(timings, "persist.fts"):
@@ -521,7 +527,10 @@ async def persist_result(
             cleanup_ids = set(swept_page_ids) | debt_fts
             if cleanup_ids:
                 record_cleanup_debt(repo_path, "fts", cleanup_ids)
-            if fts is None and (cleanup_ids or getattr(result, "preserved_page_ids", None)):
+            section_pages = getattr(result, "document_section_pages", None) or []
+            if fts is None and (
+                cleanup_ids or section_pages or getattr(result, "preserved_page_ids", None)
+            ):
                 fts = FullTextSearch(engine)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
@@ -529,6 +538,8 @@ async def persist_result(
                 clear_cleanup_debt(repo_path, "fts", cleanup_ids)
             if fts is not None and result.generated_pages:
                 await fts.index_pages(result.generated_pages)
+            if fts is not None and section_pages:
+                await fts.index_many(section_fts_rows(section_pages))
             await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
 
     async def _persist() -> str:
@@ -549,8 +560,15 @@ async def persist_result(
         swept_page_ids = await _persist_domain(sf, "generation", _generation, timings)
         tombstoned = await _persist_domain(sf, "prune", _tombstones, timings)
         swept_page_ids = [*swept_page_ids, *tombstoned]
-        await _persist_domain(sf, "job", _job, timings)
+        if not repair_prune:
+            # A held prune records the job only after publication, below.
+            await _persist_domain(sf, "job", _job, timings)
 
+        # Sections written this run join the vector store once their rows are durable.
+        await embed_section_pages(
+            getattr(result, "vector_store", None),
+            getattr(result, "document_section_pages", None) or [],
+        )
         # FTS shares SQLite's file: delete/index only after the writer sessions
         # have closed, otherwise its connection would contend with their locks.
         await _full_text(fts, swept_page_ids)
@@ -589,6 +607,39 @@ async def persist_result(
     if progress is not None:
         progress.on_phase_done("persist")
     await publish_index_persistence(persisted_repo_id, repo_path)
+    if repair_prune:
+        # Unlike an ordinary init, don't advertise a successful resync until
+        # the authoritative rewrite and its fallible publication have finished.
+        engine, sf, _ = await open_repo_db(repo_path, repo_name=result.repo_name, init=False)
+        try:
+            await _persist_domain(sf, "job", _job, timings)
+        finally:
+            await engine.dispose()
+
+
+async def _record_completed_init_job(session: Any, repo_id: str, pages: list | None) -> None:
+    """Record a completed GenerationJob so the web UI can show "last synced"."""
+    from repowise.core.persistence.crud import upsert_generation_job
+
+    now = datetime.now(UTC)
+    pages = pages or []
+    page_count = len(pages)
+    # A page that fell back to its stub has a row, so it counts towards the
+    # total, but the model never wrote it. Counting it as completed is what
+    # would let a run that lost half its pages report a clean sweep to the
+    # web UI, which reads this row rather than the job checkpoint.
+    stub_fallbacks = count_stub_fallbacks(pages)
+    job = await upsert_generation_job(
+        session,
+        repository_id=repo_id,
+        status="completed",
+        total_pages=page_count,
+        config={"mode": "full_resync", "source": "cli_init"},
+    )
+    job.completed_pages = page_count - stub_fallbacks
+    job.failed_pages = stub_fallbacks
+    job.started_at = now
+    job.finished_at = now
 
 
 # ---------------------------------------------------------------------------
@@ -791,6 +842,7 @@ def save_full_state_and_config(
 
     head = get_head_commit(repo_path)
     state = load_state(repo_path)
+    clear_prune_refusal(state)
     state["last_sync_commit"] = head
     state["total_pages"] = run_async(_count_db_pages())
     state["provider"] = provider.provider_name
@@ -804,9 +856,7 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(
-        state, getattr(result, "decision_report", None), head
-    )
+    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_full_init_scope(
         state,
         result,

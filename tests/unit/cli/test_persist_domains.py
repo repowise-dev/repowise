@@ -105,6 +105,7 @@ class _Harness:
         monkeypatch.setattr(pipeline, "persist_generation", self.generation)
         monkeypatch.setattr(pipeline, "sweep_stale_generated_pages", self.sweep)
         monkeypatch.setattr(persist, "sweep_store_hygiene", AsyncMock(return_value=[]))
+        monkeypatch.setattr(persist, "persist_document_sections", AsyncMock(return_value=[]))
         monkeypatch.setattr(persistence, "apply_index_persistence", AsyncMock())
         monkeypatch.setattr(pipeline, "persist_pipeline_result", self.full)
         monkeypatch.setattr(pipeline, "tombstone_absent_file_pages", self.tombstones)

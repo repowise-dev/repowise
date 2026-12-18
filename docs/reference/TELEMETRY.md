@@ -112,6 +112,7 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `seed_from_is_target` | --seed-from names the folder being indexed. |
 | `no_sync_base` | update has no recorded commit to update from. |
 | `missing_sync_base` | The recorded commit to update from is gone from git. |
+| `prune_held` | A refused deleted-file prune holds the sync pointers until it is reconciled. |
 | `git_diff_failed` | git could not diff the recorded commit against HEAD. |
 | `full_needs_one_repo` | --full runs on one repo, not a workspace. |
 | `full_catch_up_json_progress` | --progress json is not supported by this --full run. |

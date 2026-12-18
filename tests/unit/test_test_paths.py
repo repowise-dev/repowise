@@ -193,6 +193,9 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     # one-word suite directories (gcc, flask before 0.11)
     ("flask/testsuite/basic.py", None, "test"),
     ("gcc/testsuite/gcc.dg/pr123.c", None, "test"),
+    # one-word integration suite directory (jbang, Apache Karaf)
+    ("itests/integrations/main.java", None, "test"),
+    ("itests/RootOne.java", "java", "test"),
     # tsd's default type-test directory, whatever the file is named
     ("test-d/hooks.ts", None, "test"),
     ("packages/client/test-d/options.tsx", None, "test"),

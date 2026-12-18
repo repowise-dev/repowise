@@ -168,8 +168,13 @@ def _strip_comments(text: str, lang: str | None) -> str:
     return "".join(out)
 
 
+#: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
+_GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
+
+
 def _normalize(signature: str, lang: str | None) -> str:
-    return re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
+    text = re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
+    return _GO_EMPTY_INTERFACE.sub("any", text) if lang == "go" else text
 
 
 def _top_level(text: str, lang: str | None) -> list[bool] | None:

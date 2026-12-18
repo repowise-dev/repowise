@@ -131,6 +131,38 @@ record keeps up to 1,000 files, and `files_changed` carries the full count.
 with predicate type `https://repowise.dev/ChangeRecord/v1`. Its subjects are the
 change's commits, keyed by `gitCommit` digest. It claims no SLSA level.
 
+### Shape of the change and what may break
+
+The first item of every checklist (`structure`) says what the change did to the
+code's shape, with no model involved:
+
+- Files it added, removed or renamed.
+- Dependencies it declared or dropped, per manifest. Each touched dependency manifest
+  (`pyproject.toml`, `package.json`, `go.mod`, `pom.xml`, `Cargo.toml` and the
+  rest the index reads) is parsed at both sides of the change.
+- New links between components: import edges in the indexed graph through a
+  file the change added, between two components, both ends production code.
+  An edge into the new file counts only when its importer is part of the same
+  change. Imports a change added to a file it only edited are not read.
+- Public API it removed, or whose signature it changed in a way not known to
+  be safe for callers. Only production files count, by their `code_origin`;
+  a test, example or tooling file never does. A symbol that reappears under
+  the same qualified name in another of the change's files moved and is left
+  out. A changed signature names how many production callers outside the
+  change it has in the index.
+
+Only a public API change makes the item ask for attention; the rest describes.
+When the API could not be compared (no index, more than 200 production code
+files, or a file that parses on one side only), the item reads unknown and says
+why. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
+[change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
+
+Every fact is read from the change's own files: up to 200 production code files
+and 20 manifests per side. A list longer than 50 rows says where it was cut. On
+the five repositories it was validated on (Python, Go, JavaScript, Java and
+this one), the facts took a median of 0.2 to 0.9 seconds per change, on top of
+the checklist's own build.
+
 ### Suspects
 
 ```bash
@@ -217,7 +249,7 @@ as correct when its file set matches the forge's:
 | MCP | `get_overview(include=["changes"])`: changes by category and by week over the 90 days to the newest change, with the agent share when attribution is on |
 | MCP | `get_change_risk(include=["evidence"])`: the checklist for a revspec, the kept one when the revspec names a stored change |
 | Chat | Charts of changes by category, by week and by provenance, from the `get_overview` block |
-| Web | Commits page, "By change" view: each change with its checklist's attention and unknown counts and a "Needs attention" filter; a detail page per change |
+| Web | Commits page, "By change" view: each change with its checklist's attention and unknown counts and a "Needs attention" filter; a detail page per change, with the shape of the change and a link to each touched component on the knowledge graph |
 | PR bot | Its evidence section (off by default) builds the same checklist, with the same wording, for the pull request |
 
 REST list filters:

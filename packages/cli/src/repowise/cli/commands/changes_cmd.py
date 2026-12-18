@@ -153,11 +153,44 @@ def _print_checklist(evidence: dict) -> None:
         )
     console.print(table)
     console.print(f"[dim]generated {evidence['generated_at']}; `--refresh` rebuilds it.[/dim]")
+    structure = next((i for i in evidence["items"] if i["kind"] == "structure"), None)
+    if structure is not None and (lines := structure_lines(structure)):
+        console.print("[bold]Shape of the change[/bold]")
+        for line in lines:
+            console.print(f"  {escape(line)}")
     outcomes = next((i for i in evidence["items"] if i["kind"] == "outcomes"), None)
     if outcomes is not None and outcomes["status"] != "unknown":
         console.print("[bold]Outcomes[/bold]")
         for line in outcome_lines(outcomes):
             console.print(f"  {escape(line)}")
+
+
+_STRUCTURE_ROWS = {
+    "file": lambda r: f"file {r['status']}: {r['path']}" + (f" (from {r['from']})" if r.get("from") else ""),
+    "dependency": lambda r: (
+        f"dependency {r['change']}: {r['name']}{' (dev)' if r.get('dev') else ''}"
+        f" [{r['ecosystem']}, {r['manifest']}]"
+    ),
+    "link": lambda r: (
+        f"new link {r['from_component']} -> {r['to_component']}: {r['from']} imports {r['to']}"
+    ),
+    # Why a fact was not read, or where its list was cut short.
+    "note": lambda r: f"{r['fact']}: {r['reason']}",
+}
+
+
+def _api_line(row: dict) -> str:
+    what = "removed" if row["change"] == "removed" else "signature changed"
+    why = f" ({row['reason']})" if row.get("reason") else ""
+    return f"may break: {row['symbol_id']} {what}{why}"
+
+
+def structure_lines(item: dict) -> list[str]:
+    """The structure item's rows in words: what may break first, then what it added."""
+    rows = item["details"]
+    lines = [_api_line(r) for r in rows if r.get("kind") == "api"]
+    lines += [_STRUCTURE_ROWS[r["kind"]](r) for r in rows if r.get("kind") in _STRUCTURE_ROWS]
+    return lines
 
 
 def outcome_lines(item: dict) -> list[str]:
