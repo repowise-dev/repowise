@@ -284,6 +284,9 @@ class ClassComplexity:
     # a Ruby ``module`` is never instantiated, so it is a mixin or a function
     # bag, not a class.
     kind: str = ""
+    # The class extends another class (``LanguageNodeMap.extends_class``), so
+    # its methods may use inherited members the cohesion graph cannot see.
+    extends_class: bool = False
     # A C# ``partial`` type, measured from this part alone. Another part may
     # live in another file, which only the repository can tell, so the health
     # pass clears the cohesion fields when it does (``clear_split_partials``).
