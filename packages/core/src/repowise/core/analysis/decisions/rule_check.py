@@ -173,7 +173,7 @@ def cited_literals(texts: Iterable[str]) -> set[str]:
 #: code has to hold.
 _SET_ASIDE_RE = re.compile(
     r"\b(?:instead of|rather than|not|never|no longer|nor|avoid\w*|reject\w*|"
-    r"if|unless|may|might|could|would|optional\w*|future|legacy|old|former\w*|dies?|gone|"
+    r"if|unless|until|may|might|could|would|optional\w*|future|legacy|old|former\w*|dies?|gone|"
     r"replac\w*|deprecat\w*|remov\w*|drop\w*|delet\w*|retir\w*|without|over|unlike|don't|doesn't|won't|isn't|aren't)\b",
     re.IGNORECASE,
 )
@@ -241,12 +241,12 @@ def _anchor_of(token: str) -> str | None:
 def _literal_anchor(lit: str) -> bool:
     """Whether a stated literal is one code would hold verbatim.
 
-    One with a digit or a placeholder is an example value; an identifier-shaped
+    One with a digit, a placeholder or an ``=`` is an example value or setting; an identifier-shaped
     one is read as a name, and a call (``get_user(id)``) by its callee.
     """
     return (
         len(lit) >= 4
-        and not any(c.isdigit() or c.isspace() or c in "/<>():" for c in lit)
+        and not any(c.isdigit() or c.isspace() or c in "/<>():=" for c in lit)
         and not _PATH_STOP_RE.search(lit)
         and not _TEMPLATE_RE.search(lit)
         and not _IDENT_FULL.fullmatch(lit.removesuffix("()"))
