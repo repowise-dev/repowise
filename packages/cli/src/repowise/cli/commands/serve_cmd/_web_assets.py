@@ -10,13 +10,17 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import urlsplit
+from typing import BinaryIO
+from urllib.parse import urlsplit, urlunsplit
 
 from rich.markup import escape
 
 from repowise.cli.helpers import console
+from repowise.core.forges.remote import strip_credentials
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.fsutils import replace_with_retry
 from repowise.core.platform.offline import OfflineError, is_offline, require_online
+from repowise.core.procutils import try_lock_file, unlock_file
 
 _GITHUB_REPO = "repowise-dev/repowise"
 WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
@@ -24,6 +28,8 @@ WEB_TARBALL = "repowise-web.tar.gz"
 WEB_VERSION_FILE = "VERSION"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
 _MARKER_FILE = _WEB_CACHE_DIR / ".version"
+_CACHE_LOCK_TIMEOUT = 2.0
+_CACHE_LOCK_POLL = 0.05
 
 
 _NODE_MIN_MAJOR = 20  # Next.js 15 (see packages/web/package.json engines.node)
@@ -69,7 +75,10 @@ def _web_is_cached(version: str) -> bool:
     server_js = _WEB_CACHE_DIR / "server.js"
     if not server_js.exists():
         return False
-    return _MARKER_FILE.exists() and _MARKER_FILE.read_text().strip() == version
+    try:
+        return _MARKER_FILE.read_text(encoding="utf-8").strip() == version
+    except FileNotFoundError:
+        return False
 
 
 def _find_local_web() -> Path | None:
@@ -198,11 +207,17 @@ def web_bundle_source(version: str) -> str:
     if not override:
         return f"https://github.com/{_GITHUB_REPO}/releases/download/v{version}/{WEB_TARBALL}"
     if "://" in override:
-        if urlsplit(override).path.endswith(".tar.gz"):
+        parts = urlsplit(override)
+        if parts.path.endswith(".tar.gz"):
             return override
-        return f"{override.rstrip('/')}/{WEB_TARBALL}"
+        return urlunsplit(parts._replace(path=f"{parts.path.rstrip('/')}/{WEB_TARBALL}"))
     path = Path(override).expanduser()
     return str(path / WEB_TARBALL if path.is_dir() else path)
+
+
+def shown_source(source: str) -> str:
+    """*source* as it may be printed: a mirror URL can carry a token in its userinfo or query."""
+    return strip_credentials(source) if "://" in source else source
 
 
 def fetch_web_tarball(source: str, dest: Path, version: str) -> str | None:
@@ -256,42 +271,113 @@ def _get_web_tarball(source: str, dest: Path) -> str | None:
             resp.raise_for_status()
             for chunk in resp.iter_bytes(chunk_size=65536):
                 out.write(chunk)
-    except (OfflineError, httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+    # These three quote the URL, or part of it, and it can hold a token (see
+    # shown_source). So can the signed URL a mirror redirects to.
+    except httpx.HTTPStatusError as exc:
+        return f"the server answered HTTP {exc.response.status_code}"
+    except httpx.InvalidURL:
+        return "not a valid URL"
+    except httpx.RemoteProtocolError:
+        return "the server broke off, or sent an answer or redirect that is not valid HTTP"
+    except (OfflineError, httpx.HTTPError, OSError) as exc:
         return str(exc)
     return None
+
+
+def _wait_for_cache_lock(lock: BinaryIO) -> bool:
+    deadline = time.monotonic() + _CACHE_LOCK_TIMEOUT
+    while not try_lock_file(lock):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_CACHE_LOCK_POLL)
+    return True
+
+
+def _restore_web_cache(backup: Path, cache: Path) -> None:
+    if not backup.exists():
+        return
+    try:
+        replace_with_retry(backup, cache)
+    except OSError as exc:
+        console.print(
+            f"[yellow]Could not restore the previous web UI from {escape(str(backup))}: "
+            f"{escape(str(exc))}[/yellow]"
+        )
+
+
+def _publish_web_cache(staged: Path) -> None:
+    """Move a prepared bundle into place, restoring the previous one on failure."""
+    cache = _WEB_CACHE_DIR
+    backup = cache.with_name(f".{cache.name}.previous")
+    if backup.exists():
+        if cache.exists():
+            shutil.rmtree(backup)
+        else:
+            replace_with_retry(backup, cache)
+    if cache.exists():
+        replace_with_retry(cache, backup)
+    try:
+        replace_with_retry(staged, cache)
+    except OSError:
+        _restore_web_cache(backup, cache)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _install_web_archive(archive: Path, version: str) -> None:
+    cache = _WEB_CACHE_DIR
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with (cache.parent / f".{cache.name}.lock").open("a+b") as lock:
+        if not _wait_for_cache_lock(lock):
+            if _web_is_cached(version):
+                return
+            raise TimeoutError("another process is replacing the web UI cache")
+        try:
+            _stage_and_publish(archive, version)
+        finally:
+            unlock_file(lock)
+
+
+def _stage_and_publish(archive: Path, version: str) -> None:
+    """Stage a bundle and remove interrupted staging runs under the cache lock."""
+    parent = _WEB_CACHE_DIR.parent
+    prefix = f".{_WEB_CACHE_DIR.name}.new-"
+    for leftover in parent.glob(f"{prefix}*"):
+        if not leftover.is_symlink() and leftover.is_dir():
+            shutil.rmtree(leftover, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as path:
+        staged = Path(path)
+        _safe_extract_tar(archive, staged)
+        if not (staged / "server.js").is_file():
+            raise ValueError("archive does not contain server.js")
+        marker = staged / _MARKER_FILE.name
+        marker.unlink(missing_ok=True)
+        marker.write_text(version, encoding="utf-8")
+        _publish_web_cache(staged)
 
 
 def _download_web(version: str) -> bool:
     """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
     source = web_bundle_source(version)
-    console.print(f"[dim]Fetching web UI ({escape(source)})...[/dim]")
-    with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-        tmp_path = tmp.name
-    error = fetch_web_tarball(source, Path(tmp_path), version)
-    if error is not None:
-        console.print(f"[yellow]Could not fetch web UI: {escape(error)}[/yellow]")
-        os.unlink(tmp_path)
-        return False
-
+    console.print(f"[dim]Fetching web UI ({escape(shown_source(source))})...[/dim]")
+    tmp_path = None
     try:
-        _WEB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        # Clean old cache
-        for item in _WEB_CACHE_DIR.iterdir():
-            if item.is_dir():
-                shutil.rmtree(item)
-            else:
-                item.unlink()
-
-        _safe_extract_tar(Path(tmp_path), _WEB_CACHE_DIR)
-
-        _MARKER_FILE.write_text(version)
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        error = fetch_web_tarball(source, tmp_path, version)
+        if error is not None:
+            console.print(f"[yellow]Could not fetch web UI: {escape(error)}[/yellow]")
+            return False
+        _install_web_archive(tmp_path, version)
         console.print("[green]Web UI cached.[/green]")
         return True
     except Exception as exc:
         console.print(f"[yellow]Failed to extract web UI: {escape(str(exc))}[/yellow]")
         return False
     finally:
-        os.unlink(tmp_path)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _build_local_web(web_dir: Path, npm: str) -> bool:

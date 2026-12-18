@@ -395,3 +395,27 @@ def test_only_gated_files_make_health_and_dead_code_unavailable(monkeypatch):
     )
     assert facts["health"]["basis"] == "unavailable" and facts["health"]["gated_files"] == 2
     assert facts["dead_code"]["basis"] == "unavailable" and facts["dead_code"]["gated_files"] == 2
+
+
+def test_files_no_pass_judges_are_left_out_of_dead_code_not_counted_as_zero():
+    # COBOL is the registry's dead-code-exempt language.
+    only = rollup_component(
+        ["A.cbl", "B.cbl"], test_files=set(), git_rows={}, health_rows={},
+        dead_rows=[], dead_code_ran=True,
+    )["dead_code"]
+    assert only["basis"] == "unavailable" and only["not_judged_files"] == 2
+    assert "does not judge" in only["reason"]
+    mixed = rollup_component(
+        ["A.cbl", "b.py"], test_files=set(), git_rows={}, health_rows={"b.py": {"nloc": 10}},
+        dead_rows=[("b.py", 5)], dead_code_ran=True,
+    )["dead_code"]
+    assert (mixed["findings"], mixed["not_judged_files"], mixed["basis"]) == (1, 1, "inferred")
+    assert mixed["method"].endswith("; 1 file(s) in languages it does not judge excluded")
+
+
+def test_cobol_beside_job_control_only_is_not_judged():
+    facts = rollup_component(
+        ["A.cbl", "RUN.jcl"], test_files=set(), git_rows={}, health_rows={},
+        dead_rows=[], dead_code_ran=True,
+    )["dead_code"]
+    assert facts["basis"] == "unavailable" and facts["not_judged_files"] == 1

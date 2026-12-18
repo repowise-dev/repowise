@@ -19,6 +19,8 @@ a path says otherwise.
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
+| `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
+| `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
@@ -58,17 +60,18 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
 
 Candidate: file-node in-degree 0 after entry points, never-flag paths and the
 rescues in `file_reachability.py`. `co_changes` and `documents` edges do not
-count, so a file only a README links to is still a candidate. Base confidence comes from git
-(`_git_age_confidence`, `_GIT_AGE_RUNGS`):
+count, so a file only a README links to is still a candidate. Base
+confidence comes from git (`_git_age_confidence`, `_GIT_AGE_RUNGS`). The
+rows are checked in the order shown and the first match wins:
 
 | Condition | Confidence |
 |-----------|-----------|
-| No git row at all | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
-| Commits in the last 90 days | `0.40` |
+| No git row at all, because git has no history for the file (for example, not yet committed) | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
+| Commits in the last 90 days, including a new file's creating commit, so a newly committed file starts here | `0.40` |
 | No commits in 90 days, last commit 365+ days ago | `1.00` |
 | ... 180+ days ago | `0.90` |
 | ... 90+ days ago | `0.80` |
-| File under 30 days old | `0.55` |
+| No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
 | Otherwise | `0.70` |
 
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
@@ -93,7 +96,11 @@ Filename split on `. _ -`; directory segments matched whole.
 | `bootstrap` | `bootstrap`, `startup`, `entrypoint` | `bootstrap` |
 | `database` | `database`, `db`, `schema`, `seed`, `seeds`, `migration`, `migrations`, `datastore`, `sqlite` | `database`, `db`, `migrations` |
 | `script` | none | `scripts`, `bin`, `tasks` |
-| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `www` |
+| `asset` | `sw`, and the pair `service` + `worker` | `public`, `static`, `_static`, `www`, `wwwroot`, `webcontent`, `staticresources` |
+
+A `.js` or `.mjs` file under `src/main/resources/` or `src/main/webapp/` (or a
+Kotlin Multiplatform `src/<target>Main/resources/`) is an `asset` too: the
+build copies it into the jar or war as it is.
 
 Excluded on purpose: broad names (`app`, `main`, `index`, `core`, `base`,
 `util`) would cap ordinary modules, and `assets` is the bundled-source
@@ -143,8 +150,55 @@ only at `>= 0.7` with no risk factor.
   file in scope, or further down its own file, is a use. Classes named by a
   `build.gradle(.kts)` (`classname`, `implementationClass`, `mainClass`) are
   live.
-- **C#**: a file a .NET reference assembly (`ref/*.cs`) lists is never
-  reported; packaged projects are held at `0.30` by `published_api.py`.
+- **C#** (`csharp_reachability.py`): a type named in another file of a
+  project that can see it is a use. A concrete class is live when it inherits
+  from a type the source scans for (`csharp_scans.py`): the argument of
+  `GetExports<T>`, `AssignableTo<T>`, `AsClosedTypesOf(typeof(T))` or of the
+  repository's own type finder (a method that enumerates types and tests each
+  against a type it was handed, or passes its type parameter to one), the types
+  a loop hands such a call by variable, the `T`
+  of `typeof(T).IsAssignableFrom` or `IsSubclassOf(typeof(T))` over a set of
+  types, an interface or base such a loop compares with `== typeof(T)`
+  (`GetGenericTypeDefinition()`, `BaseType`, or a type of `GetInterfaces()`)
+  or hands to a call on its variable (`type.HasInterface(typeof(T))`), the contract an instance
+  created from a computed type is cast to (`(IPlugin)Activator.CreateInstance(t)`), unless
+  the type was built from one the code spells out (`t = typeof(Converter<>).MakeGenericType(a)`),
+  the bases a library registration in
+  `framework_edges/dotnet_discovery.py` loads (FluentValidation,
+  FluentMigrator, AutoMapper, MediatR, EF Core, MassTransit, ABP modules and others), and
+  tag helpers under a wildcard `@addTagHelper`. So is a class whose name ends
+  as an assembly registration asks (`t.Name.EndsWith("Repository")`). When a container
+  registers an assembly's classes under the interfaces they implement
+  (`RegisterMany(assemblies)`, `AsImplementedInterfaces()`), a class implementing
+  an interface of the repository is live when some code uses that interface
+  beyond declaring it and listing it as a base (a constructor parameter, a
+  field, a `Resolve<IFoo>()`). A view
+  names `CategoryMenuViewComponent`, or a class `CategoryMenu` deriving
+  `ViewComponent`, as `"CategoryMenu"` or `<vc:category-menu>`, and code names
+  the first by a string literal
+  (`"CategoryMenu"`), from any project, since MVC finds a view component by
+  name, in any case, in every loaded module, and XAML names `TextExtension` as `{local:Text}`. A test of one type in hand
+  loads nothing, so it keeps no class alive. Finders are matched by method
+  name, so an unrelated method of the same name also counts. MEF `[Export]`
+  ABP `[ExposeServices]` or `[Dependency]`, and source-generated DI
+  `[RegisterSingleton<IFoo, Foo>]`, `[RegisterScoped]` or `[RegisterTransient]`
+  classes are live. A type finder that creates only classes with a
+  parameterless constructor still counts every class reaching its type. A file a .NET reference assembly (`ref/*.cs`) lists is
+  never reported, and packaged projects are held at `0.30` by
+  `published_api.py`.
+- **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
+  Roslyn `[DiagnosticAnalyzer]`, `[Generator]`, code fix or refactoring, a
+  class carrying an attribute the repository declares and its own generator looks up by name
+  (`ForAttributeWithMetadataName("Ns.FooAttribute")`), an
+  Apple `[Register]` class, an Android `[Activity]`, `[Application]`,
+  `[Service]`, `[BroadcastReceiver]` or `[ContentProvider]` (in a file that
+  imports the platform namespace), a PowerShell `[Cmdlet]`, an MSBuild
+  task a project file's `<UsingTask TaskName>` names, a class a project
+  property named for a type (`...TypeName`) names by its full name, and an EF
+  Core migration or model snapshot (a `Migration` or `ModelSnapshot` subclass
+  in a file that imports EF's namespace, which the migrator finds in its
+  assembly), are never reported when every top-level type of their file is one
+  of these.
 - **Go**: package-qualified and same-package uses (`go_name_uses.py`).
 - **Rust**: `unused_internal` is disabled; rustc's `dead_code` lint covers it.
   Proc-macro entry points are live.
@@ -164,7 +218,19 @@ base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
 similar), and directories holding only Dockerfiles, Makefiles and shell
-scripts are run, not imported.
+scripts are run, not imported. A package is used, and never reported, when a
+build unit outside it lists one of its units in `deps` (`build_units/`: Gradle
+`project(':x')` at any configuration, Maven dependencies at any scope, Maven
+plugins and what they load), when another Gradle build composes it in with
+`includeBuild` or `buildSrc` (`BuildRoots.compositions`), or when one of
+its modules builds an application or a war (`published_packages.jvm_deployed_modules`). A package the build publishes goes
+through `published_api.py` like an unused export and is held at `0.30`.
+
+Symbols marked `is_synthesized` (every provider in
+`ingestion/extractors/synthetic_symbols/` except those in `_SOURCE_DECLARED`:
+Lombok, MapStruct, AutoValue, Immutables, Java records, Kotlin and the C# MVVM
+toolkit) are kept for call resolution and skipped by the unused-export and
+unused-internal passes.
 
 ## Never flagged
 
@@ -172,7 +238,7 @@ scripts are run, not imported.
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
 `asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
-files a CI workflow, task file, manifest or script names by path, framework
+files a CI workflow, task file, manifest, script or Razor view names by path, framework
 routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,
 Blazor and Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
 Cython, Roslyn `*.g.cs`, Dart `*.g.dart`, `**/generated/**`), reflective
@@ -186,6 +252,17 @@ Astro, Expo Router, React Email, `vite-plugin-pages`) are not on that list.
 They are anchored to a `framework:` node from the `package.json` that depends
 on the framework (`ingestion/framework_facts/`), so a `page.tsx` or
 `middleware.ts` in a package without Next.js can still be reported.
+
+A JVM type a framework finds by annotation is never reported:
+`JVM_REGISTERING_TYPE_ANNOTATIONS` in `constants.py` is the one table both the
+export pass and the file pass (`jvm_reachability.py`) read (Spring and Spring
+Boot stereotypes, Jackson and gRPC components, Jakarta EE, Quarkus, Micronaut,
+Log4j and PF4J plugins, Quartz jobs). So is a class declaring a method listed
+in `JVM_HANDLER_ANNOTATIONS` (routes, listeners, exception mappers, scheduled
+jobs) or taking an `@Observes` parameter, and a type nested in a class marked
+by `JVM_NESTED_TYPE_REGISTRARS`. A repository's own Kotlin `annotation class`
+or Java `@interface` carrying one of these annotations counts as one
+(`meta_annotations.py`).
 
 ## Serving
 
@@ -236,6 +313,41 @@ The code decides. Read the named modules when a list here disagrees.
   index imports by path (a generated registry index, for example) is capped at
   `0.30` with an evidence line naming the import. Its unused exports keep their
   own confidence.
+- **Templates no grammar reads** (`.ftl`, `.jsp`, `.erb`, `.haml`, `.twig`,
+  `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
+  `ingestion/traverser.py`). Their identifiers count as names in an unindexed
+  file, so an export one of them writes is capped at `0.40` with that file in
+  the evidence. They are listed without a cap and read before the other
+  unindexed files. A deletion-ready export of a `.js` or `.mjs` file in or below a
+  folder holding one (or a `.cshtml`) is capped at `0.40` even when no template
+  names it, unless every importer leaves out the file extension, which only a
+  bundler resolves (`template_scripts.py`). HTML, Razor, PHP and Vue files are
+  indexed, so the name-occurrence search covers the names they write.
+- **Loaded by path** (`text_loads.py`). A script a page loads is used:
+  HTML, Razor and PHP pages, the unread templates above, and unread `.xml`
+  and `.properties` files are read for paths ending in `.js` or `.mjs`. The
+  literal end of the path is matched against indexed files by trailing
+  segments (a leading segment no folder has, such as `/static/`, is dropped
+  while two remain), and the copy nearest the page wins, every one on a tie.
+  A bare file name counts only beside the page, or after a computed URL prefix
+  (`${base}/utils.js`) when one file has that name. A `.min.js` path also
+  matches the `.js` beside it, unless the minified file is in the repository
+  too. Stapler's `<st:adjunct includes="lib.form.link.link"/>` in a `.jelly`
+  view loads `lib/form/link/link.js`. Comments do not count,
+  except IE conditional comments. A computed name (`js/${key}.js`) loads the
+  files of that folder whose name another indexed file writes. An export of a
+  loaded script is used when a page loading it writes its name. An AsciiDoc
+  `include::` path and Spring's `include-code::` (the enclosing section id as a
+  package path, in every language present) make the whole included file used.
+  A class an unread `.xml`, `.properties` or `.tld` file or a template names by
+  its full name (a Spring `<bean class>`, `key=org.acme.Type`, a JSP
+  `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
+  `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
+  package.
+  A classpath resource a Java or Kotlin file reads by a literal name
+  (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
+  `classpath:`) gets a
+  `dynamic_uses` edge from the JVM dynamic hints.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
   C# and C/C++, for example `importlib.import_module`, dynamic `import(`,
@@ -262,13 +374,32 @@ The code decides. Read the named modules when a list here disagrees.
   to the graph, its import support is not full, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
 - **Published libraries** (held at `0.30`). A packed .NET project or one with
-  a `PublicAPI.Shipped.txt`, a Go module whose root package is importable or
+  a `PublicAPI.Shipped.txt`. A project is packed when it opts into packing or
+  inherits `IsPackable` true from its `Directory.Build.props`. A library is
+  packed too when a CI workflow or build script runs `dotnet pack` on it, by
+  name or through the solution it names (a script variable assigned a literal
+  path counts, and so does a `dotnet build` with `GeneratePackageOnBuild`). A
+  Nuke build with `IPack` packs its solution, a Nuke or Cake pack target packs
+  the projects it names, and a `.nuspec` packs the project its id or assembly
+  names. A test, an executable, a web app, a .NET tool, a template pack and a
+  project a `Directory.Build.targets` marks `IsPackable` false never count.
+  Also held: a Go module whose root package is importable or
   that builds no program (not its `main` or `internal/` packages), a Rust
   crate with a library target and no `publish = false`, a Maven or Gradle
-  module that deploys (not a war, Spring Boot or `application` module), a
+  module that deploys (not a war, Spring Boot or `application` module), also
+  through a `buildSrc` or `build-logic` convention plugin that applies
+  `maven-publish`, a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules), a `package.json` that is not `private` and names an
-  entry, and a C/C++ library a CMake `install(TARGETS)` installs.
+  entry, and a C/C++ library a CMake `install(TARGETS)` installs. A Gradle
+  build that releases (a CI workflow runs a build-wide publishing task, such as
+  `publishToSonatype` or `artifactoryPublish`, other
+  than `publishToMavenLocal`, or its root script, `buildSrc` or an included
+  build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
+  publishes every production project of its root build that is not an app.
+  A project script named for its project (`web/acme-web.gradle`) is read as its
+  build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
+  `@API(status = INTERNAL)`) is never held.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not
   lift the unreachable-file cap.

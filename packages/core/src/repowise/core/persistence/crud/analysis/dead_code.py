@@ -19,14 +19,17 @@ from repowise.core.analysis.dead_code.serving import (
     ServedFinding,
     finding_origins_from,
     is_safe,
+    judged_split,
     serve_findings,
     split_production,
     tier_of,
+    unique_lines,
 )
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
 from repowise.core.code_origin import path_origin
 
+from ...batches import scalars_in
 from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
@@ -292,13 +295,16 @@ async def get_dead_code_findings(
         )
     if safe_to_delete is not None:
         q = q.where(DeadCodeFinding.safe_to_delete.is_(safe_to_delete))
-    if file_paths is not None:
-        q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
     q = q.order_by(DeadCodeFinding.confidence.desc())
     if limit is not None:
         q = q.limit(limit)
-    result = await session.execute(q)
-    return list(result.scalars().all())
+    found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
+    if file_paths is None:
+        return found
+    # A scoped read runs in pieces, each ordered and capped on its own, so the
+    # order and the cap are applied again over all of them.
+    found.sort(key=lambda f: f.confidence, reverse=True)
+    return found if limit is None else found[:limit]
 
 
 async def update_dead_code_status(
@@ -342,16 +348,23 @@ async def finding_origins(
     return finding_origins_from(findings, stored, held=held)
 
 
-async def production_languages(session: AsyncSession, repository_id: str) -> list[str]:
-    """The languages of the repository's production files, most files first,
-    for :func:`~repowise.core.analysis.dead_code.serving.coverage_line`: the
-    files every dead-code surface lists findings for. Empty when dead-code
-    analysis never stored a result, so no surface says what it judged."""
-    from repowise.core.analysis.test_reach.db import stored_origins
+async def production_languages(session: AsyncSession, repository_id: str) -> dict[str, int]:
+    """``{language: production files}``, most files first, for
+    :func:`~repowise.core.analysis.dead_code.serving.coverage_line` and
+    :func:`~repowise.core.analysis.dead_code.serving.judged_split`: the files
+    every dead-code surface lists findings for. Empty when dead-code analysis
+    never stored a result, so no surface says what it judged."""
     from repowise.core.components.store import dead_code_ran
 
     if not await dead_code_ran(session, repository_id):
-        return []
+        return {}
+    return await production_file_languages(session, repository_id)
+
+
+async def production_file_languages(session: AsyncSession, repository_id: str) -> dict[str, int]:
+    """``{language: production files}`` (stored ``code_origin``, :func:`path_origin`
+    as fallback), most files first, whether or not dead-code analysis ran."""
+    from repowise.core.analysis.test_reach.db import stored_origins
 
     rows = await session.execute(
         select(GraphNode.node_id, GraphNode.language).where(
@@ -364,7 +377,7 @@ async def production_languages(session: AsyncSession, repository_id: str) -> lis
         for path, language in rows.tuples()
         if language and (stored.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
     )
-    return [language for language, _ in counts.most_common()]
+    return dict(counts.most_common())
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:
@@ -402,12 +415,10 @@ async def shown_production_findings(
             include_unverified=include_unverified,
         ),
     )
-    if file_paths is not None:
-        q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
     if kinds is not None:
         q = q.where(DeadCodeFinding.kind.in_(list(kinds)))
-    result = await session.execute(q)
-    served = serve_findings(list(result.scalars().all()), lookup, alias)
+    found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
+    served = serve_findings(found, lookup, alias)
     return split_production(served, await finding_origins(session, repository_id, served))
 
 
@@ -464,6 +475,9 @@ async def get_dead_code_summary(
     ``outside_production``.
 
     ``gated`` counts the open findings a language gate held back, by language.
+    ``judged_languages`` lists the production languages the passes judge and
+    ``not_judged`` counts the production files of those no pass judges, so a
+    zero over code never looked at reads as unresolved rather than clean.
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
@@ -480,29 +494,31 @@ async def get_dead_code_summary(
     )
 
     summary: dict[str, int] = {"high": 0, "medium": 0, "low": 0}
-    total_lines = 0
     by_kind: dict[str, int] = {}
 
     for f in findings:
         summary[tier_of(f.confidence)] += 1
-        total_lines += f.lines or 0
         by_kind[f.kind] = by_kind.get(f.kind, 0) + 1
 
     # Re-derive effective safety from confidence + path risk factors rather
     # than trusting the persisted boolean alone, so findings written before the
     # risk-factor logic existed (or in a config/bootstrap/database/environment
     # file the allowlist missed) are not counted as deletion-ready.
-    # Totals sum the known counts; an unknown (NULL) count adds nothing.
+    # Totals count each line once (an export inside an unreachable file is
+    # not added twice); an unknown (NULL) count adds nothing.
     deletable = [f for f in findings if is_safe(f)]
-    deletable_lines = sum(f.lines or 0 for f in deletable)
+    deletable_lines = unique_lines(deletable)
+    judged, not_judged = judged_split(await production_languages(session, repository_id))
 
     return {
         "total_findings": len(findings),
         "confidence_summary": summary,
         "deletable_lines": deletable_lines,
         "safe_to_delete_count": len(deletable),
-        "total_lines": total_lines,
+        "total_lines": unique_lines(findings),
         "by_kind": by_kind,
         "gated": gated,
         "outside_production": outside_production,
+        "judged_languages": judged,
+        "not_judged": not_judged,
     }

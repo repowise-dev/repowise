@@ -561,3 +561,88 @@ def test_a_unit_has_one_owner_and_returns_to_the_package_it_moved_in() -> None:
     gone, _ = freeze_packages({"units": [unit("d")], "packages": moved}, [])
     back, fresh = freeze_packages({"units": [], "packages": gone}, [unit("d")])
     assert [p["units"] for p in back] == [[], ["d"]] and fresh == []
+
+
+def test_a_deleted_file_still_imported_is_open_not_removed() -> None:
+    baseline, current = _doc(), _drop(_doc(), OLD_RATE)
+    users = {"src/loans/rates.py": ["src/loans/schedule.py"]}
+    delta = compute_delta(
+        baseline,
+        current,
+        file_state=lambda _r, p: "missing" if p == "src/loans/rates.py" else "analysed",
+        referenced=lambda _r, p: users.get(p, []),
+    )
+    row = next(r for r in delta["units"] if r["id"] == OLD_RATE)
+    assert row["state"] == "open"
+    assert row["evidence"] == [
+        "src/loans/rates.py was deleted, still referenced from src/loans/schedule.py"
+    ]
+    assert row["still_referenced_from"] == ["src/loans/schedule.py"]
+    users.clear()
+    delta = compute_delta(
+        baseline,
+        current,
+        file_state=lambda _r, p: "missing" if p == "src/loans/rates.py" else "analysed",
+        referenced=lambda _r, p: users.get(p, []),
+    )
+    assert _states(delta)[OLD_RATE] == "resolved_removed"
+
+
+async def test_index_references_match_an_unresolved_import_to_the_deleted_module(
+    tmp_path: Path,
+) -> None:
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphEdge
+    from repowise.core.report.remediation.delta import index_references
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = create_session_factory(engine)
+    main = "src/main/java/dev/jbang/Main.java"
+    async with get_session(factory) as session:
+        repo = await upsert_repository(session, name="repo", local_path=str(tmp_path))
+        repo_id = repo.id
+        session.add_all(
+            GraphEdge(repository_id=repo_id, source_node_id=src, target_node_id=dst, edge_type=kind)
+            for src, dst, kind in (
+                (main, "external:dev.jbang.catalog.Alias", "imports"),
+                (main, "external:os", "imports"),
+                ("src/x.py", "external:dev.jbang.catalog.Alias", "co_changes"),
+            )
+        )
+
+    async with get_session(factory) as session:
+        ctx = SimpleNamespace(session=session, repository_id=repo_id, repo_root=tmp_path)
+        referenced = await index_references({"app": ctx})
+
+    assert referenced("app", "src/main/java/dev/jbang/catalog/Alias.java") == [main]
+    assert referenced("app", "src/main/java/dev/jbang/cli/Alias.java") == []
+    assert referenced("app", "lib/os.py") == []  # a one-segment name is too loose to match
+    assert referenced("other", "src/main/java/dev/jbang/catalog/Alias.java") == []
+    await engine.dispose()
+
+
+def test_kpi_moves_print_on_each_metrics_own_scale() -> None:
+    from repowise.core.report.remediation.render import render_markdown
+
+    baseline, current = _doc(), _doc()
+    lending = current["portfolio"][0]
+    lending["at_risk_share"] = 0.2619
+    lending["health"]["hotspot"] = 5.25
+    lending["critical_risks"]["reached_advisories"] = None
+    current["delta"] = compute_delta(baseline, current, file_state=_analysed)
+    text = render_markdown(current)
+    before = baseline["portfolio"][0]
+    assert f"| lending | code at risk | {before['at_risk_share'] * 100:.0f}% | 26% |" in text
+    assert "| lending | hotspot health |" in text and "| 5.2 of 10 |" in text
+    moves = text.split("**Since baseline**")[1].split("**Roadmap**")[0]
+    assert "0.2619" not in moves and "n/a" not in moves
+    assert "Not checked in one of the two runs, so not compared: lending reached advisories." in (
+        text
+    )

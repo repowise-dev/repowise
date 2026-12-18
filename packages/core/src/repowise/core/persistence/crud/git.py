@@ -1320,14 +1320,13 @@ async def prune_fix_events_for_missing_paths(
     stale = [path for path in result.scalars().all() if path not in tracked_paths]
     if not stale:
         return 0
-    deleted = await session.execute(
-        delete(FixEvent).where(
-            FixEvent.repository_id == repository_id,
-            FixEvent.file_path.in_(stale),
-        )
+    return await _batch_delete_in(
+        session,
+        FixEvent,
+        FixEvent.file_path,
+        stale,
+        prefilter=(FixEvent.repository_id == repository_id,),
     )
-    await session.flush()
-    return int(deleted.rowcount or 0)
 
 
 async def prune_fix_events_for_shas(
@@ -1336,14 +1335,13 @@ async def prune_fix_events_for_shas(
     """Drop the fix events of commits the fix rule no longer names a fix."""
     if not shas:
         return 0
-    deleted = await session.execute(
-        delete(FixEvent).where(
-            FixEvent.repository_id == repository_id,
-            FixEvent.fix_sha.in_(sorted(shas)),
-        )
+    return await _batch_delete_in(
+        session,
+        FixEvent,
+        FixEvent.fix_sha,
+        sorted(shas),
+        prefilter=(FixEvent.repository_id == repository_id,),
     )
-    await session.flush()
-    return int(deleted.rowcount or 0)
 
 
 async def get_fix_event_shas(session: AsyncSession, repository_id: str) -> set[str]:

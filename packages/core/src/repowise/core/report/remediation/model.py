@@ -56,7 +56,7 @@ PHASES: dict[int, str] = {
     0: "Contain",
     1: "Quick wins and safety net",
     2: "Reduce risk where change happens",
-    3: "Structural and knowledge",
+    3: "Structure, knowledge and low-change areas",
 }
 
 #: The rule each dependency edge records.
@@ -275,6 +275,15 @@ class PhaseOverride(TypedDict):
 class _PackageOptional(TypedDict, total=False):
     #: Present only when the profile overrode the package's phase.
     phase_override: PhaseOverride
+    #: What orders it inside its phase: ``value`` (0 to 4), ``bug_fixes_6m``, ``commits_90d``.
+    priority: dict[str, int]
+    #: True on the packages the report proposes as the first engagement.
+    first_engagement: bool
+    #: True on a one-unit package over the grouping maximum: it is planned in stages.
+    unsplittable: bool
+    #: Packages to schedule alongside: ``{"package", "reason"}``, read from imports
+    #: between their files and from files they share. Informational: no phase moves.
+    coordinate_with: list[dict[str, str]]
 
 
 class Package(_PackageOptional):
@@ -340,6 +349,9 @@ class PortfolioRow(TypedDict, total=False):
     scored_nloc: int
     #: ``None`` for a risk the index holds no evidence on (no advisory file, no git history).
     critical_risks: dict[str, int | None]
+    #: ``pct``, ``basis`` (measured, inferred, unresolved), ``share`` when
+    #: inferred, and ``reason`` ("not analysed for COBOL") when no production
+    #: language has a test convention to pair tests by.
     test_reach: dict[str, Any]
     bus_factor_1_critical: int | None
     activity_90d: dict[str, int]  # commits, authors (counted)

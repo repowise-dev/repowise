@@ -238,4 +238,72 @@ def coverage_caveat(coverage: dict[str, Any]) -> str | None:
     return None
 
 
-__all__ = ["coverage_caveat", "coverage_for"]
+def _pairs_tests(language: str) -> bool:
+    """Whether the language has a test naming or layout convention tests pair by."""
+    from repowise.core.ingestion.languages.registry import REGISTRY
+
+    spec = REGISTRY.get(language)
+    if spec is None:
+        return False
+    return any(
+        getattr(spec, name)
+        for name in dir(spec)
+        if name.startswith("test_") or name == "suite_anchor_stems"
+    )
+
+
+async def unanalysed_languages(ctx: ReportContext) -> dict[str, list[str]]:
+    """The production code languages an analysis does not cover, by display name.
+
+    ``code``: every production code language. ``dead_code``: those dead-code
+    analysis leaves out (``dead_code_exempt``). ``test_reach``: those with no
+    test convention of their own to pair tests by. Cached on *ctx*.
+    """
+    if "unanalysed_languages" in ctx._cache:
+        return ctx._cache["unanalysed_languages"]
+    from repowise.core.ingestion.languages.registry import REGISTRY
+    from repowise.core.persistence.crud.analysis.dead_code import production_file_languages
+
+    specs = [
+        s
+        for lang in await production_file_languages(ctx.session, ctx.repository_id)
+        if (s := REGISTRY.get(lang)) is not None and s.is_code
+    ]
+    out = {
+        "code": [s.display_name for s in specs],
+        "dead_code": [s.display_name for s in specs if s.dead_code_exempt],
+        "test_reach": [s.display_name for s in specs if not _pairs_tests(s.tag)],
+    }
+    ctx._cache["unanalysed_languages"] = out
+    return out
+
+
+async def not_analysed(ctx: ReportContext, analysis: str) -> str | None:
+    """``"not analysed for COBOL"`` when *analysis* (``dead_code`` or
+    ``test_reach``) covers none of the repository's production code languages,
+    else ``None``. A figure for such a repository is never a zero."""
+    langs = await unanalysed_languages(ctx)
+    if langs["code"] and len(langs[analysis]) == len(langs["code"]):
+        return "not analysed for " + ", ".join(langs[analysis])
+    return None
+
+
+async def reach_not_analysed(ctx: ReportContext, reach: dict[str, Any] | None) -> str | None:
+    """Why an inferred test reach of 0 is not a measurement, or ``None``.
+
+    No test reached any file, no coverage report measured one, and none of
+    the production code languages has a test convention to pair by.
+    """
+    reach = reach or {}
+    if reach.get("basis") != "inferred" or reach.get("reached_files") or "line_coverage" in reach:
+        return None
+    return await not_analysed(ctx, "test_reach")
+
+
+__all__ = [
+    "coverage_caveat",
+    "coverage_for",
+    "not_analysed",
+    "reach_not_analysed",
+    "unanalysed_languages",
+]

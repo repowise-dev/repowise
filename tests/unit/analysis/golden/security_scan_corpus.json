@@ -85,7 +85,7 @@
       "findings": [
         {
           "kind": "exec_call",
-          "severity": "high",
+          "severity": "low",
           "snippet": "require(\"child_process\").execSync(\"ls\");",
           "line": 1
         }

@@ -273,14 +273,29 @@
     "packages": [
       {
         "acceptance": [
-          "the unit resolved",
-          "no reached advisory on these packages"
+          "its unit closed when this report is re-run against this one",
+          "no reached advisory on these packages",
+          "every target function reached by a test"
         ],
         "agent_plans": {
           "share": 0.0,
           "units": []
         },
         "component": "payments",
+        "coordinate_with": [
+          {
+            "package": "wp-shop-payments-complexity",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-performance",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-tests",
+            "reason": "both change src/core.py"
+          }
+        ],
         "depends_on": [],
         "effort": {
           "breakdown": null,
@@ -297,11 +312,19 @@
             "path": "src/core.py"
           }
         ],
+        "first_engagement": true,
         "id": "wp-shop-payments-dependencies",
         "owner_team": "payments",
         "phase": 0,
+        "priority": {
+          "bug_fixes_6m": 0,
+          "commits_90d": 0,
+          "value": 2
+        },
         "protecting_tests": {
-          "missing": [],
+          "missing": [
+            "src/core.py"
+          ],
           "reaching": 0,
           "top_files": []
         },
@@ -320,7 +343,7 @@
       },
       {
         "acceptance": [
-          "the unit resolved",
+          "all 2 units closed when this report is re-run against this one",
           "every target function reached by a test"
         ],
         "agent_plans": {
@@ -328,55 +351,20 @@
           "units": []
         },
         "component": "payments",
-        "depends_on": [],
-        "effort": {
-          "breakdown": null,
-          "buckets": {
-            "M": 1
-          },
-          "hours": null,
-          "size_points": 2
-        },
-        "files": [
+        "coordinate_with": [
           {
-            "functions": [
-              "run"
-            ],
-            "lines_touched": 51,
-            "path": "src/core.py"
+            "package": "wp-shop-payments-complexity",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-dependencies",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-performance",
+            "reason": "both change src/core.py"
           }
         ],
-        "id": "wp-shop-payments-tests",
-        "owner_team": "payments",
-        "phase": 1,
-        "protecting_tests": {
-          "missing": [],
-          "reaching": 0,
-          "top_files": []
-        },
-        "reassess_after": null,
-        "repo": "shop",
-        "risk_if_not_done": [
-          "file health 3.0 of 10, in the at-risk band"
-        ],
-        "scope": "1 unit in 1 file and 1 function. Lead finding: Add tests for run in src/core.py (CCN 30).",
-        "theme": "tests",
-        "title": "Add a test safety net in payments (shop)",
-        "units": [
-          "ru_35eb5b721922"
-        ]
-      },
-      {
-        "acceptance": [
-          "all 2 units resolved",
-          "no new complexity finding in these files",
-          "health of the files at 4.0 or above"
-        ],
-        "agent_plans": {
-          "share": 0.0,
-          "units": []
-        },
-        "component": "payments",
         "depends_on": [],
         "effort": {
           "breakdown": null,
@@ -391,7 +379,7 @@
             "functions": [
               "run"
             ],
-            "lines_touched": 60,
+            "lines_touched": 51,
             "path": "src/core.py"
           },
           {
@@ -402,11 +390,227 @@
             "path": "src/legacy/Old.java"
           }
         ],
+        "first_engagement": true,
+        "id": "wp-shop-payments-tests",
+        "owner_team": "payments",
+        "phase": 1,
+        "priority": {
+          "bug_fixes_6m": 0,
+          "commits_90d": 0,
+          "value": 1
+        },
+        "protecting_tests": {
+          "missing": [
+            "src/core.py",
+            "src/legacy/Old.java"
+          ],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "No test reaches run (graph)",
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "scope": "2 units in 2 files and 2 functions. Lead finding: Characterization tests for run (CCN 30).",
+        "theme": "tests",
+        "title": "Add a test safety net in payments (shop)",
+        "units": [
+          "ru_131831c0e787",
+          "ru_35eb5b721922"
+        ]
+      },
+      {
+        "acceptance": [
+          "its unit closed when this report is re-run against this one",
+          "a walkthrough of each component given by its current owner to at least one more engineer, with notes kept",
+          "design notes for each component written and checked in beside its code",
+          "a second engineer has made, and merged, a change in each component, reviewed by its owner",
+          "bus factor of each component at 2 or above when this report is re-run"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": null,
+        "depends_on": [],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "S": 1
+          },
+          "hours": null,
+          "size_points": 1
+        },
+        "files": [],
+        "id": "wp-shop-root-knowledge",
+        "owner_team": null,
+        "phase": 3,
+        "priority": {
+          "bug_fixes_6m": 0,
+          "commits_90d": 0,
+          "value": 1
+        },
+        "protecting_tests": {
+          "missing": [],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "one person is the primary owner of over half its files",
+          "criticality high"
+        ],
+        "scope": "1 unit. Lead finding: Spread knowledge of payments. Folded from 1 component: payments.",
+        "theme": "knowledge",
+        "title": "Spread knowledge in payments (shop)",
+        "units": [
+          "ru_3d86f6659467"
+        ]
+      },
+      {
+        "acceptance": [
+          "its unit closed when this report is re-run against this one",
+          "no new performance finding in these files",
+          "every target function reached by a test"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "coordinate_with": [
+          {
+            "package": "wp-shop-payments-complexity",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-dependencies",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-tests",
+            "reason": "both change src/core.py"
+          }
+        ],
+        "depends_on": [],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "M": 1
+          },
+          "hours": null,
+          "size_points": 2
+        },
+        "files": [
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 60,
+            "path": "src/core.py"
+          }
+        ],
+        "first_engagement": true,
+        "id": "wp-shop-payments-performance",
+        "owner_team": "payments",
+        "phase": 3,
+        "priority": {
+          "bug_fixes_6m": 0,
+          "commits_90d": 0,
+          "value": 1
+        },
+        "protecting_tests": {
+          "missing": [
+            "src/core.py"
+          ],
+          "reaching": 0,
+          "top_files": []
+        },
+        "reassess_after": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "file health 3.0 of 10, in the at-risk band"
+        ],
+        "scope": "1 unit in 1 file and 1 function. Lead finding: Work on src/core.py (CCN 30).",
+        "theme": "performance",
+        "title": "Fix slow code paths in payments (shop)",
+        "units": [
+          "ru_284ca95f982e"
+        ]
+      },
+      {
+        "acceptance": [
+          "all 2 units closed when this report is re-run against this one",
+          "each named function's CCN below its value in this report when it is re-run",
+          "no new complexity finding in the functions changed",
+          "every target function reached by a test"
+        ],
+        "agent_plans": {
+          "share": 0.0,
+          "units": []
+        },
+        "component": "payments",
+        "coordinate_with": [
+          {
+            "package": "wp-shop-payments-dependencies",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-performance",
+            "reason": "both change src/core.py"
+          },
+          {
+            "package": "wp-shop-payments-tests",
+            "reason": "both change src/core.py"
+          }
+        ],
+        "depends_on": [
+          {
+            "package": "wp-shop-payments-tests",
+            "rule": "dep.tests_first"
+          }
+        ],
+        "effort": {
+          "breakdown": null,
+          "buckets": {
+            "M": 2
+          },
+          "hours": null,
+          "size_points": 4
+        },
+        "files": [
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 48,
+            "path": "src/core.py"
+          },
+          {
+            "functions": [
+              "run"
+            ],
+            "lines_touched": 60,
+            "path": "src/legacy/Old.java"
+          }
+        ],
+        "first_engagement": true,
         "id": "wp-shop-payments-complexity",
         "owner_team": "payments",
         "phase": 3,
+        "priority": {
+          "bug_fixes_6m": 0,
+          "commits_90d": 0,
+          "value": 1
+        },
         "protecting_tests": {
-          "missing": [],
+          "missing": [
+            "src/core.py",
+            "src/legacy/Old.java"
+          ],
           "reaching": 0,
           "top_files": []
         },
@@ -422,95 +626,6 @@
           "ru_3dfd33e1b753",
           "ru_b6ccc0845bbb"
         ]
-      },
-      {
-        "acceptance": [
-          "the unit resolved",
-          "bus factor of the component at 2 or above"
-        ],
-        "agent_plans": {
-          "share": 0.0,
-          "units": []
-        },
-        "component": "payments",
-        "depends_on": [],
-        "effort": {
-          "breakdown": null,
-          "buckets": {
-            "S": 1
-          },
-          "hours": null,
-          "size_points": 1
-        },
-        "files": [],
-        "id": "wp-shop-payments-knowledge",
-        "owner_team": "payments",
-        "phase": 3,
-        "protecting_tests": {
-          "missing": [],
-          "reaching": 0,
-          "top_files": []
-        },
-        "reassess_after": null,
-        "repo": "shop",
-        "risk_if_not_done": [
-          "one person is the primary owner of over half its files",
-          "criticality high"
-        ],
-        "scope": "1 unit. Lead finding: Spread knowledge of payments.",
-        "theme": "knowledge",
-        "title": "Spread knowledge in payments (shop)",
-        "units": [
-          "ru_3d86f6659467"
-        ]
-      },
-      {
-        "acceptance": [
-          "the unit resolved",
-          "no new performance finding in these files"
-        ],
-        "agent_plans": {
-          "share": 0.0,
-          "units": []
-        },
-        "component": "payments",
-        "depends_on": [],
-        "effort": {
-          "breakdown": null,
-          "buckets": {
-            "M": 1
-          },
-          "hours": null,
-          "size_points": 2
-        },
-        "files": [
-          {
-            "functions": [
-              "run"
-            ],
-            "lines_touched": 60,
-            "path": "src/core.py"
-          }
-        ],
-        "id": "wp-shop-payments-performance",
-        "owner_team": "payments",
-        "phase": 3,
-        "protecting_tests": {
-          "missing": [],
-          "reaching": 0,
-          "top_files": []
-        },
-        "reassess_after": null,
-        "repo": "shop",
-        "risk_if_not_done": [
-          "file health 3.0 of 10, in the at-risk band"
-        ],
-        "scope": "1 unit in 1 file and 1 function. Lead finding: Work on src/core.py (CCN 30).",
-        "theme": "performance",
-        "title": "Fix slow code paths in payments (shop)",
-        "units": [
-          "ru_284ca95f982e"
-        ]
       }
     ],
     "portfolio": [
@@ -522,8 +637,8 @@
         "at_risk_share": 1.0,
         "backlog": {
           "packages": 5,
-          "size_points": 12,
-          "units": 6
+          "size_points": 14,
+          "units": 7
         },
         "bus_factor_1_critical": 1,
         "coverage_caveat": "No coverage report ingested",
@@ -586,7 +701,7 @@
           "wp-shop-payments-tests"
         ],
         "phase": 1,
-        "size_points": 2
+        "size_points": 4
       },
       {
         "hours": null,
@@ -597,11 +712,11 @@
       },
       {
         "hours": null,
-        "name": "Structural and knowledge",
+        "name": "Structure, knowledge and low-change areas",
         "packages": [
-          "wp-shop-payments-complexity",
-          "wp-shop-payments-knowledge",
-          "wp-shop-payments-performance"
+          "wp-shop-root-knowledge",
+          "wp-shop-payments-performance",
+          "wp-shop-payments-complexity"
         ],
         "phase": 3,
         "size_points": 7
@@ -1024,7 +1139,8 @@
             },
             "details": [
               "unreachable_file: 1",
-              "unused_export: 2"
+              "unused_export: 2",
+              "Judged for Python, Java: unreachable files, unused exports, zombie packages. Not judged: methods, fields and constants; other private symbols are withheld."
             ],
             "documentation": {
               "short": "Unreachable files and unused exports by confidence tier.",
@@ -1032,7 +1148,7 @@
             },
             "method": "static reachability findings, open status, tiered by confidence",
             "name": "dead-code",
-            "reason": "3 open finding(s), 97 line(s) where counted",
+            "reason": "3 open finding(s) to investigate, 97 line(s) where counted, each line once",
             "score": null
           },
           {
@@ -1237,6 +1353,58 @@
     },
     "units": [
       {
+        "basis": "inferred",
+        "component": "payments",
+        "confidence": "high",
+        "effort": null,
+        "facts": {
+          "ccn": 30,
+          "coverage": {
+            "basis": "none",
+            "pct": null
+          },
+          "extra": {
+            "basis_paths": 20
+          },
+          "language": "java",
+          "origin": "production"
+        },
+        "first_step": "Write tests that pin the current behaviour of run",
+        "id": "ru_131831c0e787",
+        "identity": "src/legacy/Old.java::run",
+        "kind": "characterization",
+        "layer": "coverage",
+        "locations": [
+          {
+            "line_end": 69,
+            "line_start": 10,
+            "path": "src/legacy/Old.java",
+            "symbol": "run"
+          }
+        ],
+        "plan": null,
+        "repo": "shop",
+        "risk_if_not_done": [
+          "No test reaches run (graph)"
+        ],
+        "rule": "dep.tests_first",
+        "safe_to_delete": false,
+        "size": {
+          "bucket": "M",
+          "driver": "basis_paths",
+          "value": 20
+        },
+        "status": "open",
+        "tests": {
+          "basis": "none",
+          "missing": true,
+          "nearest_test_file": null,
+          "reaching": []
+        },
+        "theme": "tests",
+        "title": "Characterization tests for run"
+      },
+      {
         "basis": "measured",
         "component": "payments",
         "confidence": "high",
@@ -1284,8 +1452,8 @@
         },
         "status": "open",
         "tests": {
-          "basis": "unknown",
-          "missing": false,
+          "basis": "graph",
+          "missing": true,
           "nearest_test_file": null,
           "reaching": []
         },
@@ -1338,8 +1506,8 @@
         },
         "status": "open",
         "tests": {
-          "basis": "unknown",
-          "missing": false,
+          "basis": "graph",
+          "missing": true,
           "nearest_test_file": null,
           "reaching": []
         },
@@ -1404,10 +1572,11 @@
             "file_health": 3.0,
             "fix_commits_90d": 0,
             "fix_first_id": "fix1_run",
+            "tests_unit": "ru_35eb5b721922",
             "tier": "now"
           },
           "language": "python",
-          "lines_touched": 60,
+          "lines_touched": 48,
           "nloc": 120,
           "origin": "production"
         },
@@ -1434,12 +1603,12 @@
         "size": {
           "bucket": "M",
           "driver": "lines_touched",
-          "value": 60
+          "value": 48
         },
         "status": "open",
         "tests": {
-          "basis": "unknown",
-          "missing": false,
+          "basis": "graph",
+          "missing": true,
           "nearest_test_file": null,
           "reaching": []
         },
@@ -1496,8 +1665,8 @@
         },
         "status": "open",
         "tests": {
-          "basis": "unknown",
-          "missing": false,
+          "basis": "graph",
+          "missing": true,
           "nearest_test_file": null,
           "reaching": []
         },
@@ -1514,6 +1683,7 @@
           "extra": {
             "file_health": 3.0,
             "fix_first_id": "fix1_java",
+            "tests_unit": "ru_131831c0e787",
             "tier": "now"
           },
           "language": "java",
@@ -1548,8 +1718,8 @@
         },
         "status": "open",
         "tests": {
-          "basis": "unknown",
-          "missing": false,
+          "basis": "graph",
+          "missing": true,
           "nearest_test_file": null,
           "reaching": []
         },
@@ -1575,7 +1745,7 @@
       "not_assessed": 0,
       "open": 4,
       "relocated": 0,
-      "resolved_removed": 1,
+      "resolved_removed": 2,
       "resolved_verified": 1,
       "unknown": 0,
       "withdrawn": 0
@@ -1661,6 +1831,28 @@
         "hours_resolved": null,
         "hours_total": null,
         "id": "wp-shop-payments-tests",
+        "resolved_units": [
+          "ru_131831c0e787"
+        ],
+        "size_points_resolved": 2,
+        "size_points_total": 4,
+        "units_resolved": 1,
+        "units_total": 2
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-root-knowledge",
+        "resolved_units": [],
+        "size_points_resolved": 0,
+        "size_points_total": 1,
+        "units_resolved": 0,
+        "units_total": 1
+      },
+      {
+        "hours_resolved": null,
+        "hours_total": null,
+        "id": "wp-shop-payments-performance",
         "resolved_units": [],
         "size_points_resolved": 0,
         "size_points_total": 2,
@@ -1679,26 +1871,6 @@
         "size_points_total": 4,
         "units_resolved": 2,
         "units_total": 2
-      },
-      {
-        "hours_resolved": null,
-        "hours_total": null,
-        "id": "wp-shop-payments-knowledge",
-        "resolved_units": [],
-        "size_points_resolved": 0,
-        "size_points_total": 1,
-        "units_resolved": 0,
-        "units_total": 1
-      },
-      {
-        "hours_resolved": null,
-        "hours_total": null,
-        "id": "wp-shop-payments-performance",
-        "resolved_units": [],
-        "size_points_resolved": 0,
-        "size_points_total": 2,
-        "units_resolved": 0,
-        "units_total": 1
       }
     ],
     "relocated": {},
@@ -1711,6 +1883,13 @@
     },
     "run": 2,
     "units": [
+      {
+        "evidence": [
+          "src/legacy/Old.java was deleted"
+        ],
+        "id": "ru_131831c0e787",
+        "state": "resolved_removed"
+      },
       {
         "evidence": [
           "still detected"

@@ -24,6 +24,8 @@ cohesive classes, so the gate demands genuine state to partition:
   splits into independent clusters, not "one core + loose helpers".
   Accessors, setters or a counter over one field are how a data class or
   builder exposes its state, and one method is a method, not a class;
+- the class extends no other class: its methods may use inherited members
+  the cohesion graph cannot see, so a group is not a class of its own;
 - a minimum field density (fields per method) — this rejects stateless
   strategy / dialect classes (many independent predicate methods, almost no
   shared state) that LCOM4 over-fires on but that should never be "split".
@@ -82,6 +84,11 @@ class ExtractClassDetector(RefactoringDetector):
             # Need a real multi-component split on a class big enough to matter
             # and stateful enough that splitting its fields makes sense.
             if cls.lcom4 < 2 or cls.method_count < _MIN_METHODS:
+                continue
+            # Its groups may lean on inherited members (a controller's
+            # ``ModelState``, a web component's ``this.template``) the graph
+            # cannot see, so they are not classes of their own.
+            if getattr(cls, "extends_class", False):
                 continue
             field_density = cls.field_count / max(cls.method_count, 1)
             if field_density < _MIN_FIELD_DENSITY:

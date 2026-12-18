@@ -23,6 +23,7 @@ switch the other adapter commands carry.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 import click
@@ -229,8 +230,6 @@ def search_command(
     In workspace mode, defaults to the primary repo; pass --repo <alias>
     for a specific one or --all to search across every indexed repo.
     """
-    from pathlib import Path
-
     from repowise.cli.helpers import ensure_repowise_dir, resolve_command_target
 
     fmt = _ta.resolve_format_for(fmt, full)
@@ -244,10 +243,14 @@ def search_command(
     target.notice(notices, command=f"search ({mode})")
 
     repo_paths: list[Path] = []
+    # Workspace alias per repo: two members can share a folder name
+    # (services/x/api and services/y/api), their aliases never do.
+    labels: dict[Path, str] = {}
     if target.is_workspace:
         assert target.ws_root is not None and target.ws_config is not None
         if search_all:
-            repo_paths = [(target.ws_root / e.path).resolve() for e in target.ws_config.repos]
+            labels = {(target.ws_root / e.path).resolve(): e.alias for e in target.ws_config.repos}
+            repo_paths = list(labels)
         else:
             repo_paths = [target.single_repo_path()]
     else:
@@ -290,7 +293,7 @@ def search_command(
         _ta.print_index_note(payload, fmt)
         return
 
-    _fan_out(repo_paths, query, limit, mode, tool_mode, fmt, full, notices)
+    _fan_out(repo_paths, query, limit, mode, tool_mode, fmt, full, notices, labels=labels)
 
 
 def _first_reason(raw: dict, failures: list[str]) -> str | None:
@@ -357,8 +360,13 @@ def _fan_out(
     fmt: str,
     full: bool,
     notices,
+    *,
+    labels: dict[Path, str] | None = None,
 ) -> None:
     """``--all``: one tool call per repo, fused on rank, rendered once.
+
+    Each repo is reported under its workspace alias from ``labels`` (the name
+    ``--repo`` accepts), falling back to its folder name.
 
     Rank fusion rather than raw score: each repo scores its own list
     independently (RRF within a repo for concept mode, a token-overlap score
@@ -372,6 +380,7 @@ def _fan_out(
     from repowise.cli.ui import load_dotenv
 
     for rp in repo_paths:
+        label = (labels or {}).get(rp, rp.name)
         # Per repo: a workspace holds several, each with its own .repowise/.env.
         # load_dotenv never overwrites a variable that is already set, so the
         # environment is restored after each repo. Without it the first repo's
@@ -384,7 +393,7 @@ def _fan_out(
         finally:
             os.environ.clear()
             os.environ.update(before)
-        raw[rp.name] = payload
+        raw[label] = payload
         if payload.get("error"):
             # One unreadable repo must not take the fan-out down; the others
             # still have answers. Matches the pre-collapse behaviour.
@@ -395,16 +404,16 @@ def _fan_out(
             # the state every early return in this file exists to avoid.
             from rich.markup import escape
 
-            failures.append(rp.name)
+            failures.append(label)
             notices.print(
-                f"[yellow]search failed for {rp.name}: {escape(str(payload['error']))}[/yellow]"
+                f"[yellow]search failed for {escape(label)}: {escape(str(payload['error']))}[/yellow]"
             )
             continue
-        payload["_repo"] = rp.name
+        payload["_repo"] = label
         payloads.append(payload)
         _warn_if_lexical_only(payload, mode, notices, rp)
         for rank, item in enumerate(payload.get("results") or []):
-            item["repo"] = rp.name
+            item["repo"] = label
             merged.append((rank, item))
 
     if full:

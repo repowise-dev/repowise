@@ -8,28 +8,31 @@ This report is evidence about code and components, gathered from the index. It i
 
 ## Executive summary
 
-| Backlog | Work packages | Quick wins | Critical risks open | At-risk hotspots | Code at risk |
-|---|---|---|---|---|---|
-| 8 size points | 4 | 0 | 3 | 0 | 100% |
-| 4 units of work | across 3 phases | small, safe first changes | 1 live secret; 2 reached advisories | often changed, low health, a bug fix in 6 months | "Needs work" or "At risk", scored production NLOC |
+| Backlog | Work packages | Quick wins | Live secrets | Reached advisories | At-risk hotspots | Code at risk |
+|---|---|---|---|---|---|---|
+| 8 size points | 4 | 0 | 1 | 2 | 0 | 100% |
+| 4 units of work | across 3 phases | small, safe first changes | provider keys in the working tree | known vulnerabilities the code calls or imports | often changed, health below 4, a bug fix in 6 months | "Needs work" or "At risk", scored production NLOC |
 
 A size point is a relative size, not hours. Each unit counts by its size: S 1, M 2, L 3, XL 5.
 
-**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort sits in payments. Of the files to work on, the lowest health is in Add a test safety net in payments (shop): 5.0 of 10. 1 live credential and 2 reached advisories need containment first. Check the credentials by hand: they are observations, in no work package.
+**Terms.** Health is a file score from 1 to 10, where 10 is best. Hotspots are the files changed most often, and hotspot health is their health weighted by size. NLOC counts lines of code without blank lines or comments. CCN (cyclomatic complexity) counts the paths through a function. Bus factor is the fewest people who together own over half of a component's files. Test reach and line coverage are percentages of production files and lines.
 
-**Proposed first engagement**: phases 0 and 1, 2 work packages, 5 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
+**What we found.** 4 units of work in 4 work packages across 1 component, and 100% of the effort in size points sits in payments. Of the files to work on, the lowest health is in src/core.py (component payments): 5.0 of 10. 1 live credential and 2 reached advisories need containment first. Check the credentials by hand: they are observations, in no work package.
+
+**Proposed first engagement**: phases 0 and 1, then the top of phase 3 by risk and change frequency, 3 work packages (WP-01 Upgrade vulnerable packages in payments, WP-02 Add a test safety net in payments, WP-04 Fix slow code paths in payments), 7 size points. A re-run against this document (`--baseline`) then shows each of their units closed or still open.
 
 **Coverage**: 1 of 1 repository indexed. Main gap: shop: No coverage report ingested.
 
-**Since baseline** (run 2): 1 resolved and verified, 1 removed with their file, 4 open, 0 new, 0 unknown.
+**Since baseline** (run 2): 1 resolved and verified, 2 removed with their file, 4 open, 0 new, 0 unknown. Resolved means the finding is gone from code that changed, or its plan's payoff was measured. It does not replace the client's own build and regression run.
 
 | Package | Units resolved | Effort resolved |
 |---|---|---|
-| WP-03 | 2 of 2 | 4 of 4 size points |
+| WP-02 | 1 of 2 | 2 of 4 size points |
+| WP-05 | 2 of 2 | 4 of 4 size points |
 
 | Repository | KPI | Before | After | Comparable |
 |---|---|---|---|---|
-| shop | health avg | 3 | 3.33 | yes |
+| shop | average health | 3.0 of 10 | 3.3 of 10 | yes |
 
 **Roadmap**
 
@@ -38,20 +41,22 @@ A size point is a relative size, not hours. Each unit counts by its size: S 1, M
 | 0 Contain | 1 | 3 size points |
 | 1 Quick wins and safety net | 1 | 2 size points |
 | 2 Reduce risk where change happens | 0 | none |
-| 3 Structural and knowledge | 2 | 3 size points |
+| 3 Structure, knowledge and low-change areas | 2 | 3 size points |
 
 ## Estate portfolio
 
-| Repository | NLOC | Health (avg / hotspots / worst) | At risk | Critical risks | At-risk hotspots | Test reach | Bus factor 1 critical | Commits / authors, last 90 indexed days | Backlog | Disposition |
+| Repository | NLOC | Health of 10 (avg / hotspots / worst) | At risk | Critical risks | At-risk hotspots | Test reach | Bus factor 1 critical | Commits / authors, last 90 indexed days | Backlog | Disposition |
 |---|---|---|---|---|---|---|---|---|---|---|
 | shop | 720 | 3.33 / n/a / 3 | 100% | 3 | 0 | 0% inferred | 1 | 3 / 1 | 4 units, 4 packages, 8 size points | contain |
 
 **Disposition quadrant**
 
-|  | Health below 7 | Health 7 or above |
+|  | Hotspot health below 7 of 10 | Hotspot health 7 of 10 or above |
 |---|---|---|
 | Active | Invest: none | Maintain: none |
 | Quiet | Contain: shop | Leave: none |
+
+A repository with no scored hotspot is placed by its average health.
 
 Dispositions are placed on change activity and code health, not on business value. A firm may override one in its sizing profile, and the override is printed.
 
@@ -67,25 +72,25 @@ Dispositions are placed on change activity and code health, not on business valu
 
 | Package | Title | Effort | Depends on |
 |---|---|---|---|
-| WP-01 | Upgrade vulnerable packages in payments (shop) | 3 size points | none |
+| WP-01 | Upgrade vulnerable packages in payments | 3 size points | none |
 
 ### Phase 1: Quick wins and safety net (2 size points)
 
 | Package | Title | Effort | Depends on |
 |---|---|---|---|
-| WP-02 | Add a test safety net in payments (shop) | 2 size points | none |
+| WP-02 | Add a test safety net in payments | 2 size points | none |
 
 ### Phase 2: Reduce risk where change happens
 
 No work in this phase.
 
-### Phase 3: Structural and knowledge (3 size points)
+### Phase 3: Structure, knowledge and low-change areas (3 size points)
 
 | Package | Title | Effort | Depends on |
 |---|---|---|---|
-| WP-03 | Reduce complexity in payments (shop) | closed | none |
-| WP-04 | Spread knowledge in payments (shop) | 1 size point | none |
-| WP-05 | Fix slow code paths in payments (shop) | 2 size points | none |
+| WP-03 | Spread knowledge in payments | 1 size point | none |
+| WP-04 | Fix slow code paths in payments | 2 size points | none |
+| WP-05 | Reduce complexity in payments | closed | WP-02 (tests first) |
 
 ## Quick wins
 
@@ -93,11 +98,13 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 ## Work packages
 
-### WP-01 · Upgrade vulnerable packages in payments (shop) · Phase 0
+### WP-01 · Upgrade vulnerable packages in payments · Phase 0
 
-`wp-shop-payments-dependencies` · owner team payments
+`wp-shop-payments-dependencies` · owner team payments · proposed first engagement
 
 **Scope.** 1 unit in 1 file. Lead finding: Upgrade requests 1.2.0 to 2.32.0.
+
+**Order in phase**: value 2 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Files**: src/core.py (whole file).
 
@@ -107,25 +114,33 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 |---|---|---|---|
 | ru_88abdef18e33 | Upgrade requests 1.2.0 to 2.32.0 | src/core.py | L (3 semver distance) |
 
+**First steps**
+- `ru_88abdef18e33`: Raise requests to 2.32.0 and run the tests that reach its call sites.
+
 **Risk if not done**
 - 2 advisory(ies) on requests, tier package_called
 - 1 place(s) in production code import or call it
 
 **Depends on**: none
 
-**Tests that protect it**: not looked up.
+**Schedule alongside**: WP-04 (both change src/core.py); WP-02 (both change src/core.py).
+
+**Tests that protect it**: 0 test files reach these units. Missing: src/core.py, characterization tests first.
 
 **Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
-**Done when** (checked by the next run):
-- the unit resolved
+**Done when**:
+- its unit closed when this report is re-run against this one
 - no reached advisory on these packages
+- every target function reached by a test
 
-### WP-02 · Add a test safety net in payments (shop) · Phase 1
+### WP-02 · Add a test safety net in payments · Phase 1
 
-`wp-shop-payments-tests` · owner team payments
+`wp-shop-payments-tests` · owner team payments · proposed first engagement
 
 **Scope.** 1 unit in 1 file and 1 function. Lead finding: Add tests for run in src/core.py (CCN 12).
+
+**Order in phase**: value 1 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Files**: src/core.py (run).
 
@@ -140,31 +155,32 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Depends on**: none
 
-**Tests that protect it**: not looked up.
+**Schedule alongside**: WP-01 (both change src/core.py); WP-04 (both change src/core.py).
+
+**Tests that protect it**: 0 test files reach these units. Missing: src/core.py, characterization tests first.
 
 **Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
-**Done when** (checked by the next run):
-- the unit resolved
+**Done when**:
+- its unit closed when this report is re-run against this one
 - every target function reached by a test
 
-### WP-03 · Reduce complexity in payments (shop) · Phase 3
+### WP-03 · Spread knowledge in payments · Phase 3
 
-`wp-shop-payments-complexity` · owner team payments
+`wp-shop-root-knowledge`
 
-**Scope.** No unit of this package is open in this run.
+**Scope.** 1 unit. Lead finding: Spread knowledge of payments. Folded from 1 component: payments.
 
-### WP-04 · Spread knowledge in payments (shop) · Phase 3
-
-`wp-shop-payments-knowledge` · owner team payments
-
-**Scope.** 1 unit. Lead finding: Spread knowledge of payments.
+**Order in phase**: value 1 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Effort**: 1 size point
 
 | Unit | What | Where | Size |
 |---|---|---|---|
-| ru_3d86f6659467 | Spread knowledge of payments |  | S (720 component nloc) |
+| ru_3d86f6659467 | Spread knowledge of payments | component payments, 6 files | S (720 component nloc) |
+
+**First steps**
+- `ru_3d86f6659467`: Pair a second engineer on the next changes and record the design.
 
 **Risk if not done**
 - one person is the primary owner of over half its files
@@ -176,15 +192,20 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 
 **Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
-**Done when** (checked by the next run):
-- the unit resolved
-- bus factor of the component at 2 or above
+**Done when**:
+- its unit closed when this report is re-run against this one
+- a walkthrough of each component given by its current owner to at least one more engineer, with notes kept
+- design notes for each component written and checked in beside its code
+- a second engineer has made, and merged, a change in each component, reviewed by its owner
+- bus factor of each component at 2 or above when this report is re-run
 
-### WP-05 · Fix slow code paths in payments (shop) · Phase 3
+### WP-04 · Fix slow code paths in payments · Phase 3
 
-`wp-shop-payments-performance` · owner team payments
+`wp-shop-payments-performance` · owner team payments · proposed first engagement
 
 **Scope.** 1 unit in 1 file and 1 function. Lead finding: Work on src/core.py (CCN 12).
+
+**Order in phase**: value 1 of 4, 0 bug-fix commits in 6 months and 0 commits in 90 days over its files.
 
 **Files**: src/core.py (run).
 
@@ -194,22 +215,34 @@ No unit qualifies: small, high confidence, local and tested or safe to delete.
 |---|---|---|---|
 | ru_284ca95f982e | Work on src/core.py | src/core.py :: run (line 10) | M (60 lines touched) |
 
+**First steps**
+- `ru_284ca95f982e`: Extract the loop body
+
 **Risk if not done**
 - No risk evidence recorded.
 
 **Depends on**: none
 
-**Tests that protect it**: not looked up.
+**Schedule alongside**: WP-01 (both change src/core.py); WP-02 (both change src/core.py).
+
+**Tests that protect it**: 0 test files reach these units. Missing: src/core.py, characterization tests first.
 
 **Agent-executable plans**: 0 of 1 units (0% of the units' own effort).
 
-**Done when** (checked by the next run):
-- the unit resolved
+**Done when**:
+- its unit closed when this report is re-run against this one
 - no new performance finding in these files
+- every target function reached by a test
+
+### WP-05 · Reduce complexity in payments · Phase 3
+
+`wp-shop-payments-complexity` · owner team payments
+
+**Scope.** No unit of this package is open in this run.
 
 ## Per repository
 
-### Component map and posture (shop)
+### Component map and posture
 
 Each component's health, catalog facts and ownership findings.
 
@@ -238,7 +271,7 @@ Method: declared owners (catalog spec.owner, CODEOWNERS, teams.yaml) against ind
   - owning team: payments
   - critical_bus_factor_one: Criticality high, and one person is the primary owner of over half of its owned files.
 
-### Hotspots (shop)
+### Hotspots
 
 Files with high recent churn, counted per component.
 
@@ -253,7 +286,7 @@ Method: files git history flags as hotspots (high recent churn), from the compon
 - `hotspots:components`
   - nothing to note: payments, tests
 
-### Bus-factor exposure (shop)
+### Bus-factor exposure
 
 How few people hold most of each component's files; counted, never named.
 
@@ -272,13 +305,13 @@ Method: fewest primary owners who together own over half the owned files.
   - 0 file(s) have a single owner
   - criticality: high
 
-### Dead code (shop)
+### Dead code
 
 Unreachable files and unused exports by confidence tier.
 
 | Check | Score | Basis | Reason |
 |---|---|---|---|
-| `dead-code` |  | inferred | 2 open finding(s), 17 line(s) where counted |
+| `dead-code` |  | inferred | 2 open finding(s) to investigate, 17 line(s) where counted, each line once |
 | `dead-code:high` |  | inferred | 1 finding(s) at high confidence |
 | `dead-code:medium` |  | inferred | 1 finding(s) at medium confidence |
 | `dead-code:low` |  | inferred | 0 finding(s) at low confidence |
@@ -287,6 +320,7 @@ Method: static reachability findings, open status, tiered by confidence.
 
 - `dead-code`
   - unused_export: 2
+  - Judged for Python: unreachable files, unused exports, zombie packages. Not judged: methods, fields and constants; other private symbols are withheld.
 - `dead-code:high`
   - High confidence (>=0.7): No references found in the codebase. Strong cleanup candidates — review (especially whole files and runtime-loaded files) before deleting.
 - `dead-code:medium`
@@ -294,13 +328,13 @@ Method: static reachability findings, open status, tiered by confidence.
 - `dead-code:low`
   - Low confidence (<0.4): Potentially used via dynamic imports or reflection. Investigate first.
 
-### Test reach (shop)
+### Test reach
 
 Measured line coverage and inferred test reach, reported separately.
 
 | Check | Score | Basis | Reason |
 |---|---|---|---|
-| `test-reach` | 0 | inferred | 0 of 7 production file(s) reached by a test |
+| `test-reach` |  | inferred | 0%: 0 of 7 production file(s) reached by a test |
 | `line-coverage` | ? | unresolved | no coverage report is ingested; \`repowise coverage add\` ingests one |
 | `test-reach:components` |  | inferred | 3 component(s); under half reached: 2, unresolved: 1 |
 | `test-reach:tests` | ? | unresolved | health analysis has not recorded test pairing for these files |
@@ -402,6 +436,10 @@ Version 2 (bundled). A kind is sized on a language family only at 95% precision 
 - measured: counted from the code, its history or an ingested report.
 - inferred: derived from the code graph or a pattern, sized only where the finding precision table clears it.
 
-This report is evidence about code and components, gathered from the index. It is not a score of people: owners are counted, never ranked or named. Owners are counted, never named.
+### Dispositions
+
+A repository is active when its commits in the last 90 indexed days reach the estate median, and never fewer than 13 (one a week). Its health is hotspot health, or average health with no scored hotspot, and below 7 of 10 is low. Active and low is invest, active and healthy maintain, quiet and low contain, quiet and healthy leave. A repository with nothing in its backlog is never invest. A leave with 25% or more of its scored code at risk asks for a review of its business criticality.
+
+This report is evidence about code and components, gathered from the index. It is not a score of people: owners are counted, never ranked or named.
 
 _Evidence: repowise <version>, stamp <stamp>_

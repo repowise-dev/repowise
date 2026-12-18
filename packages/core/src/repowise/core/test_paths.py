@@ -109,12 +109,16 @@ _TEST_DIR_HEAD_PAIRS: frozenset[tuple[str, str]] = frozenset(
 # ``ABTests/``, ``PenTests/``) reads as a test tree too; none seen so far.
 _CAMEL_TESTS_HEAD_RE = re.compile(r"[A-Za-z0-9]Tests$")
 
-# Gradle QA builds keep integration suites and the plugins they load in their
-# own projects: ``qa/<project>/src/<source set>/<java|resources|...>``. The full
-# JVM source-set shape is required, so a ``qa/`` package of tooling
-# (``packages/qa/cli/src/main.ts``) stays production.
-_TEST_PROJECT_CONTAINER = "qa"
-_JVM_SOURCE_ROOTS: frozenset[str] = frozenset({"java", "kotlin", "groovy", "scala", "resources"})
+# Gradle builds keep integration suites and the apps or plugins they load in
+# their own projects, in a folder named for the suite:
+# ``qa/<project>/src/<source set>/<java|resources|...>``, and spring-boot's
+# ``smoke-test/<app>/src/main/java`` sample apps that exist only for that suite.
+# The full JVM source-set shape is required, so a ``qa/`` package of tooling
+# (``packages/qa/cli/src/main.ts``) or a ``smoke-test/src/cli.ts`` stays
+# production. Exact names only: ``assets_smoke_test/`` is an example project.
+_TEST_PROJECT_CONTAINERS: frozenset[str] = frozenset({"qa", "smoke-test", "integration-test"})
+_JVM_CODE_ROOTS: frozenset[str] = frozenset({"java", "kotlin", "groovy", "scala"})
+_JVM_SOURCE_ROOTS: frozenset[str] = _JVM_CODE_ROOTS | {"resources"}
 
 # GitHub's repository-metadata directory; see ``_classify``.
 _REPO_METADATA_DIR = ".github"
@@ -157,6 +161,13 @@ _NEXT_APP_ROUTE_STEMS: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 _PAGE_EXTS: frozenset[str] = frozenset({".vue", ".svelte", ".astro", ".md", ".mdx"})
+
+# A JVM build module of shared test helpers (``orders-test-utilities/src/main/java``):
+# its main source set is what other modules' tests compile against. Only with the
+# JVM source-set shape: npm packages of the same name are published entry points.
+_JVM_SUPPORT_MODULE_WORDS: frozenset[str] = frozenset(
+    {"utilities", "utils", "util", "support", "fixtures", "helpers", "harness"}
+)
 
 # The separators a directory segment splits into words on.
 _SEGMENT_WORD_SEPARATORS = re.compile(r"[-_.]+")
@@ -378,7 +389,7 @@ def _in_support_anywhere_dir(
             original[: i + 1], filename if i == len(segments) - 1 else "", package_root
         ):
             return True
-    return False
+    return _in_jvm_support_module(segments)
 
 
 def _is_package_root(
@@ -618,18 +629,38 @@ def _has_test_layout(
     return (
         _in_test_project(segments)
         or _in_test_suite_module(segments)
+        or _in_separated_test_source_set(segments)
         or any(_contains_run(segments, needle) for needle in rules.dir_paths)
         or any(
             _has_wildcard_pair(segments, original, prefix_seg, camel_suffix)
             for prefix_seg, camel_suffix in rules.dir_wildcards
         )
-        or any(seg.endswith(dir_suffixes) for seg in original)
+        or any(_is_test_project_dir(seg, dir_suffixes) for seg in original)
     )
+
+
+def _is_test_project_dir(seg: str, dir_suffixes: tuple[str, ...]) -> bool:
+    """Whether a .NET project folder is named for tests: ``Foo.Tests/``, or a
+    dotted name with a test word that is not last (``Quartz.Tests.Unit/``,
+    ``Akka.Tests.Performance/``, ``Foo.Tests.Shared/``).
+
+    Each word after the first dot must equal a suffix's word in its case, so
+    ``Foo.Testing/`` (a shipped helper library) and ``Foo.Contest/`` stay
+    production, and a lowercase dotted folder (an Eclipse bundle,
+    ``org.foo.tests.model/``) reads only by its last word, as before.
+    """
+    return any(f".{word}" in dir_suffixes for word in seg.split(".")[1:])
+
+
+def is_test_project_dir(segment: str) -> bool:
+    """Whether one directory segment is a .NET test project (``Foo.Tests``,
+    ``Quartz.Tests.Integration``), by the languages' declared suffixes."""
+    return _is_test_project_dir(segment, _conventions().dir_suffixes)
 
 
 def _in_test_project(segments: list[str]) -> bool:
     return any(
-        seg == _TEST_PROJECT_CONTAINER
+        seg in _TEST_PROJECT_CONTAINERS
         and segments[i + 2] == "src"
         and segments[i + 4] in _JVM_SOURCE_ROOTS
         for i, seg in enumerate(segments[:-4])
@@ -640,6 +671,24 @@ def _in_test_suite_module(segments: list[str]) -> bool:
     return any(
         tuple(_words(seg)[-2:]) in _TEST_DIR_HEAD_PAIRS and "src" in segments[i + 1 :]
         for i, seg in enumerate(segments)
+    )
+
+
+def _in_separated_test_source_set(segments: list[str]) -> bool:
+    """``src/integration-test/java``: a Gradle source set whose name ends in the
+    word test, spelt with a separator. The camel form (``src/integrationTest``)
+    is the registry's ``src/*Test`` wildcard. A JVM code root must sit below, so
+    a JS or Python ``src/ab-test/`` feature folder stays production; ``resources``
+    is not one here, because other ecosystems name folders that too, so the
+    set's resources stay production. Ceiling: a production Gradle source set
+    whose name ends in ``test`` (``src/ab-test/java``) reads as test, as
+    ``src/abTest/java`` already does."""
+    return any(
+        segments[i] == "src"
+        and len(words := _words(segments[i + 1])) > 1
+        and words[-1] in ("test", "tests")
+        and segments[i + 2] in _JVM_CODE_ROOTS
+        for i in range(len(segments) - 2)
     )
 
 
@@ -751,6 +800,18 @@ def _classify_with_context(
     if not named_test and _is_support_in_test_tree(segments, filename):
         return "support"
     return "test"
+
+
+def _in_jvm_support_module(segments: list[str]) -> bool:
+    """Whether the file is in a shared test-helper module's main source set."""
+    return any(
+        segments[i + 1 : i + 3] == ["src", "main"]
+        and segments[i + 3] in _JVM_SOURCE_ROOTS
+        and len(words := _words(seg)) > 2
+        and words[-2] == "test"
+        and words[-1] in _JVM_SUPPORT_MODULE_WORDS
+        for i, seg in enumerate(segments[:-3])
+    )
 
 
 def _is_support_in_test_tree(segments: list[str], filename: str) -> bool:
@@ -1060,7 +1121,7 @@ _PASCAL_UNIT_SUFFIXES = frozenset({".pas", ".pp", ".dpr", ".dpk", ".lpr"})
 
 # JVM and .NET tests are a PascalCase class named for the class under test.
 _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
-    ".java": ("Test", "Tests"),
+    ".java": ("Test", "Tests", "IT"),
     ".cs": ("Test", "Tests"),
     ".kt": ("Test", "Tests", "Spec"),
     ".scala": ("Spec", "Suite", "Test"),
@@ -1104,6 +1165,16 @@ def _paired_affixes(p: PurePath) -> list[tuple[str, str]]:
         *(("", tail) for tail in js_tails),
         *(("", f"{suffix}{p.suffix}") for suffix in _CLASS_TEST_SUFFIXES.get(p.suffix, ())),
     ]
+
+
+def can_pair_as_test(path: str, known_tests: Collection[str] = ()) -> bool:
+    """Whether *path* can participate in a test-name lookup before dropping its directory.
+
+    Java's short IT suffix also ends production names like AUDIT. Require
+    a known test or a path the Java conventions recognize, so an acronym
+    like APIIT still pairs in a test source tree.
+    """
+    return not path.endswith("IT.java") or path in known_tests or is_test_path(path)
 
 
 def paired_test_names(rel_path: str) -> frozenset[str]:
@@ -1164,6 +1235,8 @@ def names_test_for(test_path: str, rel_path: str, siblings: Collection[str] = ()
     one of them claims is that file's test: ``test_foo_bar.py`` is for
     ``foo_bar.py``, not ``foo.py``, and ``foo.config.test.ts`` for ``foo.config.ts``.
     """
+    if not can_pair_as_test(test_path):
+        return False
     name = PurePath(test_path).name
     if name in paired_test_names(rel_path):
         return True

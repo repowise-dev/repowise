@@ -15,9 +15,9 @@ code health, never business value:
 
 - x: commits in the last 90 indexed days against a reference. The reference is
   the median over the rows when there are two or more with history and that
-  median is above zero; otherwise (one repo, or an estate where most rows had
-  no commit) it is :data:`ACTIVE_FLOOR`, one commit a week. A row at or above
-  its reference, with at least one commit, is *active*.
+  median is above :data:`ACTIVE_FLOOR` (one commit a week); otherwise it is the
+  floor, so a quiet estate never makes its own median active. A row at or
+  above its reference, with at least one commit, is *active*.
 - y: hotspot health (production, NLOC-weighted over hotspot files), falling
   back to average production health when the row has no scored hotspot.
   Below :data:`HEALTH_LINE` is low.
@@ -25,9 +25,12 @@ code health, never business value:
 Active and low is ``invest``, active and healthy ``maintain``, quiet and low
 ``contain``, quiet and healthy ``leave``. A quiet row declared
 ``repowise.dev/criticality: critical`` with a critical risk open moves to
-``invest``. A firm profile override (``disposition_overrides``, keyed by repo
-or ``repo/component``) wins and is recorded in the basis next to the measured
-disposition.
+``invest``. A repo with nothing open in its backlog is never ``invest``: there
+is nothing to invest in, so it is ``maintain``. A ``leave`` repo with
+:data:`AT_RISK_REVIEW` or more of its scored code at risk keeps ``leave``, with
+a basis that asks for a review of its business criticality. A firm profile
+override (``disposition_overrides``, keyed by repo or ``repo/component``) wins
+and is recorded in the basis next to the measured disposition.
 
 :func:`heat_map` is pure over a finished document's packages and units.
 """
@@ -39,7 +42,12 @@ from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from typing import Any
 
-from repowise.core.report.index_coverage import coverage_caveat, coverage_for
+from repowise.core.analysis.health.effort import EFFORT_WEIGHT
+from repowise.core.report.index_coverage import (
+    coverage_caveat,
+    coverage_for,
+    reach_not_analysed,
+)
 from repowise.core.report.model import ReportContext
 from repowise.core.report.remediation.model import DISPOSITIONS, THEMES, Disposition, PortfolioRow
 
@@ -50,6 +58,8 @@ HEALTH_LINE = 7.0
 ACTIVE_FLOOR = 13
 #: Bands whose NLOC counts toward ``at_risk_share``.
 AT_RISK_BANDS = ("needs_work", "at_risk")
+#: Share of scored code at risk from which a ``leave`` asks for a criticality review.
+AT_RISK_REVIEW = 0.25
 #: The declared criticality that moves a quiet row with live risks to ``invest``.
 CRITICAL = "critical"
 #: Said wherever a disposition is printed.
@@ -238,8 +248,12 @@ def _activity(activity: Any, paths: Iterable[str]) -> dict[str, int] | None:
     return {"commits": len(commits), "authors": len(authors)}
 
 
-def _test_reach(whole: dict[str, Any] | None) -> dict[str, Any]:
+def _test_reach(whole: dict[str, Any] | None, unread: str | None) -> dict[str, Any]:
+    """Measured coverage, else the inferred share; *unread* (from
+    :func:`reach_not_analysed`) leaves it unresolved with that reason."""
     reach = (whole or {}).get("test_reach") or {"basis": "unavailable"}
+    if unread:
+        return {"pct": None, "basis": "unresolved", "reason": unread}
     if reach["basis"] == "unavailable":
         return {"pct": None, "basis": "unresolved"}
     measured = reach.get("line_coverage")
@@ -290,7 +304,10 @@ async def portfolio_row(ctx: ReportContext) -> PortfolioRow:
         "at_risk_share": _at_risk_share(rows),
         "scored_nloc": _scored_nloc(rows),
         "critical_risks": _risk_counts(facts["risks"]),
-        "test_reach": _test_reach(rollups.get(None)),
+        "test_reach": _test_reach(
+            rollups.get(None),
+            await reach_not_analysed(ctx, (rollups.get(None) or {}).get("test_reach")),
+        ),
         "bus_factor_1_critical": _bus_factor_1(facts["components"], rollups),
         "activity_90d": _activity(facts["activity"], facts["everything"]),
         "disposition": None,
@@ -345,14 +362,17 @@ def activity_reference(commits: Iterable[int | None]) -> tuple[float, str]:
     """``(reference, wording)`` the x axis compares 90-day commits with.
 
     The median over the rows with history when there are two or more and it is
-    above zero, else :data:`ACTIVE_FLOOR`.
+    above :data:`ACTIVE_FLOOR`, else the floor (named beside a lower median).
     """
     known = [c for c in commits if c is not None]
+    floor = f"the floor of {ACTIVE_FLOOR} (one a week)"
     if len(known) >= 2:
         median = statistics.median(known)
-        if median > 0:
+        if median > ACTIVE_FLOOR:
             return float(median), f"the estate median of {median:g}"
-    return float(ACTIVE_FLOOR), f"the floor of {ACTIVE_FLOOR} (one a week)"
+        if median > 0:
+            return float(ACTIVE_FLOOR), f"{floor}, above the estate median of {median:g}"
+    return float(ACTIVE_FLOOR), floor
 
 
 def _y(health: Mapping[str, Any] | None) -> tuple[float | None, str]:
@@ -411,6 +431,21 @@ def _measured(
     return disposition, basis
 
 
+def _qualified(
+    measured: tuple[str | None, str], *, open_units: int | None, at_risk: float | None
+) -> tuple[str | None, str]:
+    """No ``invest`` without open work; a ``leave`` over much code at risk asks for a review."""
+    disposition, basis = measured
+    if disposition == "invest" and open_units == 0:
+        return "maintain", f"{basis}; maintain, not invest: nothing in the backlog to invest in"
+    if disposition == "leave" and at_risk is not None and at_risk >= AT_RISK_REVIEW:
+        return disposition, (
+            f"{basis}; leave as is: low change activity, but {at_risk * 100:.0f}% of scored "
+            "code is at risk, so review its business criticality"
+        )
+    return measured
+
+
 def _override(
     measured: tuple[str | None, str], key: str, overrides: Mapping[str, str] | None
 ) -> tuple[str | None, str]:
@@ -427,12 +462,16 @@ def _override(
 
 
 def assign_dispositions(
-    rows: list[PortfolioRow], overrides: Mapping[str, str] | None = None
+    rows: list[PortfolioRow],
+    overrides: Mapping[str, str] | None = None,
+    open_units: Mapping[str, int] | None = None,
 ) -> None:
     """Fill ``disposition`` and ``disposition_basis`` on every row, in place.
 
     *overrides* maps a repo alias to a disposition (the profile's
     ``disposition_overrides``); an unknown disposition raises ``ValueError``.
+    *open_units* maps a repo alias to its open units: a repo with none is
+    never ``invest``. Without it the backlog is not read.
     """
     reference = activity_reference((r.get("activity_90d") or {}).get("commits") for r in rows)
     for row in rows:
@@ -443,8 +482,29 @@ def assign_dispositions(
             critical=row.get("criticality") == CRITICAL,
             live_risks=sum(n or 0 for n in (row.get("critical_risks") or {}).values()),
         )
+        measured = _qualified(
+            measured,
+            open_units=None if open_units is None else open_units.get(row["repo"], 0),
+            at_risk=row.get("at_risk_share"),
+        )
         row["quadrant"] = _quadrant(row.get("activity_90d"), row.get("health"), reference[0])
         row["disposition"], row["disposition_basis"] = _override(measured, row["repo"], overrides)
+        gaps = _unread(row, None if open_units is None else open_units.get(row["repo"], 0))
+        if gaps:
+            row["disposition_basis"] += f"; provisional: {gaps}"
+
+
+def _unread(row: PortfolioRow, open_units: int | None) -> str | None:
+    """What the disposition could not weigh: an analysis that does not cover the
+    repository's languages, or a hotspot at risk while nothing is in the backlog."""
+    gaps = []
+    reach = row.get("test_reach") or {}
+    if reach.get("basis") == "unresolved" and reach.get("reason"):
+        gaps.append(f"test reach {reach['reason']}")
+    hot = (row.get("critical_risks") or {}).get("at_risk_hotspots_fixed")
+    if hot and open_units == 0:
+        gaps.append(f"{hot} at-risk hotspot(s) with no unit sized, see the observations")
+    return ", ".join(gaps) or None
 
 
 def component_dispositions(
@@ -495,6 +555,11 @@ def unit_risk_level(unit: Mapping[str, Any]) -> str:
     return "medium" if hot or fixed else "low"
 
 
+#: Heat-map rows of a single repo that name no component.
+OUTSIDE_COMPONENTS = "code outside any component"
+FOLDED_COMPONENTS = "small fixes across components"
+
+
 def package_place(pkg: Mapping[str, Any], units: Mapping[str, Any]) -> str:
     """Where a package sits inside one repository: its component, or what it has instead.
 
@@ -504,12 +569,23 @@ def package_place(pkg: Mapping[str, Any], units: Mapping[str, Any]) -> str:
         return str(pkg["component"])
     held = {(units.get(u) or {}).get("component") for u in pkg.get("units") or ()}
     if len(held) == 1:  # what is left of the fold, or never folded
-        return held.pop() or "code outside any component"
-    return "small fixes across components" if held else "code outside any component"
+        return held.pop() or OUTSIDE_COMPONENTS
+    return FOLDED_COMPONENTS if held else OUTSIDE_COMPONENTS
 
 
 def _worst(levels: Iterable[str]) -> str:
     return min(levels, key=RISK_LEVELS.index, default="low")
+
+
+def _has_hours(item: Mapping[str, Any] | None) -> bool:
+    return bool(((item or {}).get("effort") or {}).get("hours"))
+
+
+def _all_in_hours(packages: list[Mapping[str, Any]], units: Mapping[str, Any]) -> bool:
+    """Every package, and every unit in it, has hours: else a sum of hours is partial."""
+    return bool(packages) and all(
+        _has_hours(p) and all(_has_hours(units.get(u)) for u in p["units"]) for p in packages
+    )
 
 
 def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
@@ -518,23 +594,30 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     Rows are repos, or a single repo's components (:func:`package_place` for a
     package with none).
     The measure is ``hours`` (the point estimate, with ``range``) when every
-    package with a unit has hours, else ``size_points``. Returns ``{"by",
-    "measure", "rows", "columns", "cells"}``; ``cells[row][theme]`` is
-    ``{"value", "level", "packages"}`` plus ``range`` with hours.
+    package with a unit, and every unit in them, has hours, else
+    ``size_points``: a partial sum of hours would understate some rows. The
+    executive summary's shares are these rows' totals, so the two agree.
+    Returns ``{"by", "measure", "rows", "columns", "cells"}``;
+    ``cells[row][theme]`` is ``{"value", "level", "packages"}`` plus ``range``
+    with hours.
     """
     # A baseline package with no open unit left holds no work to place.
     packages = [p for p in document.get("packages") or [] if p.get("units")]
     units = {u["id"]: u for u in document.get("units") or []}
     by = "component" if len({p["repo"] for p in packages}) == 1 else "repo"
-    sized = [(p.get("effort") or {}).get("hours") for p in packages]
-    hours = bool(sized) and all(sized)
+    hours = _all_in_hours(packages, units)
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     for pkg in packages:
-        row = pkg["repo"] if by == "repo" else package_place(pkg, units)
-        cell = cells.setdefault(row, {}).setdefault(
-            pkg["theme"], {"value": 0, "level": "low", "packages": 0}
+        places = (
+            {pkg["repo"]: (1.0, pkg.get("units") or [])}
+            if by == "repo"
+            else _places(pkg, units, hours)
         )
-        _add(cell, pkg, hours, units)
+        for row, (share, members) in places.items():
+            cell = cells.setdefault(row, {}).setdefault(
+                pkg["theme"], {"value": 0, "level": "low", "packages": 0}
+            )
+            _add(cell, pkg, hours, units, share=share, members=members)
     columns = [t for t in THEMES if any(t in r for r in cells.values())]
     return {
         "by": by,
@@ -545,27 +628,65 @@ def heat_map(document: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _unit_weight(unit: Mapping[str, Any], hours: bool) -> float:
+    if hours:
+        return float(((unit.get("effort") or {}).get("hours") or (0, 0, 0))[1])
+    return float(EFFORT_WEIGHT.get((unit.get("size") or {}).get("bucket"), 0))
+
+
+def _places(
+    pkg: Mapping[str, Any], units: Mapping[str, Any], hours: bool
+) -> dict[str, tuple[float, list[str]]]:
+    """Each component a package's units sit in, with its share of the package's effort.
+
+    A package of one component is one row. A package folded over several (small
+    fixes, a repo's knowledge) is split by its units' own weights, so each
+    component's row carries its part and the rows still add up to the package.
+    """
+    members = [u for u in pkg.get("units") or () if u in units]
+    by_row: dict[str, list[str]] = {}
+    for uid in members:
+        row = pkg.get("component") or units[uid].get("component") or OUTSIDE_COMPONENTS
+        by_row.setdefault(str(row), []).append(uid)
+    if len(by_row) <= 1:
+        return {package_place(pkg, units): (1.0, members)}
+    weights = {r: sum(_unit_weight(units[u], hours) for u in ids) for r, ids in by_row.items()}
+    total = sum(weights.values())
+    if not total:
+        return {FOLDED_COMPONENTS: (1.0, members)}
+    return {r: (weights[r] / total, by_row[r]) for r in by_row}
+
+
 def _add(
-    cell: dict[str, Any], pkg: Mapping[str, Any], hours: bool, units: Mapping[str, Any]
+    cell: dict[str, Any],
+    pkg: Mapping[str, Any],
+    hours: bool,
+    units: Mapping[str, Any],
+    *,
+    share: float = 1.0,
+    members: Iterable[str] = (),
 ) -> None:
-    """Add one package's effort and its units' worst risk level to *cell*."""
-    levels = [unit_risk_level(units[u]) for u in pkg.get("units", ()) if u in units]
+    """Add *share* of one package's effort, and its *members*' worst risk level, to *cell*."""
+    levels = [unit_risk_level(units[u]) for u in members if u in units]
     cell["level"] = _worst([cell["level"], *levels])
     effort = pkg.get("effort") or {}
     cell["packages"] += 1
     if not hours:
-        cell["value"] += int(effort.get("size_points") or 0)
+        cell["value"] = round(cell["value"] + share * int(effort.get("size_points") or 0), 1)
         return
     lo, point, hi = effort.get("hours") or (0, 0, 0)
-    cell["value"] = round(cell["value"] + point, 1)
+    cell["value"] = round(cell["value"] + share * point, 1)
     low, high = cell.get("range", (0, 0))
-    cell["range"] = [round(low + lo, 1), round(high + hi, 1)]
+    cell["range"] = [round(low + share * lo, 1), round(high + share * hi, 1)]
 
 
 __all__ = [
     "ACTIVE_FLOOR",
+    "AT_RISK_REVIEW",
     "DISPOSITION_NOTE",
+    "FOLDED_COMPONENTS",
     "HEALTH_LINE",
+    "OUTSIDE_COMPONENTS",
     "RISK_LEVELS",
     "activity_reference",
     "assign_dispositions",

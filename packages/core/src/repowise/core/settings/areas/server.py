@@ -55,6 +55,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz "
         "file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE "
         "refuses a URL.",
+        secret=True,  # a mirror URL can carry a token
     ),
     _e(
         "REPOWISE_DB_URL",
@@ -69,6 +70,15 @@ SETTINGS: tuple[Setting, ...] = (
         None,
         "Older name for REPOWISE_DB_URL, read when that is unset.",
         secret=True,
+    ),
+    _e(
+        "REPOWISE_EXTERNAL_INDEXER",
+        "bool",
+        False,
+        "Another process keeps the index current, such as an indexing worker in "
+        "another container: the server stops polling, stores webhook pushes without "
+        "syncing, and its sync and index routes answer 409. Reads and triage keep working. "
+        "A value that is not true or false counts as on, with a warning in the log.",
     ),
     _e(
         "REPOWISE_POSTGRES_KEEPALIVE",

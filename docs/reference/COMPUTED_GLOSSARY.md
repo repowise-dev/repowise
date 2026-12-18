@@ -153,7 +153,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | Dead-code confidence | Certainty from age, recent commits, importers, dynamic imports and deprecation hints. | `1.0` for a year-old unreachable file |
 | Safe-to-delete flag | Confidence passes the delete threshold and no dynamic pattern blocks deletion. | `safe_to_delete: true` |
 | Dead-code evidence | Readable reasons for the finding. | `["in_degree=0 (no files import this)", "No commits in last 90 days"]` |
-| Estimated deletable lines | Lines in safe findings. | `deletable_lines: 420` |
+| Estimated deletable lines | Lines in safe findings, each line counted once where findings overlap. | `deletable_lines: 420` |
 | Finding status | Your triage status. | `open`, `acknowledged`, `resolved`, `false_positive` |
 
 ## Decisions And Governance
@@ -178,7 +178,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | --- | --- | --- |
 | Security finding | A pattern or symbol-name signal. The full list of kinds is in [SECURITY.md](../layers/SECURITY.md). | `{kind: "hardcoded_secret", severity: "high", line: 12}` |
 | High severity | Dangerous execution, deserialization, shell, or a hardcoded secret or provider key. | `eval_call`, `pickle_loads`, `hardcoded_password` |
-| Medium severity | SQL construction or disabled TLS verification. | `fstring_sql`, `concat_sql`, `tls_verify_false` |
+| Medium severity | SQL construction, unfiltered deserialization in Java or C#, or disabled TLS verification. | `fstring_sql`, `concat_sql`, `unsafe_deserialization`, `tls_verify_false` |
 | Low severity | Weak hash or a security-sensitive symbol name. | `weak_hash`, `security_sensitive_symbol` |
 | Security snippet | Trimmed source line or symbol name for context. | `password = "admin"` |
 

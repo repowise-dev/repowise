@@ -63,7 +63,7 @@ KINDS: dict[str, EventKind] = {
             "health",
             "regressed",
             True,
-            "a production file fell below good health or gained a high finding",
+            "a production file fell in health or gained a high finding",
         ),
         _kind("new_error_group", "errorgroup", "added", True, "production saw a new error group"),
     )

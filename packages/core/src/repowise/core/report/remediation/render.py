@@ -16,6 +16,7 @@ import io
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from repowise.core.analysis.health.effort import EFFORT_WEIGHT
 from repowise.core.report.remediation.backlog import sum_hours
 from repowise.core.report.remediation.seams import RenderOptions, remediation_renderers
 from repowise.core.report.render import (
@@ -82,9 +83,7 @@ def _points(n: int) -> str:
 def _more(total: int, shown: int, what: str) -> list[str]:
     left = total - shown
     return (
-        ["", f"... and {_plural(left, what)} more, listed in the JSON document."]
-        if left > 0
-        else []
+        ["", f"... and {_plural(left, what)} more, listed in the JSON and CSV."] if left > 0 else []
     )
 
 
@@ -190,29 +189,35 @@ class _Doc:
         return sum(share * n for share, n in rows) / nloc if nloc else None
 
     def weakest(self) -> tuple[Mapping[str, Any], float] | None:
-        """The open package holding the lowest file health, and that health.
+        """The open unit on the file with the lowest health, and that health.
 
-        A tie goes to the package with the most bug-fix commits in 90 days.
+        A tie goes to the unit with the most bug-fix commits in 90 days, then
+        to the earlier work package.
         """
         ranked = []
         for pkg in self.open:
-            facts = [self.units[u]["facts"].get("extra") or {} for u in pkg["units"]]
-            health = [f["file_health"] for f in facts if f.get("file_health") is not None]
-            if health:
-                fixes = max(f.get("fix_commits_90d") or 0 for f in facts)
-                ranked.append((min(health), -fixes, self.labels[pkg["id"]], pkg))
+            for uid in pkg["units"]:
+                extra = self.units[uid]["facts"].get("extra") or {}
+                if extra.get("file_health") is not None:
+                    fixes = extra.get("fix_commits_90d") or 0
+                    ranked.append((extra["file_health"], -fixes, self.labels[pkg["id"]], uid))
         if not ranked:
             return None
-        low = min(ranked, key=lambda r: r[:3])
-        return low[3], low[0]
+        low = min(ranked)
+        return self.units[low[3]], low[0]
 
     def label(self, package_id: str) -> str:
         return self.labels.get(package_id, package_id)
 
 
 def _location(unit: Mapping[str, Any]) -> str:
+    """File, function and line; a unit with no location (knowledge) names its component."""
     loc = (unit.get("locations") or [{}])[0]
     where = loc.get("path") or ""
+    if not where:
+        files = ((unit.get("facts") or {}).get("extra") or {}).get("files")
+        count = f", {_plural(files, 'file')}" if isinstance(files, int) else ""
+        return f"component {unit.get('component') or 'root'}{count}"
     if loc.get("symbol"):
         where += f" :: {loc['symbol']}"
     if loc.get("line_start"):
@@ -242,66 +247,60 @@ def _cover(doc: _Doc) -> list[str]:
     ]
 
 
-def _risk_count(count: int, unknown: int, total: int, word: str, many: str) -> str:
-    """``3 reached advisories``, saying where nothing was there to check."""
-    if unknown == total:  # no repository was read, or none had evidence
-        return f"{many} not checked"
-    text = _plural(count, word, many)
-    return f"{text}, not checked in {unknown} of {total} repositories" if unknown else text
+#: The executive summary's risk columns: key, heading, and what it counts.
+_RISK_COLUMNS = (
+    ("live_secrets", "Live secrets", "provider keys in the working tree"),
+    ("reached_advisories", "Reached advisories", "known vulnerabilities the code calls or imports"),
+    (
+        "at_risk_hotspots_fixed",
+        "At-risk hotspots",
+        "often changed, health below 4, a bug fix in 6 months",
+    ),
+)
 
 
-def _critical_cells(doc: _Doc) -> tuple[str, str, str]:
-    """The critical risk and hotspot headline numbers, and what the first one counts.
+def _critical_cells(doc: _Doc) -> list[tuple[str, str]]:
+    """``(headline, what it counts)`` per risk column, each risk on its own.
 
-    Missing evidence never reads as a zero.
+    Missing evidence never reads as a zero: a risk no repository had evidence
+    on is ``not checked``, one some had none on says how many.
     """
     total = doc.repositories
-    secrets, no_secrets = doc.risk("live_secrets")
-    advisories, no_advisories = doc.risk("reached_advisories")
-    hotspots, no_history = doc.risk("at_risk_hotspots_fixed")
-    known = secrets + advisories
-    gap = bool(no_secrets or no_advisories or not total)
-    return (
-        (f"{known} or more" if known else "not fully checked") if gap else str(known),
-        _risk_count(secrets, no_secrets, total, "live secret", "live secrets")
-        + "; "
-        + _risk_count(advisories, no_advisories, total, "reached advisory", "reached advisories"),
-        "n/a"
-        if no_history == total
-        else str(hotspots) + (f" (no history in {no_history} of {total})" if no_history else ""),
-    )
+    out = []
+    for key, _head, what in _RISK_COLUMNS:
+        count, unknown = doc.risk(key)
+        if not total or unknown == total:
+            out.append(("not checked", what))
+        elif unknown:
+            out.append(
+                (f"{count} found", f"{what}; not checked in {unknown} of {total} repositories")
+            )
+        else:
+            out.append((str(count), what))
+    return out
 
 
 def _kpis(doc: _Doc) -> list[str]:
-    risks, risk_detail, hotspots = _critical_cells(doc)
+    risks = _critical_cells(doc)
     wins = doc.d.get("quick_wins") or []
     phases = {p["phase"] for p in doc.open}
     work = [u for u in doc.units.values() if u.get("status", "open") == "open"]
-    head = [
-        "Backlog",
-        "Work packages",
-        "Quick wins",
-        "Critical risks open",
-        "At-risk hotspots",
-        "Code at risk",
-    ]
+    head = ["Backlog", "Work packages", "Quick wins", *(h for _k, h, _w in _RISK_COLUMNS)]
     return _table(
-        head,
+        [*head, "Code at risk"],
         [
             [
                 doc.effort(doc.packages),
                 str(len(doc.open)),
                 str(len(wins)),
-                risks,
-                hotspots,
+                *(cell for cell, _what in risks),
                 _pct(doc.at_risk_share()),
             ],
             [
                 _plural(len(work), "unit") + " of work",
                 f"across {_plural(len(phases), 'phase')}",
                 "small, safe first changes",
-                risk_detail,
-                "often changed, low health, a bug fix in 6 months",
+                *(what for _cell, what in risks),
                 '"Needs work" or "At risk", scored production NLOC',
             ],
         ],
@@ -320,21 +319,37 @@ def _size_note(doc: _Doc) -> list[str]:
     ]
 
 
-def _shares(doc: _Doc) -> tuple[str, dict[str, float]]:
-    """``(what, effort per name)``: by repository, or by component in a single one.
+def _shares(doc: _Doc) -> tuple[str, str, dict[str, float]]:
+    """``(what, measure, effort per name)``: the heat map's rows, totalled.
 
-    One measure for all: hours when every open unit has them, else size points.
+    By repository, or by component in a single one. The summary and the heat
+    map read one calculation, so they name the same place and measure.
     """
-    from repowise.core.report.remediation.portfolio import package_place
+    from repowise.core.report.remediation.portfolio import heat_map
 
-    one = len({p["repo"] for p in doc.open}) == 1
-    hours = doc.in_hours and not doc.unsized(doc.open)
-    out: dict[str, float] = {}
-    for pkg in doc.open:
-        name = package_place(pkg, doc.units) if one else pkg["repo"]
-        effort = pkg.get("effort") or {}
-        out[name] = out.get(name, 0) + (effort["hours"][1] if hours else effort["size_points"])
-    return ("component" if one else "repository"), out
+    heat = heat_map(doc.d)
+    out = {row: sum(c["value"] for c in cells.values()) for row, cells in heat["cells"].items()}
+    return ("component" if heat["by"] == "component" else "repository"), heat["measure"], out
+
+
+def _share_text(shares: Mapping[str, float], measure: str) -> str:
+    """Where the most effort sits; a place that is no component is named as such,
+    beside the largest named component."""
+    from repowise.core.report.remediation.portfolio import FOLDED_COMPONENTS, OUTSIDE_COMPONENTS
+
+    total = sum(shares.values())
+    if not total:
+        return "."
+    top = max(shares, key=lambda r: shares[r])
+    what = "effort" if measure == "hours" else "effort in size points"
+    text = f", and {shares[top] / total * 100:.0f}% of the {what} sits in {top}"
+    named = {k: v for k, v in shares.items() if k not in (OUTSIDE_COMPONENTS, FOLDED_COMPONENTS)}
+    if top not in named and named:
+        largest = max(named, key=lambda r: named[r])
+        text += (
+            f". The largest named component is {largest}, at {named[largest] / total * 100:.0f}%"
+        )
+    return text + "."
 
 
 def _places(doc: _Doc, what: str) -> int:
@@ -371,9 +386,22 @@ def _no_work(doc: _Doc) -> str:
     return "No open unit of work: nothing in scope cleared the finding precision table."
 
 
+def _weakest_text(doc: _Doc) -> str | None:
+    """The file with the lowest health among the units, named by path and component."""
+    weakest = doc.weakest()
+    if not weakest:
+        return None
+    unit, health = weakest
+    where = (unit.get("locations") or [{}])[0].get("path") or unit["title"]
+    if unit.get("component"):
+        where += f" (component {unit['component']})"
+    if doc.repositories > 1:
+        where += f" in {unit['repo']}"
+    return f"Of the files to work on, the lowest health is in {where}: {health:.1f} of 10."
+
+
 def _finding(doc: _Doc) -> str:
-    what, shares = _shares(doc)
-    total = sum(shares.values())
+    what, measure, shares = _shares(doc)
     if not doc.open:
         return _line(f"{_no_work(doc)} {_containment(doc)}")
     many = {"repository": "repositories"}.get(what)
@@ -382,17 +410,10 @@ def _finding(doc: _Doc) -> str:
     lines = [f"{_plural(units, 'unit')} of work in {_plural(len(doc.open), 'work package')}"]
     if places:  # none when no open unit belongs to a component
         lines[0] += f" across {_plural(places, what, many)}"
-    top = max(shares, key=lambda r: shares[r])
-    measure = "effort in size points" if doc.in_hours and doc.unsized(doc.open) else "effort"
-    lines[0] += (
-        f", and {shares[top] / total * 100:.0f}% of the {measure} sits in {top}." if total else "."
-    )
-    weakest = doc.weakest()
+    lines[0] += _share_text(shares, measure)
+    weakest = _weakest_text(doc)
     if weakest:
-        pkg, health = weakest
-        lines.append(
-            f"Of the files to work on, the lowest health is in {pkg['title']}: {health:.1f} of 10."
-        )
+        lines.append(weakest)
     contain = _containment(doc)
     if contain:
         lines.append(contain)
@@ -409,15 +430,33 @@ def _roadmap_rows(doc: _Doc) -> list[list[str]]:
 
 
 def _first_engagement(doc: _Doc) -> list[str]:
-    first = [p for p in doc.open if p["phase"] in (0, 1)]
+    first = [p for p in doc.open if p.get("first_engagement")]
     if not first:
         return []
+    later = sorted({p["phase"] for p in first} - {0, 1})
+    early = len(later) < len({p["phase"] for p in first})
+    top = f"the top of phase {later[0]} by risk and change frequency" if later else ""
+    where = (
+        "phases 0 and 1" + (f", then {top}" if top else "")
+        if early
+        else f"phases 0 and 1 hold no work, so {top}"
+    )
+    names = ", ".join(f"{doc.label(p['id'])} {_line(_title(doc, p))}" for p in first[:5])
+    more = f" and {len(first) - 5} more" if len(first) > 5 else ""
     return [
         "",
-        f"**Proposed first engagement**: phases 0 and 1, {_plural(len(first), 'work package')}, "
-        f"{doc.effort(first)}. A re-run against this document (`--baseline`) then shows each "
-        "of their units closed or still open.",
+        f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
+        f"({names}{more}), {doc.effort(first)}. A re-run against this document "
+        "(`--baseline`) then shows each of their units closed or still open.",
     ]
+
+
+def _title(doc: _Doc, pkg: Mapping[str, Any]) -> str:
+    """The package title, without its repo suffix in a one-repository document."""
+    title = pkg["title"]
+    if len(doc.d.get("repos") or ()) == 1:
+        title = title.replace(f" ({pkg['repo']})", "")
+    return title
 
 
 def _coverage_line(doc: _Doc) -> str:
@@ -445,6 +484,10 @@ def _since_baseline(doc: _Doc) -> list[str]:
         f"{counts.get('resolved_removed', 0)} removed with their file, "
         f"{counts.get('open', 0)} open, {counts.get('new', 0)} new, "
         f"{counts.get('unknown', 0)} unknown."
+    )
+    line += (
+        " Resolved means the finding is gone from code that changed, or its plan's payoff was"
+        " measured. It does not replace the client's own build and regression run."
     )
     if not delta.get("comparable"):
         line += f" Not comparable, so nothing counts as progress: {delta.get('comparable_reason')}."
@@ -474,26 +517,72 @@ def _burn_down(doc: _Doc, delta: Mapping[str, Any]) -> list[str]:
     ]
 
 
+#: Each delta KPI's name and scale: ``of10`` health, ``share`` a fraction as a
+#: percentage, ``pct`` already a percentage, ``count`` a number.
+_KPI_SCALES: dict[str, tuple[str, str]] = {
+    "health_avg": ("average health", "of10"),
+    "health_hotspot": ("hotspot health", "of10"),
+    "at_risk_share": ("code at risk", "share"),
+    "live_secrets": ("live secrets", "count"),
+    "reached_advisories": ("reached advisories", "count"),
+    "test_reach_measured_pct": ("line coverage, measured", "pct"),
+    "test_reach_inferred_share": ("test reach, inferred", "share"),
+    "bus_factor_1_critical": ("critical components one person holds", "count"),
+    "dead_lines_high_tier": ("dead-code lines to investigate, high tier", "count"),
+}
+
+
+def _kpi_value(kpi: str, value: Any) -> str:
+    scale = _KPI_SCALES.get(kpi, (kpi, "count"))[1]
+    if scale == "share":
+        return _pct(value)
+    if scale == "of10":
+        return f"{value:.1f} of 10"
+    return f"{value:g}%" if scale == "pct" else _num(value)
+
+
 def _kpi_moves(delta: Mapping[str, Any]) -> list[str]:
-    rows = [k for k in delta.get("kpis") or () if k.get("before") != k.get("after")]
+    """KPIs that moved; one read in only one run is listed once, never as a move to n/a."""
+    moved = [k for k in delta.get("kpis") or () if k.get("before") != k.get("after")]
+    rows = [k for k in moved if k.get("before") is not None and k.get("after") is not None]
+    once = [k for k in moved if k not in rows]
     shown = rows[:MAX_PACKAGES]
-    if not shown:
-        return []
+
+    def name(k: Mapping[str, Any]) -> str:
+        kpi = str(k.get("kpi", ""))
+        return _KPI_SCALES.get(kpi, (kpi.replace("_", " "), ""))[0]
+
     table = (
         [
             k.get("repo"),
-            str(k.get("kpi", "")).replace("_", " "),
-            _num(k.get("before")),
-            _num(k.get("after")),
+            name(k),
+            _kpi_value(k["kpi"], k["before"]),
+            _kpi_value(k["kpi"], k["after"]),
             "yes" if k.get("comparable") else "no",
         ]
         for k in shown
     )
-    return [
-        "",
-        *_table(["Repository", "KPI", "Before", "After", "Comparable"], table),
-        *_more(len(rows), len(shown), "KPI move"),
-    ]
+    out = (
+        ["", *_table(["Repository", "KPI", "Before", "After", "Comparable"], table)]
+        if shown
+        else []
+    )
+    out += _more(len(rows), len(shown), "KPI move")
+    if once:
+        listed = ", ".join(f"{k.get('repo')} {name(k)}" for k in once)
+        out += ["", _line(f"Not checked in one of the two runs, so not compared: {listed}.")]
+    return out
+
+
+#: Said once, where the terms are first used.
+_TERMS = (
+    "**Terms.** Health is a file score from 1 to 10, where 10 is best. Hotspots are the "
+    "files changed most often, and hotspot health is their health weighted by size. "
+    "NLOC counts lines of code without blank lines or comments. CCN (cyclomatic complexity) "
+    "counts the paths through a function. Bus factor is the fewest people who together "
+    "own over half of a component's files. Test reach and line coverage are percentages "
+    "of production files and lines."
+)
 
 
 def _executive(doc: _Doc) -> list[str]:
@@ -503,6 +592,8 @@ def _executive(doc: _Doc) -> list[str]:
         "",
         *_kpis(doc),
         *_size_note(doc),
+        "",
+        _TERMS,
         "",
         f"**What we found.** {_finding(doc)}",
         *_first_engagement(doc),
@@ -537,7 +628,7 @@ def _reach_text(reach: Mapping[str, Any] | None) -> str:
         return f"{reach['pct']:g}% measured"
     if reach.get("share") is not None:
         return f"{_pct(reach['share'])} inferred"
-    return "n/a"
+    return reach.get("reason") or "n/a"
 
 
 def _row_risks(risks: Mapping[str, Any]) -> str:
@@ -557,13 +648,24 @@ def _portfolio_row(doc: _Doc, row: Mapping[str, Any]) -> list[str]:
         " / ".join(_num(health.get(k)) for k in ("avg", "hotspot", "worst")),
         _pct(row.get("at_risk_share")),
         _row_risks(risks),
-        _num(risks.get("at_risk_hotspots_fixed")),
+        _num(risks.get("at_risk_hotspots_fixed")).replace("n/a", "not checked"),
         _reach_text(row.get("test_reach")),
         _num(row.get("bus_factor_1_critical")),
         f"{_num(activity.get('commits'))} / {_num(activity.get('authors'))}",
         _backlog_text(doc, row["repo"]),
-        row.get("disposition") or "none",
+        _disposition_text(row),
     ]
+
+
+def _disposition_text(row: Mapping[str, Any]) -> str:
+    """The disposition; a ``leave`` over much code at risk asks for a criticality review."""
+    from repowise.core.report.remediation.portfolio import AT_RISK_REVIEW
+
+    disposition = row.get("disposition") or "none"
+    share = row.get("at_risk_share")
+    if disposition == "leave" and share is not None and share >= AT_RISK_REVIEW:
+        return "leave as is (low change activity), review business criticality"
+    return disposition
 
 
 def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
@@ -578,13 +680,18 @@ def _quadrant(rows: list[Mapping[str, Any]]) -> list[str]:
 
     from repowise.core.report.remediation.portfolio import HEALTH_LINE
 
-    return _table(
-        ["", f"Health below {HEALTH_LINE:g}", f"Health {HEALTH_LINE:g} or above"],
-        [
-            ["Active", f"Invest: {names('invest')}", f"Maintain: {names('maintain')}"],
-            ["Quiet", f"Contain: {names('contain')}", f"Leave: {names('leave')}"],
-        ],
-    )
+    line = f"{HEALTH_LINE:g} of 10"
+    return [
+        *_table(
+            ["", f"Hotspot health below {line}", f"Hotspot health {line} or above"],
+            [
+                ["Active", f"Invest: {names('invest')}", f"Maintain: {names('maintain')}"],
+                ["Quiet", f"Contain: {names('contain')}", f"Leave: {names('leave')}"],
+            ],
+        ),
+        "",
+        "A repository with no scored hotspot is placed by its average health.",
+    ]
 
 
 def _unplaced(rows: list[Mapping[str, Any]]) -> list[str]:
@@ -616,8 +723,8 @@ def _heat_map(doc: _Doc) -> list[str]:
         ]
         for row in heat["rows"]
     ]
-    unsized = doc.unsized(doc.open) if hours else 0
-    note = f"Hours are partial: {_plural(unsized, 'unit')} with no estimate."
+    unsized = 0 if hours else doc.unsized(doc.open)
+    note = f"In size points, not hours: {_plural(unsized, 'unit')} with no hour estimate."
     return [
         *_table([heat["by"].capitalize(), *heat["columns"]], rows),
         *(["", note] if unsized else []),
@@ -631,7 +738,7 @@ def _portfolio(doc: _Doc) -> list[str]:
     head = [
         "Repository",
         "NLOC",
-        "Health (avg / hotspots / worst)",
+        "Health of 10 (avg / hotspots / worst)",
         "At risk",
         "Critical risks",
         "At-risk hotspots",
@@ -690,7 +797,10 @@ def _roadmap(doc: _Doc) -> list[str]:
         shown = pkgs[:MAX_PACKAGES]
         out += _table(
             ["Package", "Title", "Effort", "Depends on"],
-            ([doc.label(p["id"]), p["title"], doc.effort([p]), _depends(doc, p)] for p in shown),
+            (
+                [doc.label(p["id"]), _title(doc, p), doc.effort([p]), _depends(doc, p)]
+                for p in shown
+            ),
         )
         out += _more(len(pkgs), len(shown), "package")
     return out
@@ -749,10 +859,15 @@ def _unit_rows(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     for u in shown:
         size = u.get("size") or {}
         driver = f"{size.get('value')} {str(size.get('driver', '')).replace('_', ' ')}"
-        row = [u["id"], u["title"], _location(u), f"{size.get('bucket')} ({driver})"]
-        rows.append([*row, _hours(_unit_hours(u)) or "no estimate"] if doc.in_hours else row)
+        # In hours the bucket (from lines) would contradict the hours, so it is left out.
+        row = [u["id"], u["title"], _location(u)]
+        rows.append(
+            [*row, _hours(_unit_hours(u)) or "no estimate"]
+            if doc.in_hours
+            else [*row, f"{size.get('bucket')} ({driver})"]
+        )
     return [
-        *_table(["Unit", "What", "Where", "Size", *(["Hours"] if doc.in_hours else [])], rows),
+        *_table(["Unit", "What", "Where", "Hours" if doc.in_hours else "Size"], rows),
         *_more(len(ids), len(shown), "unit"),
     ]
 
@@ -762,9 +877,9 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
     count = tests.get("reaching") or 0
     bases = {(doc.units[u].get("tests") or {}).get("basis") for u in pkg["units"]}
     if tests.get("top_files"):
-        text = f"{_plural(count, 'test file')} reach these units"
+        text = f"{_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these files"
     elif count:  # a count per unit, with no file to tell which tests are shared
-        text = f"at least {_plural(count, 'test file')} reach these units"
+        text = f"at least {_plural(count, 'test file')} {'reaches' if count == 1 else 'reach'} these files"
     elif "measured" in bases:
         text = "measured by the coverage report, which names no test file"
     elif bases & {"graph", "none"}:  # looked up, and nothing found
@@ -773,21 +888,40 @@ def _package_tests(doc: _Doc, pkg: Mapping[str, Any]) -> str:
         text = "not looked up"
     if tests.get("top_files"):
         text += f" ({', '.join(tests['top_files'][:3])})"
+    if count:
+        # Reach is read per file: a test that reaches the file may not run this function.
+        text += ". File-level reach, so pin the changed functions with their own tests first"
     if tests.get("missing"):
         text += f". Missing: {', '.join(tests['missing'][:5])}, characterization tests first"
     return _line(text + ".")
 
 
+def _priority_text(pkg: Mapping[str, Any]) -> str | None:
+    prio = pkg.get("priority")
+    if not prio:
+        return None
+    return (
+        f"**Order in phase**: value {prio.get('value', 0)} of 4, "
+        f"{_plural(prio.get('bug_fixes_6m', 0), 'bug-fix commit')} in 6 months and "
+        f"{_plural(prio.get('commits_90d', 0), 'commit')} in 90 days over its files."
+    )
+
+
 def _card_head(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     owner = f" · owner team {_line(pkg['owner_team'])}" if pkg.get("owner_team") else ""
-    return [
+    first = " · proposed first engagement" if pkg.get("first_engagement") else ""
+    prio = _priority_text(pkg)
+    out = [
         "",
-        f"### {doc.label(pkg['id'])} · {_line(pkg['title'])} · Phase {pkg['phase']}",
+        f"### {doc.label(pkg['id'])} · {_line(_title(doc, pkg))} · Phase {pkg['phase']}",
         "",
-        f"`{pkg['id']}`{owner}",
+        f"`{pkg['id']}`{owner}{first}",
         "",
         f"**Scope.** {_line(pkg.get('scope') or '')}",
     ]
+    if pkg.get("unsplittable"):
+        out += ["", "One unit over the package limit: it cannot split further, plan it in stages."]
+    return [*out, *(["", prio] if prio and pkg.get("units") else [])]
 
 
 def _files_line(pkg: Mapping[str, Any]) -> list[str]:
@@ -796,8 +930,12 @@ def _files_line(pkg: Mapping[str, Any]) -> list[str]:
     if not shown:
         return []
     text = ", ".join(
-        f"{f['path']} ({', '.join(f.get('functions') or []) or 'whole file'})" for f in shown
+        f"{f['path']} ({', '.join(f.get('functions') or []) or 'whole file'})"
+        for f in shown
+        if f.get("path")
     )
+    if not text:  # knowledge units name components, which the scope lists
+        return []
     left = len(files) - len(shown)
     tail = f", and {_plural(left, 'more file')}" if left > 0 else ""
     return ["", _line(f"**Files**: {text}{tail}.")]
@@ -821,13 +959,14 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         *(f"- {_line(r)}" for r in risks),
         "",
         f"**Depends on**: {_depends(doc, pkg)}",
+        *_coordinate_lines(doc, pkg),
         "",
         f"**Tests that protect it**: {_package_tests(doc, pkg)}",
         "",
         f"**Agent-executable plans**: {len(plans.get('units') or [])} of "
         f"{len(pkg.get('units') or [])} units ({_pct(plans.get('share'))} of the units' own effort).",
         "",
-        "**Done when** (checked by the next run):",
+        "**Done when**:",
         *(f"- {_line(a)}" for a in pkg.get("acceptance") or ()),
     ]
     override = pkg.get("phase_override")
@@ -840,6 +979,23 @@ def _card_tail(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _coordinate_lines(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    linked = pkg.get("coordinate_with") or []
+    if not linked:
+        return []
+    text = "; ".join(f"{doc.label(c['package'])} ({c['reason']})" for c in linked)
+    return ["", _line(f"**Schedule alongside**: {text}.")]
+
+
+def _first_steps(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
+    ids = [u for u in (pkg.get("units") or [])[:MAX_UNITS_PER_PACKAGE] if u in doc.units]
+    steps = [(u, doc.units[u].get("first_step")) for u in ids]
+    steps = [(u, step) for u, step in steps if step]
+    if not steps:
+        return []
+    return ["", "**First steps**", *(f"- `{u}`: {_line(step)}" for u, step in steps)]
+
+
 def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
     if not pkg.get("units"):
         return _card_head(doc, pkg)  # closed: the scope line says so
@@ -847,6 +1003,7 @@ def _package_card(doc: _Doc, pkg: Mapping[str, Any]) -> list[str]:
         *_card_head(doc, pkg),
         *_files_line(pkg),
         *_effort_lines(doc, pkg),
+        *_first_steps(doc, pkg),
         *_card_tail(doc, pkg),
     ]
 
@@ -865,13 +1022,28 @@ def _packages(doc: _Doc) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+#: Checks whose 0-10 score is a percentage everywhere else in the document.
+_PERCENT_CHECKS = ("test-reach", "line-coverage")
+
+
+def _one_scale(section: Mapping[str, Any], one_repo: bool) -> dict[str, Any]:
+    """The section as this document prints it: reach and coverage as a percentage
+    (never a score of 10), and no repository suffix in a single-repo document."""
+    checks = []
+    for c in section["checks"]:
+        if c["name"].split(":")[0] in _PERCENT_CHECKS and c.get("score") not in (None, -1):
+            c = {**c, "score": None, "reason": f"{c['score'] * 10:.0f}%: {c['reason']}"}
+        checks.append(c)
+    return {**section, "checks": checks, **({"repo": None} if one_repo else {})}
+
+
 def _per_repo(doc: _Doc) -> list[str]:
     sections = doc.d.get("sections") or []
     out = ["", "## Per repository"]
     if not sections:
         return [*out, "", "This document carries no per-repository section."]
     for section in sections:
-        out += section_markdown(section, level=3)
+        out += section_markdown(_one_scale(section, doc.repositories == 1), level=3)
     return out
 
 
@@ -981,8 +1153,30 @@ def _method(doc: _Doc) -> list[str]:
         "- measured: counted from the code, its history or an ingested report.",
         "- inferred: derived from the code graph or a pattern, sized only where the finding "
         "precision table clears it.",
+        *_dispositions_method(),
         "",
-        f"{_line(doc.d.get('notice') or '')} {_OWNERS_NOTE}",
+        _line(doc.d.get("notice") or _OWNERS_NOTE),
+    ]
+
+
+def _dispositions_method() -> list[str]:
+    from repowise.core.report.remediation.portfolio import (
+        ACTIVE_FLOOR,
+        AT_RISK_REVIEW,
+        HEALTH_LINE,
+    )
+
+    return [
+        "",
+        "### Dispositions",
+        "",
+        "A repository is active when its commits in the last 90 indexed days reach the estate "
+        f"median, and never fewer than {ACTIVE_FLOOR} (one a week). Its health is hotspot "
+        f"health, or average health with no scored hotspot, and below {HEALTH_LINE:g} of 10 "
+        "is low. Active and low is invest, active and healthy maintain, quiet and low contain, "
+        "quiet and healthy leave. A repository with nothing in its backlog is never invest. A "
+        f"leave with {AT_RISK_REVIEW * 100:.0f}% or more of its scored code at risk asks for a "
+        "review of its business criticality.",
     ]
 
 
@@ -1035,6 +1229,8 @@ CSV_COLUMNS = (
     "first_step",
     "depends_on",
     "units_without_hours",
+    "line_start",
+    "acceptance",
 )
 
 
@@ -1061,12 +1257,14 @@ def _unit_csv(unit: Mapping[str, Any], pkg: Mapping[str, Any] | None) -> list[An
         size.get("bucket"),
         size.get("driver"),
         size.get("value"),
-        None,
+        EFFORT_WEIGHT.get(size.get("bucket"), None),
         *_hours_cells((unit.get("effort") or {}).get("hours")),
         loc.get("path"),
         loc.get("symbol"),
         unit.get("first_step"),
         None,
+        None,
+        loc.get("line_start"),
         None,
     ]
 
@@ -1096,6 +1294,8 @@ def _package_csv(doc: _Doc, pkg: Mapping[str, Any]) -> list[Any]:
         None,
         " ".join(d["package"] for d in pkg.get("depends_on") or ()),
         doc.unsized([pkg]) if doc.in_hours else None,
+        None,
+        "; ".join(pkg.get("acceptance") or ()),
     ]
 
 

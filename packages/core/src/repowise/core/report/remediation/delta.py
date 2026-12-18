@@ -51,6 +51,8 @@ FileStateFn = Callable[[str, str], FileState]
 PayoffFn = Callable[[str, str], Mapping[str, Any] | None]
 #: ``(repo alias, path) -> bool``: changed since the baseline, ``None`` when unknown.
 FileChangedFn = Callable[[str, str], bool | None]
+#: ``(repo alias, path) -> files that still import it`` in the re-run.
+ReferencedFn = Callable[[str, str], list[str]]
 
 #: The input each layer needs, by its key in a document's ``repos[].inputs``.
 #: A unit of the layer is ``not_assessed`` when the baseline had the input and
@@ -265,6 +267,11 @@ def _facts_moved(unit: Mapping[str, Any], peers: list[Mapping[str, Any]]) -> str
     return next((m for p in peers if (m := moved(before, p.get("facts") or {}))), None)
 
 
+def _carried_open(unit: Mapping[str, Any]) -> bool:
+    """A unit the build carried open: its file is gone, the references to it are not."""
+    return bool(((unit.get("facts") or {}).get("extra") or {}).get("still_referenced_from"))
+
+
 class _Judge:
     """Holds the run-wide reads one unit's state is decided from."""
 
@@ -275,11 +282,13 @@ class _Judge:
         file_state: FileStateFn,
         payoff: PayoffFn | None,
         file_changed: FileChangedFn | None,
+        referenced: ReferencedFn | None = None,
     ) -> None:
         self.current_units = {u["id"]: u for u in current.get("units") or ()}
         self.file_state = file_state
         self.payoff = payoff
         self.file_changed = file_changed
+        self.referenced = referenced
         self.relocated: Mapping[str, str] = {}
         self.repos = set(_aliases(current))
         before_inputs, after_inputs = _inputs(baseline), _inputs(current)
@@ -329,6 +338,9 @@ class _Judge:
             row = {"state": "withdrawn", "reason": reason, "evidence": [f"marked {mark}"]}
         elif now is None:
             return None
+        elif _carried_open(now):
+            # Carried open by the build: its file is gone, the references are not.
+            return self._deleted(unit["repo"], _location(unit)["path"])
         else:
             moved = f"moved: detected again as {new_id}" if new_id else "still detected"
             row = {"state": "open", "evidence": [moved]}
@@ -342,10 +354,22 @@ class _Judge:
             return {"state": "unknown", "evidence": ["no longer detected, the unit names no file"]}
         seen = self.file_state(unit["repo"], loc["path"])
         if seen == "missing":
-            return {"state": "resolved_removed", "evidence": [f"{loc['path']} was deleted"]}
+            return self._deleted(unit["repo"], loc["path"])
         if seen != "analysed":
             return {"state": "unknown", "evidence": [f"{loc['path']} was not re-analysed ({seen})"]}
         return self._verified(unit, loc)
+
+    def _deleted(self, repo: str, path: str) -> dict[str, Any]:
+        """Removed only when no file left in the re-run still imports the deleted one."""
+        users = self.referenced(repo, path) if self.referenced else []
+        if users:
+            more = f" and {len(users) - 1} more" if len(users) > 1 else ""
+            return {
+                "state": "open",
+                "evidence": [f"{path} was deleted, still referenced from {users[0]}{more}"],
+                "still_referenced_from": users,
+            }
+        return {"state": "resolved_removed", "evidence": [f"{path} was deleted"]}
 
     def _verified(self, unit: Mapping[str, Any], loc: Mapping[str, Any]) -> dict[str, Any]:
         got = _payoff_of(unit, self.payoff) or {}
@@ -492,8 +516,18 @@ def _points(units: list[Mapping[str, Any]], weights: Mapping[str, int]) -> int:
 
 
 def _dead_lines(document: Mapping[str, Any], repo: str) -> int:
-    return sum(
-        int(((u.get("facts") or {}).get("extra") or {}).get("lines_removed") or 0)
+    """The repo's open dead-code lines, each counted once (an export inside an
+    unreachable file is one line count, not two)."""
+    from repowise.core.analysis.dead_code.serving import unique_lines
+
+    return unique_lines(
+        {
+            "kind": u["kind"],
+            "file_path": _location(u).get("path") or "",
+            "start_line": _location(u).get("line_start"),
+            "end_line": _location(u).get("line_end"),
+            "lines": int(((u.get("facts") or {}).get("extra") or {}).get("lines_removed") or 0),
+        }
         for u in document.get("units") or ()
         if u["repo"] == repo and u.get("theme") == "dead-code" and u.get("status") not in _WITHDRAWN
     )
@@ -566,6 +600,7 @@ def compute_delta(
     file_state: FileStateFn,
     payoff: PayoffFn | None = None,
     file_changed: FileChangedFn | None = None,
+    referenced: ReferencedFn | None = None,
 ) -> dict[str, Any]:
     """The re-run document's ``delta`` block against *baseline*.
 
@@ -573,12 +608,13 @@ def compute_delta(
     failed to parse or is not indexed. *payoff* gives a plan's stored payoff
     by plan id, when the index has one. *file_changed* says whether a file
     changed since the baseline. Without it a finding that is simply gone
-    stays ``unknown``.
+    stays ``unknown``. *referenced* names the files that still import a path:
+    a deleted file one of them still imports is ``open``, not removed.
     """
     comparable, why = stamps_comparable(baseline, current)
     current_units = current.get("units") or []
     baseline_units = baseline.get("units") or []
-    judge = _Judge(baseline, current, file_state, payoff, file_changed)
+    judge = _Judge(baseline, current, file_state, payoff, file_changed, referenced)
     # A unit out of scope is not_assessed, so it never claims a successor.
     in_scope = [u for u in baseline_units if judge.in_scope(u)]
     moved = relocations(in_scope, current_units, payoff=payoff)
@@ -786,6 +822,55 @@ async def index_plan_payoffs(contexts: Mapping[str, Any]) -> PayoffFn:
     return payoff
 
 
+def _module_name(path: str) -> str:
+    """A file path as a dotted module name, extension dropped: ``a/b/C.java`` -> ``a.b.C``."""
+    stem = path.rsplit(".", 1)[0] if "." in path.rsplit("/", 1)[-1] else path
+    return stem.replace("/", ".")
+
+
+async def index_references(contexts: Mapping[str, Any]) -> ReferencedFn:
+    """*referenced* over the re-run's index: the files whose imports still name a path.
+
+    A deleted file's importers keep their import, which the re-run can no
+    longer resolve, so it is stored as an ``external:`` target named for the
+    module (``external:dev.jbang.catalog.Alias``). A path is still referenced
+    when such a name, of two segments or more, is the tail of its dotted module
+    name. Ceiling: a relative import that resolves to no module name (a
+    JavaScript ``./foo``) is not matched, and a symbol imported from a deleted
+    module is matched only by its module.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphEdge
+
+    imports: dict[str, dict[str, set[str]]] = {}
+    for alias, ctx in contexts.items():
+        result = await ctx.session.execute(
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == ctx.repository_id,
+                GraphEdge.edge_type == "imports",
+                GraphEdge.target_node_id.startswith("external:"),
+            )
+        )
+        named = imports.setdefault(alias, {})
+        for source, target in result.all():
+            name = target.removeprefix("external:")
+            if name.count(".") >= 1:
+                named.setdefault(name, set()).add(source)
+
+    def referenced(repo: str, path: str) -> list[str]:
+        module = "." + _module_name(path)
+        users = {
+            src
+            for name, sources in imports.get(repo, {}).items()
+            if module.endswith("." + name)
+            for src in sources
+        }
+        return sorted(users - {path})
+
+    return referenced
+
+
 def changed_since_baseline(
     contexts: Mapping[str, Any], baseline: Mapping[str, Any]
 ) -> FileChangedFn:
@@ -819,11 +904,13 @@ __all__ = [
     "FileChangedFn",
     "FileStateFn",
     "PayoffFn",
+    "ReferencedFn",
     "changed_since_baseline",
     "compute_delta",
     "freeze_packages",
     "index_file_states",
     "index_plan_payoffs",
+    "index_references",
     "relocations",
     "run_number",
     "stamps_comparable",

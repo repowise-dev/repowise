@@ -40,6 +40,7 @@ from repowise.cli.helpers import (
     get_repowise_dir,
     load_config,
     load_state,
+    release_own_workspace_lock,
     release_update_lock,
     resolve_command_target,
     resolve_provider_or_prompt,
@@ -49,6 +50,7 @@ from repowise.cli.helpers import (
     save_state,
     silence_logs_for_machine_output_until_close,
     try_acquire_update_lock,
+    try_acquire_update_locks,
     warn,
     write_update_pending,
 )
@@ -58,7 +60,6 @@ from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_BACKFILL_REWALK,
     GIT_HISTORY_ISSUE_LINKS_REWALK,
-    GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
     git_history_stale,
 )
@@ -90,11 +91,14 @@ from .persistence import (
     _persist_index_only_update,
     _repair_module_attribution,
     _run_full_health_rescore,
+    _stamp_git_history,
+    _stamp_scope,
     accept_landed_decisions,
     heal_commit_offsets,
     health_analyzer_changed,
     keep_decisions_current,
     parser_changed,
+    prune_orphan_vectors,
     renderer_changed,
     rescan_security_if_changed,
     security_scanner_changed,
@@ -209,6 +213,8 @@ def _finish_outcome(
     read views, then the editor files that quote them. ``write=False`` (a dry
     run) skips the first two."""
     if write:
+        with timed(timings, "orphan_vectors"):
+            prune_orphan_vectors(repo_path)
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
         with timed(timings, "read_snapshots"):
@@ -848,8 +854,12 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
-def _prepare_repo(repo_path: Path) -> None:
-    """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts."""
+def _prepare_repo(repo_path: Path, *, dry_run: bool = False) -> bool:
+    """Seed an unindexed worktree, create ``.repowise/``, inherit workspace verdicts.
+
+    A dry run writes nothing. It only checks the seed, and returns True when an
+    unindexed worktree would be seeded, so the caller can report that and stop.
+    """
     # A fresh linked worktree seeds from its base checkout (best-effort).
     if not (repo_path / ".repowise" / "state.json").exists():
         from repowise.cli.worktree import (
@@ -862,11 +872,19 @@ def _prepare_repo(repo_path: Path) -> None:
         if wt_base is not None and base_is_seedable(wt_base):
             console.print(
                 f"[dim]\\[worktree][/dim] Unindexed linked worktree of {wt_base}; "
-                f"seeding its index."
+                f"{'checking its index for a seed' if dry_run else 'seeding its index'}."
             )
-            seed_index_from_base(
-                root=repo_path, repo_paths=[repo_path], seed_base=wt_base, require_ancestor=False
+            seeded = seed_index_from_base(
+                root=repo_path,
+                repo_paths=[repo_path],
+                seed_base=wt_base,
+                require_ancestor=False,
+                dry_run=dry_run,
             )
+            if dry_run:
+                return seeded
+    if dry_run:
+        return False
 
     ensure_repowise_dir(repo_path)
 
@@ -874,6 +892,7 @@ def _prepare_repo(repo_path: Path) -> None:
     from repowise.cli.commands.workspace_cmd import inherit_workspace_distill_verdict
 
     inherit_workspace_distill_verdict(repo_path)
+    return False
 
 
 def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1429,7 +1448,13 @@ def _recover_decision_vectors(repo_path: Path) -> None:
 
 
 def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
-    """Take the single-flight lock, or leave HEAD pending for the writer holding it."""
+    """Take the single-flight lock, or leave HEAD pending for the writer holding it.
+
+    One lock domain (#5341): a workspace member takes the workspace lock in
+    addition to its own per-repo lock, so this run can no longer race a
+    workspace pass — or a ``workspace add`` — holding it. The cross-repo
+    hooks at the end of this run then execute under the same guard.
+    """
     repo_path, head = run.repo_path, run.head
     # A running `init` indexes the same store without taking the update lock
     # (#5512), so its marker is contention in its own right: taking the lock
@@ -1449,9 +1474,12 @@ def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
         )
         telemetry.add_command_outcome(outcome="deferred")
         return _emit_done(run, UpdateOutcome.DEFERRED)
-    existing_lock = try_acquire_update_lock(repo_path, head)
-    if existing_lock is not None:
-        _report_lock_held(run, existing_lock)
+    locks = try_acquire_update_locks(repo_path, head)
+    if locks.blocking_owner is not None:
+        if locks.blocking_scope == "workspace":
+            _report_workspace_lock_held(run, locks.blocking_owner)
+        else:
+            _report_lock_held(run, locks.blocking_owner)
         from repowise.cli.platform import telemetry
 
         # Not a failure: another update holds the lock and this run defers to it.
@@ -1466,7 +1494,49 @@ def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
     clear_update_queued(repo_path)
     atexit.register(release_own_update_lock, repo_path)
     atexit.register(clear_update_queued, repo_path)
+    # Released when this run_update returns, not at exit: the watcher, the
+    # workspace docs flow and `update --full`'s catch-up call run_update more
+    # than once in one process, and a lock held to exit would defer every
+    # later call to this process's own live pid.
+    run.workspace_lock_root = locks.workspace_root
     return None
+
+
+def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
+    """Defer to the workspace update in flight, leaving HEAD pending for it.
+
+    Mirrors :func:`_report_lock_held`: the member's HEAD is written to the
+    pending marker and this run exits instead of racing the workspace update.
+    The workspace update indexes the HEAD it read when it started, so a commit
+    that landed after that is caught up by the next update of this repo.
+    """
+    from repowise.core.update_lock import (
+        UPDATE_LOCK_SUSPECT_AFTER_SECONDS,
+        format_lock_age,
+        lock_age_seconds,
+    )
+
+    head = run.head
+    age = lock_age_seconds(existing_lock)
+    write_update_pending(run.repo_path, head)
+    console.print(
+        f"[yellow]A workspace update is already running "
+        f"(pid {existing_lock.get('pid')}, holding the workspace lock "
+        f"{format_lock_age(age)}).[/yellow]"
+    )
+    # A live owner is never evicted on age; say where to look instead.
+    if age is not None and age > UPDATE_LOCK_SUSPECT_AFTER_SECONDS:
+        console.print(
+            "[yellow]That is longer than a workspace update normally takes. "
+            "If the workspace's repos have not advanced in that time, "
+            f"pid {existing_lock.get('pid')} is stuck and can be stopped; "
+            "this repo will update on the next run.[/yellow]"
+        )
+    console.print(
+        f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
+        "the next update of this repo picks it up. This run regenerated "
+        "nothing.[/dim]"
+    )
 
 
 def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
@@ -1488,9 +1558,7 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     )
     # A live owner is never evicted on age; say where to look instead.
     if lock_is_suspect(age):
-        advice = stuck_lock_advice(
-            existing_lock.get("pid"), log="[bold].repowise/.update.log[/bold]"
-        )
+        advice = stuck_lock_advice(existing_lock, log="[bold].repowise/.update.log[/bold]")
         console.print(f"[yellow]{advice}[/yellow]")
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
@@ -2397,7 +2465,10 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         with timed(run.timings, "security_rescan"):
             rescan_security_if_changed(repo_path, run.state, run.exclude_patterns)
 
+    if run.full_git_summaries:
+        _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
     # Saved before the editor files quote it.
+    _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
@@ -2637,16 +2708,6 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
     state["phase_timings"] = run.timings.totals
-    if run.full_git_summaries:
-        coverage = getattr(run.full_git_summaries[0], "history_coverage", None)
-        if coverage is not None:
-            state["git_history_coverage"] = coverage.to_dict()
-        else:
-            state.pop("git_history_coverage", None)
-        # Every row was rewritten under the current rules, unless they never
-        # reached the store; then the next update walks again.
-        if "Git persist" not in docs.failed_steps:
-            state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
     save_state(repo_path, state)
     _advance_content_baseline(run, clean=not docs.failed_steps)
 
@@ -2690,16 +2751,25 @@ def _workspace_alias(ws_root: Path, ws_config: Any, repo_path: Path) -> str | No
     return None
 
 
-def _sync_workspace_entry(repo_path: Path) -> None:
+def _sync_workspace_entry(repo_path: Path, *, holding_lock: bool = False) -> None:
     """Carry a workspace member's new commit into ``.repowise-workspace.yaml``.
 
     A whole-workspace update stamps each member it syncs. An update of one
     member, run inside it or with ``--repo``, left the config on the old commit,
     and doctor reported that as drift. Best-effort: the config mirrors
     ``state.json``, and the next workspace command reconciles it anyway.
+
+    The config is workspace state (#5341): a run that does not already hold
+    the workspace lock takes it for the write, and skips the write while a
+    workspace update holds it, since that update syncs every member's state.
     """
+    from repowise.core.update_lock import update_workspace_lock
+
     ws_root = find_workspace_root(repo_path)
     if ws_root is None:
+        return
+    if not holding_lock and update_workspace_lock(ws_root) is not None:
+        log.debug("workspace_entry_sync_skipped", reason="workspace lock held")
         return
     try:
         from repowise.core.workspace import WorkspaceConfig
@@ -2708,6 +2778,9 @@ def _sync_workspace_entry(repo_path: Path) -> None:
         sync_workspace_state_from_disk(ws_root, WorkspaceConfig.load(ws_root))
     except Exception as exc:
         log.debug("workspace_entry_sync_skipped", error=str(exc))
+    finally:
+        if not holding_lock:
+            release_own_workspace_lock(ws_root)
 
 
 def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> UpdateOutcome:
@@ -2849,10 +2922,17 @@ def run_update(
 
         if not opts.dry_run:
             sync_after_update(run.repo_path, before=True)
-        outcome = _update_single_repo(opts, run)
-        if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
-            sync_after_update(run.repo_path)
-            _sync_workspace_entry(run.repo_path)
+        try:
+            outcome = _update_single_repo(opts, run)
+            if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
+                sync_after_update(run.repo_path)
+                _sync_workspace_entry(
+                    run.repo_path, holding_lock=run.workspace_lock_root is not None
+                )
+        finally:
+            # Only a lock this call took: a deferred call leaves the holder's.
+            if run.workspace_lock_root is not None:
+                release_own_workspace_lock(run.workspace_lock_root)
         return outcome
     finally:
         if not opts.dry_run:
@@ -2861,7 +2941,19 @@ def run_update(
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """The single-repo update, from preparing the checkout to the outcome."""
-    _prepare_repo(run.repo_path)
+    if _prepare_repo(run.repo_path, dry_run=opts.dry_run):
+        # The cost of a --full catch-up is planned from the copied index, which
+        # a dry run does not make, so it is named rather than priced.
+        then = (
+            "then rebuilt in full, pages written by a model included"
+            if opts.full
+            else "then caught up"
+        )
+        console.print(
+            f"[yellow]Dry run: this worktree's index would be copied from its base "
+            f"checkout and {then}. No changes made.[/yellow]"
+        )
+        return _emit_done(run, UpdateOutcome.DRY_RUN)
     if not opts.dry_run:
         # A moved or copied checkout still names its old path; adopt the store's
         # only row before any write keys on the new one and adds a second row.

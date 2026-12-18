@@ -42,11 +42,16 @@ def _total(units: Iterable[Unit], weight: Weight) -> float:
     return sum(weight(u) for u in units)
 
 
+def _place(unit: Unit) -> str:
+    """The file a unit sits in, or its component for a unit with no location (knowledge)."""
+    return target(unit)[0] or unit.get("component") or ""
+
+
 def _atoms(units: list[Unit], pairs: Iterable[tuple[str, str]]) -> list[list[Unit]]:
     """Units joined by co-change: files that change together stay in one atom."""
     by_file: dict[str, list[Unit]] = defaultdict(list)
     for unit in units:
-        by_file[target(unit)[0]].append(unit)
+        by_file[_place(unit)].append(unit)
     parent = {f: f for f in by_file}
 
     def find(f: str) -> str:
@@ -69,7 +74,7 @@ def _chunks(atoms: list[list[Unit]], weight: Weight, cap: float) -> list[tuple[l
     """Atoms grouped by directory. A directory over *cap* is left as its atoms."""
     clusters: dict[str, list[list[Unit]]] = defaultdict(list)
     for atom in atoms:
-        clusters[posixpath.dirname(target(atom[0])[0])].append(atom)
+        clusters[posixpath.dirname(_place(atom[0]))].append(atom)
     out: list[tuple[list[Unit], float]] = []
     for directory in sorted(clusters):
         members = clusters[directory]
@@ -186,7 +191,10 @@ def group_units(
     """Units grouped by ``(repo, component, theme)``, split over *max_package*, folded under *min_package*."""
     keyed: dict[tuple[str, str | None, str], list[Unit]] = defaultdict(list)
     for unit in sorted(units, key=lambda u: u["id"]):
-        keyed[(unit["repo"], unit.get("component") or None, unit["theme"])].append(unit)
+        # Knowledge units are one kind of work per component (a walkthrough, notes, a
+        # second engineer's change), so a repo's knowledge units make one package.
+        component = None if unit["theme"] == "knowledge" else unit.get("component") or None
+        keyed[(unit["repo"], component, unit["theme"])].append(unit)
     groups: list[Group] = []
     for key in sorted(keyed, key=lambda k: (k[0], k[1] or "", k[2])):
         groups.extend(_split(key, keyed[key], weight, max_package, co_change.get(key[0], ())))

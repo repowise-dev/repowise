@@ -242,7 +242,9 @@ def test_markdown_follows_the_document_order() -> None:
     at = [text.index(h) for h in order]
     assert at == sorted(at)
     assert "WP-05 · Reduce complexity in loans (lending) · Phase 2" in text
-    assert "Owners are counted, never named." in text
+    assert (
+        text.count("owners are counted, never ranked or named") == 2
+    )  # cover and method, once each
 
 
 def test_markdown_caps_long_unit_lists_and_says_how_many_were_left_out() -> None:
@@ -255,7 +257,7 @@ def test_markdown_caps_long_unit_lists_and_says_how_many_were_left_out() -> None
     doc["packages"][0]["units"] += [u["id"] for u in extra]
     assert validate(doc) == []
     text = render_markdown(doc)
-    assert "... and 4 units more, listed in the JSON document." in text
+    assert "... and 4 units more, listed in the JSON and CSV." in text
 
 
 def test_csv_has_one_row_per_package_and_per_unit() -> None:
@@ -465,7 +467,7 @@ async def test_two_reruns_keep_the_first_baselines_sizes_and_earlier_progress(sh
         assert set(pkg["baseline_units"]) == secrets == set(pkg["baseline_sizes"])
         assert len(pkg["units"]) == 1 and len(pkg["files"]) == 1
         assert pkg["scope"].startswith("1 unit in 1 file")
-        assert pkg["acceptance"][0] == "the unit resolved"
+        assert pkg["acceptance"][0] == "its unit closed when this report is re-run against this one"
         row = next(r for r in doc["delta"]["packages"] if r["id"] == pkg_id)
         assert doc["delta"]["run"] == run
         assert (row["units_resolved"], row["units_total"]) == (1, 2)
@@ -569,7 +571,8 @@ def test_one_measure_weighs_every_unit_of_a_run() -> None:
 def test_critical_risks_leave_hotspots_in_their_own_column() -> None:
     text = render_markdown(_fixture())
     row = next(line for line in text.splitlines() if line.startswith("| 9 size points | 5 |"))
-    assert row == "| 9 size points | 5 | 2 | 2 | 1 | 18% |"
+    assert row == "| 9 size points | 5 | 2 | 1 | 1 | 1 | 18% |"
+    assert "| Live secrets | Reached advisories | At-risk hotspots |" in text
     assert "A size point is a relative size, not hours." in text
     assert "(secrets first)" in text and "dep.secrets_first" not in text
 
@@ -680,13 +683,12 @@ def test_missing_evidence_never_reads_as_a_zero() -> None:
             "at_risk_hotspots_fixed": None,
         }
     text = render_markdown(doc)
-    assert "| not fully checked | n/a |" in text
-    assert "0 live secrets; reached advisories not checked" in text
+    assert "| 0 | not checked | not checked | " in text
     assert "0 (advisories not checked)" in text
     doc["portfolio"][0]["critical_risks"]["reached_advisories"] = 2
     text = render_markdown(doc)
-    assert "| 2 or more |" in text
-    assert "2 reached advisories, not checked in 1 of 2 repositories" in text
+    assert "| 0 | 2 found | not checked | " in text
+    assert "calls or imports; not checked in 1 of 2 repositories" in text
     assert "2 reached advisories need containment first." in text
     assert "0 live credentials" not in text and "0 reached advisories" not in text
 
@@ -714,21 +716,21 @@ def test_the_lowest_health_comes_from_the_evidence_not_the_order() -> None:
     for pkg, health in zip(doc["packages"], (6.0, 2.5, 4.0), strict=False):
         unit = next(u for u in doc["units"] if u["id"] == pkg["units"][0])
         unit["facts"].setdefault("extra", {})["file_health"] = health
-    title = doc["packages"][1]["title"]
-    assert (
-        f"Of the files to work on, the lowest health is in {title}: 2.5 of 10."
-        in render_markdown(doc)
-    )
+    unit = next(u for u in doc["units"] if u["id"] == doc["packages"][1]["units"][0])
+    where = unit["locations"][0]["path"]
+    text = render_markdown(doc)
+    assert f"the lowest health is in {where} (component {unit['component']}) in " in text
+    assert doc["packages"][1]["title"] + ": 2.5" not in text
 
 
 def test_no_repository_read_means_no_risk_was_checked() -> None:
     doc = _fixture()
     doc.update(portfolio=[], units=[], packages=[], quick_wins=[], roadmap=[])
     text = render_markdown(doc)
-    assert "| not fully checked | n/a |" in text and "live secrets not checked" in text
+    assert "| not checked | not checked | not checked |" in text
 
 
-def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
+def test_a_folded_package_splits_across_its_components_in_the_heat_map() -> None:
     doc = _fixture()
     doc["packages"] = [p for p in doc["packages"] if p["repo"] == "lending"]
     doc["packages"][0]["component"] = None
@@ -738,8 +740,8 @@ def test_a_small_fixes_package_is_not_called_code_outside_a_component() -> None:
     for n, uid in enumerate(ids):
         next(u for u in doc["units"] if u["id"] == uid)["component"] = f"c{n}"
     text = render_markdown(doc)
-    assert "| small fixes across components |" in text
-    assert "outside any component" not in text and "(root)" not in text
+    assert "| c0 |" in text and f"| c{len(ids) - 1} |" in text
+    assert "code outside any component" not in text and "(root)" not in text
 
 
 def test_tests_that_were_not_counted_do_not_read_as_none() -> None:
@@ -772,10 +774,11 @@ def test_a_repository_that_was_not_read_leaves_the_risks_not_fully_checked() -> 
     doc = _fixture()
     for row in doc["portfolio"]:
         row["critical_risks"] = dict.fromkeys(row["critical_risks"], 0)
-    assert "not fully checked" not in render_markdown(doc)
+    assert "not checked" not in render_markdown(doc).split("## Estate portfolio")[0]
     doc["repos"].append({"alias": "legacy", "name": "legacy", "indexed": False})
     text = render_markdown(doc)
-    assert "not fully checked" in text and "not checked in 1 of 3 repositories" in text
+    assert "| 0 found | 0 found | 0 found |" in text
+    assert "not checked in 1 of 3 repositories" in text
 
 
 def test_the_reason_there_is_no_open_work() -> None:
@@ -794,3 +797,63 @@ def test_a_closed_dependency_says_so() -> None:
     first = pkg["depends_on"][0]["package"]
     next(p for p in doc["packages"] if p["id"] == first)["units"] = []
     assert ", closed)" in render_markdown(doc)
+
+
+def test_one_scale_per_metric_and_no_repository_suffix_in_a_single_repo_document() -> None:
+    doc = _fixture()
+    doc["repos"] = doc["repos"][:1]
+    doc["portfolio"] = doc["portfolio"][:1]
+    repo = doc["repos"][0]["alias"]
+    check = {"basis": "inferred", "method": "m", "details": [], "data": {}}
+    doc["sections"] = [
+        {
+            "title": "Test reach",
+            "summary": "s",
+            "repo": repo,
+            "checks": [
+                {**check, "name": "test-reach", "score": 3.4, "reason": "34 of 100 reached"},
+                {**check, "name": "line-coverage", "score": -1, "reason": "no report"},
+            ],
+        }
+    ]
+    text = render_markdown(doc)
+    assert "### Test reach\n" in text and f"Test reach ({repo})" not in text
+    assert "|  | inferred | 34%: 34 of 100 reached |" in text
+    assert "| ? | inferred | no report |" in text
+    assert "**Terms.** Health is a file score from 1 to 10" in text
+    assert "Hotspot health below 7 of 10" in text
+    assert "never fewer than 13 (one a week)" in text
+
+
+def test_a_deleted_file_still_imported_stays_open_in_its_package() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.remediation.build import _still_referenced
+
+    doc = _fixture()
+    old = next(u for u in doc["units"] if u["locations"] and u["status"] == "open")
+    path = old["locations"][0]["path"]
+    member = SimpleNamespace(
+        alias=old["repo"],
+        referenced=lambda _repo, p: ["src/main.py", "src/cli.py"] if p == path else [],
+    )
+    (kept,) = _still_referenced(doc, [], [member])
+    assert kept["id"] == old["id"]
+    assert kept["facts"]["extra"]["still_referenced_from"] == ["src/main.py", "src/cli.py"]
+    assert kept["first_step"].startswith(f"Remove the references to {path} left in src/main.py")
+    # Present in this run, or nothing imports it: not carried.
+    assert _still_referenced(doc, [old], [member]) == []
+    member.referenced = lambda *_a: []
+    assert _still_referenced(doc, [], [member]) == []
+
+
+def test_csv_carries_size_points_line_and_acceptance() -> None:
+    import csv
+    import io
+
+    doc = _fixture()
+    rows = list(csv.DictReader(io.StringIO(render_csv(doc))))
+    unit = next(r for r in rows if r["record"] == "unit" and r["path"])
+    assert unit["size_points"] and unit["line_start"]
+    pkg = next(r for r in rows if r["record"] == "package" and r["status"] == "open")
+    assert pkg["acceptance"]

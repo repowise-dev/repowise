@@ -699,14 +699,15 @@ Counts of different windows are listed side by side, never summed. No message, u
 
 | Field | Meaning |
 |-------|---------|
-| `headline` | What is shown, of how many match, and how many were withheld |
-| `coverage` | When the tiers list every match: the languages judged, and what no pass judges |
+| `headline` | What is shown, of how many match, how many were withheld, and the production languages no pass judges with their file counts |
+| `coverage` | When the tiers list every match: the languages judged, what no pass judges, and the languages not judged at all |
 | `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |
 | `summary` | Totals over open findings in production code: `filtered_findings`, `filters`, `scope` |
 | `summary.outside_production` | Open findings outside production code, counted by `code_origin`, not listed |
 | `summary.withheld_types` | Provisional types. Ask with `kind=` to see them, marked unverified |
 | `summary.gated` | Gated-language findings per language. `include_unverified=true` shows them |
+| `summary.not_judged` | Production files per language no pass judges (`dead_code_exempt`, such as COBOL), when there are any. Their zero is no clean bill |
 | `summary.call_resolution_basis` | Resolved call edges and guessed share per language where the share is 0.1 or more |
 | `by_directory`, `by_owner` | Rollups with `group_by` |
 | `limit_note` | A `limit` over 25 was clamped |

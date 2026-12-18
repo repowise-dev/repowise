@@ -34,6 +34,7 @@ from repowise.core.report.remediation.backlog import (
     DEFAULT_GROUPING_POINTS,
     Backlog,
     BacklogContext,
+    annotate_packages,
     link_tests_first,
     plan_backlog,
     roadmap,
@@ -89,7 +90,8 @@ def _dispositions(
         component_dispositions,
     )
 
-    assign_dispositions([m.row for m in members], overrides)
+    open_units = {m.alias: sum(u.get("status", "open") == "open" for u in m.units) for m in members}
+    assign_dispositions([m.row for m in members], overrides, open_units)
     out: dict[tuple[str, str | None], str] = {}
     for m in members:
         if m.row.get("disposition"):
@@ -129,6 +131,7 @@ def _context(
         dispositions=_dispositions(members, profile.get("disposition_overrides") or {}),
         cycle_files=_cycle_files(units),
         co_change={m.alias: m.co_change for m in members},
+        imports={m.alias: m.imports for m in members},
         phase_overrides=profile.get("phase_overrides") or {},
     )
 
@@ -294,6 +297,7 @@ def _delta(
         file_state=_per_repo(members, "file_state", "not_indexed"),
         payoff=_per_repo(members, "payoff", None),
         file_changed=_per_repo(members, "file_changed", None),
+        referenced=_per_repo(members, "referenced", []),
     )
 
 
@@ -355,6 +359,44 @@ def load_profile(sizer: str | None, sizing: Path | None) -> tuple[Sizer, dict[st
         raise RemediationError(f"{name}: {exc}") from exc
 
 
+def _still_referenced(
+    baseline: Mapping[str, Any], units: list[Unit], read: list[MemberEvidence]
+) -> list[Unit]:
+    """Baseline units whose file was deleted while other files still import it.
+
+    The work is not done: the deletion left references to remove (or the file to
+    restore). The unit stays open in its baseline package, with that as its step,
+    so the roadmap, the totals and the delta (which reads it as ``open``) agree.
+    """
+    referenced = _per_repo(read, "referenced", [])
+    here = {u["id"] for u in units}
+    out: list[Unit] = []
+    for old in baseline.get("units") or ():
+        path = ((old.get("locations") or [{}])[0]).get("path")
+        if old["id"] in here or old.get("status", "open") != "open" or not path:
+            continue
+        users = referenced(old["repo"], path) or []
+        if users:
+            out.append(_carried(old, path, users))
+    return out
+
+
+def _carried(old: Mapping[str, Any], path: str, users: list[str]) -> Unit:
+    """*old*, open again: its file is gone and *users* still import it."""
+    more = f" and {len(users) - 1} more" if len(users) > 1 else ""
+    extra = {**(old["facts"].get("extra") or {}), "still_referenced_from": users}
+    return cast(
+        Unit,
+        {
+            **old,
+            "facts": {**old["facts"], "extra": extra},
+            "first_step": f"Remove the references to {path} left in {users[0]}{more}, "
+            "or restore the file",
+            "risk_if_not_done": [f"{path} was deleted, still referenced from {users[0]}{more}"],
+        },
+    )
+
+
 def _plan(
     read: list[MemberEvidence],
     sizer: Sizer,
@@ -362,7 +404,10 @@ def _plan(
     baseline: Mapping[str, Any] | None,
 ) -> Backlog:
     """Units linked and sized, planned (against *baseline* when given), packages sized."""
-    units = link_tests_first([u for m in read for u in m.units])
+    units = [u for m in read for u in m.units]
+    if baseline is not None:
+        units += _still_referenced(baseline, units, read)
+    units = link_tests_first(units)
     for unit in units:
         unit["effort"] = cast(Any, sizer.size_unit(cast(dict[str, Any], unit), profile))
     context = _context(read, units, profile)
@@ -377,6 +422,10 @@ def _plan(
             units, baseline, context=context, grouping=grouping, weight=weight, payoff=payoff
         )
     _size_packages(backlog.packages, backlog.units, sizer, profile)
+    cap = grouping.get("max_package", DEFAULT_GROUPING_POINTS["max_package"])
+    annotate_packages(
+        backlog.packages, backlog.units, context=context, max_package=cap, weight=weight
+    )
     for m in read:
         m.row["backlog"] = _backlog_column(m.alias, backlog)
     return backlog

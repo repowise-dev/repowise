@@ -387,3 +387,58 @@ def test_every_alternative_is_returned_for_the_caller_to_cap() -> None:
 def test_a_regex_with_backslashes_is_not_a_path() -> None:
     assert _resolve_mode(r"_MAX_\w+_BYTES", None) == "concept"
     assert _resolve_mode(r"src\app\main.py", None) == "path"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "nothing to launch|is at .* but this CLI is|orphaned",
+            [
+                ("nothing to launch", "nothing to launch"),
+                ("is at .* but this CLI is", " but this CLI is"),
+                ("orphaned", "orphaned"),
+            ],
+        ),
+        (
+            r"^(?:foo.*|bar\d+)$",
+            [("foo.*", "foo"), (r"bar\d+", "bar")],
+        ),
+        (
+            r"\b(alpha.*|beta\w+)\b",
+            [("alpha.*", "alpha"), (r"beta\w+", "beta")],
+        ),
+        (
+            # Common 2-char prefix factored by re._parser stays intact per branch.
+            r"abfoo.*|abbar.*",
+            [("abfoo.*", "abfoo"), ("abbar.*", "abbar")],
+        ),
+        (
+            r"a\|bfoo.*|[a|b]+bar.*",
+            [(r"a\|bfoo.*", "a|bfoo"), (r"[a|b]+bar.*", "bar")],
+        ),
+        (
+            r"nothing to launch|.*|orphaned",
+            [("nothing to launch", "nothing to launch"), (".*", None), ("orphaned", "orphaned")],
+        ),
+        (
+            r"foo.*|(?i:bar.*)",
+            [("foo.*", "foo"), ("(?i:bar.*)", None)],
+        ),
+    ],
+)
+def test_branch_literals_extracts_each_top_level_alternative(query, expected) -> None:
+    from repowise.server.mcp_server._query_shape import branch_literals, query_pattern
+
+    kind, pattern = query_pattern(query)
+    assert kind == "regex"
+    assert branch_literals(pattern) == expected
+
+
+@pytest.mark.parametrize("query", [r"foo.*bar", r"(?i)foo.*|bar.*", r"(foo|bar)+"])
+def test_branch_literals_ignores_non_alternation_and_ignorecase(query) -> None:
+    import re
+
+    from repowise.server.mcp_server._query_shape import branch_literals
+
+    assert branch_literals(re.compile(query)) is None

@@ -12,6 +12,8 @@ from typing import Any
 import structlog
 
 from repowise.core.generation.interlinking import FILE_BACKED_PAGE_TYPES
+from repowise.core.persistence.batches import scalars_in
+from repowise.core.persistence.crud._shared import _batch_delete_in
 from repowise.core.persistence.crud.tombstoned_pages import (
     TOMBSTONE_DELETED,
     TOMBSTONE_REASON_KEY,
@@ -119,12 +121,8 @@ async def mark_tombstone_pages(
         for path, successors in candidates
         for page_type in FILE_BACKED_PAGE_TYPES
     }
-    pages = list(
-        (
-            await session.execute(
-                select(Page).where(Page.repository_id == repo_id, Page.id.in_(page_ids))
-            )
-        ).scalars()
+    pages = await scalars_in(
+        session, select(Page).where(Page.repository_id == repo_id), Page.id, page_ids
     )
     # A symbol spotlight page targets ``<path>::<symbol>``, so its id is never
     # ``file_page:<path>``; it goes with its file all the same. Matched on the
@@ -269,15 +267,12 @@ async def retire_page_ids(session: Any, repo_id: str, page_ids: Iterable[str]) -
 
     from repowise.core.persistence.models import Page
 
-    pages = (
-        await session.execute(
-            select(Page).where(
-                Page.repository_id == repo_id,
-                Page.id.in_(ids),
-                Page.freshness_status != "tombstone",
-            )
-        )
-    ).scalars()
+    pages = await scalars_in(
+        session,
+        select(Page).where(Page.repository_id == repo_id, Page.freshness_status != "tombstone"),
+        Page.id,
+        ids,
+    )
     marked: list[str] = []
     for page in pages:
         _tombstone(page, [], TOMBSTONE_RETIRED)
@@ -310,7 +305,7 @@ async def tombstone_absent_file_pages(
     :func:`mark_tombstone_pages`. Symbols from the same absent files are
     removed in this transaction too.
     """
-    from sqlalchemy import delete, select
+    from sqlalchemy import select
 
     from repowise.core.persistence.models import Page, WikiSymbol
 
@@ -353,11 +348,12 @@ async def tombstone_absent_file_pages(
     if not absent_paths:
         return []
 
-    await session.execute(
-        delete(WikiSymbol).where(
-            WikiSymbol.repository_id == repo_id,
-            WikiSymbol.file_path.in_(absent_paths),
-        )
+    await _batch_delete_in(
+        session,
+        WikiSymbol,
+        WikiSymbol.file_path,
+        sorted(absent_paths),
+        prefilter=(WikiSymbol.repository_id == repo_id,),
     )
 
     marked: list[str] = []

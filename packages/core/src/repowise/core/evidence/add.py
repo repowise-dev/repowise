@@ -445,15 +445,20 @@ def input_format(given: str | None, data: bytes) -> str:
     A file no profile format claims is read as v1, whose parser says what is
     wrong with it.
     """
-    from .profile_formats import SNIFF_BYTES, detect_profile_format, profile_formats
+    from .profile_formats import (
+        MAX_SNIFF_BYTES,
+        SNIFF_BYTES,
+        detect_profile_format,
+        profile_formats,
+    )
 
     names = [EVIDENCE_FORMAT, *(name for name, _ in profile_formats.all())]
     if given is not None:
         if given not in names:
             raise _bad_option("--input-format", f"{given!r} is not one of {', '.join(names)}.")
         return given
-    head = data[:SNIFF_BYTES]
-    if _is_v1_head(head):
+    head = data[:MAX_SNIFF_BYTES]
+    if _is_v1_head(head[:SNIFF_BYTES]):
         return EVIDENCE_FORMAT
     return detect_profile_format(head) or EVIDENCE_FORMAT
 

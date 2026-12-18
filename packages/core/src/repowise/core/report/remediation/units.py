@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from typing import Any, cast
 from sqlalchemy import select
 
 from repowise.core.analysis.health.effort import effort_bucket
+from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
 from repowise.core.report.first_look.model import (
     Item,
     Link,
@@ -235,12 +237,18 @@ class _Collector:
         metric = self.files.metric(path)
         if metric is not None and metric.score is not None and float(metric.score) < 4.0:
             lines.append(f"file health {float(metric.score):.1f} of 10, in the at-risk band")
+        # Bug fixes are counted over the defect window, as ``fix_count_6m`` and the
+        # package's lead note count them, so one package never mixes two windows for one fact.
+        if self.fixes.get(path):
+            n = self.fixes[path]
+            lines.append(
+                f"{n} bug-fix commit{'' if n == 1 else 's'} in {PRIOR_DEFECT_WINDOW_LABEL}"
+            )
         found = self.files.facts.files.get(path)
         if found is not None:
-            if found.fix_commits_90d:
-                lines.append(f"{found.fix_commits_90d} bug-fix commit(s) in 90 days")
             if found.commits_90d:
-                lines.append(f"{found.commits_90d} commit(s) in 90 days")
+                n = found.commits_90d
+                lines.append(f"{n} commit{'' if n == 1 else 's'} in 90 days")
             if found.dependents:
                 lines.append(f"{found.dependents} file(s) depend on it")
         return lines
@@ -682,11 +690,31 @@ def _fix_members(fix: Any) -> tuple[Member, ...]:
     return tuple(Member("health_finding", f) for f in fix.source.finding_ids)
 
 
+#: A planner's extraction step: ``Extract lines 1033-1065 of retrieveLoan into ...``.
+_EXTRACT_STEP_RE = re.compile(r"^Extract lines (\d+-\d+) of (\S+?)\b")
+
+
+def _uncleared_step(fix: Any) -> str | None:
+    """The first step of a unit whose extraction plan the precision table does not
+    clear: the cut it found is a lead to check, never a named helper to write."""
+    text = fix.action.steps[0].text if fix.action.steps else ""
+    found = _EXTRACT_STEP_RE.match(text or "")
+    if not found:
+        return None
+    lines, symbol = found.groups()
+    return (
+        f"Plan the break-up of {symbol} in stages behind tests. A first cut to check: lines {lines}"
+    )
+
+
 def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fields: Any) -> None:
     t = fix.target
-    lines = _span(t.line_start, t.line_end)
+    # The lines Fix first sized the item from; the target's span where it has none.
+    lines = fix.effort.lines or _span(t.line_start, t.line_end)
     path = t.file_path
-    first = fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
+    first = fields.pop("first_step", None) or (
+        fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
+    )
     c.add(
         _fix_members(fix),
         theme=theme,
@@ -732,6 +760,7 @@ def _complexity_one(c: _Collector, fix: Any, plans: _Plans) -> None:
         "complexity",
         kind,
         "health",
+        first_step=_uncleared_step(fix) if plan is None else None,
         rule=f"fix_first:{fix.kind}",
         identity=identity,
         facts=c.facts(path, fix_first_id=fix.id, tier=fix.tier),
@@ -1045,7 +1074,7 @@ async def _knowledge(c: _Collector) -> None:
     from repowise.core.components.store import component_ownership, component_rollups
 
     found = await c.report.components()
-    chosen = _knowledge_components(c, found)
+    chosen = await _active_components(c, _knowledge_components(c, found))
     if not chosen:
         return
     # Bus factor over the production files the unit is sized on, not the tests.
@@ -1065,6 +1094,39 @@ async def _knowledge(c: _Collector) -> None:
             if c.sells("knowledge", "ownership", kind, None, component=comp.name):
                 active = "no_active_owner" not in kinds
                 _knowledge_unit(c, comp, files, kind, bus.get(comp.name) or {}, active)
+
+
+async def _active_components(
+    c: _Collector, chosen: list[tuple[Any, list[str]]]
+) -> list[tuple[Any, list[str]]]:
+    """The components knowledge work is worth selling for.
+
+    With one active author in 90 days, spreading knowledge has no second person
+    to spread it to, so none is (observed, not sized). A derived component no
+    one changed in 90 days is dormant: its single owner is a fact, not a risk
+    to the work. A component declared critical always stays.
+    """
+    from repowise.core.components.ownership import CRITICAL_LEVELS
+    from repowise.core.components.store import load_activity
+
+    if not chosen:
+        return chosen
+    activity = await load_activity(
+        c.report.session, c.report.repository_id, [p for _, files in chosen for p in files]
+    )
+    if not activity.available:
+        return chosen
+    authors = {who for people in activity.recent.values() for who in people}
+    kept = []
+    for comp, files in chosen:
+        critical = comp.criticality in CRITICAL_LEVELS
+        if len(authors) <= 1 and not critical:
+            c.observe("knowledge", "bus_factor_1", "single_active_author", component=comp.name)
+        elif not critical and not any(activity.recent_commits.get(p) for p in files):
+            c.observe("knowledge", "bus_factor_1", "dormant_component", component=comp.name)
+        else:
+            kept.append((comp, files))
+    return kept
 
 
 def _knowledge_components(c: _Collector, found: Any) -> list[tuple[Any, list[str]]]:
@@ -1183,6 +1245,79 @@ async def _statuses(c: _Collector) -> None:
         unit["status"] = _STATUS.get(found[unit["id"]].status, "open")
 
 
+def _unit_place(unit: dict[str, Any]) -> tuple[str | None, str | None]:
+    loc = (unit.get("locations") or [{}])[0]
+    return loc.get("path"), loc.get("symbol")
+
+
+async def _function_sizes(c: _Collector) -> None:
+    """Each function unit's code lines (``facts.function_nloc``), measured as its title
+    quotes them, from that function's own stored findings (never every finding on
+    its file). A sizer reads it before the span."""
+    from sqlalchemy import tuple_
+
+    from repowise.core.analysis.health.worth import measure
+    from repowise.core.persistence.models import HealthFinding as H
+
+    wanted = {
+        place
+        for u, _ in c.units
+        for place in [_unit_place(u)]
+        if u["theme"] in ("complexity", "performance") and all(place)
+    }
+    if not wanted:
+        return
+    rows = await c.report.session.execute(
+        select(H.file_path, H.function_name, H.biomarker_type, H.severity, H.details_json).where(
+            H.repository_id == c.report.repository_id,
+            tuple_(H.file_path, H.function_name).in_(sorted(wanted)),
+        )
+    )
+    by_function: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        found = dict(row._mapping)
+        by_function[(found["file_path"], found["function_name"])].append(found)
+    for unit, _ in c.units:
+        nloc = measure(by_function.get(_unit_place(unit), ())).get("nloc")
+        if nloc:
+            unit["facts"]["function_nloc"] = nloc
+
+
+async def _look_up_tests(c: _Collector) -> None:
+    """Units whose file facts did not walk test reach get the stored reach walk.
+
+    The walk covers the whole import closure, so a file it leaves unreached is
+    a claim: no test reaches it. A repository with no test file at all keeps
+    ``unknown``: there is nothing to pair by, which is not the same as untested.
+    """
+    from repowise.core.analysis.test_reach.db import any_tests_reaching, cached_test_files
+
+    pending = [
+        (u, path)
+        for u, _ in c.units
+        for path in [_unit_place(u)[0]]
+        if path and (u.get("tests") or {}).get("basis") == "unknown"
+    ]
+    if not pending:
+        return
+    session, repo_id = c.report.session, c.report.repository_id
+    if not await cached_test_files(session, repo_id):
+        return
+    rows = await any_tests_reaching(session, repo_id, sorted({p for _, p in pending}))
+    for unit, path in pending:
+        row = rows.get(path)
+        reached = row.reached if row is not None else None
+        tests = list(reached.tests) if reached is not None else []
+        unit["tests"] = {
+            "reaching": tests,
+            "basis": "graph",
+            "missing": row is None,
+            "nearest_test_file": None,
+        }
+        if reached is not None:
+            unit["facts"]["reaching_tests"] = max(reached.total, len(tests))
+
+
 async def _churn(ctx: ReportContext) -> tuple[set[str], dict[str, int]]:
     from repowise.core.persistence.crud import get_hotspot_file_paths
     from repowise.core.persistence.models import GitMetadata as G
@@ -1239,6 +1374,12 @@ async def _collect(
             logger.warning("remediation: %s source failed", "/".join(themes), exc_info=True)
             for theme in themes:
                 c.observe(theme, "*", "source_unavailable")
+    for step in (_function_sizes, _look_up_tests):
+        try:
+            async with ctx.session.begin_nested():
+                await step(c)
+        except Exception:  # a missing graph or findings table keeps the units as read
+            logger.warning("remediation: %s failed", step.__name__, exc_info=True)
     await _statuses(c)
     return c
 
