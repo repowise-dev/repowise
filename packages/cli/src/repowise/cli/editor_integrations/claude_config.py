@@ -116,11 +116,7 @@ def planned_global_entry(
     in the project directory; Claude Desktop has no project, so it gets a path.
     """
     target = _resolve_mcp_target(repo_path)
-    command = resolve_repowise_command()
-    kept = stored.get("command") if stored and not retarget else None
-    if isinstance(kept, str) and not _pinned_command_missing(stored) and running_from_worktree():
-        # A command that still launches never moves to a worktree's install.
-        command = kept
+    command = _entry_command(None if retarget else stored)
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
@@ -137,6 +133,21 @@ def planned_global_entry(
     if not Path(current).is_dir():
         return fresh
     return refreshed if _pinned_command_missing(stored) else None
+
+
+def _entry_command(stored: dict | None) -> str:
+    """The running install's command, unless it lives in a git worktree and *stored* still launches.
+
+    A worktree is deleted with its venv, so a working command is never moved onto it.
+    """
+    kept = (stored or {}).get("command")
+    if (
+        isinstance(kept, str)
+        and not _pinned_command_missing(stored or {})
+        and running_from_worktree()
+    ):
+        return kept
+    return resolve_repowise_command()
 
 
 def _user_entry(target: Path | None, command: str) -> dict:
