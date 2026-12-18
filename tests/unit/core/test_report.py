@@ -286,6 +286,10 @@ def test_top_files_take_a_whole_file_finding_over_the_symbols_inside_it():
         "lines": 15,
     }
     assert top_files(findings, 5)[3]["whole"] == "package"
+    # A finding in a file under a zombie package's folder is the package's.
+    inside = [*findings, F(file_path="pkg/src/x.py", kind="unused_export", confidence=0.9, lines=8)]
+    rows = {t["file_path"]: t for t in top_files(inside, 9)}
+    assert "pkg/src/x.py" not in rows and rows["pkg/"]["findings"] == 2
 
 
 async def test_dead_code_not_run_is_inconclusive(ctx):

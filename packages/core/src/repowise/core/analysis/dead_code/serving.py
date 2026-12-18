@@ -595,9 +595,10 @@ def top_files(findings: Iterable[Any], limit: int) -> list[dict[str, Any]]:
     "lines"}``. ``whole`` is ``"file"`` for an unreachable file, ``"package"``
     for a zombie package (its path is a folder) and ``None`` for unused
     symbols. A whole file or package takes that finding's own confidence and
-    lines, so a symbol inside it adds only to ``findings``; otherwise the
-    confidence is the strongest symbol's and the lines the symbols' known
-    counts summed. Files rank by confidence, then lines, then path.
+    lines, so a finding inside it (in the file, or in a file under the
+    package's folder) adds only to its ``findings``; otherwise the confidence
+    is the strongest symbol's and the lines the symbols' known counts summed.
+    Files rank by confidence, then lines, then path.
     """
     by_file: dict[str, dict[str, Any]] = {}
     for f in findings:
@@ -614,8 +615,18 @@ def top_files(findings: Iterable[Any], limit: int) -> list[dict[str, Any]]:
         elif row["whole"] is None:
             row["confidence"] = max(row["confidence"], float(field(f, "confidence") or 0.0))
             row["lines"] += field(f, "lines") or 0
+    _fold_into_packages(by_file)
     ranked = sorted(by_file.values(), key=lambda r: (-r["confidence"], -r["lines"], r["file_path"]))
     return [{**r, "tier": tier_of(r["confidence"])} for r in ranked[:limit]]
+
+
+def _fold_into_packages(by_file: dict[str, dict[str, Any]]) -> None:
+    """Drop each row under a zombie package's folder, counting its findings on the package."""
+    folders = {p.rstrip("/") + "/": p for p, r in by_file.items() if r["whole"] == "package"}
+    for path in [p for p in by_file if p not in folders.values()]:
+        holder = next((pkg for f, pkg in folders.items() if path.startswith(f)), None)
+        if holder is not None:
+            by_file[holder]["findings"] += by_file.pop(path)["findings"]
 
 
 #: Finding kinds that cover a whole file or folder, by the word a list shows.
