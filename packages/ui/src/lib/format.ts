@@ -196,7 +196,8 @@ export function formatRelativeTimeOrNull(
   if (!iso) return fallback;
   const d = parseDate(iso);
   if (Number.isNaN(d.getTime()) || d.getTime() > Date.now()) return fallback;
-  return formatRelativeTime(d);
+  // The string itself, so a date-only day keeps rendering as that UTC day.
+  return formatRelativeTime(iso);
 }
 
 /** What the absolute date formatters render for a missing or unparseable
@@ -241,12 +242,12 @@ export function formatDate(date: Timestamp | null | undefined): string {
  *  in the current year, "Nov 23, 2025" otherwise. The age `formatRelativeTime`
  *  prints from `RELATIVE_DAYS` on. A missing or unparseable date renders as "—". */
 export function formatShortDate(date: Timestamp | null | undefined): string {
-  const d = parseDateOrNull(date);
-  if (d == null) return NO_DATE;
-  // The year as the viewer reads it: a date-only string is a UTC day.
-  const timeZone = isDateOnly(date!) ? "UTC" : displayTimeZone;
-  const yearOf = (x: Date) => formatDateWith(x, { year: "numeric", timeZone });
-  return yearOf(d) === yearOf(new Date())
+  if (parseDateOrNull(date) == null) return NO_DATE;
+  // The date's year as it renders (a date-only string is a UTC day) against
+  // the viewer's current year in the display zone.
+  const sameYear =
+    formatDateWith(date, { year: "numeric" }) === formatDateWith(new Date(), { year: "numeric" });
+  return sameYear
     ? formatDateWith(date, { month: "short", day: "numeric" })
     : formatDate(date);
 }

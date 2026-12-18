@@ -333,6 +333,17 @@ describe("formatShortDate", () => {
     expect(formatShortDate("2026-12-01T02:30:00Z")).toBe("Dec 1, 2026");
   });
 
+  it("keeps a date-only day and its year, whatever the zone", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Already Jan 1 2027 in Tokyo: a 2026 day carries its year.
+    vi.setSystemTime(new Date("2026-12-31T16:00:00Z"));
+    setDisplayTimeZone("Asia/Tokyo");
+    expect(formatShortDate("2026-11-23")).toBe("Nov 23, 2026");
+    setDisplayTimeZone("America/Los_Angeles");
+    expect(formatShortDate("2026-11-23")).toBe("Nov 23");
+    expect(formatRelativeTimeOrNull("2025-01-01")).toBe("Jan 1, 2025");
+  });
+
   it.each([null, undefined, "", "not a date"])("renders %s as the empty-date mark", (value) => {
     expect(formatShortDate(value)).toBe("—");
   });
