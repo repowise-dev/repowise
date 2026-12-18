@@ -31,10 +31,11 @@ export type {
 } from "./generated/http.js";
 
 /** Bumped when an evidence field is renamed or removed or changes meaning. */
-export const EVIDENCE_SCHEMA_VERSION = 1;
+export const EVIDENCE_SCHEMA_VERSION = 2;
 
 /** Every item a checklist carries, in order. */
 export const EVIDENCE_KINDS = [
+  "structure",
   "components_touched",
   "owners",
   "suggested_reviewers",

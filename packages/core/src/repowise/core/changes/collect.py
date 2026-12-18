@@ -76,6 +76,7 @@ def _review(
     tests: dict[str, Any] | None,
     risk: Any = None,
     health: Any = None,
+    api: Any = None,
     extensions: tuple[str, ...] = (),
     exclude_patterns: tuple[str, ...] = (),
 ) -> Any:
@@ -84,27 +85,37 @@ def _review(
         ChangeReviewEvidence,
         ChangeReviewRequest,
         ChangeReviewService,
+        ContractInputs,
     )
+    from repowise.core.changes.structure import ApiInputs
 
+    contracts = (
+        ContractInputs(api.graph, api.base_parsed, api.head_parsed)
+        if isinstance(api, ApiInputs)
+        else None
+    )
     service = ChangeReviewService(GitRevisionSource(repo_root), repo_path=repo_root)
     return service.review(
         ChangeReviewRequest(
             revspec=revspec, extensions=extensions, exclude_patterns=exclude_patterns
         ),
-        evidence=ChangeReviewEvidence(risk=risk, health=health, tests=tests),
+        evidence=ChangeReviewEvidence(risk=risk, health=health, tests=tests, contracts=contracts),
     )
 
 
-def _manifest(
-    repo_root: str,
-    revspec: str | None,
-    extensions: tuple[str, ...],
-    exclude_patterns: tuple[str, ...],
+def _pair(repo_root: str, revspec: str | None) -> Any:
+    """The change's two sides and the paths that differ, without hunks."""
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    return GitRevisionSource(repo_root, hunks=False).resolve(revspec)
+
+
+def _statuses(
+    pair: Any, extensions: tuple[str, ...], exclude_patterns: tuple[str, ...]
 ) -> dict[str, str]:
     """``{path: status}`` the review will count, read before it runs."""
-    from repowise.core.analysis.change_health.sources import GitRevisionSource, filter_changes
+    from repowise.core.analysis.change_health.sources import filter_changes
 
-    pair = GitRevisionSource(repo_root, hunks=False).resolve(revspec)
     changes = filter_changes(pair.changes, extensions=extensions, exclude_patterns=exclude_patterns)
     return {c.path: c.status for c in changes}
 
@@ -135,8 +146,10 @@ async def evidence_for_revspec(
 
     root = str(repo_root)
     ext, excl = tuple(extensions), tuple(exclude_patterns)
+    pair = None
     try:
-        statuses = await asyncio.to_thread(_manifest, root, revspec, ext, excl)
+        pair = await asyncio.to_thread(_pair, root, revspec)
+        statuses = _statuses(pair, ext, excl)
     except (ValueError, OSError) as exc:
         statuses, missing = {}, str(exc)
     else:
@@ -149,6 +162,9 @@ async def evidence_for_revspec(
             )
         except Exception as exc:
             logger.debug("evidence_tests_failed", error=str(exc))
+    api = None
+    if pair is not None and session is not None:
+        api = await _guard(_api_inputs(session, repo_id, root, pair, statuses))
     bundle = await asyncio.to_thread(
         _review,
         root,
@@ -156,8 +172,14 @@ async def evidence_for_revspec(
         tests=tests,
         risk=risk,
         health=health,
+        api=api,
         extensions=ext,
         exclude_patterns=excl,
+    )
+    structure = (
+        await _guard(_structure(session, repo_id, root, pair, bundle.manifest, api))
+        if pair is not None
+        else Unavailable(missing or "the change could not be read")
     )
     if row is not None:
         change_id = row.change_id
@@ -171,6 +193,7 @@ async def evidence_for_revspec(
             consumers=gone,
             decisions=gone,
             provenance=gone,
+            structure=structure,
         )
         index_commit = digest = None
     else:
@@ -184,6 +207,7 @@ async def evidence_for_revspec(
             shas=shas,
             row=row,
         )
+        inputs = replace(inputs, structure=structure)
         index_commit = getattr(await get_repository(session, repo_id), "head_commit", None)
     evidence = build_change_evidence(
         bundle, inputs, change_id=change_id, revspec=revspec, index_commit=index_commit
@@ -994,6 +1018,81 @@ def _change_commits(repo_root: str, revspec: str | None, row: Any) -> list[str]:
     parts = split_revspec(revspec)
     span = f"{parts[0]}..{parts[2]}" if parts else f"{revspec}^!"
     return _read(repo_root, ["rev-list", span]).split()
+
+
+async def _production(session: Any, repo_id: str, paths: Sequence[str]) -> list[str]:
+    """*paths* whose ``code_origin`` is production: stored, else read from the path."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.code_origin import origins_of
+
+    origins = origins_of(paths, await stored_origins(session, repo_id, list(paths)))
+    return [p for p in paths if origins[p] == "production"]
+
+
+async def _production_links(
+    session: Any, repo_id: str, root: str, added: list[str], manifest: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """New links between components whose two ends are production code: a test
+    importing the code it tests is not a link in the architecture."""
+    from repowise.core.changes.structure import link_rows
+
+    rows = await link_rows(session, repo_id, Path(root), added, [e.path for e in manifest])
+    kept = set(await _production(session, repo_id, sorted({p for r in rows for p in (r["from"], r["to"])})))
+    return [r for r in rows if r["from"] in kept and r["to"] in kept]
+
+
+async def _api_inputs(
+    session: Any, repo_id: str, root: str, pair: Any, statuses: dict[str, str]
+) -> Any:
+    """Both sides of the change's production code, parsed, or why not (``Unavailable``)."""
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+    from repowise.core.changes.structure import api_inputs
+
+    production = await _production(session, repo_id, sorted(statuses))
+    got = await api_inputs(session, repo_id, GitRevisionSource(root), pair, production)
+    return Unavailable(got) if isinstance(got, str) else got
+
+
+async def _structure(
+    session: Any | None, repo_id: str, root: str, pair: Any, manifest: Sequence[Any], api: Any
+) -> Any:
+    """The change's :class:`~.structure.StructureFacts`; the index facts read
+    unknown without a *session*."""
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+    from repowise.core.changes import structure as st
+
+    source = GitRevisionSource(root)
+    files = st.file_rows(manifest)
+    entries = st.touched_manifests(manifest)
+    deps, deps_reason = None, None
+    try:
+        base = pair.base_sha or None
+        head = None if pair.working_tree else pair.head_sha
+        deps = await asyncio.to_thread(st.dependency_rows, source, base, head, entries)
+    except Exception as exc:  # a manifest the parsers cannot read costs this fact only
+        deps_reason = f"could not be read: {type(exc).__name__}"
+    facts = {
+        "files": files,
+        "manifests": [e.path for e in entries],
+        "dependencies": deps,
+        "dependencies_reason": deps_reason,
+    }
+    if session is None:
+        return st.StructureFacts(**facts, links_reason=NO_INDEX, api_reason=NO_INDEX)
+    added = [r["path"] for r in files if r["status"] == "added"]
+    links = await _guard(_production_links(session, repo_id, root, added, manifest))
+    if isinstance(api, st.ApiInputs):
+        api_rows, api_reason = st.api_rows(st.api_impact(api), api), None
+    else:
+        api_rows = None
+        api_reason = api.reason if isinstance(api, Unavailable) else "not compared"
+    return st.StructureFacts(
+        **facts,
+        links=None if isinstance(links, Unavailable) else links,
+        links_reason=links.reason if isinstance(links, Unavailable) else None,
+        api=api_rows,
+        api_reason=api_reason,
+    )
 
 
 __all__ = [

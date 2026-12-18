@@ -153,11 +153,43 @@ def _print_checklist(evidence: dict) -> None:
         )
     console.print(table)
     console.print(f"[dim]generated {evidence['generated_at']}; `--refresh` rebuilds it.[/dim]")
+    structure = next((i for i in evidence["items"] if i["kind"] == "structure"), None)
+    if structure is not None and (lines := structure_lines(structure)):
+        console.print("[bold]Shape of the change[/bold]")
+        for line in lines:
+            console.print(f"  {escape(line)}")
     outcomes = next((i for i in evidence["items"] if i["kind"] == "outcomes"), None)
     if outcomes is not None and outcomes["status"] != "unknown":
         console.print("[bold]Outcomes[/bold]")
         for line in outcome_lines(outcomes):
             console.print(f"  {escape(line)}")
+
+
+def structure_lines(item: dict) -> list[str]:
+    """The structure item's rows in words: what may break first, then what it added."""
+    lines = []
+    for row in item["details"]:
+        kind = row.get("kind")
+        if kind == "api":
+            what = "removed" if row["change"] == "removed" else "signature changed"
+            why = f" ({row['reason']})" if row.get("reason") else ""
+            lines.append(f"may break: {row['symbol_id']} {what}{why}")
+    for row in item["details"]:
+        kind = row.get("kind")
+        if kind == "file":
+            moved = f" (from {row['from']})" if row.get("from") else ""
+            lines.append(f"file {row['status']}: {row['path']}{moved}")
+        elif kind == "dependency":
+            dev = " (dev)" if row.get("dev") else ""
+            lines.append(
+                f"dependency {row['change']}: {row['name']}{dev} [{row['ecosystem']}, {row['manifest']}]"
+            )
+        elif kind == "link":
+            lines.append(
+                f"new link {row['from_component']} -> {row['to_component']}:"
+                f" {row['from']} imports {row['to']}"
+            )
+    return lines
 
 
 def outcome_lines(item: dict) -> list[str]:

@@ -937,7 +937,7 @@ async def test_evidence_include_adds_the_checklist_and_nothing_else(tmp_path, mo
     assert set(asked) - set(default) == {"evidence"}
 
     evidence = asked["evidence"]
-    assert evidence["schema_version"] == 1 and evidence["revspec"] == "HEAD"
+    assert evidence["schema_version"] == 2 and evidence["revspec"] == "HEAD"
     by = {i["kind"]: i for i in evidence["items"]}
     assert list(by) == list(KINDS)
     # No index here: the index-backed items say so instead of reading as clear.
@@ -967,7 +967,7 @@ async def test_evidence_for_a_stored_change_is_its_kept_record(tmp_path, monkeyp
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
     kept = {
-        "schema_version": 1,
+        "schema_version": 2,
         "change_id": "pr-3",
         "revspec": head,
         "generated_at": "2026-10-14T00:00:00+00:00",
