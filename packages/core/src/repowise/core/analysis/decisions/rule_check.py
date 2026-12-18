@@ -52,6 +52,7 @@ from repowise.core.analysis.decisions.lifecycle import (
 from repowise.core.analysis.decisions.provenance import normalize_text
 from repowise.core.analysis.git_cat_file import cat_file_batch
 from repowise.core.analysis.git_cli import run_git
+from repowise.core.code_origin import path_origin
 from repowise.core.support_paths import DOC_EXTENSIONS
 from repowise.core.symbol_spans import symbol_at
 
@@ -173,8 +174,10 @@ def cited_literals(texts: Iterable[str]) -> set[str]:
 #: code has to hold.
 _SET_ASIDE_RE = re.compile(
     r"\b(?:instead of|rather than|not|never|no longer|nor|avoid\w*|reject\w*|"
-    r"if|unless|until|may|might|could|would|optional\w*|future|legacy|old|former\w*|dies?|gone|"
-    r"replac\w*|deprecat\w*|remov\w*|drop\w*|delet\w*|retir\w*|without|over|unlike|don't|doesn't|won't|isn't|aren't)\b",
+    r"if|unless|until|may|might|could|would|say|optional\w*|future|legacy|old|former\w*|dies?|gone|"
+    r"replac\w*|deprecat\w*|remov\w*|drop\w*|delet\w*|retir\w*|supersed\w*|collaps\w*|"
+    r"renam\w*|merg\w*|becom\w*|los[et]s?|(?:is|are|has|have|was|were) no|none|without|over|unlike|"
+    r"don't|doesn't|won't|isn't|aren't)\b",
     re.IGNORECASE,
 )
 #: A heading or lead-in line opening a list of the options a decision weighed:
@@ -217,6 +220,8 @@ def _path_anchor(span: str) -> str | None:
     if "/" not in span or span[0] in "~/" or any(c.isspace() for c in span) or _URL_RE.match(span):
         return None
     head = _PATH_STOP_RE.split(span, maxsplit=1)[0]
+    if path_origin(head + "_" if head.endswith("/") else head) in _NO_CODE_ORIGINS:  # tests, docs
+        return None
     if head.endswith("/"):
         return head if len(head.strip("./")) >= 4 else None
     return _file_name(span) if head == span else None
@@ -246,7 +251,7 @@ def _literal_anchor(lit: str) -> bool:
     """
     return (
         len(lit) >= 4
-        and not any(c.isdigit() or c.isspace() or c in "/<>():=" for c in lit)
+        and not any(c.isdigit() or c.isspace() or c in "/<>():=\u2026" for c in lit)
         and not _PATH_STOP_RE.search(lit)
         and not _TEMPLATE_RE.search(lit)
         and not _IDENT_FULL.fullmatch(lit.removesuffix("()"))
@@ -880,7 +885,7 @@ def _a_tracked_path(anchor: str, tracked: list[str]) -> bool:
 def unbuilt_rules(
     repo_path: Path | str,
     claims: Mapping[str, RuleClaim],
-    holds_code: Callable[[str], bool],
+    origin_of: Callable[[str], str],
     *,
     head: str = "HEAD",
 ) -> dict[str, RuleCheck] | None:
@@ -888,11 +893,12 @@ def unbuilt_rules(
 
     A rule in force describes code. When at least :data:`UNBUILT_MIN` of the
     paths, names and literals its own text states (see :func:`built_anchors`)
-    are in no file *holds_code* accepts at *head*, and no path the repository
-    tracks holds a path it names, the code it describes is not there: never
-    written, written on a branch that never merged, or since taken out. The
-    caller's *holds_code* turns away tests, docs and data, so a spec or the
-    record's own ADR cannot hold the code up.
+    are in no code file at *head*, and no path the repository tracks holds a
+    path it names, the code it describes is not there: never written, written
+    on a branch that never merged, or since taken out. *origin_of* gives a
+    path's ``code_origin`` (``docs_example`` for a prose document): docs and
+    data never hold code, so the record's own ADR cannot hold it up. A name
+    only a test holds counts neither way, since decisions name their tests.
 
     Claims the check clears are absent from the result; None when git cannot
     answer, so a caller never reads a failed read as code that landed. One blob read of the claims' files, then one ``ls-tree``
@@ -905,10 +911,11 @@ def unbuilt_rules(
     if _partial_clone(repo):  # a tree-wide grep there fetches every missing blob
         return None
     head_sha = _rev_parse(repo, head)
+    holds_code = _code_reader(origin_of)
     wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
     if wanted is None:
         return None
-    absent = _absent(repo, head_sha, wanted, holds_code)
+    absent = _absent(repo, head_sha, wanted, origin_of)
     if absent is None:
         return None
     out: dict[str, RuleCheck] = {}
@@ -921,16 +928,30 @@ def unbuilt_rules(
 
 
 def _absent(
-    repo: str, head: str, wanted: dict[str, set[str]], holds_code: Callable[[str], bool]
+    repo: str, head: str, wanted: dict[str, set[str]], origin_of: Callable[[str], str]
 ) -> set[str] | None:
-    """The anchors of *wanted* no code file at *head* holds; None if git failed."""
+    """The anchors of *wanted* no code or test file at *head* holds; None if git failed."""
     anchors = {a for names in wanted.values() for a in names}
-    absent = _absent_from_tree(repo, head, anchors, holds_code) if anchors else set()
+    absent = _absent_from_tree(repo, head, anchors, origin_of) if anchors else set()
     if absent is None:
         return None
     # Only names that would decide a verdict are asked again, alone.
     deciding = set().union(*(n & absent for n in wanted.values() if len(n & absent) >= UNBUILT_MIN))
-    return _confirm_absent(repo, head, deciding, holds_code)
+    return _confirm_absent(repo, head, deciding, origin_of)
+
+
+#: Origins whose files never hold a decision's code.
+_NO_CODE_ORIGINS = frozenset({"test", "docs_example", "data"})
+
+
+def _code_reader(origin_of: Callable[[str], str]) -> Callable[[str], bool]:
+    return lambda path: origin_of(path) not in _NO_CODE_ORIGINS
+
+
+def _held(path: str, origin_of: Callable[[str], str]) -> bool:
+    """Whether a match in *path* keeps a name from counting as missing: code, or a test."""
+    origin = origin_of(path)
+    return origin == "test" or origin not in _NO_CODE_ORIGINS
 
 
 def _partial_clone(repo: str) -> bool:
@@ -953,14 +974,15 @@ def _partial_clone(repo: str) -> bool:
 
 
 def _absent_from_tree(
-    repo: str, head: str, anchors: set[str], holds_code: Callable[[str], bool]
+    repo: str, head: str, anchors: set[str], origin_of: Callable[[str], str]
 ) -> set[str] | None:
-    """Which *anchors* no code file at *head* holds and no tracked path is; None if git failed."""
+    """Which *anchors* no code or test file at *head* holds and no tracked path is; None if git failed."""
     tracked = _tracked(repo, head)
     found = _found_in(repo, head, sorted(anchors)) if tracked is not None else None
     if found is None:
         return None
-    present = {anchor for path, anchor in found if holds_code(path)}
+    holds_code = _code_reader(origin_of)
+    present = {anchor for path, anchor in found if _held(path, origin_of)}
     # A folder counts wherever it is; a file only as code (not ``tests/src/x.py``).
     code_files = [p for p in tracked if holds_code(p)]
     return {
@@ -969,7 +991,7 @@ def _absent_from_tree(
 
 
 def _confirm_absent(
-    repo: str, head: str, absent: set[str], holds_code: Callable[[str], bool]
+    repo: str, head: str, absent: set[str], origin_of: Callable[[str], str]
 ) -> set[str] | None:
     """*absent* less any anchor a grep of its own finds.
 
@@ -983,7 +1005,7 @@ def _confirm_absent(
         if shown.returncode > 1:
             return None
         paths = (spec.split(":", 1)[-1] for spec in shown.stdout.split("\0") if spec.strip())
-        if not any(holds_code(p) for p in paths):
+        if not any(_held(p, origin_of) for p in paths):
             out.add(anchor)
     return out
 

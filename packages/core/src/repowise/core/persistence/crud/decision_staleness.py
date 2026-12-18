@@ -397,7 +397,7 @@ async def _unbuilt_verdicts(
         )
         for d in read
     }
-    unbuilt = unbuilt_rules(repo_path, claims, await _code_file_test(session, repository_id))
+    unbuilt = unbuilt_rules(repo_path, claims, await _origin_reader(session, repository_id))
     if unbuilt is None:  # git could not answer: every stored reading stands
         return {}
     # A stored reading the check no longer makes, and no other verdict replaced.
@@ -440,26 +440,23 @@ def _drifted_elsewhere(
     return verdict == RULE_DRIFTED and not (basis or "").startswith(unbuilt)
 
 
-async def _code_file_test(session: AsyncSession, repository_id: str) -> Callable[[str], bool]:
-    """Whether a path can hold a decision's code: the origins :data:`_NOT_RULE_ORIGINS`
-    turns away never do, nor does a prose document.
-
-    Build and CI files count: a decision about how the project ships lives there.
-    """
+async def _origin_reader(session: AsyncSession, repository_id: str) -> Callable[[str], str]:
+    """Each path's stored ``code_origin`` (``path_origin`` for a file the store has
+    not scored), with a prose document read as ``docs_example``."""
     from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.code_origin import path_origin
     from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 
+    stored = await stored_origins(session, repository_id, None)
     # ``.txt`` is prose and build input alike (``CMakeLists.txt``, ``requirements.txt``).
     prose = DOC_EXTENSIONS - {".txt"}
 
-    stored = await stored_origins(session, repository_id, None)
+    def origin_of(path: str) -> str:
+        if classification_token(path) in prose:
+            return "docs_example"
+        return stored.get(path) or path_origin(path)
 
-    def holds_code(path: str) -> bool:
-        origin = stored.get(path) or path_origin(path)
-        return origin not in _NOT_RULE_ORIGINS and classification_token(path) not in prose
-
-    return holds_code
+    return origin_of
 
 
 def _rescore_staleness(

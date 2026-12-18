@@ -64,8 +64,11 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def _production(path: str) -> bool:
-    return path.startswith("src/")
+def _production(path: str) -> str:
+    """``code_origin`` by folder, as the store would give it."""
+    if path.startswith("tests/"):
+        return "test"
+    return "production" if path.startswith("src/") or path.startswith(".app/") else "docs_example"
 
 
 def _verdict(repo: Path, text: str = _LOCK_ADR, set_aside: tuple[str, ...] = ()):
@@ -87,10 +90,16 @@ def test_a_rule_whose_code_never_landed_reads_drifted_naming_what_is_missing(rep
     )
 
 
-def test_tests_and_the_record_s_own_document_do_not_hold_the_code_up(repo: Path) -> None:
-    _commit(repo, {"tests/lock.test.ts": "open(p, O_EXCL); pruneStale(); '.app/locks/'\n"})
-
+def test_the_record_s_own_document_does_not_hold_the_code_up(repo: Path) -> None:
+    # The ADR in docs/ names every anchor, and the verdict stands.
     assert _verdict(repo)[0] == "drifted"
+
+
+def test_a_name_only_a_test_holds_counts_neither_way(repo: Path) -> None:
+    """Decisions name their tests; a test holding a name is no sign the code is missing."""
+    _commit(repo, {"tests/lock.test.ts": "open(p, O_EXCL); pruneStale();\n"})
+
+    assert _verdict(repo) is None  # only .app/locks/ is left missing
 
 
 def test_the_code_landing_anywhere_in_production_clears_it(repo: Path) -> None:
