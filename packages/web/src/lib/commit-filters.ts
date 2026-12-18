@@ -145,7 +145,9 @@ export function commitFiltersQuery(current: URLSearchParams, patch: Partial<Hist
 export function widenEmptyDefault(
   sp: Params,
   windowTotal: number,
-  repoTotal: number,
+  /** Undefined when the repo-wide count did not load: widen anyway, since
+   *  all time is never emptier than the month. */
+  repoTotal: number | undefined,
 ): string | null {
   const picked = one(sp.window);
   if ((picked && (WINDOWS as readonly string[]).includes(picked)) || windowTotal > 0 || repoTotal === 0) return null;
@@ -153,9 +155,12 @@ export function widenEmptyDefault(
   // that filter's answer, and a click on it must not move the window.
   const f = parseCommitFilters(sp);
   if (f.impact !== "all" || f.hotspots || f.author || f.area) return null;
+  // One value per key, the one `parseCommitFilters` read above, so the
+  // redirect carries the filters the check saw.
   const current = new URLSearchParams();
   for (const [k, v] of Object.entries(sp)) {
-    for (const item of Array.isArray(v) ? v : v === undefined ? [] : [v]) current.append(k, item);
+    const first = Array.isArray(v) ? v[0] : v;
+    if (first !== undefined) current.set(k, first);
   }
   return commitFiltersQuery(current, { window: "all" });
 }

@@ -97,7 +97,7 @@ export async function CommitsView({
   // empty month under "No matches". The whole history is the useful default
   // there, and the URL says so, so every filter after it keeps it.
   const widened = firstPage
-    ? widenEmptyDefault(searchParams, firstPage.total, stats?.total_commits ?? recent?.total ?? 0)
+    ? widenEmptyDefault(searchParams, firstPage.total, stats?.total_commits ?? recent?.total)
     : null;
   if (widened !== null) redirect(`${base}/commits?${widened}`);
 

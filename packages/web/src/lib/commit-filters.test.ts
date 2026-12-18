@@ -86,6 +86,10 @@ describe("commit filters", () => {
     expect(widenEmptyDefault({}, 2, 3)).toBeNull();
     // No commits at all: the page's own empty state says why.
     expect(widenEmptyDefault({}, 0, 0)).toBeNull();
+    // Repo total unknown (stats failed): widen, all time is never emptier.
+    expect(widenEmptyDefault({}, 0, undefined)).toBe("window=all");
+    // A repeated parameter carries the value the check read.
+    expect(widenEmptyDefault({ commit: ["abc", "def"] }, 0, 3)).toBe("commit=abc&window=all");
   });
 
   it("reads the whole history as not narrowed", () => {
