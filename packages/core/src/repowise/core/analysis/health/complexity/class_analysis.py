@@ -40,7 +40,7 @@ from .ast_utils import (
     self_member_name,
 )
 from .languages import LanguageNodeMap, get_language_map
-from .models import ClassComplexity, CohesionGroup, FunctionComplexity
+from .models import ClassComplexity, CohesionGroup, FunctionComplexity, MemberUse
 from .nloc import CodeLineIndex
 from .signature import is_trait_impl
 
@@ -234,7 +234,16 @@ def clear_split_partials(
         if cls.partial:
             counts[cls.name] = counts.get(cls.name, 0) + 1
     return [
-        replace(cls, lcom4=1, field_count=0, components=[], tcc=1.0)
+        replace(
+            cls,
+            lcom4=1,
+            field_count=0,
+            components=[],
+            tcc=1.0,
+            # What a split by responsibility reads, as an unscored class keeps it.
+            member_use=(),
+            fixed_fields=frozenset(),
+        )
         if cls.partial
         and (split_names is None or cls.name in split_names or counts[cls.name] > 1)
         else cls
@@ -1080,12 +1089,14 @@ def _class_complexity(
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
     refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
-    if contract_impl or generated:
-        lcom4, field_count, components, tcc = 1, 0, [], 1.0
-    else:
+    scored = not (contract_impl or generated)
+    constructors = _constructor_indices(body.methods, method_fcs, lmap) if scored else frozenset()
+    if scored:
         lcom4, field_count, components, tcc = _compute_lcom4(
-            body.methods, method_fcs, lmap, refs, _constructor_indices(body.methods, method_fcs, lmap)
+            body.methods, method_fcs, lmap, refs, constructors
         )
+    else:
+        lcom4, field_count, components, tcc = 1, 0, [], 1.0
     return ClassComplexity(
         name=cname,
         start_line=class_node.start_point[0] + 1,
@@ -1102,8 +1113,169 @@ def _class_complexity(
         field_readers=_field_readers(method_fcs, refs),
         kind=class_node.type,
         extends_class=lmap.extends_class is not None and lmap.extends_class(class_node),
+        nested=_is_nested(class_node, lmap),
+        member_use=_member_use(method_fcs, refs, constructors) if scored else (),
+        fixed_fields=_fixed_fields(body, lmap) if scored else frozenset(),
+        self_bound=_self_bound(body, method_fcs, lmap),
+        pinned_methods=frozenset(
+            fc.name
+            for node, fc in zip(body.methods, method_fcs, strict=True)
+            if _is_pinned(node, fc.name)
+        ),
         partial=partial,
     )
+
+
+#: A class this small is never split by responsibility, so its per-method
+#: member use is not kept (it is pickled with every walk).
+MEMBER_USE_MIN_METHODS = 10
+
+#: Modifiers that fix a field once the object is built.
+_FIXED_WORDS = frozenset({"final", "readonly", "val"})
+#: Accessor nodes that make a declared property computed, not stored.
+_ACCESSOR_TYPES = frozenset({"getter", "setter", "accessor_list", "property_delegate"})
+
+
+def _member_use(
+    method_fcs: list[FunctionComplexity], refs: _MemberRefs, constructors: frozenset[int]
+) -> tuple[MemberUse, ...]:
+    """Each method's fields and sibling calls, for a class big enough to
+    split. A constructor sets every injected field, so it is left out, as
+    LCOM4 leaves it out."""
+    if len(method_fcs) < MEMBER_USE_MIN_METHODS:
+        return ()
+    members = {fc.name for fc in method_fcs} | refs.call_targets
+    # A call to a member the class does not declare (inherited, or the outer
+    # class's) stays a call, so a group making one is not free to leave.
+    calls = {fc.name for i, fc in enumerate(method_fcs) if i not in constructors}
+    calls |= refs.call_targets - {fc.name for fc in method_fcs}
+    return tuple(
+        MemberUse(fc.name, frozenset(used - members), frozenset(used & calls - {fc.name}))
+        for i, (fc, used) in enumerate(zip(method_fcs, refs.per_method, strict=True))
+        if i not in constructors
+    )
+
+
+def _self_bound(
+    body: _ClassBody, method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[str]:
+    """Names of the methods that name one of the class's static fields or use
+    ``this`` / ``self`` as a value (``ClassComplexity.self_bound``)."""
+    statics: set[str] = set()
+    for decl in body.field_decls:
+        if _decl_words(decl) & _STATIC_WORDS:
+            for target in _declaration_targets(decl, lmap):
+                name, is_function = _unwrap_name(target, lmap)
+                if name is not None and not is_function:
+                    statics.add(_text(name))
+    bound_methods = set()
+    for node, fc in zip(body.methods, method_fcs, strict=True):
+        refs, bound = _body_names(node, lmap)
+        if (refs - bound) & statics or _passes_self(node, lmap):
+            bound_methods.add(fc.name)
+    return frozenset(bound_methods)
+
+
+def _passes_self(method_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether the body uses the receiver as a value, not to reach a member
+    (``register(this)``, ``list.indexOf(this)``, ``return self``)."""
+    for node, in_signature in _body_nodes(method_node, lmap):
+        if in_signature or _text(node) not in lmap.self_identifiers or node.child_count:
+            continue
+        parent = node.parent
+        # A Python ``self`` parameter declares the receiver; it does not use it.
+        if parent is None or parent.type in lmap.member_access_kinds or "parameter" in parent.type:
+            continue
+        return True
+    return False
+
+
+def _fixed_fields(body: _ClassBody, lmap: LanguageNodeMap) -> frozenset[str]:
+    """Instance fields declared ``final`` / ``readonly`` / ``val``. A Kotlin
+    ``val`` with a getter or a ``by`` delegate is computed on each read, so it
+    is not fixed."""
+    fixed: set[str] = set()
+    for decl in body.field_decls:
+        if _decl_words(decl) & _FIXED_WORDS and not any(
+            c.type in _ACCESSOR_TYPES for c in decl.children
+        ):
+            fixed.update(_declared_members(decl, lmap)[0])
+    return frozenset(fixed)
+
+
+def _is_nested(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether *class_node* is declared inside another class."""
+    parent = class_node.parent
+    while parent is not None:
+        if parent.type in lmap.class_kinds:
+            return True
+        parent = parent.parent
+    return False
+
+
+#: Modifiers that tie a method to its class's type hierarchy or monitor.
+_PINNING_WORDS = frozenset(
+    {"override", "virtual", "abstract", "open", "@Override", "synchronized"}
+)
+#: Annotation, attribute and decorator nodes across the grammars.
+_ANNOTATION_TYPES = frozenset({"annotation", "marker_annotation", "attribute", "decorator"})
+#: Annotations that describe a method without binding it to a framework.
+_NEUTRAL_ANNOTATIONS = frozenset(
+    {
+        "deprecated", "obsolete", "suppresswarnings", "suppressmessage",
+        "safevarargs", "nullable", "nonnull", "notnull", "checkfornull", "nonnullapi",
+        "property", "cached_property", "staticmethod", "classmethod",
+        "functools.cached_property", "pure", "testvisible", "inline", "jvmstatic",
+        "mustbeinvokedbyoverriders", "contract",
+    }
+)
+
+
+def _annotation_names(method_node: Node) -> list[str]:
+    """Lowercased names of the annotations, attributes and decorators on a
+    method: its own children, its modifier list, a Python
+    ``decorated_definition`` around it, and the TypeScript decorators the
+    class body lists just before it."""
+    holders = [method_node]
+    if method_node.parent is not None and method_node.parent.type == "decorated_definition":
+        holders.append(method_node.parent)
+    stack = [c for h in holders for c in h.children]
+    sibling = method_node.prev_named_sibling
+    while sibling is not None and sibling.type == "decorator":
+        stack.append(sibling)
+        sibling = sibling.prev_named_sibling
+    names: list[str] = []
+    while stack:
+        node = stack.pop()
+        if node.type in _ANNOTATION_TYPES:
+            names.extend(_annotation_name(node))
+        elif "modifier" in node.type or node.type == "attribute_list":
+            stack.extend(node.children)
+    return names
+
+
+def _annotation_name(node: Node) -> list[str]:
+    """``[name]`` of one annotation node, lowercased and unqualified."""
+    name = node.child_by_field_name("name")
+    match = re.match(r"[@\[\s]*([\w.]+)", _text(name) if name is not None else _text(node))
+    return [match.group(1).rsplit(".", 1)[-1].lower()] if match else []
+
+
+#: Methods a language calls by protocol: Python dunders, JavaScript hooks.
+_PROTOCOL_NAME = re.compile(r"^__\w+__$|^(?:toString|toJSON|valueOf)$")
+
+
+def _is_pinned(method_node: Node, name: str) -> bool:
+    """Whether a method is bound to its class (``ClassComplexity.pinned_methods``)."""
+    if _decl_words(method_node) & _PINNING_WORDS or _is_override(method_node):
+        return True
+    # ``len(obj)`` and ``String(x)`` find these on the class; a JavaScript
+    # ``get`` / ``set`` accessor is read as a property of it.
+    if _PROTOCOL_NAME.match(name) and name != "__init__":
+        return True
+    if any(c.type in ("get", "set") for c in method_node.children):
+        return True
+    return any(n not in _NEUTRAL_ANNOTATIONS for n in _annotation_names(method_node))
 
 
 def _collect_classes(
