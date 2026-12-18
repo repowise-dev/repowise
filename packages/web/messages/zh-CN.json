@@ -2461,7 +2461,7 @@
       "trend": "自上次索引以来，代码健康度有什么变化？"
     },
     "identity": {
-      "lines": "{lines} 行",
+      "lines": "{lines} 行代码",
       "synced": "{when}同步",
       "localOnly": "仅本地"
     },

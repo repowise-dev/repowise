@@ -857,6 +857,7 @@ risk and test-quality smells. Guide: [`docs/layers/CODE_HEALTH.md`](../layers/CO
 | `--verbose`, `-v` | Pipeline debug logs. | off |
 
 - By default it reads what `init` / `update` stored and writes nothing. `repowise status` shows `Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: <path>)`.
+- History markers (change entropy, co-change scatter, code age volatility, prior defects, many authors, hidden coupling and the rest read from git) are never rows in the findings list: the table counts them in its total and names them on one `History context` line (with `--file` or `--module`, by row), and JSON lists them under `history_context`, beside `findings`. MCP `get_health` and the web findings list hold them the same way.
 - With no runtime evidence stored, the report ends with a line pointing at `repowise evidence setup`. With evidence that ranks no function, a `Measured (ranks no function, status <status>)` block says why and what to run (JSON `measured_costs`: `{status, note, command}`).
 - Languages in preview for a layer get a dim line with the measured precision (refactoring, performance and dead code on Java, C#, C, C++, and dead code on Kotlin and Swift).
 

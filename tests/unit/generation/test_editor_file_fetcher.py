@@ -745,7 +745,9 @@ async def test_code_health_names_production_files_only(session, repo, tmp_path):
                 "line_start": 1,
                 "line_end": 130,
                 "details": {
-                    "ccn": 30,
+                    # Past CCN 40, so the item is due: the agent files list the
+                    # queue, never the backlog.
+                    "ccn": 45,
                     "nloc": 120,
                     "max_nesting": 4,
                     "deepest_block": {"start": 40, "end": 52},
@@ -762,7 +764,36 @@ async def test_code_health_names_production_files_only(session, repo, tmp_path):
 
     assert data.code_health.worst_path == "src/a.py"
     assert [f["where"] for f in data.code_health.fix_first] == ["src/a.py:1"]
-    assert data.code_health.fix_first[0]["title"] == "Reduce the branching in f"
+    assert data.code_health.fix_first[0]["title"] == "Break up f (CCN 45, 120 lines)"
+
+
+@pytest.mark.asyncio
+async def test_agent_files_leave_the_fix_first_backlog_out(session, repo, tmp_path):
+    """A later item is backlog: the agent files list only the due queue."""
+    from repowise.core.persistence.crud import save_health_findings
+
+    await _add_metric(session, repo.id, "src/a.py", 4.0)
+    await save_health_findings(
+        session,
+        repo.id,
+        [
+            {
+                "file_path": "src/a.py",
+                "biomarker_type": "complex_method",
+                "severity": "high",
+                "function_name": "f",
+                "line_start": 1,
+                "line_end": 130,
+                # Past the bar but under CCN 40, 200 lines and nesting 6: later.
+                "details": {"ccn": 30, "nloc": 120, "max_nesting": 4},
+                "health_impact": 2.0,
+                "reason": "complex method",
+            }
+        ],
+    )
+
+    fetcher = EditorFileDataFetcher(session, repo.id, tmp_path, sections=["+fix_first"])
+    assert (await fetcher.fetch()).code_health.fix_first == []
 
 
 # ---------------------------------------------------------------------------

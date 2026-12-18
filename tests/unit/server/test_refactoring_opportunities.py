@@ -366,7 +366,8 @@ async def test_every_surface_reports_the_same_counts(client, app):
 @pytest.mark.asyncio
 async def test_an_unjudged_store_lists_what_fix_first_takes_live(client, app):
     """A store whose rows carry no verdict yet (an older store, or a judging
-    write that did not run) still lists Fix first's plans, counted not judged."""
+    write that did not run) still lists Fix first's plans, and its counts say
+    what the list shows: the lede's eligible count is the board's total."""
     from sqlalchemy import update
 
     from repowise.core.persistence.models import RefactoringOpportunity
@@ -381,7 +382,11 @@ async def test_an_unjudged_store_lists_what_fix_first_takes_live(client, app):
     body = (await client.get(f"/api/repos/{repo_id}/refactoring/opportunities")).json()
     assert sorted(i["file_path"] for i in body["items"]) == ["pkg/a.py", "pkg/b.py"]
     assert body["hidden"] == {"total": 2, "by_reason": {"not_judged": 2}}
-    assert body["counts"]["excluded"] == {"not_judged": 4}
+    assert body["counts"]["eligible"] == body["total"] == 2
+    assert body["counts"]["excluded"] == {"not_judged": 2}
+    # Every other plan count reads the same shared count.
+    overview = (await client.get(f"/api/repos/{repo_id}/health/overview")).json()
+    assert {**overview["queue_counts"]["plans"], "shown": 2} == body["counts"]
 
 
 @pytest.mark.asyncio
@@ -640,7 +645,22 @@ async def test_a_files_opportunities_are_one_indexed_lookup(client, app, test_en
 
 
 @pytest.mark.asyncio
-async def test_bare_get_health_leads_with_fix_first_and_links_the_opportunity(client, app):
+async def test_bare_get_health_leads_with_fix_first_and_links_the_opportunity(
+    client, app, monkeypatch
+):
+    from dataclasses import replace
+
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    # The seeded plans are small, so core tiers them ``later``: backlog, never
+    # the lead. Read as due, the lead links its opportunity.
+    async def due(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        return replace(queue, items=tuple(replace(i, tier="next") for i in queue.items))
+
+    monkeypatch.setattr(loading, "load_fix_first", due)
     repo_id = await _seed(client, app, files=12)
     get_health = await _mcp(app)
     result = await get_health()
