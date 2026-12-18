@@ -470,8 +470,33 @@ _C_SCALARS = frozenset(
     }
 )
 
+#: Python bases that add no members a method could use by ``self``.
+_PY_MEMBERLESS_BASES = frozenset({"object", "ABC", "Protocol", "Generic", "NamedTuple", "TypedDict"})
+
+
+def _python_extends_class(node: Node) -> bool:
+    """Python: a base in the ``class A(B)`` list other than ``object``, an ABC
+    marker or a typing form (``metaclass=`` and other keywords do not count)."""
+    bases = node.child_by_field_name("superclasses")
+    if bases is None:
+        return False
+    for base in bases.named_children:
+        if base.type == "keyword_argument":
+            continue
+        name = base.text.decode("utf-8", "replace").split("[", 1)[0].rsplit(".", 1)[-1]
+        if name not in _PY_MEMBERLESS_BASES:
+            return True
+    return False
+
+
+def _cpp_extends_class(node: Node) -> bool:
+    """C++: a ``base_class_clause`` (``class A : public B``)."""
+    return any(c.type == "base_class_clause" for c in node.children)
+
+
 _PY = LanguageNodeMap(
     ctor_names=frozenset({"__init__"}),
+    extends_class=_python_extends_class,
     # Click and Typer (``@cli.command()``, ``@click.option(...)``): the
     # parameters mirror the command's CLI options.
     fixed_signature_markers=frozenset({"override", "command", "group", "option", "argument"}),
@@ -1101,6 +1126,7 @@ _DART = LanguageNodeMap(
 
 _CPP = LanguageNodeMap(
     misread_scope=misread_scope_keyword,
+    extends_class=_cpp_extends_class,
     fixed_signature_markers=frozenset({"override", "final"}),
     fixed_abi_kinds=frozenset({"linkage_specification"}),
     scalar_type_names=_C_SCALARS
