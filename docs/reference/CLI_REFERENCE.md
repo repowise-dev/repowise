@@ -549,7 +549,9 @@ repowise next --horizon quarter --all
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
 `repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
-`done`, `ack`, `false-positive` or `snooze`.
+`done`, `ack`, `false-positive` or `snooze`. An `fl_` id is scoped to its repository,
+so two repositories never share one. An id from a report written before ids were
+scoped (schema 1) still finds its item, and an answer recorded under it still holds.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done

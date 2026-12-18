@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .model import Item, parse_dead_code_ref
+from .model import Item, parse_dead_code_ref, scoped_item_id
 
 #: What a person can answer.
 MARK_STATUSES: tuple[str, ...] = ("done", "ack", "false_positive", "snooze")
@@ -129,6 +129,8 @@ async def find_item(
     members); the stored one answers for an item the index no longer lists.
     A remediation unit id (``ru_``) resolves to the sold unit, as an item over
     the same rows (:func:`repowise.core.report.remediation.units.find_unit_item`).
+    An id from a report before ids were scoped to their repository finds the
+    item it named (:func:`.model.scoped_item_id`).
     """
     if item_id.startswith("ru_"):
         from repowise.core.report.remediation.units import find_unit_item
@@ -138,11 +140,12 @@ async def find_item(
     from .context import load_context
     from .store import load_report
 
-    stored = await load_report(session, repository_id)
-    was = stored.item(item_id) if stored is not None else None
     ctx = await load_context(session, repository_id, repo_root)
+    wanted = {item_id, scoped_item_id(item_id, ctx.repository)}
+    stored = await load_report(session, repository_id)
+    was = next((i for i in stored.items() if i.id in wanted), None) if stored else None
     collected, _ = await collect_sections(ctx, {was.section} if was is not None else None)
-    now = next((i for c in collected.values() for i in c.items if i.id == item_id), None)
+    now = next((i for c in collected.values() for i in c.items if i.id in wanted), None)
     return now or was
 
 
@@ -295,6 +298,50 @@ async def _write(
     return ",".join(dict.fromkeys(stores))
 
 
+async def _adopt_unscoped(
+    session: Any, repository_id: str, item_id: str, repo_root: Any | None
+) -> None:
+    """Move an answer kept under the item's unscoped id to *item_id*.
+
+    Answers written before ids were scoped to their repository sit under the
+    unscoped id. Read through :func:`_scoped_answers` they still hold; a new
+    answer first moves the old one here, so clearing or replacing it (a later
+    answer ends a snooze) reaches it. An answer already under *item_id* wins.
+    """
+    from sqlalchemy import delete, select, update
+
+    from repowise.core.persistence.models import ActionState
+
+    from .context import repository_name
+
+    name = await repository_name(session, repository_id, repo_root)
+    mine = ActionState.repository_id == repository_id
+    keys = (await session.execute(select(ActionState.action_id).where(mine))).scalars()
+    old = [
+        k
+        for k in keys
+        if k.startswith("fl_") and k != item_id and scoped_item_id(k, name) == item_id
+    ]
+    if not old:
+        return
+    held = select(ActionState.action_id).where(mine, ActionState.action_id == item_id)
+    if await session.scalar(held):
+        await session.execute(delete(ActionState).where(mine, ActionState.action_id.in_(old)))
+        return
+    await session.execute(
+        update(ActionState).where(mine, ActionState.action_id == old[0]).values(action_id=item_id)
+    )
+
+
+def _scoped_answers(actions: Mapping[str, Any], repository: str) -> dict[str, Any]:
+    """*actions* with every answer kept under an unscoped ``fl_`` id also under
+    its scoped id (:func:`.model.scoped_item_id`); one under the scoped id wins."""
+    scoped = {
+        scoped_item_id(k, repository): v for k, v in actions.items() if k.startswith("fl_")
+    }
+    return {**scoped, **actions}
+
+
 def _reads_as(item: Item, status: str) -> str:
     """What *item* reads as once *status* is written."""
     if status == "snooze":
@@ -346,6 +393,7 @@ async def mark_item(
         )
     if item.section == "security" and status == "false_positive":
         raise MarkError("security_use_ignore", SECURITY_IGNORE)
+    await _adopt_unscoped(session, repository_id, item.id, repo_root)
     store = await _write(session, repository_id, item, status, reason, until)
     await session.flush()
     return {
@@ -458,6 +506,8 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
         RefactoringSuggestion,
     )
 
+    from .context import repository_name
+
     refs: dict[str, set[str]] = {}
     for item in items:
         for m in item.members:
@@ -485,7 +535,10 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
             plans[public_id if public_id in chunk else row_id] = (status, reason, note)
     hf = HealthFinding
     return _Stored(
-        actions=await get_action_states(session, repo_id),
+        actions=_scoped_answers(
+            await get_action_states(session, repo_id),
+            await repository_name(session, repo_id, None),
+        ),
         dead_code=dead,
         health=await _grouped(
             session, hf.status, hf.status_note, hf.public_id, refs.get("health_finding", set()),

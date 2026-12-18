@@ -263,6 +263,43 @@ async def test_an_item_no_store_holds_keeps_its_answer_under_its_id(async_sessio
     assert await _status(async_session, rid, moved) == ("open", None)
 
 
+async def _unscoped_snooze(session, rid: str, item: Item) -> str:
+    """Snooze *item* under the id a report before scoped ids showed; that id."""
+    from repowise.core.persistence.crud.analysis.actions import set_action_state
+
+    old = item_id(item.section, item.rule, item.locations[0].path, ",".join(
+        loc.path for loc in item.locations
+    ))
+    await set_action_state(
+        session, rid, old, state="snoozed", fingerprint=item.fingerprint,
+        until=datetime.now(UTC) + timedelta(days=3),
+    )
+    await session.commit()
+    return old
+
+
+async def test_ids_are_scoped_to_the_repository_and_an_unscoped_answer_holds(
+    async_session,
+) -> None:
+    from repowise.core.persistence.models import Repository
+    from repowise.core.report.first_look.model import scoped_item_id
+
+    rid, report = await _report(async_session)
+    cycle = _one(report, "hygiene", "import_cycle")
+    name = (await async_session.get(Repository, rid)).name
+    old = await _unscoped_snooze(async_session, rid, cycle)
+    assert cycle.id == scoped_item_id(old, name) != old
+    # The answer kept under the unscoped id reads as the item's.
+    assert (await _status(async_session, rid, cycle))[0] == "snoozed"
+    # The unscoped id still finds the item, and a new answer moves the old one.
+    out = await mark_item(async_session, rid, old, "done")
+    await async_session.commit()
+    assert out["id"] == cycle.id
+    states = await get_action_states(async_session, rid)
+    assert old not in states and states[cycle.id].state == "done"
+    assert await _status(async_session, rid, cycle) == ("done", None)
+
+
 async def test_a_finding_snooze_is_the_items_own_until_the_next_answer(async_session) -> None:
     rid, report = await _report(async_session)
     cause = _one(report, "performance", "io_in_loop")
@@ -397,3 +434,26 @@ async def test_a_writer_without_a_reason_keeps_it_for_the_same_status_only(async
     assert (await get_action_states(async_session, rid))["act_1"].note == "later"
     await set_action_state(async_session, rid, "act_1", state="done")
     assert (await get_action_states(async_session, rid))["act_1"].note is None
+
+
+async def test_a_schema_1_report_reads_with_scoped_ids(async_session) -> None:
+    from repowise.core.report.first_look.model import scoped_item_id
+
+    _, report = await _report(async_session)
+    doc = report.to_json()
+    old = {i["id"]: f"fl_{n:012x}" for n, i in enumerate(
+        i for s in doc["sections"] for i in s["items"]
+    )}
+    doc["schema_version"] = doc["stamp"]["schema_version"] = 1
+    for section in doc["sections"]:
+        for item in section["items"]:
+            item["id"] = old[item["id"]]
+    doc["top"] = [old[t] for t in doc["top"]]
+    doc["prose"] = {"items": {old[k]: "kept" for k in list(old)[:1]}}
+
+    read = FirstLookReport.from_json(doc)
+    name = report.repo["name"]
+    assert [i.id for i in read.items()] == [scoped_item_id(o, name) for o in old.values()]
+    assert list(read.top) == [scoped_item_id(old[t], name) for t in report.top]
+    assert read.prose["items"] == {scoped_item_id(next(iter(old.values())), name): "kept"}
+    assert read.stamp.schema_version == 2

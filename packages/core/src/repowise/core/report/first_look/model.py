@@ -25,7 +25,9 @@ from repowise.core.analysis.actions.model import DETAILS_CAP
 from repowise.core.registry.plugins import SeamRegistry
 
 #: Bumped when the document's shape changes; a reader refuses a newer one.
-SCHEMA_VERSION = 1
+#: 2: item ids are scoped to their repository (:func:`scoped_item_id`); a
+#: version 1 document is read with its ids scoped on load.
+SCHEMA_VERSION = 2
 
 #: Fixed section order (the order a person reads the report in).
 SECTIONS: tuple[str, ...] = (
@@ -115,9 +117,29 @@ def source_layer(section: str) -> str:
 def item_id(section: str, rule: str, path: str, symbol: str | None = None) -> str:
     """``fl_`` + 12 hex of ``section:rule:path:symbol``: the ``action_id`` scheme.
 
-    No line goes in, so an item keeps its id when its code moves.
+    No line goes in, so an item keeps its id when its code moves. This id is
+    the same in every repository; :func:`.collect.collect_sections` scopes each
+    item's to its repository (:func:`scoped_item_id`) before anyone sees it.
     """
     key = f"{section}:{rule}:{path}:{symbol or ''}"
+    return _fl(key)
+
+
+def scoped_item_id(unscoped: str, repository: str) -> str:
+    """*unscoped* (an :func:`item_id`) as the id the report shows for *repository*.
+
+    ``fl_`` + 12 hex of ``<repository identity>:<unscoped>``, so two
+    repositories never share an id (the bus-factor item is one in each). The
+    unscoped id is what reports before schema 2 showed: a person may still
+    pass one, and answers kept under one still hold
+    (:func:`.marks.find_item`, :func:`.marks.item_statuses`).
+    """
+    from repowise.core.references import repository_identity
+
+    return _fl(f"{repository_identity(repository)}:{unscoped}")
+
+
+def _fl(key: str) -> str:
     return "fl_" + hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
@@ -477,6 +499,8 @@ class FirstLookReport:
                 f"Repo report schema {version} is newer than this Repowise reads "
                 f"({SCHEMA_VERSION}); upgrade Repowise or rebuild the report"
             )
+        if version < 2:
+            data = _scoped_v1(data)
         return cls(
             stamp=Stamp.from_json(data["stamp"]),
             repo=dict(data.get("repo") or {}),
@@ -486,6 +510,32 @@ class FirstLookReport:
             unavailable=dict(data.get("unavailable") or {}),
             prose=dict(data.get("prose") or {}),
         )
+
+
+def _scoped_v1(data: Mapping[str, Any]) -> dict[str, Any]:
+    """A schema 1 document with its unscoped item ids scoped to its repository.
+
+    Every place a document holds an item id moves: each item, "Do these
+    first" and the model's prose by item, so the stored report still compares
+    with, and keeps its wording for, the items a newer report lists.
+    """
+    repo = str((data.get("repo") or {}).get("name") or "")
+
+    def scope(value: Any) -> Any:
+        return scoped_item_id(value, repo) if isinstance(value, str) else value
+
+    out = dict(data)
+    out["sections"] = [
+        {**s, "items": [{**i, "id": scope(i.get("id"))} for i in s.get("items") or ()]}
+        for s in data.get("sections") or ()
+    ]
+    out["top"] = [scope(t) for t in data.get("top") or ()]
+    prose = dict(data.get("prose") or {})
+    if isinstance(prose.get("items"), Mapping):
+        prose["items"] = {scope(k): v for k, v in prose["items"].items()}
+    out["prose"] = prose
+    out["stamp"] = {**data["stamp"], "schema_version": SCHEMA_VERSION}
+    return out
 
 
 __all__ = [
@@ -519,6 +569,7 @@ __all__ = [
     "item_id",
     "locations",
     "parse_dead_code_ref",
+    "scoped_item_id",
     "section_cap",
     "source_layer",
 ]

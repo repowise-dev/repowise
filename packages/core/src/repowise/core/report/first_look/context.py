@@ -34,6 +34,8 @@ class FirstLookContext:
     facts: Any
     #: Stored health metric rows, worst first.
     metrics: list[Any] = field(default_factory=list)
+    #: The repository's name, which scopes every item id (:func:`repository_name`).
+    repository: str = ""
     _origins: dict[str, str] = field(default_factory=dict)
     _cache: dict[str, Any] = field(default_factory=dict)
 
@@ -88,7 +90,19 @@ async def load_context(
 
     facts = await load_repo_facts(session, repository_id)
     metrics = await get_health_metrics(session, repository_id)
-    return FirstLookContext(session, repository_id, repo_root, facts, metrics)
+    name = await repository_name(session, repository_id, repo_root)
+    return FirstLookContext(session, repository_id, repo_root, facts, metrics, repository=name)
 
 
-__all__ = ["PRODUCTION", "FirstLookContext", "UnavailableError", "load_context"]
+async def repository_name(session: Any, repository_id: str, repo_root: Path | None) -> str:
+    """The name the report gives the repository (``repo.name``), which scopes its item ids:
+    the index's name, else the checkout's folder."""
+    from repowise.core.persistence.models import Repository
+
+    repo = await session.get(Repository, repository_id)
+    if repo is not None and repo.name:
+        return repo.name
+    return repo_root.name if repo_root else ""
+
+
+__all__ = ["PRODUCTION", "FirstLookContext", "UnavailableError", "load_context", "repository_name"]
