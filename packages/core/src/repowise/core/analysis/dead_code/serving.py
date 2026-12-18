@@ -393,6 +393,63 @@ def is_safe(f: Any) -> bool:
     )
 
 
+def unique_lines(findings: Iterable[Any]) -> int:
+    """The lines *findings* cover, each line counted once.
+
+    Findings overlap: an unused export inside an unreachable file, a file
+    inside a zombie package, two symbol spans that nest. A finding inside a
+    reported file or package adds nothing, and symbol spans in one file are
+    merged. A finding with no span adds its known count; an unknown count
+    (``None``) adds nothing.
+    """
+    items = list(findings)
+    folders = tuple(
+        str(field(f, "file_path")).rstrip("/") + "/"
+        for f in items
+        if field(f, "kind") == "zombie_package"
+    )
+    whole = {field(f, "file_path") for f in items if field(f, "kind") == "unreachable_file"}
+    total = 0
+    spans: dict[str, list[tuple[int, int, int]]] = {}
+    for f in items:
+        kind, path = field(f, "kind"), str(field(f, "file_path"))
+        if kind != "zombie_package" and path.startswith(folders):
+            continue
+        span = _span(f, kind)
+        if span is None:
+            if kind == "unreachable_file" or path not in whole:
+                total += field(f, "lines") or 0
+        elif path not in whole:
+            spans.setdefault(path, []).append(span)
+    return total + sum(_span_lines(ranges) for ranges in spans.values())
+
+
+def _span(f: Any, kind: str) -> tuple[int, int, int] | None:
+    """A symbol finding's ``(start, end, lines)``; ``None`` for a file, a package or no span."""
+    if kind in ("zombie_package", "unreachable_file"):
+        return None
+    start, end = field(f, "start_line"), field(f, "end_line")
+    if not (start and end and end >= start):
+        return None
+    return start, end, field(f, "lines") or 0
+
+
+def _span_lines(ranges: list[tuple[int, int, int]]) -> int:
+    """Lines of inclusive ``(start, end, lines)`` spans in one file, overlaps once.
+
+    A span that overlaps none before it adds its own count; one that does adds
+    only the lines past the spans before it.
+    """
+    total = reach = 0
+    for start, end, lines in sorted(ranges):
+        if start > reach:
+            total += lines
+        elif end > reach:
+            total += end - reach
+        reach = max(reach, end)
+    return total
+
+
 PRODUCTION_ORIGIN = "production"
 
 

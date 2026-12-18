@@ -29,6 +29,7 @@ _SECTIONS = [
     "estate-health",
     "estate-seams",
     "estate-start",
+    "estate-index-coverage",
 ]
 
 

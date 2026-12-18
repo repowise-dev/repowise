@@ -35,7 +35,8 @@ Grouped by task. `PATH` and flags are in each command's section.
   [`evidence`](#repowise-evidence), [`sources sync`](#repowise-sources-sync), [`perf profile`](#repowise-perf-profile----command), [`perf measure`](#repowise-perf-measure----command), [`perf check`](#repowise-perf-check),
   [`components`](#repowise-components), [`packages`](#repowise-packages), [`changes`](#repowise-changes),
   [`suspects`](#repowise-suspects), [`events`](#repowise-events), [`report
-  assessment`](#repowise-report-assessment-path), [`report estate`](#repowise-report-estate-path)
+  assessment`](#repowise-report-assessment-path), [`report estate`](#repowise-report-estate-path),
+  [`report remediation`](#repowise-report-remediation-path)
 - **Decisions:** [`decision`](#repowise-decision)
 - **Agent wiring:** [`agents`](#repowise-agents), [`generate-claude-md`](#repowise-generate-claude-md-path), [`AGENTS.md`](#agentsmd), [`attribution`](#repowise-attribution)
 - **Hooks and distill:** [`distill`](#repowise-distill-command), [`expand`](#repowise-expand-ref),
@@ -1614,6 +1615,7 @@ repowise report changes --since all --no-build
 | `outcomes` | Changes later reverted or named as a fix's cause (omitted when none) | `declared` |
 | `provenance` | Commits in the last 90 indexed days with a known source | `measured`, `declared`; `unresolved` with no markers |
 | `trend` | Moves since a snapshot 90+ days older, by `events` rules | `measured` |
+| `index-coverage` | Files with no symbol parser, parse errors, zero-symbol files, languages without health or dead-code claims, coverage report and advisory file imported | `measured`; `unresolved` for what the index does not record |
 
 Plugins can add sections and renderers ([`report-section`](PLUGINS_REFERENCE.md)).
 
@@ -1679,12 +1681,49 @@ repowise report estate --format html --out estate.html
 | `estate-health` | Per repo: average file health, churn hotspots and bug magnets with their top files | `measured` |
 | `estate-seams` | Service pairs ranked by link confidence, reach and unexplained co-change (a fixed heuristic, not a calibrated risk) | `inferred` |
 | `estate-start` | Services ranked by how many others a change reaches, and central files with the least documentation | `inferred` |
+| `estate-index-coverage` | Per repo: what `index-coverage` reports, one line each | `measured` |
 
 A section reads `unresolved` when its evidence is insufficient.
 
 Outside a workspace it exits 1. A member with no index, an index from an older repowise, or an unreadable index is
 listed as such. The local server returns the same document at `GET /api/workspace/estate`, and the web UI shows it on
 the workspace **Estate report** page.
+
+---
+
+### `repowise report remediation [PATH]`
+
+A remediation backlog built from stored findings: units of work, grouped into work packages with dependencies, quick
+wins, a phased roadmap and the estate portfolio. How units, packages and phases are made is in
+[REPORTS.md](../layers/REPORTS.md#the-remediation-report).
+
+```bash
+repowise report remediation --workspace --format json --out remediation.json
+repowise report remediation --from remediation.json --format csv --out backlog.csv
+repowise report remediation --baseline remediation.json --out progress.md
+```
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--workspace`, `--no-workspace`, `--repo ALIAS` | As `assessment`. | as resolved from the path |
+| `--format` | `json`, `markdown`, `csv`, or a renderer a plugin registers. A renderer that writes a binary file needs `--out`. | `markdown` |
+| `--out FILE` | Write to a file. | stdout |
+| `--baseline FILE` | An earlier remediation JSON. Its work packages keep their ids, and a `delta` block reports each of its units. | none |
+| `--sizing FILE` | A sizing profile, handed to the sizer. Its `sizer:` key picks the sizer. | none |
+| `--sizer NAME` | A registered sizer. | the profile's, else `buckets` |
+| `--brand FILE` | A brand profile, handed to the renderer. | none |
+| `--client NAME` | The client name on the cover. It is never inferred. | none |
+| `--include-observations` | List every unsized observation, not only the counts. | off |
+| `--from FILE` | Render an existing remediation JSON. It is validated first, no index is read, and the options that build a document are refused. | build one |
+
+JSON is the canonical document, and every other format renders it without reading the index, so a document renders on
+another machine. The default `buckets` sizer writes no hours: units carry their measured size and an S to XL bucket,
+and packages and phases are counted in size points (S 1, M 2, L 3, XL 5). Markdown follows the document order (cover,
+executive summary, portfolio, roadmap, quick wins, work packages, per repo, observations, what the analysis could not
+see, method appendix) and caps long lists with a count of what was left out. CSV has one row per work package and one
+per unit. A package row says whether it is open or closed and how many of its units have no hours. `--sizing` and `--brand` are read from the paths given, never from `.repowise/config.yaml`. Outside an index
+or a workspace it exits 1, an invalid `--from` or `--baseline` document exits 2, and a member with no index is listed
+as such. It reads each repo's own `.repowise/wiki.db`, as `report estate` does, not a `REPOWISE_DB_URL` database.
 
 ---
 

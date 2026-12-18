@@ -486,6 +486,21 @@ def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) ->
         current = parent
 
 
+def member_alias(repo_path: Path, ws_root: Path | None = None) -> str | None:
+    """The workspace alias of the repo at *repo_path*, or ``None`` when it is no member.
+
+    *ws_root* defaults to the workspace above *repo_path*. An unreadable
+    config names no member.
+    """
+    root = ws_root or find_workspace_root(repo_path)
+    if root is None:
+        return None
+    try:
+        return WorkspaceConfig.load(root).alias_for_path(root, repo_path)
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+
+
 def _owns_git_root(ws_root: Path, git_root: Path | None) -> bool:
     """Whether the workspace at *ws_root* covers the nearest *git_root* below it."""
     if git_root is None or git_root == ws_root:

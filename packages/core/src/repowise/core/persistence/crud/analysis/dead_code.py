@@ -23,6 +23,7 @@ from repowise.core.analysis.dead_code.serving import (
     serve_findings,
     split_production,
     tier_of,
+    unique_lines,
 )
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
@@ -353,11 +354,17 @@ async def production_languages(session: AsyncSession, repository_id: str) -> dic
     :func:`~repowise.core.analysis.dead_code.serving.judged_split`: the files
     every dead-code surface lists findings for. Empty when dead-code analysis
     never stored a result, so no surface says what it judged."""
-    from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.components.store import dead_code_ran
 
     if not await dead_code_ran(session, repository_id):
         return {}
+    return await production_file_languages(session, repository_id)
+
+
+async def production_file_languages(session: AsyncSession, repository_id: str) -> dict[str, int]:
+    """``{language: production files}`` (stored ``code_origin``, :func:`path_origin`
+    as fallback), most files first, whether or not dead-code analysis ran."""
+    from repowise.core.analysis.test_reach.db import stored_origins
 
     rows = await session.execute(
         select(GraphNode.node_id, GraphNode.language).where(
@@ -487,21 +494,20 @@ async def get_dead_code_summary(
     )
 
     summary: dict[str, int] = {"high": 0, "medium": 0, "low": 0}
-    total_lines = 0
     by_kind: dict[str, int] = {}
 
     for f in findings:
         summary[tier_of(f.confidence)] += 1
-        total_lines += f.lines or 0
         by_kind[f.kind] = by_kind.get(f.kind, 0) + 1
 
     # Re-derive effective safety from confidence + path risk factors rather
     # than trusting the persisted boolean alone, so findings written before the
     # risk-factor logic existed (or in a config/bootstrap/database/environment
     # file the allowlist missed) are not counted as deletion-ready.
-    # Totals sum the known counts; an unknown (NULL) count adds nothing.
+    # Totals count each line once (an export inside an unreachable file is
+    # not added twice); an unknown (NULL) count adds nothing.
     deletable = [f for f in findings if is_safe(f)]
-    deletable_lines = sum(f.lines or 0 for f in deletable)
+    deletable_lines = unique_lines(deletable)
     judged, not_judged = judged_split(await production_languages(session, repository_id))
 
     return {
@@ -509,7 +515,7 @@ async def get_dead_code_summary(
         "confidence_summary": summary,
         "deletable_lines": deletable_lines,
         "safe_to_delete_count": len(deletable),
-        "total_lines": total_lines,
+        "total_lines": unique_lines(findings),
         "by_kind": by_kind,
         "gated": gated,
         "outside_production": outside_production,

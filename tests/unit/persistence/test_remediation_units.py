@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.analysis.security.paths import is_provider_key
+from repowise.core.analysis.security.patterns import SECRET_KINDS
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitMetadata,
@@ -27,7 +29,12 @@ from repowise.core.persistence.models import (
     SecurityFinding,
 )
 from repowise.core.report.model import ReportContext
-from repowise.core.report.remediation.finding_precision import family_of, load_finding_precision
+from repowise.core.report.remediation.finding_precision import (
+    FAMILIES,
+    FindingPrecision,
+    family_of,
+    load_finding_precision,
+)
 from repowise.core.report.remediation.model import unit_id, validate
 from repowise.core.report.remediation.units import (
     _Collector,
@@ -382,18 +389,27 @@ def _custom(tmp_path: Path, rows: str) -> object:
     path.write_text(
         "version: 1\nbar: {precision: 0.95, n: 50}\nrows:\n"
         + rows
-        + "".join(f"  - {json.dumps({k: str(v) for k, v in r.items()})}\n" for r in base),
+        + "".join(f"  - {json.dumps(r, default=str)}\n" for r in base),
         encoding="utf-8",
     )
     return load_finding_precision(path)
+
+
+def keys_sized() -> FindingPrecision:
+    """The default table with provider keys sized, for tests of what a secret unit is."""
+    table = load_finding_precision()
+    for row in table.rows:
+        if row["layer"] == "security" and is_provider_key(row["kind"]):
+            row.update(verdict="sized", source="policy", precision=None, n=None)
+    return table
 
 
 def _by(units: list[dict]) -> dict[tuple[str, str], dict]:
     return {(u["theme"], u["kind"]): u for u in units}
 
 
-async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
-    units, obs = await collect_units(ctx, load_finding_precision())
+async def test_each_source_sells_what_the_table_clears(ctx) -> None:
+    units, obs = await collect_units(ctx, keys_sized())
     by = _by(units)
     counts = obs["counts"]
 
@@ -401,8 +417,8 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert secret["locations"][0]["path"] == "scripts/tool.py"  # tooling, still sold
     assert secret["facts"]["extra"]["secrets"] == 1
     assert secret["facts"]["extra"]["in_history"] is True
-    assert counts["security:hardcoded_password:unaudited"] == 1
-    assert counts["security:eval_call:unaudited"] == 1  # the test file's is out of scope
+    assert counts["security:hardcoded_password:below_bar"] == 1
+    assert counts["security:eval_call:below_bar"] == 1  # the test file's is out of scope
 
     upgrade = by[("dependencies", "upgrade")]
     assert upgrade["facts"]["extra"]["target"] == "2.32.0"
@@ -422,17 +438,17 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     }
     java = next(u for u in complexity if u["locations"][0]["path"].endswith(".java"))
     assert java["plan"] is None  # Java plans stay observations (D4)
-    assert counts["complexity:plan:extract_method:preview"] == 1
+    assert counts["complexity:plan:extract_method:below_bar"] == 1
     assert counts["complexity:god_class:unaudited"] == 1
 
     perf = by[("performance", "io_in_loop")]
     assert perf["basis"] == "measured" and perf["facts"]["extra"]["call_sites"] == 3
-    assert counts["performance:io_in_loop:unaudited"] == 1  # the static cause
+    assert counts["performance:io_in_loop:below_bar"] == 1  # the static cause
     assert counts["performance:io_in_loop:no_next_step"] == 1  # investigate
 
     assert counts["structure:split_file:unaudited"] == 1
     assert counts["dead-code:unused_export:unaudited"] == 1
-    assert counts["dead-code:unreachable_file:preview"] == 1
+    assert counts["dead-code:unreachable_file:below_bar"] == 1
 
     crap = by[("tests", "untested_complexity")]
     assert crap["layer"] == "coverage" and crap["size"] == size("basis_paths", 20)
@@ -448,13 +464,21 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert all(u["status"] == "open" for u in units)
 
 
+async def test_a_provider_key_is_an_observation_by_default(ctx) -> None:
+    units, obs = await collect_units(ctx, load_finding_precision(), include_observations=True)
+    assert not [u for u in units if u["theme"] == "security"]
+    keys = {i["kind"] for i in obs["items"] if i["theme"] == "security"}
+    assert {"aws_access_key", "github_token"} <= keys
+
+
 async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
-    # An exact kind outranks the Java preview row, which names only a family.
+    # The first row of a cell wins, so these replace the audited Java and Python rows.
     finding_precision = _custom(
         ctx.repo_root,
         "".join(
-            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sized, source: measured}}\n"
+            f"  - {{layer: dead_code, kind: {k}, family: {f}, verdict: sized, source: measured}}\n"
             for k in ("unused_export", "unreachable_file")
+            for f in ("java", "python")
         ),
     )
     units, _ = await collect_units(ctx, finding_precision)
@@ -499,7 +523,67 @@ def test_the_precision_bar_is_applied_from_the_numbers(tmp_path, precision, n, v
         f"verdict: sized, precision: {precision}, n: {n}, source: audit}}\n",
     )
     assert finding_precision.verdict("dead_code", "unused_export", "python") == (verdict, reason)
-    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "preview")
+    assert finding_precision.verdict("dead_code", "unused_export", "java") == ("observation", "below_bar")
+
+
+def _under_bar_but_sized(rows: list[dict], bar: dict) -> list[dict]:
+    """Rows that carry numbers under *bar* and still say ``sized``."""
+    return [
+        r
+        for r in rows
+        if r["verdict"] == "sized"
+        and (r.get("precision") is not None or r.get("n") is not None)
+        and not ((r.get("precision") or 0) >= bar["precision"] and (r.get("n") or 0) >= bar["n"])
+    ]
+
+
+def test_no_row_of_the_bundled_table_is_sized_under_the_bar() -> None:
+    table = load_finding_precision()
+    assert table.bar == {"precision": 0.95, "n": 50}
+    assert _under_bar_but_sized(table.rows, table.bar) == []
+    short = {"layer": "x", "kind": "y", "family": "go", "verdict": "sized"}
+    assert _under_bar_but_sized([{**short, "precision": 1.0, "n": 49}], table.bar)
+    assert _under_bar_but_sized([{**short, "precision": 0.9, "n": 500}], table.bar)
+    assert _under_bar_but_sized([{**short, "precision": 1.0}], table.bar)
+    assert not _under_bar_but_sized([{**short, "precision": 0.95, "n": 50}], table.bar)
+
+
+def test_every_bundled_row_names_its_evidence_once() -> None:
+    table = load_finding_precision()
+    cells = [(r["layer"], r["kind"], r["family"]) for r in table.rows]
+    assert len(cells) == len(set(cells))  # a second row for a cell would never be read
+    assert {r["family"] for r in table.rows} <= {*FAMILIES, "*"}
+    for row in table.rows:
+        audited = str(row["source"]).startswith("audit")
+        assert audited == ("precision" in row) == ("n" in row), row
+        if audited or row["verdict"] == "sized":
+            assert row.get("date"), row
+
+
+def test_every_provider_key_kind_is_read_as_the_audited_cell() -> None:
+    table = load_finding_precision()
+    read = {
+        k for k in SECRET_KINDS if table.verdict("security", k, "python")[1] == "below_bar"
+    } - {"hardcoded_secret", "hardcoded_password"}
+    assert read == {k for k in SECRET_KINDS if is_provider_key(k)}
+
+
+def test_audited_cells_decide_what_is_sized() -> None:
+    table = load_finding_precision()
+    below, audited = ("observation", "below_bar"), ("sized", "audited")
+    for language in ("java", "csharp", "python", "go"):
+        assert table.verdict("health", "complex_method", language) == audited
+    for language in ("typescript", "apex", "cobol", "kotlin"):
+        assert table.verdict("health", "complex_method", language) == below
+    # A language nobody sampled borrows no number from a relative.
+    for language in ("scala", "vbnet", "rust"):
+        assert table.verdict("health", "complex_method", language) == ("observation", "unaudited")
+    assert table.verdict("advisories", "imported", "npm") == audited
+    assert table.verdict("advisories", "imported", "maven") == below
+    assert table.verdict("advisories", "imported", "nuget") == ("observation", "unaudited")
+    assert table.verdict("advisories", "unknown", "npm") == ("observation", "unaudited")
+    assert table.verdict("dead_code", "unused_export", "java") == below
+    assert table.verdict("refactoring", "extract_method", "csharp") == below
 
 
 def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) -> None:
@@ -507,14 +591,17 @@ def test_a_sell_row_with_no_numbers_needs_a_measured_or_policy_source(tmp_path) 
         tmp_path,
         "  - {layer: security, kind: eval_call, family: '*', verdict: sized, source: benchmark}\n",
     )
-    assert finding_precision.verdict("security", "eval_call", "python") == ("observation", "no_audit_numbers")
+    assert finding_precision.verdict("security", "eval_call", "python") == (
+        "observation",
+        "no_audit_numbers",
+    )
     assert load_finding_precision().verdict("nothing", "x", None) == ("observation", "no_row")
 
 
 def test_families_and_sizes() -> None:
     assert [
         family_of(x) for x in ("kotlin", "csharp", "typescript", "cobol", "cpp", "rust", None)
-    ] == ["jvm", "dotnet", "js_ts", "cobol", "c_cpp", "other", "other"]
+    ] == ["kotlin", "csharp", "js_ts", "cobol", "c_cpp", "other", "other"]
     assert semver_distance("1.2.0", "1.2.5") == "patch"
     assert semver_distance("1.2.0", "1.4") == "minor"
     assert semver_distance("v1.2", "2.0.0") == "major"
@@ -526,8 +613,8 @@ def test_families_and_sizes() -> None:
 
 
 async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
-    first, _ = await collect_units(ctx, load_finding_precision())
-    second, obs = await collect_units(ctx, load_finding_precision(), include_observations=True)
+    first, _ = await collect_units(ctx, keys_sized())
+    second, obs = await collect_units(ctx, keys_sized(), include_observations=True)
     assert [u["id"] for u in first] == [u["id"] for u in second]
     assert len({u["id"] for u in first}) == len(first)
     assert unit_id("shop", "security", "aws_access_key", "scripts/tool.py:aws_access_key") in {
@@ -540,7 +627,7 @@ async def test_ids_are_stable_and_observations_list_on_request(ctx) -> None:
 async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
     from repowise.core.report.first_look.marks import MarkError, mark_item
 
-    units, _ = await collect_units(ctx, load_finding_precision())
+    units, _ = await collect_units(ctx, keys_sized())
     by = _by(units)
     secret = by[("security", "aws_access_key")]
     finding = next(
@@ -576,7 +663,7 @@ async def test_a_mark_on_a_unit_reads_back_as_its_status(ctx) -> None:
             repo_root=ctx.repo_root,
         )
 
-    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_finding_precision()))[0]}
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, keys_sized()))[0]}
     assert again[secret["id"]] == "ack"
     assert again[finding["id"]] == "false_positive"
 
@@ -671,7 +758,7 @@ def test_the_upgrade_target_clears_every_advisory_it_folds() -> None:
 async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) -> None:
     from repowise.core.report.first_look.marks import mark_item
 
-    units, obs = await collect_units(ctx, load_finding_precision())
+    units, obs = await collect_units(ctx, keys_sized())
     assert _by(units)[("security", "github_token")]["locations"][0]["path"] == "README.md"
     assert obs["counts"]["tests:untested_complexity:calls_for_refactor"] == 1
     crap = _by(units)[("tests", "untested_complexity")]
@@ -683,7 +770,7 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
         reason="covered by e2e",
         repo_root=ctx.repo_root,
     )
-    again = {u["id"]: u["status"] for u in (await collect_units(ctx, load_finding_precision()))[0]}
+    again = {u["id"]: u["status"] for u in (await collect_units(ctx, keys_sized()))[0]}
     assert again[crap["id"]] == "ack"
     await mark_item(ctx.session, ctx.repository_id, crap["id"], "done", repo_root=ctx.repo_root)
 
@@ -706,6 +793,24 @@ async def test_triaged_units_stay_listed_and_any_candidate_can_be_marked(ctx) ->
     assert out["store"] == "dead_code"
     listed = _by((await collect_units(ctx, finding_precision))[0])[("dead-code", "unused_export")]
     assert listed["status"] == "false_positive"
+
+
+async def test_a_unit_id_made_under_a_workspace_alias_can_be_marked(ctx) -> None:
+    """The report hashes a member's ids with its workspace alias, which no row stores."""
+    from repowise.core.report.first_look.marks import mark_item
+    from repowise.core.report.model import ReportContext
+
+    (ctx.repo_root / ".repowise-workspace.yaml").write_text(
+        "version: 1\nrepos:\n- path: .\n  alias: payments\n", encoding="utf-8"
+    )
+    member = ReportContext(ctx.session, ctx.repository_id, ctx.repo_root, alias="payments")
+    units, _ = await collect_units(member, load_finding_precision())
+    unit = next(u for u in units if u["status"] == "open")
+    assert unit["repo"] == "payments" != ctx.repo_root.name
+    out = await mark_item(
+        ctx.session, ctx.repository_id, unit["id"], "ack", reason="known", repo_root=ctx.repo_root
+    )
+    assert out["id"] == unit["id"]
 
 
 async def test_the_reads_take_only_what_a_unit_uses(ctx) -> None:
@@ -782,3 +887,101 @@ async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
     monkeypatch.setattr(_Collector, "lines", lambda _self, path: opened.append(path))
     await collect_units(ctx, load_finding_precision())
     assert set(opened) == {"scripts/tool.py", "README.md"}
+
+
+async def test_a_unit_carries_its_hotspot_and_defect_window_facts(ctx) -> None:
+    """The heat map, the unit's value and a sizer's churn multiplier read these."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GitMetadata
+    from repowise.core.report.remediation.portfolio import unit_risk_level
+
+    await ctx.session.execute(
+        update(GitMetadata)
+        .where(GitMetadata.file_path == "src/core.py")
+        .values(is_hotspot=True, prior_defect_count=3)
+    )
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    assert unit["facts"]["hotspot"] is True and unit["facts"]["fix_count_6m"] == 3
+    assert unit_risk_level(unit) == "high"
+
+
+async def test_a_function_unit_carries_its_own_code_lines(ctx) -> None:
+    """A sizer sizes the function, not its file: the NLOC its own findings measured."""
+    from repowise.core.persistence.models import HealthFinding
+
+    ctx.session.add(
+        HealthFinding(
+            repository_id=ctx.repository_id,
+            file_path="src/core.py",
+            biomarker_type="long_method",
+            severity="high",
+            function_name="run",
+            details_json=json.dumps({"nloc": 48, "ccn": 31}),
+        )
+    )
+    await ctx.session.flush()
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    assert unit["facts"]["function_nloc"] == 48
+    assert unit["facts"]["ccn"] == 31  # the function's, not the file's maximum
+
+
+async def test_tests_the_file_facts_did_not_walk_are_looked_up(ctx, monkeypatch) -> None:
+    """A file the reach walk leaves unreached is untested; a reached one names its tests."""
+    from repowise.core.analysis.test_reach import db
+    from repowise.core.analysis.test_reach.model import ReachedBy, ReachRow
+
+    async def test_files(*_a):
+        return frozenset({"tests/test_x.py"})
+
+    async def reaching(_s, _r, paths, **_k):
+        tests = {
+            "src/core.py": ["tests/test_x.py", "tests/Startup.cs"],
+            "src/settings.py": ["tests/Startup.cs"],
+        }
+        return {
+            p: ReachRow("reached", ReachedBy(tests[p], "import", total=len(tests[p])))
+            for p in paths
+            if p in tests
+        }
+
+    monkeypatch.setattr(db, "cached_test_files", test_files)
+    monkeypatch.setattr(db, "any_tests_reaching", reaching)
+    units, _ = await collect_units(ctx, load_finding_precision())
+    looked = [u for u in units if u["tests"]["basis"] == "graph" and u["locations"]]
+    assert looked
+    for unit in looked:
+        if unit["locations"][0]["path"] == "src/core.py":
+            assert unit["tests"]["reaching"] == ["tests/test_x.py"]
+            assert unit["tests"]["missing"] is False
+        if unit["locations"][0]["path"] == "src/settings.py":
+            # A test project's bootstrap reaches the file but tests nothing.
+            assert unit["tests"]["reaching"] == [] and unit["tests"]["missing"] is True
+    assert not [u for u in units if u["tests"]["basis"] == "unknown" and u["locations"]]
+
+
+def test_an_uncleared_extraction_step_reads_as_a_lead() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.remediation.units import _uncleared_step
+
+    fix = SimpleNamespace(
+        action=SimpleNamespace(
+            steps=(SimpleNamespace(text="Extract lines 10-40 of run into extractedHelper(a) -> b"),)
+        )
+    )
+    assert _uncleared_step(fix) == (
+        "Plan the break-up of run in stages behind tests. A first cut to check: lines 10-40"
+    )
+    fix.action.steps = (SimpleNamespace(text="Add a guard clause"),)
+    assert _uncleared_step(fix) is None

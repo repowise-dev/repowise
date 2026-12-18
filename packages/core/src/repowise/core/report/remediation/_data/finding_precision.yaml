@@ -5,16 +5,20 @@
 # The most specific row wins: exact kind and family, then exact kind, then
 # exact family, then the layer's "*" row. No row means observation.
 #
-# Families: jvm (Java, Kotlin, Scala), dotnet (C#, VB.NET, F#, Razor), python,
-# js_ts, go, cobol (COBOL, JCL, BMS, CSD), c_cpp (C, C++, Objective-C), other.
+# `kind` may also be a list: the row then stands for each kind in it.
+#
+# Families: java, kotlin, csharp, apex, python, js_ts, go, cobol (COBOL, JCL,
+# BMS, CSD), c_cpp (C, C++, Objective-C), other (every other language). An
+# advisory is judged on its package ecosystem: npm, pypi, go, cargo, maven, nuget.
 #
 # source says where the verdict comes from:
-#   measured   a measurement (CCN, NLOC, coverage, bus factor). It cannot be a
-#              false alarm, so it is sized wherever it is computed.
-#   policy     sized before any audit on published evidence (live provider keys,
-#              advisory upgrades from the repository's own advisory file).
+#   measured   counted from a report or from git history (coverage, bus factor, a
+#              profile), so it is sized wherever it is computed.
+#   policy     sized without a labelled sample, on published evidence.
 #   audit ...  or benchmark: a labelled sample. Fill `precision` and `n`.
 #   unaudited, preview: no labelled sample yet. Always an observation.
+#
+# precision is TP over TP + FP on the n hand-labelled findings of that cell.
 #
 # The bar: a sized row carrying `precision` or `n` is sized only when
 # precision is at least bar.precision on at least bar.n labelled findings. A
@@ -24,54 +28,75 @@
 # numbers. Filling in an audit is a data change: add the row with verdict
 # sized, precision, n, source and date.
 
-version: 1
+version: 2
 bar:
   precision: 0.95
   n: 50
 
 rows:
-  # Secrets: a provider's own key format is a usable credential wherever it sits.
-  - {layer: security, kind: aws_access_key, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: security, kind: github_token, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: security, kind: gitlab_token, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: security, kind: slack_token, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: security, kind: google_api_key, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: security, kind: stripe_key, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: security, kind: azure_devops_pat, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  # Keyword secrets (hardcoded_password, hardcoded_secret, ...) and every code
-  # kind (eval_call, concat_sql, tls_verify_false, ...) wait for a per-kind audit.
+  # Secrets: the high and critical provider keys were graded as one kind. 10 of
+  # 11 in source files are real, 1 of 7 in tests, 5 of 9 in docs.
+  - {layer: security, kind: [aws_access_key, github_token, gitlab_token, slack_token, google_api_key, stripe_key, azure_devops_pat], family: "*", verdict: observation, precision: 0.593, n: 27, source: audit 2026-12, date: 2026-12-16}
+  # Keyword secrets and code kinds, at high severity. Every exec_call is a real
+  # call, and none of them deserves the severity.
+  - {layer: security, kind: hardcoded_secret, family: "*", verdict: observation, precision: 0.022, n: 46, source: audit 2026-12, date: 2026-12-16}
+  - {layer: security, kind: hardcoded_password, family: "*", verdict: observation, precision: 0.267, n: 15, source: audit 2026-12, date: 2026-12-16}
+  - {layer: security, kind: eval_call, family: "*", verdict: observation, precision: 0.652, n: 23, source: audit 2026-12, date: 2026-12-16}
+  - {layer: security, kind: exec_call, family: "*", verdict: observation, precision: 1.0, n: 33, source: audit 2026-12, date: 2026-12-16}
   - {layer: security, kind: "*", family: "*", verdict: observation, source: unaudited}
 
-  # Advisory upgrades, by the tier the advisory surfaces show.
-  - {layer: advisories, kind: package_called, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: advisories, kind: imported, family: "*", verdict: sized, source: policy, date: 2026-12-16}
-  - {layer: advisories, kind: unknown, family: "*", verdict: observation, source: unaudited}
+  # Advisory upgrades, by the tier the advisory surfaces show. The sample checks
+  # that the installed version is in the advisory's range, for every tier.
+  - {layer: advisories, kind: [package_called, imported], family: npm, verdict: sized, precision: 0.986, n: 143, source: audit 2026-12, date: 2026-12-16}
+  - {layer: advisories, kind: [package_called, imported], family: pypi, verdict: sized, precision: 1.0, n: 63, source: audit 2026-12, date: 2026-12-16}
+  - {layer: advisories, kind: [package_called, imported], family: go, verdict: observation, precision: 1.0, n: 17, source: audit 2026-12, date: 2026-12-16}
+  - {layer: advisories, kind: [package_called, imported], family: cargo, verdict: observation, precision: 1.0, n: 12, source: audit 2026-12, date: 2026-12-16}
+  - {layer: advisories, kind: [package_called, imported], family: maven, verdict: observation, precision: 0.353, n: 17, source: audit 2026-12, date: 2026-12-16}
+  - {layer: advisories, kind: "*", family: "*", verdict: observation, source: unaudited}
 
-  # Health findings: the size and complexity markers are measurements.
-  - {layer: health, kind: complex_method, family: "*", verdict: sized, source: measured, date: 2026-12-16}
-  - {layer: health, kind: nested_complexity, family: "*", verdict: sized, source: measured, date: 2026-12-16}
-  - {layer: health, kind: brain_method, family: "*", verdict: sized, source: measured, date: 2026-12-16}
-  - {layer: health, kind: large_method, family: "*", verdict: sized, source: measured, date: 2026-12-16}
-  - {layer: health, kind: repeated_nesting, family: "*", verdict: sized, source: measured, date: 2026-12-16}
-  # Inferred smells (god_class, low_cohesion, duplication, ...) wait for the audit.
+  # Complexity markers, as the Fix first queue serves them: target, lines and
+  # metrics right, in production code. The measurement itself is right. What fails
+  # is vendored or tooling code that reads as production. Go, Kotlin and COBOL carry
+  # their health-finding sample, as their queue was not graded.
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: csharp, verdict: sized, precision: 1.0, n: 72, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: python, verdict: sized, precision: 0.964, n: 55, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: java, verdict: sized, precision: 0.957, n: 69, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: go, verdict: sized, precision: 0.982, n: 56, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: js_ts, verdict: observation, precision: 0.919, n: 74, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: apex, verdict: observation, precision: 0.903, n: 72, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: cobol, verdict: observation, precision: 0.9, n: 60, source: audit 2026-12, date: 2026-12-16}
+  - {layer: health, kind: [complex_method, nested_complexity, brain_method, large_method, repeated_nesting], family: kotlin, verdict: observation, precision: 0.828, n: 58, source: audit 2026-12, date: 2026-12-16}
+  # Inferred smells (god_class, low_cohesion, duplication, ...) wait for a per-kind audit, and so
+  # does every marker on a language with no row above.
   - {layer: health, kind: "*", family: "*", verdict: observation, source: unaudited}
 
-  # Refactoring plans, by plan type. No plan type has a published accuracy
-  # sample yet, so no plan is attached and no structure unit is sized.
-  - {layer: refactoring, kind: "*", family: jvm, verdict: observation, source: preview}
-  - {layer: refactoring, kind: "*", family: dotnet, verdict: observation, source: preview}
-  - {layer: refactoring, kind: "*", family: c_cpp, verdict: observation, source: preview}
+  # Refactoring plans, by plan type. No plan type is near the bar, so no plan is
+  # attached and no structure unit is sized. 3 of the 5 C# plans drop `async` from a
+  # helper that awaits.
+  - {layer: refactoring, kind: extract_method, family: java, verdict: observation, precision: 1.0, n: 5, source: audit 2026-12, date: 2026-12-16}
+  - {layer: refactoring, kind: extract_method, family: apex, verdict: observation, precision: 1.0, n: 5, source: audit 2026-12, date: 2026-12-16}
+  - {layer: refactoring, kind: extract_method, family: csharp, verdict: observation, precision: 0.4, n: 5, source: audit 2026-12, date: 2026-12-16}
   - {layer: refactoring, kind: "*", family: "*", verdict: observation, source: unaudited}
 
   # Performance: a profiled hotspot with a named next step is measured. A
-  # static marker (io_in_loop, ...) waits for the audit.
+  # static marker is not.
   - {layer: performance, kind: measured_hotspot, family: "*", verdict: sized, source: measured, date: 2026-12-16}
+  - {layer: performance, kind: io_in_loop, family: "*", verdict: observation, precision: 0.333, n: 12, source: audit 2026-12, date: 2026-12-16}
   - {layer: performance, kind: "*", family: "*", verdict: observation, source: unaudited}
 
-  # Dead code, high tier.
-  - {layer: dead_code, kind: "*", family: jvm, verdict: observation, source: preview}
-  - {layer: dead_code, kind: "*", family: dotnet, verdict: observation, source: preview}
-  - {layer: dead_code, kind: "*", family: c_cpp, verdict: observation, source: preview}
+  # Dead code. Sampled over every tier, while a report reads the high tier only.
+  # The only Python sample (0 of 11) is one repository's Robot Framework page
+  # objects, so Python has no row.
+  - {layer: dead_code, kind: unused_export, family: java, verdict: observation, precision: 0.528, n: 36, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: java, verdict: observation, precision: 0.538, n: 13, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unused_export, family: csharp, verdict: observation, precision: 0.062, n: 16, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: csharp, verdict: observation, precision: 0.125, n: 8, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unused_export, family: apex, verdict: observation, precision: 1.0, n: 4, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: apex, verdict: observation, precision: 0.0, n: 1, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unused_export, family: kotlin, verdict: observation, precision: 0.25, n: 4, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: kotlin, verdict: observation, precision: 0.0, n: 8, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unused_export, family: js_ts, verdict: observation, precision: 0.2, n: 10, source: audit 2026-12, date: 2026-12-16}
+  - {layer: dead_code, kind: unreachable_file, family: js_ts, verdict: observation, precision: 0.444, n: 18, source: audit 2026-12, date: 2026-12-16}
   - {layer: dead_code, kind: "*", family: "*", verdict: observation, source: unaudited}
 
   # Test gaps: on an ingested coverage report they are measured; on the

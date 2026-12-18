@@ -2,7 +2,8 @@
 
 Counts come from the stored summary every dead-code surface serves, with the
 workspace's cross-repo cut when the context carries one; the stored
-``safe_to_delete`` flag is never read. Production code in a language no pass
+``safe_to_delete`` flag is never read. Findings are candidates to investigate,
+and lines are counted once where findings overlap. Production code in a language no pass
 judges is named as unresolved, and a repository whose production code is all
 in such languages gets no count at all: a zero there would read as a pass.
 """
@@ -42,8 +43,8 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
         check(
             "dead-code",
             reason=(
-                f"{summary['total_findings']} open finding(s), {summary['total_lines']} line(s) "
-                "where counted"
+                f"{summary['total_findings']} open finding(s) to investigate, "
+                f"{summary['total_lines']} line(s) where counted, each line once"
             ),
             details=[
                 *(f"{kind}: {n}" for kind, n in sorted(summary["by_kind"].items())),
