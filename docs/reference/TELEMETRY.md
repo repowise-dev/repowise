@@ -290,7 +290,7 @@ A few other commands add fixed labels, booleans or ranges of their own:
 |---|---|---|
 | `properties.outcome`, `properties.refusal_reason`, `properties.pages_written_bucket`, `properties.provider`, `properties.provider_kind` | `generate` | How the run ended (`generated`, `partial`, `failed`, `dry_run`, `refused`), why it refused (`declined`, `no_documentation`, `nothing_selected`), a range of pages written, the provider name and how it runs |
 | `properties.outcome` | `publish` | How the publish ended, a fixed label |
-| `properties.page_failure_kind` | `generate` ending `all_pages_failed` | The provider failure most failed pages share: `auth`, `rate_limit`, `unreachable`, `model_not_found`, `not_found`, else `other` |
+| `properties.page_failure_kind` | `generate` ending `all_pages_failed` | The most common provider failure among the failed pages: `auth`, `rate_limit`, `unreachable`, `model_not_found`, `not_found`, else `other` |
 | `properties.embed_error_type` | `update` ending `embed_failed` | The class name of the exception that failed the embed |
 | `properties.transport`, `properties.transport_outcome` | `mcp` | The MCP transport (`stdio`, `streamable-http`, `sse`) and how the session ended |
 | `properties.link_anon_status`, `properties.already_signed_in` | `login` | The HTTP status of the install-id link (see below) and whether a session already existed |
