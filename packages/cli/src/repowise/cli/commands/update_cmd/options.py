@@ -57,6 +57,8 @@ class UpdateRun:
     base_ref: str | None = field(init=False, repr=False)
     defer_docs: bool = False
     head: str | None = None
+    # The workspace whose lock this run took (#5341), released when run_update returns.
+    workspace_lock_root: Path | None = None
     # With no commit: the stored content baseline, the walk's snapshot now and
     # the diffs between them (see ``repowise.core.ingestion.content_baseline``).
     content_baseline: dict[str, str] | None = None

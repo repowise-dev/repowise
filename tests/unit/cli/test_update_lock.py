@@ -545,3 +545,125 @@ def test_member_update_defers_to_workspace_lock(tmp_path: Path, capsys) -> None:
         assert "workspace update is already running" in capsys.readouterr().out
     finally:
         release_workspace_lock(ws_root)
+
+
+# The workspace lock a run_update call takes is released when that call
+# returns, not at process exit: the watcher, the workspace docs flow and
+# `update --full`'s catch-up call run_update more than once in one process.
+
+
+def _stub_single_repo_update(monkeypatch, *, fail: bool = False) -> list:
+    """Replace the single-repo body with one that only takes the locks.
+
+    Returns the list each call appends its outcome to. With *fail* the body
+    raises after taking the locks, as a failed git diff does.
+    """
+    from repowise.cli.commands.update_cmd import command as update_command
+    from repowise.core.update_lock import workspace_update_lock_path
+
+    seen: list = []
+
+    def fake(opts, run):
+        run.head = "abc123"
+        deferred = update_command._acquire_update_lock(run)
+        held = workspace_update_lock_path(run.repo_path.parent).exists()
+        seen.append((deferred or update_command.UpdateOutcome.REGENERATED, held))
+        if fail and deferred is None:
+            raise RuntimeError("git diff failed")
+        return deferred or update_command.UpdateOutcome.REGENERATED
+
+    monkeypatch.setattr(update_command, "_update_single_repo", fake)
+    return seen
+
+
+def _run_update_once(repo: Path):
+    from repowise.cli.commands.update_cmd.command import run_update
+
+    return run_update(
+        path=str(repo),
+        provider_name=None,
+        model=None,
+        since=None,
+        reasoning=None,
+        cascade_budget=None,
+        dry_run=True,
+        workspace=False,
+        no_workspace=True,
+        repo_alias=None,
+    )
+
+
+def test_watcher_second_save_is_not_deferred_by_its_own_workspace_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from repowise.core.update_lock import release_own_update_lock, workspace_update_lock_path
+
+    ws_root, member = _make_workspace_member(tmp_path)
+    seen = _stub_single_repo_update(monkeypatch)
+    for _save in range(2):
+        _run_update_once(member)
+        # What the watcher does after each run (watch_cmd._on_trigger).
+        release_own_update_lock(member)
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome
+
+    assert seen == [(UpdateOutcome.REGENERATED, True)] * 2
+    assert not workspace_update_lock_path(ws_root).exists()
+
+
+def test_docs_members_in_one_process_each_take_the_workspace_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome
+    from repowise.core.update_lock import workspace_update_lock_path
+
+    ws_root, first = _make_workspace_member(tmp_path)
+    second = ws_root / "second"
+    second.mkdir()
+    seen = _stub_single_repo_update(monkeypatch)
+    _run_update_once(first)
+    _run_update_once(second)
+    assert seen == [(UpdateOutcome.REGENERATED, True)] * 2
+    assert not workspace_update_lock_path(ws_root).exists()
+
+
+def test_failed_update_releases_the_workspace_lock(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.update_lock import workspace_update_lock_path
+
+    ws_root, member = _make_workspace_member(tmp_path)
+    _stub_single_repo_update(monkeypatch, fail=True)
+    with pytest.raises(RuntimeError):
+        _run_update_once(member)
+    assert not workspace_update_lock_path(ws_root).exists()
+
+
+def test_deferred_update_leaves_the_holders_workspace_lock(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome
+    from repowise.core.update_lock import (
+        release_workspace_lock,
+        update_workspace_lock,
+        workspace_update_lock_path,
+    )
+
+    ws_root, member = _make_workspace_member(tmp_path)
+    seen = _stub_single_repo_update(monkeypatch)
+    assert update_workspace_lock(ws_root) is None
+    try:
+        assert _run_update_once(member) == UpdateOutcome.DEFERRED
+        assert seen == [(UpdateOutcome.DEFERRED, True)]
+        assert workspace_update_lock_path(ws_root).exists()
+    finally:
+        release_workspace_lock(ws_root)
+
+
+def test_release_own_workspace_lock_spares_another_holder(tmp_path: Path) -> None:
+    from repowise.core.update_lock import (
+        release_own_workspace_lock,
+        workspace_update_lock_path,
+    )
+
+    lock = workspace_update_lock_path(tmp_path)
+    lock.parent.mkdir(parents=True)
+    other = {"pid": os.getppid(), "target_commit": None, "started_at": time.time()}
+    lock.write_text(json.dumps(other), encoding="utf-8")
+    release_own_workspace_lock(tmp_path)
+    assert lock.exists()

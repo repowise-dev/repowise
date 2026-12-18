@@ -40,8 +40,8 @@ from repowise.cli.helpers import (
     get_repowise_dir,
     load_config,
     load_state,
+    release_own_workspace_lock,
     release_update_lock,
-    release_workspace_lock,
     resolve_command_target,
     resolve_provider_or_prompt,
     resolve_reasoning,
@@ -1494,8 +1494,11 @@ def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
     clear_update_queued(repo_path)
     atexit.register(release_own_update_lock, repo_path)
     atexit.register(clear_update_queued, repo_path)
-    if locks.workspace_root is not None:
-        atexit.register(release_workspace_lock, locks.workspace_root)
+    # Released when this run_update returns, not at exit: the watcher, the
+    # workspace docs flow and `update --full`'s catch-up call run_update more
+    # than once in one process, and a lock held to exit would defer every
+    # later call to this process's own live pid.
+    run.workspace_lock_root = locks.workspace_root
     return None
 
 
@@ -1503,8 +1506,9 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     """Defer to the workspace update in flight, leaving HEAD pending for it.
 
     Mirrors :func:`_report_lock_held`: the member's HEAD is written to the
-    pending marker, so the running workspace update rolls forward to it (or
-    the next run picks it up) instead of this run racing it.
+    pending marker and this run exits instead of racing the workspace update.
+    The workspace update indexes the HEAD it read when it started, so a commit
+    that landed after that is caught up by the next update of this repo.
     """
     from repowise.core.update_lock import (
         UPDATE_LOCK_SUSPECT_AFTER_SECONDS,
@@ -1530,7 +1534,7 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
         )
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
-        "the running workspace update will roll forward to it. This run regenerated "
+        "the next update of this repo picks it up. This run regenerated "
         "nothing.[/dim]"
     )
 
@@ -2906,10 +2910,15 @@ def run_update(
 
         if not opts.dry_run:
             sync_after_update(run.repo_path, before=True)
-        outcome = _update_single_repo(opts, run)
-        if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
-            sync_after_update(run.repo_path)
-            _sync_workspace_entry(run.repo_path)
+        try:
+            outcome = _update_single_repo(opts, run)
+            if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
+                sync_after_update(run.repo_path)
+                _sync_workspace_entry(run.repo_path)
+        finally:
+            # Only a lock this call took: a deferred call leaves the holder's.
+            if run.workspace_lock_root is not None:
+                release_own_workspace_lock(run.workspace_lock_root)
         return outcome
     finally:
         if not opts.dry_run:

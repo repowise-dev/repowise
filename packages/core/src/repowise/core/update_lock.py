@@ -274,6 +274,13 @@ def release_workspace_lock(workspace_root: Path) -> None:
     _release_lock_at(workspace_update_lock_path(workspace_root))
 
 
+def release_own_workspace_lock(workspace_root: Path) -> None:
+    """Remove the workspace lock, only when this process holds it: another run may now."""
+    lock_path = workspace_update_lock_path(workspace_root)
+    if _is_own(_read_lock_at(lock_path)):
+        _release_lock_at(lock_path)
+
+
 class RepoUpdateLocks(NamedTuple):
     """Result of :func:`try_acquire_update_locks`.
 

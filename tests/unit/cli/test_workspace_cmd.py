@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -221,12 +222,25 @@ class TestWorkspaceAdd:
         assert result.exit_code != 0
 
     def test_add_blocked_while_workspace_update_runs(self, runner, tmp_path):
-        # #5341: `workspace add` indexes a repo, so it takes the same guard
-        # as the update it performs. A workspace pass in flight fails the add
-        # fast, before anything is registered or indexed.
+        """`workspace add` refuses under contention: it neither defers nor blocks.
+
+        Three commands, three behaviours, and the difference is deliberate (#5341):
+
+        | command         | contention                                              |
+        |-----------------|---------------------------------------------------------|
+        | `update`        | defers: writes the pending marker, returns DEFERRED     |
+        | `workspace add` | refuses: retryable error naming the holder, no marker   |
+        | `init`          | refuses on the per-repo update lock (#5512)             |
+
+        A deferred add would strand the request: unlike `update` there is no
+        later run that would pick it up. The refusal is the design, not an
+        oversight to unify with `update`.
+        """
         from repowise.core.update_lock import (
+            read_update_lock,
             release_workspace_lock,
             update_workspace_lock,
+            workspace_update_lock_path,
         )
 
         _write_workspace_config(tmp_path, repos=[], default_repo=None)
@@ -237,10 +251,19 @@ class TestWorkspaceAdd:
         try:
             with runner.isolated_filesystem(temp_dir=str(tmp_path)):
                 result = runner.invoke(cli, ["workspace", "add", str(new_repo)])
+            held = json.loads(workspace_update_lock_path(tmp_path).read_text(encoding="utf-8"))
             assert result.exit_code != 0
             assert "already running" in result.output
+            # The message is built from the live lock: its holder, its scope,
+            # and the command to retry with.
+            assert f"pid {held['pid']}" in result.output
+            assert "holding the workspace lock" in result.output
+            assert "repowise workspace add" in result.output
             # The add did not release (or steal) the pass's lock.
             assert (tmp_path / ".repowise-workspace" / ".update.lock").exists()
+            # A refusal leaves nothing pending for a later run.
+            assert not (new_repo / ".repowise" / ".update.pending").exists()
+            assert read_update_lock(new_repo) is None
             # ... and took no per-repo lock on the new repo either.
             assert not (new_repo / ".repowise" / ".update.lock").exists()
         finally:
