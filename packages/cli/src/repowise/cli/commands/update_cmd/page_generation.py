@@ -124,8 +124,10 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
             raise
 
         # Snap the estimate to the real count so the bar ends at N of N.
-        if progress.task is not None:
-            gen_progress.update(progress.task, total=progress.completed, completed=progress.completed)
+        if progress.task is not None and gen_progress is not None:
+            gen_progress.update(
+                progress.task, total=progress.completed, completed=progress.completed
+            )
 
     docs.full_stats = {"embed_failed_pages": generator.embed_failed_pages}
     if checkpointer.failure:
