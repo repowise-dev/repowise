@@ -42,6 +42,8 @@ def _run_and_docs(root: Path, changed: dict[str, str]):
         file_diffs=[SimpleNamespace(path=p, status=s) for p, s in changed.items()],
         graph_builder=SimpleNamespace(graph=lambda: None),
         git_meta_map={},
+        parsed_files=[],
+        source_map={},
         degraded=[],
     )
     docs = SimpleNamespace(
