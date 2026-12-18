@@ -63,9 +63,13 @@ def _render_split_line(kpis: dict) -> None:
     history = kpis.get("history_average")
     if structure is None or history is None:
         return
+    if round(structure, 2) <= 0.0 and round(history, 2) <= 0.0:
+        return
+    total = structure + history
     console.print(
-        f"[dim]Of that deduction, [/dim]{structure:.2f}[dim] is code shape and [/dim]"
-        f"{history:.2f}[dim] is history — history answers to time, not to editing.[/dim]"
+        f"[dim]{total:.2f} points off: [/dim]{structure:.2f}"
+        f"[dim] from code shape and [/dim]{history:.2f}"
+        f"[dim] from history — history answers to time, not to editing.[/dim]"
     )
 
 
