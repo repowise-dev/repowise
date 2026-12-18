@@ -450,7 +450,7 @@ def _first_engagement(doc: _Doc) -> list[str]:
         "",
         f"**Proposed first engagement**: {where}, {_plural(len(first), 'work package')} "
         f"({names}{more}), {doc.effort(first)}. A re-run against this document "
-        "(`--baseline`) then shows each of their units closed or still open.",
+        "(`--baseline`) then shows each of their units as resolved, still open, withdrawn by a mark, or not assessed.",
     ]
 
 
