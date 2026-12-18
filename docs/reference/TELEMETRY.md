@@ -60,7 +60,7 @@ connects.
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message. The codes are listed below |
-| `properties.update_notice_shown` | `true` | The run showed the "newer release available" line (`serve`, `update`, `doctor`, `next`, and `augment` for the Claude Code SessionStart message) |
+| `properties.update_notice_shown` | `true` | The run showed the "newer release available" line (`serve`, `update`, `doctor`, `next`) |
 
 `failure_reason` is set only when a failure ends the run, and only to a code
 from the table below. A code means the same condition in every command and in
@@ -363,13 +363,13 @@ view in another repo, sends nothing new.
 
 ### `update_notice_shown` - once per newer release shown
 
-Sent when the MCP server names a newer release to the agent, or the web UI
-shows its upgrade banner. The CLI reports the same thing as
+Sent when the MCP server names a newer release to the agent, the Claude Code
+SessionStart hook shows it to you, or the web UI shows its upgrade banner. The CLI reports the same thing as
 `update_notice_shown` on `command_run`.
 
 | Field | Example | Purpose |
 |---|---|---|
-| `properties.surface` | `mcp` / `web` | Where the notice was shown |
+| `properties.surface` | `mcp` / `session_start` / `web` | Where the notice was shown |
 
 ### `plugin_added`, `source_synced`, `provider_configured` - setup steps
 

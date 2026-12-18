@@ -375,9 +375,10 @@ def _emit_response(
         dedup_mark = replacement or ""
     else:
         dedup_mark = json.dumps(replacement, sort_keys=True)
-    if not _claim_emission(
-        event, f"{session_id}\x00{result.context or ''}\x00{dedup_mark}\x00{system_message or ''}"
-    ):
+    # Not keyed on *system_message*: of two hooks racing on one session start,
+    # only one claims the day's release notice, and the other must still read
+    # as the same emission.
+    if not _claim_emission(event, f"{session_id}\x00{result.context or ''}\x00{dedup_mark}"):
         return
     payload: dict[str, object] = {"hookEventName": event}
     if result.context:

@@ -13,11 +13,11 @@ from repowise.cli.commands.augment_cmd import release_notice as rn
 from repowise.cli.main import cli
 
 
-def _cache(latest: str) -> None:
+def _cache(latest: str, *, age_s: float = 0) -> None:
     home = Path.home() / ".repowise"
     home.mkdir(parents=True, exist_ok=True)
     (home / "update-check.json").write_text(
-        json.dumps({"checked_at": time.time(), "latest_version": latest, "error": None}),
+        json.dumps({"checked_at": time.time() - age_s, "latest_version": latest, "error": None}),
         encoding="utf-8",
     )
 
@@ -28,6 +28,7 @@ def _running(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "repowise.core.upgrade.release.running_upgrade_command", lambda: "pipx upgrade repowise"
     )
+    monkeypatch.setattr(rn.sys, "platform", "linux")
 
 
 def test_a_newer_cached_release_is_named_once_a_day() -> None:
@@ -61,6 +62,21 @@ def test_a_still_newer_release_is_named_within_the_day() -> None:
 @pytest.mark.parametrize("latest", ["0.63.0", "0.62.9", "not-a-version"])
 def test_nothing_without_a_newer_release(latest: str) -> None:
     _cache(latest)
+
+    assert rn.release_notice() is None
+
+
+def test_windows_is_told_to_close_the_client_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The installed files are locked while the MCP server runs from them."""
+    monkeypatch.setattr(rn.sys, "platform", "win32")
+    _cache("0.64.1")
+
+    assert "Close your MCP client first." in (rn.release_notice() or "")
+
+
+def test_a_week_old_check_is_not_named() -> None:
+    """The release it names may have been withdrawn since."""
+    _cache("0.64.1", age_s=8 * 86400)
 
     assert rn.release_notice() is None
 
