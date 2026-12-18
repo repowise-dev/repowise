@@ -72,7 +72,12 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
     setKind(defaultWindow(stored));
   }, [repoId]);
 
-  const { briefing, error } = useChangeBriefing(marker === undefined ? null : repoId, kind, depth, marker ?? null);
+  const { briefing, error, notFound } = useChangeBriefing(
+    marker === undefined ? null : repoId,
+    kind,
+    depth,
+    marker ?? null,
+  );
   // Only once a briefing has rendered, and only one that reaches back to the
   // visit's marker, does the reader count as having seen it.
   useEffect(() => {
@@ -83,12 +88,14 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
 
   // Once any briefing has shown this visit, a failed request keeps the panel
   // and its controls (a failed poll keeps its briefing; a failed switch says so).
-  const [shownOnce, setShownOnce] = useState(false);
+  // Kept per repository, so moving to another one starts from its own first visit.
+  const [shownFor, setShownFor] = useState<string | null>(null);
   useEffect(() => {
-    if (briefing) setShownOnce(true);
-  }, [briefing]);
+    if (briefing) setShownFor(repoId);
+  }, [briefing, repoId]);
 
-  if (marker === undefined || (error && !briefing && !shownOnce)) return <>{weekLine}</>;
+  // No changes indexed always reads as the seven-day line alone.
+  if (marker === undefined || notFound || (error && !briefing && shownFor !== repoId)) return <>{weekLine}</>;
   return (
     <>
       {marker ? null : weekLine}

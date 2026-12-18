@@ -55,7 +55,8 @@ function briefing(over: Partial<ChangeBriefingResponse> = {}): ChangeBriefingRes
 }
 
 function seen(state: { briefing?: ChangeBriefingResponse; error?: unknown }) {
-  mocks.hook.mockReturnValue({ briefing: state.briefing, error: state.error, notFound: false, isLoading: false });
+  const notFound = state.error instanceof ApiClientError && state.error.status === 404;
+  mocks.hook.mockReturnValue({ briefing: state.briefing, error: state.error, notFound, isLoading: false });
 }
 
 const WEEK = <p>Last 7 days line</p>;
@@ -179,6 +180,16 @@ describe("SinceYouLooked", () => {
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText("Could not load this window. Pick it again, or another one.")).toBeTruthy();
     expect(screen.getByRole("radio", { name: /^30 days/ })).toBeTruthy();
+  });
+
+  it("starts another repository from its own first visit", async () => {
+    seen({ briefing: briefing() });
+    const { rerender } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByText("Since you looked");
+    seen({ error: new ApiClientError(404, "No changes indexed") });
+    rerender(<SinceYouLooked repoId="r2" weekLine={WEEK} />);
+    await waitFor(() => expect(screen.queryByText("Since you looked")).toBeNull());
+    expect(screen.getByText("Last 7 days line")).toBeTruthy();
   });
 
   it("shows the seven-day line alone when the repository has no changes indexed", async () => {
