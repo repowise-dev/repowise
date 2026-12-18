@@ -96,6 +96,12 @@ already carries the indexed commit.
   `repowise next --prompt setup`. Silent once setup is done or dismissed, and
   in a fresh install's first session.
 
+A newer Repowise release is shown to you, not the agent, as a one-line message
+with the upgrade command, at most once a day per release. The hook reads the
+release check the CLI and MCP server already cached and never goes to the
+network. `REPOWISE_OFFLINE` or `DO_NOT_TRACK` turns it off with the rest of the
+update check.
+
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to
 this session, scored against the likely working set (dirty, staged and

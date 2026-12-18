@@ -60,7 +60,7 @@ connects.
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message. The codes are listed below |
-| `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
+| `properties.update_notice_shown` | `true` | The run showed the "newer release available" line (`serve`, `update`, `doctor`, `next`, and `augment` for the Claude Code SessionStart message) |
 
 `failure_reason` is set only when a failure ends the run, and only to a code
 from the table below. A code means the same condition in every command and in

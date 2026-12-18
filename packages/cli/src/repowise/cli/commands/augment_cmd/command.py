@@ -119,6 +119,7 @@ from .coverage_reingest import coverage_reingest_notice
 from .decision_capture import commit_capture_notice
 from .edit_capture import capture_edit
 from .read_state import _handle_edit_post, _handle_read_post, _record_edit, bind_agent, bound_ids
+from .release_notice import release_notice
 from .search import _handle_search_post
 from .served_reads import _handle_mcp_read_post, _log_read_after_served
 from .session_start import _handle_claude_session_start, _handle_claude_subagent_start
@@ -243,9 +244,12 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         session_id = payload.get("session_id", "")
         session_id = session_id if isinstance(session_id, str) else ""
         result = _handle_claude_session_start(cwd, session_id)
-        if result:
-            _emit_response(event, result, session_id)
-        _count_run(cwd, session_id, event, "", emitted=bool(result))
+        # Shown to the person, not the agent: agents rarely pass the MCP
+        # server's newer-release note on.
+        notice = release_notice()
+        if result or notice:
+            _emit_response(event, result or "", session_id, system_message=notice)
+        _count_run(cwd, session_id, event, "", emitted=bool(result or notice))
         return
 
     if event == "SubagentStart":
@@ -339,7 +343,9 @@ def _count_run(cwd: str, session_id: str, event: str, tool: str, *, emitted: boo
         return
 
 
-def _emit_response(event: str, result: HookResult | str, session_id: str = "") -> None:
+def _emit_response(
+    event: str, result: HookResult | str, session_id: str = "", *, system_message: str | None = None
+) -> None:
     """Write the hook JSON response to stdout.
 
     Two fields, and they are not alternatives: ``additionalContext`` is
@@ -354,6 +360,9 @@ def _emit_response(event: str, result: HookResult | str, session_id: str = "") -
     falls back to the original output on a mismatch, so getting the shape
     wrong fails *quietly* from the agent's side — the row still says served.
 
+    *system_message* is the top-level ``systemMessage``, which Claude Code
+    shows to the person and not to the agent.
+
     Suppressed when an identical emission was just produced (see
     :func:`_claim_emission`) so two concurrently-registered repowise hooks —
     one bundled in the Claude Code plugin, one written to
@@ -366,15 +375,20 @@ def _emit_response(event: str, result: HookResult | str, session_id: str = "") -
         dedup_mark = replacement or ""
     else:
         dedup_mark = json.dumps(replacement, sort_keys=True)
-    if not _claim_emission(event, f"{session_id}\x00{result.context or ''}\x00{dedup_mark}"):
+    if not _claim_emission(
+        event, f"{session_id}\x00{result.context or ''}\x00{dedup_mark}\x00{system_message or ''}"
+    ):
         return
     payload: dict[str, object] = {"hookEventName": event}
     if result.context:
         payload["additionalContext"] = result.context
     if replacement:
         payload["updatedToolOutput"] = replacement
+    response: dict[str, object] = {"hookSpecificOutput": payload}
+    if system_message:
+        response["systemMessage"] = system_message
     out = _response_stream or sys.stdout
-    out.write(json.dumps({"hookSpecificOutput": payload}))
+    out.write(json.dumps(response))
     out.flush()
 
 

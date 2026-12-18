@@ -538,3 +538,17 @@ def next_command(
         return
     horizon = horizon or default_horizon(view)
     render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon, step))
+    if console.is_terminal:
+        _release_advisory()
+
+
+def _release_advisory() -> None:
+    """The newer-release line `update` and `doctor` print, from the same cached check.
+
+    A terminal only, as `update` does: a person reads it there, and an agent
+    that pipes the list pays no PyPI round trip on a cold cache.
+    """
+    from repowise.cli.update_check import get_cli_update_check_cached
+    from repowise.cli.whats_new import render_update_advisory
+
+    render_update_advisory(console, get_cli_update_check_cached())

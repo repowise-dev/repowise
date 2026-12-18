@@ -217,6 +217,21 @@ def release_parts(version: str | None) -> tuple[int, ...] | None:
     return tuple(int(p) for p in m.group(1).split(".")) if m else None
 
 
+def is_newer_version(latest: str, current: str) -> bool:
+    """Return ``True`` if *latest* is a strictly newer release than *current*.
+
+    Unparsable versions yield ``False`` (no update decision) rather than raising.
+    """
+    lat = release_parts(latest)
+    cur = release_parts(current)
+    if lat is None or cur is None:
+        return False
+    length = max(len(lat), len(cur))
+    lat = lat + (0,) * (length - len(lat))
+    cur = cur + (0,) * (length - len(cur))
+    return lat > cur
+
+
 # A bare version is exact in Poetry and Pipenv tables (PEP 508 always has an operator).
 _PYPI_EXACT = re.compile(r"^\s*(?:===?)?\s*([^,;*\s<>=!~^]+)\s*$")
 _NPM_EXACT = re.compile(r"^\s*=?\s*v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)\s*$")
