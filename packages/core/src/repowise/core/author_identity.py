@@ -209,6 +209,15 @@ def _shared_local(pairs: Iterable[tuple[str | None, str | None]]) -> frozenset[s
     return frozenset(e for e, seen in names.items() if len(seen) > 1)
 
 
+def _case_edges(nodes: Iterable[str], bots: Collection[str]) -> list[tuple[str, str]]:
+    """E6: an edge between name nodes whose names differ only in case."""
+    by_case: dict[str, list[str]] = defaultdict(list)
+    for node in nodes:
+        if node.startswith("name:") and node not in bots:
+            by_case[_clean_name(node.removeprefix("name:")).casefold()].append(node)
+    return [(group[0], other) for group in by_case.values() for other in group[1:]]
+
+
 class _UnionFind:
     def __init__(self, items: Iterable[str]) -> None:
         self.parent = {x: x for x in items}
@@ -421,12 +430,7 @@ def build_identity_resolver(
             and len(reals) <= _MAX_EMAILS_PER_LOGIN
         ):
             soft.extend((node, r) for r in reals)
-    # E6: name nodes that differ only in case.
-    by_case: dict[str, list[str]] = defaultdict(list)
-    for node in names:
-        if node.startswith("name:") and node not in bots:
-            by_case[_clean_name(node.removeprefix("name:")).casefold()].append(node)
-    soft.extend((nodes[0], other) for nodes in by_case.values() for other in nodes[1:])
+    soft.extend(_case_edges(names, bots))
 
     def merge(edges: list[tuple[str, str]]) -> _UnionFind:
         uf = _UnionFind(names)
