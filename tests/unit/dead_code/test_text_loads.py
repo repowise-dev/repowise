@@ -234,10 +234,16 @@ def test_a_faces_page_loads_a_script_from_its_resources(tmp_path: Path, written:
     assert script not in dead
 
 
-def test_a_faces_script_in_another_library_is_not_loaded(tmp_path: Path) -> None:
-    script = "src/main/webapp/resources/js/progress.js"
+@pytest.mark.parametrize(
+    "written",
+    [
+        '<h:outputScript library="vendor" name="progress.js"/>',
+        '<ui:param name="progress.js" value="x"/>',
+    ],
+)
+def test_another_library_or_a_parameter_loads_nothing(tmp_path: Path, written: str) -> None:
+    script = "src/main/webapp/resources/progress.js"
     page = "src/main/webapp/admin/about.xhtml"
-    written = '<h:outputScript library="vendor" name="progress.js"/>'
     assert script in _dead(tmp_path, {page: written, script: _SCRIPT})
 
 

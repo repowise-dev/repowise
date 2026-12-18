@@ -159,17 +159,22 @@ def _file_defines_entry_class(graph: Any, file_node: str) -> bool:
     symbols = list(_defined_symbols(graph, file_node))
     if any(not _STEREOTYPE_ANNOTATIONS.isdisjoint(annotation_names(sym)) for sym in symbols):
         return True
-    # ``@Named`` is also a qualifier on a field or parameter, so only a class counts.
-    if any(
-        sym.get("kind") == "class"
-        and not JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS.isdisjoint(annotation_names(sym))
-        for sym in symbols
-    ):
+    if any(is_named_bean(sym) for sym in symbols):
         return True
     classes = {sym.get("name") for sym in symbols if sym.get("kind") == "class"}
     if any(is_framework_handler(sym) and sym.get("parent_name") in classes for sym in symbols):
         return True
     return defines_main(graph, file_node)
+
+
+def is_named_bean(sym: dict[str, Any]) -> bool:
+    """Whether *sym* is a class marked ``@Named`` or ``@Model``, matched by the whole name.
+
+    Only a class: ``@Named`` also qualifies a field or a parameter.
+    """
+    return sym.get("kind") == "class" and not JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS.isdisjoint(
+        annotation_names(sym)
+    )
 
 
 def is_framework_handler(sym: dict[str, Any]) -> bool:

@@ -45,11 +45,12 @@ _COMPUTED_PARTS: tuple[tuple[bytes, tuple[bytes, ...]], ...] = (
 #: Stapler's ``<st:adjunct includes="lib.form.link"/>`` loads ``lib/form/link.js``.
 _ADJUNCT_RE = re.compile(rb"""<st:adjunct\b[^>]*?\bincludes\s*=\s*["']([\w.,\s$-]+)["']""")
 #: A Jakarta Faces resource, served from ``resources/[<library>/]<name>``:
-#: ``<h:outputScript library="js" name="app.js"/>`` (or any component tag that
-#: names a resource so, such as OmniFaces' ``<o:deferredScript>``) and
-#: ``#{resource['js:app.js']}``.
+#: ``<h:outputScript library="js" name="app.js"/>`` and ``#{resource['js:app.js']}``.
+#: A component that names a resource so (OmniFaces' ``<o:deferredScript>``)
+#: counts too. Without a ``library``, only a ``...Script`` tag's ``name`` is a
+#: resource: ``<ui:param name="x.js">`` names a parameter.
 #: XML allows no ``<`` in a tag, so each attempt stops at the next one.
-_FACES_TAG_RE = re.compile(rb"""<[\w-]+:\w+\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
+_FACES_TAG_RE = re.compile(rb"""<[\w-]+:(\w+)\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
 _FACES_ATTR_RE = re.compile(rb"""(?<![\w-])(library|name)\s*=\s*["']([\w./-]+)["']""")
 _FACES_RESOURCE_EL_RE = re.compile(
     rb"""#\{\s*resource\s*\[\s*['"](?:([\w.-]+):)?([\w./-]+)['"]\s*\]\s*\}"""
@@ -123,10 +124,11 @@ def _faces_resource_scripts(text: bytes) -> Iterator[str]:
     The path's end matches a web root's ``resources/`` and a jar's
     ``META-INF/resources/`` alike.
     """
-    pairs = [
-        (attrs.get(b"library"), attrs.get(b"name"))
-        for attrs in (dict(_FACES_ATTR_RE.findall(m.group())) for m in _FACES_TAG_RE.finditer(text))
-    ]
+    pairs: list[tuple[bytes | None, bytes | None]] = []
+    for tag in _FACES_TAG_RE.finditer(text):
+        attrs = dict(_FACES_ATTR_RE.findall(tag.group()))
+        if b"library" in attrs or tag.group(1).endswith(b"Script"):
+            pairs.append((attrs.get(b"library"), attrs.get(b"name")))
     pairs += _FACES_RESOURCE_EL_RE.findall(text)
     for library, name in pairs:
         if name and name.endswith((b".js", b".mjs")):

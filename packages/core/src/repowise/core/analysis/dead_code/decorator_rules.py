@@ -18,7 +18,6 @@ from .constants import (
     _FRAMEWORK_DECORATORS,
     _PURE_WRAPPER_DECORATOR_ATTRS,
     _PURE_WRAPPER_DECORATOR_MODULES,
-    JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS,
 )
 
 #: Annotation bases (``@`` and any ``(...)`` tail stripped) that mark a symbol deprecated.
@@ -82,8 +81,7 @@ def _is_framework_registered(
     Shared by the export and internal passes so the rule cannot drift between
     them. Four spellings of one fact:
 
-    * a known base name or dotted prefix (``@Component``, ``@app.route``), or
-      a whole name where a prefix would be too broad (``@Named``);
+    * a known base name or dotted prefix (``@Component``, ``@app.route``);
     * a known trailing attribute on a locally named receiver (``@my_group.command``);
     * any other attribute of a receiver that is not a pure wrapper
       (``@nox.session``), see :func:`_is_receiver_registration`;
@@ -98,8 +96,6 @@ def _is_framework_registered(
     bases = _decorator_bases(decorators)
     type_names = [n for n in (b.rsplit(".", 1)[-1] for b in bases) if n[:1].isupper()]
     if any(b.startswith(_FRAMEWORK_DECORATORS) for b in (*bases, *type_names)):
-        return True
-    if not JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS.isdisjoint(type_names):
         return True
     if not meta_annotations.isdisjoint(bases):
         return True

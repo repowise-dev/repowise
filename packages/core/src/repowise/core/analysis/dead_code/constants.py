@@ -761,10 +761,11 @@ JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
     "State", "BenchmarkMode", "Benchmark",
 })
 
-# Type annotations matched by their whole name in both passes. As a prefix each
-# starts unrelated annotations (``@NamedQuery``, ``@ModelAttribute``). A CDI
-# ``@Named`` bean, or one of the ``@Model`` stereotype, is held by the
-# container and reached from Faces pages by its name (``#{booking.next}``).
+# Type annotations matched by their whole name, on a class only
+# (``jvm_reachability.is_named_bean``). As a prefix each starts unrelated
+# annotations (``@NamedQuery``, ``@ModelAttribute``). A CDI ``@Named`` bean, or
+# one of the ``@Model`` stereotype, is held by the container and reached from
+# Faces pages by its name (``#{booking.next}``).
 JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS: frozenset[str] = frozenset({"Named", "Model"})
 
 # Method annotations a JVM framework dispatches to. A class declaring such a

@@ -23,7 +23,12 @@ from ..decorator_rules import (
     _is_symbol_deprecated,
 )
 from ..finding_helpers import _is_synthetic_node, _symbol_span
-from ..jvm_reachability import annotation_names, defines_main, is_framework_handler
+from ..jvm_reachability import (
+    annotation_names,
+    defines_main,
+    is_framework_handler,
+    is_named_bean,
+)
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
@@ -219,7 +224,10 @@ class UnusedExportPass:
         handler), which the importer check rescues one name at a time.
         """
         return any(
-            (edge.get("edge_type") in ("dynamic_uses", "framework") and not edge.get("imported_names"))
+            (
+                edge.get("edge_type") in ("dynamic_uses", "framework")
+                and not edge.get("imported_names")
+            )
             or edge.get("dynamic_hint")
             for edge in (
                 self.graph.get_edge_data(pred, node, {}) for pred in self.graph.predecessors(node)
@@ -256,11 +264,7 @@ class UnusedExportPass:
         where every import names a package and package calls resolve precisely.
         """
         file_stem = Path(str(node)).stem
-        if (
-            not file_stem
-            or file_stem in ("__init__", "index")
-            or node_data.get("language") == "go"
-        ):
+        if not file_stem or file_stem in ("__init__", "index") or node_data.get("language") == "go":
             return []
         importers = []
         for pred in self.graph.predecessors(node):
@@ -338,7 +342,7 @@ class UnusedExportPass:
         decorators = sym.get("decorators", [])
 
         meta = self.ctx._framework_meta_annotations(sym.get("file_path", ""))
-        if _is_framework_registered(decorators, meta):
+        if _is_framework_registered(decorators, meta) or is_named_bean(sym):
             return True
         # A ``global`` nested Apex class is reached by subscribers and
         # ``Type.forName``, an Apex interface method through its interface.
@@ -536,7 +540,10 @@ class UnusedExportPass:
         if risk_factors:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
-        if self.ctx._dynamic_import_dirs and str(Path(node).parent) in self.ctx._dynamic_import_dirs:
+        if (
+            self.ctx._dynamic_import_dirs
+            and str(Path(node).parent) in self.ctx._dynamic_import_dirs
+        ):
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
         return confidence
 

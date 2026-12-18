@@ -267,7 +267,7 @@ def test_a_container_cannot_rescue_itself_from_the_inside():
 
 
 def test_an_annotation_beside_suppresswarnings_does_not_leak_its_argument():
-    """``@Qualifier("unused-legacy-bean")`` is not the author declaring anything."""
+    """``@Named("unused-legacy-bean")`` is not the author declaring anything."""
     graph = _build_graph(
         nodes={
             "src/Provider.java": {
@@ -281,7 +281,7 @@ def test_an_annotation_beside_suppresswarnings_does_not_leak_its_argument():
                         "name": "activate",
                         "kind": "function",
                         "visibility": "public",
-                        "decorators": ['@SuppressWarnings("rawtypes")\n@Qualifier("unused-legacy-bean")'],
+                        "decorators": ['@SuppressWarnings("rawtypes")\n@Named("unused-legacy-bean")'],
                         "start_line": 1,
                         "end_line": 5,
                         "complexity_estimate": 1,

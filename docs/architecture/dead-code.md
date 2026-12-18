@@ -259,8 +259,9 @@ export pass and the file pass (`jvm_reachability.py`) read (Spring and Spring
 Boot stereotypes, Jackson and gRPC components, Jakarta EE, CDI and Faces, Quarkus,
 Micronaut, Quartz jobs). The export pass matches that table by prefix, so
 `@Named` and the CDI `@Model` stereotype sit in
-`JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS` and match by their whole name only,
-which keeps `@NamedQuery` and `@ModelAttribute` out. So is a class declaring a method listed
+`JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS` and match by their whole name on a
+class only, which keeps `@NamedQuery`, `@ModelAttribute` and a `@Named` field
+out. So is a class declaring a method listed
 in `JVM_HANDLER_ANNOTATIONS` (routes, listeners, exception mappers, scheduled
 jobs) or taking an `@Observes` parameter, and a type nested in a class marked
 by `JVM_NESTED_TYPE_REGISTRARS`. A repository's own Kotlin `annotation class`
