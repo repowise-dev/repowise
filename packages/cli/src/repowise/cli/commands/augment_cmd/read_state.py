@@ -507,7 +507,10 @@ def _handle_read_post(
             fired.append((served.category, served.text))
             state["skeletonized"].append(rel)
 
-    on_emitted = _files_not_opened(repo_path, rel, session_id, state, served, on_emitted)
+    whole = _reads_whole_file(tool_input, tool_output)
+    on_emitted = _files_not_opened(
+        repo_path, rel, session_id, state, served, on_emitted, whole=whole
+    )
 
     _record_read_meta(checkout, rel, tool_input, tool_output, state, replaced=served is not None)
 
@@ -608,21 +611,55 @@ def _same_range(tool_input: dict, prior: dict) -> bool:
     ) == prior.get("lim")
 
 
-def _files_not_opened(repo_path: Path, rel: str, session_id: str, state: dict, served, on_emitted):
+def _files_not_opened(
+    repo_path: Path, rel: str, session_id: str, state: dict, served, on_emitted, *, whole: bool
+):
     """Credit a replaced Read, or queue the note that cancels an earlier credit.
 
-    A Read of a credited path is noted once, after the response, and the path
-    leaves the credited list. Never changes what this Read returns.
+    A *whole* Read of a credited path is noted once, after the response, and
+    the path leaves the credited list. A ranged Read leaves the credit alone:
+    the agent still did not read the rest of the file, and a later whole Read
+    still cancels it. Never changes what this Read returns.
     """
     try:
         if served is not None:
             note_credited(state, [rel])
-        elif session_id and rel in state["credited"]:
+        elif whole and session_id and rel in state["credited"]:
             state["credited"].remove(rel)
             return _then(on_emitted, lambda: _record_file_read(repo_path, session_id, rel))
     except Exception:  # bookkeeping only; the Read result is already decided
         return on_emitted
     return on_emitted
+
+
+#: Share of a file a ranged Read must return to count as reading the whole of it.
+_WHOLE_READ_SHARE = 0.9
+
+
+def _reads_whole_file(tool_input: dict, tool_output: object) -> bool:
+    """Whether this Read gave the agent the whole file, or nearly all of it.
+
+    A Read with no offset or limit is whole. A ranged one is whole when it
+    returned at least :data:`_WHOLE_READ_SHARE` of the file's lines, read off
+    the Read result's ``numLines`` and ``totalLines``, or when it started at
+    the top and came back shorter than its limit (it reached the end).
+    Anything unknowable counts as ranged.
+    """
+    from .read_skeleton import is_unbounded_read
+
+    if is_unbounded_read(tool_input):
+        return True
+    if not isinstance(tool_input, dict):
+        return False
+    file_block = tool_output.get("file") if isinstance(tool_output, dict) else None
+    file_block = file_block if isinstance(file_block, dict) else {}
+    total = file_block.get("totalLines")
+    lines = _read_output_line_count(tool_output)
+    if isinstance(total, int) and total > 0:
+        return lines >= total * _WHOLE_READ_SHARE
+    offset, limit = tool_input.get("offset"), tool_input.get("limit")
+    from_top = offset is None or (isinstance(offset, int) and offset <= 1)
+    return from_top and isinstance(limit, int) and 0 < lines < limit
 
 
 def note_credited(state: dict, paths: list[str]) -> None:

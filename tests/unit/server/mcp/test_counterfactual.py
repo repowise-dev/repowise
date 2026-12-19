@@ -95,6 +95,36 @@ def test_get_answer_credits_the_real_read_of_each_cited_file() -> None:
     )
 
 
+def test_get_answer_credits_cited_reads_up_to_the_ceiling_in_citation_order() -> None:
+    """An answer citing dozens of files does not stand in for opening all of them.
+    Reads are credited in the order the answer names them until the ceiling; a
+    file past it is never sized, so nothing marks it as read for a later call."""
+    paths = [f"f{i}.py" for i in range(36)]
+    result = {"answer": "x", "confidence": "high", "citations": paths}
+    sized: list[str] = []
+
+    def read_cost(path: str) -> int:
+        sized.append(path)
+        return 15_000
+
+    assert cf.answer_replaced_tokens(result, read_cost) == (
+        cf.ANSWER_SEARCH_FLOOR + cf.ANSWER_READ_CEILING
+    )
+    assert sized == paths[:3]
+
+
+def test_get_answer_under_the_ceiling_credits_every_cited_read() -> None:
+    result = {"answer": "x", "confidence": "high", "citations": ["a.py", "b.py", "a.py"]}
+    sizes = {"a.py": 12_000, "b.py": 20_000}
+    assert cf.answer_replaced_tokens(result, sizes.get) == cf.ANSWER_SEARCH_FLOOR + 32_000
+
+
+def test_a_keyless_answer_caps_the_bodies_it_credits() -> None:
+    bodies = [{"path": f"f{i}.py", "verified": True} for i in range(6)]
+    result = {"answer": "", "degraded": "no-llm-provider", "symbol_bodies": bodies}
+    assert cf.answer_replaced_tokens(result, lambda _p: 10_000) == cf.ANSWER_READ_CEILING
+
+
 def test_a_low_or_keyless_answer_credits_only_what_it_served() -> None:
     """A reply that tells the agent to go read does not replace those reads.
     It replaces the search for each file it points at, and a Read of each file

@@ -21,7 +21,7 @@ must be adjacent to it. If inferred tokens are nonzero, label the headline
 separate dimension and do not inflate the input headline.
 
 Current distill sizes use `chars_per_token_floor_v1`, defined as
-`floor(serialized_characters / 4)`; MCP events use `chars_per_token_floor_v3`,
+`floor(serialized_characters / 4)`; MCP events use `chars_per_token_floor_v4`,
 the same scale with the counterfactual table under "MCP counterfactuals". These are estimated tokens measured on a
 stable local scale, not provider-billed tokenizer counts. Every event names its
 unit and estimator; reports must not silently combine unlike units.
@@ -95,7 +95,7 @@ either. Query counts use result state plus `is_usable`, never token-field presen
 answer. The formulas live in `server/mcp_server/_savings/counterfactual.py`; a
 tool that holds the evidence (a file on disk, a scored diff) declares `R`
 through them, and the dict-only estimator with flat floors is the fallback.
-Events carrying this table record the estimator `chars_per_token_floor_v3`: the
+Events carrying this table record the estimator `chars_per_token_floor_v4`: the
 same `floor(chars / 4)` scale as v1, with the baselines below. Events written
 under an earlier table keep their estimator and are not re-scored, because the
 ledger stores no payloads.
@@ -114,8 +114,8 @@ sides, since Claude Code numbers the replacement it is handed too.
 | `get_context` module / symbol card | 600 per listed child file (cap 20,000) / 1,200 | a directory skim / locating a definition and its callers |
 | `get_context` references block marked `complete` | 400 per referencing file, on top of the card | each file is one the agent would otherwise have found by searching for the symbol |
 | `search_codebase` | 400 per distinct file in `results`, plus 1,584 when it served `lines` | opening each hit; `lines` are the grep the agent would have run, and a capped grep measures 1,584 tokens on this repository (5,443 uncapped) |
-| `get_answer`, synthesised at high or medium confidence | 400 for the search plus one Read of each cited file | the answer stands in for finding and reading its sources |
-| `get_answer`, low confidence or no provider | one Read per file whose whole verified body it inlined, plus 400 per other file it points at | a reply that says "verify" does not replace those reads; it replaces the search, as `search_codebase` credits, and any body it served, as `get_symbol` credits |
+| `get_answer`, synthesised at high or medium confidence | 400 for the search plus one Read of each cited file, in citation order, up to 40,000 for the reads | the answer stands in for finding and reading its sources; an answer citing dozens of files does not stand in for opening all of them |
+| `get_answer`, low confidence or no provider | one Read per file whose whole verified body it inlined (up to 40,000 for the reads), plus 400 per other file it points at | a reply that says "verify" does not replace those reads; it replaces the search, as `search_codebase` credits, and any body it served, as `get_symbol` credits |
 | `get_why` | 3,000 per call that serves evidence, plus 2,000 per file whose history it serves (cap 15,000) | searching decision records and commits for the question, and `git log -p` on each file: its median is 2,054 tokens across 23 httpx files and 3,089 across 16 files of this repository |
 | `get_change_risk` | 500 plus 1,500 per changed file the score counted (cap 12,000) | reading the diff; declared from the scorer's own file count, which the default response does not show |
 
@@ -160,8 +160,10 @@ or index access to a tool call or hook.
 
 The count is distinct (session, path). Within one host session a path is
 credited once across surfaces, owned by the first usable event that served it.
-A Read of that path later in the session, seen by the Read hook, cancels the
-credit (`savings_file_reads`). The session key is hashed without the surface
+A whole-file Read of that path later in the session, seen by the Read hook,
+cancels the credit (`savings_file_reads`): a Read with no offset or limit, or a
+range that returned at least 90% of the file. A ranged Read of part of the file
+leaves the credit in place, because the agent still did not read the rest. The session key is hashed without the surface
 or the repository root: the hooks key it by the host's session id, and the MCP
 server by the same id when the host exports it (`CLAUDE_CODE_SESSION_ID`),
 otherwise by its own connection id. An event with no session counts on its own.
