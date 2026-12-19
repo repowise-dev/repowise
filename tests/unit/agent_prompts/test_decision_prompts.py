@@ -11,6 +11,8 @@ import re
 import pytest
 
 from repowise.core.agent_prompts.decisions import (
+    ADD_LIMIT,
+    AUDIT,
     CLI_COMMANDS,
     DISCOVERY_LIMIT,
     KEEP_TEST,
@@ -27,8 +29,18 @@ from repowise.core.agent_prompts.decisions import (
 )
 
 _RECORDS = [
-    {"id": "a1b2c3d4e5", "title": "Use **SWR**\nfor fetching", "files": ["web/a.ts", "web/b.ts"]},
-    {"id": "f6", "title": "Keep the parser pure", "files": ["p/1.py", "p/2.py", "p/3.py", "p/4.py"]},
+    {
+        "id": "a1b2c3d4e5",
+        "title": "Use **SWR**\nfor fetching",
+        "decision": "All client fetching goes\nthrough SWR, never raw fetch.",
+        "files": ["web/a.ts", "web/b.ts"],
+    },
+    {
+        "id": "f6",
+        "title": "Keep the parser pure",
+        "decision": "Keep the parser pure.",
+        "files": ["p/1.py", "p/2.py", "p/3.py", "p/4.py"],
+    },
 ]
 
 
@@ -42,17 +54,42 @@ def _all() -> list[str]:
 
 def test_discovery_states_the_promotion_test_plainly():
     text = render_discovery(_RECORDS)
-    assert "an agent editing that code could do the wrong thing without it" in text
+    assert "an enduring constraint whose rationale is not obvious from the code" in text
     assert "bug-fix note" in text and "implementation detail" in text
     assert KEEP_TEST in text
+    # Dismissing is the expected outcome, and the pass never touches code.
+    assert "Most records will fail it." in text
+    assert "Do not edit code in this run." in text
 
 
-def test_discovery_names_each_record_with_its_busiest_files():
+def test_discovery_records_what_no_record_covers_only_while_few_are_in_force():
     text = render_discovery(_RECORDS)
-    assert "Records to check (2, busiest files first):" in text
-    assert "- `a1b2c3d4e5` Use **SWR** for fetching (`web/a.ts`, `web/b.ts`)" in text
-    # Three files a line; the record lists the rest.
-    assert "(`p/1.py`, `p/2.py`, `p/3.py` and 1 more)" in text
+    assert f"fewer than {ADD_LIMIT} decisions active (in force)" in text
+    assert "ungoverned_hotspots" in text and "--evidence-commit <sha> --agent <slug>" in text
+    assert "Never invent one; recording none is a fine result." in text
+    # The recording steps are the add prompt's own, numbered on from the list's.
+    assert "6. Start from its ungoverned_hotspots" in text
+    assert "2. Start from its ungoverned_hotspots" in render_add()
+
+
+def test_discovery_ends_with_a_table_a_stop_and_where_the_person_audits():
+    text = render_discovery(_RECORDS)
+    assert text.endswith(f"one-line why. {AUDIT}")
+    assert "Decisions page, under This week" in AUDIT and "stop" in AUDIT
+
+
+def test_discovery_names_each_record_with_its_files_and_decision():
+    text = render_discovery(_RECORDS)
+    assert "Records to check (2, best evidence on busy production files first):" in text
+    assert (
+        "- `a1b2c3d4e5` Use **SWR** for fetching (`web/a.ts`, `web/b.ts`)\n"
+        "  All client fetching goes through SWR, never raw fetch.\n"
+    ) in text
+    # Three files a line; the record lists the rest. A decision that only repeats
+    # the title adds no line.
+    assert "- `f6` Keep the parser pure (`p/1.py`, `p/2.py`, `p/3.py` and 1 more)\n\n" in text
+    # A host's rows may carry no decision at all.
+    assert "- `x` T (`a.py`)\n\n" in render_discovery([{"id": "x", "title": "T", "files": ["a.py"]}])
 
 
 def test_discovery_promotes_signed_with_evidence_and_dismisses_the_rest():
@@ -61,7 +98,8 @@ def test_discovery_promotes_signed_with_evidence_and_dismisses_the_rest():
         r"repowise decision confirm <id> --agent <slug> --evidence <[^>]+> --reason \"[^\"]+\"", text
     )
     assert re.search(r"repowise decision dismiss <id> --agent <slug> --reason \"[^\"]+\" --yes", text)
-    assert "leave it as background" in text
+    assert "Leave it as background only when you cannot tell" in text
+    assert "dismiss it without opening it" in text
 
 
 def test_add_puts_landed_records_in_force_and_skips_what_fails_the_test():
@@ -69,8 +107,10 @@ def test_add_puts_landed_records_in_force_and_skips_what_fails_the_test():
     assert "ungoverned_hotspots" in text
     assert "--evidence-commit <sha> --agent <slug>" in text
     assert "repowise decision confirm <id> --agent <slug> --evidence <sha>" in text
-    assert "could do the wrong thing without it" in text and "skip it" in text
-    assert "at most 10" in text
+    assert "an enduring constraint" in text and "skip it" in text
+    assert f"Record at most {ADD_LIMIT}." in text
+    assert "Never invent one" in text and "Do not edit code in this run." in text
+    assert text.endswith(AUDIT)
 
 
 def test_agreements_go_outside_the_managed_block_and_stay_stored():

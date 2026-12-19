@@ -910,7 +910,7 @@ repowise decision add                   # interactive
 repowise decision add --title T --decision D  # no prompts, lands as background
 repowise decision add --agent SLUG --decision D --rationale R --affects PATH  # an agent's own record
 repowise decision candidates            # the background records; these govern nothing
-repowise decision discover              # a prompt for your agent: check the background records on the busiest files
+repowise decision discover              # a prompt for your agent: check the background records with the best evidence
 repowise decision discover --agreements # a prompt that moves working agreements into CLAUDE.md
 repowise decision confirm ID...         # put in force
 repowise decision reaffirm ID...        # renew an accepted decision after re-reading it
