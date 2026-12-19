@@ -25,7 +25,14 @@ _PLUGINS = Path(__file__).resolve().parents[3] / "plugins"
 def test_entries_are_listed_once_in_rung_order_with_payoff_copy() -> None:
     from repowise.server.routers.telemetry import VIEWS
 
-    assert [e.id for e in CATALOG] == ["sentry", "opentelemetry", "postgres", "linear", "forge"]
+    assert [e.id for e in CATALOG] == [
+        "sentry",
+        "opentelemetry",
+        "postgres",
+        "linear",
+        "forge",
+        "documents",
+    ]
     assert entry("postgres") is CATALOG[2] and entry("nope") is None
     for e in CATALOG:
         assert e.rung == 5 and e.kinds and e.docs.startswith("https://docs.repowise.dev/")
@@ -34,12 +41,16 @@ def test_entries_are_listed_once_in_rung_order_with_payoff_copy() -> None:
         assert len(e.payoff) <= 72 and e.payoff.endswith("."), e.id
         assert not any(c in e.payoff for c in ";:—–"), e.id
         assert e.view in VIEWS
-        # Production data lands on Production; issue history marks commits as fixes.
+        # Production data lands on Production; issue history marks commits as fixes;
+        # a document reader's sections belong to their files.
         production = "issue_link" not in e.kinds or "error_event" in e.kinds
-        assert e.view == ("repo.production" if production else "repo.commits"), e.id
+        view = "repo.production" if production else "repo.commits"
+        assert e.view == ("repo.files" if e.kinds == ("document_section",) else view), e.id
         # No em or en dash, no clause-break hyphen, no semicolon.
         assert not any(c in e.unlocks for c in ("\u2014", "\u2013", " - ", ";"))
-        if e.id != "opentelemetry":  # every source runs through `sources sync`
+        if e.id == "documents":  # not a source: the next index reads the files
+            assert e.verify == "repowise init"
+        elif e.id != "opentelemetry":  # every source runs through `sources sync`
             assert e.verify == sync_command(e.id)
     # Linear has no signal in the index yet, so it is listed and never suggested.
     assert entry("linear").signal is None
@@ -52,6 +63,7 @@ def test_each_mark_is_an_icon_slug_never_a_url() -> None:
         "postgresql",
         "linear",
         "github",
+        "documents",
     ]
     for e in CATALOG:
         assert re.fullmatch(r"[a-z0-9]+", e.mark), e.mark
@@ -83,7 +95,7 @@ def test_the_settings_asked_before_install_are_the_plugins_own(item) -> None:
     assert set(item.settings) == {s.key for s in declared if s.default is None}
 
 
-@pytest.mark.parametrize("item", [e for e in CATALOG if e.package], ids=lambda e: e.id)
+@pytest.mark.parametrize("item", [e for e in CATALOG if e.settings], ids=lambda e: e.id)
 def test_the_settings_steps_read_the_same_once_the_plugin_is_installed(item) -> None:
     from repowise.core.plugins.catalog import CatalogRow, missing_settings
     from repowise.core.settings.plugins import source_values
@@ -126,7 +138,7 @@ def _states(tmp_path: Path, signals=None, **kwargs) -> dict[str, tuple[str, str 
 
 def test_a_plugin_not_installed_says_the_command_that_adds_it(tmp_path, registered) -> None:
     states = _states(tmp_path)
-    for name in ("sentry", "postgres", "linear"):
+    for name in ("sentry", "postgres", "linear", "documents"):
         assert states[name] == ("not_installed", f"repowise plugins add {name}")
     # Built in with no source: the step is its own command.
     assert states["opentelemetry"] == ("not_synced", "repowise evidence add traces.json")
@@ -141,6 +153,18 @@ def test_an_installed_plugin_that_did_not_load_is_not_offered_again(
     monkeypatch.setattr(plugins, "load_plugins", lambda: [failed])
     assert _states(tmp_path)["postgres"] == ("not_loaded", "repowise plugins")
     assert _states(tmp_path)["sentry"][0] == "not_installed"
+
+
+def test_a_loaded_plugin_with_no_source_has_nothing_left(tmp_path, registered, monkeypatch) -> None:
+    from repowise.core.plugins.catalog import row_steps
+    from repowise.core.registry import plugins
+
+    loaded = plugins.PluginRecord("documents", "entry point", "repowise_documents:register")
+    monkeypatch.setattr(plugins, "load_plugins", lambda: [loaded])
+    rows = {r.entry.id: r for r in catalog_rows(tmp_path, signals={}, environ={})}
+    assert (rows["documents"].state, rows["documents"].next_command) == ("synced", None)
+    assert row_steps(rows["documents"]) == []
+    assert rows["sentry"].state == "not_installed"
 
 
 def test_each_state_starts_at_the_first_missing_step(tmp_path, registered) -> None:
@@ -199,7 +223,14 @@ def test_suggested_entries_come_first_then_catalog_order(tmp_path, registered) -
         "postgres": Signal("postgres", "postgres_driver", "pg in package.json"),
     }
     rows = catalog_rows(tmp_path, signals=signals, environ={})
-    assert [r.entry.id for r in rows] == ["postgres", "forge", "sentry", "opentelemetry", "linear"]
+    assert [r.entry.id for r in rows] == [
+        "postgres",
+        "forge",
+        "sentry",
+        "opentelemetry",
+        "linear",
+        "documents",
+    ]
     assert rows[0].signal is signals["postgres"] and rows[2].signal is None
 
 
