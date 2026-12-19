@@ -32,7 +32,9 @@ export function LanguageSplit({ languages }: { languages: StatsLanguage[] }) {
       <div
         className="flex h-2.5"
         role="img"
-        aria-label={rows.map((r) => `${r.name} ${r.pct}%`).join(", ")}
+        aria-label={rows
+          .map((r) => `${r.name} ${r.share < 0.01 ? "under 1%" : `${r.pct}%`}`)
+          .join(", ")}
       >
         {rows.map((r) => (
           <div
@@ -44,7 +46,7 @@ export function LanguageSplit({ languages }: { languages: StatsLanguage[] }) {
       </div>
       <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[var(--color-text-secondary)]">
         {rows
-          .filter((r) => r.pct >= 1)
+          .filter((r) => r.share >= 0.01)
           .map((r) => (
             <span key={r.name} className="inline-flex items-center gap-1.5">
               <span
