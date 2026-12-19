@@ -220,6 +220,36 @@ class TestTsqlGoBatches:
         ]
         assert parsed.symbols[0].end_line == 4
 
+    def test_bracketed_command_head_names_are_unquoted(self, tmp_path: Path) -> None:
+        # The form SSMS generates: [dbo].[usp_x] must not be dropped.
+        parsed = self._tsql(
+            "CREATE PROCEDURE [dbo].[usp bracketed] AS\nBEGIN\n    SELECT 1\nEND\n",
+            tmp_path,
+        )
+        assert [(s.name, s.qualified_name) for s in parsed.symbols] == [
+            ("usp bracketed", "dbo.usp bracketed")
+        ]
+
+    def test_three_part_command_head_name_uses_the_last_part(self, tmp_path: Path) -> None:
+        parsed = self._tsql(
+            "CREATE PROCEDURE mydb.dbo.usp_three @x int AS\nBEGIN\n    IF @x > 0 SELECT 1\nEND\n",
+            tmp_path,
+        )
+        assert [(s.name, s.qualified_name) for s in parsed.symbols] == [
+            ("usp_three", "mydb.dbo.usp_three")
+        ]
+
+    def test_alter_command_head_is_not_a_definition_symbol(self, tmp_path: Path) -> None:
+        # ALTER heads must not yield a second symbol for a routine the
+        # earlier CREATE already reported.
+        parsed = self._tsql(
+            "CREATE PROCEDURE dbo.usp_x AS BEGIN SELECT 1 END\n"
+            "GO\n"
+            "ALTER PROCEDURE dbo.usp_x AS BEGIN SELECT 2 END\n",
+            tmp_path,
+        )
+        assert [s.name for s in parsed.symbols] == ["usp_x"]
+
     def test_proc_short_form_is_a_function(self, tmp_path: Path) -> None:
         parsed = self._tsql("CREATE PROC dbo.p2 AS BEGIN SELECT 1 END\n", tmp_path)
         assert [(s.name, s.kind) for s in parsed.symbols] == [("p2", "function")]

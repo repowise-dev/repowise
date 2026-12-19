@@ -345,11 +345,22 @@ _TSQL_GO_LINE = re.compile(r"(?im)^\s*go(?:\s+\d+)?\s*$")
 
 # A routine body sqlglot cannot fully parse still degrades to a Command whose
 # text starts with the routine's head, so the symbol can come from the head.
+# Name parts may be bracketed (the form SSMS generates, [dbo].[usp_x]) and
+# qualified with up to three parts (database.schema.name).
+_TSQL_NAME_PART = r"(?:\[[^\]\n]+\]|[A-Za-z_][\w$#]*)"
 _TSQL_ROUTINE_HEAD = re.compile(
-    r"^\s*(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION)\s+"
-    r"([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)",
+    r"^\s*CREATE\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION)\s+"
+    rf"({_TSQL_NAME_PART}(?:\.{_TSQL_NAME_PART}){{0,2}})",
     re.IGNORECASE,
 )
+
+
+def _tsql_unquote_name(part: str) -> str:
+    """Strip the SSMS bracket quoting from one name part."""
+    if len(part) >= 2 and part.startswith("[") and part.endswith("]"):
+        return part[1:-1]
+    return part
+
 
 _SIGNATURE_MAX = 300
 
@@ -470,8 +481,8 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
                         signature = f"{signature}({', '.join(columns)})"
                 elif isinstance(stmt, exp.Command):
                     # An unparseable routine body degrades to a Command whose
-                    # text still starts with the CREATE/ALTER head: recover
-                    # the routine's symbol from that head (tsql only).
+                    # text still starts with the CREATE head: recover the
+                    # routine's symbol from that head (tsql only).
                     if dialect != "tsql":
                         continue
                     head = _TSQL_ROUTINE_HEAD.match(stmt.sql())
@@ -481,8 +492,9 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
                     kind = _SQL_SYMBOL_KINDS.get(kind_text)
                     if kind is None:
                         continue
-                    qualified = head.group(2)
-                    name = qualified.split(".")[-1]
+                    parts = [_tsql_unquote_name(p) for p in head.group(2).split(".")]
+                    name = parts[-1]
+                    qualified = ".".join(parts)
                     signature = f"{kind_text} {qualified}"
                 else:
                     continue
@@ -492,7 +504,12 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
                 # symbol's line.
                 line, cursor = _locate_line(segment, name, cursor)
                 start_line = seg_start_line + line - 1
-                end_line = seg_end_line if seg_end_line is not None else start_line
+                # Only routines span to their batch's last line; tables and
+                # views are single statements, so end == start keeps their
+                # spans from overlapping in a multi-statement batch.
+                end_line = (
+                    seg_end_line if seg_end_line is not None and kind == "function" else start_line
+                )
                 symbols.append(
                     Symbol(
                         id=f"{file_info.path}::{qualified}",
