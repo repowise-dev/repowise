@@ -139,7 +139,7 @@ export const DEFAULT_SAVINGS_COPY: SavingsCopy = {
     `Input your agents didn't have to read, plus ${out} output tokens they didn't have to write (estimated).`,
   filesLabel: "Files not opened",
   filesSub: (pct) =>
-    `Files your agent got from Repowise and never opened. In our benchmark, agents opened ${pct}% fewer files with Repowise.`,
+    `Files your agent got from Repowise and never read in full. In our benchmark, agents opened ${pct}% fewer files with Repowise.`,
   filesSinceShort: (date) => `since ${date}`,
   billLabel: "Saved on your bill",
   billSub: "At each session's own model rates.",
