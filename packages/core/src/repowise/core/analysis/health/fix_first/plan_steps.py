@@ -61,7 +61,7 @@ def _refactor_step(
 ) -> FixStep:
     kind = step.get("refactoring_type") or ""
     path = step.get("file_path") or ""
-    sym = text.short_symbol(step.get("target_symbol")) or text.basename(path)
+    sym = text.subject(step.get("target_symbol"), path, step.get("line_start"))
     body = _plan_body(plan)
     phrase = _STEP_TEXT.get(kind)
     line_text = (

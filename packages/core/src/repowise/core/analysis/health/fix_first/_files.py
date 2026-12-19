@@ -293,7 +293,7 @@ class _Files:
         function changed, who imports the file, how often it changes, how much
         of it tests run)."""
         deps = dependents if dependents is not None else self.dependents(path)
-        head = measured or fallback.rstrip(". ")
+        head = text.sentence(measured or fallback.rstrip(". "))
         if cloned:
             head += f", {text.CLONED}"
         if changes is not None and changes >= MIN_CHURN_COMMITS:

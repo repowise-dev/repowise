@@ -792,3 +792,18 @@ def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
         unsized = _finding_effort(lead(marker), shape, "f", None)
         assert (unsized.bucket, unsized.lines) == ("M", None)
         assert unsized.basis.startswith("not sized")
+
+
+@pytest.mark.parametrize("name", ["<anonymous@5>", "<anonymous>"])
+def test_an_unnamed_function_is_named_by_where_it_starts(name) -> None:
+    """The walk names an unnamed callback ``<anonymous>`` or ``<anonymous@5>``;
+    a title and a why point the reader at its file and line instead."""
+    findings = copy.deepcopy(FINDINGS)
+    walk = next(f for f in findings if f.get("function_name") == "walk")
+    walk.update(function_name=name)
+    item = next(i for i in _build(findings=findings).items if i.target.file_path == "src/plain.py")
+    assert "anonymous" not in item.title and "anonymous" not in item.why
+    assert "the function at plain.py:5" in item.title
+    assert item.why.startswith("The function at plain.py:5 ")
+    # The target still carries the stored name, so lookups by it keep working.
+    assert item.target.symbol == name

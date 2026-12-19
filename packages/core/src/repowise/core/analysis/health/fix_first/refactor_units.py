@@ -135,7 +135,7 @@ class _RefactorPlan:
             held_back,
             plans,
             files,
-            sym=text.short_symbol(lead.get("target_symbol")) or text.basename(path),
+            sym=text.subject(lead.get("target_symbol"), path, lead.get("line_start")),
             lead_type=lead_type,
             marker=marker,
             confidence=_one_of(field(row, "confidence") or "medium", LEVEL_RANK, "medium"),
