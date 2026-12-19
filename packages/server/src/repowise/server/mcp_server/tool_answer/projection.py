@@ -1139,6 +1139,43 @@ def _stamp_completeness(payload: dict[str, Any]) -> None:
         meta.pop("complete", None)
 
 
+#: Caller-named identifiers kept per call, and the longest name kept. A call
+#: names a handful; past these it is pasting text, which the question takes.
+_MAX_IDENTIFIERS = 12
+_MAX_IDENTIFIER_CHARS = 100
+
+
+def clean_identifiers(raw: Any) -> tuple[tuple[str, ...], dict[str, Any] | None]:
+    """The names of *raw* worth ranking, and an ``ignored_arguments`` entry for the rest.
+
+    A bare string is one name. Blanks and repeats (any case) drop silently; a
+    name that is not a string, is longer than :data:`_MAX_IDENTIFIER_CHARS` or
+    comes past the first :data:`_MAX_IDENTIFIERS` is counted in the entry. The
+    call answers either way.
+    """
+    if raw is None:
+        return (), None
+    items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else [raw]
+    kept: dict[str, str] = {}
+    dropped = 0
+    for item in items:
+        name = item.strip() if isinstance(item, str) else None
+        if name is None or len(name) > _MAX_IDENTIFIER_CHARS:
+            dropped += 1
+        elif name and name.lower() not in kept:
+            kept[name.lower()] = name
+    names = tuple(kept.values())
+    dropped += max(0, len(names) - _MAX_IDENTIFIERS)
+    note = None
+    if dropped:
+        note = {
+            "argument": "identifiers",
+            "dropped": dropped,
+            "takes": f"up to {_MAX_IDENTIFIERS} names of at most {_MAX_IDENTIFIER_CHARS} characters",
+        }
+    return names[:_MAX_IDENTIFIERS], note
+
+
 def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Project the completed raw result once, regardless of cache or early return."""
 
@@ -1148,8 +1185,12 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         scope: str | None = None,
         repo: str | None = None,
         include: list[str] | None = None,
+        identifiers: Any = None,
     ) -> dict[str, Any]:
-        raw = await fn(question=question, scope=scope, repo=repo, include=include)
+        names, dropped = clean_identifiers(identifiers)
+        raw = await fn(
+            question=question, scope=scope, repo=repo, include=include, identifiers=names
+        )
         # Only a keyless reply with bodies reads source at projection time.
         root = (
             await _resolve_root(repo)
@@ -1170,6 +1211,8 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)
+        if dropped:
+            payload.setdefault("_meta", {}).setdefault("ignored_arguments", []).append(dropped)
         await _declare_replaced_reads(payload, root, repo)
         return payload
 
@@ -1195,4 +1238,4 @@ async def _declare_replaced_reads(
     declare_replaced(payload, tokens)
 
 
-__all__ = ["project_answer_payload", "projected_answer"]
+__all__ = ["clean_identifiers", "project_answer_payload", "projected_answer"]
