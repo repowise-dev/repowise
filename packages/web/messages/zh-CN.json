@@ -202,6 +202,8 @@
   "errors": {
     "workspaceErrorTitle": "无法加载工作区",
     "workspaceErrorFallback": "无法加载工作区数据，后端可能不可用。",
+    "workspaceAccessTitle": "你无法打开此工作区",
+    "workspaceAccessBody": "工作区页面汇总了工作区中的所有仓库，而你的登录凭据未覆盖全部仓库。请联系管理员获取其余仓库的权限。你可以读取的仓库在仪表盘中。",
     "settingsErrorTitle": "无法加载设置",
     "settingsErrorFallback": "无法加载设置，后端可能不可用。",
     "notFoundTitle": "页面不存在",
@@ -212,6 +214,8 @@
     "repoCodeHealth": "代码健康",
     "repoDocs": "文档",
     "backToDashboard": "返回仪表盘",
+    "accessTitle": "你没有访问权限",
+    "accessBody": "此服务器不接受你的登录凭据访问其仓库。请重新登录，或联系管理员获取权限。",
     "errorTitle": "出错了",
     "errorFallback": "发生了意外错误，请重试。",
     "digest": "摘要",
@@ -422,6 +426,29 @@
       "evidenceUnavailable": "无法为此变更生成证据清单。",
       "evidenceBuilding": "证据清单仍在生成中，请稍后重新加载页面。",
       "evidenceGenerated": "生成于 {date}",
+      "summaryLabel": "通俗说明",
+      "summaryHow": "实现方式",
+      "summaryStructure": "结构",
+      "summaryWatch": "注意",
+      "summaryNote": "由本仓库配置的模型根据差异和本页的实测事实撰写。",
+      "detailStructure": "变更结构",
+      "structureNote": "读取自 git、依赖清单和已索引的图。链接只针对本次变更新增的文件；测试、示例和工具文件不计为链接或 API。",
+      "structureMayBreak": "可能影响调用方",
+      "structureRemoved": "已删除",
+      "structureSignature": "签名已变更",
+      "structureCallers": "{count, plural, =0 {本次变更之外没有生产代码调用方} other {本次变更之外 # 个生产代码调用方}}",
+      "structureFiles": "文件",
+      "structureFile": "{status, select, added {新增} removed {删除} renamed {重命名} other {变更}}",
+      "structureFrom": "原路径 {path}",
+      "structureDependencies": "依赖",
+      "structureDependency": "{change, select, added {新增} other {移除}}",
+      "structureDev": "开发",
+      "structureLinks": "组件之间的新链接",
+      "structureImports": "导入",
+      "structureOnMap": "在图中查看",
+      "structureOnMapHint": "在知识图中打开每个组件里本次变更触及的一个文件。",
+      "structureNotRead": "{fact, select, api {公共 API} links {组件之间的链接} dependencies {依赖} files {文件} other {此项}}：{reason}",
+      "structureNothing": "没有新增、删除或重命名的文件，没有依赖变更，也没有公共 API 变更。",
       "detailOutcomes": "后续结果",
       "outcomesRevertedBy": "被以下提交回滚",
       "outcomesNoLongerInForce": "已不再生效",
@@ -455,6 +482,7 @@
         "other": "其他"
       },
       "evidenceKinds": {
+        "structure": "变更结构",
         "components_touched": "涉及的组件",
         "owners": "声明的负责人",
         "suggested_reviewers": "建议的评审人",
@@ -474,6 +502,7 @@
         "unresolved": "未知"
       },
       "evidenceLine": {
+        "structure": "{files, plural, =0 {没有新增、删除或重命名的文件} other {# 个文件新增、删除或重命名}}{deps, plural, =0 {} other {；# 个新依赖}}{deps_removed, plural, =0 {} other {；移除 # 个依赖}}{links, plural, =0 {} other {；组件之间 # 条新链接}}{api, plural, =0 {} other {；# 处可能影响调用方的公共 API 变更}}",
         "unknown": "未知：{reason}",
         "unknownBare": "未知",
         "components_touched": "{count} 个组件：{names}{more, plural, =0 {} other {等另外 # 个}}",
@@ -1799,6 +1828,16 @@
         "network": "网络",
         "service": "服务"
       }
+    },
+    "since": {
+      "toggle": "自你上次查看以来",
+      "panelLabel": "图谱上的变更",
+      "noChanges": "此仓库尚未索引任何变更。",
+      "failed": "无法加载变更内容，请稍后重试。",
+      "litNote": "变化最多的 {count} 个组件被点亮，其余都变淡显示。",
+      "notOnMap": "（不在图谱上）",
+      "sectionTitle": "自你上次查看以来：{name}",
+      "breakCapped": "简报只列出所有组件中的前 20 项公共 API 变更，因此此列表可能不完整。"
     }
   },
   "architecture": {
@@ -2226,7 +2265,10 @@
           "contract_broken": "有使用方的契约消失",
           "decision_stale": "治理决策已过时",
           "dead_code_growth": "死代码发现增多",
-          "test_reach_drop": "测试覆盖下降"
+          "test_reach_drop": "测试覆盖下降",
+          "security_finding_introduced": "出现新的高危安全发现",
+          "health_regression": "健康度下降",
+          "new_error_group": "生产环境出现新的错误分组"
         },
         "severities": {
           "critical": "严重",
@@ -2419,7 +2461,7 @@
       "trend": "自上次索引以来，代码健康度有什么变化？"
     },
     "identity": {
-      "lines": "{lines} 行",
+      "lines": "{lines} 行代码",
       "synced": "{when}同步",
       "localOnly": "仅本地"
     },
@@ -2627,6 +2669,57 @@
       "firstWeek": "第一周：从下周开始显示变化。",
       "findings": "{better, number} 个发现已解决或改善，新增或恶化 {worse, number} 个",
       "nothing": "本周没有变化。"
+    },
+    "since": {
+      "title": "自你上次查看以来",
+      "windowLabel": "变更范围",
+      "windowSince": "自上次访问",
+      "windowSinceFirst": "下次访问时可用，从你今天看到的最新变更算起",
+      "window7d": "7 天",
+      "window30d": "30 天",
+      "depthLabel": "深度",
+      "depthPlain": "通俗",
+      "depthTechnical": "技术",
+      "depthNeedsModel": "需要配置模型：基于测量的简报在两种深度下内容相同",
+      "loading": "正在读取变更…",
+      "failed": "无法加载此时间范围。请重新选择，或选择其他范围。",
+      "summary": "{range}合并了 {changes} 个变更，其中 {production} 个涉及生产代码，覆盖 {components} 个组件。",
+      "rangeSince": "自你看到的最新变更（合并于 {date}）以来",
+      "rangeDays": "截至 {date} 的 {days} 天内",
+      "nothingSince": "自你看到的最新变更（合并于 {date}）以来没有合并任何变更。",
+      "nothingInWindow": "此时间范围内没有合并任何变更。",
+      "structurePending": "仍在读取 {count} 个较大变更的结构，这些数字可能还会增加。",
+      "structureFailed": "有 {count} 个变更的结构无法读取，相关信息未知。",
+      "proseWriting": "仓库配置的模型正在撰写这些变更的摘要。",
+      "proseFailed": "这次未能生成模型摘要，以下是根据索引构建的简报。",
+      "readMore": "阅读完整简报",
+      "readLess": "收起",
+      "writtenByModel": "由仓库配置的模型根据测量到的变更撰写。变更编号链接到各个变更。",
+      "mostChanged": "变化最多（在图谱中查看）：",
+      "onMap": "在知识图谱中查看 {name}",
+      "moreChanges": "另有 {count} 个变更",
+      "mightBreakTitle": "可能影响你的地方",
+      "mightBreakNone": "测量结果中没有公共接口发生变化。",
+      "mightBreakRemoved": "已从 {path} 中移除",
+      "mightBreakChanged": "在 {path} 中发生了不兼容的变化",
+      "moreBreaking": "另有 {count} 项",
+      "shapeTitle": "代码结构",
+      "shapeAdded": "新增 {count} 个文件",
+      "shapeRemoved": "删除 {count} 个文件",
+      "shapeRenamed": "重命名 {count} 个文件",
+      "shapeDependencies": "{shown} 项依赖变更",
+      "shapeLinks": "组件之间新增 {count} 条链接",
+      "shapeNone": "未测量到结构变化。",
+      "otherChanges": "这些组件之外还有 {count} 个变更",
+      "signals": {
+        "lines": "{count} 行生产代码",
+        "changes": "{count} 个变更",
+        "visible": "{count} 个面向用户",
+        "files_added": "新增 {count} 个文件",
+        "links": "新增 {count} 条链接",
+        "dependencies": "{count} 项依赖变更",
+        "breaking": "{count} 项公共 API 变更"
+      }
     }
   },
   "risk": {
@@ -2663,7 +2756,10 @@
       "moreFlagged": "另有 {count, number} 项已标记，待审查。",
       "flaggedInAll": "共有 {findings, number} 项发现、{lines, number} 行被标记。",
       "noneReady": "目前没有可删除的代码。",
-      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。"
+      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
+      "notJudged": "未判定：{languages}。",
+      "notJudgedTitle": "未判定",
+      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
     "syncStarted": "同步已开始 —— 完成后发现项会刷新",

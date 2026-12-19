@@ -89,6 +89,7 @@ FAILURE_REASONS: dict[str, str] = {
     "seed_from_is_target": "--seed-from names the folder being indexed.",
     "no_sync_base": "update has no recorded commit to update from.",
     "missing_sync_base": "The recorded commit to update from is gone from git.",
+    "prune_held": "A refused deleted-file prune holds the sync pointers until it is reconciled.",
     "git_diff_failed": "git could not diff the recorded commit against HEAD.",
     "full_needs_one_repo": "--full runs on one repo, not a workspace.",
     "full_catch_up_json_progress": "--progress json is not supported by this --full run.",
@@ -149,6 +150,7 @@ FAILURE_REASONS: dict[str, str] = {
     "sync_off": "Decision sync is off for this repo.",
     "offline": "REPOWISE_OFFLINE is set, so nothing goes over the network.",
     "not_github": "The repo has no GitHub origin to sync with.",
+    "bundle_incomplete": "A part of the offline bundle could not be staged.",
     "signed_out": "Not signed in to repowise.dev.",
     # Health, read commands and evaluations.
     "plan_not_found": "No refactoring plan has the id named.",

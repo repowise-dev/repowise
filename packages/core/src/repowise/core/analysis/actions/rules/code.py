@@ -42,7 +42,7 @@ CONCENTRATION_MIN_REPEAT_FILES = 3
 CONCENTRATION_MAX_ACTIONS = 2
 
 
-#: Fix-first items Do next reads; the queue is ranked, so these are its head.
+#: Fix-first items Do next reads: the head of the queue's due items.
 FIX_FIRST_ACTIONS = 3
 
 #: Up to this many files, each gets its own action; beyond it, one action
@@ -745,7 +745,7 @@ def fix_first(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
         severity = evidence_severity(
             (f.value for f in item.facts if f.label == "severity"), tier_severity
         )
-        ceiling = min(ceiling, shared_priority(item.value, tier_severity, confidence, effort))
+        ceiling = min(ceiling, shared_priority(item.value, tier_severity, confidence, item.effort.bucket))
         target = item.target
         symbol = target.symbol
         actions.append(

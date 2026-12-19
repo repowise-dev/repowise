@@ -195,7 +195,7 @@ def _symbol_kind_for_request_kind(kind: str | None, is_test: bool) -> bool:
     symbol — those kinds filter symbol search to empty by design (the caller
     wanted a manifest or a doc page, not a symbol).
     """
-    if not kind:
+    if not kind or kind == "code":
         return True
     if kind == "test":
         return is_test

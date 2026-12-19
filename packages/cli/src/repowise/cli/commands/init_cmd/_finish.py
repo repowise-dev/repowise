@@ -286,6 +286,9 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     head = get_head_commit(repo_path)
     prior_state = load_state(repo_path)
     base_state = load_state(repo_path)
+    from repowise.core.pipeline.incremental.prune import clear_prune_refusal
+
+    clear_prune_refusal(base_state)
     base_state["last_sync_commit"] = head
     docs_mode = _docs_mode(run)
     base_state.update(docs_mode_state_fields(docs_mode))
@@ -499,6 +502,7 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
     from repowise.cli.helpers import repo_index_session
     from repowise.cli.ui.finish_panel import FirstLook
+    from repowise.core.report.first_look.context import repository_scope
     from repowise.core.report.first_look.marks import item_statuses
     from repowise.core.report.first_look.store import read_report_file
     from repowise.core.report.first_look.write import rendered_path, write_files, write_first_look
@@ -509,7 +513,7 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
             return None
         session, repo_id = opened
         web = live_web_url(root)
-        report = read_report_file(root)
+        report = read_report_file(root, await repository_scope(session, repo_id, root))
         if report is not None and not rendered_path(root, ".html").exists():
             await write_files(session, repo_id, root, report, app_url=web)
         provider = first_look_provider(run)

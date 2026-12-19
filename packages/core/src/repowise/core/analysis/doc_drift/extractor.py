@@ -30,6 +30,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import replace
+from itertools import chain
 from pathlib import Path
 
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -251,6 +252,11 @@ def _normalize(token: str) -> str:
 
 _INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]{2,120})`(?!`)")
 _MD_LINK_RE = re.compile(r"\[[^\]\n]{0,200}?\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_MD_DEFINITION_RE = re.compile(
+    r"^ {0,3}\[(?!\^)(?![ \t]*\])[^\[\]]{1,999}\]:[ \t]*"
+    r"(?:<([^<>]+)>|([^\s<>]+))"
+    r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$"""
+)
 
 # Commands whose target is checkable against a manifest in the tree.
 _COMMAND_RE = re.compile(
@@ -291,10 +297,23 @@ class _SectionTrail:
         return " > ".join(title for _, title in self._stack)
 
 
-def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
+def definition_destination(line: str) -> tuple[str, int] | None:
+    """Return the destination and its column for a single-line link definition."""
+    definition = _MD_DEFINITION_RE.match(line)
+    if not definition:
+        return None
+    group = 1 if definition[1] else 2
+    return definition[group], definition.start(group)
+
+
+def _from_links(
+    line: str, lineno: int, doc: str, definition: tuple[str, int] | None
+) -> Iterator[DocReference]:
     """Markdown links: the LINK class, and the ANCHOR class from fragments."""
-    for m in _MD_LINK_RE.finditer(line):
-        raw = m.group(1)
+    destinations = (
+        (definition,) if definition else ((m[1], m.start(1)) for m in _MD_LINK_RE.finditer(line))
+    )
+    for raw, column in destinations:
         if _URL_RE.match(raw):
             continue
         target, _, frag = raw.partition("#")
@@ -303,7 +322,7 @@ def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
             # Same-document anchor, checkable against this file's own headings.
             yield DocReference(
                 DriftKind.ANCHOR, raw, f"{doc}#{frag}", doc, lineno, line.strip(),
-                column=m.start(1),
+                column=column,
             )
             continue
         if not target or not _path_shaped(target):
@@ -311,10 +330,10 @@ def _from_links(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
         if frag:
             yield DocReference(
                 DriftKind.ANCHOR, raw, f"{target}#{frag}", doc, lineno, line.strip(),
-                column=m.start(1),
+                column=column,
             )
         yield DocReference(
-            DriftKind.LINK, raw, target, doc, lineno, line.strip(), column=m.start(1)
+            DriftKind.LINK, raw, target, doc, lineno, line.strip(), column=column
         )
 
 
@@ -387,9 +406,6 @@ def _from_commands(line: str, lineno: int, doc: str) -> Iterator[DocReference]:
             )
 
 
-_EXTRACTORS = (_from_links, _from_inline_code, _from_commands)
-
-
 # Inline suppression. Lives in the document, not config, because config
 # is local state, and a CI check has to agree with the author's machine.
 _IGNORE_RE = re.compile(r"<!--\s*repowise-drift-ignore(-file)?\s*-->")
@@ -421,6 +437,8 @@ def extract_with_suppressed(
     ignore_file = False
     ignored_lines: set[int] = set()
     trail = _SectionTrail()
+    in_paragraph = False
+    previous_line = 0
     for lineno, line in prose_lines(text):
         marker = "<!--" in line and _IGNORE_RE.search(_CODE_SPAN_RE.sub("", line))
         if marker:
@@ -432,15 +450,25 @@ def extract_with_suppressed(
         # like "### 7.1 GitIndexer (`packages/core/ingestion/git_indexer.py`)"
         # asserts a path exactly as body prose does, and skipping headings
         # silently dropped one of this repository's real defects.
-        trail.feed(line)
+        heading = trail.feed(line)
         section = trail.trail()
-        for extractor in _EXTRACTORS:
-            for ref in extractor(line, lineno, doc_path):
-                ref = replace(ref, section=section)
-                if ref in seen:
-                    continue
-                seen.add(ref)
-                (suppressed if lineno in ignored_lines else out).append(ref)
+        # Definitions cannot interrupt a paragraph. A gap in prose_lines
+        # marks a skipped block, and consecutive definitions are allowed.
+        definition = None
+        if not in_paragraph or lineno > previous_line + 1:
+            definition = definition_destination(line)
+        in_paragraph = bool(line.strip()) and not heading and definition is None and not marker
+        previous_line = lineno
+        for ref in chain(
+            _from_links(line, lineno, doc_path, definition),
+            _from_inline_code(line, lineno, doc_path),
+            _from_commands(line, lineno, doc_path),
+        ):
+            ref = replace(ref, section=section)
+            if ref in seen:
+                continue
+            seen.add(ref)
+            (suppressed if lineno in ignored_lines else out).append(ref)
     if ignore_file:
         return [], sorted(out + suppressed, key=lambda ref: ref.line)
     return out, suppressed

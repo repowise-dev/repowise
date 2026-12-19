@@ -142,7 +142,7 @@ background until someone confirms it (`repowise decision confirm ID`).
 
 | Source | Key | Reads | Needs an LLM key | On by default |
 |--------|-----|-------|------------------|---------------|
-| ADR files | `adr` | `adr/`, `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`, `architecture/`, `doc/adr/` (up to 60 files); Nygard and MADR headings, YAML frontmatter | No (a model stage is optional) | Yes |
+| ADR files | `adr` | `adr/`, `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`, `decision-records/`, `architecture/`, `doc/adr/`, the folder an adr-tools `.adr-dir` file names, and numbered files one subfolder down (`adr/v4/`). Up to 60 files, newest first; README, index and template pages are skipped. Nygard and MADR headings (numbered, decorated or translated like `背景（Context）`), `Status:`-style lines under the title, YAML frontmatter; a numbered ADR with no Decision heading reads the prose under its title as the decision | No (a model stage is optional) | Yes |
 | Inline markers | `inline_marker` | `WHY:`, `DECISION:`, `TRADEOFF:`, `ADR:`, `RATIONALE:`, `REJECTED:` in any comment syntax. Uppercase only, like `TODO:` | No (a model stage is optional) | Yes |
 | Commits | `git_archaeology` | Commit messages that carry a decision verb (migrate, switch to, replace, adopt, deprecate, drop, ...) | Yes | Yes |
 | Pull request bodies | `pr` | Squash-merge and PR commit bodies that read like a PR description | Yes | Yes |
@@ -154,12 +154,24 @@ background until someone confirms it (`repowise decision confirm ID`).
 | Agent entry | `agent` | `repowise decision add --agent <slug>` | No | Always |
 
 `repowise init` mines the history window once. `repowise update` re-reads added
-or modified ADRs and inline markers on changed files. Deleting an ADR does not
-delete its decision record. `update` makes no model call for decisions unless
+or modified ADRs and inline markers on changed files. Every `init` and `update`
+checks each ADR record against its file at HEAD. A renamed ADR keeps its record,
+which points at the new path. A deleted ADR's record is deprecated, out of
+force and out of the review queue, and `get_why` shows it as background
+labelled with the commit and date that removed the file. If the file comes
+back, so does the record. `update` makes no model call for decisions unless
 `decision config update-mining --on`. A committed ADR whose status says
 `accepted` or `approved` and that names what it governs is in force on its own,
 with the file recorded as the signer. The same decision found by two sources
 becomes one record with two evidence rows.
+
+An ADR governs the code files its Decision section names: a backticked or
+linked path, or a backticked identifier that exactly one production file
+defines (`SessionStore.save()` binds the file that defines `save` in
+`SessionStore`). Its Context, its rejected or considered options, and a
+sentence that rules something out ("never fall back to `legacyFallback()`")
+bind nothing, and at most 20 files bind. An ADR whose decision names no such file is scoped by the
+folders its text names.
 
 `repowise decision discover` turns the background into decisions. It prints a
 prompt that hands your agent the background records on the busiest production
@@ -174,7 +186,7 @@ An accepted decision has a currency, derived from the code on every read:
 | Currency | Meaning | In force? |
 |----------|---------|-----------|
 | `active` | Still describes the code | Yes |
-| `needs_review` | At least half of the files it names changed since it was recorded or last accepted | Yes |
+| `needs_review` | At least half of the files it names changed since it was recorded or last accepted, or what its rule rests on is gone, or two or more of the paths, names and literals it states are in no code file at HEAD | Yes |
 | `uncheckable` | Names no file or module, so it cannot be checked against the code | Not delivered at edit time |
 | `stale` | Every file it names is gone at HEAD (renames followed) | No |
 | `superseded` | Replaced by a later decision someone named | No |

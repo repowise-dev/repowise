@@ -1047,6 +1047,19 @@ comment still sits on its code) keeps the decision active however many files mov
 When the check cannot tell, `staleness_score >= 0.5` flags it, as before. An acceptance
 clears the verdict and the next index checks again from the acceptance.
 
+Every index also reads whether the code an accepted decision describes is in the repository
+at all, whether or not its files moved. The paths, code-shaped names and literals its title
+and decision state are looked up in every file at HEAD except docs and data (build and CI
+files count, the record's own ADR or a spec never does). A name only a test holds counts
+neither way, since decisions name their tests. Names are code spans, snake case or calls.
+A name beside a rejected option, a removal, a rename's old side or a hedge, an example value
+or setting, and a dotted call's generic leaf (`fs.open`) are left out, as are fenced
+examples, tables, link targets and anything after a "Rejected alternatives" or "Out of
+scope" lead. When two or more are in none of those files, the verdict is `drifted` with
+basis `not_in_code:<names>`. Proposed records are plans and records mined from a code
+comment sit in the code, so neither is read. The cost is one blob read of the records'
+files and one `git grep` for what those files lack. A partial clone is not read.
+
 ### MCP Tools
 
 - `get_why(query?)`: natural language search over decisions, path-based lookup for decisions governing a file, or no-arg for decision health dashboard (stale decisions, ungoverned hotspots, proposed decisions needing review)
@@ -1635,7 +1648,7 @@ Full configuration with defaults (`.repowise/config.yaml`):
 ```yaml
 provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | edenai | ollama | litellm | claude_cli | codex_cli | copilot_cli | opencode | mock
 model: claude-haiku-5-5      # passed through to the provider; omitted, the provider default is used
-embedder: gemini             # gemini | openai | openrouter | ollama | edenai | fastembed | mock
+embedder: gemini             # gemini | openai | openrouter | ollama | edenai | litellm | fastembed | mock
 embedding_model: gemini-embedding-001
 
 prompt_caching: true

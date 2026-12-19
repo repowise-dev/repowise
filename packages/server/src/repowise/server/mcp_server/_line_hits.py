@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterator, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ from repowise.server.mcp_server._query_shape import (
     _canonical_symbol_query,
     _identifier_candidates,
     _qual_norm,
+    branch_literals,
     query_pattern,
     required_literal,
 )
@@ -466,25 +467,45 @@ def _scan_listed(root: Path, needle: str, word: bool) -> tuple[list[dict[str, An
     return rows, reasons + scan_reasons
 
 
-def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
-    """The listed files to scan (those holding *needle* when git can say), source
-    first, and the reason excluded paths were left out."""
-    held = _files_holding(root, needle) if needle else None
-    files = _listed_files(root) if held is None else held
+def _order_and_filter_files(root: Path, files: list[str]) -> tuple[list[str], list[str]]:
+    """Order *files* source-first and drop paths matching repo ``exclude_patterns``."""
     # Ordered so a scan that stops on a budget has read source before docs.
-    files = sorted(files, key=lambda f: (_scan_rank(f), f))
+    ordered = sorted(files, key=lambda f: (_scan_rank(f), f))
     patterns = load_repo_config(root).get("exclude_patterns") or []
     reasons: list[str] = []
     if patterns:
         import pathspec
 
         spec = pathspec.PathSpec.from_lines("gitwildmatch", patterns)
-        kept = [f for f in files if not spec.match_file(f)]
-        if len(kept) < len(files):
+        kept = [f for f in ordered if not spec.match_file(f)]
+        if len(kept) < len(ordered):
             # A grep would still read these.
             reasons.append("excluded paths not scanned")
-        files = kept
-    return files, reasons
+        ordered = kept
+    return ordered, reasons
+
+
+def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
+    """The listed files to scan (those holding *needle* when git can say), source
+    first, and the reason excluded paths were left out."""
+    held = _files_holding(root, needle) if needle else None
+    files = _listed_files(root) if held is None else held
+    return _order_and_filter_files(root, files)
+
+
+def _scan_files_any(root: Path, needles: Sequence[str]) -> tuple[list[str], list[str]]:
+    """The union of listed files holding any of *needles*, source first.
+
+    Falls back to every listed file if ``_files_holding`` cannot narrow any
+    branch, so no holder is silently dropped.
+    """
+    union: set[str] = set()
+    for needle in dict.fromkeys(needles):
+        held = _files_holding(root, needle)
+        if held is None:
+            return _order_and_filter_files(root, _listed_files(root))
+        union.update(held)
+    return _order_and_filter_files(root, list(union))
 
 
 # Modifiers a declaration may open with, in C, Java and Kotlin as well.
@@ -587,18 +608,55 @@ def _declares(pattern: re.Pattern[str]) -> Callable[[str], bool]:
     return check
 
 
+def _stopped_on_budget(reasons: list[str]) -> bool:
+    """Whether *reasons* record a file-, byte-, or time-budget stop."""
+    prefixes = (
+        "time budget:",
+        f"over {MAX_SCAN_BYTES // 1_000_000} MB:",
+        f"over {MAX_SCAN_FILES} files",
+    )
+    return any(r.startswith(prefixes) for r in reasons)
+
+
+def _unindexed_branch_reason(unindexed: list[str]) -> str:
+    """Describe the alternation branches that forced a full scan."""
+    shown = ", ".join(repr(part) for part in unindexed[:3])
+    more = len(unindexed) - 3
+    suffix = f" and {more} more" if more > 0 else ""
+    noun = "alternative" if len(unindexed) == 1 else "alternatives"
+    verb = "has" if len(unindexed) == 1 else "have"
+    return f"full scan: {noun} {shown}{suffix} {verb} no required literal"
+
+
 def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[str, Any]], list[str]]:
     """Lines matching a regex query in every listed file, declarations first.
 
     git grep narrows the files to those holding the pattern's required text
-    when it has one; without one every listed file is read, inside the scan's
-    time budget, and the reasons say how far it got.
+    when it has one, or the union across top-level alternation branches when
+    every branch has its own required literal; otherwise every listed file is
+    read, inside the scan's time budget, and the reasons say how far it got.
     """
     needle = required_literal(pattern)
-    files, reasons = _scan_files(root, needle)
-    raw = needle.encode("utf-8") if needle else None
+    unindexed: list[str] = []
+    raw: bytes | tuple[bytes, ...] | None = None
+    if needle is not None:
+        files, reasons = _scan_files(root, needle)
+        raw = needle.encode("utf-8")
+    elif branches := branch_literals(pattern):
+        unindexed = [text for text, lit in branches if lit is None]
+        if unindexed:
+            files, reasons = _scan_files(root, None)
+        else:
+            needles = [lit for _, lit in branches if lit is not None]
+            files, reasons = _scan_files_any(root, needles)
+            raw = tuple(dict.fromkeys(lit.encode("utf-8") for lit in needles))
+    else:
+        files, reasons = _scan_files(root, None)
     rows, scan_reasons = _scan(root, files, pattern, _declares(pattern), raw, per_line=True)
-    return rows, reasons + scan_reasons
+    all_reasons = reasons + scan_reasons
+    if unindexed and _stopped_on_budget(scan_reasons):
+        all_reasons.append(_unindexed_branch_reason(unindexed))
+    return rows, all_reasons
 
 
 def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool, list[str]]:
@@ -685,12 +743,30 @@ def _unscanned(files: list[str]) -> str:
     return f"; not scanned: {shown}" + (f" and {more} more" if more > 0 else "")
 
 
+def _bytes_contain_any(data: bytes, raw: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(raw, bytes):
+        return raw in data
+    return any(r in data for r in raw)
+
+
+def _has_non_ascii(raw: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(raw, bytes):
+        return not raw.isascii()
+    return any(not r.isascii() for r in raw)
+
+
+def _stream_contains_any(fh: Any, raw: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(raw, bytes):
+        return _stream_contains(fh, raw)
+    return any(_stream_contains(fh, r) for r in raw)
+
+
 def _scan(
     root: Path,
     files: list[str],
     pattern: re.Pattern[str],
     definition: Callable[[str], bool],
-    raw: bytes | None,
+    raw: bytes | tuple[bytes, ...] | None,
     *,
     per_line: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -733,7 +809,7 @@ class _ScanRun:
         root: Path,
         pattern: re.Pattern[str],
         definition: Callable[[str], bool],
-        raw: bytes | None,
+        raw: bytes | tuple[bytes, ...] | None,
         per_line: bool = False,
     ) -> None:
         from repowise.core.ingestion.document_extractors import document_extractor_claims
@@ -786,13 +862,13 @@ class _ScanRun:
             # a grep would report. UTF-16 text is not binary.
             if data.startswith((b"\xff\xfe", b"\xfe\xff")):
                 self.undecodable += 1
-            elif raw is not None and raw in data:
+            elif raw is not None and _bytes_contain_any(data, raw):
                 self.binary_hits += 1
             return None
-        if raw is not None and raw not in data:
+        if raw is not None and not _bytes_contain_any(data, raw):
             # An ASCII needle shows as the same bytes in any ASCII-compatible
             # encoding; a non-ASCII one is missed unless the file is UTF-8.
-            if not raw.isascii() and not _is_utf8(data):
+            if _has_non_ascii(raw) and not _is_utf8(data):
                 self.undecodable += 1
             return None
         text = data.decode("utf-8", errors="replace")
@@ -819,7 +895,7 @@ class _ScanRun:
             return None
         head = fh.read(_SNIFF_BYTES)
         if _looks_binary(head):
-            self.binary_hits += self.raw is not None and _stream_contains(fh, self.raw)
+            self.binary_hits += self.raw is not None and _stream_contains_any(fh, self.raw)
             return None
         # Text past the whole-read cap is often the file the index dropped on
         # size, so only this scan finds what it holds.
@@ -829,7 +905,8 @@ class _ScanRun:
             fh.seek(0)
             text = (line.decode("utf-8", errors="replace").rstrip("\r\n") for line in fh)
             return self._lines_each(text, streamed=True)
-        streamed = _stream_matching_lines(fh, self.raw, self.pattern, self.deadline)
+        raw = self.raw if isinstance(self.raw, bytes) else None
+        streamed = _stream_matching_lines(fh, raw, self.pattern, self.deadline)
         return _STOP_TIME if streamed is None else (streamed, True)
 
     def serve(self, rel: str, found: list[tuple[int, str]], streamed: bool) -> None:

@@ -25,6 +25,7 @@ from repowise.core.cancellation import (
     set_active_token,
 )
 from repowise.core.docs_mode import DocsMode
+from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
 from repowise.core.persistence.crud import (
     get_generation_job,
     get_repository,
@@ -677,7 +678,9 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     swept_page_ids = await _persist_index_result(run, result, incremental_pages)
 
     all_pages = (result.generated_pages or []) + incremental_pages
-    await _refresh_fts(run.fts, swept_page_ids, all_pages)
+    sections = getattr(result, "document_section_pages", None) or []
+    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
+    await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
 
@@ -792,7 +795,9 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
     return swept_page_ids
 
 
-async def _refresh_fts(fts: Any, swept_page_ids: Any, pages: list) -> None:
+async def _refresh_fts(
+    fts: Any, swept_page_ids: Any, pages: list, section_pages: list | None = None
+) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
     if fts is None:
@@ -800,6 +805,8 @@ async def _refresh_fts(fts: Any, swept_page_ids: Any, pages: list) -> None:
     if swept_page_ids:
         await fts.delete_many(swept_page_ids)
     await fts.index_pages(pages)
+    if section_pages:
+        await fts.index_many(section_fts_rows(section_pages))
 
 
 def _provider_failed_to_load(run: _JobRun) -> bool:
@@ -899,13 +906,8 @@ async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:
     try:
         enricher = getattr(app_state, "cross_repo_enricher", None)
         if enricher is not None and hasattr(enricher, "reload"):
-            enricher.reload()
-            # Workspace only. The contract map and the test-impact indexes
-            # change together, so reloading one invalidates both.
-            from repowise.server.mcp_server._test_impact import (
-                close_test_impact_indexes,
-            )
+            from repowise.server.mcp_server._enrichment import reload_enricher
 
-            await close_test_impact_indexes()
+            await reload_enricher(enricher, getattr(app_state, "repo_registry", None))
     except Exception:
         logger.debug("enricher_reload_failed", job_id=job_id, exc_info=True)

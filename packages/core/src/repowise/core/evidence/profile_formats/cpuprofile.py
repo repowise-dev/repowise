@@ -16,7 +16,10 @@ no file. Bun writes the same shape and names a file's top-level code
 A sample's weight is the time until the next sample (the last one's, until
 ``endTime``), so the run's total is the time it sampled. V8 samples the
 thread on a wall-clock interval and records the time it waited as
-``(idle)``, so the clock is ``wall``.
+``(idle)``, so the clock is ``wall``. Each sample's start is kept too
+(:attr:`~.model.ProfileRun.timeline`): ``startTime`` counts on the
+machine's monotonic clock, so the files of one run's processes and worker
+threads line up, and a merge can tell what ran while a thread waited.
 """
 
 from __future__ import annotations
@@ -60,12 +63,14 @@ def read(data: bytes) -> ProfileRun:
     stacks: dict[int, tuple[int, ...]] = {}
     tally = StackTally()
     skipped: dict[str, int] = {}
-    for node_id, weight in zip(doc["samples"], _weights(doc), strict=True):
+    timeline: list[tuple[tuple[int, ...], float, float]] = []
+    for node_id, (at, weight) in zip(doc["samples"], _timed(doc), strict=True):
         stack = _stack(node_id, node_frame, parent, stacks)
         if stack is None:
             skipped["bad_sample"] = skipped.get("bad_sample", 0) + 1
             continue
         tally.add(stack, weight)
+        timeline.append((stack, at, weight))
     return ProfileRun(
         frames=tuple(frames),
         stacks=tally.stacks(),
@@ -73,6 +78,7 @@ def read(data: bytes) -> ProfileRun:
         value_kind="wall",
         tool_name="v8",
         skipped=skipped,
+        timeline=tuple(timeline),
     )
 
 
@@ -128,8 +134,9 @@ def _frame_index(
     return frame_of[key]
 
 
-def _weights(doc: dict[str, Any]) -> list[float]:
-    """Each sample's time until the next, in microseconds; out-of-order samples weigh 0.
+def _timed(doc: dict[str, Any]) -> list[tuple[float, float]]:
+    """Each sample's start and its time until the next, in microseconds;
+    out-of-order samples weigh 0.
 
     A delta that is not a finite number counts as 0.
     """
@@ -141,7 +148,7 @@ def _weights(doc: dict[str, Any]) -> list[float]:
         times.append(at)
     end = float(doc["endTime"]) if _number(doc.get("endTime")) else (times[-1] if times else 0)
     following = [*times[1:], max(end, times[-1])] if times else []
-    return [max(nxt - now, 0.0) for now, nxt in zip(times, following, strict=True)]
+    return [(now, max(nxt - now, 0.0)) for now, nxt in zip(times, following, strict=True)]
 
 
 def _stack(

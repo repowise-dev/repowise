@@ -31,11 +31,16 @@ def _dump(report: FirstLookReport) -> str:
     return json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n"
 
 
-def read_report_file(repo_root: Path) -> FirstLookReport | None:
-    """The stored report, or ``None`` when there is none or it cannot be read."""
+def read_report_file(repo_root: Path, repository: str | None = None) -> FirstLookReport | None:
+    """The stored report, or ``None`` when there is none or it cannot be read.
+
+    *repository* scopes an older document's item ids (:meth:`FirstLookReport.from_json`).
+    """
     path = report_path(repo_root)
     try:
-        return FirstLookReport.from_json(json.loads(path.read_text(encoding="utf-8")))
+        return FirstLookReport.from_json(
+            json.loads(path.read_text(encoding="utf-8")), repository
+        )
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError):
@@ -85,9 +90,10 @@ async def store_report(session: Any, repository_id: str, report: FirstLookReport
 
 
 async def load_report(
-    session: Any, repository_id: str, *, commit: str | None = None
+    session: Any, repository_id: str, *, commit: str | None = None, repository: str | None = None
 ) -> FirstLookReport | None:
-    """The newest stored report, or the one written at *commit*."""
+    """The newest stored report, or the one written at *commit*; *repository*
+    as :func:`read_report_file` takes it."""
     from sqlalchemy import select
 
     from repowise.core.persistence.models import StoredReport
@@ -100,7 +106,7 @@ async def load_report(
     raw = (await session.execute(q.order_by(StoredReport.created_at.desc()).limit(1))).scalar()
     if raw is None:
         return None
-    return FirstLookReport.from_json(json.loads(raw))
+    return FirstLookReport.from_json(json.loads(raw), repository)
 
 
 __all__ = [

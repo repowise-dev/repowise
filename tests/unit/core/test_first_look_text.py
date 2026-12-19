@@ -188,6 +188,20 @@ def test_numbers_carry_units_and_denominators() -> None:
     assert anchors == "2 anchors that match no heading: `#gone`, `#also-gone`."
 
 
+def test_header_and_summary_print_one_health_figure() -> None:
+    from dataclasses import replace
+
+    report = _report([_item("hygiene", "import_cycle", "src/m.py")])
+    report = replace(report, repo={**report.repo, "health": {"score": 7.65, "band_label": "Good"}})
+    doc = {**with_prose(report).to_json(), "prompts": {}, "app_url": None}
+    md = render_first_look_markdown(doc)
+    # 7.65 prints as 7.6 in both places, never 7.7 in the header beside 7.6 below it.
+    assert "health 7.6/10 (Good)" in md
+    assert "Health is 7.6 out of 10" in md
+    assert "7.7" not in md
+    assert "health 7.6/10 (Good)" in render_first_look_html(doc)
+
+
 def test_markdown_caps_a_section_and_groups_dead_code_by_file() -> None:
     items = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(SECTION_CAP + 3)]
     dead = _item("dead_code", "safe_to_delete", "src/dead.py")
@@ -352,3 +366,48 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
 
     assert describes_section("The hygiene section has 2 items.")
     assert not describes_section("Two import cycles tie modules together.")
+
+
+def test_a_functions_importers_are_its_files() -> None:
+    """No file imports a function on its own: the count reads as its file's."""
+    text = item_text(_item("health", "finding", "src/big.py"))
+    assert "its file is imported by 75 files" in text
+    assert "import it" not in text
+
+
+def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
+    text = item_text(_item("health", "lowest_health_file", "src/big.py"))
+    assert "`repowise health --file src/big.py`" in text
+    spaced = item_text(_item("health", "lowest_health_file", "src/my page.py"))
+    assert "`repowise health --file 'src/my page.py'`" in spaced
+
+
+def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:
+    from repowise.core.report.first_look.model import section_cap
+    from repowise.core.report.first_look.prompts import render_report_prompt
+
+    cap = section_cap("hygiene")
+    cycles = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(cap + 3)]
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([*cycles, owner])
+    prompt = render_report_prompt(report)
+    lead = report.section("hygiene").items[0]
+
+    assert f"## Items ({cap} of {cap + 3})" in prompt
+    assert "The other 3 open tasks are in `repowise report repo --format json`" in prompt
+    first = next(line for line in prompt.splitlines() if line.startswith("1. "))
+    assert first.endswith(item_text(lead)) and f"(`{lead.id}`)" in first
+    # A standing condition is no task: it stays out of the list, unless its
+    # own section's prompt was asked for.
+    assert owner.id not in prompt
+    assert owner.id in render_report_prompt(report, standing=True)
+
+
+def test_bus_factor_wording_says_what_the_figure_measures() -> None:
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([owner], {"ownership": {"components": 4}})
+    intro = template_prose(report)["sections"]["ownership"]
+    # Bus factor 1: one primary owner holds over half the owned files, not all of them.
+    assert intro.startswith("In 1 of 4 components, one person is the primary owner of over half the owned")
+    assert "rests on one person" not in intro and "rest on one person" not in intro
+    assert item_text(owner).startswith("In 1 of 4 components, one person is the primary owner")

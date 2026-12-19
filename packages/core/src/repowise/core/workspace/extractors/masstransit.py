@@ -21,6 +21,7 @@ from repowise.core.ingestion.resolvers.dotnet.msbuild import (
 )
 from repowise.core.ingestion.resolvers.dotnet.namespace_map import (
     declared_namespaces,
+    enclosing_namespaces,
     scan_type_declarations,
 )
 from repowise.core.workspace.origins import ContractOrigin, origin_confidence
@@ -188,8 +189,7 @@ class _Resolver:
         name = _GLOBAL_PREFIX.sub("", written)
         candidates = [name]
         for ns in ctx.namespaces:
-            parts = ns.split(".")
-            candidates += [".".join(parts[:i]) + "." + name for i in range(len(parts), 0, -1)]
+            candidates += [f"{outer}.{name}" for outer in enclosing_namespaces(ns) if outer]
         candidates += [f"{u}.{name}" for u in ctx.usings]
         head, _, rest = name.partition(".")
         if head in ctx.aliases:

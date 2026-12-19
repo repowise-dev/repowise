@@ -209,7 +209,7 @@ SETTINGS: tuple[Setting, ...] = (
         "REPOWISE_GRAMMAR_DIR",
         "str",
         None,
-        "Folder of pre-downloaded language grammars, for offline machines.",
+        "Folder of grammars staged by `repowise grammars fetch` (COBOL, Apex, Perl, Tcl, SOQL, SOSL), for offline machines with no `repowise-grammars` wheel. Takes precedence over the wheel.",
     ),
     _e(
         "REPOWISE_WORKTREE_FALLBACK",

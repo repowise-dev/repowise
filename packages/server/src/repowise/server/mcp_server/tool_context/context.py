@@ -402,7 +402,11 @@ async def _resolve_cards(
         ownership="ownership" in include_set,
     )
     cards |= await _change_cards(
-        session, repository, [t for t in targets if is_change_target(t)], collector
+        session,
+        repository,
+        [t for t in targets if is_change_target(t)],
+        collector,
+        summary="full_doc" in include_set,
     )
     cards |= await _package_cards(
         session, repository, [t for t in targets if is_package_target(t)], ctx, collector
@@ -492,7 +496,7 @@ def _attach_cross_repo(response: dict[str, Any], alias: Any) -> None:
     """Workspace mode: co-change partners and contract links in other repos."""
     from repowise.server.mcp_server._helpers import _is_workspace_mode
 
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if not (enricher is not None and enricher.has_data and _is_workspace_mode()):
         return
     for target_key, target_data in response["targets"].items():
@@ -578,12 +582,17 @@ async def _package_cards(
 
 
 async def _change_cards(
-    session: Any, repository: Any, targets: list[str], collector: OmissionCollector
+    session: Any,
+    repository: Any,
+    targets: list[str],
+    collector: OmissionCollector,
+    *,
+    summary: bool = False,
 ) -> dict[str, Any]:
     """Cards for the batch's ``change:`` targets; a failure becomes each one's error."""
     if not targets:
         return {}
     try:
-        return await change_cards(session, repository, targets, collector)
+        return await change_cards(session, repository, targets, collector, summary=summary)
     except Exception as exc:
         return {t: exc for t in targets}

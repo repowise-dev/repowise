@@ -467,6 +467,8 @@ def resolve_string(
     """
     constants = constants or {}
     text = expr.strip()
+    if text.startswith("(") and match_paren(text, 0) == len(text) - 1:
+        return resolve_string(text[1:-1], syntax, constants)  # `(base + '/' + id)`
     parsed = _parse_literal(text, syntax)
     if parsed is not None:
         return _literal_text(parsed, syntax, constants)

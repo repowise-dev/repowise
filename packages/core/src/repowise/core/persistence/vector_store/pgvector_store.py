@@ -61,7 +61,9 @@ class PgVectorStore(VectorStore):
         self._embedder = embedder
 
     async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
-        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
+        vectors = await self._embedder.embed(
+            [cap_embed_text(page_id, text, embedder=self._embedder)]
+        )
         vec_str = _encode(vectors[0])
 
         from sqlalchemy.sql import text as sa_text
@@ -83,7 +85,7 @@ class PgVectorStore(VectorStore):
         # Chunked: one embedder request per slice (a whole generation level
         # in one request blew OpenAI's 300k-token cap), then one executemany
         # round-trip per slice.
-        for chunk, texts in iter_embed_chunks(items):
+        for chunk, texts in iter_embed_chunks(items, embedder=self._embedder):
             vectors = await self._embedder.embed(texts)
             params = [
                 {"emb": _encode(vector), "pid": page_id}
