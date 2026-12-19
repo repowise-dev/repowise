@@ -123,9 +123,7 @@ async def _make_db(
             )
         )
         for i, status in enumerate(job_statuses):
-            session.add(
-                GenerationJob(id=f"{repo_id}-job{i}", repository_id=repo_id, status=status)
-            )
+            session.add(GenerationJob(id=f"{repo_id}-job{i}", repository_id=repo_id, status=status))
         await session.commit()
     await engine.dispose()
 
@@ -587,7 +585,12 @@ def embedder_env(monkeypatch, tmp_path):
     [
         ("ollama", "ollama.OllamaEmbedder", None, {}),
         ("OpenAI", "openai.OpenAIEmbedder", None, {}),
-        ("openai", "openai.OpenAIEmbedder", "text-embedding-3-large", {"model": "text-embedding-3-large"}),
+        (
+            "openai",
+            "openai.OpenAIEmbedder",
+            "text-embedding-3-large",
+            {"model": "text-embedding-3-large"},
+        ),
         ("openrouter", "openrouter.OpenRouterEmbedder", None, {}),
         ("edenai", "edenai.EdenAIEmbedder", None, {}),
         ("gemini", "gemini.GeminiEmbedder", None, {}),
@@ -647,6 +650,27 @@ def test_build_embedder_defaults_to_keyless_with_a_warning(embedder_env, caplog)
     with caplog.at_level(logging.WARNING):
         assert isinstance(_build_embedder(), KeylessEmbedder)
     assert any(r.getMessage().startswith("embedder.mock_active") for r in caplog.records)
+
+
+def test_build_embedder_falls_back_to_keyless_when_the_embedder_cannot_be_built(
+    embedder_env, caplog
+):
+    from repowise.core.providers.embedding.base import KeylessEmbedder
+    from repowise.server.app import _build_embedder
+
+    embedder_env.setenv("REPOWISE_EMBEDDER", "openai")
+    with (
+        patch(
+            "repowise.core.providers.embedding.openai.OpenAIEmbedder",
+            side_effect=ValueError("OpenAI API key required"),
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert isinstance(_build_embedder(), KeylessEmbedder)
+    assert any(
+        "openai" in r.getMessage() and "OpenAI API key required" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 # ---------------------------------------------------------------------------

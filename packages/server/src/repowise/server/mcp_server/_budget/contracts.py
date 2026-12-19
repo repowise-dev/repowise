@@ -179,6 +179,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
     "get_answer": ResponseBudgetContract(
         "blocks",
         (
+            # First: pointers to definitions are worth less than the evidence.
+            "anchors",
             "episodes",
             "flow_path",
             "retrieval[]",
@@ -282,6 +284,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "target_context",
             "alignment",
             "answer_basis",
+            # Once a session: shedding it would spend the offer unseen.
+            "seed",
         ),
     ),
     "get_overview": ResponseBudgetContract(

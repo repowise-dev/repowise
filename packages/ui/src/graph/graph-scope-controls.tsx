@@ -218,7 +218,12 @@ export function GraphNarrowingSelect({
 }) {
   const c = { ...GRAPH_NARROWING_SELECT_COPY, ...copy };
   const hasCommunities = (communities?.length ?? 0) > 0;
-  if (modules.length < 2 && !hasCommunities && activeCommunity === null && !activeModule) return null;
+  const nothingElse = !hasCommunities && activeCommunity === null && !activeModule;
+  // Fewer than two modules and nothing else to offer: either the graph has not
+  // landed yet or there is nothing to narrow. Both keep the control in place,
+  // disabled, at the width it will have. It used to appear (or vanish) with
+  // the graph and move the map after it had painted.
+  const pending = modules.length < 2 && nothingElse;
 
   const prominent = modules.slice(0, PROMINENT_MODULES);
   const rest = modules.slice(PROMINENT_MODULES);
@@ -265,7 +270,8 @@ export function GraphNarrowingSelect({
           else if (v.startsWith("m:")) onChange({ module: v.slice(2), community: null });
           else onChange({ module: null, community: null });
         }}
-        className="max-w-[15rem] rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        disabled={pending}
+        className="w-[15rem] max-w-full rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         <option value="">{c.allFiles}</option>
         {staleModule && <option value={`m:${staleModule}`}>{staleModule} · 0</option>}

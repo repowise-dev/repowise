@@ -100,6 +100,8 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
         <DocsHeader
           tabs={TABS}
           LinkComponent={LinkComponent}
+          // The reader's own h1 shows once its page is in and past the skeleton.
+          pageTitled={!!selectedPage && !data.pageLoading}
           leading={
             <TreeToggle
               open={treePanelOpen}

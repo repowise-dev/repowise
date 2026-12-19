@@ -191,6 +191,31 @@ def mcp_command(
         repowise mcp --no-workspace      # force single-repo mode
         repowise mcp --transport streamable-http  # HTTP on port 7338
     """
+    try:
+        _start(path, transport, port, host, tools, all_tools, no_workspace)
+    except ImportError as exc:
+        # The reads before the server starts (workspace detection, worktree
+        # lookup) import the server package too, so a partial install fails
+        # here as often as in the server itself. Same one-line refusal.
+        if _own_module(exc):
+            raise
+        from repowise.cli.platform import telemetry
+
+        # The literal, not the server's constant: its module may be the one missing.
+        telemetry.add_command_outcome(transport=transport, transport_outcome="server_refused")
+        raise _missing_module_error(exc) from exc
+
+
+def _start(
+    path: str | None,
+    transport: str,
+    port: int,
+    host: str | None,
+    tools: str | None,
+    all_tools: bool,
+    no_workspace: bool,
+) -> None:
+    """Resolve the repository and workspace, then serve it."""
     if path is None:
         repo_path = find_repowise_repo_root(Path.cwd()) or resolve_repo_path(None)
     else:

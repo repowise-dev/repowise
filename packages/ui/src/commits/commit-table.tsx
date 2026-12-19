@@ -123,6 +123,12 @@ export interface CommitListProps {
   healthLabels?: Partial<HealthDeltaLabels> | undefined;
   /** Word marking a commit that made health worse in a hotspot file. */
   hotspotLabel?: string | undefined;
+  /**
+   * When only the time window narrows the list, what an empty list says and
+   * the one step that widens it: "No commits in the past month" with "Show
+   * all time", rather than "No matches" over filters nobody set.
+   */
+  emptyWindow?: { title: string; actionLabel: string; onAction: () => void } | undefined;
 }
 
 /**
@@ -140,6 +146,7 @@ export function CommitList({
   onLoadMore,
   healthLabels,
   hotspotLabel = "Hotspot",
+  emptyWindow,
 }: CommitListProps) {
   const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel), [healthLabels, hotspotLabel]);
   const shown = useMemo(() => filterCommits(commits, search), [commits, search]);
@@ -149,6 +156,16 @@ export function CommitList({
       <EmptyState
         title="No commits indexed"
         description="Per-commit change-risk is captured on the next full index of this repo."
+      />
+    );
+  }
+  if (commits.length === 0 && emptyWindow && !search.trim()) {
+    return (
+      <EmptyState
+        tone="filtered"
+        size="default"
+        title={emptyWindow.title}
+        action={{ label: emptyWindow.actionLabel, onClick: emptyWindow.onAction }}
       />
     );
   }

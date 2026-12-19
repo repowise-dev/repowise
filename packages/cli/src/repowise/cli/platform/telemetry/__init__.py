@@ -40,6 +40,7 @@ __all__ = [
     "add_command_outcome",
     "drain_command_outcome",
     "maybe_show_notice",
+    "missing_module_label",
     "record",
     "record_command_run",
     "record_plugin_added",
@@ -77,6 +78,121 @@ def bucket_count(n: int) -> str:
     if n < 5000:
         return "1k-5k"
     return "5k+"
+
+
+#: Top-level modules a failed import may name in ``missing_module``: repowise
+#: itself, the packages it installs and theirs that the server loads (by import
+#: name), and the standard-library modules a broken Python can lack. Anything
+#: else is reported as ``other``, so the label never carries a name from the
+#: user's own environment. Ceiling: kept by hand; a new dependency missing from
+#: it reads as ``other`` until it is added here.
+_KNOWN_MODULES = frozenset(
+    {
+        "repowise",
+        "aiosqlite",
+        "annotated_types",
+        "alembic",
+        "anthropic",
+        "anyio",
+        "apscheduler",
+        "asyncpg",
+        "certifi",
+        "click",
+        "cryptography",
+        "distro",
+        "dotenv",
+        "fastapi",
+        "fastembed",
+        "git",
+        "gitdb",
+        "google",
+        "graspologic",
+        "greenlet",
+        "h11",
+        "httpcore",
+        "httpx",
+        "httpx_sse",
+        "idna",
+        "jinja2",
+        "jiter",
+        "jsonschema",
+        "jwt",
+        "litellm",
+        "markdown_it",
+        "markupsafe",
+        "mdurl",
+        "mcp",
+        "multipart",
+        "networkx",
+        "numpy",
+        "openai",
+        "packaging",
+        "pathspec",
+        "pgvector",
+        "pydantic",
+        "pydantic_core",
+        "pydantic_settings",
+        "pygments",
+        "pywintypes",
+        "repowise_grammars",
+        "rich",
+        "sniffio",
+        "sqlalchemy",
+        "sqlglot",
+        "sse_starlette",
+        "starlette",
+        "structlog",
+        "tenacity",
+        "tree_sitter",
+        "tree_sitter_language_pack",
+        "typing_extensions",
+        "typing_inspection",
+        "uvicorn",
+        "watchdog",
+        "win32api",
+        "yaml",
+        "_cffi_backend",
+        "_ctypes",
+        "_sqlite3",
+        "_ssl",
+        "ctypes",
+        "sqlite3",
+        "ssl",
+    }
+)
+
+
+def _module_label(name: str) -> str:
+    """*name*'s top-level module when it is a known one, else a fixed label."""
+    top = name.split(".", 1)[0]
+    if top in _KNOWN_MODULES:
+        return top
+    return "tree_sitter_grammar" if top.startswith("tree_sitter_") else "other"
+
+
+def missing_module_label(exc: BaseException | None) -> str | None:
+    """The top-level module a failed import names, as a fixed label, or None.
+
+    Walks *exc*, the exceptions it was raised ``from`` and the leaves of an
+    exception group (not ``__context__``: an import a command handled earlier
+    did not end the run), and labels the first ``ImportError`` that names a module.
+    A tree-sitter grammar reads as ``tree_sitter_grammar`` and a module outside
+    :data:`_KNOWN_MODULES` as ``other``.
+    """
+    seen: set[int] = set()
+    pending = [exc]
+    while pending:
+        current = pending.pop(0)
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        name = getattr(current, "name", None) if isinstance(current, ImportError) else None
+        if isinstance(name, str) and name:
+            return _module_label(name)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        pending.append(current.__cause__)
+    return None
 
 
 def add_command_outcome(**fields: Any) -> None:

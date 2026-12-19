@@ -3,7 +3,9 @@
 ``safe_to_delete`` exports are the rows ``repowise next`` batches (open,
 re-derived safe by ``is_safe``, served, outside tests, review-only kinds out),
 one item per file. Unreachable files are listed only at the audited
-confidence and labelled check-then-delete. Everything else is one count.
+confidence and labelled check-then-delete. Everything else is one count. The
+section's count (``safe``) is the deletion-ready count every dead-code
+surface quotes; check-first files are not in it.
 Production code only: scripts, docs examples, data and tests stay out.
 """
 
@@ -158,14 +160,19 @@ async def collect(ctx: FirstLookContext) -> Collected:
     outcome = dead_code_batch(ctx.facts, ctx.rules)
     if outcome.status == "unavailable":
         raise UnavailableError(outcome.reason)
-    # Below the batch floor ``next`` lists no deletion, and neither does this.
+    # Below the batch floor ``next`` makes no deletion action; the deletions
+    # are still listed here, so the list holds what the count says.
     batch = outcome.actions[0] if outcome.actions else None
-    items = (await _exports(ctx) if batch else []) + await _unreachable(ctx)
+    items = await _exports(ctx) + await _unreachable(ctx)
     summary = await get_dead_code_summary(ctx.session, ctx.repository_id)
     listed = sum(i.locations_total for i in items)
     return Collected(
         tuple(items),
         {
+            # "Safe to remove": the Dead code page's, get_dead_code's and
+            # `repowise dead-code`'s deletion-ready count. Unreachable files
+            # listed below are check-first and never counted as safe.
+            "safe": summary["safe_to_delete_count"],
             "safe_exports": sum(i.locations_total for i in items if i.rule == "safe_to_delete"),
             "unreachable_files": sum(1 for i in items if i.rule == "unreachable_file"),
             "open_findings": summary["total_findings"],

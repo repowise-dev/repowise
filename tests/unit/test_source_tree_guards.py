@@ -831,6 +831,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # Splits a module-path string (`"pkg.mod.Name"`) into the module it loads
     # and the attribute it reads; the head is a module path, not a qualifier.
     _PREFIX + "dynamic_hints/python_imports.py": 1,
+    # Takes the head of an `import a.b` path: the name the import binds, a
+    # module name, not a type.
+    _PREFIX + "dynamic_hints/python_path_loads.py": 1,
     # Qualifies a PHP name against its `use` alias (the HEAD segment) and
     # splits an FQN into the namespace it indexes by and the class: it asks
     # which namespace, the opposite end from the shared helper.
@@ -1309,6 +1312,10 @@ _ALLOWED: dict[str, frozenset[str]] = {
     ),
     # SDK module names whose error base classes chat matches.
     "server/src/repowise/server/chat_errors.py": frozenset({"anthropic", "openai", "ollama"}),
+    # Installed packages' import names a failed import may report as missing.
+    "cli/src/repowise/cli/platform/telemetry/__init__.py": frozenset(
+        {"anthropic", "litellm", "openai"}
+    ),
     # Behaviour only the OpenAI adapter has: the custom-gateway row and base-url
     # prompt, and its reasoning budget. Ollama's readiness is a TCP probe.
     "cli/src/repowise/cli/_helpers/providers.py": frozenset({"openai"}),

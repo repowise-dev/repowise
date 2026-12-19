@@ -414,10 +414,7 @@ def next_actions(row: Any, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         actions.append(
             {
                 "why": "read the span the first step names",
-                "tool": "get_symbol",
-                "arguments": {
-                    "symbol_id": f"{first['file_path']}:{first['line_start']}-{first['line_end']}"
-                },
+                "read": f"{first['file_path']}:{first['line_start']}-{first['line_end']}",
             }
         )
     actions.append(

@@ -84,5 +84,5 @@ async def test_no_plan_status_names_the_first_ranked_finding(setup_mcp, health_d
     status = plans["refactoring_plans_status"]
     assert status["state"] == "indeterminate"
     (head,) = (await get_health(only=["top_findings"], limit=1))["top_findings"]
-    symbol = status["next_action"]["arguments"]["symbol_id"]
-    assert symbol == f"{head['file_path']}:{head['line_start']}-{head['line_end']}"
+    span = status["next_action"]["read"]
+    assert span == f"{head['file_path']}:{head['line_start']}-{head['line_end']}"

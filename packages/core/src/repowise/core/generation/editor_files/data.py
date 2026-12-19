@@ -141,6 +141,8 @@ class EditorFileData:
     decisions_in_force: bool = False
     #: Whether agents are asked to record decisions here (``decisions.mode: full``).
     record_decisions: bool = True
+    #: Whether the person declined the offer to seed decisions, which drops it.
+    seed_declined: bool = False
     #: Whether stored runtime evidence ranks any function, which is what earns
     #: the speed-work line pointing at the measured rows.
     measured_evidence: bool = False

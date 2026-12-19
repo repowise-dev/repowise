@@ -6,6 +6,8 @@ is a wrong edge the resolver's validator has to catch.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from repowise.core.ingestion.languages.receiver_types import (
@@ -64,7 +66,9 @@ def test_holds_function_recognizes_callable_members(
         ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
     ],
 )
-def test_holds_function_refuses_ordinary_members(language: str, declaration: str, name: str) -> None:
+def test_holds_function_refuses_ordinary_members(
+    language: str, declaration: str, name: str
+) -> None:
     assert not holds_function(declaration, name, language)
 
 
@@ -1347,7 +1351,12 @@ class TestRustRefusals:
             "fn run(w: &mut dyn Sink, b: Box<dyn Sink + Send + 'static>, i: impl Matcher,"
             " a: Arc<dyn Task>) {}"
         )
-        assert declared_types(body, "rust") == {"w": "Sink", "b": "Sink", "i": "Matcher", "a": "Task"}
+        assert declared_types(body, "rust") == {
+            "w": "Sink",
+            "b": "Sink",
+            "i": "Matcher",
+            "a": "Task",
+        }
 
     def test_a_standard_unnamed_or_pathed_trait_object_is_refused(self) -> None:
         """A glob or the prelude binds ``Write``; a path is not looked up by its tail."""
@@ -1376,6 +1385,111 @@ class TestRustRefusals:
     def test_rust_is_not_a_field_language(self) -> None:
         """A field is read through ``self.``, a dotted receiver not walked yet."""
         assert "rust" not in IMPLICIT_FIELD_LANGUAGES
+
+
+def test_kotlin_plain_constructor_parameter_used_in_property_initializer(tmp_path: Path) -> None:
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
+
+    source = """\
+package app
+
+class UserDataRepository {
+    fun userData(): String = ""
+}
+
+class PlainParamViewModel(
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+
+    class Nested(other: UserDataRepository) {
+        val nestedData = repository.userData()
+    }
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
+    # Nested class property does NOT see outer constructor parameter
+    assert "App.kt::Nested::nestedData" not in calls_by_caller
+
+
+def test_kotlin_class_header_ignores_nested_comments_and_quoted_braces() -> None:
+    from repowise.core.ingestion.call_receiver_typing import _kotlin_class_body_start
+
+    source = """class ViewModel(
+        /* don't treat /* nested { */ this as a body */
+        callback: () -> Unit = {},
+        param: Repo
+    ) /* don't count { */ {
+        val result = param.load()
+    }"""
+    assert _kotlin_class_body_start(source, 10, 16) == 14
+
+
+def test_kotlin_plain_constructor_parameter_after_default_lambda(tmp_path: Path) -> None:
+    """A plain constructor parameter following a default lambda expression is typed for property initializers."""
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
+
+    source = """
+class UserDataRepository {
+    fun userData(): String = "data"
+}
+
+class PlainParamLambdaViewModel(
+    callback: () -> Unit = {},
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamLambdaViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
 
 
 class TestTypeScriptShapes:

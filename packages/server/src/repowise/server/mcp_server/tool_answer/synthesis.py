@@ -27,7 +27,11 @@ from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.reasoning import ReasoningMode, resolve_reasoning
 from repowise.core.repo_config import load_repo_config
 from repowise.server.mcp_server import _state
-from repowise.server.mcp_server._savings.interaction import note_provider_kind, timed_stage
+from repowise.server.mcp_server._savings.interaction import (
+    note_provider_kind,
+    note_synthesis_failure,
+    timed_stage,
+)
 from repowise.server.mcp_server.tool_answer.config import (
     _SYNTHESIS_MAX_TOKENS,
     _SYNTHESIS_MAX_TOKENS_ENV,
@@ -75,8 +79,12 @@ def _hash_answer_identity(question: str, normalized_scope: str | None) -> str:
     normalized_question = " ".join(question.lower().strip().split())
     # JSON preserves the distinction between null and every possible scope
     # string (including a literal "<unscoped>") without a sentinel collision.
+    # A reply can quote every repository its first caller could read, so a
+    # caller who may read fewer has an identity of its own.
+    visibility = _state.caller_visibility()
+    parts = ["v2", normalized_question, normalized_scope]
     identity = _json.dumps(
-        ["v2", normalized_question, normalized_scope],
+        parts if visibility is None else [*parts, visibility],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -619,6 +627,7 @@ async def synthesize(
         text = _text_of(response)
         if text:
             return Synthesis(text, None, getattr(response, "stop_reason", None))
+        note_synthesis_failure("empty")
         return Synthesis("", _empty_completion_note(provider, response, max_tokens))
 
     _log.warning(
@@ -629,4 +638,18 @@ async def synthesize(
         timed_out,
         failure,
     )
+    note_synthesis_failure(_failure_kind(failure, timed_out))
     return Synthesis("", _synthesis_failure_note(failure, provider, timeout_s, timed_out))
+
+
+def _failure_kind(exc: BaseException, timed_out: bool) -> str:
+    """The fixed label telemetry files a failed synthesis call under."""
+    if timed_out:
+        return "timeout"
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    # The hints read a bare ProviderError's status too: an agent CLI reports a
+    # 429 or a refused login that way, not as the subclass.
+    hint = describe_provider_error(exc)
+    kind = hint.kind if hint is not None else None
+    return {"auth": "key_rejected", "rate_limit": "rate_limited"}.get(kind, "error")

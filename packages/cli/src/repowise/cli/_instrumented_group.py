@@ -361,7 +361,7 @@ class InstrumentedGroup(click.Group):
             # ``invoked_subcommand`` is only populated once ``super().invoke``
             # has parsed and dispatched, so it is read here, not before. It is
             # ``None`` for bare ``--help``/``--version`` (nothing to record).
-            command = ctx.invoked_subcommand
+            command = self._command_and_missing_module(ctx, pending, status)
             if command and command != "*":
                 duration_ms = int((time.monotonic() - start) * 1000)
                 subcommand, flags = self._subcommand_and_flags(ctx, command, tail)
@@ -374,6 +374,31 @@ class InstrumentedGroup(click.Group):
                     duration_ms=duration_ms,
                     extra=telemetry.drain_command_outcome(),
                 )
+
+    def _command_and_missing_module(
+        self, ctx: click.Context, pending: list[str], status: str
+    ) -> str | None:
+        """The command this run names, after stashing which module a failed import lacked.
+
+        The module is a fixed label: the class alone cannot say what a partial
+        install lacks. Only on a failed run, since one that handled an optional
+        import and exited on purpose did not fail for lack of that module. Read
+        while the exception is still propagating.
+        """
+        from repowise.cli.platform import telemetry
+
+        command = ctx.invoked_subcommand
+        if status != "error":
+            return command
+        missing = telemetry.missing_module_label(sys.exc_info()[1])
+        if missing is not None:
+            telemetry.add_command_outcome(missing_module=missing)
+        if command is None:
+            # A command whose own module failed to load is never dispatched,
+            # so Click never names it. Only a registered name is taken.
+            named = pending[0] if pending else None
+            command = named if named in self.list_commands(ctx) else None
+        return command
 
     def _subcommand_and_flags(
         self, ctx: click.Context, command: str, tail: list[str]
