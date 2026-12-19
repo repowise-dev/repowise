@@ -130,7 +130,7 @@ async def _resolve_skeleton(
 
     from pathlib import Path
 
-    from repowise.core.distill.skeleton import SkeletonSymbol, build_skeleton
+    from repowise.core.distill.skeleton import SkeletonSymbol
     from repowise.core.persistence.models import WikiSymbol
     from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
 
@@ -210,23 +210,10 @@ async def _resolve_skeleton(
                 focus=focus,
             )
         )
-    # skeleton+ is the explicit ask for every signature, so only smart is capped.
-    shown, listed = (
-        _top_symbols(symbols, len(source_lines)) if mode == "smart" else (symbols, len(symbols))
+    result, shown, listed = _render(
+        source, symbols, mode=mode, hotspot=bool(result_data.get("hotspot"))
     )
     hidden = listed - len(shown)
-    hotspot = bool(result_data.get("hotspot"))
-    result = build_skeleton(source, symbols, mode=mode, hotspot=hotspot)
-    if hidden > 0:
-        # A capped file is a map with line ranges, read by range afterwards; the
-        # body budget would refill the room the cap freed. A focus body stays.
-        capped = build_skeleton(source, shown, mode=mode, hotspot=hotspot, token_budget=0)
-        # Short runs between picks render verbatim, so tiny symbols can show
-        # anyway: cap only when it is the smaller reply, ``more`` line included.
-        if len(capped.text) + _MORE_CHARS < len(result.text):
-            result = capped
-        else:
-            shown, hidden = symbols, 0
     if result.mode == "raw" and (outline := _document_outline(source, file_target)):
         result_data["skeleton"] = outline
         return
@@ -284,6 +271,29 @@ async def _resolve_skeleton(
             f"Read {file_target}:{fold[1]}-{fold[2]} for the '({fold[1]}-{fold[2]})' fold; "
             "every fold reads the same way."
         )
+
+
+def _render(source: str, symbols: list[Any], *, mode: str, hotspot: bool) -> tuple[Any, list, int]:
+    """The skeleton to serve, the symbols it renders, and how many it could list.
+
+    Only smart is capped (skeleton+ is the explicit ask for more). A capped file
+    is a map with line ranges, read by range afterwards, so it keeps no bodies:
+    the body budget would refill the room the cap freed. A focus body stays.
+    """
+    from repowise.core.distill.skeleton import build_skeleton
+
+    result = build_skeleton(source, symbols, mode=mode, hotspot=hotspot)
+    if mode != "smart":
+        return result, symbols, len(symbols)
+    shown, listed = _top_symbols(symbols, len(source.splitlines()))
+    if listed <= len(shown):
+        return result, shown, listed
+    capped = build_skeleton(source, shown, mode=mode, hotspot=hotspot, token_budget=0)
+    # Short runs between picks render verbatim, so tiny symbols can show anyway:
+    # cap only when it is the smaller reply, ``more`` line included.
+    if len(capped.text) + _MORE_CHARS < len(result.text):
+        return capped, shown, listed
+    return result, symbols, len(symbols)
 
 
 def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
