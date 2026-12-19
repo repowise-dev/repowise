@@ -313,7 +313,7 @@ coverage and the commands that profile it. `coverage add` and `evidence add`
 read what they write. A coverage report in lcov, Cobertura, JaCoCo, Clover or
 Go cover profile format is read for any language, from any tool. A profile
 joins to code only for Python, Go, JavaScript, Java, Kotlin, Rust, Object
-Pascal, C# and C/C++ frames.
+Pascal, C#, C/C++ and PHP frames.
 
 | Language | Coverage command from setup | Profiles and benchmarks read |
 |----------|-----------------------------|------------------------------|
@@ -325,7 +325,7 @@ Pascal, C# and C/C++ frames.
 | Rust | `cargo llvm-cov` | pprof (pprof-rs) |
 | C# | `dotnet test` with coverlet | Speedscope from `dotnet-trace` (`perf profile -- dotnet <app>.dll`, or attached to a server by the line `evidence setup` prints) |
 | Ruby | RSpec, Rails or Rake tests with SimpleCov | no |
-| PHP | PHPUnit or Pest | no |
+| PHP | PHPUnit or Pest | XHProf (`json_encode(tideways_xhprof_disable())` or `serialize(...)`; ordering only) |
 | Apex | none; the Salesforce CLI test-run JSON is read | no |
 | Object Pascal | DelphiCodeCoverage on a built test program; the report is read | pprof with source lines (Free Pascal built with `-gw3`) |
 | C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, binary built with `-g`. `perf profile -- ./build/app ...` runs gperftools for a Linux binary the checkout built), and collapsed stacks by name (`perf script \| stackcollapse-perf.pl`, VTune or Visual Studio CSV through FlameGraph's collapse scripts) |
