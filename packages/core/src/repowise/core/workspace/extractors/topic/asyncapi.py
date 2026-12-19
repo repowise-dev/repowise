@@ -12,7 +12,7 @@ one only when its top-level ``asyncapi`` key names version 2 or 3.
 An address with a ``{param}`` placeholder is refused: the name it resolves to
 is not in the document. The broker comes from the protocol of the channel's
 servers (every server when the channel names none), mapped to the broker
-names the code dialects use; a document without one protocol is ``asyncapi``,
+names the code dialects use. A channel without a single broker is ``asyncapi``,
 which meets any broker (:mod:`repowise.core.workspace.matching.topic`).
 """
 
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from ..base import ScanContext
 
-#: The broker named when the document does not settle one protocol.
+#: The broker named when the document does not identify a single broker.
 ASYNCAPI_BROKER = "asyncapi"
 
 #: AsyncAPI protocol names as the code dialects name the same broker, so a
@@ -101,17 +101,15 @@ def _server_names(channel: Mapping[str, Any]) -> list[str]:
 
 
 def _broker(doc: Mapping[str, Any], channel: Mapping[str, Any]) -> str:
-    """The broker of *channel*'s servers, when they speak one protocol."""
+    """The broker of *channel*'s servers, when they agree on one broker."""
     servers = _mapping(doc.get("servers"))
     names = _server_names(channel) or list(servers)
     raw = [_mapping(servers.get(n)).get("protocol") for n in names if n in servers]
     # A null or non-string protocol says nothing about the broker.
     protocols = {p.strip().lower() for p in raw if isinstance(p, str)}
     protocols.discard("")
-    if len(protocols) != 1:
-        return ASYNCAPI_BROKER
-    protocol = protocols.pop()
-    return _PROTOCOL_BROKERS.get(protocol, protocol)
+    brokers = {_PROTOCOL_BROKERS.get(p, p) for p in protocols}
+    return brokers.pop() if len(brokers) == 1 else ASYNCAPI_BROKER
 
 
 def _channel_id(ref: Any) -> str:

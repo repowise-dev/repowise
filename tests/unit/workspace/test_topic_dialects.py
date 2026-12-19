@@ -1683,6 +1683,19 @@ channels:
         c = _one(_extract(tmp_path, "asyncapi.yaml", src), "provider")
         assert c.meta["broker"] == "asyncapi"
 
+    def test_kafka_protocol_aliases_share_one_broker(self, tmp_path: Path) -> None:
+        src = """\
+asyncapi: 2.6.0
+servers:
+  a: {url: k:9092, protocol: kafka}
+  b: {url: k:9093, protocol: kafka-secure}
+channels:
+  readings:
+    subscribe: {message: {}}
+"""
+        c = _one(_extract(tmp_path, "asyncapi.yaml", src), "provider")
+        assert c.meta["broker"] == "kafka"
+
     def test_a_null_protocol_is_no_protocol(self, tmp_path: Path) -> None:
         src = """\
 asyncapi: 2.6.0
