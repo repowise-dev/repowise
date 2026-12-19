@@ -186,7 +186,7 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
     """Per character, whether it sits outside every bracket and string.
 
     ``None`` when brackets or quotes do not balance. ``<`` opens a generic only
-    right after a name (``Map<``), never in Python, and never as ``<<``/``<=``,
+    right after a name (``Map<``), never in Python, and never as ``<<``/``<=``/``<-``,
     so shifts and comparisons in a default value stay operators.
     """
     top = [False] * len(text)
@@ -211,7 +211,8 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
             ch == "<"
             and lang != "python"
             and (prev.isalnum() or prev in "_.$")
-            and text[i + 1 : i + 2] not in ("<", "=")
+            # ``<-`` is Go's channel arrow (``chan<- int``), never a generic.
+            and text[i + 1 : i + 2] not in ("<", "=", "-")
         ):
             stack.append("<")
         elif ch == ">" and stack and stack[-1] == "<" and prev not in ("=", "-"):

@@ -341,6 +341,7 @@ def test_go_any_is_the_empty_interface():
         ("function F() -> (a, b int)", "function F() -> (x int, y int)"),
         ("function F() -> (error)", "function F() -> error"),
         ("function F() -> (ch chan int, err error)", "function F() -> (chan int, error)"),
+        ("function F() -> (ch chan<- int, err error)", "function F() -> (chan<- int, error)"),
     ],
 )
 def test_go_result_names_are_not_contract(before, after):
@@ -361,6 +362,8 @@ def test_go_result_types_still_count_once_names_are_dropped():
     assert unnamed.effect == EFFECT_BREAKING
     generic = _effect("function F() -> (Foo [int])", "function F() -> (Bar [int])", "go")
     assert generic.effect != EFFECT_NONE
+    send = _effect("function F() -> (c chan<- int)", "function F() -> (c chan<- string)", "go")
+    assert send.effect == EFFECT_BREAKING
 
 
 def test_go_parameter_renames_are_compatible():
@@ -370,6 +373,8 @@ def test_go_parameter_renames_are_compatible():
         "func (s *S) F(ctx context.Context)", "func (s *S) F(_ context.Context)", "go"
     )
     assert unnamed.effect == EFFECT_COMPATIBLE
+    send = _effect("function F(out chan<- int)", "function F(sink chan<- int)", "go")
+    assert send.effect == EFFECT_COMPATIBLE
 
 
 @pytest.mark.parametrize(
