@@ -89,8 +89,9 @@ def _hash_answer_identity(
     visibility = _state.caller_visibility()
     parts = ["v2", normalized_question, normalized_scope]
     if identifiers:
-        # The names rank as a set of words, so their order and case are not identity.
-        parts.append(sorted({name.lower() for name in identifiers}))
+        # The names rank as a set, so their order is not identity. Case is:
+        # ``FooBar`` ranks as two words, ``foobar`` as one.
+        parts.append(sorted(set(identifiers)))
     identity = _json.dumps(
         parts if visibility is None else [*parts, visibility],
         ensure_ascii=False,
