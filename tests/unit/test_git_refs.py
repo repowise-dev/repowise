@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,11 +17,14 @@ from repowise.core.git_refs import (
     current_branch,
     default_base,
     default_branch,
+    deleted_paths,
+    files_by_ref,
     find_path_removal,
     list_branches,
     remote_name,
     resolve,
     tracked_paths,
+    tracked_paths_at,
 )
 
 
@@ -399,3 +403,53 @@ def test_deleted_paths_is_none_outside_a_repository(tmp_path):
     from repowise.core.git_refs import deleted_paths
 
     assert deleted_paths(str(tmp_path)) is None
+
+
+def test_path_listings_answer_empty_when_git_cannot(repo: Path, tmp_path: Path) -> None:
+    nowhere = str(tmp_path / "nowhere_at_all")
+    assert tracked_paths(nowhere) == frozenset()
+    assert deleted_paths(nowhere) is None
+    assert tracked_paths_at(str(repo), "no-such-rev") == frozenset()
+    assert files_by_ref(str(repo), "main", ["no-such-rev"]) == {}
+    assert tracked_paths_at(str(repo), "feat") == {"base.txt", "feat_one.txt", "feat_two.txt"}
+
+
+#: Names text-mode decoding or a whole-output strip used to change: \r and \r\n
+#: became \n, and the first listed path lost its leading space.
+_ODD_NAMES = frozenset(
+    {" lead.py", "trail.py ", "port\rname.py", "crlf\r\nname.py", "line\nbreak.py"}
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names cannot hold \\r or \\n")
+class TestLineBreakBytesInPaths:
+    @pytest.fixture
+    def odd(self, tmp_path: Path) -> Path:
+        """main with one commit, then branch ``odd`` adding the odd names, left checked out."""
+        root = tmp_path / "odd"
+        root.mkdir()
+        _run(root, "init", "-b", "main")
+        _commit(root, "base.txt", "base\n", "base")
+        _run(root, "checkout", "-b", "odd")
+        for name in _ODD_NAMES:
+            (root / name).write_text("x\n", encoding="utf-8")
+        _run(root, "add", "-A")
+        _run(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "odd names")
+        return root
+
+    def test_tracked_paths(self, odd: Path) -> None:
+        assert tracked_paths(str(odd)) == _ODD_NAMES | {"base.txt"}
+
+    def test_tracked_paths_at(self, odd: Path) -> None:
+        assert tracked_paths_at(str(odd), "odd") == _ODD_NAMES | {"base.txt"}
+
+    def test_changed_files(self, odd: Path) -> None:
+        assert changed_files(str(odd), "main", "odd") == sorted(_ODD_NAMES)
+
+    def test_files_by_ref(self, odd: Path) -> None:
+        assert files_by_ref(str(odd), "main", ["odd"]) == {"odd": _ODD_NAMES}
+
+    def test_deleted_paths(self, odd: Path) -> None:
+        for name in _ODD_NAMES:
+            (odd / name).unlink()
+        assert deleted_paths(str(odd)) == _ODD_NAMES
