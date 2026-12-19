@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .base import ENV, Claim, ServiceNameSource, SourceFile, host_of, with_defaults
+from .base import Claim, ServiceNameSource, SourceFile, env_claims, with_defaults
 
 _LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=(.*)$")
 _COMMENT_RE = re.compile(r"\s#")
@@ -29,9 +29,7 @@ def read(file: SourceFile) -> Iterable[Claim]:
         if m is None:
             continue
         key, value = m.groups()
-        host = host_of(key, with_defaults(_COMMENT_RE.split(value, maxsplit=1)[0]))
-        if host:
-            yield Claim(name=key.lower(), kind=ENV, ref=host)
+        yield from env_claims([(key, with_defaults(_COMMENT_RE.split(value, maxsplit=1)[0]))])
 
 
 SOURCE = ServiceNameSource(

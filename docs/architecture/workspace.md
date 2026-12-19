@@ -140,6 +140,9 @@ links are appended after it.
    `external` and never linked. So is a call whose base token and path match a
    `matching/third_party.py` row (`${SUPABASE_URL}/rest/v1/...`) and that nothing
    above placed.
+   A call placed by its base token gets the path of the token's value in front, the
+   written path kept in `meta['declared_path']`; placed by `service_bases` alone, the
+   one base path of its target under which a route of the target serves it.
 3. **Exact pass** (`matching/__init__.py::_exact_pass`): normalized ids, HTTP method
    and gRPC service wildcards included. Strategy `exact_id`, `pattern_matched` for a
    pattern subscription, `service_mapped` when the provider sits in the consumer's
