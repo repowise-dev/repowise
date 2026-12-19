@@ -187,7 +187,8 @@ When a release changes how git history becomes stored rows, the first `update` r
 
 ## Checking your version
 
-- CLI: `repowise --version`, or `repowise doctor` for an update check with the upgrade command for your install method.
+- CLI: `repowise --version`, or `repowise doctor` for an update check with the upgrade command for your install method. `repowise next` in a terminal prints the same line when a newer release is out.
+- Claude Code: a session start shows a one-line message when a newer release is out, at most once a day.
 - Web UI: the version is shown in the sidebar footer, with a dot when a newer release is available.
 
 ## See also
