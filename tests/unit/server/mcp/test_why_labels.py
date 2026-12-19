@@ -15,6 +15,7 @@ from repowise.core.persistence.crud.authority import (
     accept_decision,
     dismiss_candidate,
     merge_candidate,
+    request_split,
     supersede_decision,
 )
 from repowise.core.persistence.models import DecisionRecord
@@ -66,10 +67,12 @@ async def test_a_path_serves_only_open_candidates(session, setup_mcp):
         _record("gone", "Cache keys carry the user", "Prefix cache keys with the user id"),
         _record("folded", "Cache entries expire quickly", "Expire entries fast"),
         _record("replaced", "Cache in process", "Keep the cache in process", status="superseded"),
+        _record("bundled", "Cache size and TTL", "Cap the cache at 1k; expire at 600s"),
     )
     await _accept(session, "rule")
     await dismiss_candidate(session, await session.get(DecisionRecord, "gone"), reason="wrong")
     await merge_candidate(session, await session.get(DecisionRecord, "folded"), into_id="rule", accepter="test")
+    await request_split(session, await session.get(DecisionRecord, "bundled"), reason="two")
     await session.flush()
 
     single = await get_why(_PATH)
@@ -178,3 +181,22 @@ async def test_a_record_whose_title_names_the_subject_still_answers(session, set
 
     assert result["decisions"][0]["decision"]
     assert result["answer_basis"] == "decision"
+
+
+
+def test_a_successor_no_one_scored_survives_a_leading_rule():
+    """A rule leads, so weaker background is shed; the pulled-in successor is not."""
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server.tool_why.search import _behind_an_answer
+
+    rows = [
+        {"id": "lead", "authority": "accepted"},
+        {"id": "next", "authority": "candidate"},
+        {"id": "old", "authority": "candidate", "superseded_by": "next"},
+        {"id": "weaker", "authority": "candidate"},
+    ]
+    scores = {"lead": 1.0, "old": 1.0, "weaker": 0.7}
+
+    kept = _behind_an_answer(rows, scores, OmissionCollector("get_why"))
+
+    assert [r["id"] for r in kept] == ["lead", "next", "old"]

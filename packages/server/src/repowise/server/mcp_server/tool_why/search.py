@@ -593,7 +593,9 @@ def _behind_an_answer(
     )
     kept: list[dict] = []
     for row in rows:
-        if row.get("authority") == "accepted" or score_by_id.get(row["id"], 0.0) >= top:
+        # A row nobody scored is a successor, served for the record it replaced.
+        score = score_by_id.get(row["id"])
+        if row.get("authority") == "accepted" or score is None or score >= top:
             kept.append(row)
         else:
             collector.add(f"background record ranked below a rule: {row.get('title', '')}", row)

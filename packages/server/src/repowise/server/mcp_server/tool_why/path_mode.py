@@ -372,16 +372,13 @@ def _origin_for(
     return _build_directory_origin(path.rstrip("/"), rows_under, governing)
 
 
-#: Review states that close a candidate: rejected, or folded into a decision.
-_CLOSED_REVIEW_STATES = ("dismissed", "merged")
-
-
 async def _closed_candidates(session: Any, records: list, decided: Collection[str]) -> set[str]:
     """Ids of the never-accepted *records* whose review is over.
 
-    Retired (dismissed, deprecated, superseded) or reviewed as dismissed or
-    merged: the same test as the open review queue (``list_candidates``), so
-    a path never serves a closed candidate as an open one. *decided* holds the
+    Retired (dismissed, deprecated, superseded) or reviewed into any state but
+    ``open`` (dismissed, merged, needs_split): the same test as the open review
+    queue (``list_candidates``), so a path never serves a candidate the queue
+    does not hold as an open one. *decided* holds the
     ids that ever had an acceptance; those keep their own lanes.
     """
     undecided = [d for d in records if d.id not in decided]
@@ -391,7 +388,7 @@ async def _closed_candidates(session: Any, records: list, decided: Collection[st
         res = await session.execute(
             select(DecisionCandidateMeta.decision_id).where(
                 DecisionCandidateMeta.decision_id.in_(pending),
-                DecisionCandidateMeta.review_state.in_(_CLOSED_REVIEW_STATES),
+                DecisionCandidateMeta.review_state != "open",
             )
         )
         closed.update(res.scalars().all())
