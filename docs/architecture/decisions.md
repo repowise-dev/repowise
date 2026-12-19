@@ -250,6 +250,30 @@ differ from `/decisions/counts`.
 review rows, staging queues and `decision_extraction` cost rows, so spend is
 all-time and a queue a store predates is reported absent.
 
+## Background retention
+
+`persistence/decision_retention.apply_retention` is the last pass of
+`apply_decision_lifecycle`, so it runs after the decision upsert on `init` and
+on a full `update`, in a savepoint, with no model call. It acts only on
+`proposed` records from `pr`, `commit`, `git_archaeology`, `comment` and
+`session` that are not accepted, have an `open` review row, are not flagged
+`needs_split` and are not held for an agent.
+
+- Restatements: the write path's `RewordingIndex` (same lane, shared commit,
+  same decision text or title) runs over the store in keeper order. A match
+  against another eligible record folds through `apply_dedupe`; a match
+  against a record in force, retired or reviewed dismisses the restatement,
+  since folding would change that record. A shared commit alone is not a
+  match: one PR body states several decisions.
+- Empty records: dismissed when the body holds nothing past the title
+  (`record_completeness` counts the decision field alone) and the decision is
+  blank, a conventional-commit subject, or only words the title has.
+
+Dismissals are signed `repowise`, kind `rule`, with the reason on the review
+row, and are the tombstone re-extraction honours. A record this pass retired
+keeps no restatement out, so a fuller re-mine of the same claim is not
+dismissed for restating it.
+
 ## Coming into force on merge
 
 `merge_accept.accept_landed_decisions` runs on `update`. For each record an
