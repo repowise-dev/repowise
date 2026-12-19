@@ -2759,6 +2759,24 @@ async def test_an_unscanned_same_name_definition_and_doc_stay_complete(
 
 
 @pytest.mark.asyncio
+async def test_an_unscanned_vendored_or_generated_file_stays_complete(session, repo_id, tmp_path):
+    """A lockfile or a vendored copy naming the function is not edited by hand,
+    so it holds no site to change and leaves the set complete."""
+    node = await _seed(session, repo_id, tmp_path)
+    _write_outside(
+        tmp_path,
+        {
+            "package-lock.json": '{"name": "backend_of"}\n',
+            "vendor/lib/catalog.py": "x = backend_of\n",
+        },
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
 async def test_an_unscanned_longer_word_stays_complete(session, repo_id, tmp_path):
     node = await _seed(session, repo_id, tmp_path)
     _write_outside(tmp_path, {"config/jobs.yaml": "on_failure: pkg.catalog.backend_of_all\n"})

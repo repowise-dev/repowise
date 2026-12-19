@@ -29,6 +29,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.fs_walk import PRUNED_DIRS, iter_glob
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
@@ -1844,7 +1845,9 @@ def _unscanned_reasons(
     path in config, or a template name. So a file git grep finds holding
     the name, outside the scan, that names it as a word may hold another
     site, whatever its language. Documents are left out: naming it there
-    is the wider ``doc`` kind, and release notes record history. A file
+    is the wider ``doc`` kind, and release notes record history. So are
+    vendored and generated files (a lockfile, a bundle, a generator's
+    output): nobody edits them by hand, so they hold no site to change. A file
     defining its own symbol of the name is left out too, except a
     same-family file naming a member, which may still call the target's.
     """
@@ -1857,7 +1860,9 @@ def _unscanned_reasons(
     candidates = [
         rel
         for rel in sorted(held)
-        if rel not in scanned and classification_token(rel) not in DOC_EXTENSIONS
+        if rel not in scanned
+        and classification_token(rel) not in DOC_EXTENSIONS
+        and path_origin(rel) not in UNMAINTAINED_ORIGINS
     ]
     member_hit, others, more = _unscanned_hits(root, name, candidates, exts if member else None)
     reasons: list[str] = []
