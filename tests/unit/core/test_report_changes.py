@@ -672,3 +672,37 @@ def test_a_change_outside_every_component_is_told_apart_from_an_unknown_one():
         "1 component(s) changed; 1 change(s) outside every component, 1 with components not known"
     )
     assert summary["data"]["outside_every_component"] == 1
+
+
+def test_the_checklist_line_names_its_attention_items():
+    from repowise.core.report.sections.changes import _checklist_line
+
+    cl = {
+        "kept": True,
+        "ok": 6,
+        "attention": 2,
+        "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": [
+            {"kind": "health_delta", "status": "attention", "basis": "measured"},
+            {"kind": "policy", "status": "attention", "basis": "measured"},
+        ],
+    }
+    line = _checklist_line(cl)
+    assert "2 attention (health_delta, policy)" in line
+    assert "6 ok" in line and "4 unknown" in line
+
+
+def test_the_checklist_line_leaves_no_parenthesis_without_attention():
+    from repowise.core.report.sections.changes import _checklist_line
+
+    cl = {
+        "kept": True,
+        "ok": 6,
+        "attention": 0,
+        "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": [{"kind": "policy", "status": "unknown", "basis": "measured"}],
+    }
+    line = _checklist_line(cl)
+    assert "0 attention," in line and "(" not in line
