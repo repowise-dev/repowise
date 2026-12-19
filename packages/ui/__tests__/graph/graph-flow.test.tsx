@@ -175,6 +175,34 @@ describe("GraphFlow shell", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it("keeps the toolbar mounted across the load and puts the banner below the map", () => {
+    const banner = <p>Showing the 1,500 most-connected files.</p>;
+    const { rerender } = render(
+      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} />,
+    );
+    // The toolbar is there from the first paint, so it never fills the title
+    // row late; the banner waits for the map it describes.
+    const search = screen.getByRole("textbox", { name: "Search graph nodes" });
+    expect(screen.queryByText("Showing the 1,500 most-connected files.")).toBeNull();
+    // Trace stays inert until there is a graph to trace: a panel opened early
+    // would land beside the map and squeeze it.
+    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(
+      <GraphFlow
+        {...baseProps}
+        viewMode="full"
+        fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
+        banner={banner}
+      />,
+    );
+    expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
+    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(false);
+    // Below the canvas, so arriving with the graph pushes nothing down.
+    const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
+    const caption = screen.getByText("Showing the 1,500 most-connected files.");
+    expect(canvas.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   // Uses "language" as the controlled value because it is the one that is not
   // the default. There is no colour control in the header any more, but the
   // mode still arrives from the URL and the 1/2 keys, and the key row reports
