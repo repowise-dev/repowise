@@ -226,11 +226,13 @@ class WorkspaceReportContext:
         return self._load("health", lambda: read_repo_health(store_path(self.ws_root)))
 
     async def each_index(
-        self, key: str, read: Callable[[Any, str], Awaitable[Any]]
+        self, key: str, read: Callable[[Any, str, Path], Awaitable[Any]]
     ) -> dict[str, Any]:
-        """``alias -> await read(session, repository_id)`` over every member with an
-        index, cached under *key*. A member whose index cannot be opened or read
-        maps to the exception instead, so a section can say which one it missed.
+        """``alias -> await read(session, repository_id, root)`` over every member
+        with an index, cached under *key*. A member whose index cannot be opened
+        or read maps to the exception instead, so a section can say which one it
+        missed. *root* is the member's checkout, for facts the index does not
+        store itself (the commit cap comes from its ``.repowise`` scope).
         """
         if key in self._cache:
             return self._cache[key]
@@ -251,7 +253,7 @@ class WorkspaceReportContext:
                 async with sessions() as session:
                     repo = await checkout_repository(session, root)
                     out[entry.alias] = (
-                        await read(session, repo.id)
+                        await read(session, repo.id, root)
                         if repo is not None
                         else LookupError("the index holds no repository row")
                     )

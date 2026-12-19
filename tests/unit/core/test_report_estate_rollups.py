@@ -233,7 +233,7 @@ async def test_start_files_rank_on_exact_words_not_page_length(tmp_path):
         (await session.get(Page, "file_page:long.py")).content = "x" * 40
         (await session.get(Page, "file_page:short.py")).content = "a b c d e"
         await session.commit()
-        rows = await _targets(session, "repo-web")
+        rows = await _targets(session, "repo-web", repo)
     await engine.dispose()
     assert [(r["path"], r["doc_words"]) for r in rows] == [("long.py", 1), ("short.py", 5)]
 
@@ -252,7 +252,44 @@ async def test_git_facts_count_hotspots_in_the_hotspot_lists_scope(tmp_path):
     await _index(repo, "web", commits=30, health=None, files=files)
     engine, factory = await open_repo_db(repo)
     async with factory() as session:
-        facts = await _git_facts(session, "repo-web")
+        facts = await _git_facts(session, "repo-web", repo)
     await engine.dispose()
     assert facts["hotspots"] == 1
     assert facts["top_hotspots"] == ["app.py"]
+
+
+async def _capped_estate(tmp_path: Path, *, cap: int | None, commits: int) -> dict[str, dict]:
+    """One indexed member whose git history is at, under, or has no known cap."""
+    ws = tmp_path / "ws"
+    repo = ws / "web"
+    await _index(repo, "web", commits=commits, health=None, files={"app.py": (0.5, True, False, 0, "production", None)})
+    if cap is not None:
+        # The scope the pipeline stores: the cap sits under ``index_scope``.
+        (repo / ".repowise" / "state.json").write_text(
+            f'{{"index_scope": {{"git_commit_cap": {cap}}}}}', encoding="utf-8"
+        )
+    (ws / ".repowise-workspace.yaml").write_text(
+        "version: 1\nrepos:\n  - path: web\n    alias: web\n", encoding="utf-8"
+    )
+    await refresh_workspace_store(WorkspaceConfig.load(ws), ws)
+    ctx = WorkspaceReportContext(ws, repos=[{"alias": "web", "head_commit": "a" * 40}])
+    wanted = [s for s in available_sections("estate") if s[0] == "estate-health"]
+    sections = await collect_workspace(ctx, wanted)
+    return {c["name"]: c for s in sections for c in s["checks"]}
+
+
+async def test_a_history_at_the_cap_names_the_cap(tmp_path):
+    churn = (await _capped_estate(tmp_path, cap=5000, commits=5000))["churn-hotspots"]
+    assert churn["details"][0] == (
+        "web: 1 of 1 code file(s), 5000 commits indexed (the commit cap): app.py"
+    )
+
+
+async def test_a_history_under_the_cap_reads_as_before(tmp_path):
+    churn = (await _capped_estate(tmp_path, cap=5000, commits=120))["churn-hotspots"]
+    assert churn["details"][0] == "web: 1 of 1 code file(s), 120 commits indexed: app.py"
+
+
+async def test_an_unknown_cap_leaves_the_count_alone(tmp_path):
+    churn = (await _capped_estate(tmp_path, cap=None, commits=120))["churn-hotspots"]
+    assert churn["details"][0] == "web: 1 of 1 code file(s), 120 commits indexed: app.py"
