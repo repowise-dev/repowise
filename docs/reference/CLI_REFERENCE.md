@@ -1623,6 +1623,7 @@ repowise report changes --since all --no-build
 | `outcomes` | Changes later reverted or named as a fix's cause (omitted when none) | `declared` |
 | `provenance` | Commits in the last 90 indexed days with a known source | `measured`, `declared`; `unresolved` with no markers |
 | `trend` | Moves since a snapshot 90+ days older, by `events` rules | `measured` |
+| `index-coverage` | Files with no symbol parser, parse errors, zero-symbol files, languages without health or dead-code claims, coverage report and advisory file imported | `measured`; `unresolved` for what the index does not record |
 
 Plugins can add sections and renderers ([`report-section`](PLUGINS_REFERENCE.md)).
 
@@ -1688,6 +1689,7 @@ repowise report estate --format html --out estate.html
 | `estate-health` | Per repo: average file health, churn hotspots and bug magnets with their top files | `measured` |
 | `estate-seams` | Service pairs ranked by link confidence, reach and unexplained co-change (a fixed heuristic, not a calibrated risk) | `inferred` |
 | `estate-start` | Services ranked by how many others a change reaches, and central files with the least documentation | `inferred` |
+| `estate-index-coverage` | Per repo: what `index-coverage` reports, one line each | `measured` |
 
 A section reads `unresolved` when its evidence is insufficient.
 

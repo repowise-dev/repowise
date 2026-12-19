@@ -139,11 +139,11 @@ opens offline.
 
 | Report | What it holds | Typical reader |
 |---|---|---|
-| `report assessment` | Component posture, hotspots, bus factor, dead code by tier, test reach, contracts, governing decisions, provenance coverage and what moved in the last quarter | Acquirer, board, platform lead, migration committee |
+| `report assessment` | Component posture, hotspots, bus factor, dead code by tier, test reach, contracts, governing decisions, provenance coverage, what moved in the last quarter and what the analysis could not see | Acquirer, board, platform lead, migration committee |
 | `report changes` | Every change merged in a period: components and owning teams, review record, reaching tests, policy verdict, provenance and later outcome, with a period summary | Auditor reviewing change management (SOC 2 CC8.1, ISO 27001 A.8.32, PCI DSS 6.5) |
 | `report inventory` | Components with owner teams, languages, entry points and the packages they import | Software inventory review (PCI DSS 6.3.2) |
 | `report repo` | What Repowise found, most urgent first: each item with its path and line, a link into the app, an agent prompt and its status (`repowise mark`). Written by `init`, free | The developer who just indexed the repo, and their agent |
-| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
+| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams, where to start and what the analysis could not see in each repo | Platform lead, acquirer, team taking over an estate |
 
 In a workspace, `report assessment` and `report inventory` cover every repository.
 `report estate` covers the workspace as one system, from what `repowise update --workspace`
@@ -201,6 +201,42 @@ the language. What is not sized is counted under `observations` by theme, kind
 and reason.
 `repowise mark` takes a unit id as it takes a repo report item id. The answer
 goes to the same stored rows, so it shows in both reports.
+
+#### What the analysis could not see
+
+The `index-coverage` section (`estate-index-coverage` in the estate report)
+lists what the index holds no evidence about: files in languages with no symbol
+parser, files with parse errors, parsed files with no symbol, languages without
+health scores or dead-code claims, and a missing coverage report or advisory
+file. For COBOL and JCL it counts the files with a resolved link. What the index
+does not record, such as file types excluded at init, reads `unresolved`.
+
+#### Remediation portfolio and dispositions
+
+The remediation report gives each repository one portfolio row: production
+NLOC, health (average, hotspot and worst, NLOC-weighted over production code),
+the share of scored production NLOC at Needs work or At risk, critical risks open (live
+provider keys, advisories shown `package_called` or `imported`, and At risk hotspots
+with a bug fix in about six months), test reach, bus factor 1 on components
+declared `high` or `critical`, and human commits and authors in the 90 days up to the newest indexed commit, counted.
+
+Each repository, and each component inside one, gets a disposition from two
+measured axes. Change activity is the commits in the last 90 indexed days
+against the estate median, or against one commit a week when there is no
+median to use (a single repository, or a median of zero). Health is hotspot
+health, or average health when no hotspot is scored, against 7.0.
+
+| | Health below 7.0 | Health 7.0 or above |
+|---|---|---|
+| Active | Invest | Maintain |
+| Quiet | Contain | Leave |
+
+A quiet component declared `repowise.dev/criticality: critical` with a critical
+risk open in its files moves to Invest. A quiet repository moves when one of its
+components is declared critical and the repository has a critical risk open. A sizing profile can override a disposition by repo
+or `repo/component` (`disposition_overrides`), and the basis keeps the measured
+one. A row with no git history or no scored production file gets no
+disposition. The axes are change activity and code health, not business value.
 
 #### The change report period
 
