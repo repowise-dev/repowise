@@ -6,13 +6,20 @@ import pytest
 from sqlalchemy import select
 
 from repowise.core.ingestion.document_sections import (
+    is_document_file,
     slugify,
     split_document_into_sections,
     sync_document_sections_sql,
 )
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.persistence.database import create_engine, create_session_factory, get_session
 from repowise.core.persistence.models import Base, Page, Repository
 from repowise.core.persistence.search import FullTextSearch
+
+
+def test_is_document_file_covers_every_markdown_extension():
+    for ext in REGISTRY.get("markdown").extensions:
+        assert is_document_file(f"docs/guide{ext}") is True
 
 
 def test_slugify():
