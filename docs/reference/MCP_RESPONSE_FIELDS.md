@@ -159,6 +159,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `submodules_note` | When the question names a git submodule the index skipped: one line naming up to 3 with their URLs |
 | `note`, `next_action_hint` | How the answer was built. On weak retrieval, which `best_guesses` row to start from |
 | `next_actions` | Up to 3 `get_symbol('<id>')` calls for functions the answer names without serving their bodies. With a `flow_path`, the first is `get_symbol('<id>', depth=2)` |
+| `anchors` | Code names the reply writes (in `answer`, `code_rationale` or `best_guesses`) without a line: up to 12 as `{name: "path:start-end"}`, each checked against the live file. A name gets one only when it has exactly one definition in the reply's files, or else exactly one production definition in the repo |
 | `call_path`, `call_path_from` | Keyless, when the question asks how a call travels and names a symbol: up to 12 hops as `caller file:call line -> callee file:definition line`, shipped code only. Naming both ends ("how does X reach Y") gives the shortest route, and `call_path_from` says whether one was found |
 
 Notes:

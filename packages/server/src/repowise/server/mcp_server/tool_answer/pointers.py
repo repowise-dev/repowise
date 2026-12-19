@@ -1,10 +1,12 @@
 """Locate pointers on a get_answer reply, so placing a cited detail needs no Read.
 
-Quoted code in the answer gets the line range it came from, and functions the
+Quoted code in the answer gets the line range it came from, functions the
 answer names without serving their bodies get the get_symbol call that reads
 them (``next_actions``; on an answer with a flow path the first call adds
-``depth=2``). Applied at projection time, so cached replies get them
-too. Best-effort: a failure leaves the reply as it was.
+``depth=2``), and code names the reply writes without a line get where they
+are defined (``anchors``), so placing one needs no Grep. Applied at projection
+time, so cached replies get them too. Best-effort: a failure leaves the reply
+as it was.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 _log = logging.getLogger("repowise.mcp.answer.pointers")
@@ -40,6 +43,18 @@ _MIN_BLOCK_CHARS = 16
 _CITE_WINDOW = 120
 _MAX_HELPER_CALLS = 3
 _CALLABLE_KINDS = ("function", "method")
+#: Kinds a name is anchored to anywhere in the repo. A constant or variable is
+#: anchored only in a file the reply rests on: a lone ``symbol_bodies = ...``
+#: elsewhere is rarely what a reply naming a response field means.
+_DEFINITION_KINDS = frozenset(
+    ("function", "method", "class", "interface", "type_alias", "struct", "enum", "trait")
+)
+#: Anchors per reply: the first names written, so the field stays a short list.
+_MAX_ANCHORS = 12
+#: Names whose definitions are fetched in one query; past it, the tail is dropped.
+_MAX_ANCHOR_NAMES = 40
+#: A ``path:line`` written right after a name: it is already placed.
+_PLACED_RE = re.compile(r"\s*[(\[]?\s*`?[\w./-]+:\d+")
 
 Reader = Callable[[str], "list[str] | None"]
 
@@ -106,6 +121,134 @@ def _named(answer: str) -> list[tuple[str | None, str]]:
             continue
         seen.setdefault((parts[-2] if len(parts) > 1 else None, parts[-1]), None)
     return list(seen)
+
+
+Named = tuple[str | None, str, str, bool]
+
+
+def _unplaced(text: str) -> list[Named]:
+    """``(qualifier, name, written, called)`` per code name in *text* not already placed.
+
+    Placed: followed by a ``path:line``. ``called`` is set when it is written as a call.
+    """
+    prose = _FENCE_RE.sub("", text)
+    out: dict[tuple[str | None, str], tuple[str, bool]] = {}
+    placed: set[tuple[str | None, str]] = set()
+    for m in _NAME_RE.finditer(prose):
+        token, call = m[1], m[2]
+        parts = re.split(r"\.|::", token)
+        if len(parts) == 1 and not call and _PLAIN_WORD.fullmatch(token):
+            continue
+        key = (parts[-2] if len(parts) > 1 else None, parts[-1])
+        if _PLACED_RE.match(prose, m.end()):
+            placed.add(key)
+        out.setdefault(key, (token, bool(call)))
+    return [(q, n, w, c) for (q, n), (w, c) in out.items() if (q, n) not in placed]
+
+
+def _of(row: Any, qualifier: str | None) -> bool:
+    """Whether *row* is the definition ``qualifier.name`` means: its class, or its module."""
+    if qualifier is None:
+        return True
+    stem = row.file_path.rsplit("/", 1)[-1].split(".", 1)[0]
+    return row.parent_name == qualifier or stem == qualifier
+
+
+def _verified_span(row: Any, read: Reader) -> tuple[int, int] | None:
+    """*row*'s ``(start, end)`` checked against the live file, or None when it cannot be."""
+    from repowise.server.mcp_server._verify import check_symbol_bounds
+
+    lines = read(row.file_path)
+    if not lines:
+        return None
+    check = check_symbol_bounds(row, "\n".join(lines))
+    return (check.start_line, check.end_line) if check.verified else None
+
+
+def _located(payload: dict[str, Any]) -> tuple[set[str], set[tuple[str, str]]]:
+    """Names the reply already gives a line for, and the ``(path, name)`` bodies it serves."""
+    names: set[str] = set()
+    for key, field, line_key in (
+        ("best_guesses", "functions", "line"),
+        ("retrieval", "key_symbols", "start_line"),
+    ):
+        for row in payload.get(key) or []:
+            for sym in (row.get(field) or []) if isinstance(row, dict) else []:
+                if isinstance(sym, dict) and isinstance(sym.get(line_key), int):
+                    names.add(str(sym.get("name")))
+    bodies = {
+        (b.get("path"), b.get("name"))
+        for b in payload.get("symbol_bodies") or []
+        if isinstance(b, dict)
+    }
+    return names | {n for _, n in bodies}, bodies
+
+
+def _reply_texts(payload: dict[str, Any]) -> list[str]:
+    """The prose a reply writes code names in: answer, mined comments, guess reasons."""
+    texts = [payload.get("answer")]
+    texts += [r.get("comment") for r in payload.get("code_rationale") or [] if isinstance(r, dict)]
+    texts += [
+        r.get("why_relevant") for r in payload.get("best_guesses") or [] if isinstance(r, dict)
+    ]
+    return [t for t in texts if isinstance(t, str) and "`" in t]
+
+
+def _reply_files(payload: dict[str, Any]) -> set[str]:
+    """Every file the reply cites, guesses, quotes or serves a body from."""
+    files = set(_answer_files(payload))
+    for key in ("best_guesses", "code_rationale", "symbol_bodies", "retrieval"):
+        for row in payload.get(key) or []:
+            if isinstance(row, dict) and isinstance(p := row.get("file") or row.get("path"), str):
+                files.add(p.split("::", 1)[0])
+    return files
+
+
+def anchor_names(
+    named: list[Named],
+    rows: list,
+    files: set[str],
+    located: set[str],
+    read: Reader,
+) -> dict[str, str]:
+    """``{written name: "path:start-end"}`` for each name with exactly one definition.
+
+    One definition in the files the reply rests on wins; otherwise the name
+    must have exactly one production definition of a code kind in the repo (a
+    method only when the name is qualified or written as a call). A name the
+    reply already places, or whose line the live file does not confirm, is
+    left out: a wrong line costs a Read, a missing one costs a Grep.
+    """
+    by_name: dict[str, list] = {}
+    for row in rows:
+        by_name.setdefault(row.name, []).append(row)
+    anchors: dict[str, str] = {}
+    seen: set[str] = set()
+    for qualifier, name, written, called in named:
+        if name in located or len(anchors) >= _MAX_ANCHORS:
+            continue
+        defs = [r for r in by_name.get(name, []) if _of(r, qualifier)]
+        local = [r for r in defs if r.file_path in files]
+        # Outside the reply's files, production code only: a test helper or
+        # fixture sharing a tool's name (``get_context``) is not what a reply means.
+        code = [
+            r
+            for r in defs
+            if r.kind in _DEFINITION_KINDS
+            and path_origin(r.file_path) == "production"
+            # A bare ``page_id`` matching one class's method elsewhere is
+            # usually a field the reply names, not that method.
+            and (r.kind != "method" or qualifier or called)
+        ]
+        pick = local[0] if len(local) == 1 else code[0] if not local and len(code) == 1 else None
+        if pick is None:
+            continue
+        span = _verified_span(pick, read)
+        where = f"{pick.file_path}:{span[0]}-{span[1]}" if span else None
+        if where and where not in seen:
+            seen.add(where)
+            anchors[written] = where
+    return anchors
 
 
 def _pick(rows: list, qualifier: str | None, mentioned: set[str]) -> Any | None:
@@ -188,8 +331,8 @@ def _file_reader(root: Any) -> Reader:
     return read
 
 
-async def _callable_rows(ctx: Any, files: list[str], names: set[str]) -> list:
-    """The indexed functions and methods called *names* in *files*."""
+async def _named_rows(ctx: Any, names: set[str]) -> list:
+    """The indexed definitions called *names*, anywhere in the repo."""
     from repowise.core.persistence.database import get_session
     from repowise.core.persistence.models import WikiSymbol
     from repowise.server.mcp_server._helpers import _get_repo
@@ -199,9 +342,7 @@ async def _callable_rows(ctx: Any, files: list[str], names: set[str]) -> list:
         res = await session.execute(
             select(WikiSymbol).where(
                 WikiSymbol.repository_id == repo_id,
-                WikiSymbol.file_path.in_(files),
                 WikiSymbol.name.in_(names),
-                WikiSymbol.kind.in_(_CALLABLE_KINDS),
             )
         )
         return list(res.scalars().all())
@@ -210,22 +351,36 @@ async def _callable_rows(ctx: Any, files: list[str], names: set[str]) -> list:
 async def attach_pointers(
     payload: dict[str, Any], repo: str | None, question: str = "", chain: bool = False
 ) -> None:
-    """Add line ranges to the answer's quoted code and ``next_actions`` for unserved helpers."""
+    """Add line ranges to quoted code, ``next_actions`` for unserved helpers and ``anchors``."""
     answer = payload.get("answer")
-    files = _answer_files(payload)
-    if repo == "all" or payload.get("error") or not isinstance(answer, str) or not files:
+    texts = _reply_texts(payload)
+    if repo == "all" or payload.get("error") or not isinstance(answer, str) or not texts:
         return
-    if "`" not in answer:  # no quoted code and no named code
+    files = _answer_files(payload)
+    named = list({row[:2]: row for t in texts for row in _unplaced(t)}.values())
+    helpers = {name for _, name in _named(answer)} if files else set()
+    wanted = helpers | {row[1] for row in named[:_MAX_ANCHOR_NAMES]}
+    if not wanted:
         return
     try:
         from repowise.server.mcp_server._helpers import _resolve_repo_context
 
         ctx = await _resolve_repo_context(repo)
-        if "```" in answer:
-            payload["answer"] = anchor_code_blocks(answer, files, _file_reader(getattr(ctx, "path", None)))
-        rows = await _callable_rows(ctx, files, {name for _, name in _named(answer)})
+        read = _file_reader(getattr(ctx, "path", None))
+        if files and "```" in answer:
+            payload["answer"] = anchor_code_blocks(answer, files, read)
+        rows = await _named_rows(ctx, wanted)
+        located, _ = _located(payload)
+        anchors = anchor_names(
+            named[:_MAX_ANCHOR_NAMES], rows, _reply_files(payload), located, read
+        )
     except Exception:  # pointers are a convenience; never fail the answer over one
         _log.debug("get_answer: locate pointers skipped", exc_info=True)
         return
-    if calls := helper_calls(answer, rows, _served(payload)):
+    in_files = [
+        r for r in rows if r.file_path in files and r.kind in _CALLABLE_KINDS and r.name in helpers
+    ]
+    if calls := helper_calls(answer, in_files, _served(payload)):
         payload["next_actions"] = chain_first(calls, question) if chain else calls
+    if anchors:
+        payload["anchors"] = anchors
