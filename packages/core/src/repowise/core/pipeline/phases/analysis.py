@@ -359,13 +359,16 @@ def _health_summary(report: Any, git_meta_map: dict[str, dict]) -> str:
     the two populations differ, labelled as ``repowise health`` labels it.
     """
     kpis = report.kpis
-    avg = kpis.get("average_health", 10.0)
+    avg = kpis.get("average_health")
     worst = kpis.get("worst_performer_score")
     production = kpis.get("production_average")
     hotspots = shown_hotspot_count(
         git_meta_map, {m.file_path: m.code_origin for m in report.metrics}
     )
-    parts = [f"→ {len(report.findings)} health findings", f"code health {avg}/10"]
+    parts = [f"→ {len(report.findings)} health findings"]
+    # ``None`` when no file was scored (only data, markup or config files).
+    if avg is not None:
+        parts.append(f"code health {avg}/10")
     if production is not None and kpis.get("production_file_count") != kpis.get("file_count"):
         parts.append(f"production code {production}/10")
     if worst is not None:

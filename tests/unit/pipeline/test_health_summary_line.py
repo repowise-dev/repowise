@@ -50,3 +50,13 @@ def test_no_worst_without_a_production_file() -> None:
         {},
     )
     assert line == "→ 3 health findings · code health 7.0/10"
+
+
+def test_no_figure_when_no_file_was_scored() -> None:
+    line = _health_summary(
+        _report(
+            average_health=None, production_average=None, production_file_count=0, file_count=0
+        ),
+        {},
+    )
+    assert line == "→ 3 health findings"
