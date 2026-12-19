@@ -148,9 +148,9 @@ class ScopedBuildMixin:
             if _parse_owns_edge(graph, source, attrs, rescoped):
                 continue
             if source not in graph:
-                graph.add_node(source, language="external", symbol_count=0, has_error=False)
+                graph.add_node(source, language="external", node_type="external", symbol_count=0, has_error=False)
             if target not in graph:
-                graph.add_node(target, language="external", symbol_count=0, has_error=False)
+                graph.add_node(target, language="external", node_type="external", symbol_count=0, has_error=False)
             graph.add_edge(source, target, **attrs)
             added += 1
         return added
