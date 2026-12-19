@@ -187,7 +187,7 @@ export const DEFAULT_SAVINGS_COPY: SavingsCopy = {
     decisionsLabel: "Decisions surfaced",
     decisionsSub: "Lookups that found a recorded decision governing the file about to change.",
     problemsLabel: "Problems pointed out",
-    problemsSub: "Health and file-risk findings your agents received while working.",
+    problemsSub: "Health findings and high-risk files your agents received while working.",
     tools: {
       get_change_risk: {
         name: "Checked a change before committing",
