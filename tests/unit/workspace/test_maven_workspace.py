@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
+from repowise.core.workspace.code_api import find_workspace_packages
 from repowise.core.workspace.cross_repo import CrossRepoOverlay, load_overlay, save_overlay
 from repowise.core.workspace.manifests import (
     CrossRepoPackageDep,
@@ -45,12 +46,13 @@ def _dependency(
     version: str = "1.0.0",
     scope: str = "",
     optional: bool = False,
+    extra: str = "",
 ) -> str:
     scope_xml = f"<scope>{scope}</scope>" if scope else ""
     optional_xml = "<optional>true</optional>" if optional else ""
     return f"""<dependency>
       <groupId>{group}</groupId><artifactId>{artifact}</artifactId>
-      <version>{version}</version>{scope_xml}{optional_xml}
+      <version>{version}</version>{scope_xml}{optional_xml}{extra}
     </dependency>"""
 
 
@@ -462,6 +464,26 @@ def test_root_reactor_ignores_unlisted_nested_fixture_poms(tmp_path: Path) -> No
     assert [diagnostic.code for diagnostic in diagnostics] == ["external_coordinate"]
 
 
+def test_a_test_pom_of_a_repo_with_no_root_pom_is_no_build(tmp_path: Path) -> None:
+    modules = "<packaging>pom</packaging><modules><module>a</module><module>b</module></modules>"
+    _write(tmp_path / "lib", "pom.xml", _project("com.acme", "lib", dependencies=modules))
+    for name in ("a", "b"):
+        _write(tmp_path / "lib", f"{name}/pom.xml", _project("com.acme", name))
+    for manifest, name, target in (
+        ("cli/pom.xml", "cli", "a"),
+        ("cli/src/test/resources/fixture/pom.xml", "fixture", "b"),
+    ):
+        needs = f"<dependencies>{_dependency('com.acme', target)}</dependencies>"
+        _write(tmp_path / "tools", manifest, _project("com.tools", name, dependencies=needs))
+    repos = {alias: tmp_path / alias for alias in ("lib", "tools")}
+
+    deps, _diagnostics, _total = detect_package_dependencies_with_diagnostics(repos)
+    packages, _ = find_workspace_packages(repos)
+
+    assert [(d.source_manifest, d.target_package) for d in deps] == [("cli/pom.xml", "com.acme:a")]
+    assert [p.name for p in packages] == ["com.acme:a"]
+
+
 def test_malformed_root_does_not_promote_nested_fixture_pom(tmp_path: Path) -> None:
     producer = tmp_path / "producer"
     consumer = tmp_path / "consumer"
@@ -742,3 +764,98 @@ def test_path_dependency_uses_separator_aware_repo_containment(tmp_path: Path) -
 
     assert len(deps) == 1
     assert deps[0].target_repo == "lib-old"
+
+
+def _excluding(*coordinates: str) -> str:
+    rows = "".join(
+        f"<exclusion><groupId>{g}</groupId><artifactId>{a}</artifactId></exclusion>"
+        for g, _, a in (c.partition(":") for c in coordinates)
+    )
+    return f"<exclusions>{rows}</exclusions>"
+
+
+def _module(artifact: str, *dependencies: str, extra: str = "") -> str:
+    return f"""<project>
+  <parent><groupId>com.acme</groupId><artifactId>lib</artifactId><version>1.0.0</version></parent>
+  <artifactId>{artifact}</artifactId>{extra}
+  <dependencies>{"".join(dependencies)}</dependencies>
+</project>"""
+
+
+def _on(artifact: str, scope: str = "", optional: bool = False, extra: str = "") -> str:
+    return _dependency("com.acme", artifact, scope=scope, optional=optional, extra=extra)
+
+
+def _app(*dependencies: str) -> str:
+    return f"<dependencies>{''.join(dependencies)}</dependencies>"
+
+
+_BOOT = "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>"
+_A_WITHOUT_B = _on("a", extra=_excluding("com.acme:b"))
+#: The modules of `lib`, and what each depends on inside `lib`. The repo `twin` builds `x` too.
+_LIB = {
+    "a": _module("a", _on("b"), _on("c", scope="test"), _on("d", optional=True)),
+    "b": _module("b"),
+    "c": _module("c"),
+    "d": _module("d"),
+    "e": _module("e", _A_WITHOUT_B),
+    "g": _module("g", _on("a")),
+    "h": _module("h", _on("g")),
+    "k": _module("k", _on("g", extra=_excluding("${project.groupId}:b"))),
+    "p": _module("p", _on("b"), extra="<packaging>pom</packaging>"),
+    "s": _module("s", _on("b"), extra=_BOOT),
+    "w": _module("w", _on("b"), extra="<packaging>war</packaging>"),
+    "x": _module("x"),
+}
+_MANAGED_WITHOUT_B = (
+    f"<dependencyManagement>{_app(_on('a', extra=_excluding('*:b')))}</dependencyManagement>"
+)
+#: What the repo `app` declares, and the modules of `lib` the workspace then publishes.
+_FETCHED = {
+    "compile": (_app(_on("a")), {"a", "b"}),
+    "runtime": (_app(_on("a", scope="runtime")), {"a", "b"}),
+    "test": (_app(_on("a", scope="test")), {"a", "b"}),
+    "provided": (_app(_on("a", scope="provided")), {"a", "b"}),
+    "optional": (_app(_on("a", optional=True)), {"a", "b"}),
+    "test-jar": (_app(_on("a", extra="<type>test-jar</type>")), {"a", "b"}),
+    "classifier": (_app(_on("a", extra="<classifier>tests</classifier>")), {"a", "b"}),
+    "system": (_app(_on("a", scope="system")), set()),
+    "bundle": (_app(_on("a", extra="<type>bundle</type>")), {"a", "b"}),
+    "unknown-type": (_app(_on("a", extra="<type>made-up</type>")), {"a", "b"}),
+    "rar": (_app(_on("a", extra="<type>rar</type>")), {"a"}),
+    "war": (_app(_on("w", extra="<type>war</type>")), set()),
+    "war-classes": (_app(_on("w", extra="<classifier>classes</classifier>")), {"b"}),
+    "spring-boot": (_app(_on("s")), {"b"}),
+    "pom-of-a-jar": (_app(_on("a", extra="<type>pom</type>")), {"b"}),
+    "pom-module": (_app(_on("p", extra="<type>pom</type>")), {"b"}),
+    "pom-and-jar": (_app(_on("a", extra="<type>pom</type>"), _on("a")), {"a", "b"}),
+    "exclusion": (_app(_A_WITHOUT_B), {"a"}),
+    "wildcard": (_app(_on("a", extra=_excluding("*:*"))), {"a"}),
+    "deeper-exclusion": (_app(_on("e")), {"e", "a"}),
+    "exclusion-two-levels-up": (_app(_on("h", extra=_excluding("com.acme:b"))), {"h", "g", "a"}),
+    "exclusion-by-property": (_app(_on("k")), {"k", "g", "a"}),
+    "managed-exclusion": (_MANAGED_WITHOUT_B + _app(_on("a")), {"a"}),
+    "nearest-excludes": (_app(_A_WITHOUT_B, _on("g")), {"a", "g"}),
+    "nearest-at-one-depth": (_app(_on("e"), _on("g")), {"a", "e", "g"}),
+    "open-exclusion": (_app(_on("a", extra=_excluding("${excluded}:b"))), {"a"}),
+    "open-scope": (_app(_on("a", scope="${scope}")), set()),
+    "inside-one-repo": ("", set()),
+    "two-builders": (_app(_on("x")), set()),
+}
+
+
+@pytest.mark.parametrize(("app", "published"), _FETCHED.values(), ids=_FETCHED)
+def test_a_module_publishes_when_the_build_of_another_repo_fetches_it(
+    tmp_path: Path, app: str, published: set[str]
+) -> None:
+    modules = "".join(f"<module>{m}</module>" for m in _LIB)
+    lib = f"<packaging>pom</packaging><modules>{modules}</modules>"
+    _write(tmp_path / "lib", "pom.xml", _project("com.acme", "lib", dependencies=lib))
+    for name, pom in _LIB.items():
+        _write(tmp_path / "lib", f"{name}/pom.xml", pom)
+    _write(tmp_path / "twin", "pom.xml", _project("com.acme", "x"))
+    _write(tmp_path / "app", "pom.xml", _project("com.shop", "app", dependencies=app))
+
+    packages, _ = find_workspace_packages({a: tmp_path / a for a in ("lib", "twin", "app")})
+
+    assert {p.name.removeprefix("com.acme:") for p in packages} == published

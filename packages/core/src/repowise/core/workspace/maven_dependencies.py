@@ -1,18 +1,37 @@
-"""Resolve local Maven coordinates into cross-repository package links."""
+"""Resolve local Maven coordinates into cross-repository package links.
+
+Also the projects that the build of another repository fetches, walked as Maven
+walks them. Ceilings: a dependency or exclusion in a profile is not read, the
+walk does not pass through an artifact no repository of the workspace builds,
+the dependency management of the dependent is not applied to what is handed
+on, and a coordinate that two repositories build is fetched from neither. Where
+one coordinate is declared twice, two types that Maven stores in one file
+(``ejb`` and ``jar``, ``test-jar`` and the classifier ``tests``) count as two
+declarations, and of two at one depth the parent pom's comes first, where Maven
+puts the module's own first. In a repo with no root pom, a pom in test or
+example material is no project, also one that is a build of its own, such as
+``integration-tests/pom.xml``.
+"""
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from repowise.core.ingestion.external_systems.maven_model import (
+    MavenDependency,
     MavenModelDiagnostic,
     MavenProject,
     load_maven_reactor,
 )
+from repowise.core.support_paths import is_test_or_example_path
 
 _STRUCTURAL_SCOPES = frozenset({"compile", "runtime"})
+#: Types whose artifact holds its own dependencies, so Maven hands none of them
+#: on (``includesDependencies`` of the artifact handlers of ``maven-core``).
+_SELF_CONTAINED_TYPES = frozenset({"war", "ear", "rar", "fatjar"})
 
 
 @dataclass(frozen=True)
@@ -63,7 +82,7 @@ def _declared_reactor_projects(
     by_manifest = {project.manifest: project for project in projects}
     root = by_manifest.get("pom.xml")
     if root is None:
-        return projects
+        return tuple(p for p in projects if not is_test_or_example_path(p.manifest))
 
     selected: list[MavenProject] = []
     pending = [root.manifest]
@@ -81,6 +100,87 @@ def _declared_reactor_projects(
     return tuple(selected)
 
 
+def _producers(
+    projects_by_repo: Mapping[str, Sequence[MavenProject]],
+) -> dict[str, list[tuple[str, MavenProject]]]:
+    producers: dict[str, list[tuple[str, MavenProject]]] = defaultdict(list)
+    for alias in sorted(projects_by_repo):
+        for project in projects_by_repo[alias]:
+            if project.has_unresolved_coordinate or not project.group_id or not project.artifact_id:
+                continue
+            producers[project.coordinate].append((alias, project))
+    return producers
+
+
+def _excluded(dependency: MavenDependency, exclusions: frozenset[str]) -> bool:
+    return any(
+        group in ("*", dependency.group_id) and artifact in ("*", dependency.artifact_id)
+        for group, _, artifact in (e.partition(":") for e in exclusions)
+    )
+
+
+def fetched_manifests(
+    projects_by_repo: Mapping[str, Sequence[MavenProject]],
+) -> dict[str, set[str]]:
+    """The manifests of each repo's projects that the build of another repo fetches.
+
+    Pass the declared reactor projects of every repo.
+    """
+    producers = _producers(projects_by_repo)
+    fetched: dict[str, set[str]] = defaultdict(set)
+    for alias in sorted(projects_by_repo):
+        for root in projects_by_repo[alias]:
+            for target_alias, manifest in _fetched_by(alias, root, producers):
+                fetched[target_alias].add(manifest)
+    return fetched
+
+
+def _fetched_by(
+    alias: str, root: MavenProject, producers: Mapping[str, list[tuple[str, MavenProject]]]
+) -> Iterator[tuple[str, str]]:
+    # Breadth first, so the nearest declaration of a coordinate comes first:
+    # Maven keeps that one and drops what the others hand on.
+    pending: deque[tuple[MavenDependency, frozenset[str]]] = deque(
+        (dependency, frozenset())
+        for dependency in root.dependencies
+        if dependency.scope != "system"
+    )
+    met: set[tuple[str, str, str]] = set()
+    while pending:
+        dependency, exclusions = pending.popleft()
+        key = (dependency.coordinate, dependency.dependency_type, dependency.classifier)
+        if key in met:
+            continue
+        met.add(key)
+        matches = producers.get(dependency.coordinate, [])
+        if dependency.has_unresolved_structural_metadata or len(matches) != 1:
+            continue
+        target_alias, project = matches[0]
+        if target_alias == alias:
+            continue
+        if dependency.dependency_type != "pom":
+            yield target_alias, project.manifest
+        pending.extend(_handed_on(dependency, project, exclusions))
+
+
+def _handed_on(
+    dependency: MavenDependency, project: MavenProject, exclusions: frozenset[str]
+) -> list[tuple[MavenDependency, frozenset[str]]]:
+    # An exclusion left open by a property could name any dependency below.
+    if dependency.dependency_type in _SELF_CONTAINED_TYPES or any(
+        "${" in e for e in dependency.exclusions
+    ):
+        return []
+    exclusions |= frozenset(dependency.exclusions)
+    return [
+        (below, exclusions)
+        for below in project.dependencies
+        if below.scope in _STRUCTURAL_SCOPES
+        and not below.optional
+        and not _excluded(below, exclusions)
+    ]
+
+
 def detect_maven_dependencies(
     repo_paths: dict[str, Path],
     poms_by_repo: dict[str, list[Path]],
@@ -95,7 +195,6 @@ def detect_maven_dependencies(
 
     projects_by_repo: dict[str, tuple[MavenProject, ...]] = {}
     diagnostics: list[MavenWorkspaceDiagnostic] = []
-    producers: dict[str, list[tuple[str, MavenProject]]] = defaultdict(list)
 
     for alias in sorted(repo_paths):
         reactor = load_maven_reactor(
@@ -116,11 +215,8 @@ def detect_maven_dependencies(
             for item in reactor.diagnostics
             if not has_root_reactor or item.manifest in selected_manifests
         )
-        for project in projects_by_repo[alias]:
-            if project.has_unresolved_coordinate or not project.group_id or not project.artifact_id:
-                continue
-            producers[project.coordinate].append((alias, project))
 
+    producers = _producers(projects_by_repo)
     links: list[MavenWorkspaceLink] = []
     for source_alias in sorted(projects_by_repo):
         for source_project in projects_by_repo[source_alias]:
