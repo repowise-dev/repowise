@@ -468,6 +468,27 @@ async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(session
     assert data.decisions == []
 
 
+async def test_a_window_of_excluded_records_does_not_hide_one_in_force(
+    session, repo, tmp_path, monkeypatch
+):
+    """"None in force" turns on the seed offer, so the flag reads past the window."""
+    import repowise.core.exclusion as exclusion
+
+    monkeypatch.setattr(
+        exclusion, "decision_is_excluded", lambda rec, _spec: rec.title.startswith("vendored")
+    )
+    for i in range(fetcher_mod._MAX_PINNED_DECISIONS * 3):
+        await _add_decision(session, repo.id, f"vendored {i}")
+    real = await _add_decision(session, repo.id, "Real rule")
+    real.staleness_score = 0.9  # ordered after every excluded record
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert data.decisions_in_force is True
+    assert data.decisions == []
+
+
 async def test_fetch_active_decisions_only(session, repo, tmp_path, pin_everything):
     await _add_decision(session, repo.id, "Use JWT", status="active")
     await _add_decision(session, repo.id, "Old choice", status="deprecated")

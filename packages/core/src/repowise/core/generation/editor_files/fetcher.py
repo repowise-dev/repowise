@@ -420,7 +420,7 @@ class EditorFileDataFetcher:
         )
 
         pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
-        result = await self._session.execute(
+        in_force = (
             select(DecisionRecord)
             .where(
                 DecisionRecord.repository_id == self._repo_id,
@@ -432,12 +432,19 @@ class EditorFileDataFetcher:
             .order_by(
                 DecisionRecord.id.in_(pinned_ids).desc(), DecisionRecord.staleness_score.asc()
             )
-            # Over-fetch: records anchored entirely in excluded paths (vendored
-            # venvs mined before exclude rules changed) are dropped below.
-            .limit(_MAX_PINNED_DECISIONS * 3)
         )
+        # Over-fetch: records anchored entirely in excluded paths (vendored
+        # venvs mined before exclude rules changed) are dropped below.
+        window = _MAX_PINNED_DECISIONS * 3
+        rows = (await self._session.execute(in_force.limit(window))).scalars().all()
         exclude_spec = build_exclude_spec(self._repo_path)
-        records = [r for r in result.scalars().all() if not decision_is_excluded(r, exclude_spec)]
+        records = [r for r in rows if not decision_is_excluded(r, exclude_spec)]
+        if not records and len(rows) == window:
+            # A full window of excluded records says nothing about the rest,
+            # and "none in force" turns on the seed offer, so read past it.
+            rest = await self._session.execute(in_force.offset(window))
+            if any(not decision_is_excluded(r, exclude_spec) for r in rest.scalars()):
+                return True, []
         pinned = _pinned(records, pinned_ids)[:_MAX_PINNED_DECISIONS]
         signatures = await decision_signatures(self._session, self._repo_id, pinned)
         summaries = [
