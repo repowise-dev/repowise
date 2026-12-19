@@ -40,6 +40,7 @@ from repowise.core.persistence.crud.analysis.dead_code import (
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.server.mcp_server._argument_shapes import coerce_int_limit
 from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, merge_findings
@@ -215,15 +216,26 @@ async def get_dead_code(
     # MCP transport rejects payloads above ~25k tokens. A single serialized
     # finding is ~400 chars, so 3 tiers x ~25 findings keeps us under budget
     # with headroom for summary/grouping fields.
+    ignored: list[dict[str, Any]] = []
     max_per_tier = 25
-    requested_limit = limit
-    limit = min(max(limit, 1), max_per_tier)
+    default_limit = 10
+    resolved_limit, rejected_limit = coerce_int_limit(limit, default_limit)
+    if rejected_limit is not None:
+        ignored.append(
+            {
+                "argument": "limit",
+                "values": [rejected_limit],
+                "valid": ["integer"],
+                "default": default_limit,
+            }
+        )
+    requested_limit = resolved_limit
+    limit = min(max(resolved_limit, 1), max_per_tier)
     limit_clamped = requested_limit > max_per_tier
 
     # Validated before anything is fetched: an unrecognised kind or tier is
     # dropped rather than filtered on, so the answer is the unfiltered one plus
     # a note, not "No dead code found matching your filters" over 445 findings.
-    ignored: list[dict[str, Any]] = []
     kind = resolve_enum_argument(kind, _DEAD_CODE_KINDS, argument="kind", ignored=ignored)
     tier = resolve_enum_argument(tier, TIER_FLOORS, argument="tier", ignored=ignored)
     confidence_floor = _resolve_min_confidence(min_confidence, ignored)

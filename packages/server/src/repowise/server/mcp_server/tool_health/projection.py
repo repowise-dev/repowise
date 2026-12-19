@@ -83,6 +83,8 @@ def _name_rejected_controls(
         )
         if raw is not None and raw != resolved
     }
+    if req.rejected_limit is not None:
+        rejected["limit"] = req.rejected_limit
     if rejected:
         result["ignored_arguments"] = {**result.get("ignored_arguments", {}), **rejected}
     swapped = [

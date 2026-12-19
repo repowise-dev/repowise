@@ -278,14 +278,14 @@ def _selector_conflict(**selectors: str | None) -> dict[str, Any] | None:
 
 
 def _note_inapplicable_controls(
-    result: dict[str, Any], scope: str, counts: str
+    result: dict[str, Any], scope: str, counts: str, *, rejected_limit: Any = None
 ) -> dict[str, Any]:
     """Name ``scope`` / ``counts`` when a detail lookup cannot honour them.
 
     These select a population; a lookup by id returns one stored row, always
     the calibrated reading, so a silent accept would mislead the caller.
     """
-    inapplicable = {
+    inapplicable: dict[str, Any] = {
         name: value
         for name, value, default in (
             ("scope", scope, DEFAULT_SCOPE),
@@ -293,6 +293,8 @@ def _note_inapplicable_controls(
         )
         if value is not None and value != default
     }
+    if rejected_limit is not None:
+        inapplicable["limit"] = rejected_limit
     if inapplicable:
         result["ignored_arguments"] = {**result.get("ignored_arguments", {}), **inapplicable}
     return result
