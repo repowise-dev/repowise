@@ -186,9 +186,19 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
     """Per character, whether it sits outside every bracket and string.
 
     ``None`` when brackets or quotes do not balance. ``<`` opens a generic only
-    right after a name (``Map<``), never in Python, and never as ``<<``/``<=`` (or Go's ``<-``),
-    so shifts and comparisons in a default value stay operators.
+    right after a name (``Map<``), never in Python, and never as ``<<``/``<=``,
+    so shifts and comparisons in a default value stay operators. ``<-`` is Go's
+    channel arrow. Elsewhere it is first read as a generic with a negative
+    argument (``Ranged<-10, 10>``), then as a comparison (``a<-1``) when that
+    reading does not balance.
     """
+    top = _scan(text, lang, arrow_is_operator=lang == "go")
+    if top is None and lang != "go" and "<-" in text:
+        top = _scan(text, lang, arrow_is_operator=True)
+    return top
+
+
+def _scan(text: str, lang: str | None, *, arrow_is_operator: bool) -> list[bool] | None:
     top = [False] * len(text)
     stack: list[str] = []
     quotes = _quotes(lang)
@@ -212,9 +222,7 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
             and lang != "python"
             and (prev.isalnum() or prev in "_.$")
             and text[i + 1 : i + 2] not in ("<", "=")
-            # ``<-`` is Go's channel arrow (``chan<- int``), never a generic.
-            # Elsewhere ``Ranged<-10, 10>`` is a generic with a negative argument.
-            and not (lang == "go" and text[i + 1 : i + 2] == "-")
+            and not (arrow_is_operator and text[i + 1 : i + 2] == "-")
         ):
             stack.append("<")
         elif ch == ">" and stack and stack[-1] == "<" and prev not in ("=", "-"):

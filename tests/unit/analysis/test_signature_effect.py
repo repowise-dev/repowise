@@ -380,6 +380,14 @@ def test_a_generic_with_a_negative_first_argument_stays_one_parameter(before, af
     assert effect.reason.startswith("changed the type of `x`")
 
 
+def test_a_negative_comparison_in_a_default_still_parses():
+    # ``a<-1`` does not balance as a generic, so it reads as a comparison.
+    with_comparison = _effect("function f(x = a<-1, y)", "function f(x = a<-1, z)", "typescript")
+    plain = _effect("function f(x = a, y)", "function f(x = a, z)", "typescript")
+    assert with_comparison == plain
+    assert with_comparison.reason == "renamed `y` to `z`, which callers never name"
+
+
 def test_go_parameter_renames_are_compatible():
     renamed = _effect("function F(a, b int)", "function F(x int, y int)", "go")
     assert renamed.effect == EFFECT_COMPATIBLE
