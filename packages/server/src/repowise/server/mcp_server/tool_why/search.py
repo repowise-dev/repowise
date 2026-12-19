@@ -322,7 +322,7 @@ async def _why_no_match(
     repository: Any,
     all_decisions: list,
     target_git: dict[str, Any],
-    authority: dict[str, str] | None = None,
+    authority: dict[str, str],
 ) -> dict[str, Any]:
     """The whole response when no record clears the relevance floor.
 
@@ -358,7 +358,7 @@ async def _why_no_match(
         if rationale:
             result["code_rationale"] = rationale
     else:
-        result.update(await _question_lanes(ctx.path, query, plain=not in_force(authority or {})))
+        result.update(await _question_lanes(ctx.path, query, plain=not in_force(authority)))
         if not _served_lanes(result):
             result.update(await _definition_pointer(ctx, repository, query))
     await _hydrate_response_decision_evidence(ctx, result, all_decisions)
