@@ -23,3 +23,19 @@ export function pageHref(repoId: string, pageId: string): string {
   }
   return docsPagePath(prefix, pageId);
 }
+
+/**
+ * The configured Next.js `basePath` prefix (for example `/preview`), derived
+ * from the browser URL: `usePathname()` leaves the prefix out, while
+ * `window.location.pathname` keeps it. Code that writes a URL by hand
+ * (`history.replaceState`, `window.location.href`) must put the prefix back,
+ * or it navigates outside the dashboard. Returns "" when there is no prefix
+ * or the two pathnames do not line up, so callers keep today's behaviour.
+ */
+export function basePathPrefix(
+  pathname: string | null,
+  browserPathname: string,
+): string {
+  if (!pathname || !browserPathname.endsWith(pathname)) return "";
+  return browserPathname.slice(0, browserPathname.length - pathname.length);
+}

@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback } from "react";
+import { usePathname } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
 import { ArrowRight, Flame, Bug } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { basePathPrefix } from "@/lib/utils/page-href";
 import { getGitMetadata } from "@/lib/api/git";
 import { summarizeFixHistory } from "@repowise-dev/ui/lib/fix-history";
 import { DocsReader } from "@repowise-dev/ui/docs/docs-reader";
@@ -338,6 +340,7 @@ export function DocsViewer({
   topSlot,
 }: DocsViewerProps) {
   const t = useTranslations("docs");
+  const pathname = usePathname();
   const readerCopy = useDocsReaderCopy();
   const buildPageHref = useCallback(
     (pageId: string) => docsPagePath(`/repos/${repoId}`, pageId),
@@ -353,9 +356,12 @@ export function DocsViewer({
   // loaded list (which itself opens the unified reader via redirect).
   const onNavigatePageId = useCallback(
     (pageId: string) => {
-      window.location.href = `/repos/${repoId}/wiki/${encodeURIComponent(pageId)}`;
+      // A hand-written URL needs the configured basePath put back;
+      // `usePathname()` leaves it out, the browser URL keeps it.
+      const prefix = basePathPrefix(pathname, window.location.pathname);
+      window.location.href = `${prefix}/repos/${repoId}/wiki/${encodeURIComponent(pageId)}`;
     },
-    [repoId],
+    [pathname, repoId],
   );
 
   const targetPath = page?.target_path ?? "";
