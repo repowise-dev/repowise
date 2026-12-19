@@ -108,7 +108,12 @@ _MIXED_KIND_ORDER = {
     "definition": 0, "call": 1, "import": 2, "reference": 3, "string": 3, "match": 3
 }
 _QUOTED = re.compile(r"""^(["'`])(.+)\1$""")
-_TOKEN = re.compile(r"^[A-Za-z0-9_$][\w$.]*$")
+# One token: a name, a dotted name, a flag or hyphenated name
+# (``--max-file-pages``, ``tree-sitter-c-sharp``), a suffix (``.pyi``) or a
+# keyword argument (``response_model=``).
+_TOKEN = re.compile(r"^(?:--?[A-Za-z_$]|\.?[A-Za-z0-9_$])[\w$.\-]*=?$")
+# A token a symbol may be named by: a name or a dotted name.
+_NAME_TOKEN = re.compile(r"[\w$][\w$.]*")
 # Any letter opens a name, as ``\w`` in the hint's regex reads it (``été``).
 _IDENTIFIER = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
 # Code punctuation: a leading decorator ``@``, an identifier glued to an opening
@@ -121,8 +126,9 @@ _DECL_WORDS = r"def|class|function|const|let|var|fn|func|type|interface|struct|e
 def _literal(query: str) -> tuple[str, bool] | None:
     """``(needle, word_bounded)`` for a single-token or code-shaped query, else ``None``."""
     q = query.strip()
-    if m := _QUOTED.match(q):
-        return m.group(2), False
+    if _QUOTED.match(q):
+        # Kept quoted: :func:`_scan_listed` reads it as the exact text.
+        return q, False
     if len(q) >= 2 and _TOKEN.match(q) and not q.endswith("."):
         return q, True
     if len(q) >= 2 and "/" in q and q.strip("./") and not any(char.isspace() for char in q):
@@ -335,7 +341,8 @@ def _git_files_holding(
     likely holds it in, its latin-1 bytes too — while a file holding it in
     some other encoding only the Python scan can report.
     """
-    if "\n" in needle or "\0" in needle or needle.startswith("-"):
+    # A leading dash is safe: each pattern follows its own ``-e``.
+    if "\n" in needle or "\0" in needle:
         return None
     # Tracked files only: ``--untracked`` makes git walk and read the whole work
     # tree instead of the index, several times slower on a large checkout. The
@@ -472,9 +479,31 @@ def _scan_rank(rel: str) -> int:
 
 
 def _scan_listed(root: Path, needle: str, word: bool) -> tuple[list[dict[str, Any]], list[str]]:
+    if m := _QUOTED.match(needle):
+        return _scan_quoted(root, m.group(2))
     files, reasons = _scan_files(root, needle)
     rows, scan_reasons = scan_literal(root, files, needle, word)
     return rows, reasons + scan_reasons
+
+
+def _scan_quoted(root: Path, inner: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Lines for a quoted query: a quoted token as a string literal in any quote
+    style (``"cls"`` finds ``'cls'``), else as a whole word; a quoted phrase as
+    that exact phrase, whole words at its ends."""
+    files, reasons = _scan_files(root, inner)
+    if not any(char.isspace() for char in inner):
+        quoted = re.compile(r"([\"'`])" + re.escape(inner) + r"\1")
+        definition = _definition_re(inner, False).search
+        rows, why = _scan(root, files, quoted, definition, inner.encode("utf-8"))
+        if rows:
+            return rows, reasons + why
+        # A reason (a file too large to read) stays with the fallback's.
+        reasons = reasons + why
+    rows, why = scan_literal(root, files, inner, True)
+    if not rows:
+        # A fragment that ends mid-name (``"self._cac"``): the text as typed.
+        rows, why = scan_literal(root, files, inner, False)
+    return rows, reasons + [r for r in why if r not in reasons]
 
 
 def _order_and_filter_files(root: Path, files: list[str]) -> tuple[list[str], list[str]]:
@@ -741,8 +770,23 @@ def scan_literal(
     root: Path, files: list[str], needle: str, word: bool
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Matching lines in *files*, definitions first, and why they may not be all."""
-    pattern = re.compile(rf"(?<![\w$]){re.escape(needle)}(?![\w$])" if word else re.escape(needle))
+    pattern = re.compile(_word_bounded(needle) if word else re.escape(needle))
     return _scan(root, files, pattern, _definition_re(needle, word).search, needle.encode("utf-8"))
+
+
+def _word_bounded(needle: str) -> str:
+    """*needle* as a whole word: a bound at an end that is a name character
+    or a flag's dash, none before a dot (``.pyi`` ends ``foo.pyi``). After a
+    hyphenated needle a hyphen continues the name (``tree-sitter-c`` is not in ``tree-sitter-c-sharp``);
+    before one it may open a flag (``--no-distill-hook``)."""
+    tail_chars = r"\w$\-" if "-" in needle else r"\w$"
+    if re.match(r"[\w$]", needle):
+        head = r"(?<![\w$])"
+    else:
+        # A flag (``-x``) is not the tail of ``foo-x`` or ``--x``.
+        head = r"(?<![\w$\-])" if needle.startswith("-") else ""
+    tail = rf"(?![{tail_chars}])" if re.search(r"[\w$]$", needle) else ""
+    return f"{head}{re.escape(needle)}{tail}"
 
 
 def _unscanned(files: list[str]) -> str:
@@ -1069,11 +1113,12 @@ async def _attach(
     ):
         return None
     candidates = _identifier_candidates(query, mode, names)
-    if literal and not literal[1] and not _QUOTED.match(query.strip()):
-        # Code punctuation names the text itself: an identifier inside it
-        # (``copy_with`` in ``copy_with(path="/x")``) is not the question.
+    if literal and not (literal[1] and _NAME_TOKEN.fullmatch(literal[0])):
+        # Code punctuation, a flag or quotes name the text itself: an
+        # identifier inside it (``copy_with`` in ``copy_with(path="/x")``,
+        # ``response_model`` in ``response_model=``) is not the question.
         candidates = []
-    if not candidates and literal and literal[1]:
+    if not candidates and literal and literal[1] and _NAME_TOKEN.fullmatch(literal[0]):
         candidates = [literal[0]]
     if not candidates and not literal:
         return None
