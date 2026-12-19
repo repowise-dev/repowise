@@ -11,7 +11,7 @@ the tree-sitter parsers — so the rest of the pipeline treats them identically.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -334,7 +334,22 @@ _SQL_SYMBOL_KINDS = {
     "MATERIALIZED VIEW": "class",
     "FUNCTION": "function",
     "PROCEDURE": "function",
+    "PROC": "function",  # sqlglot's tsql reader keeps the short form as the kind
 }
+
+# In T-SQL, GO is a client-side batch separator (sqlcmd accepts an optional
+# repeat count), not a statement, and sqlglot does not split on it. A leading
+# IF ... DROP guard then parses as one generic Command that swallows the rest
+# of the file, so a GO-separated script yields zero symbols (issue #7631).
+_TSQL_GO_LINE = re.compile(r"(?im)^\s*go(?:\s+\d+)?\s*$")
+
+# A routine body sqlglot cannot fully parse still degrades to a Command whose
+# text starts with the routine's head, so the symbol can come from the head.
+_TSQL_ROUTINE_HEAD = re.compile(
+    r"^\s*(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION)\s+"
+    r"([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)",
+    re.IGNORECASE,
+)
 
 _SIGNATURE_MAX = 300
 
@@ -366,6 +381,37 @@ def _parse_sql(file_info: FileInfo, source: bytes) -> ParsedFile:
     )
 
 
+def _tsql_batches(text: str) -> list[tuple[str, int, int]]:
+    """Split *text* on GO separator lines into (batch, start_line, end_line)
+    tuples. Returns [] when the text holds no GO line, so the caller keeps its
+    single-script path. Empty segments (the text between two adjacent GOs)
+    are dropped."""
+    if not _TSQL_GO_LINE.search(text):
+        return []
+    batches: list[tuple[str, int, int]] = []
+    start = 0
+    start_line = 1
+    for match in _TSQL_GO_LINE.finditer(text):
+        segment = text[start : match.start()]
+        if segment.strip():
+            batches.append((segment, start_line, _segment_end_line(segment, start_line)))
+        start = match.end()
+        start_line = text.count("\n", 0, start) + 1
+    tail = text[start:]
+    if tail.strip():
+        batches.append((tail, start_line, _segment_end_line(tail, start_line)))
+    return batches
+
+
+def _segment_end_line(segment: str, start_line: int) -> int:
+    """The line number of the segment's last content line (its trailing
+    newline belongs to the separator that follows, not to the segment)."""
+    lines = segment.count("\n")
+    if segment.endswith("\n"):
+        lines -= 1
+    return start_line + lines
+
+
 def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], list[str]]:
     try:
         import sqlglot
@@ -379,62 +425,92 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
 
     logging.getLogger("sqlglot").setLevel(logging.ERROR)
 
+    dialect = _sql_dialect_for(file_info)
+    symbols: list[Symbol] = []
+    segments: Sequence[tuple[str, int, int | None]]
     try:
-        statements = sqlglot.parse(
-            text,
-            read=_sql_dialect_for(file_info),
-            error_level=sqlglot.ErrorLevel.IGNORE,
-        )
+        if dialect == "tsql":
+            # GO-separated scripts parse batch by batch; a lone script is one
+            # segment so its routines also get a real end_line.
+            segments = _tsql_batches(text) or [(text, 1, _segment_end_line(text, 1))]
+        else:
+            segments = [(text, 1, None)]
+        for segment, seg_start_line, seg_end_line in segments:
+            statements = sqlglot.parse(
+                segment,
+                read=dialect,
+                error_level=sqlglot.ErrorLevel.IGNORE,
+            )
+            cursor = 0
+            for stmt in statements:
+                if isinstance(stmt, exp.Create):
+                    kind = _SQL_SYMBOL_KINDS.get((stmt.kind or "").upper())
+                    if kind is None:
+                        continue
+
+                    target = stmt.this
+                    schema_node = target if isinstance(target, exp.Schema) else None
+                    name_node = schema_node.this if schema_node is not None else target
+                    if isinstance(name_node, exp.UserDefinedFunction):
+                        name_node = name_node.this  # CREATE FUNCTION wraps a Table node
+                    name = getattr(name_node, "name", "") or ""
+                    if not name:
+                        continue
+                    db = getattr(name_node, "db", "") or ""
+                    qualified = f"{db}.{name}" if db else name
+
+                    columns = (
+                        [c.name for c in schema_node.expressions if isinstance(c, exp.ColumnDef)]
+                        if schema_node is not None
+                        else []
+                    )
+                    kind_text = (stmt.kind or "").upper()
+                    signature = f"{kind_text} {qualified}"
+                    if columns:
+                        signature = f"{signature}({', '.join(columns)})"
+                elif isinstance(stmt, exp.Command):
+                    # An unparseable routine body degrades to a Command whose
+                    # text still starts with the CREATE/ALTER head: recover
+                    # the routine's symbol from that head (tsql only).
+                    if dialect != "tsql":
+                        continue
+                    head = _TSQL_ROUTINE_HEAD.match(stmt.sql())
+                    if head is None:
+                        continue
+                    kind_text = head.group(1).upper()
+                    kind = _SQL_SYMBOL_KINDS.get(kind_text)
+                    if kind is None:
+                        continue
+                    qualified = head.group(2)
+                    name = qualified.split(".")[-1]
+                    signature = f"{kind_text} {qualified}"
+                else:
+                    continue
+
+                # Locate inside the segment: a name the earlier batches
+                # mention (a drop guard, a comment) must not capture the
+                # symbol's line.
+                line, cursor = _locate_line(segment, name, cursor)
+                start_line = seg_start_line + line - 1
+                end_line = seg_end_line if seg_end_line is not None else start_line
+                symbols.append(
+                    Symbol(
+                        id=f"{file_info.path}::{qualified}",
+                        name=name,
+                        qualified_name=qualified,
+                        kind=kind,  # type: ignore[arg-type]
+                        signature=signature[:_SIGNATURE_MAX],
+                        start_line=start_line,
+                        end_line=end_line,
+                        docstring=None,
+                        visibility="public",
+                        language="sql",
+                    )
+                )
     except Exception as exc:
         # Tokenizer errors and dialect-specific syntax sqlglot can't
         # recover from: degrade the file to passthrough behaviour.
         return [], [f"SQL parse error: {exc}"]
-
-    symbols: list[Symbol] = []
-    cursor = 0
-    for stmt in statements:
-        if not isinstance(stmt, exp.Create):
-            continue
-        kind = _SQL_SYMBOL_KINDS.get((stmt.kind or "").upper())
-        if kind is None:
-            continue
-
-        target = stmt.this
-        schema_node = target if isinstance(target, exp.Schema) else None
-        name_node = schema_node.this if schema_node is not None else target
-        if isinstance(name_node, exp.UserDefinedFunction):
-            name_node = name_node.this  # CREATE FUNCTION wraps a Table node
-        name = getattr(name_node, "name", "") or ""
-        if not name:
-            continue
-        db = getattr(name_node, "db", "") or ""
-        qualified = f"{db}.{name}" if db else name
-
-        columns = (
-            [c.name for c in schema_node.expressions if isinstance(c, exp.ColumnDef)]
-            if schema_node is not None
-            else []
-        )
-        kind_text = (stmt.kind or "").upper()
-        signature = f"{kind_text} {qualified}"
-        if columns:
-            signature = f"{signature}({', '.join(columns)})"
-
-        line, cursor = _locate_line(text, name, cursor)
-        symbols.append(
-            Symbol(
-                id=f"{file_info.path}::{qualified}",
-                name=name,
-                qualified_name=qualified,
-                kind=kind,  # type: ignore[arg-type]
-                signature=signature[:_SIGNATURE_MAX],
-                start_line=line,
-                end_line=line,
-                docstring=None,
-                visibility="public",
-                language="sql",
-            )
-        )
 
     return symbols, []
 

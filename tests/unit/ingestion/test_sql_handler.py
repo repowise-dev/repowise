@@ -157,3 +157,74 @@ class TestParserRouting:
             b"build: deps\n\tgo build ./...\n",
         )
         assert [s.name for s in parsed.symbols] == ["build"]
+
+
+class TestTsqlGoBatches:
+    """GO-separated tsql scripts parse batch by batch (issue #7631).
+
+    A leading IF ... DROP guard parses as one generic Command that used to
+    swallow the whole file, so procedures and tables defined after it got no
+    symbols at all.
+    """
+
+    SCRIPT = (
+        "DECLARE @Count int\n"
+        "SELECT @Count = COUNT(*) FROM SYSOBJECTS WHERE name = 'usp_get_order'\n"
+        "IF @Count > 0 DROP PROC usp_get_order\n"
+        "GO\n"
+        "\n"
+        "CREATE PROCEDURE usp_get_order\n"
+        "    @OrderId int\n"
+        "AS\n"
+        "BEGIN\n"
+        "    SET NOCOUNT ON\n"
+        "    SELECT 1\n"
+        "END\n"
+        "GO\n"
+        "\n"
+        "CREATE TABLE Orders (OrderId int, CustomerId int)\n"
+        "GO\n"
+    )
+
+    def _tsql(self, source: str, tmp_path: Path, rel: str = "deploy.sql"):
+        (tmp_path / ".repowise").mkdir()
+        (tmp_path / ".repowise" / "config.yaml").write_text("sql_dialect: tsql\n", encoding="utf-8")
+        return _symbols(source, rel=rel, root=tmp_path.as_posix())
+
+    def test_batches_after_a_drop_guard_yield_symbols(self, tmp_path: Path) -> None:
+        parsed = self._tsql(self.SCRIPT, tmp_path)
+        assert [(s.name, s.kind) for s in parsed.symbols] == [
+            ("usp_get_order", "function"),
+            ("Orders", "class"),
+        ]
+
+    def test_line_numbers_stay_right_across_batches(self, tmp_path: Path) -> None:
+        parsed = self._tsql(self.SCRIPT, tmp_path)
+        assert [(s.name, s.start_line) for s in parsed.symbols] == [
+            ("usp_get_order", 6),
+            ("Orders", 15),
+        ]
+        # A routine ends on its batch's last line, not its start line.
+        assert parsed.symbols[0].end_line == 12
+        assert parsed.symbols[1].end_line == 15
+
+    def test_command_head_still_yields_the_routine_symbol(self, tmp_path: Path) -> None:
+        # sqlglot cannot fully parse this body, so it degrades to a Command;
+        # the CREATE OR ALTER head still names the routine.
+        parsed = self._tsql(
+            "CREATE OR ALTER PROCEDURE dbo.hard @x int AS\nBEGIN\n    IF @x > 0 SELECT 1\nEND\n",
+            tmp_path,
+        )
+        assert [(s.name, s.qualified_name, s.kind) for s in parsed.symbols] == [
+            ("hard", "dbo.hard", "function")
+        ]
+        assert parsed.symbols[0].end_line == 4
+
+    def test_proc_short_form_is_a_function(self, tmp_path: Path) -> None:
+        parsed = self._tsql("CREATE PROC dbo.p2 AS BEGIN SELECT 1 END\n", tmp_path)
+        assert [(s.name, s.kind) for s in parsed.symbols] == [("p2", "function")]
+
+    def test_go_is_not_a_statement_and_blank_batches_are_skipped(self, tmp_path: Path) -> None:
+        parsed = self._tsql("GO\nGO\nCREATE TABLE t (a INT)\nGO\n\nGO\n", tmp_path)
+        assert [s.name for s in parsed.symbols] == ["t"]
+        assert parsed.symbols[0].start_line == 3
