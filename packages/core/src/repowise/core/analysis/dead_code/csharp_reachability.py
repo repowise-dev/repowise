@@ -160,6 +160,10 @@ _COM_VISIBLE = re.compile(
     r"(?:^(?:\s*type\s*:)?|,)\s*(?:[A-Za-z_]\w*::)?(?:[A-Za-z_]\w*\.)*"
     r"ComVisible(?:Attribute)?\s*\(\s*(?:visibility\s*:\s*)?true\s*\)"
 )
+#: A list target other than ``type:`` (``assembly:``, ``property:``...): it applies
+#: to the whole list, so ComVisible in it never marks the type. ``global::`` is a
+#: qualifier, not a target.
+_NON_TYPE_TARGET = re.compile(r"\s*(?!type\b)[A-Za-z_]\w*\s*:(?!:)")
 _HERITAGE_EDGE_TYPES: frozenset[str] = frozenset({"extends", "implements"})
 
 
@@ -526,7 +530,10 @@ def _attribute_bases(data: dict) -> set[str]:
 
 def _com_visible(data: dict) -> bool:
     """Whether a leading attribute list marks the type ``[ComVisible(true)]``."""
-    return any(_COM_VISIBLE.search(str(text)) for text in data.get("decorators") or ())
+    return any(
+        not _NON_TYPE_TARGET.match(str(text)) and _COM_VISIBLE.search(str(text))
+        for text in data.get("decorators") or ()
+    )
 
 
 def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[str, str], set[str]]:
