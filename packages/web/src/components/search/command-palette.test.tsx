@@ -86,4 +86,14 @@ describe("command palette search results", () => {
     const row = screen.getByText("File: src/shop.py").closest("[cmdk-item]")!;
     expect(row.textContent).not.toContain("Document section");
   });
+
+  it("keeps the server's order", async () => {
+    mocks.results = [
+      hit({ page_id: "file_page:src/a/very/long/path/to/first.py", title: "first" }),
+      hit({ page_id: "file_page:b.py", title: "second" }),
+    ];
+    await openWith("zephyrine");
+    const titles = screen.getAllByText(/^(first|second)$/).map((e) => e.textContent);
+    expect(titles).toEqual(["first", "second"]);
+  });
 });

@@ -9,8 +9,8 @@ describe("HeadingHashScroll", () => {
     document.body.innerHTML = "";
   });
 
-  function heading(id: string) {
-    const h = document.createElement("h2");
+  function heading(id: string, tag = "h2") {
+    const h = document.createElement(tag);
     h.id = id;
     h.scrollIntoView = vi.fn();
     document.body.appendChild(h);
@@ -31,5 +31,19 @@ describe("HeadingHashScroll", () => {
     window.location.hash = "chargebacks";
     window.dispatchEvent(new HashChangeEvent("hashchange"));
     expect(h.scrollIntoView).toHaveBeenCalledOnce();
+  });
+
+  it("finds a heading whose rendered id keeps the hyphen runs the section slug collapses", () => {
+    const h = heading("setup---linux");
+    window.history.replaceState(null, "", "/repos/1/files/docs/install.md#setup-linux");
+    render(<HeadingHashScroll />);
+    expect(h.scrollIntoView).toHaveBeenCalledOnce();
+  });
+
+  it("leaves an element that is not a heading alone", () => {
+    const el = heading("refunds", "div");
+    window.history.replaceState(null, "", "/repos/1/files/docs/payments.md#refunds");
+    render(<HeadingHashScroll />);
+    expect(el.scrollIntoView).not.toHaveBeenCalled();
   });
 });

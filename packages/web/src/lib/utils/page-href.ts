@@ -23,7 +23,8 @@ export function providerSetupHref(repoId: string): string {
  *
  * File pages route to the canonical file entity page. A document section opens
  * its document's file page at the section's heading: a repository Markdown file
- * renders there with heading ids from the same slug. Everything else opens
+ * renders there with heading ids, and `HeadingHashScroll` finds the one the
+ * slug names. Everything else opens
  * inside the docs SPA (`/docs?page=`) instead of the standalone wiki route, so
  * navigation keeps the tree/reading context.
  */

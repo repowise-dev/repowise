@@ -278,9 +278,10 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
                 <Command.Item
                   key={r.page_id}
                   // The server already matched these, often on body text the
-                  // title lacks. Embedding the query keeps cmdk's own filter
-                  // from hiding them; the page id keeps values unique.
-                  value={`page ${r.page_id} ${query}`}
+                  // title lacks. Leading with the query keeps cmdk's own filter
+                  // from hiding them and scores every hit alike, so the
+                  // server's order stands; the page id keeps values unique.
+                  value={`${query} page ${r.page_id}`}
                   onSelect={() => {
                     // Prefer the active repo for context; fall back to the
                     // first one. File pages and document sections open their

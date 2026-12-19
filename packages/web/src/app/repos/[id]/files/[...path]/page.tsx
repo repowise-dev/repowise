@@ -309,8 +309,9 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
         initialTab={initialTab}
         refetchTabs={refetchTabs}
       />
-      {/* A search hit on a document section links to `file#slug`. */}
-      {markdown && source !== undefined && <HeadingHashScroll />}
+      {/* A search hit on a document section links to `file#slug`. Keyed like
+          the host, so moving to another file's section mounts it again. */}
+      {markdown && source !== undefined && <HeadingHashScroll key={detail.file_path} />}
     </PageFrame>
   );
 }
