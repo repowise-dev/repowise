@@ -165,6 +165,20 @@ async def test_no_offer_once_the_person_declined_seeding(served, session, repo_i
 
 
 @pytest.mark.asyncio
+async def test_an_unreadable_decline_holds_the_offer_back(served, session, repo_id, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from repowise.core.persistence.crud.analysis import setup_facts
+
+    async def unreadable(_session, _repo_id):
+        raise OperationalError("select", {}, Exception("locked"))
+
+    monkeypatch.setattr(setup_facts, "decisions_seed_declined", unreadable)
+    result, _ = await _call({"mode": "path"})
+    assert "seed" not in result
+
+
+@pytest.mark.asyncio
 async def test_no_offer_under_read_only(served, session, repo_id):
     (served / ".repowise" / "config.yaml").write_text(
         "decisions:\n  mode: 'read_only'\n", encoding="utf-8"
