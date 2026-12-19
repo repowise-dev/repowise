@@ -563,6 +563,9 @@ def test_csharp_result_without_prior_await_still_blocks(body):
 _WAIT_ZERO_NOT_BLOCKING = [
     ("t.Wait(0);", "literal zero"),
     ("t.Wait(TimeSpan.Zero);", "TimeSpan.Zero"),
+    ("t.Wait(System.TimeSpan.Zero);", "qualified TimeSpan.Zero"),
+    ("t.Wait(global::System.TimeSpan.Zero);", "global-qualified TimeSpan.Zero"),
+    ("t.Wait(millisecondsTimeout: 0);", "named zero argument"),
     ("while (i < n && t.Wait(0)) { i++; }", "poll inside a while condition"),
     ("await t; t2.Wait(0);", "Wait(0) after an awaited task"),
 ]
@@ -582,6 +585,7 @@ _WAIT_STILL_BLOCKING = [
     ("t.Wait(50);", "nonzero timeout"),
     ("t.Wait(timeout);", "variable timeout"),
     ("t.Wait(ct);", "cancellation token"),
+    ("t.Wait(millisecondsTimeout: 50);", "named nonzero argument"),
     ("t.Wait(TimeSpan.FromSeconds(1));", "nonzero TimeSpan"),
 ]
 

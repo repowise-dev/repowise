@@ -393,11 +393,17 @@ class CSharpPerfDialect(IterableSources):
             return False
         expr = first.child_by_field_name("expression")
         if expr is None:
-            expr = first.named_children[0] if first.named_children else None
+            # A named argument (``Wait(millisecondsTimeout: 0)``) keeps the
+            # value in the *last* named child, after the parameter name.
+            expr = first.named_children[-1] if first.named_children else None
         if expr is None:
             return False
         txt = (expr.text or b"").decode("utf-8", "replace").strip()
-        return txt in ("0", "TimeSpan.Zero")
+        if txt == "0":
+            return True
+        # ``global::System.TimeSpan.Zero`` and friends are the same zero span.
+        normalized = txt.removeprefix("global::")
+        return normalized in ("TimeSpan.Zero", "System.TimeSpan.Zero")
 
     # -- what a loop walks (perf/dialects/iterables.py) ---------------------------
 
