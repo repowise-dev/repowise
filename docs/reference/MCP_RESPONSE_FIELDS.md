@@ -347,7 +347,7 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 
 - **Rows:** `path` is the openable repo-relative file (there is no `file` key). `symbols` lists other matches in the file as `name:line`. `matched_lines` gives up to 3 live lines on the first three page rows. `sources` is `fts`, `vector`, `symbol` or a mix.
 - **`source`** on a symbol row is the live body of a uniquely named symbol of at most 20 lines. It sets `_meta.complete`, so no `get_symbol` call is needed.
-- **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. `in` names the symbol a row sits in. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
+- **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. A quoted token (`"cls"`) matches as a string in any quote style, or as a whole word when no string holds it. `in` names the symbol a row sits in. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
 - Outside `mode="symbol"`, `limit` counts distinct files. Non-test symbols rank first unless `kind="test"`.
 - **Document sections** are the heading sections of Markdown files and extracted documents (PDF, Office), written at index time with no model call. When code rows are present, a section never ranks above the first three code rows and at most two are served. `kind="doc"` lifts both limits.
 
