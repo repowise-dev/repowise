@@ -151,7 +151,10 @@ export function relativeTimeParts(date: string | Date): { unit: RelativeTimeUnit
 }
 
 /** Wording per bucket, `{value}` standing for the count. Plain strings, so a
- *  server component can hand localised wording to a client one. */
+ *  server component can hand localised wording to a client one.
+ *  `formatRelativeTime` never reaches `mo` or `y`: from `RELATIVE_DAYS` on it
+ *  prints a short date. They stay for hosts that word `relativeTimeParts`
+ *  themselves. */
 export type RelativeTimeWords = Record<RelativeTimeUnit, string>;
 
 export const RELATIVE_TIME_WORDS: RelativeTimeWords = {
@@ -165,11 +168,21 @@ export const RELATIVE_TIME_WORDS: RelativeTimeWords = {
   y: "{value}y ago",
 };
 
-/** Format a datetime to a relative string: "2h ago", "3d ago", "just now" */
+/** Ages under this many days read relative ("3d ago"), older ones as a short
+ *  date ("Nov 23"): past a month a date says more than "1mo ago". */
+const RELATIVE_DAYS = 30;
+
+/** Format a datetime as its age: "just now", "2h ago", "3w ago" under
+ *  `RELATIVE_DAYS`, then the short date `formatShortDate` prints ("Nov 23",
+ *  "Nov 23, 2025"). `words` reword the relative buckets only: the date stays
+ *  en-US like every absolute date. */
 export function formatRelativeTime(
   date: string | Date,
   words: Partial<RelativeTimeWords> = RELATIVE_TIME_WORDS,
 ): string {
+  if (Date.now() - parseDate(date).getTime() >= RELATIVE_DAYS * 86_400_000) {
+    return formatShortDate(date);
+  }
   const { unit, value } = relativeTimeParts(date);
   return (words[unit] ?? RELATIVE_TIME_WORDS[unit]).replace("{value}", String(value));
 }
@@ -183,7 +196,8 @@ export function formatRelativeTimeOrNull(
   if (!iso) return fallback;
   const d = parseDate(iso);
   if (Number.isNaN(d.getTime()) || d.getTime() > Date.now()) return fallback;
-  return formatRelativeTime(d);
+  // The string itself, so a date-only day keeps rendering as that UTC day.
+  return formatRelativeTime(iso);
 }
 
 /** What the absolute date formatters render for a missing or unparseable
@@ -222,6 +236,20 @@ export function formatDateWith(
  *  zone. A missing or unparseable date renders as "—". */
 export function formatDate(date: Timestamp | null | undefined): string {
   return formatDateWith(date, { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** Format a datetime to a short absolute string, in the display zone: "Nov 23"
+ *  in the current year, "Nov 23, 2025" otherwise. The age `formatRelativeTime`
+ *  prints from `RELATIVE_DAYS` on. A missing or unparseable date renders as "—". */
+export function formatShortDate(date: Timestamp | null | undefined): string {
+  if (parseDateOrNull(date) == null) return NO_DATE;
+  // The date's year as it renders (a date-only string is a UTC day) against
+  // the viewer's current year in the display zone.
+  const sameYear =
+    formatDateWith(date, { year: "numeric" }) === formatDateWith(new Date(), { year: "numeric" });
+  return sameYear
+    ? formatDateWith(date, { month: "short", day: "numeric" })
+    : formatDate(date);
 }
 
 /** Format a datetime to full: "Mar 19, 2026, 10:30 AM", in the display zone.
