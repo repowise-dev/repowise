@@ -792,3 +792,54 @@ def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
         unsized = _finding_effort(lead(marker), shape, "f", None)
         assert (unsized.bucket, unsized.lines) == ("M", None)
         assert unsized.basis.startswith("not sized")
+
+
+@pytest.mark.parametrize(("name", "where"), [("<anonymous@5>", "at"), ("<anonymous>", "near")])
+def test_an_unnamed_function_is_named_by_where_it_starts(name, where) -> None:
+    """The walk names an unnamed callback ``<anonymous>`` or ``<anonymous@5>``;
+    a title and a why point the reader at its file and line instead."""
+    findings = copy.deepcopy(FINDINGS)
+    walk = next(f for f in findings if f.get("function_name") == "walk")
+    walk.update(function_name=name)
+    item = next(i for i in _build(findings=findings).items if i.target.file_path == "src/plain.py")
+    assert "anonymous" not in item.title and "anonymous" not in item.why
+    assert f"the function {where} plain.py:5" in item.title
+    assert item.why.startswith(f"The function {where} plain.py:5 ")
+    # The target still carries the stored name, so lookups by it keep working.
+    assert item.target.symbol == name
+
+
+def test_an_unnamed_refactor_lead_keeps_its_stored_name_on_the_target() -> None:
+    """A plan on an unnamed function reads by its place and still targets the
+    stored name, so its history rows and any lookup by symbol keep matching."""
+    name = "<anonymous@10>"
+    findings = copy.deepcopy(FINDINGS)
+    for f in findings:
+        if f.get("function_name") == "run":
+            f["function_name"] = name
+    refactoring = copy.deepcopy(REFACTORING)
+    for row in refactoring:
+        for step in row["details"]["steps"]:
+            if step["target_symbol"] == "run":
+                step["target_symbol"] = name
+    item = next(
+        i
+        for i in _build(findings=findings, refactoring=refactoring).items
+        if i.target.file_path == "src/core.py"
+    )
+    assert item.target.symbol == name
+    assert "anonymous" not in item.title and "the function at core.py:10" in item.title
+    assert all("anonymous" not in s.text for s in item.action.steps)
+
+
+def test_subject_reads_an_unnamed_function_by_its_place() -> None:
+    from repowise.core.analysis.health.fix_first import text
+
+    assert text.subject("a/b.ts::Cls.<anonymous@5>", "a/b.ts") == "the function at b.ts:5"
+    # A bare name has no start line of its own: the finding's line is only near.
+    assert text.subject("<anonymous>", "a/b.ts", 56) == "the function near b.ts:56"
+    assert text.subject("<anonymous>", "a/b.ts") == "a function in b.ts"
+    assert text.subject("Cls.run", "a/b.ts", 5) == "Cls.run"
+    assert text.subject(None, "a/b.ts") == "b.ts"
+    assert text.sentence("the function at b.ts:5 nests") == "The function at b.ts:5 nests"
+    assert text.sentence("run nests") == "run nests"

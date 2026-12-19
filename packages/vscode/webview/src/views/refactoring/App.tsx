@@ -347,14 +347,15 @@ function buildTabs(facetCounts: Record<string, number>) {
     0,
   );
   return [
-    { id: "all", label: COPY.tabAll, badge: total },
+    // No "0" on All, as on the web: the list says what the full inventory holds.
+    { id: "all", label: COPY.tabAll, ...(total > 0 ? { badge: total } : {}) },
     { id: "structural", label: COPY.tabStructural, badge: structuralCount },
     ...TYPE_ORDER.filter((t) => t !== "performance_fix").map((t) => ({
       id: t,
       label: typeMeta(t).label,
       badge: facetCounts[t] ?? 0,
     })),
-  ].filter((tab) => tab.id === "all" || tab.badge > 0);
+  ].filter((tab) => tab.id === "all" || (tab.badge ?? 0) > 0);
 }
 
 function sectionTitle(type: TypeFilter, appliedScope: RefactoringScope | undefined): string {
