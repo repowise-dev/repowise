@@ -235,7 +235,7 @@ async def discovery_records(
 
     At most :data:`_PER_DIRECTORY` records whose busiest file shares a directory
     are taken while others remain, so one busy module does not fill the pass;
-    the rest fill any room left, in order. Each names its files busiest first
+    the rest fill any room left, and the pass keeps the ranked order. Each names its files busiest first
     and its decision sentence, so the agent can see a non-decision before it
     opens the record.
     """
@@ -250,7 +250,10 @@ async def discovery_records(
             seen[place] += 1
             picked.append(row)
     chosen = {rec.id for rec, *_ in picked}
-    picked += [row for row in rows if row[0].id not in chosen][: max(limit - len(picked), 0)]
+    room = max(limit - len(picked), 0)
+    chosen.update([rec.id for rec, *_ in rows if rec.id not in chosen][:room])
+    # Back in rank order, so a record the spread held back keeps its place.
+    picked = [row for row in rows if row[0].id in chosen]
     return [
         {
             "id": rec.id,

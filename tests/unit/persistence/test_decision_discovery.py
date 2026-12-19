@@ -136,9 +136,9 @@ async def test_first_pass_spreads_across_directories(async_session):
     assert [r["id"] for r in await discovery_records(async_session, repo.id, limit=3)] == [
         "hot0", "hot1", "cold",
     ]
-    # With room left, the rest of the busy directory fills it, in order.
+    # With room left, the rest of the busy directory fills it, each in its ranked place.
     assert [r["id"] for r in await discovery_records(async_session, repo.id)] == [
-        "hot0", "hot1", "cold", "hot2", "hot3",
+        "hot0", "hot1", "hot2", "hot3", "cold",
     ]
     # Each line carries the decision sentence, so a non-decision shows without opening it.
     assert (await discovery_records(async_session, repo.id))[0]["decision"] == "decision hot0"
