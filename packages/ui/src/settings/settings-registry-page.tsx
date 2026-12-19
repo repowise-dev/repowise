@@ -236,7 +236,7 @@ function SuggestionItem({
           <span className="text-[var(--color-text-secondary)]">
             {displayValue(setting.value, labels)} → {displayValue(suggestion.suggested_value, labels)}
           </span>
-          <SaveIndicator state={state} error={error} />
+          <SaveIndicator state={state} error={error} labels={labels.saveIndicator} />
         </p>
         <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
           {suggestion.reason}

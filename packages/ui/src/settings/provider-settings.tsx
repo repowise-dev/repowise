@@ -13,7 +13,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { ModelCombobox, type ModelChoice } from "./model-combobox";
-import { SaveIndicator, useSaveState } from "./settings-primitives";
+import { SaveIndicator, useSaveState, type SaveIndicatorLabels } from "./settings-primitives";
 
 /** One provider row for the settings surface. Structurally a subset of the
  *  api-client `ProviderInfo`, redeclared here so the shared component stays
@@ -90,6 +90,8 @@ export interface ProviderSettingsLabels {
   saveFailed: string;
   /** One muted line naming where a value came from, or null to show none. */
   provenance: (source: string) => string | null;
+  /** The save tick's words, when the host has them. */
+  saveIndicator?: SaveIndicatorLabels;
 }
 
 /** Default wording for a provenance value. */
@@ -259,7 +261,7 @@ function ProviderRow({ provider, isActive, labels, validation, ...props }: RowPr
     <div className="border-b border-[var(--color-border-default)] py-3 last:border-b-0">
       <div className="flex items-center gap-3">
         <ProviderHeading provider={provider} isActive={isActive} labels={labels} />
-        {save.state !== "error" && <SaveIndicator state={save.state} />}
+        {save.state !== "error" && <SaveIndicator state={save.state} labels={labels.saveIndicator} />}
         <div className="flex shrink-0 items-center gap-1.5">
           {!isActive && !settingUp && isUsable(provider) && (
             <UseButton

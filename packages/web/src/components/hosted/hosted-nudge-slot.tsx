@@ -6,6 +6,7 @@ import { config } from "@/lib/config";
 import { NUDGES, hostedLink, pickNudge, type Nudge, type NudgeId } from "@/lib/hosted";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
 import { PublishItFree } from "./publish";
+import { useTranslations } from "next-intl";
 
 interface Props {
   /** Tips whose moment applies here, most specific first. A page mounts one
@@ -34,6 +35,7 @@ export function useNudgeId(
 
 export function HostedNudgeSlot({ candidates, repoId, text, action, tone, className }: Props) {
   const id = useNudgeId(candidates);
+  const t = useTranslations("publish");
   if (!id) return null;
   const nudge: Nudge = NUDGES[id];
 
@@ -51,7 +53,7 @@ export function HostedNudgeSlot({ candidates, repoId, text, action, tone, classN
           <PublishItFree repoId={repoId} />
         ) : (
           <span>
-            Publish it free:{" "}
+            {t("publishItFreeColon")}{" "}
             <code className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5">
               repowise publish
             </code>

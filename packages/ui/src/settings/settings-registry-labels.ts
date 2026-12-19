@@ -1,3 +1,5 @@
+import type { SaveIndicatorLabels } from "./settings-primitives";
+
 /** The generated settings page's copy; a host passes translations over these. */
 export interface SettingsRegistryLabels {
   search: string;
@@ -38,6 +40,8 @@ export interface SettingsRegistryLabels {
   listPlaceholder: string;
   /** Section titles by area; an area without one shows its name. */
   areaTitles: Record<string, string>;
+  /** The save tick's words, when the host has them. */
+  saveIndicator?: SaveIndicatorLabels;
 }
 
 export const DEFAULT_SETTINGS_REGISTRY_LABELS: SettingsRegistryLabels = {

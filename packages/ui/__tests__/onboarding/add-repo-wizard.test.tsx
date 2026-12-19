@@ -76,10 +76,46 @@ describe("AddRepoWizard", () => {
     expect(await screen.findByText(/Estimated generation cost/)).toBeTruthy();
     expect(screen.getByText(/\$5\.00 - \$11\.00/)).toBeTruthy();
     expect(adapter.startIndex).not.toHaveBeenCalled();
+    // The amount keeps its dollar sign now that the label comes from a template.
+    expect(screen.getByRole("button", { name: "Start indexing (~$7.40)" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Start indexing/ }));
     await waitFor(() => expect(adapter.startIndex).toHaveBeenCalledWith("r1"));
     await waitFor(() => expect(adapter.onDone).toHaveBeenCalledWith("r1", "job-1"));
+  });
+
+  it("renders a host's labels on the confirm step", async () => {
+    const adapter = makeAdapter({
+      preflight: vi.fn().mockResolvedValue(
+        makePreflight({
+          estimate: {
+            total_pages: 900,
+            estimated_cost_usd: 7.4,
+            cost_low_usd: 5.0,
+            cost_high_usd: 11.0,
+            is_calibrated: true,
+          },
+        }),
+      ),
+    });
+    render(
+      <AddRepoWizard
+        adapter={adapter}
+        open
+        onOpenChange={vi.fn()}
+        labels={{
+          readyTitle: "可以开始索引",
+          notNow: "暂不",
+          startIndexingCost: "开始索引（约 {cost}）",
+        }}
+      />,
+    );
+
+    await fillAndSubmitDetails();
+
+    expect(await screen.findByText("可以开始索引")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "暂不" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开始索引（约 $7.40）" })).toBeTruthy();
   });
 
   it("surfaces a broken provider with recovery paths and never starts a job", async () => {

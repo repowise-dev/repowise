@@ -12,7 +12,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@repowise-dev/ui/ui/select";
-import { SettingsRow, SettingsRows, TimeZoneField, useSaveState } from "@repowise-dev/ui/settings";
+import {
+  SettingsRow,
+  SettingsRows,
+  TimeZoneField,
+  useSaveState,
+  type SaveIndicatorLabels,
+} from "@repowise-dev/ui/settings";
 import { Switch } from "@repowise-dev/ui/ui/switch";
 import { DEFAULT_WEEKEND_PRESET, WEEKEND_PRESETS } from "@repowise-dev/ui/stats";
 import {
@@ -136,7 +142,8 @@ export function DisplaySection() {
     void save.track(() => Promise.resolve());
   }
 
-  const tick = (row: string) => (savedRow === row ? { saveState: save.state } : {});
+  const tick = (row: string) =>
+    savedRow === row ? { saveState: save.state, saveLabels: t.raw("saveIndicator") as SaveIndicatorLabels } : {};
 
   function handleChange(v: string) {
     setWeekend(v);
