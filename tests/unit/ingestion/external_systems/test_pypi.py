@@ -262,3 +262,28 @@ def test_requirements_continuations_follow_pip_comment_and_line_rules(tmp_path):
         "idna": "==3.7",
         "rich": "==13.0",
     }
+
+
+def test_extras_after_a_space_are_not_part_of_the_version(tmp_path):
+    _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = [
+    "requests [security, socks] >= 2.0",
+    "httpx [http2]",
+    "mylib [extra] @ https://example.com/mylib.whl",
+]
+""",
+    )
+    _write(tmp_path, "requirements.txt", "flask [async] == 3.0\n")
+
+    records = {(r.name, r.declared_in): r.version for r in extract_external_systems(tmp_path)}
+    assert records == {
+        ("requests", "pyproject.toml"): ">=2.0",
+        ("httpx", "pyproject.toml"): None,
+        ("mylib", "pyproject.toml"): None,
+        ("flask", "requirements.txt"): "==3.0",
+    }
