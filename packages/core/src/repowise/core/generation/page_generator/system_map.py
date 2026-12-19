@@ -57,6 +57,7 @@ def build_run_system_map(run: Any) -> SystemMap | None:
         for root, found in manifest_roots(manifests).items()
         if (name := container_name(repo_root, found))
     }
+    generated = _generated_module_targets(run)
     return build_system_map(
         files,
         ((s, t, d.get("edge_type", "")) for s, t, d in graph.edges(data=True)),
@@ -73,8 +74,30 @@ def build_run_system_map(run: Any) -> SystemMap | None:
         pages=[
             (mg.key, frozenset(mg.context_paths or mg.file_paths))
             for mg in run.sel_module_groups
+            if mg.key in generated
         ],
     )
+
+
+def _generated_module_targets(run: Any) -> set[str]:
+    """Module targets whose page exists for the map to link to.
+
+    A selected module group is not necessarily a page: level 4 skips empty
+    modules and groups without file contexts, and a scoped run writes only the
+    pages it was asked for. The map shows a link only to a page written this
+    run (``module_page_content``/``completed_page_summaries``) or already
+    stored from an earlier run (``_prior_pages``), so a reader never lands on
+    a page that does not exist.
+    """
+    targets: set[str] = set()
+    for attr in ("module_page_content", "completed_page_summaries"):
+        targets.update(getattr(run, attr, None) or ())
+    prior = getattr(getattr(run, "gen", None), "_prior_pages", None) or {}
+    for page_id in prior:
+        page_type, _, target = str(page_id).partition(":")
+        if page_type == "module_page" and target:
+            targets.add(target)
+    return targets
 
 
 def _ships(run: Any, pf: Any) -> bool:

@@ -59,7 +59,17 @@ def _monorepo(extra_packages: int = 0):
         route_files=["services/api/src/api/routes.py"],
         stores={"external:dbdriver": "dbdriver"},
         http_links=[("apps/web/src/client.ts", "services/api/src/api/routes.py")],
-        pages=[("libs/core/src/core", {"libs/core/src/core/engine.py"}), ("apps/web", set())],
+        pages=[
+            (
+                "libs/core/src/core",
+                {
+                    "libs/core/src/core/engine.py",
+                    "libs/core/src/core/store.py",
+                    "libs/core/src/core/model.py",
+                },
+            ),
+            ("apps/web", set()),
+        ],
     )
 
 
