@@ -899,7 +899,8 @@ def upgrade_to_full(
             save_config_partial(repo_path, embedder=embedder_name, embedding_model=None)
 
         _stamp_upgrade_inputs(repo_path, state, head=head)
-        save_state(repo_path, state, full_index=True)
+        # The graph is rehydrated, not re-read: an extractor change stays owed.
+        save_state(repo_path, state, full_index=True, read_every_file=False)
 
         _report_upgrade(time.monotonic() - start, generated_pages, outcome, keyless=keyless)
     finally:

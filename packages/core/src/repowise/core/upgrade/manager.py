@@ -265,15 +265,10 @@ def stamp(
     persist, which does not. Only the former stamps the terminal version; the
     latter clamps at the first ``REINDEX_RECOMMENDED`` gate (see
     :func:`_auto_reachable_version`) so a reindex recommendation is never
-    silenced by an ordinary ``update``. A full index also records the document
-    extractor set it read with (see :mod:`repowise.core.ingestion.extractor_claims`).
+    silenced by an ordinary ``update``.
     """
     if full_index:
-        from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
-
         state[STORE_FORMAT_VERSION_KEY] = STORE_FORMAT_VERSION
-        # A full index read every file with the running extractors.
-        stamp_extractor_claims(state)
     else:
         recorded = _coerce_int(state.get(STORE_FORMAT_VERSION_KEY), default=0)
         state[STORE_FORMAT_VERSION_KEY] = _auto_reachable_version(

@@ -15,6 +15,7 @@ Key design decisions:
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 import structlog
 
 from .models import FileInfo, ParsedFile, Symbol
-from .traverser import is_candidate_source_path, is_repowise_output
+from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
 if TYPE_CHECKING:
     from .extractor_claims import ClaimChanges
@@ -327,8 +328,11 @@ class ChangeDetector:
             return file_diffs
         merged = {diff.path: diff for diff in file_diffs}
         for diff in merged.values():
-            # Content-synced indexes report a dropped file as deleted already;
-            # one that is still on disk left only because its claim did.
+            # A content-synced index (no git) needs no listing: its snapshot is
+            # the walk with the installed extractors, fingerprinted with their
+            # name and version, so claimed and re-versioned files already read
+            # as added or modified, and a released one as deleted. Still on
+            # disk, that file left only because its claim did.
             if (
                 diff.status == "deleted"
                 and PurePosixPath(diff.path).suffix.lower() in changes.released
@@ -336,15 +340,22 @@ class ChangeDetector:
             ):
                 diff.unindexable = True
         for diff in self._claim_change_diffs(changes):
-            if diff.unindexable or diff.path not in merged:
-                merged[diff.path] = diff
+            replaced = merged.get(diff.path)
+            if replaced is not None and not diff.unindexable:
+                continue
+            merged[diff.path] = diff
+            if replaced is not None and replaced.status == "renamed" and replaced.old_path:
+                # The rename's source still has rows; the deletion drops them.
+                gone = replaced.old_path
+                merged.setdefault(gone, FileDiff(gone, "deleted", gone, None, None, None))
         return list(merged.values())
 
     def _claim_change_diffs(self, changes: ClaimChanges) -> list[FileDiff]:
         repo = self._get_repo()
         if repo is None:
             return []
-        base = f"{self._prefix}/" if self._prefix else ""
+        # Pathspec wildcards in a module directory's name must match literally.
+        base = re.sub(r"([*?\[\\])", r"\\\1", f"{self._prefix}/") if self._prefix else ""
         specs = [f":(icase){base}*{ext}" for ext in sorted(changes.extensions)]
         listing = repo.git.ls_files("-z", "--", *specs)
         paths = (self._within(raw) for raw in listing.split("\0") if raw)
@@ -352,8 +363,6 @@ class ChangeDetector:
         return [diff for diff in diffs if diff is not None]
 
     def _claim_change_diff(self, path: str, changes: ClaimChanges) -> FileDiff | None:
-        from .traverser import _detect_language
-
         abs_path = self.repo_path / path
         if not abs_path.is_file():
             return None  # gone from disk: the commit or working-tree diff says so

@@ -107,7 +107,10 @@ async def resolve_claim_changes(repo_path: Path, state: Mapping[str, Any]) -> Cl
     index was built, or last updated, with the plugin in place), and an extension
     with no indexed file is newly claimed. So a plugin installed after an
     unstamped index is picked up, and one that was already there costs no
-    re-extraction.
+    re-extraction. Ceiling: an unstamped index cannot show a removal, since
+    nothing records an extension no extractor claims now; its rows stay until
+    ``init``. Every index this build writes is stamped, so that case ends with
+    the first update or init after upgrading.
     """
     current = current_extractor_claims()
     stored = _stored_claims(state)

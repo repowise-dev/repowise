@@ -35,6 +35,7 @@ def _install(monkeypatch, calls: Path, version: str = "1") -> None:
 
 def _uninstall(monkeypatch) -> None:
     monkeypatch.setattr(document_extractors, "_impls", {})
+    monkeypatch.setattr(document_extractors, "_chosen", None)
     monkeypatch.delenv("REPOWISE_PLUGINS", raising=False)
 
 
@@ -192,6 +193,26 @@ def test_unstamped_index_with_no_extractor_owes_nothing(tmp_path, extractor_regi
     _forbid_claim_work(monkeypatch)
     assert not extractor_claims_moved({"last_sync_commit": "abc"})
     assert not asyncio.run(resolve_claim_changes(tmp_path, {"last_sync_commit": "abc"}))
+    repo = _indexed_repo(tmp_path, workspace=False, stamp=None)
+    assert "Already up to date" in _update(repo, monkeypatch)
+    assert _state(repo)[EXTRACTOR_CLAIMS_KEY] == {}
+
+
+def test_released_extension_drops_the_source_of_a_rename(tmp_path, extractor_registry, monkeypatch):
+    from tests.unit.cli.test_update_e2e import _git
+
+    _install(monkeypatch, tmp_path / "calls.txt")
+    repo = _indexed_repo(tmp_path, workspace=False, stamp=None)
+    _git(repo, "mv", DOC, "docs/moved.xyz")
+    _git(repo, "commit", "-m", "move document")
+    _uninstall(monkeypatch)
+    changes = ClaimChanges(released=frozenset({".xyz"}))
+    detector = ChangeDetector(repo)
+    diffs = detector.with_claim_changes(detector.get_changed_files("HEAD~1", "HEAD"), changes)
+    by_path = {diff.path: diff for diff in diffs}
+    assert by_path["docs/moved.xyz"].status == "deleted"
+    assert by_path["docs/moved.xyz"].unindexable
+    assert by_path[DOC].status == "deleted"
 
 
 def test_compare_claims_sorts_extensions_by_what_moved():

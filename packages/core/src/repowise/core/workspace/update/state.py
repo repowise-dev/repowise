@@ -243,9 +243,9 @@ def stamps_moved(repo_path: Path) -> bool:
 
     Work no commit explains: rows scored by an older health analyzer, findings
     an older security scanner wrote, git rows written under older history
-    rules, or documents read by another set of document extractors. A repo with no recorded sync, or
-    no local store and no configured database, has no rows for either stamp
-    to describe. Under a configured database the repository row is not looked
+    rules, or documents read by another set of document extractors. A repo
+    with no recorded sync, or no local store and no configured database, has
+    no rows for either stamp to describe. Under a configured database the repository row is not looked
     up: this check stays offline, and a member with a moved stamp but no rows
     there is reported stale on purpose, since the full index that update falls
     back to writes the rows it is missing.
