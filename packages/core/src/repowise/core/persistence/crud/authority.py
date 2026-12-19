@@ -426,8 +426,10 @@ async def count_decisions_by_lane(
     record outside history (``active`` + ``needs_review`` + ``uncheckable``).
 
     ``in_force`` is the one count of decisions in force: the MCP server
-    banner, ``get_why``'s dashboard, ``decision status`` and the web lede all
-    quote it, so one store never reads as several different totals.
+    banner, ``get_why``'s dashboard and seed hint, ``decision status`` and the
+    web lede all quote it, so one store never reads as several different
+    totals. ``accepted_decision_ids(governing_only=True)`` is the same set by
+    id, for a surface that needs the records (the generated agent file).
 
     Loads the id, scope and staleness of every record rather than grouping in
     SQL: two of the currencies are derived from the record's scope and

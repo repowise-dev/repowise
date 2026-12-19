@@ -631,6 +631,40 @@ async def test_an_accepted_agreement_stays_out_of_the_generated_block(
     assert "Never use em dashes" not in titles
 
 
+async def test_an_agreement_alone_is_in_force_but_not_listed(session, repo, tmp_path):
+    """In force is the count every surface quotes, agreements included."""
+    from repowise.core.persistence.crud.authority import (
+        accept_decision,
+        accepted_decision_ids,
+        count_decisions_by_lane,
+    )
+
+    agreement = DecisionRecord(
+        repository_id=repo.id,
+        title="Never use em dashes",
+        status="active",
+        kind=AGREEMENT_KIND,
+        rationale="they read as machine-written",
+        decision="never use em dashes in any output",
+        source="session",
+        affected_files_json="[]",
+        evidence_file="agreement",
+        staleness_score=0.0,
+    )
+    session.add(agreement)
+    await session.flush()
+    await accept_decision(session, agreement, accepter="tester")
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert data.decisions_in_force is True
+    assert data.decisions == []
+    in_force = (await count_decisions_by_lane(session, repo.id))["in_force"]
+    ids = await accepted_decision_ids(session, repo.id, governing_only=True)
+    assert in_force == len(ids) == 1
+
+
 async def test_fetch_avg_confidence(session, repo, tmp_path):
     await _add_page(session, repo.id, "file_page:src/a.py", "file_page", "src/a.py", "content")
     # Update confidence manually
