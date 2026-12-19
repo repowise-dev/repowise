@@ -20,7 +20,12 @@ from repowise.core.persistence.crud.decision_discovery import (
     decision_prompt_for,
     discovery_records,
 )
-from repowise.core.persistence.models import DecisionRecord, GitMetadata, HealthFileMetric
+from repowise.core.persistence.models import (
+    DecisionEvidence,
+    DecisionRecord,
+    GitMetadata,
+    HealthFileMetric,
+)
 from tests.unit.persistence.helpers import insert_repo
 
 
@@ -79,6 +84,66 @@ async def test_busiest_production_file_first(async_session):
     assert found[0]["files"] == ["src/hot.py", "src/cold.py"]
 
 
+def _evidence(rec_id, source, commit, rank=7) -> DecisionEvidence:
+    return DecisionEvidence(
+        decision_id=rec_id, source=source, source_rank=rank, evidence_commit=commit
+    )
+
+
+async def test_evidence_before_heat(async_session):
+    """A record that says why beats one that does not; then a rule stated in more than one
+    commit beats a one-off on a hotter file; more sources, then a better source, break the
+    rest."""
+    repo = await insert_repo(async_session)
+    async_session.add_all(
+        [_git(repo.id, "src/hot.py", hot=True, score=0.9), _git(repo.id, "lib/cold.py", churn=0.1)]
+    )
+    await _record(async_session, repo.id, "a_once", ["src/hot.py"])
+    await _record(async_session, repo.id, "b_twice", ["lib/cold.py"])
+    await _record(async_session, repo.id, "c_twice_unsaid", ["src/hot.py"], rationale="")
+    await _record(async_session, repo.id, "d_two_sources", ["lib/cold.py"])
+    await _record(async_session, repo.id, "e_comment", ["lib/cold.py"], source="comment")
+    async_session.add_all(
+        [
+            _evidence("a_once", "pr", "c1"),
+            _evidence("b_twice", "pr", "c2"),
+            _evidence("b_twice", "pr", "c3"),
+            _evidence("c_twice_unsaid", "pr", "c4"),
+            _evidence("c_twice_unsaid", "pr", "c5"),
+            # The same commit twice is one piece of evidence, from two sources.
+            _evidence("d_two_sources", "pr", "c6"),
+            _evidence("d_two_sources", "git_archaeology", "c6", rank=6),
+            _evidence("e_comment", "comment", "c7", rank=3),
+        ]
+    )
+    await async_session.commit()
+
+    found = [rec.id for rec, _meta, _files in await background_records(async_session, repo.id)]
+
+    assert found == ["b_twice", "d_two_sources", "a_once", "e_comment", "c_twice_unsaid"]
+
+
+async def test_first_pass_spreads_across_directories(async_session):
+    repo = await insert_repo(async_session)
+    async_session.add_all(
+        [_git(repo.id, "src/hot.py", hot=True, score=0.9), _git(repo.id, "lib/cold.py", churn=0.1)]
+    )
+    for i in range(4):
+        await _record(async_session, repo.id, f"hot{i}", ["src/hot.py"])
+    await _record(async_session, repo.id, "cold", ["lib/cold.py"])
+    await async_session.commit()
+
+    assert [r["id"] for r in await discovery_records(async_session, repo.id, limit=3)] == [
+        "hot0", "hot1", "cold",
+    ]
+    # With room left, the rest of the busy directory fills it, in order.
+    assert [r["id"] for r in await discovery_records(async_session, repo.id)] == [
+        "hot0", "hot1", "cold", "hot2", "hot3",
+    ]
+    # Each line carries the decision sentence, so a non-decision shows without opening it.
+    assert (await discovery_records(async_session, repo.id))[0]["decision"] == "decision hot0"
+
+
 async def test_only_production_code_with_history_counts(async_session):
     repo = await insert_repo(async_session)
     async_session.add_all(
@@ -125,7 +190,7 @@ async def test_capped(async_session):
     prompt = await decision_prompt_for(async_session, repo.id, "discover")
 
     assert prompt.kind == "discover"
-    assert len(prompt.ids) == 20
+    assert len(prompt.ids) == 10
 
 
 async def test_no_background_falls_back_to_recording(async_session):

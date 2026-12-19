@@ -23,7 +23,7 @@ comments calls a model.
 ```bash
 repowise init                        # index; mines history once as background
 repowise decision discover           # a prompt for your agent: check the background
-                                     # records on your busiest files, keep the real ones
+                                     # records with the best evidence, keep the real ones
 repowise decision status             # what is in force, what came in this week
 repowise decision pin a1b2c3d4       # hold one as law
 repowise decision config mode read-only   # or off, or full (the default)
@@ -174,10 +174,18 @@ bind nothing, and at most 20 files bind. An ADR whose decision names no such fil
 folders its text names.
 
 `repowise decision discover` turns the background into decisions. It prints a
-prompt that hands your agent the background records on the busiest production
-files (at most 20) to check against the code, put in force with evidence, or
-dismiss. With none, the agent records the decisions behind those files. The
-dashboard copies the same text.
+prompt that hands your agent at most 10 background records on production files,
+each with its decision sentence, to check against the code, put in force with
+evidence, or dismiss. Records with the most evidence come first (a stated
+rationale, independent commits, more sources, the strongest source), then those
+on the busiest files, with at most 2 from one directory while others wait. The
+prompt tells the agent that most records fail the test and that it edits no
+code in this run. If fewer than 5 decisions are then in force, the agent goes
+on to record up to 5 rules the busiest ungoverned files clearly follow, each
+backed by a commit and a verbatim quote, and none if it finds none. With no
+background records, it does only that. It ends with a table of what it did, and
+you review it on the Decisions page under This week. The dashboard copies the
+same text.
 
 ### Lifecycle
 
