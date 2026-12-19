@@ -133,15 +133,6 @@ class EditorFileDataFetcher:
         decisions_in_force, pinned = (
             await self._get_decisions() if "decisions" in s and mode != "off" else (False, [])
         )
-        # Read only where the seed offer would show: a person who declined it
-        # (``repowise next --dismiss decisions``) is not asked again.
-        seed_declined = False
-        if "decisions" in s and mode == "full" and not decisions_in_force:
-            from repowise.core.persistence.crud.analysis.setup_facts import (
-                decisions_seed_declined,
-            )
-
-            seed_declined = await decisions_seed_declined(self._session, self._repo_id)
 
         return EditorFileData(
             repo_name=repo_name,
@@ -157,7 +148,7 @@ class EditorFileDataFetcher:
             decisions=pinned,
             decisions_in_force=decisions_in_force,
             record_decisions=mode == "full",
-            seed_declined=seed_declined,
+            seed_declined=await self._seed_declined(s, mode, decisions_in_force),
             measured_evidence=await self._has_measured_evidence(),
             error_evidence=await self._has_error_runs(),
             build_commands=detect_build_commands(self._repo_path) if "commands" in s else {},
@@ -468,6 +459,16 @@ class EditorFileDataFetcher:
             for rec in pinned
         ]
         return bool(records), summaries
+
+    async def _seed_declined(self, sections: frozenset[str], mode: str, in_force: bool) -> bool:
+        """Whether the person declined the offer to seed decisions
+        (``repowise next --dismiss decisions``), so it is not made again.
+        Read only where the offer would show."""
+        if "decisions" not in sections or mode != "full" or in_force:
+            return False
+        from repowise.core.persistence.crud.analysis.setup_facts import decisions_seed_declined
+
+        return await decisions_seed_declined(self._session, self._repo_id)
 
     async def _get_avg_confidence(self) -> float:
         """Average confidence score across all wiki pages for this repo."""

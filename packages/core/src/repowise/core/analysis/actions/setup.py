@@ -47,7 +47,7 @@ NAMED_FILES = 10
 SETUP_STATE_ID = "setup"
 
 #: The ``action_states`` id that records a declined offer to seed decisions
-#: (``repowise next --dismiss decisions``), read by the agent files and get_why.
+#: (``repowise next --dismiss decisions``); ``setup_facts.decisions_seed_declined`` reads it.
 DECISIONS_SEED_STATE_ID = "decisions_seed"
 
 

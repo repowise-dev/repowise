@@ -511,11 +511,13 @@ def test_dismiss_decisions_records_the_decline_and_refreshes_the_agent_files(
             return await decisions_seed_declined(session, repo_id)
 
     assert asyncio.run(declined()) is False
+    result = _run(str(repo_path), "--dismiss", "decisions", "--format", "json")
+    assert json.loads(result.stdout)["decisions_seed"] == {"dismissed": True}
     result = _run(str(repo_path), "--dismiss", "decisions")
     assert result.exit_code == 0 and "--undismiss decisions" in result.output
     assert asyncio.run(declined()) is True
     # The agent files carry the offer, so they change now, not at the next update.
-    assert refreshed == [repo_path]
+    assert refreshed == [repo_path, repo_path]
 
     result = _run(str(repo_path), "--undismiss", "decisions", "--format", "json")
     assert json.loads(result.stdout) == {
@@ -523,10 +525,13 @@ def test_dismiss_decisions_records_the_decline_and_refreshes_the_agent_files(
         "decisions_seed": {"dismissed": False},
     }
     assert asyncio.run(declined()) is False
+    assert refreshed == [repo_path] * 3
 
 
 def test_dismiss_without_an_index_says_so(tmp_path: Path) -> None:
     result = _run(str(tmp_path), "--dismiss", "setup")
+    assert result.exit_code == 0 and "No readable index" in result.output
+    result = _run(str(tmp_path), "--dismiss", "decisions")
     assert result.exit_code == 0 and "No readable index" in result.output
 
 
