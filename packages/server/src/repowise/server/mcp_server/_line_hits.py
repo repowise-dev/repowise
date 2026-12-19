@@ -1118,7 +1118,7 @@ async def _attach(
         # identifier inside it (``copy_with`` in ``copy_with(path="/x")``,
         # ``response_model`` in ``response_model=``) is not the question.
         candidates = []
-    if not candidates and literal and literal[1]:
+    if not candidates and literal and literal[1] and _NAME_TOKEN.fullmatch(literal[0]):
         candidates = [literal[0]]
     if not candidates and not literal:
         return None
