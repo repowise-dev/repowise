@@ -234,7 +234,8 @@ or `import` (the committed manifest or an ADR). The person defaults to
 themselves (`--agent claude_code --session "$SESSION_ID"`); the dashboard
 badges any decision a person did not sign, and a generated `CLAUDE.md` line
 marks it `[accepted by SLUG, not a person]`.
-`repowise decision config agent-acceptance --off` keeps granting to people.
+`repowise decision config agent-acceptance --off` keeps granting to people: an
+agent's decision then waits for `decision confirm` even after its commit lands.
 
 `repowise decision status` is the digest for a person: counts in force and
 pinned, the decisions that came into force in the last seven days with who
