@@ -348,6 +348,38 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     return by_name
 
 
+_KOTLIN_HEADER_TOKEN = re.compile(
+    r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\n])*"|'
+    r"'(?:\\.|[^'\\\n])*'|[(){}]"
+)
+_KOTLIN_COMMENT_MARKER = re.compile(r"/\*|\*/")
+
+
+def _kotlin_block_end(text: str, pos: int) -> int:
+    depth = 1
+    for marker in _KOTLIN_COMMENT_MARKER.finditer(text, pos):
+        depth += 1 if marker.group() == "/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(text)
+
+
+def _kotlin_class_body_start(text: str, start_line: int, end_line: int) -> int:
+    """Line of the class body brace, excluding comments, strings and constructor defaults."""
+    pos = depth = 0
+    while token := _KOTLIN_HEADER_TOKEN.search(text, pos):
+        pos = token.end()
+        value = token.group()
+        if value == "/*":
+            pos = _kotlin_block_end(text, pos)
+        elif value == "{":
+            if depth == 0:
+                return start_line + text.count("\n", 0, token.start())
+        else:
+            depth = max(0, depth + {"(": 1, ")": -1}.get(value, 0))
+    return end_line
+
+
 def _ends_the_statement(text: str, at: int) -> bool:
     """Whether, from *at*, *text* holds nothing but one balanced ``(...)`` (it
     may span lines) and then the end of the line or a comment."""
@@ -391,6 +423,7 @@ class ReceiverTypingMixin(
         self._source_text: dict[str, str] = {}
         self._raw_sources: dict[str, bytes] = {}
         self._declarations: dict[str, tuple[Declaration, ...]] = {}
+        self._kotlin_headers: dict[str, dict[str, dict[str, str | None]]] = {}
         self._call_assignments: dict[str, tuple[CallAssignment, ...]] = {}
         self._destructurings: dict[str, tuple[Destructuring, ...]] = {}
         # {file: {(line, receiver, target): call site}}, for the calls above.
@@ -1627,6 +1660,42 @@ class ReceiverTypingMixin(
             return None
         return host
 
+    def _kotlin_property_class(self, file_path: str, caller_id: str) -> Symbol | None:
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is None or caller.kind != "variable" or not caller.parent_name:
+            return None
+        parsed = self._parsed_files.get(file_path)
+        if parsed is None:
+            return None
+        return min(
+            (
+                symbol
+                for symbol in parsed.symbols
+                if symbol.kind == "class"
+                and symbol.name == caller.parent_name
+                and symbol.start_line <= caller.start_line <= symbol.end_line
+            ),
+            key=lambda symbol: symbol.end_line - symbol.start_line,
+            default=None,
+        )
+
+    def _kotlin_header_params(self, file_path: str, caller_id: str) -> dict[str, str | None]:
+        parent = self._kotlin_property_class(file_path, caller_id)
+        if parent is None:
+            return {}
+        headers = self._kotlin_headers.get(file_path)
+        if headers is None:
+            headers = {}
+            _store_capped(self._kotlin_headers, file_path, headers, _SOURCE_CACHE_FILES)
+        if parent.id not in headers:
+            lines = self._text_of(file_path).splitlines(keepends=True)
+            header = "".join(lines[parent.start_line - 1 : parent.end_line])
+            body_start = _kotlin_class_body_start(header, parent.start_line, parent.end_line)
+            headers[parent.id] = types_in_span(
+                self._declarations_for(file_path, "kotlin"), parent.start_line, body_start
+            )
+        return headers[parent.id]
+
     def _typing_scope(
         self, file_path: str, caller_id: str, language: str, receiver_name: str
     ) -> tuple[str, dict[str, str | None]]:
@@ -1643,6 +1712,14 @@ class ReceiverTypingMixin(
                 host,
                 self._capture_host(file_path, host, language, receiver_name, body_types),
             )
+        if (
+            language == "kotlin"
+            and receiver_name not in body_types
+            and receiver_name not in self._bound_names_in(file_path, caller_id, language)
+        ):
+            header_types = self._kotlin_header_params(file_path, caller_id)
+            if header_types:
+                body_types = header_types | body_types
         return caller_id, body_types
 
     def _captured_types(
