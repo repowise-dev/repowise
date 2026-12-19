@@ -48,9 +48,7 @@ def test_cache_identity_without_names_is_unchanged_and_with_them_is_order_free()
 async def _retrieve(question: str, **kw) -> list[dict]:
     from repowise.server.mcp_server._helpers import _resolve_repo_context
 
-    return await _answer_pipeline.hybrid_retrieve(
-        question, await _resolve_repo_context(None), **kw
-    )
+    return await _answer_pipeline.hybrid_retrieve(question, await _resolve_repo_context(None), **kw)
 
 
 @pytest.mark.asyncio

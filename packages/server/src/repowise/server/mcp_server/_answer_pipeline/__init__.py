@@ -150,10 +150,17 @@ async def hybrid_retrieve(
     doc_task = _safe_name_document_search(ctx, question, scope)
     legs = [fts_task, vec_task, sym_task, name_task, doc_task]
     if identifiers:
-        legs.append(_safe_name_document_search(ctx, " ".join(identifiers), scope, leg="identifiers"))
-    fts_results, vec_results, sym_results, name_results, doc_results, *id_legs = (
-        await asyncio.gather(*legs)
-    )
+        legs.append(
+            _safe_name_document_search(ctx, " ".join(identifiers), scope, leg="identifiers")
+        )
+    (
+        fts_results,
+        vec_results,
+        sym_results,
+        name_results,
+        doc_results,
+        *id_legs,
+    ) = await asyncio.gather(*legs)
 
     fused: dict[str, dict] = {}
     for rank, h in enumerate(fts_results):
