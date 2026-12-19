@@ -236,7 +236,8 @@ async def name_document_pages(
         origins = await file_origins(session, repository.id, window)
         # No origin read (a lookup error) keeps nothing: this leg only adds
         # shipped code, and a missing leg costs nothing.
-        shipped = [p for p in window if origins.get(p) == "production"]
+        # Twice the rows asked for, so a deleted file or two still leaves a full window.
+        shipped = [p for p in window if origins.get(p) == "production"][: 2 * max_files]
         deleted = await deleted_file_paths(session, repository.id, shipped)
         ranked = [p for p in shipped if p not in deleted][:max_files]
         by_path = await _file_pages(session, ranked)
