@@ -42,6 +42,11 @@ def test_a_clear_week_points_at_the_quarter() -> None:
     assert out["quarter"] == "1 thing worth doing this quarter · 1 setup step."
 
 
+def test_a_clear_quarter_names_the_week_it_points_at() -> None:
+    out = summarize({"week": _h(plan=2), "quarter": _h()}, ANCHOR)
+    assert out["quarter"] == "Nothing needs you this quarter. 2 things came up in the week to Sep 28."
+
+
 def test_a_clear_quarter_points_at_the_week_and_both_clear_says_so() -> None:
     out = summarize({"week": _h(plan=2), "quarter": _h()}, None)
     assert out["quarter"] == "Nothing needs you this quarter. 2 things came up this week."

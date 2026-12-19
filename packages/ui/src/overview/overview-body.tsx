@@ -84,6 +84,12 @@ export interface OverviewBodyProps {
    * window; a host fetching `week` for "now" passes the same clock here.
    */
   now?: Date | undefined;
+  /**
+   * The wall clock, from a host whose `now` is an index time. When the window
+   * ended before today the line names its day ("7 days to Oct 24") instead of
+   * "Last 7 days". Pass it only after hydration: a cached render would differ.
+   */
+  today?: Date | undefined;
   /** @deprecated Ignored; recent commits live on the Commits page. */
   commits?: CommitRow[];
   /** @deprecated Ignored; size figures live on the Stats page. */
@@ -145,6 +151,7 @@ export function OverviewBody({
   weekWins,
   snapshotPrompts,
   now,
+  today,
   LinkComponent,
   slots = {},
   copy,
@@ -172,6 +179,7 @@ export function OverviewBody({
       winHref={(sha) => `${base}/commits?commit=${sha}`}
       LinkComponent={LinkComponent}
       copy={c.week}
+      today={today}
     />
   );
 

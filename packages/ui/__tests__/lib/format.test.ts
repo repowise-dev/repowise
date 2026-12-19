@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   disambiguateBasenames,
   formatAgeDays,
@@ -8,6 +8,7 @@ import {
   formatDateTime,
   formatDateWith,
   formatPercent,
+  formatRelativeTime,
   getDisplayTimeZone,
   isTimeZone,
   setDisplayTimeZone,
@@ -236,4 +237,27 @@ describe("formatDate / formatDateTime on a missing or unparseable date", () => {
       expect(formatDateTime(value)).toBe("—");
     },
   );
+});
+
+describe("formatRelativeTime rounds months and years", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const ago = (days: number) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-18T12:00:00Z"));
+    return formatRelativeTime(new Date(Date.now() - days * 86_400_000));
+  };
+
+  it("calls 54 days two months, not one", () => {
+    expect(ago(54)).toBe("2mo ago");
+  });
+
+  it("keeps weeks under five and caps months at eleven", () => {
+    expect(ago(30)).toBe("4w ago");
+    expect(ago(40)).toBe("1mo ago");
+    expect(ago(360)).toBe("11mo ago");
+    expect(ago(400)).toBe("1y ago");
+  });
 });
