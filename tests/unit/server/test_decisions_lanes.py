@@ -760,7 +760,8 @@ async def test_health_and_lane_counts_agree(client: AsyncClient, app) -> None:
         await client.get(f"/api/repos/{repo['id']}/decisions/lane-counts")
     ).json()
 
-    assert health["summary"]["active"] == lanes["governing"]
+    # Health's ``active`` key is every accepted record outside history.
+    assert health["summary"]["active"] == lanes["in_force"]
     assert health["summary"]["proposed"] == lanes["candidates"]
     assert health["summary"]["stale"] == lanes["needs_review"]
     assert health["summary"]["unscoped"] == lanes["uncheckable"]
