@@ -1,5 +1,3 @@
-"""Resolve code mentions on a repository Markdown file's Documentation tab."""
-
 from __future__ import annotations
 
 import asyncio
@@ -88,7 +86,6 @@ def _link_mentions(mentions: list[DocReference], rows: list) -> list[DocumentSym
 async def load_document_symbols(
     session: AsyncSession, repo_id: str, repo_path: str, file_path: str
 ) -> list[DocumentSymbol]:
-    """Return resolved symbols in order of their first unambiguous mention."""
     if Path(file_path).suffix.lower() not in _RENDERED_MARKDOWN or not is_own_prose(file_path):
         return []
     mentions = await asyncio.to_thread(_read_mentions, Path(repo_path), file_path)

@@ -1,5 +1,3 @@
-"""Code references on repository Markdown file pages."""
-
 from pathlib import Path
 
 import pytest
