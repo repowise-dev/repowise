@@ -195,6 +195,9 @@ async def governed_areas_line(session_factory: Any) -> str | None:
         return None
     if not in_force:
         return "- No decisions recorded yet: get_why reads git history and code comments."
+    if not by_file:
+        # None names a file, so a path lookup finds none: the dashboard lists them.
+        return f"- {in_force} decisions in force, none scoped to a file: get_why() lists them."
     per_dir: Counter[str] = Counter()
     for path, rows in by_file.items():
         per_dir[posixpath.dirname(path) or "."] += len(rows)

@@ -847,13 +847,18 @@ def _governing_reason(decision: dict, sessions_n: int) -> str:
     if _echoes_title(decision["title"], why):
         why = ""  # legacy rows echo the title into decision/rationale
     text = _clip(decision["title"], 100)
-    # The line supplies its own closing period, so a rationale that already
-    # ends a sentence must not add a second terminal mark.
+    # The line supplies its own closing marks, so neither a title nor a
+    # rationale that already ends a sentence may add a second one.
+    if not text.endswith("…"):
+        text = text.rstrip(".!? ")
     why = why.rstrip(".!? ")
     if why:
         # A rationale written as its own sentence reads as one, not as
         # "because The ...".
-        text += f". {why}" if why[:1].isupper() else f" because {why}"
+        if why[:1].isupper():
+            text += f"{'' if text.endswith('…') else '.'} {why}"
+        else:
+            text += f" because {why}"
     if sessions_n >= 2:
         text += f" (seen in {sessions_n} sessions)"
     # A clipped rationale already ends in an ellipsis; do not follow it with ".".

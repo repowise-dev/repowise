@@ -625,6 +625,21 @@ async def test_edit_notice_reads_a_capitalised_rationale_as_its_own_sentence(tmp
     )
 
 
+async def test_edit_notice_a_title_ending_a_sentence_gets_one_mark(tmp_path):
+    specs = _governing(2)
+    specs[0].update(title="Use JWT auth.", rationale="Cookies broke mobile.")
+    specs[1].update(title="Keep it sync!", rationale="")
+    specs[1]["decision"] = ""
+    await _build_wiki_db(tmp_path, specs)
+    lines = decision_inject._edit_decision_notice(
+        tmp_path, "src/gen/models.py", "s1", {}
+    ).splitlines()[1:]
+    assert lines == [
+        "- Use JWT auth. Cookies broke mobile. (id d-0)",
+        "- Keep it sync. (id d-1)",
+    ]
+
+
 async def test_edit_notice_names_up_to_three_decisions_one_line_each(tmp_path):
     await _build_wiki_db(tmp_path, _governing(5))
     notice = decision_inject._edit_decision_notice(tmp_path, "src/gen/models.py", "s1", {})
