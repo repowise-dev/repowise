@@ -247,10 +247,11 @@ class _Files:
         best = self.extraction(finding)
         if best is None:
             return None
-        tail = _tail(field(finding, "function_name")) or ""
         start, end = _span(best)
         body = _plan_body(best)
-        step = _above_bar_note(_extract_text(tail, body, start, end), best)
+        tail = _tail(field(finding, "function_name"))
+        sym = text.subject(tail, path, field(finding, "line_start"))
+        step = _above_bar_note(_extract_text(sym, body, start, end), best)
         return FixStep(1, step, path, start, **_helper_code(body))
 
     def _plans(self, finding: Any) -> list[Any]:

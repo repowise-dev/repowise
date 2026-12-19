@@ -170,13 +170,18 @@ def subject(symbol: str | None, path: str, line: int | None = None) -> str:
     anonymous = _ANONYMOUS.fullmatch(short.rsplit(".", 1)[-1])
     if anonymous is None:
         return short
-    at = anonymous.group(1) or line
-    return f"{UNNAMED[0]}{basename(path)}:{at}" if at else f"{UNNAMED[1]}{basename(path)}"
+    if anonymous.group(1):
+        return f"{UNNAMED[0]}{basename(path)}:{anonymous.group(1)}"
+    # A bare ``<anonymous>`` carries no start line: a finding's own line may sit
+    # inside the function (a condition, a loop), so it is only "near".
+    if line:
+        return f"{UNNAMED[1]}{basename(path)}:{line}"
+    return f"{UNNAMED[2]}{basename(path)}"
 
 
 #: How :func:`subject` opens for an unnamed function, so a sentence that
 #: starts with one can capitalise it (a real name keeps its own case).
-UNNAMED = ("the function at ", "a function in ")
+UNNAMED = ("the function at ", "the function near ", "a function in ")
 
 
 def sentence(subject_first: str) -> str:
