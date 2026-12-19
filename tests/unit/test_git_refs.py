@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -255,12 +256,27 @@ class TestCommitFileSets:
     def test_a_non_repository_yields_nothing(self, tmp_path: Path) -> None:
         assert commit_file_sets(str(tmp_path / "nowhere_at_all"), "main..feat") == []
 
+    def test_an_unknown_revision_yields_nothing(self, repo: Path) -> None:
+        assert commit_file_sets(str(repo), "main..no-such-branch") == []
+
     def test_non_ascii_and_spaced_paths_are_unquoted(self, repo: Path) -> None:
         _commit(repo, "café.py", "1\n", "non-ascii")
         _commit(repo, "file with spaces.py", "2\n", "spaces")
         assert commit_file_sets(str(repo), "HEAD~2..HEAD") == [
             frozenset({"café.py"}),
             frozenset({"file with spaces.py"}),
+        ]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows file names cannot hold \\r or \\n")
+    def test_line_break_bytes_in_a_path_survive(self, repo: Path) -> None:
+        (repo / "port\rname.py").write_text("1\n", encoding="utf-8")
+        (repo / "crlf\r\nname.py").write_text("2\n", encoding="utf-8")
+        _run(repo, "add", "-A")
+        _run(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "carriage returns")
+        _commit(repo, "line\nbreak.py", "3\n", "newline")
+        assert commit_file_sets(str(repo), "HEAD~2..HEAD") == [
+            frozenset({"port\rname.py", "crlf\r\nname.py"}),
+            frozenset({"line\nbreak.py"}),
         ]
 
 
