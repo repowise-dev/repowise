@@ -279,6 +279,12 @@ export interface DecisionReviewLanesProps {
    * to decisions whose code changed), with the way back.
    */
   filterNote?: React.ReactNode;
+  /**
+   * What an empty section says, by section, in place of the default. A host
+   * whose decisions come into force another way (for example by acceptance,
+   * not by a merged commit) says so here.
+   */
+  emptyText?: Partial<Record<DecisionSection, string>>;
 }
 
 export function DecisionReviewLanes({
@@ -305,6 +311,7 @@ export function DecisionReviewLanes({
   onDismissMany,
   loadRecordPrompt,
   filterNote,
+  emptyText,
 }: DecisionReviewLanesProps) {
   const prefix = linkPrefix ?? `/repos/${repoId}`;
   const Link = LinkComponent as LinkLike;
@@ -405,7 +412,7 @@ export function DecisionReviewLanes({
           {...(onRetry ? { onRetry } : {})}
         />
       ) : rows.length === 0 ? (
-        isLoading ? null : <SectionEmpty lane={lane} source={source} />
+        isLoading ? null : <SectionEmpty lane={lane} source={source} text={emptyText?.[lane]} />
       ) : (
         <>
           {selectable && selecting && (selected.size > 0 || bulk !== null) && (
@@ -519,7 +526,15 @@ function SourceFilter({
 }
 
 /** An empty section says what will fill it, or that the filter may be why. */
-function SectionEmpty({ lane, source }: { lane: DecisionSection; source: string }) {
+function SectionEmpty({
+  lane,
+  source,
+  text,
+}: {
+  lane: DecisionSection;
+  source: string;
+  text?: string | undefined;
+}) {
   const filtered = source !== "all";
   return (
     <EmptyState
@@ -528,7 +543,7 @@ function SectionEmpty({ lane, source }: { lane: DecisionSection; source: string 
       description={
         filtered
           ? `No ${decisionSourceLabel(source)} record is in this section. The section itself may not be empty; clear the source filter to see it.`
-          : LANE_EMPTY[lane]
+          : (text ?? LANE_EMPTY[lane])
       }
     />
   );

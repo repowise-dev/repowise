@@ -320,7 +320,7 @@ Agents get decisions at the moment they matter, with near-zero fixed cost per se
 |-------|---------------------|
 | Editing a governed file | One line per decision in force (up to three per file, each once a session, at most six a session) |
 | After a commit | The capture prompt when the message states a choice; with `upkeep_prompt` on, the decisions the commit's files are under and the one command to settle each (still holds, replaced, knowingly broken) |
-| `CLAUDE.md` / `AGENTS.md` | One pointer line to `get_why` when any decision is in force, plus the pinned decisions by name |
+| `CLAUDE.md` / `AGENTS.md` | One pointer line to `get_why` when any decision is in force, plus the pinned decisions by name. While none is in force (mode `full`), one line instead: once setup is finished, offer the user a `repowise decision discover` pass, once. A no runs `repowise next --dismiss decisions`, which drops the line |
 | Stopping | Nothing, unless `decisions.stop_prompt` is on: then, after real work with no decision recorded since, a request to record one or reply that there is none (up to three a session) |
 | Session start | Nothing, unless `decisions.session_start` is on |
 | `get_context`, `get_risk`, `get_change_risk` | A one-line pointer to `get_why` when a decision governs a named file; `get_risk` flags stale or contradicted governance |

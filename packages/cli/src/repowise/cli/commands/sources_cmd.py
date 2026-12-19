@@ -378,7 +378,7 @@ def _refresh_agent_files(repo_path: Path, results: list[dict[str, Any]], notices
     appear with the first synced run instead of at the update after it. Never
     raises: the runs are stored, and a stale agent file costs only that line."""
     try:
-        from repowise.cli.commands.evidence_cmd import _refresh_agent_files as refresh
+        from repowise.cli.editor_setup import refresh_agent_files as refresh
 
         # ``runs`` is the evidence seam's tally (an issue sync counts links), read
         # from the result so the source seam stays the runner's import alone.

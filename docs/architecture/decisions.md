@@ -333,6 +333,12 @@ staleness.
 
 `generation/editor_files/fetcher.py` gives `CLAUDE.md` and `AGENTS.md` one
 pointer line to `get_why` when any decision is in force, plus up to five
-pinned decisions by title (pinned first in the query window). Mode `off`
+pinned decisions by title (pinned first in the query window). While no
+decision is in force, mode `full` writes one line asking the agent to offer
+the user a `repowise decision discover` pass once setup is finished; the next
+regeneration after the first decision comes into force drops it, and so does
+a declined offer (`repowise next --dismiss decisions`, stored in
+`action_states` under `decisions_seed` and read by
+`setup_facts.decisions_seed_declined`). Mode `off`
 drops the block; any mode but `full` drops the line that tells the agent how
-to record a decision.
+to record a decision, and the offer.

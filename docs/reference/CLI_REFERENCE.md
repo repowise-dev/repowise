@@ -532,6 +532,8 @@ repowise next --horizon quarter --all
 | `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root it covers each indexed member with steps left (`--repo` for one). | |
 | `--dismiss setup` | Stop offering the setup pass here. The steps stay in this list. | |
 | `--undismiss setup` | Offer the setup pass again. | |
+| `--dismiss decisions` | Stop agents offering to seed decisions here: drops that line from `CLAUDE.md` / `AGENTS.md` at once. `repowise decision discover` still works. | |
+| `--undismiss decisions` | Offer it again while no decision is in force. | |
 | `--format` | `table` or `json` (the whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
