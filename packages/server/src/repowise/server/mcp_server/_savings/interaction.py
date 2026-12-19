@@ -134,18 +134,18 @@ def first_credit(read: bytes) -> bool:
     return first_in_session(read)
 
 
-def first_in_session(key: bytes) -> bool:
+def first_in_session(key: bytes, *, without_session: bool = True) -> bool:
     """Whether this connection sees *key* for the first time, remembering it.
 
-    A call with no session to remember it by always counts as the first.
+    A call with no session to remember it by answers *without_session*.
     """
     session = _session()
     if session is None:
-        return True
+        return without_session
     try:
         seen = _CREDITED_READS.setdefault(session, set())
     except TypeError:  # a session that cannot be weak-referenced
-        return True
+        return without_session
     if key in seen:
         return False
     seen.add(key)

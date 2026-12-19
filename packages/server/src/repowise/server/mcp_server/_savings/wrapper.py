@@ -231,7 +231,9 @@ def _call_facts(tool: str, result: Any) -> dict[str, Any]:
     return facts
 
 
-#: Where a get_why reply serves decision rows: at the top, and on each target card.
+#: Where a get_why reply serves decision rows: at the top (a question, or one
+#: path with its background records and withdrawn ones), and on each target card.
+_WHY_TOP_KEYS = ("decisions", "candidates", "history")
 _WHY_ROW_KEYS = ("governing_decisions", "candidate_decisions")
 
 
@@ -255,9 +257,8 @@ def _why_facts(live: interaction.Interaction, result: Any) -> dict[str, str]:
 def _why_rows(result: dict[str, Any]) -> int:
     cards = result.get("target_context")
     cards = [c for c in cards.values() if isinstance(c, dict)] if isinstance(cards, dict) else []
-    return len(result.get("decisions") or []) + sum(
-        len(card.get(key) or []) for card in cards for key in _WHY_ROW_KEYS
-    )
+    top = sum(len(v) for k in _WHY_TOP_KEYS if isinstance(v := result.get(k), list))
+    return top + sum(len(card.get(key) or []) for card in cards for key in _WHY_ROW_KEYS)
 
 
 def _results_count_bucket(result: Any) -> str | None:

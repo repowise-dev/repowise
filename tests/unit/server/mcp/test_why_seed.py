@@ -209,10 +209,38 @@ async def test_without_telemetry_and_no_offer_due_the_store_is_not_read(
     assert "why_in_force_bucket" not in props
 
 
+@pytest.mark.asyncio
+async def test_no_session_means_no_note(served, session, repo_id, monkeypatch):
+    monkeypatch.setattr(interaction, "_session", lambda: None)
+    result, props = await _call({"mode": "path"})
+    assert "seed" not in result
+    assert props["why_in_force_bucket"] == "0"
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_answer_leaves_the_note_unspent(
+    served, session, repo_id, monkeypatch
+):
+    from repowise.server.mcp_server import _why_pointer
+
+    real = _why_pointer.decisions_in_force
+
+    async def unreadable(_factory):
+        return None
+
+    monkeypatch.setattr(_why_pointer, "decisions_in_force", unreadable)
+    result, props = await _call({"mode": "path"})
+    assert "seed" not in result and "why_in_force_bucket" not in props
+    monkeypatch.setattr(_why_pointer, "decisions_in_force", real)
+    result, _ = await _call({"mode": "path"})
+    assert result["seed"] == seed.SEED_LINE
+
+
 @pytest.mark.parametrize(
     ("result", "bucket"),
     [
         ({"mode": "search"}, "0"),
+        ({"mode": "path", "decisions": [], "candidates": [{}, {}, {}]}, "3+"),
         ({"mode": "search", "decisions": [{}, {}]}, "1-2"),
         (
             {

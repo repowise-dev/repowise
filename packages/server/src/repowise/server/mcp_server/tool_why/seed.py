@@ -66,7 +66,12 @@ async def _seed_and_count(result: dict[str, Any], repo: str | None, mode: str) -
 
     in_force = await decisions_in_force(ctx.session_factory)
     interaction.note_why_call(mode, in_force)
-    if may_seed and in_force == 0 and interaction.first_in_session(_SEED_KEY):
+    # No session to remember it by (a CLI call): no note, rather than one per call.
+    if (
+        may_seed
+        and in_force == 0
+        and interaction.first_in_session(_SEED_KEY, without_session=False)
+    ):
         result["seed"] = SEED_LINE
 
 
