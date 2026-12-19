@@ -403,50 +403,67 @@ class EditorFileDataFetcher:
 
         These files are read into every session, so the block is a one-line
         pointer to where decisions are served (the edit-time notice and
-        ``get_why``) plus the few a person pinned as law. Acceptance, not a
-        status string a recurrence check wrote, is what counts as in force.
+        ``get_why``) plus the few a person pinned as law. In force is the set
+        every other surface counts (``count_decisions_by_lane``'s
+        ``in_force``: accepted, outside history), less records anchored
+        entirely in excluded paths.
 
         A pinned line a person did not sign says so, because an agent reads
         this block as the team's rules.
 
-        Working agreements are left out: they are rules about how the work is
-        done, which belong in the agent's own instruction files, not here.
+        Working agreements are not listed by name: they are rules about how
+        the work is done, which belong in the agent's own instruction files.
+        They still count as in force, as they do everywhere else.
         """
         from repowise.core.analysis.decisions.lifecycle import AGREEMENT_KIND
         from repowise.core.exclusion import build_exclude_spec, decision_is_excluded
         from repowise.core.persistence.crud.authority import (
+            accepted_decision_ids,
             accepted_predicate,
             decision_signatures,
             pinned_decision_ids,
         )
 
+        # The in-force set as a set, by the rule ``in_force`` counts with.
+        in_force_ids = await accepted_decision_ids(
+            self._session, self._repo_id, governing_only=True
+        )
+        if not in_force_ids:
+            return False, []
         pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
-        in_force = (
+        accepted = (
             select(DecisionRecord)
-            .where(
-                DecisionRecord.repository_id == self._repo_id,
-                DecisionRecord.status == "active",
-                func.coalesce(DecisionRecord.kind, "") != AGREEMENT_KIND,
-                accepted_predicate(),
-            )
-            # Pinned first, so the window below always holds them.
+            .where(DecisionRecord.repository_id == self._repo_id, accepted_predicate())
+            # Pinned first, so the window below always holds them, and named
+            # decisions before agreements, so agreements never crowd them out.
             .order_by(
-                DecisionRecord.id.in_(pinned_ids).desc(), DecisionRecord.staleness_score.asc()
+                DecisionRecord.id.in_(pinned_ids).desc(),
+                (func.coalesce(DecisionRecord.kind, "") == AGREEMENT_KIND).asc(),
+                DecisionRecord.staleness_score.asc(),
+                DecisionRecord.id,
             )
         )
         # Over-fetch: records anchored entirely in excluded paths (vendored
         # venvs mined before exclude rules changed) are dropped below.
         window = _MAX_PINNED_DECISIONS * 3
-        rows = (await self._session.execute(in_force.limit(window))).scalars().all()
         exclude_spec = build_exclude_spec(self._repo_path)
-        records = [r for r in rows if not decision_is_excluded(r, exclude_spec)]
+
+        def kept(rows: Iterable[DecisionRecord]) -> list[DecisionRecord]:
+            return [
+                r
+                for r in rows
+                if r.id in in_force_ids and not decision_is_excluded(r, exclude_spec)
+            ]
+
+        rows = (await self._session.execute(accepted.limit(window))).scalars().all()
+        records = kept(rows)
         if not records and len(rows) == window:
             # A full window of excluded records says nothing about the rest,
             # and "none in force" turns on the seed offer, so read past it.
-            rest = await self._session.execute(in_force.offset(window))
-            if any(not decision_is_excluded(r, exclude_spec) for r in rest.scalars()):
-                return True, []
-        pinned = _pinned(records, pinned_ids)[:_MAX_PINNED_DECISIONS]
+            rest = await self._session.execute(accepted.offset(window))
+            return bool(kept(rest.scalars())), []
+        named = [r for r in records if (r.kind or "") != AGREEMENT_KIND]
+        pinned = _pinned(named, pinned_ids)[:_MAX_PINNED_DECISIONS]
         signatures = await decision_signatures(self._session, self._repo_id, pinned)
         summaries = [
             DecisionSummary(

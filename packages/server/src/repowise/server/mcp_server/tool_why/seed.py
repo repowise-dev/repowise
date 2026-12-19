@@ -109,7 +109,7 @@ def _unseen() -> bool:
 
 
 async def decisions_in_force(session_factory: Any) -> int | None:
-    """Decisions in force here: the ``governing`` count every decision surface reads.
+    """Decisions in force here: the ``in_force`` count every decision surface reads.
 
     ``None`` when the store cannot answer. A store with no authority row has
     none, from one count, which is the case the note is for. Otherwise read
@@ -136,7 +136,7 @@ async def decisions_in_force(session_factory: Any) -> int | None:
             ).scalar_one()
             if not logged:
                 return 0
-            return (await count_decisions_by_lane(session, repository.id))["governing"]
+            return (await count_decisions_by_lane(session, repository.id))["in_force"]
     except (SQLAlchemyError, LookupError, OSError):
         return None
 
