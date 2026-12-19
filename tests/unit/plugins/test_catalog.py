@@ -48,8 +48,8 @@ def test_entries_are_listed_once_in_rung_order_with_payoff_copy() -> None:
         assert e.view == ("repo.files" if e.kinds == ("document_section",) else view), e.id
         # No em or en dash, no clause-break hyphen, no semicolon.
         assert not any(c in e.unlocks for c in ("\u2014", "\u2013", " - ", ";"))
-        if e.id == "documents":  # not a source: the next index reads the files
-            assert e.verify == "repowise init"
+        if e.id == "documents":  # not a source: the next update reads the files
+            assert e.verify == "repowise update"
         elif e.id != "opentelemetry":  # every source runs through `sources sync`
             assert e.verify == sync_command(e.id)
     # Linear has no signal in the index yet, so it is listed and never suggested.

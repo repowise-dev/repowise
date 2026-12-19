@@ -197,11 +197,11 @@ Without it those files are skipped. It needs no settings.
 
 ```bash
 repowise plugins add documents
-repowise init      # index again, so the files already in the repository are read
+repowise update
 ```
 
-After that, `repowise update` reads a PDF or Word file when it changes.
-Installing it is the opt-in: repowise reads no PDF or Word file until it is
+The update reads the PDF and Word files already in the repository, and later
+updates read one when it changes. Installing it is the opt-in: repowise reads no PDF or Word file until it is
 installed. To leave some out, exclude them (`*.pdf` in `exclude_patterns`),
 which applies before any text is read. A PDF is read up to its first 500
 pages, and a file over 10 MiB is skipped. A file that cannot be read gives an

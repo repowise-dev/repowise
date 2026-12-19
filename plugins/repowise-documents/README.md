@@ -13,7 +13,7 @@ with [pypdf](https://pypi.org/project/pypdf/) and Word files with
 
 ```bash
 repowise plugins add documents
-repowise init
+repowise update
 ```
 
 `repowise plugins add` (repowise 0.64 or later) installs it where repowise
@@ -23,9 +23,9 @@ repowise-documents`, or `pip install repowise-documents` with repowise's own
 pip), then check it with `repowise plugins`, which shows `.pdf` and `.docx`
 owned by `documents`.
 
-Run `repowise init` once after installing, so the PDF and Word files already
-in the repository are read. From then on `repowise update` reads one when it
-changes. It needs no settings.
+The first `repowise update` after installing reads the PDF and Word files
+already in the repository, and later updates read one when it changes. It
+needs no settings.
 
 Installing it is the opt-in. To leave some files out, exclude them
 (`repowise config set exclude_patterns '["*.pdf"]'`, or `-x "*.pdf"` on

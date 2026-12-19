@@ -169,7 +169,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         settings=("REPOWISE_PLUGIN_FORGE_TOKEN",),
         view="repo.commits",
     ),
-    # Not a source: once installed, the next index reads PDF and Word files. No
+    # Not a source: once installed, the next update reads PDF and Word files. No
     # signal yet. Upgrade path: suggest it when traversal skips .pdf or .docx files.
     CatalogEntry(
         id="documents",
@@ -182,7 +182,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         payoff="Add PDF and Word files so search and answers read their text.",
         kinds=("document_section",),
         signal=None,
-        verify="repowise init",
+        verify="repowise update",
         docs=f"{_DOCS}/plugins#pdf-and-word-documents",
         mark="documents",
         view="repo.files",
