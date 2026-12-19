@@ -51,12 +51,17 @@ _PER_DIRECTORY = 2
 _PENDING_SOURCES = ("agent",)
 
 
-def _named_files(record: DecisionRecord) -> list[str]:
+def _json_strings(raw: str | None) -> list[str]:
+    """The non-empty strings of a JSON array column; anything unparsable reads as none."""
     try:
-        files = json.loads(record.affected_files_json or "[]")
+        values = json.loads(raw or "[]")
     except (TypeError, ValueError):
         return []
-    return [f for f in files if isinstance(f, str) and f] if isinstance(files, list) else []
+    return [v for v in values if isinstance(v, str) and v] if isinstance(values, list) else []
+
+
+def _named_files(record: DecisionRecord) -> list[str]:
+    return _json_strings(record.affected_files_json)
 
 
 def _held_by_agent(meta: DecisionCandidateMeta | None) -> bool:
@@ -139,7 +144,10 @@ async def _evidence_strength(
     strength: dict[str, tuple[int, int, int]] = {}
     for rec in records:
         own = rows.get(rec.id, [])
-        anchors = len({anchor for *_, anchor in own if anchor})
+        # A record written before its evidence rows still names its commits.
+        cited = {anchor for *_, anchor in own if anchor}
+        cited |= set(_json_strings(rec.evidence_commits_json))
+        anchors = len(cited)
         strength[rec.id] = (
             min(anchors, _EVIDENCE_CAP),
             len({source for source, *_ in own}),
@@ -235,14 +243,14 @@ async def discovery_records(
     picked: list[tuple[DecisionRecord, Any, list[str]]] = []
     seen: Counter[str] = Counter()
     for row in rows:
+        if len(picked) >= limit:
+            break
         place = posixpath.dirname(row[2][0])
         if seen[place] < _PER_DIRECTORY:
             seen[place] += 1
             picked.append(row)
-            if len(picked) == limit:
-                break
     chosen = {rec.id for rec, *_ in picked}
-    picked += [row for row in rows if row[0].id not in chosen][: limit - len(picked)]
+    picked += [row for row in rows if row[0].id not in chosen][: max(limit - len(picked), 0)]
     return [
         {
             "id": rec.id,

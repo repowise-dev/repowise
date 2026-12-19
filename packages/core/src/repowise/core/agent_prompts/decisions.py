@@ -208,10 +208,10 @@ def _add_steps(c: DecisionCommands, *, first: int) -> list[str]:
         "commits clearly follow: a library chosen over another, a constraint repeated in "
         "fixes, a boundary kept on purpose.",
         "Check get_why with the file path first, so the rule is not already recorded.",
+        f"Record at most {ADD_LIMIT}. {RECORD_TEST}",
         f"Record it: {c.add}",
         "The commits you cite are already on the default branch, so put each one in force "
         f"as you record it: {c.confirm_cited.format(id='<id>')}.",
-        f"Record at most {ADD_LIMIT}. {RECORD_TEST}",
     ]
     return [f"{first + i}. {step}" for i, step in enumerate(steps)]
 
