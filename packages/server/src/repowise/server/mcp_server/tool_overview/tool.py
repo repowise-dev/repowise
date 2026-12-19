@@ -347,7 +347,7 @@ _OUTLINE_HINT = (
 
 _READING_ORDER_HINT = (
     "Canonical onboarding sequence — read these page_ids in order "
-    "via get_context/get_symbol to understand the repo the way a "
+    "via get_context to understand the repo the way a "
     "new contributor would."
 )
 

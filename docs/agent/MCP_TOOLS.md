@@ -142,7 +142,7 @@ A parameter or `include` value marked "Accepted, not advertised" below is left o
 | I am new to this repo. What is the shape of it? | `get_overview` |
 | What is in this file, who calls this function, who owns it? | `get_context` |
 | Show me this file's structure without reading all of it | `get_context(include=["skeleton"])` |
-| Give me the body of this one symbol | `get_symbol` |
+| Give me the body of this one symbol | Read the `path:start-end` a reply names; `get_symbol` for an omission ref |
 | Find the symbol, file or page matching this name or topic | `search_codebase` |
 | Is this file risky to touch? What has broken here before? | `get_risk` |
 | What could my set of changed files break, and which tests should run? | `get_risk(changed_files=[...])` |
@@ -166,7 +166,7 @@ Every `repo` parameter takes a workspace repo alias and defaults to the default 
 
 ## `get_answer`
 
-Answers a how, where or why question in one call: hybrid retrieval over the wiki and symbol index, then a cited answer. Call it first for any question. Skip it when you know the exact file or symbol (use `get_context` or `get_symbol`).
+Answers a how, where or why question in one call: hybrid retrieval over the wiki and symbol index, then a cited answer. Call it first for any question. Skip it when you know the exact file or symbol (use `get_context`, or read its line range).
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -191,7 +191,7 @@ get_answer(question="How does the authentication flow work?")
 
 ## `get_context`
 
-A triage card per file, module or symbol: summary, symbols with signatures, hotspot and fix-history cues, ownership, decisions. Relationships, not source. Use it before reading or editing, batching every target in one call. Use `include=["skeleton"]` or read the file rather than calling `get_symbol` per signature.
+A triage card per file, module or symbol: summary, symbols with signatures, hotspot and fix-history cues, ownership, decisions. Relationships, not source. Use it before reading or editing, batching every target in one call. Use `include=["skeleton"]` or read the file rather than one call per signature.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -210,7 +210,7 @@ Target kinds:
 - `change:<id>` (`change:pr-123` or a commit sha): one [Change Record](../reference/CLI_REFERENCE.md#repowise-changes).
 - `package:<name>` (`package:requests`, `package:npm:lodash`): where a package is imported ([PACKAGE_USAGE.md](../reference/PACKAGE_USAGE.md)).
 
-**Returns** `targets` (one card each), plus `dropped_targets` and `recovery` when the budget forced targets out ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_context)). Pass a symbol row's `symbol_id` to `get_symbol`. Before concluding nothing calls a symbol, read the `*_basis` beside an empty `callers` list. `references` gives a rename's edit set.
+**Returns** `targets` (one card each), plus `dropped_targets` and `recovery` when the budget forced targets out ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_context)). A symbol row's line range is what to read for its body. Before concluding nothing calls a symbol, read the `*_basis` beside an empty `callers` list. `references` gives a rename's edit set.
 
 ```
 get_context(targets=["src/auth/middleware.ts", "src/api/routes.ts"], include=["callers"])
@@ -221,7 +221,7 @@ get_context(targets=["src/big_module.py"], include=["skeleton"])
 
 ## `get_symbol`
 
-Verified, line-numbered source for one symbol, a live line range, or an omission ref. A follow-up read, not an entry point: use it on an id another response gave you, an elided body, or truncated output. `get_answer` already ships `symbol_bodies`.
+Verified, line-numbered source for one symbol, a live line range, or an omission ref. A follow-up read, not an entry point: use it on an omission ref or an id another response gave you. A `path:start-end` a reply names (`next_actions`, a skeleton fold, a continuation) is a range to read with your own file tools. `get_answer` already ships `symbol_bodies`.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -332,7 +332,7 @@ Why code is shaped as it is: decision records, falling back to git archaeology a
 | `reference` | object | none | An evidence reference this tool emitted, unchanged. Accepted, not advertised |
 | `repo` | string | default repo | Or `"all"`, only with a `query` |
 
-A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`.
+A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`. While no decision is in force, the first answer of a session carries `seed`, a note asking the agent to offer the user `repowise decision discover` once (not under `read_only`, and not before setup is done).
 
 **Returns** `decisions` (binding), `candidates` (hints, not rules), `history`, `answer_basis` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_why)).
 

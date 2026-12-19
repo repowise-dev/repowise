@@ -284,6 +284,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "target_context",
             "alignment",
             "answer_basis",
+            # Once a session: shedding it would spend the offer unseen.
+            "seed",
         ),
     ),
     "get_overview": ResponseBudgetContract(
