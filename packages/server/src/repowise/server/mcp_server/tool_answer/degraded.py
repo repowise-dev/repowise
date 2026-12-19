@@ -453,7 +453,11 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
         exclude_spec,
     )
     at = withheld_range(cut, hint_id) if hint_id else None
+    if hint_id:
+        # A symbol outside the cut has no range here; it keeps its lookup.
+        step = f"read {at}" if at else f"call get_symbol id='{hint_id}'"
+        return f"{cut['name']} was served through line {cut['lines'][1]}; {step} for the withheld body."
     return (
         f"{cut['name']} was served through line {cut['lines'][1]}; read "
-        + (f"{at} for the withheld body." if at else f"{cut['continuation']} for the rest of it.")
+        f"{cut['continuation']} for the rest of it."
     )

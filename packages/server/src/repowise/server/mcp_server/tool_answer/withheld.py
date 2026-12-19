@@ -209,12 +209,15 @@ def withheld_range(body: dict, symbol_id: str | None) -> str | None:
     """The ``path:first-last`` to read for *symbol_id*, withheld from *body*.
 
     From the symbol's line to the end of the cut (a symbol that opened above
-    the cut reads from the cut). None when *body* has no parseable continuation.
+    the cut reads from the cut). None when *body* has no parseable continuation
+    or the symbol lives in another file, so no range of the cut holds it.
     """
     span = _parse_continuation(body.get("continuation"))
     if span is None:
         return None
     path, lo, hi = span
+    if symbol_id and "::" in symbol_id and symbol_id.split("::", 1)[0] != path:
+        return None
     line = next(
         (s.get("line") for s in body.get("withheld_symbols") or [] if s.get("symbol_id") == symbol_id),
         None,

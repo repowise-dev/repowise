@@ -1003,14 +1003,16 @@ async def _attach_withheld_note(
         exclude_spec,
     )
     _hint_at = withheld_range(_holder[_hint_id], _hint_id) if _hint_id else None
+    # A located symbol is a range to read; one outside the cut keeps its lookup.
+    _step = (f"read {_hint_at}" if _hint_at else f"call get_symbol id='{_hint_id}'") if _hint_id else None
     _parts = []
     if _absent:
         _parts.append(
             "Part of the code this answer depends on was not served: "
             f"{', '.join(_absent)}."
             + (
-                f" Read {_hint_at} before relying on the mechanism."
-                if _hint_at
+                f" {_step[0].upper()}{_step[1:]} before relying on the mechanism."
+                if _step
                 else ""
             )
         )
@@ -1024,8 +1026,8 @@ async def _attach_withheld_note(
         )
     payload["note"] = " ".join(_parts)
     payload["next_action_hint"] = (
-        f"read {_hint_at} for the withheld body"
-        if _hint_at
+        f"{_step} for the withheld body"
+        if _step
         else (
             f"read {_continuing[0]['continuation']} for the rest of {_continuing[0]['name']}"
             if _continuing
