@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from ..co_change import CO_CHANGE_DECAY_TAU
-from ..code_origin import path_origin
+from ..code_origin import UNMAINTAINED_ORIGINS, path_origin
 from ..fsutils import atomic_write_text
 from .config import WorkspaceConfig, ensure_workspace_data_dir
 from .manifests import (
@@ -151,7 +151,6 @@ _NOISE_DIR_SEGMENTS: frozenset[str] = frozenset(
         "translations",
     }
 )
-_NOISE_ORIGINS: frozenset[str] = frozenset({"vendored", "generated", "build"})
 
 
 def _is_noise_path(path: str) -> bool:
@@ -160,7 +159,7 @@ def _is_noise_path(path: str) -> bool:
     if {seg.lower() for seg in p.parts} & _NOISE_DIR_SEGMENTS:
         return True
     posix = p.as_posix()
-    if path_origin(posix) in _NOISE_ORIGINS:
+    if path_origin(posix) in UNMAINTAINED_ORIGINS:
         return True
     name = p.name
     for pat in _NOISE_FILE_PATTERNS:
