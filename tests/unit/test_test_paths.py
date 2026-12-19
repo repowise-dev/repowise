@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.dotnet_test_projects import read_dotnet_test_projects
+from repowise.core.js_test_roots import read_js_test_roots
 from repowise.core.phpunit_roots import read_phpunit_roots
 from repowise.core.pytest_roots import read_pytest_roots
 from repowise.core.test_paths import (
@@ -225,7 +226,11 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("pkg/parser/testdata/valid/input.go", None, "support"),
     ("src/__fixtures__/x.ts", None, "support"),
     # jscodeshift stores codemod input/expected output beside the source tree.
-    ("packages/codemods/src/v5/remove-overloads/__testfixtures__/default-import.input.tsx", None, "support"),
+    (
+        "packages/codemods/src/v5/remove-overloads/__testfixtures__/default-import.input.tsx",
+        None,
+        "support",
+    ),
     ("__testfixtures__/default-import.output.tsx", None, "support"),
     ("src/transforms/__testfixtures__/nested/input.js", None, "support"),
     ("src\\transforms\\__testfixtures__\\input.js", None, "support"),
@@ -691,8 +696,6 @@ def test_phpunit_config_overrules_a_test_shaped_php_name(path: str, expected: st
         assert is_test_related_path(path)
 
 
-
-
 @pytest.mark.parametrize(
     ("test_path", "source", "siblings", "named"),
     [
@@ -725,7 +728,7 @@ _DOTNET_PROJECTS = read_dotnet_test_projects(
             "acceptance/Acme.Acceptance.csproj",
             '<Project Sdk="Microsoft.NET.Sdk">\n'
             "  <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>\n"
-            "  <ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.11.0\" /></ItemGroup>\n"
+            '  <ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /></ItemGroup>\n'
             "</Project>\n",
         ),
         (
@@ -734,6 +737,15 @@ _DOTNET_PROJECTS = read_dotnet_test_projects(
             "  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n"
             "</Project>\n",
         ),
+    ]
+)
+
+_JS_ROOTS = read_js_test_roots(
+    [
+        (
+            "core/vitest.config.ts",
+            'export default defineConfig({ test: { include: ["**/*.vitest.ts"] } });\n',
+        )
     ]
 )
 
@@ -753,13 +765,24 @@ def test_dotnet_test_project_classifies_csharp_files(
     path: str, expected_with: str, expected_without: str
 ) -> None:
     got_with = "test" if is_test_path(path, dotnet_projects=_DOTNET_PROJECTS) else ""
-    got_with = "support" if is_test_support_path(path, dotnet_projects=_DOTNET_PROJECTS) else got_with
+    got_with = (
+        "support" if is_test_support_path(path, dotnet_projects=_DOTNET_PROJECTS) else got_with
+    )
     assert got_with == expected_with
 
     got_without = "test" if is_test_path(path) else ""
     got_without = "support" if is_test_support_path(path) else got_without
     assert got_without == expected_without
 
+
+def test_js_runner_config_promotes_custom_pattern_test_file() -> None:
+    # A custom-pattern test file is a test with roots and production without
+    assert is_test_path("core/stream/charStream.vitest.ts", js_roots=_JS_ROOTS)
+    assert not is_test_path("core/stream/charStream.vitest.ts")
+
+    # A standard .test.ts file stays a test even under a config whose include leaves it out
+    assert is_test_path("src/a.test.ts", js_roots=_JS_ROOTS)
+    assert is_test_path("src/a.test.ts")
 
 
 @pytest.mark.parametrize(

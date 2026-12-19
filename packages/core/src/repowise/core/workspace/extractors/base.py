@@ -17,13 +17,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from repowise.core.test_paths import is_skippable_test_path
 
 from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
 
 if TYPE_CHECKING:
+    from repowise.core.ingestion.models import FileInfo
     from repowise.core.workspace.repo_index import RepoIndex
 
 # Repowise's own contract-extractor sources. Their docstrings and comments spell
@@ -255,10 +256,17 @@ def iter_source_files(
     newline translation ``read_text`` would have applied is reproduced verbatim
     below, leaving every dialect's input unchanged.
     """
-    yield from read_source_files(walk_source_files(repo_root, extensions), extensions, exclude)
+    cached_configs: dict[str, str] = {}
+    walked = walk_source_files(repo_root, extensions, cached_configs=cached_configs)
+    yield from read_source_files(walked, extensions, exclude, cached_configs=cached_configs)
 
 
-def walk_source_files(repo_root: Path, extensions: frozenset[str]) -> Iterator[Any]:
+def walk_source_files(
+    repo_root: Path,
+    extensions: frozenset[str],
+    *,
+    cached_configs: dict[str, str] | None = None,
+) -> Iterator[FileInfo]:
     """The traverser's files whose suffix is in *extensions*, parsed by a language or not.
 
     Every file :func:`iter_source_files` yields for a subset of *extensions*
@@ -271,15 +279,22 @@ def walk_source_files(repo_root: Path, extensions: frozenset[str]) -> Iterator[A
     if not root.is_dir():
         return
     # A contract format no language parses (`schema.prisma`) is still read here.
-    for info in FileTraverser(root, keep_unparsed=extensions).traverse():
+    traverser = FileTraverser(root, keep_unparsed=extensions)
+    for info in traverser.traverse():
         if os.path.splitext(info.path)[1].lower() in extensions:
+            if cached_configs is not None:
+                cached = traverser.get_cached_file_content(info.path)
+                if cached is not None:
+                    cached_configs[info.path] = cached
             yield info
 
 
 def read_source_files(
-    infos: Iterable[Any],
+    infos: Iterable[FileInfo],
     extensions: frozenset[str],
     exclude: Callable[[str], bool] | None = None,
+    *,
+    cached_configs: Mapping[str, str] | None = None,
 ) -> Iterator[tuple[str, str, str]]:
     """:func:`iter_source_files` over walked *infos* (:func:`walk_source_files`)."""
     for info in infos:
@@ -287,6 +302,9 @@ def read_source_files(
         if suffix not in extensions:
             continue
         if exclude is not None and exclude(info.path):
+            continue
+        if cached_configs is not None and info.path in cached_configs:
+            yield info.path, suffix, cached_configs[info.path]
             continue
         try:
             raw = Path(info.abs_path).read_bytes()
