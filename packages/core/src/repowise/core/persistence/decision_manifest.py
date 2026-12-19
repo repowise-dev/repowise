@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sqlalchemy import or_, select
@@ -594,8 +594,11 @@ async def import_manifest(
             if dry_run:
                 continue
             # A candidate the store found on its own: the file's wording is what
-            # is accepted, not the candidate's, so it is applied first.
-            await _apply_entry(session, entry, record)
+            # is accepted, not the candidate's, so it is applied first. A file
+            # entry with no decision text keeps the candidate's, never a blank.
+            await _apply_entry(
+                session, replace(entry, decision=entry.decision or record.decision), record
+            )
 
         await _accept_from_file(session, record, entry, artifact)
     return outcome

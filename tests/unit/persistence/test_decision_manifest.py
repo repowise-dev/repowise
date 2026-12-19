@@ -430,3 +430,25 @@ async def test_importing_over_a_candidate_accepts_the_files_wording(async_sessio
     assert rec.decision == "the wording the team accepted"
     assert rec.affected_files_json == '["src/accepted.py"]'
     assert (await latest_acceptance(async_session, rec.id)).scope_json == '["src/accepted.py"]'
+
+
+async def test_importing_over_a_candidate_never_blanks_its_decision(async_session, tmp_path):
+    repo = await insert_repo(async_session)
+    await bulk_upsert_decisions(async_session, repo.id, [_dict("Wording kept")])
+    rec = (
+        (
+            await async_session.execute(
+                select(DecisionRecord).where(DecisionRecord.repository_id == repo.id)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    before = rec.decision
+    write_manifest(tmp_path, [_entry(rec.id, title=rec.title, decision="")])
+
+    outcome = await import_manifest(async_session, repo.id, tmp_path)
+
+    assert outcome.accepted == [rec.id]
+    await async_session.refresh(rec)
+    assert rec.decision == before
