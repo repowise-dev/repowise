@@ -16,6 +16,7 @@ from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.crud.authority import decision_currencies, pinned_decision_ids
 from repowise.core.persistence.crud.decision_staleness import latest_grant_times
+from repowise.core.persistence.crud.host_authority import current_authority
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionCandidateMeta, DecisionRecord
 from repowise.core.precedent.currency import describe_decision_currency
@@ -372,23 +373,29 @@ def _origin_for(
     return _build_directory_origin(path.rstrip("/"), rows_under, governing)
 
 
+#: Review states that close a candidate. ``accepted`` is absent: with no
+#: acceptance row behind it, the record is a candidate again.
+_CLOSED_REVIEW_STATES = ("dismissed", "merged", "needs_split")
+
+
 async def _closed_candidates(session: Any, records: list, decided: Collection[str]) -> set[str]:
     """Ids of the never-accepted *records* whose review is over.
 
-    Retired (dismissed, deprecated, superseded) or reviewed into any state but
-    ``open`` (dismissed, merged, needs_split): the same test as the open review
-    queue (``list_candidates``), so a path never serves a candidate the queue
-    does not hold as an open one. *decided* holds the
-    ids that ever had an acceptance; those keep their own lanes.
+    Retired (dismissed, deprecated, superseded) or reviewed as dismissed,
+    merged or needing a split: what the open review queue (``list_candidates``)
+    leaves out, so a path never serves a closed candidate as an open one.
+    *decided* holds the ids that ever had an acceptance; those keep their own
+    lanes. Under a host's decision log the stored review rows are not the
+    host's, so only the status, which the log projects, is read.
     """
     undecided = [d for d in records if d.id not in decided]
     closed = {d.id for d in undecided if is_retired(d.status)}
     pending = [d.id for d in undecided if d.id not in closed]
-    if pending:
+    if pending and current_authority() is None:
         res = await session.execute(
             select(DecisionCandidateMeta.decision_id).where(
                 DecisionCandidateMeta.decision_id.in_(pending),
-                DecisionCandidateMeta.review_state != "open",
+                DecisionCandidateMeta.review_state.in_(_CLOSED_REVIEW_STATES),
             )
         )
         closed.update(res.scalars().all())
