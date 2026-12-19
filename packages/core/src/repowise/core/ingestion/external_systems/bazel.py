@@ -74,6 +74,20 @@ _RULE_CALL_RE = re.compile(
 )
 
 _STRING_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
+# A string literal (triple-quoted first), or a ``#`` comment outside one.
+_STRING_OR_COMMENT_RE = re.compile(
+    r'"""(?:\\.|[^\\])*?"""'
+    r"|'''(?:\\.|[^\\])*?'''"
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|#[^\n]*"
+)
+
+
+def _strip_comments(text: str) -> str:
+    """*text* with its ``#`` comments blanked, so a quote or bracket in one
+    (``# Don't ...``) cannot open a string or a list for the scanners below."""
+    return _STRING_OR_COMMENT_RE.sub(lambda m: "" if m.group(0)[0] == "#" else m.group(0), text)
 
 
 def _slice_call_body(text: str, open_paren_pos: int) -> str:
@@ -188,6 +202,7 @@ def parse_bazel_build(
         text = build_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         text = ""
+    text = _strip_comments(text)
 
     if repo_root is not None:
         try:
