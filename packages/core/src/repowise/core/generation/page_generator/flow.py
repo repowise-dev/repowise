@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..architecture_mermaid import _clean
-from ..flow_entries import doc_sections, line_reader
+from ..flow_entries import ROUTE, doc_sections, line_reader
 from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (
@@ -212,6 +212,9 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
         f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.context}" for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])
+    if plan.kind == ROUTE:
+        # A mount can rename this route from a file outside the walk.
+        extra += "\x00" + plan.public
     digest = hashlib.sha256(extra.encode()).hexdigest()[:16]
     return f"{plan.entry_id}|{steps}|{files_digest(plan.files, source_map)}|{digest}"
 

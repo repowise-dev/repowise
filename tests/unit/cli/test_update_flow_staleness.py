@@ -83,13 +83,19 @@ def run(tmp_path: Path, monkeypatch):
     asyncio.run(_seed(repo_path))
     return SimpleNamespace(
         repo_path=repo_path,
+        graph_builder=None,
+        parsed_files=[],
         file_diffs=[SimpleNamespace(path="b.py", old_path=None)],
         stale_deterministic_ids=set(),
         degraded=[],
     )
 
 
-def test_a_changed_step_file_decays_every_flow_page_walking_through_it(run):
+@pytest.mark.parametrize(
+    "builder", [None, SimpleNamespace(_repo_path=None)], ids=["no-graph", "no-checkout"]
+)
+def test_a_changed_step_file_decays_every_flow_page_walking_through_it(run, builder):
+    run.graph_builder = builder
     assert stale_targets.stale_flow_pages(run) == 2
     assert asyncio.run(_freshness(run.repo_path)) == {
         "flow_page:a.py::run": "stale",
@@ -117,3 +123,32 @@ def test_a_change_no_flow_walks_through_touches_nothing(run):
     assert stale_targets.stale_flow_pages(run) == 0
     assert set(asyncio.run(_freshness(run.repo_path)).values()) == {"fresh"}
     assert run.stale_deterministic_ids == set()
+
+
+def test_an_unavailable_selection_still_checks_stored_step_files(run, monkeypatch):
+    def unavailable(*_args):
+        raise ValueError("graph unavailable")
+
+    run.graph_builder = object()
+    monkeypatch.setattr("repowise.core.generation.flow_pages.changed_route_page_ids", unavailable)
+    assert stale_targets.stale_flow_pages(run) == 2
+    assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
+    assert run.degraded == ["Flow route titles: graph unavailable"]
+
+
+def test_flow_dry_run_counts_model_pages_without_persisting_decay(run):
+    from repowise.cli.commands.update_cmd.stale_targets import _decay_flow_pages
+
+    before = asyncio.run(_freshness(run.repo_path))
+    assert asyncio.run(_decay_flow_pages(run, {"b.py"}, dry_run=True)) == (
+        2, {"flow_page:a.py::run"}
+    )
+    assert asyncio.run(_freshness(run.repo_path)) == before
+
+
+def test_non_python_edits_skip_route_selection(run):
+    from repowise.cli.commands.update_cmd.stale_targets import _changed_routes
+
+    run.graph_builder = object()
+    assert _changed_routes(run, {"README.md", "main.js"}, {"flow_page:a.py::run": "old"}) == set()
+    assert run.degraded == []

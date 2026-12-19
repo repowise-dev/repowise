@@ -90,6 +90,32 @@ class TestFastApiFromDecorators:
         ids = _ids(_extract(self.PRELUDE, ("chat_message", ['@router.post("")'])))
         assert ids == {"http::POST::/snapshots/{param}/chat"}
 
+    def test_class_router_cannot_replace_the_module_router(self) -> None:
+        prelude = '''router = APIRouter(prefix="/api")
+class Admin:
+    router: APIRouter = APIRouter(prefix="/admin")'''
+        assert _ids(_extract(prelude, ("status", ['@router.get("/status")']))) == {
+            "http::GET::/api/status"
+        }
+
+    def test_only_a_complete_literal_can_supply_the_route_path(self) -> None:
+        from repowise.core.workspace.extractors.http.fastapi import FastApiDialect
+
+        ctx, symbols, lines = _case(
+            self.PRELUDE,
+            ("dynamic", ['@router.get("" + NAME)']),
+            ("partial", ['@router.get("/items/" + NAME)']),
+            ("fixed", ['@router.get("" "/fixed", tags=["chat"])']),
+            ("missing", ["@router.get()"]),
+            ("tagged", ['@router.get("/tags"  # user\'s tags', ")"]),
+        )
+        expected = {
+            "http::GET::/snapshots/{param}/chat/fixed",
+            "http::GET::/snapshots/{param}/chat/tags",
+        }
+        assert _ids(extract_http_providers(ctx, symbols, lines)) == expected
+        assert _ids(FastApiDialect().extract(ctx)) == expected
+
     def test_provenance_is_recorded(self) -> None:
         contract = _extract(self.PRELUDE, ("chat_message", ['@router.post("")']))[0]
         assert contract.meta[EXTRACTION_LAYER_KEY] == LAYER_INDEX
@@ -294,11 +320,7 @@ class TestFlaskIsInherited:
         assert contract.meta[EXTRACTION_LAYER_KEY] == LAYER_INDEX
 
     def test_blueprint_url_prefix_is_stitched_on(self) -> None:
-        # Flask spells it ``url_prefix=``, and the shared prefix pattern is not
-        # left-anchored to a word boundary, so it matches that too and the
-        # blueprint's mount lands on the route. Incidental, but correct — this
-        # test pins the behaviour so a later tightening of the pattern has to
-        # keep Flask working deliberately.
+        # The index pass also reads Flask's distinct ``url_prefix=`` keyword.
         prelude = 'bp = Blueprint("api", __name__, url_prefix="/api")'
         ids = _ids(_extract(prelude, ("listing", ['@bp.route("/items")'])))
         assert ids == {"http::GET::/api/items"}

@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import networkx as nx
 
 from repowise.core.generation.flow_entries import CLI, TOOL, DocSection, Entry, doc_mentions
-from repowise.core.generation.flow_pages import select_flow_plans
+from repowise.core.generation.flow_pages import (
+    _select_flows,
+    _selection_for_index,
+    changed_route_page_ids,
+    plans_for_index,
+    select_flow_plans,
+)
 from repowise.core.generation.flow_trace import call_context
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
 from repowise.core.generation.page_generator.flow_material import (
@@ -50,6 +59,64 @@ def test_a_declared_command_is_picked_even_when_production_code_calls_it():
     assert init.kind == CLI
     assert init.public == "tool init"
     assert init.title == "How tool init works"
+
+
+def test_route_outside_the_walkthrough_budget_still_invalidates_its_old_title(tmp_path):
+    graph = nx.DiGraph()
+    node = "api.py::status"
+    _add(graph, node, 2, 2, decorators=['@app.get("/status")'])
+    selection = _select_flows(
+        graph, package_roots=(), read=None, repo_root=None, program="", scripts=None, docs=()
+    )
+    assert not selection.plans
+    assert selection.routes[node].public == "/status"
+
+    builder = SimpleNamespace(
+        graph=lambda: graph, _graph=graph, _repo_path=tmp_path, _built=True, _flow_plan_cache=None
+    )
+    cached = _selection_for_index(builder, [])
+    pid = f"flow_page:{node}"
+    assert changed_route_page_ids(builder, [], {pid: "How a request to /old is handled"}) == {pid}
+    assert _selection_for_index(builder, []) is cached
+    graph.add_node("extra.py", node_type="file")
+    assert _selection_for_index(builder, []) is not cached
+
+
+def test_indexed_route_title_and_prose_reuse_follow_the_fastapi_mount(tmp_path: Path):
+    from repowise.core.generation.flow_entries import line_reader
+    from repowise.core.generation.page_generator.flow import _subject
+
+    (tmp_path / "handlers.py").write_text(
+        'from fastapi import APIRouter\n'
+        'router = APIRouter(prefix="/orders")\n'
+        '@router.get("/recent")\n'
+        'def recent(): pass\n'
+    )
+    mount = tmp_path / "main.py"
+    mount.write_text(
+        'from fastapi import FastAPI\n'
+        'import handlers\n'
+        'app = FastAPI()\n'
+        'app.include_router(handlers.router, prefix="/api")\n'
+    )
+    graph = nx.DiGraph()
+    _add(graph, "handlers.py::recent", 4, 4, decorators=['@router.get("/recent")'])
+    graph.add_node("main.py", node_type="file", is_test=False)
+    _wide(graph, "handlers.py::recent", "engine")
+    builder = SimpleNamespace(graph=lambda: graph, _repo_path=tmp_path)
+
+    (plan,) = plans_for_index(builder, [])
+    assert plan.title == "How a request to /api/orders/recent is handled"
+    read = line_reader(tmp_path, None)
+    material = build_material(plan, graph, read, ())
+    sources = {"handlers.py": (tmp_path / "handlers.py").read_bytes(), "main.py": mount.read_bytes()}
+    subject = _subject(plan, sources, material)
+    # The route handler and the steps are unchanged when just the mount moves.
+    mount.write_text(mount.read_text().replace('prefix="/api"', 'prefix="/v2"'))
+    (moved,) = plans_for_index(builder, [])
+    assert moved.title == "How a request to /v2/orders/recent is handled"
+    sources["main.py"] = mount.read_bytes()
+    assert subject != _subject(moved, sources, material)
 
 
 def test_documented_entries_outrank_bigger_undocumented_ones():

@@ -88,7 +88,7 @@ def surfaces(
 ) -> Surfaces:
     """The programs, commands, tools and public names of the repository."""
     program = program_name(repo_root, graph)
-    entries = declared_entries(graph, read, program, python_scripts(repo_root))
+    entries = declared_entries(graph, read, program, python_scripts(repo_root), repo_root=repo_root)
     files = file_paths(graph)
     commands = [e for e in entries if e.kind == CLI] + text_commands(files, read, program)
     api = [e for e in entries if e.kind == API and doc_mentions(e, sections)]

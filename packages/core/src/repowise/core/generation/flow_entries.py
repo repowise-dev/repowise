@@ -28,10 +28,10 @@ import json
 import re
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
-from functools import lru_cache
+from dataclasses import dataclass, replace
+from functools import cache, lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.fs_walk import walk_repo
@@ -39,8 +39,12 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_
 from repowise.core.support_paths import DOC_EXTENSIONS, is_support_path
 from repowise.core.test_paths import is_test_path
 
+if TYPE_CHECKING:
+    from ..workspace.extractors.http.fastapi import RouterBindings
+
 #: ``path -> lines`` of a repository file, empty when it cannot be read.
 LineReader = Callable[[str], list[str]]
+RoutePath = Callable[[str, int, str, str], str]
 
 CLI = "CLI command"
 TOOL = "Agent tool"
@@ -64,21 +68,20 @@ class Entry:
 
 
 def line_reader(repo_root: Path | str | None, source_map: Mapping[str, bytes] | None) -> LineReader:
-    """A memoised ``path -> lines`` over the bytes already read, else the disk."""
-    cache: dict[str, list[str]] = {}
+    """Read lines from the indexed bytes or disk, caching recently visited files."""
     root = Path(repo_root) if repo_root else None
     held = source_map or {}
 
+    # Traces revisit nearby files. A mount scan can visit every Python file once.
+    @lru_cache(maxsize=32)
     def read(path: str) -> list[str]:
-        if path not in cache:
-            raw = held.get(path)
-            if raw is None and root is not None:
-                try:
-                    raw = (root / path).read_bytes()
-                except OSError:
-                    raw = b""
-            cache[path] = (raw or b"").decode("utf-8", errors="replace").splitlines()
-        return cache[path]
+        raw = held.get(path)
+        if raw is None and root is not None:
+            try:
+                raw = (root / path).read_bytes()
+            except OSError:
+                return []
+        return (raw or b"").decode("utf-8", errors="replace").splitlines()
 
     return read
 
@@ -90,7 +93,7 @@ def line_reader(repo_root: Path | str | None, source_map: Mapping[str, bytes] | 
 _CLI_DECO = re.compile(r"^@(?:\w+\.)*(?:command|group)\s*\(\s*(?:name\s*=\s*)?(?:[\"']([\w-]+)[\"'])?")
 _TOOL_DECO = re.compile(r"^@(?:\w+\.)*tool\b")
 _ROUTE_DECO = re.compile(
-    r"^@\w+(?:\.\w+)*\.(?:route|get|post|put|delete|patch|websocket|api_route)\(\s*[\"']([^\"']+)"
+    r"^@(?P<receiver>\w+(?:\.\w+)*)\.(?:route|get|post|put|delete|patch|websocket|api_route)\("
 )
 _GO_NAME = re.compile(r"^func \(\w+ \*?(\w+)\) Name\(\) string \{")
 _GO_RETURN = re.compile(r'\s*return "([\w-]+)"')
@@ -136,7 +139,29 @@ def _cli_public(program: str, command: str) -> str:
     return command if not program or command == program else f"{program} {command}"
 
 
-def _decorator_entry(node: str, attrs: Mapping[str, Any], program: str) -> Entry | None:
+def _route_decorator(text: str) -> tuple[str, str] | None:
+    """Return the receiver and complete literal path, including an empty collection path."""
+    match = _ROUTE_DECO.match(text)
+    if match is None:
+        return None
+    from ..workspace.extractors.http.fastapi import route_literal
+
+    path = route_literal(text, match.end() - 1)
+    return (match["receiver"], path) if path is not None else None
+
+
+def has_empty_route(attrs: Mapping[str, Any]) -> bool:
+    """Whether a route on this handler gets its entire path from a prefix."""
+    return any(
+        (route := _route_decorator(text)) and not route[1]
+        for text in attrs.get("decorators") or ()
+    )
+
+
+def _decorator_entry(
+    node: str, attrs: Mapping[str, Any], program: str,
+    route_path: RoutePath,
+) -> Entry | None:
     """The entry a Python decorator declares on *node*, if any."""
     name = attrs.get("name") or ""
     for text in attrs.get("decorators") or ():
@@ -147,8 +172,12 @@ def _decorator_entry(node: str, attrs: Mapping[str, Any], program: str) -> Entry
             return Entry(node, CLI, _cli_public(program, command))
         if _TOOL_DECO.match(text):
             return Entry(node, TOOL, name)
-        if m := _ROUTE_DECO.match(text):
-            return Entry(node, ROUTE, m.group(1))
+        if route := _route_decorator(text):
+            # A decorator sees the enclosing scope, even for a one-line handler.
+            line = (attrs.get("start_line") or 1) - 1
+            public = route_path(attrs.get("file_path") or "", line, *route)
+            if public:
+                return Entry(node, ROUTE, public)
     return None
 
 
@@ -256,13 +285,62 @@ def script_for(path: str, scripts: Mapping[str, str], default: str) -> str:
     return min(hits)[3] if hits else default
 
 
-def _decorated_entries(graph: Any, program: str, scripts: Mapping[str, str]) -> Iterable[Entry]:
+def _route_path_reader(
+    paths: list[str], read: LineReader, repo_root: Path | None,
+) -> RoutePath:
+    """Resolve FastAPI routes on first use. A mount may be in a file with no handlers."""
+    if repo_root is None:
+        return lambda path, line, receiver, literal: literal
+
+    @cache
+    def mounts() -> dict[str, str]:
+        from ..workspace.extractors.http import HttpExtractor
+        from ..workspace.extractors.http.fastapi import FastApiDialect
+
+        files = (
+            (path, suffix, "\n".join(read(path))) for path in paths
+            if (suffix := PurePosixPath(path).suffix.lower()) in FastApiDialect.extensions
+        )
+        return HttpExtractor.collect_mounts(files, "", repo_root, (FastApiDialect(),))
+
+    @cache
+    def prefixes(path: str) -> RouterBindings | None:
+        from ..workspace.extractors.base import ScanContext
+        from ..workspace.extractors.http.fastapi import FastApiDialect, route_prefixes
+        from ..workspace.extractors.http.flask import flask_file
+
+        suffix = PurePosixPath(path).suffix.lower()
+        if suffix not in FastApiDialect.extensions:
+            return None
+        ctx = ScanContext("", path, suffix, "\n".join(read(path)), repo_root=repo_root)
+        if not ctx.has_any(FastApiDialect.requires) or flask_file(ctx.content):
+            return None
+        return route_prefixes(replace(ctx, mounts=mounts()))
+
+    def route_path(path: str, line: int, receiver: str, literal: str) -> str:
+        bindings = prefixes(path)
+        prefix = bindings.prefix_at(receiver, line) if bindings is not None else None
+        if not prefix:
+            return literal
+        from ..workspace.extractors.http.mounts import compose_prefix
+
+        # FastAPI distinguishes a collection at its prefix from its trailing-slash route.
+        return compose_prefix(prefix, literal) if literal else prefix.rstrip("/") or "/"
+
+    return route_path
+
+
+def _decorated_entries(
+    graph: Any, program: str, scripts: Mapping[str, str], route_path: RoutePath,
+) -> Iterable[Entry]:
     for node, attrs in graph.nodes(data=True):
         if attrs.get("node_type") != "symbol" or attrs.get("kind") not in _CALLABLE:
             continue
         path = attrs.get("file_path") or ""
-        entry = _decorator_entry(node, attrs, script_for(path, scripts, program))
-        if entry and _production(path):
+        if not attrs.get("decorators") or not _production(path):
+            continue
+        entry = _decorator_entry(node, attrs, script_for(path, scripts, program), route_path)
+        if entry:
             yield entry
 
 
@@ -274,20 +352,23 @@ def _go_entries(
 
 
 def declared_entries(
-    graph: Any, read: LineReader, program: str = "", scripts: Mapping[str, str] | None = None
+    graph: Any, read: LineReader, program: str = "", scripts: Mapping[str, str] | None = None,
+    *, repo_root: Path | str | None = None,
 ) -> list[Entry]:
     """Every declared command, tool and route, plus a Python library's public API.
 
     *scripts* maps each console script to its entry module's package path, so a
     command is named after the script that reaches it; *program* is the fallback.
+    A checkout root also lets the FastAPI resolver follow cross-file router mounts.
     """
     by_file = _symbols_by_file(graph)
-    inits = sorted(p for p in file_paths(graph) if _production(p))
+    paths = sorted(p for p in file_paths(graph) if _production(p))
+    route_path = _route_path_reader(paths, read, Path(repo_root) if repo_root else None)
     out: dict[str, Entry] = {}
     for entry in (
-        *_decorated_entries(graph, program, scripts or {}),
+        *_decorated_entries(graph, program, scripts or {}, route_path),
         *_go_entries(by_file, graph, read, program),
-        *_python_public_api(inits, by_file, read),
+        *_python_public_api(paths, by_file, read),
     ):
         out.setdefault(entry.node, entry)
     return sorted(out.values(), key=lambda e: e.node)
