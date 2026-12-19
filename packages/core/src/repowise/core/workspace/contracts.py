@@ -120,7 +120,17 @@ CONTRACTS_FILENAME = "contracts.json"
 # wrapper call with no URL (#7008); links qualified data consumers to a unique
 # bare table (#6793), reads a WITH name as no table (#6552) and refuses a JS
 # local a loop or catch binds again (#6556).
-CONTRACTS_VERSION = 19
+# Version 20 publishes Maven modules as code contracts (#7536), detects sibling
+# CMake dependencies (#7392) and reads manual package dependencies (#7377);
+# serves OpenAPI 3 routes under the servers URL path (#7542), reads allOf
+# objects and ignores value bounds (#7544) and binds an operation to the method
+# its operationId names (#7547); reads calls through thin JS wrappers (#7548),
+# ``base + '/' + id`` and a URL in parentheses (#7551) and
+# ``'/profiles/' + username`` (#7559) as route segments, and a public host as
+# the workspace repo whose routes its calls hit (#7549); ignores Python client
+# names inside other receivers (#7363) and reads explicit methods on aiohttp
+# route decorators (#7366).
+CONTRACTS_VERSION = 20
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
