@@ -101,10 +101,10 @@ def clear_cache() -> None:
 
 
 def global_config_path() -> Path:
-    """``$REPOWISE_CONFIG_DIR/provider_config.json``, else ``~/.repowise/``."""
-    config_dir = os.environ.get("REPOWISE_CONFIG_DIR", "")
-    base = Path(config_dir) if config_dir else Path.home() / ".repowise"
-    return base / GLOBAL_CONFIG_FILENAME
+    """``provider_config.json`` in :func:`~repowise.core.repo_config.global_config_dir`."""
+    from repowise.core.repo_config import global_config_dir
+
+    return global_config_dir() / GLOBAL_CONFIG_FILENAME
 
 
 def _parse_json(path: Path) -> dict[str, Any]:
