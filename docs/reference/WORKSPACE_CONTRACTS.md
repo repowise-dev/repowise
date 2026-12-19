@@ -101,7 +101,7 @@ A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}
 
 A Spring base path prefixes every route of its module, so `@PostMapping("/users")` under `context-path: /uaa` is `POST /uaa/users`.
 
-Test, example, docs, vendored, generated and build-output files are skipped. Files at the workspace root are read too. A name two files place in different repos is left unmapped rather than guessed. To override or fill a gap, add the host or base token to `service_bases`, which always wins.
+Test, example, docs, vendored, generated and build-output files are skipped. Files at the workspace root are read too. A name two files place in different repos is left unmapped rather than guessed. To override or fill a gap, add the host or base token to `service_bases`, which always wins. A call on a member of a required `module.exports = { ... }` module that reads one environment variable (`billingUrl: process.env.BILLING_URL`) has that variable as its base token: `BILLING_URL`, not `billingUrl`.
 
 A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway's repo to the service. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
 
