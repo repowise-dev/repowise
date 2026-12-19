@@ -102,6 +102,10 @@ class ProfileRun:
     #: monotonic clock: V8 profiles only, whose processes and worker threads on
     #: one machine share that clock. Empty for other formats and after a merge.
     timeline: tuple[tuple[tuple[int, ...], float, float], ...] = ()
+    #: Speedscope profiles (several may share a process) and the longest
+    #: declared span in this run's unit, known only if every profile is timed.
+    profile_count: int | None = None
+    longest_profile_span: float | None = None
 
 
 class StackTally:

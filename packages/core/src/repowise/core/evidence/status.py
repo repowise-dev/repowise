@@ -11,6 +11,13 @@ from repowise.core.analysis.health.coverage.freshness import coverage_freshness
 from repowise.core.utc import as_utc
 
 
+def profile_timing(run: Any) -> dict[str, int | float | None]:
+    """Timing metadata shared by a parsed ProfileRun and its stored EvidenceRun."""
+    if run is None or run.profile_count is None:
+        return {}
+    return {"profile_count": run.profile_count, "longest_profile_span": run.longest_profile_span}
+
+
 def run_share(total: float | None, value: float | None) -> float | None:
     """*value*'s share of a run's *total*, rounded; ``None`` when either is unknown."""
     if total is None or value is None or total <= 0:
