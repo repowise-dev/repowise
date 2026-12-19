@@ -74,8 +74,13 @@ def _normalize_scope(scope: str | None) -> str | None:
     return normalized if normalized and normalized != "." else None
 
 
-def _hash_answer_identity(question: str, normalized_scope: str | None) -> str:
-    """Versioned answer-cache identity for one normalized question and scope."""
+def _hash_answer_identity(
+    question: str, normalized_scope: str | None, identifiers: tuple[str, ...] = ()
+) -> str:
+    """Versioned answer-cache identity for one normalized question, scope and names.
+
+    Without *identifiers* the identity is the one a call without them always had.
+    """
     normalized_question = " ".join(question.lower().strip().split())
     # JSON preserves the distinction between null and every possible scope
     # string (including a literal "<unscoped>") without a sentinel collision.
@@ -83,6 +88,9 @@ def _hash_answer_identity(question: str, normalized_scope: str | None) -> str:
     # caller who may read fewer has an identity of its own.
     visibility = _state.caller_visibility()
     parts = ["v2", normalized_question, normalized_scope]
+    if identifiers:
+        # The names rank as a set of words, so their order and case are not identity.
+        parts.append(sorted({name.lower() for name in identifiers}))
     identity = _json.dumps(
         parts if visibility is None else [*parts, visibility],
         ensure_ascii=False,

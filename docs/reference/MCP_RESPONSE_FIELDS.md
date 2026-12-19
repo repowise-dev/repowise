@@ -104,7 +104,7 @@ A value outside a closed vocabulary is dropped, so the response is the one you w
 | `get_dead_code` | `kind`, `tier`, `min_confidence` | Top-level list |
 | `get_context`, `get_risk`, `get_change_risk`, `get_overview` | `include` | Top-level list |
 | `search_codebase` | `kind`, `mode`, `pattern` when `query` is also given, `limit` over 20 | Top-level list |
-| `get_answer` | `include` | `_meta.ignored_arguments` list |
+| `get_answer` | `include`, `identifiers` (past 12 names or over 100 characters: `{"argument": "identifiers", "dropped": N, "takes": "..."}`) | `_meta.ignored_arguments` list |
 | `get_health` | `refactoring_*`, `performance_*`, `scope`, `counts` | Top-level map, e.g. `{"counts": "code-shape"}` |
 
 An entry may add `requires` (`get_risk` `tests` and `blast` need `changed_files`), `superseded_by` or `clamped_to`. An unknown `search_codebase` `mode` runs as `auto`. A misspelled `get_health` `only` key lands in `unknown_only_keys`, and a value meant for the other control (`scope="code_shape"`) adds `ignored_arguments_hint`.
