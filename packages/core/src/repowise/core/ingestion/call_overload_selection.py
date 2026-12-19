@@ -70,8 +70,14 @@ _JAVA_WIDENING: dict[str, tuple[str, ...]] = {
 
 
 _JAVA_BOXES = {
-    "boolean": "Boolean", "byte": "Byte", "short": "Short", "char": "Character",
-    "int": "Integer", "long": "Long", "float": "Float", "double": "Double",
+    "boolean": "Boolean",
+    "byte": "Byte",
+    "short": "Short",
+    "char": "Character",
+    "int": "Integer",
+    "long": "Long",
+    "float": "Float",
+    "double": "Double",
 }
 
 
@@ -153,10 +159,18 @@ def _unjudged_literal_fit(
 
 # JDK functional interfaces: (parameter count, whether the function returns a value).
 _JAVA_FUNCTIONAL_SHAPES = {
-    "Runnable": (0, False), "Callable": (0, True), "Supplier": (0, True),
-    "Consumer": (1, False), "Function": (1, True), "Predicate": (1, True),
-    "UnaryOperator": (1, True), "BiConsumer": (2, False), "BiFunction": (2, True),
-    "BiPredicate": (2, True), "BinaryOperator": (2, True), "Comparator": (2, True),
+    "Runnable": (0, False),
+    "Callable": (0, True),
+    "Supplier": (0, True),
+    "Consumer": (1, False),
+    "Function": (1, True),
+    "Predicate": (1, True),
+    "UnaryOperator": (1, True),
+    "BiConsumer": (2, False),
+    "BiFunction": (2, True),
+    "BiPredicate": (2, True),
+    "BinaryOperator": (2, True),
+    "Comparator": (2, True),
 }
 
 
@@ -194,11 +208,38 @@ def _may_take_lambda(parameter: str, repo_types: Mapping[str, bool]) -> bool:
 
 # Parameter types no lambda converts to: primitives and the JDK classes a
 # parameter commonly names.
-_NO_LAMBDA_TARGETS = _JAVA_PRIMITIVES | _JAVA_FINAL_PARAMETERS | frozenset(
-    {"Object", "", "Class", "Enum", "Record", "Number", "Void", "Thread", "Throwable",
-     "Exception", "RuntimeException", "Error", "StringBuilder", "StringBuffer", "Optional",
-     "ArrayList", "LinkedList", "HashMap", "LinkedHashMap", "TreeMap", "HashSet",
-     "LinkedHashSet", "TreeSet", "ArrayDeque", "CompletableFuture"}
+_NO_LAMBDA_TARGETS = (
+    _JAVA_PRIMITIVES
+    | _JAVA_FINAL_PARAMETERS
+    | frozenset(
+        {
+            "Object",
+            "",
+            "Class",
+            "Enum",
+            "Record",
+            "Number",
+            "Void",
+            "Thread",
+            "Throwable",
+            "Exception",
+            "RuntimeException",
+            "Error",
+            "StringBuilder",
+            "StringBuffer",
+            "Optional",
+            "ArrayList",
+            "LinkedList",
+            "HashMap",
+            "LinkedHashMap",
+            "TreeMap",
+            "HashSet",
+            "LinkedHashSet",
+            "TreeSet",
+            "ArrayDeque",
+            "CompletableFuture",
+        }
+    )
 )
 
 
@@ -212,9 +253,23 @@ _JAVA_OWN_SUPERTYPE = {
 
 # JDK types a parameter commonly names; a String or a box reaches only its supertypes among them.
 _JAVA_KNOWN_TYPES = _NO_LAMBDA_TARGETS | frozenset(
-    {"CharSequence", "Collection", "List", "Set", "Map", "Iterable", "Iterator", "Queue",
-     "Deque", "Stream", "SortedSet", "SortedMap", "NavigableSet", "NavigableMap",
-     *_JAVA_FUNCTIONAL_SHAPES}
+    {
+        "CharSequence",
+        "Collection",
+        "List",
+        "Set",
+        "Map",
+        "Iterable",
+        "Iterator",
+        "Queue",
+        "Deque",
+        "Stream",
+        "SortedSet",
+        "SortedMap",
+        "NavigableSet",
+        "NavigableMap",
+        *_JAVA_FUNCTIONAL_SHAPES,
+    }
 )
 
 
@@ -305,11 +360,7 @@ def _needs_java_type_parameters(
     """Whether any candidate Java member parameter might collide with known or repo types."""
     if language != "java":
         return False
-    return any(
-        p in repo_types or p in _JAVA_KNOWN_TYPES
-        for _, params in typed
-        for p in params
-    )
+    return any(p in repo_types or p in _JAVA_KNOWN_TYPES for _, params in typed for p in params)
 
 
 def _closest_fit(
@@ -361,8 +412,22 @@ _APEX_CONVERSIONS = {
 
 # Builtin types no repository class can extend or implement.
 _APEX_VALUE_TYPES = frozenset(
-    {"blob", "boolean", "date", "datetime", "decimal", "double", "id", "integer", "list",
-     "long", "map", "set", "string", "time"}
+    {
+        "blob",
+        "boolean",
+        "date",
+        "datetime",
+        "decimal",
+        "double",
+        "id",
+        "integer",
+        "list",
+        "long",
+        "map",
+        "set",
+        "string",
+        "time",
+    }
 )
 
 
@@ -414,13 +479,18 @@ def _exact_kotlin_fit(
     """
     if not _untyped_agree(members, argument_types, False):
         return None
-    typed = [(index, argument.rstrip("?")) for index, argument in enumerate(argument_types) if argument]
+    typed = [
+        (index, argument.rstrip("?")) for index, argument in enumerate(argument_types) if argument
+    ]
     if any(argument == "Any" for _, argument in typed):
         return None
     exact = [
         member
         for member, parameters in members
-        if all(index < len(parameters) and parameters[index].rstrip("?") == argument for index, argument in typed)
+        if all(
+            index < len(parameters) and parameters[index].rstrip("?") == argument
+            for index, argument in typed
+        )
     ]
     return exact[0] if len(exact) == 1 else None
 
@@ -488,7 +558,9 @@ def _java_method_refusing(symbol: Symbol | None, argument_count: int | None) -> 
     """Whether *symbol* is a Java method whose parameters cannot take *argument_count*."""
     if symbol is None or argument_count is None:
         return False
-    return symbol.language == "java" and symbol.kind == "method" and not _takes(symbol, argument_count)
+    return (
+        symbol.language == "java" and symbol.kind == "method" and not _takes(symbol, argument_count)
+    )
 
 
 def _kotlin_function_refusing(symbol: Symbol | None, argument_count: int | None) -> bool:
@@ -581,23 +653,69 @@ def _takes(symbol: Symbol, argument_count: int) -> bool:
 # C# types no lambda, and no repository class or interface, converts to: the
 # keyword types and the framework structs a signature most often spells.
 _CSHARP_CLOSED_TYPES = frozenset(
-    {"bool", "byte", "sbyte", "char", "decimal", "double", "float", "int", "uint", "long",
-     "ulong", "short", "ushort", "nint", "nuint", "string", "TimeSpan", "DateTime",
-     "DateTimeOffset", "Guid", "CancellationToken"}
+    {
+        "bool",
+        "byte",
+        "sbyte",
+        "char",
+        "decimal",
+        "double",
+        "float",
+        "int",
+        "uint",
+        "long",
+        "ulong",
+        "short",
+        "ushort",
+        "nint",
+        "nuint",
+        "string",
+        "TimeSpan",
+        "DateTime",
+        "DateTimeOffset",
+        "Guid",
+        "CancellationToken",
+    }
 )
 
 # Framework collection types: none converts to a closed type.
 _CSHARP_COLLECTIONS = frozenset(
-    {"IEnumerable", "ICollection", "IList", "IDictionary", "IReadOnlyCollection", "IReadOnlyList",
-     "IReadOnlyDictionary", "ISet", "List", "Dictionary", "HashSet", "Queue", "Stack"}
+    {
+        "IEnumerable",
+        "ICollection",
+        "IList",
+        "IDictionary",
+        "IReadOnlyCollection",
+        "IReadOnlyList",
+        "IReadOnlyDictionary",
+        "ISet",
+        "List",
+        "Dictionary",
+        "HashSet",
+        "Queue",
+        "Stack",
+    }
 )
 
 # The closed types a value of each C# builtin reaches: itself, and its implicit
 # numeric conversions. An unsuffixed integer constant reaches every numeric
 # type, which its value may fit.
 _CSHARP_NUMERIC = frozenset(
-    {"sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "nint", "nuint",
-     "float", "double", "decimal"}
+    {
+        "sbyte",
+        "byte",
+        "short",
+        "ushort",
+        "int",
+        "uint",
+        "long",
+        "ulong",
+        "nint",
+        "nuint",
+        "float",
+        "double",
+        "decimal",
+    }
 )
 _CSHARP_BUILTIN_REACH: dict[str, frozenset[str]] = {
     name: frozenset({name, *wider.split()})
@@ -668,7 +786,11 @@ def _csharp_refuses_async(parameter: str, head: str) -> bool:
 
     ``async void`` converts to an ``Action``; any other delegate must return a task.
     """
-    return head in _CSHARP_DELEGATES and head != "Action" and not _csharp_may_return_task(parameter, head)
+    return (
+        head in _CSHARP_DELEGATES
+        and head != "Action"
+        and not _csharp_may_return_task(parameter, head)
+    )
 
 
 def _csharp_may_return_task(parameter: str, head: str) -> bool:
@@ -742,7 +864,9 @@ def _csharp_better(mine: list[_Conversion], theirs: list[_Conversion]) -> bool:
     pairs = list(zip(mine, theirs, strict=True))
     if any((a is None or b is None) and ta != tb for (ta, a), (tb, b) in pairs):
         return False
-    return all(a or not b for (_, a), (_, b) in pairs) and any(a and not b for (_, a), (_, b) in pairs)
+    return all(a or not b for (_, a), (_, b) in pairs) and any(
+        a and not b for (_, a), (_, b) in pairs
+    )
 
 
 def _csharp_framework_reach(
@@ -758,7 +882,11 @@ def _csharp_framework_reach(
             return head in _CSHARP_BUILTIN_REACH[written]
         if head in _CSHARP_COLLECTIONS:
             return (written, head) == ("string", "IEnumerable")
-    if head in _CSHARP_CLOSED_TYPES and written in _CSHARP_COLLECTIONS and shape_of(written) is None:
+    if (
+        head in _CSHARP_CLOSED_TYPES
+        and written in _CSHARP_COLLECTIONS
+        and shape_of(written) is None
+    ):
         return False
     return None
 
@@ -873,9 +1001,7 @@ class OverloadSelectionMixin:
 
             for sym in overloads:
                 representatives[sym.id] = rep
-                admitted = signature_parameter_range(
-                    sym.signature or "", sym.language
-                )
+                admitted = signature_parameter_range(sym.signature or "", sym.language)
                 if admitted is None:
                     self._unranged_overload_sets.add(rep)
                 else:
@@ -1125,7 +1251,12 @@ class OverloadSelectionMixin:
             for fragment in fragments
             if (ctor := self._file_methods.get(fragment, {}).get((callee.name, callee.name)))
             for member in self._overload_members.get(self._overload_rep.get(ctor, ctor))
-            or [(ctor, signature_parameter_range(self._symbols_by_id[ctor].signature or "", "csharp"))]
+            or [
+                (
+                    ctor,
+                    signature_parameter_range(self._symbols_by_id[ctor].signature or "", "csharp"),
+                )
+            ]
         ]
         found = self._deciding_members(members, call.argument_count, call.argument_types)
         return found[0] if len(found) == 1 else None
@@ -1155,7 +1286,9 @@ class OverloadSelectionMixin:
         if not _java_method_refusing(callee, call.argument_count):
             return resolved
         assert callee is not None
-        target = None if callee.name == callee.parent_name else self._inherited_taker(resolved, call)
+        target = (
+            None if callee.name == callee.parent_name else self._inherited_taker(resolved, call)
+        )
         return None if target in (None, resolved.caller_id) else replace(resolved, callee_id=target)
 
     def _inherited_taker(self, resolved: ResolvedCall, call: CallSite) -> str | None:
@@ -1241,7 +1374,9 @@ class OverloadSelectionMixin:
         """
         if rep in self._unranged_overload_sets:
             return []
-        return self._deciding_members(self._overload_members.get(rep, ()), argument_count, argument_types)
+        return self._deciding_members(
+            self._overload_members.get(rep, ()), argument_count, argument_types
+        )
 
     def _deciding_members(
         self,
@@ -1296,9 +1431,7 @@ class OverloadSelectionMixin:
                 if _needs_java_type_parameters(language, typed, repo_types)
                 else None
             )
-            closest = _closest_fit(
-                typed, argument_types, expanded, repo_types, type_params
-            )
+            closest = _closest_fit(typed, argument_types, expanded, repo_types, type_params)
         return found if closest is None else [closest]
 
     def _member_type_parameters(self, members: list[str]) -> dict[str, frozenset[str]]:
@@ -1369,7 +1502,9 @@ class OverloadSelectionMixin:
         exact = [
             member
             for member, found in parameters.items()
-            if found[:1] and found[0].split()[:1] == ["this"] and erased_type(found[0]) == receiver_type
+            if found[:1]
+            and found[0].split()[:1] == ["this"]
+            and erased_type(found[0]) == receiver_type
         ]
         return exact or members
 
@@ -1475,10 +1610,53 @@ class OverloadSelectionMixin:
         caller_id = call.caller_symbol_id or ""
         literals = call.argument_types or (None,) * len(names)
         types = tuple(
-            literal or (self._argument_type(file_path, caller_id, name) if name else None)
+            literal
+            or (self._argument_expr_type(file_path, caller_id, call.line, name) if name else None)
             for literal, name in zip(literals, names, strict=True)
         )
         return replace(call, argument_types=types if any(types) else None)
+
+    def _argument_expr_type(
+        self, file_path: str, caller_id: str, line: int, name: str
+    ) -> str | None:
+        """The declared type of an argument expression: bare name, this.field, or call."""
+        if name.startswith("call:"):
+            call_head, target, count_s = name.rsplit(":", 2)
+            receiver = call_head.removeprefix("call:")
+            probe = CallSite(
+                target_name=target,
+                receiver_name=receiver or None,
+                caller_symbol_id=caller_id,
+                line=line,
+                argument_count=int(count_s),
+            )
+            probe = self._typed_arguments(file_path, probe)
+            resolved = self._resolve_one(file_path, probe)
+            if resolved is None or "global" in resolved.origin:
+                return None
+            narrowed = self._narrow_overload(self._redirect_to_definition(resolved), probe)
+            callee_id = narrowed.callee_id if narrowed else resolved.callee_id
+            type_id = self._returned_type_id(
+                callee_id, awaited=False, argument_count=probe.argument_count
+            )
+            if type_id is None:
+                return None
+            return erased_type(bare_type_name(type_id))
+        if name.startswith("this."):
+            field_name = name[5:]
+            language = self._language_of(file_path) or ""
+            found = self._field_type(
+                file_path, caller_id, language, field_name, builtin_local=False
+            )
+            if found is None or found[0] is None:
+                return None
+            type_name = found[0]
+            if "::" in type_name:
+                if language == "java":
+                    return erased_type(bare_type_name(type_name))
+                return None
+            return erased_type(external_type_name(type_name) or type_name)
+        return self._argument_type(file_path, caller_id, name)
 
     def _cpp_va_list_names(self, file_path: str, caller_id: str) -> frozenset[str]:
         """The names *caller_id* declares ``va_list``, parameters included (``va_list ap, aq;``).
@@ -1565,7 +1743,11 @@ class OverloadSelectionMixin:
                 return None
         if type_name is None and language == "csharp":
             return self._csharp_delegate_argument(file_path, caller_id, name)
-        if type_name is None or "::" in type_name:
+        if type_name is None:
+            return None
+        if "::" in type_name:
+            if language == "java":
+                return erased_type(bare_type_name(type_name))
             return None
         return erased_type(external_type_name(type_name) or type_name)
 
@@ -1587,7 +1769,9 @@ class OverloadSelectionMixin:
             head = erased_type(parameter)
             if head in _CSHARP_BUILTIN_REACH:
                 # A lambda parameter of the same name may shadow it, and its type is unread.
-                return None if name in self._bound_names_in(file_path, caller_id, "csharp") else head
+                return (
+                    None if name in self._bound_names_in(file_path, caller_id, "csharp") else head
+                )
             if head not in _CSHARP_LAMBDA_PARAMETERS:
                 return None
             return f"{head}`{parameter_type_arity(parameter)}"

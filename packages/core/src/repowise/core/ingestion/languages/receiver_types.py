@@ -875,9 +875,7 @@ _PASCAL_INVOKABLE = (
         r"(?<![\w.])property\s+(?P<name>[a-z_]\w*)\s*:\s*(?:\w+\.)*"
         r"(?:tnotifyevent|tthreadmethod|tproc(?:edure)?|tfunc)\b(?!\.)"
     ),
-    re.compile(
-        r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"
-    ),
+    re.compile(r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"),
 )
 _INVOKABLE_SHAPES = {
     "kotlin": _KT_INVOKABLE,
@@ -1334,7 +1332,9 @@ def _in_type_body(cleaned: str, type_header: re.Pattern[str]) -> Callable[[int],
 
 
 # Only complete, single-line strings mask parentheses; unmatched regex quotes do not.
-_TS_PARENTHESIS = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|[()]''')
+_TS_PARENTHESIS = re.compile(
+    r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|[()]"""
+)
 _TS_TYPE_HEADER = re.compile(
     r"(?:\binterface\s+[A-Za-z_$][\w$]*|\btype\s+[A-Za-z_$][\w$]*[^=]*=|(?:<|\bas)\s*$)"
 )
@@ -1372,7 +1372,7 @@ def _inside_ts_type(cleaned: str) -> Callable[[int], bool]:
         index = bisect_left(paren_offsets, offset) - 1
         parentheses = paren_depths[index] if index >= 0 else 0
         if char == "{":
-            segment = cleaned[segment_start : offset]
+            segment = cleaned[segment_start:offset]
             annotation = _TS_ANNOTATION_HEADER.search(segment)
             # Only a parameter separator can make a line-start name an annotation.
             is_type = bool(_TS_TYPE_HEADER.search(segment)) or (
@@ -1521,9 +1521,7 @@ def _reads_type(match: re.Match[str], cleaned: str, named_traits: dict[str, bool
         if trait not in named_traits:
             named_traits[trait] = _rust_file_names_trait(cleaned, trait)
         return named_traits[trait]
-    return not (
-        match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type"))
-    )
+    return not (match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type")))
 
 
 def _rust_file_names_trait(cleaned: str, trait: str) -> bool:
@@ -1663,11 +1661,16 @@ _CPP_CALL_ASSIGNMENT = re.compile(
     r"\s*(?:\.|->)\s*|(?:[A-Za-z_]\w*\s*::\s*)+)?(?P<target>[A-Za-z_]\w*)\s*\("
 )
 
+_JAVA_CALL_ASSIGNMENT = re.compile(
+    rf"(?<![\w.])(?:final\s+)?var\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*{_CALL_HEAD}"
+)
+
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpp": _CPP_CALL_ASSIGNMENT,
     "csharp": _CS_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
+    "java": _JAVA_CALL_ASSIGNMENT,
     "kotlin": _KT_CALL_ASSIGNMENT,
     "python": _PY_CALL_ASSIGNMENT,
     "rust": _RUST_CALL_ASSIGNMENT,
@@ -1685,10 +1688,11 @@ _LANGUAGE_STATEMENT_ENDS = {
     "python": frozenset("\n"),
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
+    "java": frozenset(";"),
     "csharp": frozenset(";"),
     "rust": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "csharp", "rust"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "csharp", "java", "rust"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
@@ -2030,8 +2034,7 @@ def scan_destructurings(text: str, language: str) -> tuple[Destructuring, ...]:
         Destructuring(
             bisect_right(starts, match.start()),
             tuple(
-                None if name == "_" else name
-                for name in re.split(r"\s*,\s*", match.group("names"))
+                None if name == "_" else name for name in re.split(r"\s*,\s*", match.group("names"))
             ),
             match.group("source"),
         )
