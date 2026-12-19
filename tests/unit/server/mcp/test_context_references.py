@@ -2842,6 +2842,25 @@ async def test_a_keyword_argument_line_is_not_a_definition(session, repo_id, tmp
 
 
 @pytest.mark.asyncio
+async def test_a_braceless_else_call_is_not_a_definition(session, repo_id, tmp_path):
+    """``else backend_of(x);`` and ``export default backend_of(x);`` call the
+    function; the keyword in front is not a return type."""
+    node = await _seed(session, repo_id, tmp_path)
+    _write_outside(
+        tmp_path,
+        {
+            "web/route.js": "if (ready) go();\nelse backend_of(x);\n",
+            "web/entry.js": "export default backend_of(cfg);\n",
+        },
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert "an unscanned file names it: web/entry.js, web/route.js" in out["reasons"]
+
+
+@pytest.mark.asyncio
 async def test_the_unscanned_check_reads_a_bounded_number_of_files(
     session, repo_id, tmp_path, monkeypatch
 ):

@@ -1775,7 +1775,7 @@ def _defines_own(lines: list[str], name: str) -> bool:
         rf"(?:(?:async\s+)?(?:def|fn|func|function|sub)\s+(?:\([^)]*\)\s*)?{esc}\s*[(<]"
         rf"|(?:class|interface|enum|struct|trait|protocol|record|object|type)\s+{esc}\b"
         rf"|(?:const|let|var|val)\s+{esc}\b"
-        rf"|(?!(?:return|if|while|for|new|throw|yield|await|case)\b)[\w<>\[\].?]+\s+{esc}"
+        rf"|(?!(?:return|if|while|for|new|throw|yield|await|case|else|default|do|typeof|delete)\b)[\w<>\[\].?]+\s+{esc}"
         rf"\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?[{{;])"
     )
     assign = re.compile(rf"^\s*{esc}\s*(?::[^=]+)?=(?!=)")
