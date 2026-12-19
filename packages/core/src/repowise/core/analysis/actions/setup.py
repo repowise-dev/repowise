@@ -46,6 +46,10 @@ NAMED_FILES = 10
 #: The ``action_states`` id that records the person's answer to the pass.
 SETUP_STATE_ID = "setup"
 
+#: The ``action_states`` id that records a declined offer to seed decisions
+#: (``repowise next --dismiss decisions``), read by the agent files and get_why.
+DECISIONS_SEED_STATE_ID = "decisions_seed"
+
 
 @dataclass(frozen=True, slots=True)
 class FoundFile:
@@ -450,6 +454,7 @@ def step_fields(step: OnboardingStep) -> dict[str, Any]:
 __all__ = [
     "AGENT_CALLS_UNLOCK",
     "CONNECT_COMMAND",
+    "DECISIONS_SEED_STATE_ID",
     "LADDER_RUNGS",
     "LEGACY_RUNGS_DONE",
     "NAMED_FILES",

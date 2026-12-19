@@ -489,6 +489,20 @@ async def test_a_window_of_excluded_records_does_not_hide_one_in_force(
     assert data.decisions == []
 
 
+async def test_a_declined_seed_offer_is_read_only_while_none_is_in_force(session, repo, tmp_path):
+    from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
+
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is False
+    await dismiss_decisions_seed(session, repo.id)
+    await session.commit()
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is True
+
+    # With a decision in force there is no offer to decline, so nothing is read.
+    await _add_decision(session, repo.id, "Use JWT")
+    await session.commit()
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is False
+
+
 async def test_fetch_active_decisions_only(session, repo, tmp_path, pin_everything):
     await _add_decision(session, repo.id, "Use JWT", status="active")
     await _add_decision(session, repo.id, "Old choice", status="deprecated")

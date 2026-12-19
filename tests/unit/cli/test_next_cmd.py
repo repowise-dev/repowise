@@ -493,6 +493,38 @@ def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_pat
     assert stored["dismissed"] is True
 
 
+def test_dismiss_decisions_records_the_decline_and_refreshes_the_agent_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli import editor_setup
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.persistence.crud.analysis.setup_facts import decisions_seed_declined
+
+    repo_path = (tmp_path / "repo").resolve()
+    repo_path.mkdir()
+    asyncio.run(_build_index(repo_path))
+    refreshed: list[Path] = []
+    monkeypatch.setattr(editor_setup, "refresh_agent_files", lambda p, _c: refreshed.append(p))
+
+    async def declined() -> bool:
+        async with repo_index_session(repo_path) as (session, repo_id):
+            return await decisions_seed_declined(session, repo_id)
+
+    assert asyncio.run(declined()) is False
+    result = _run(str(repo_path), "--dismiss", "decisions")
+    assert result.exit_code == 0 and "--undismiss decisions" in result.output
+    assert asyncio.run(declined()) is True
+    # The agent files carry the offer, so they change now, not at the next update.
+    assert refreshed == [repo_path]
+
+    result = _run(str(repo_path), "--undismiss", "decisions", "--format", "json")
+    assert json.loads(result.stdout) == {
+        "repo": str(repo_path),
+        "decisions_seed": {"dismissed": False},
+    }
+    assert asyncio.run(declined()) is False
+
+
 def test_dismiss_without_an_index_says_so(tmp_path: Path) -> None:
     result = _run(str(tmp_path), "--dismiss", "setup")
     assert result.exit_code == 0 and "No readable index" in result.output

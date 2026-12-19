@@ -129,7 +129,7 @@ sections after it stores a run.
 |---------|---------|--------|-----|
 | Header | always | Date and commit, then the call-first line. A `Scope:` line only when the index lacks a model, has essential Git history only, or has a model upgrade pending | — |
 | `how_to_work` | on | Static: one line per moment (rename, edit, finish), distill, settings, the record-a-decision command. A speed-work line only while a stored run ranks a function | 7 lines |
-| `decisions` | on | Whether accepted decisions govern files (folded into the edit line), then the pinned ones by title. With none in force (mode `full`), one line asking the agent to offer the user a `repowise decision discover` pass once setup is finished | 5 pins, 80 chars each |
+| `decisions` | on | Whether accepted decisions govern files (folded into the edit line), then the pinned ones by title. With none in force (mode `full`), one line asking the agent to offer the user a `repowise decision discover` pass once setup is finished, until they decline it (`repowise next --dismiss decisions`) | 5 pins, 80 chars each |
 | `architecture` | off | Lead sentence of the `repo_overview` wiki page | 1 sentence |
 | `key_modules` | off | `module_page` pages by PageRank desc | Top 6 |
 | `entry_points` | off | The curated `kg_project_meta` list, else `is_entry_point` nodes ranked on execution-start evidence | Top 6 |

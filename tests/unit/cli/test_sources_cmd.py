@@ -266,11 +266,11 @@ def test_update_syncs_a_configured_source(installed, root, monkeypatch, capsys) 
 
 
 def test_a_stored_evidence_run_refreshes_the_agent_files(installed, root, monkeypatch) -> None:
-    from repowise.cli.commands import evidence_cmd
+    from repowise.cli import editor_setup
 
     refreshed: list[Path] = []
     monkeypatch.setattr(
-        evidence_cmd, "_refresh_agent_files", lambda path, _n: refreshed.append(path)
+        editor_setup, "refresh_agent_files", lambda path, _n: refreshed.append(path)
     )
 
     assert _sync(root)[0] == 0  # not configured: nothing stored, nothing refreshed

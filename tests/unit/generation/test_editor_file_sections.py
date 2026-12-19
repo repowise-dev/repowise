@@ -386,8 +386,8 @@ def test_agents_md_tool_table_lists_only_the_listed_tools():
 _BLOCK_BUDGET_CHARS = 1_320
 #: Each pinned decision is one line a person chose to pay for.
 _PIN_LINE_BUDGET_CHARS = 160
-#: The seed offer, about 42 tokens, read only while no decision is in force.
-_SEED_LINE_BUDGET_CHARS = 180
+#: The seed offer, about 50 tokens, read only while no decision is in force.
+_SEED_LINE_BUDGET_CHARS = 220
 _SEED = "No decisions are in force yet."
 
 _KEYLESS = {
@@ -472,6 +472,8 @@ def test_with_none_in_force_the_agent_offers_the_discovery_pass_once(gen, sectio
     assert "offer the user once" in lines[0]
     assert "After setup is finished, between tasks" in lines[0]
     assert "`repowise decision discover`" in lines[0]
+    # A no is remembered, so the next session does not ask again.
+    assert "`repowise next --dismiss decisions`" in lines[0]
     assert len(lines[0]) <= _SEED_LINE_BUDGET_CHARS
 
 
@@ -485,6 +487,7 @@ def test_the_seed_offer_goes_once_a_decision_is_in_force(gen):
 def test_the_seed_offer_needs_full_mode_and_the_decisions_section(gen):
     none = {"decisions": [], "decisions_in_force": False}
     assert _SEED not in gen.render(_full_data(record_decisions=False, **none))
+    assert _SEED not in gen.render(_full_data(seed_declined=True, **none))
     no_section = DEFAULT_SECTIONS - {"decisions"}
     assert _SEED not in gen.render(_full_data(sections=no_section, **none))
 
