@@ -545,6 +545,13 @@ def cap_entries(doc: EvidenceDocument) -> tuple[EvidenceDocument, int]:
 JOIN_VERSION = 1
 
 
+def _profile_key_parts(timing: Mapping[str, int | float | None] | None) -> tuple[str, ...]:
+    """Distinguish identical stacks with different spans, keeping single-profile keys stable."""
+    if timing and (timing.get("profile_count") or 0) > 1:
+        return (f"profile_timing={json.dumps(timing, sort_keys=True)}",)
+    return ()
+
+
 def run_key(
     text: str,
     provenance: RunProvenance,
@@ -561,10 +568,6 @@ def run_key(
     join read, joins it afresh), and the directory its test paths were read
     from (:func:`rebase_test_entries`)."""
     digest = hashlib.blake2b(digest_size=16)
-    # Identical stacks can come from different profile spans. Keep single-profile keys stable.
-    if profile_timing and (profile_timing.get("profile_count") or 0) > 1:
-        digest.update(json.dumps(profile_timing, sort_keys=True).encode())
-        digest.update(b"\0")
     for part in (
         kind,
         str(index_commit),
@@ -580,6 +583,7 @@ def run_key(
         *(() if provenance.workload_command is None else (f"command={provenance.workload_command}",)),
         # Only test paths are read from it (rebase_test_entries), so other kinds keep their key.
         *((f"report_dir={report_dir}",) if report_dir and kind == "test_timing" else ()),
+        *_profile_key_parts(profile_timing),
         text,
     ):
         digest.update(part.encode("utf-8", "replace"))
