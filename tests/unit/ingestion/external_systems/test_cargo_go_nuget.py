@@ -83,6 +83,35 @@ replace github.com/internal/lib => ./internal/lib
     assert records == []
 
 
+def test_go_parses_trailing_comments_and_indirect_notes(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module github.com/example/app
+
+require (
+    github.com/a/one v1.0.0
+    github.com/a/two v1.2.3 // pinned: v1.3 breaks the parser
+    github.com/a/three v1.0.0//no-space comment
+    github.com/a/four v2.0.0 // indirect; needed for tests
+)
+
+require github.com/a/five v0.9.0 // pinned (see #123)
+""",
+    )
+    records = go.parse(p, tmp_path)
+    by_name = {r.name: r for r in records}
+    assert by_name["github.com/a/two"].version == "v1.2.3"
+    assert by_name["github.com/a/two"].is_dev_dep is False
+    assert by_name["github.com/a/three"].version == "v1.0.0"
+    assert by_name["github.com/a/three"].is_dev_dep is False
+    assert by_name["github.com/a/four"].version == "v2.0.0"
+    assert by_name["github.com/a/four"].is_dev_dep is True
+    assert by_name["github.com/a/five"].version == "v0.9.0"
+    assert by_name["github.com/a/five"].is_dev_dep is False
+
+
 def test_nuget_parses_package_references(tmp_path):
     p = _write(
         tmp_path,
