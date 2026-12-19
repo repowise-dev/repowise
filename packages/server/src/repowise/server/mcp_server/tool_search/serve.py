@@ -58,7 +58,7 @@ _UNSERVED_ROW_KEYS: dict[str | None, tuple[str, ...]] = {
 }
 
 # A unique exact hit's body served inline, when the whole body is this short.
-# get_symbol on that hit is the usual next call; a longer body keeps it.
+# Reading that hit's range is the usual next step; a longer body keeps it.
 _UNIQUE_BODY_LINES = 20
 
 

@@ -269,7 +269,7 @@ async def _resolve_skeleton(
         )
     if hidden > 0:
         result_data["skeleton"]["more"] = (
-            f"{len(shown)} of {listed} symbols, highest PageRank first; the other "
+            f"{len(shown)} of {listed} symbols, by PageRank then file order; the other "
             f'{hidden} sit in the elided ranges. include=["skeleton+"] lists every signature.'
         )
     if fold := _FOLD_RE.search(result.text):
@@ -282,9 +282,11 @@ async def _resolve_skeleton(
 def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
     """The symbols a default skeleton renders, and how many it could list.
 
-    At most ``SKELETON_MAX_SYMBOLS``: the focus symbol first, then PageRank,
-    ties (no graph rank) in file order. Rows ``build_skeleton`` would drop
-    (synthetic module nodes, bounds past the end) are not counted.
+    At most ``SKELETON_MAX_SYMBOLS`` picks: the focus symbol first, then
+    PageRank, ties (no graph rank) in file order. A container holding a pick
+    is shown too, so a method never renders without its class line. Rows
+    ``build_skeleton`` would drop (synthetic module nodes, bounds past the
+    end) are not counted.
     """
     listable = [
         s
@@ -294,4 +296,11 @@ def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
     if len(listable) <= SKELETON_MAX_SYMBOLS:
         return symbols, len(listable)
     ranked = sorted(listable, key=lambda s: (not s.focus, -s.importance, s.start_line))
-    return ranked[:SKELETON_MAX_SYMBOLS], len(listable)
+    picked = ranked[:SKELETON_MAX_SYMBOLS]
+    holders = [
+        s
+        for s in listable
+        if s not in picked
+        and any(s.start_line < p.start_line and p.end_line <= s.end_line for p in picked)
+    ]
+    return picked + holders, len(listable)

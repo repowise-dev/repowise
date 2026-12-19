@@ -449,3 +449,22 @@ async def test_a_skeleton_at_the_cap_is_not_counted(setup_mcp, session, tmp_path
     ]["skeleton"]
     assert "more" not in sk
     assert all(f"def fn_{n:02d}():" in sk["text"] for n in range(count))
+
+
+def test_a_capped_pick_inside_a_class_brings_its_class_line():
+    from repowise.core.distill.skeleton import SkeletonSymbol
+    from repowise.server.mcp_server.tool_context.skeleton import SKELETON_MAX_SYMBOLS, _top_symbols
+
+    cls = SkeletonSymbol(name="Store", kind="class", start_line=1, end_line=200)
+    methods = [
+        SkeletonSymbol(
+            name=f"m{n}", kind="method", start_line=2 + 3 * n, end_line=3 + 3 * n, importance=n + 1.0
+        )
+        for n in range(SKELETON_MAX_SYMBOLS + 3)
+    ]
+    shown, listed = _top_symbols([cls, *methods], 300)
+
+    assert listed == SKELETON_MAX_SYMBOLS + 4
+    assert cls in shown  # unranked, but it holds the picks
+    assert len(shown) == SKELETON_MAX_SYMBOLS + 1
+    assert methods[0] not in shown and methods[-1] in shown

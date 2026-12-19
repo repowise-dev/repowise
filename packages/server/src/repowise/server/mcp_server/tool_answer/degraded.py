@@ -452,11 +452,8 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
         repository,
         exclude_spec,
     )
+    at = withheld_range(cut, hint_id) if hint_id else None
     return (
         f"{cut['name']} was served through line {cut['lines'][1]}; read "
-        + (
-            f"{withheld_range(cut, hint_id)} for the withheld body."
-            if hint_id
-            else f"{cut['continuation']} for the rest of it."
-        )
+        + (f"{at} for the withheld body." if at else f"{cut['continuation']} for the rest of it.")
     )
