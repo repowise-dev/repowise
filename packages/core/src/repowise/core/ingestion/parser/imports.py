@@ -6,7 +6,14 @@ What each statement yields is the language's ``LanguageConfig.import_extractor``
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
 from tree_sitter import Node
+
+if TYPE_CHECKING:
+    from ..models import Symbol
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_switch_arm, unwrap_word
@@ -33,11 +40,74 @@ def _python_type_checking_aliases(
     return frozenset()
 
 
+_DOC_ONLY_LANGUAGES = frozenset({"java", "kotlin"})
+_JVM_COMMENT_TYPES = frozenset({"line_comment", "block_comment"})
+_JVM_SKIP_TYPES = frozenset(
+    {"import_declaration", "import", "package_declaration", "package_header"}
+)
+_JVM_IDENT_TYPES = frozenset({"identifier", "type_identifier", "simple_identifier"})
+_WORD_RE = re.compile(r"\b[A-Za-z_]\w*\b")
+
+
+def _root_node(node: Node) -> Node:
+    while node.parent is not None:
+        node = node.parent
+    return node
+
+
+def _is_wildcard_import(imp: Import) -> bool:
+    if "*" in imp.imported_names:
+        return True
+    raw = imp.raw_statement.rstrip("; \t\r\n")
+    return raw.endswith(".*") or imp.module_path.endswith(".*")
+
+
+def _mark_doc_only_imports(
+    imports: list[Import],
+    root: Node,
+    src: str,
+    symbols: Iterable[Symbol] | None = None,
+) -> None:
+    """Flag Java/Kotlin imports whose local names appear only in comments."""
+    candidates = [imp for imp in imports if imp.local_names and not _is_wildcard_import(imp)]
+    if not candidates:
+        return
+
+    code_idents: set[str] = set()
+    comment_idents: set[str] = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        kind = node.type
+        if kind in _JVM_COMMENT_TYPES:
+            comment_idents.update(_WORD_RE.findall(node_text(node, src)))
+        elif kind in _JVM_SKIP_TYPES:
+            continue
+        elif kind in _JVM_IDENT_TYPES:
+            code_idents.add(node_text(node, src))
+        else:
+            stack.extend(node.children)
+
+    if symbols:
+        # Kotlin multi-annotation recovery blanks annotations out of ``src``
+        # and restores them onto ``Symbol.decorators``.
+        for sym in symbols:
+            for dec in sym.decorators:
+                code_idents.update(_WORD_RE.findall(dec))
+
+    for imp in candidates:
+        names = imp.local_names
+        if all(name not in code_idents and name in comment_idents for name in names):
+            imp.doc_only = True
+
+
 def _extract_imports(
     matches: list[dict],
     config: LanguageConfig,
     file_info: FileInfo,
     src: str,
+    *,
+    symbols: Iterable[Symbol] | None = None,
 ) -> list[Import]:
     language = file_info.language
     rules = config.import_extractor
@@ -48,6 +118,7 @@ def _extract_imports(
     seen_own: set[str] = set()
     # Python: names module-level code mentions at load, read once per file.
     load_names: list[frozenset[str]] = []
+    first_stmt_node: Node | None = None
     type_checking_aliases = _python_type_checking_aliases(matches, language, src)
 
     for capture_dict in matches:
@@ -58,6 +129,8 @@ def _extract_imports(
             continue
 
         stmt_node = stmt_nodes[0]
+        if first_stmt_node is None:
+            first_stmt_node = stmt_node
         # A Tcl switch arm parses as a command named by its pattern.
         if language == "tcl" and is_tcl_switch_arm(stmt_node):
             continue
@@ -111,6 +184,8 @@ def _extract_imports(
 
     if rules.finalize is not None:
         imports = rules.finalize(imports)
+    if language in _DOC_ONLY_LANGUAGES and imports and first_stmt_node is not None:
+        _mark_doc_only_imports(imports, _root_node(first_stmt_node), src, symbols=symbols)
     return imports
 
 

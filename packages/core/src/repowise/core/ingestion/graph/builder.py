@@ -88,6 +88,10 @@ def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
             data[key] = True
         else:
             data.pop(key, None)
+    if bool(data.get("doc_only")) and imp.doc_only:
+        data["doc_only"] = True
+    else:
+        data.pop("doc_only", None)
 
 
 class GraphBuilder(
@@ -855,6 +859,8 @@ class GraphBuilder(
             edge_attrs["guarded"] = True
         if imp.module_form:
             edge_attrs["module_form"] = True
+        if imp.doc_only:
+            edge_attrs["doc_only"] = True
         # ``external:`` targets are excluded before the
         # directory test, not after: an external node id has no
         # directory, and a single-segment one such as

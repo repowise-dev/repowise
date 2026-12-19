@@ -321,3 +321,363 @@ def test_type_only_import_edges_suppress_break_cycle():
     assert build_file_scc_index(g) == {}
     assert _detect(g, "a.ts") == []
     assert _detect(g, "b.ts") == []
+
+
+def _build_graph_from_sources(tmp_path, files: dict[str, str], language: str) -> nx.DiGraph:
+    from datetime import datetime
+
+    from repowise.core.ingestion.graph import GraphBuilder
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import ASTParser
+
+    builder, parser = GraphBuilder(repo_path=tmp_path), ASTParser()
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        info = FileInfo(
+            path=rel,
+            abs_path=str(path),
+            language=language,
+            size_bytes=len(text),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        builder.add_file(parser.parse_file(info, text.encode()))
+    return builder.build()
+
+
+def test_java_javadoc_only_import_is_preferred_for_cut(tmp_path):
+    doc_only = "src/main/java/org/a/AllowEmptyStrings.java"
+    real_user = "src/main/java/org/b/OpenmrsObjectSaveHandler.java"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            doc_only: (
+                "package org.a;\n"
+                "import org.b.OpenmrsObjectSaveHandler;\n"
+                "/** See {@link OpenmrsObjectSaveHandler} and @see OpenmrsObjectSaveHandler */\n"
+                "public @interface AllowEmptyStrings {}\n"
+            ),
+            real_user: (
+                "package org.b;\n"
+                "import org.a.AllowEmptyStrings;\n"
+                "public class OpenmrsObjectSaveHandler {\n"
+                "    @AllowEmptyStrings\n"
+                "    private String name;\n"
+                "}\n"
+            ),
+        },
+        "java",
+    )
+    out = _detect_lang(graph, doc_only, "java")
+    assert len(out) == 1
+    assert out[0].plan["cycle"] == [doc_only, real_user]
+    assert out[0].plan["cut_edges"] == [{"from": doc_only, "to": real_user}]
+
+
+def test_kotlin_kdoc_only_import_is_preferred_for_cut(tmp_path):
+    doc_only = "src/main/kotlin/org/a/DocOnly.kt"
+    real_user = "src/main/kotlin/org/b/RealUser.kt"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            doc_only: (
+                "package org.a\n"
+                "import org.b.RealUser\n"
+                "/** See [RealUser] */\n"
+                "annotation class DocOnly\n"
+            ),
+            real_user: (
+                "package org.b\n"
+                "import org.a.DocOnly\n"
+                "@DocOnly\n"
+                "class RealUser {\n"
+                "    val value: Int = 1\n"
+                "}\n"
+            ),
+        },
+        "kotlin",
+    )
+    out = _detect_lang(graph, doc_only, "kotlin")
+    assert len(out) == 1
+    assert out[0].plan["cycle"] == [doc_only, real_user]
+    assert out[0].plan["cut_edges"] == [{"from": doc_only, "to": real_user}]
+
+
+def test_java_extends_edge_is_never_cut(tmp_path):
+    base = "src/main/java/org/a/Base.java"
+    child = "src/main/java/org/b/Child.java"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            base: (
+                "package org.a;\n"
+                "import org.b.Child;\n"
+                "public class Base {\n"
+                "    public Child create() { return new Child(); }\n"
+                "}\n"
+            ),
+            child: (
+                "package org.b;\n"
+                "import org.a.Base;\n"
+                "public class Child extends Base {}\n"
+            ),
+        },
+        "java",
+    )
+    out = _detect_lang(graph, base, "java")
+    assert len(out) == 1
+    assert out[0].plan["cut_edges"] == [{"from": base, "to": child}]
+
+
+def test_kotlin_extends_edge_is_never_cut(tmp_path):
+    base = "src/main/kotlin/org/a/Base.kt"
+    child = "src/main/kotlin/org/b/Child.kt"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            base: (
+                "package org.a\n"
+                "import org.b.Child\n"
+                "open class Base {\n"
+                "    fun create(): Child = Child()\n"
+                "}\n"
+            ),
+            child: (
+                "package org.b\n"
+                "import org.a.Base\n"
+                "class Child : Base()\n"
+            ),
+        },
+        "kotlin",
+    )
+    out = _detect_lang(graph, base, "kotlin")
+    assert len(out) == 1
+    assert out[0].plan["cut_edges"] == [{"from": base, "to": child}]
+
+
+def test_apex_extends_edge_is_never_cut(tmp_path):
+    from datetime import datetime
+
+    from repowise.core.ingestion.graph import GraphBuilder
+    from repowise.core.ingestion.models import (
+        FileInfo,
+        HeritageRelation,
+        ParsedFile,
+        Symbol,
+        TypeReference,
+    )
+
+    base = "force-app/main/default/classes/CRLP_Batch_Base_NonSkew.cls"
+    child = "force-app/main/default/classes/CRLP_Contact_BATCH.cls"
+
+    def make_info(rel: str) -> FileInfo:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        return FileInfo(
+            path=rel,
+            abs_path=str(path),
+            language="apex",
+            size_bytes=0,
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+
+    builder = GraphBuilder(repo_path=tmp_path)
+    builder.add_file(
+        ParsedFile(
+            file_info=make_info(base),
+            symbols=[
+                Symbol(
+                    id=f"{base}::CRLP_Batch_Base_NonSkew",
+                    name="CRLP_Batch_Base_NonSkew",
+                    qualified_name="CRLP_Batch_Base_NonSkew",
+                    kind="class",
+                    signature="public virtual class CRLP_Batch_Base_NonSkew",
+                    start_line=1,
+                    end_line=10,
+                    docstring=None,
+                    visibility="public",
+                    language="apex",
+                )
+            ],
+            imports=[],
+            exports=[],
+            type_refs=[
+                TypeReference(
+                    type_name="CRLP_Contact_BATCH",
+                    line=5,
+                    origin="composite_literal",
+                )
+            ],
+        )
+    )
+    builder.add_file(
+        ParsedFile(
+            file_info=make_info(child),
+            symbols=[
+                Symbol(
+                    id=f"{child}::CRLP_Contact_BATCH",
+                    name="CRLP_Contact_BATCH",
+                    qualified_name="CRLP_Contact_BATCH",
+                    kind="class",
+                    signature="public class CRLP_Contact_BATCH extends CRLP_Batch_Base_NonSkew",
+                    start_line=1,
+                    end_line=5,
+                    docstring=None,
+                    visibility="public",
+                    language="apex",
+                )
+            ],
+            imports=[],
+            exports=[],
+            heritage=[
+                HeritageRelation(
+                    child_name="CRLP_Contact_BATCH",
+                    parent_name="CRLP_Batch_Base_NonSkew",
+                    kind="extends",
+                    line=1,
+                )
+            ],
+            type_refs=[
+                TypeReference(
+                    type_name="CRLP_Batch_Base_NonSkew",
+                    line=1,
+                    origin="extends",
+                )
+            ],
+        )
+    )
+    graph = builder.build()
+    out = _detect_lang(graph, base, "apex")
+    assert len(out) == 1
+    assert out[0].plan["cut_edges"] == [{"from": base, "to": child}]
+
+
+def test_cycle_with_only_extends_edges_emits_no_plan(tmp_path):
+    first = "src/main/kotlin/org/a/First.kt"
+    second = "src/main/kotlin/org/b/Second.kt"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            first: (
+                "package org.a\n"
+                "import org.b.BaseB\n"
+                "open class BaseA\n"
+                "class ChildA : BaseB()\n"
+            ),
+            second: (
+                "package org.b\n"
+                "import org.a.BaseA\n"
+                "open class BaseB\n"
+                "class ChildB : BaseA()\n"
+            ),
+        },
+        "kotlin",
+    )
+    assert _detect_lang(graph, first, "kotlin") == []
+
+
+def test_java_javadoc_only_import_is_preferred_even_when_lex_larger(tmp_path):
+    real_user = "src/main/java/org/a/RealUser.java"
+    doc_only = "src/main/java/org/z/DocOnly.java"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            real_user: (
+                "package org.a;\n"
+                "import org.z.DocOnly;\n"
+                "public class RealUser {\n"
+                "    private DocOnly field;\n"
+                "}\n"
+            ),
+            doc_only: (
+                "package org.z;\n"
+                "import org.a.RealUser;\n"
+                "/** @see RealUser */\n"
+                "public class DocOnly {}\n"
+            ),
+        },
+        "java",
+    )
+    out = _detect_lang(graph, real_user, "java")
+    assert len(out) == 1
+    assert out[0].plan["cut_edges"] == [{"from": doc_only, "to": real_user}]
+
+
+def test_java_mixed_doc_and_code_import_to_same_file_is_not_doc_only(tmp_path):
+    a_path = "src/main/java/org/a/Alpha.java"
+    b_path = "src/main/java/org/b/Beta.java"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            a_path: (
+                "package org.a;\n"
+                "import org.b.Beta;\n"
+                "import org.b.Beta.DocHelper;\n"
+                "/** {@link DocHelper} */\n"
+                "public class Alpha {\n"
+                "    private Beta beta;\n"
+                "}\n"
+            ),
+            b_path: (
+                "package org.b;\n"
+                "import org.a.Alpha;\n"
+                "/** {@link Alpha} */\n"
+                "public class Beta {\n"
+                "    public static class DocHelper {}\n"
+                "}\n"
+            ),
+        },
+        "java",
+    )
+    assert not graph[a_path][b_path].get("doc_only")
+    assert graph[b_path][a_path].get("doc_only") is True
+    out = _detect_lang(graph, a_path, "java")
+    assert len(out) == 1
+    assert out[0].plan["cut_edges"] == [{"from": b_path, "to": a_path}]
+
+
+def test_three_file_cycle_with_extends_subcycle_emits_no_plan(tmp_path):
+    a_path = "src/main/kotlin/org/a/First.kt"
+    b_path = "src/main/kotlin/org/b/Second.kt"
+    c_path = "src/main/kotlin/org/c/Third.kt"
+    graph = _build_graph_from_sources(
+        tmp_path,
+        {
+            a_path: (
+                "package org.a\n"
+                "import org.b.BaseB\n"
+                "open class BaseA\n"
+                "class ChildA : BaseB()\n"
+            ),
+            b_path: (
+                "package org.b\n"
+                "import org.a.BaseA\n"
+                "import org.c.Third\n"
+                "open class BaseB {\n"
+                "    fun use(): Third = Third()\n"
+                "}\n"
+                "class ChildB : BaseA()\n"
+            ),
+            c_path: (
+                "package org.c\n"
+                "import org.b.BaseB\n"
+                "class Third {\n"
+                "    fun back(): BaseB = BaseB()\n"
+                "}\n"
+            ),
+        },
+        "kotlin",
+    )
+    assert _detect_lang(graph, a_path, "kotlin") == []

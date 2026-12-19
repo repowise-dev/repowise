@@ -1157,6 +1157,7 @@ def _add_or_merge_type_use_edge(
         # are genuinely import-linked however the earlier references were found.
         if widens_scope:
             data.pop("no_scope_widening", None)
+        data.pop("doc_only", None)
         withdraw_declaration_hint(data)
         return
     attrs: dict[str, Any] = {
