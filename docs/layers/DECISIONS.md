@@ -205,6 +205,16 @@ An accepted decision has a currency, derived from the code on every read:
   it, so settling a decision clears `needs_review` at once.
 - Sticky review: a dismissed record is kept as a tombstone, so re-indexing
   never proposes it again.
+- Background retention: every `init` and `update` retires mined background
+  records (from PR bodies, commits, code comments and sessions) that say
+  nothing past their title: no decision text, or a decision that only
+  repeats the title (a commit subject prefix aside), with no rationale,
+  context, consequences or alternatives. Such a record that restates another from the
+  same commit folds into it, or is dismissed when that one is in force. It calls no
+  model, and never touches a record in force, pinned, reviewed, flagged as a
+  bundle, or written by a person or an agent. Retired records are tombstones
+  signed `repowise (rule)` with the reason:
+  `repowise decision candidates --state dismissed --format json` lists them.
 - Supersession: `repowise decision deprecate ID --superseded-by ID2` records
   the successor. Lineage comes only from that and from commit reversals.
   Repowise does not infer it from text similarity
