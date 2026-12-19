@@ -13,6 +13,16 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
   on a stereotype class, which synthesize a constructor over the
   ``final`` (RAC) or all (AAC) declared fields.
 - **``@Bean`` factories** — Java and Kotlin signatures.
+- **Bean methods**: a ``framework_binds`` edge, ``hint_source="spring_bean"``, from the
+  constructor (from the class, for a field) to the ``@Bean`` method Spring injects at a
+  qualified injection point, as :mod:`repowise.core.ingestion.spring_beans` chooses it. A
+  repository with an ``ImportBeanDefinitionRegistrar``, an ``ImportSelector``, a
+  ``BeanDefinitionRegistryPostProcessor``, or a Kotlin file that names a stereotype, ``@Bean``
+  or a qualifier, also in a comment or a string, gets none of these edges, and a
+  constructor or a bean method that starts on the line of another of its name gets none.
+  A file whose Spring annotations are all written with a space or a comment after ``@``,
+  which Java allows, is not read, nor is an annotation of the repository declared so: a
+  bean declared there is hidden, and the bean method given may be wrong.
 - **Spring Data repositories** — any interface extending
   ``CrudRepository`` / ``JpaRepository`` / ``MongoRepository`` /
   friends becomes an entry point (the impl is generated at runtime).
@@ -33,11 +43,14 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...analysis.dead_code.decorator_rules import _decorator_bases
+from ...analysis.dead_code.meta_annotations import MetaAnnotations
 from ...symbol_spans import symbol_at
+from .. import spring_beans
 from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
 from ..symbol_identity import module_symbol_id
-from ..type_names import strip_type_arguments
+from ..type_names import bare_type_name, strip_type_arguments
 from .base import (
     DetectionContext,
     FrameworkHandler,
@@ -48,21 +61,13 @@ from .base import (
     read_text,
     source_text,
 )
+from .scan_cache import scans_of
 
 if TYPE_CHECKING:
     import networkx as nx
 
 
-_SPRING_BEAN_ANNOT = (
-    "@Component",
-    "@Service",
-    "@Repository",
-    "@Controller",
-    "@RestController",
-    "@Configuration",
-    "@ControllerAdvice",
-    "@RestControllerAdvice",
-)
+_SPRING_BEAN_ANNOT = tuple(f"@{name}" for name in spring_beans.COMPONENTS)
 _SPRING_INJECT_FIELD_RE = re.compile(
     r"@(?:Autowired|Inject|Resource)\s+(?:private|protected|public|final|\s)*\s*([A-Z][\w<>,\s.]*?)\s+\w+\s*[;=]"
 )
@@ -508,6 +513,140 @@ def _add_spring_edges(
     return count
 
 
+# Beans the repository registers outside its Java declarations, with names that are not read.
+_REGISTRARS = frozenset(
+    {
+        "ImportBeanDefinitionRegistrar",
+        "ImportSelector",
+        "DeferredImportSelector",
+        "BeanDefinitionRegistryPostProcessor",
+    }
+)
+
+
+def _repository_annotations(texts: dict[str, str]) -> dict[str, tuple[frozenset[str], ...]]:
+    # Per file, the bare names of the repository's own annotations that carry a stereotype of @Component,
+    # and of those that carry @Qualifier, as the file can mean them: a qualified name where it writes it.
+    source = {p: t.encode("utf-8", "replace") for p, t in texts.items()}
+
+    def carrying(wanted: frozenset[str]) -> dict[str, frozenset[str]]:
+        def carries(blobs: list[str], seen: frozenset[str]) -> bool:
+            # Spring's scan reads no annotation that is not retained at run time.
+            known = (bare_type_name(b) in wanted or b in seen for b in _decorator_bases(blobs))
+            return "RUNTIME" in " ".join(blobs) and any(known)
+
+        meta = MetaAnnotations(source, carries)
+        return {
+            p: frozenset(
+                bare_type_name(n) for n in meta.visible_in(p) if "." not in n or f"@{n}" in text
+            )
+            for p, text in texts.items()
+        }
+
+    stereotypes = carrying(spring_beans.WITH_COMPONENT)
+    qualifiers = carrying(spring_beans.QUALIFIERS)
+    return {p: (stereotypes[p], qualifiers[p]) for p in texts}
+
+
+def _one_at(symbols: list[Any], line: int) -> Any:
+    # A symbol holds lines and no column, so of two that start on one line neither is chosen.
+    found = symbol_at(symbols, line)
+    starts = [s.start_line for s in symbols]
+    return found if found is not None and starts.count(found.start_line) == 1 else None
+
+
+def _bind(
+    graph: nx.DiGraph,
+    parsed_files: dict[str, Any],
+    path: str,
+    point: spring_beans.Point,
+    bean_path: str,
+    bean: spring_beans.Declaration,
+) -> int:
+    own = [s for s in parsed_files[path].symbols if s.name == point.cls]
+    source = _one_at([s for s in own if s.kind in ("class", "record", "enum")], point.line)
+    # A constructor's parameter binds from the constructor, so a call of it reaches the bean method.
+    if point.constructor is not None and source is not None:
+        source = _one_at([s for s in own if s.kind == "method"], point.constructor)
+    methods = [
+        s for s in parsed_files[bean_path].symbols if s.kind == "method" and s.name == bean.method
+    ]
+    target = _one_at(methods, bean.line)
+    if source is None or target is None:
+        return 0
+    return add_symbol_edge(graph, source.id, target.id, hint_source="spring_bean")
+
+
+def _spring_files(
+    parsed_files: dict[str, Any], ctx: ResolverContext
+) -> tuple[dict[str, Any], dict[str, tuple[frozenset[str], ...]]] | None:
+    texts = {
+        path: source_text(path, parsed, ctx.source_map or {})
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language in ("java", "kotlin")
+    }
+    annotations = _repository_annotations(texts)
+    own = frozenset().union(*(s | q for s, q in annotations.values()))
+    names = "|".join(map(re.escape, spring_beans.ANNOTATIONS | own))
+    gate = re.compile(rf"@(?:[\w.]+\.)?(?:{names})\b")
+    scans = scans_of(ctx)
+    files = {}
+    for path, text in texts.items():
+        if gate.search(text):
+            if parsed_files[path].file_info.language == "kotlin":
+                return None
+            files[path] = scans.lookup(
+                "spring_beans", parsed_files[path], lambda t=text: spring_beans.read(t)
+            )
+    return files, annotations
+
+
+def _carriers(
+    files: dict[str, Any],
+    parsed_files: dict[str, Any],
+    annotations: dict[str, tuple[frozenset[str], ...]],
+) -> tuple[dict[str, list], set[bool]]:
+    # A bean of a test file is in no context of main code. A label that is not known hides any bean.
+    carriers: dict[str, list[tuple[str, spring_beans.Declaration, bool]]] = {}
+    unknown: set[bool] = set()
+    for path, (declarations, _) in files.items():
+        test = parsed_files[path].file_info.is_test
+        for declaration in declarations:
+            labels = spring_beans.labels(declaration, *annotations[path])
+            if labels is None:
+                unknown.add(test)
+            for label in labels or ():
+                carriers.setdefault(label, []).append((path, declaration, test))
+    return carriers, unknown
+
+
+def _add_bean_method_edges(
+    graph: nx.DiGraph, parsed_files: dict[str, Any], ctx: ResolverContext
+) -> int:
+    if any(_extends_any(p, _REGISTRARS) for p in parsed_files.values()):
+        return 0
+    found = _spring_files(parsed_files, ctx)
+    if found is None:
+        return 0
+    files, annotations = found
+    carriers, unknown = _carriers(files, parsed_files, annotations)
+    count = 0
+    for path, (_, points) in files.items():
+        test = parsed_files[path].file_info.is_test
+        if any(t <= test for t in unknown):
+            continue
+        for point in points:
+            candidates = [
+                (p, d, annotations[p][0])
+                for p, d, t in carriers.get(point.qualifier or "", ())
+                if test or not t
+            ]
+            chosen = spring_beans.injected(point, annotations[path][0], candidates)
+            if chosen is not None:
+                count += _bind(graph, parsed_files, path, point, *chosen)
+    return count
+
+
 class _SpringHandler:
     def detect(self, dctx: DetectionContext) -> bool:
         return _has_spring_imports(dctx.parsed_files)
@@ -519,9 +658,9 @@ class _SpringHandler:
         ctx: ResolverContext,
         path_set: set[str],
     ) -> int:
-        return _add_spring_edges(graph, parsed_files, path_set, ctx) + _add_route_handler_edges(
-            graph, parsed_files, ctx
-        )
+        count = _add_spring_edges(graph, parsed_files, path_set, ctx)
+        count += _add_route_handler_edges(graph, parsed_files, ctx)
+        return count + _add_bean_method_edges(graph, parsed_files, ctx)
 
 
 class _JvmAutoconfigHandler:

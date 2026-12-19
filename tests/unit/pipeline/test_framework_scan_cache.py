@@ -158,3 +158,23 @@ def test_scan_cache_from_another_scanner_build_is_ignored(
     _build(tree)
 
     assert sorted(counted["path_strings"]) == cold
+
+
+def test_scan_cache_from_other_grammars_is_ignored(
+    tmp_path: Path, counted: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.ingestion.framework_edges import scan_cache
+
+    tree = tmp_path / "repo"
+    _write(tree, _FILES)
+    _build(tree)
+    cold = sorted(counted["path_strings"])
+    counted["path_strings"].clear()
+    monkeypatch.setattr(scan_cache, "parser_dependency_versions", lambda: "other grammars")
+    scan_cache.scan_fingerprint.cache_clear()
+    try:
+        _build(tree)
+    finally:
+        scan_cache.scan_fingerprint.cache_clear()
+
+    assert sorted(counted["path_strings"]) == cold

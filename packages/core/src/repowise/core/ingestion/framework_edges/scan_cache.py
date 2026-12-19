@@ -8,11 +8,12 @@ so its result is cached under ``(scan, path, content hash)``, the parse
 cache's key. Anything that depends on the rest of the repository (the path
 set, the graph) is applied after the lookup and never cached.
 
-The fingerprint covers the scanner modules' source, the parser schema version
-and the Python version (``ast`` and ``tokenize`` output differs between
-versions). Ceiling: a behavior change in a helper outside those modules needs
-a ``PARSER_SCHEMA_VERSION`` bump. Best-effort like the parse cache: any load
-or save error means a cold scan, and only entries used this run are kept.
+The fingerprint covers the scanner modules' source, the parser schema version,
+the Python version (``ast`` and ``tokenize`` output differs between versions)
+and the parser's grammars, as the parse cache does. Ceiling: a behavior change
+in a helper outside those modules needs a ``PARSER_SCHEMA_VERSION`` bump.
+Best-effort like the parse cache: any load or save error means a cold scan,
+and only entries used this run are kept.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 
+from ..parser.grammars import parser_dependency_versions
+
 log = structlog.get_logger(__name__)
 
 _CACHE_FILENAME = "framework_scan_cache.pkl"
@@ -38,6 +41,10 @@ _SCANNER_SOURCES = (
     _INGESTION_DIR / "framework_edges" / "pytest_edges.py",
     _INGESTION_DIR / "framework_edges" / "alembic_runner.py",
     _INGESTION_DIR / "framework_edges" / "scan_cache.py",
+    _INGESTION_DIR / "spring_beans.py",
+    _INGESTION_DIR / "extractors" / "helpers.py",
+    _INGESTION_DIR / "extractors" / "synthetic_symbols" / "lombok.py",
+    _INGESTION_DIR / "type_names.py",
     _INGESTION_DIR / "languages" / "python_strings.py",
     _INGESTION_DIR / "source_text.py",
     _INGESTION_DIR.parent / "pyparse.py",
@@ -53,6 +60,7 @@ def scan_fingerprint() -> str | None:
         from repowise.core.upgrade.version import PARSER_SCHEMA_VERSION
 
         h = hashlib.sha256(f"{sys.version}|parser-schema:{PARSER_SCHEMA_VERSION}".encode())
+        h.update(f"grammars:{parser_dependency_versions()}".encode())
         for source in _SCANNER_SOURCES:
             h.update(source.name.encode())
             h.update(source.read_bytes())
