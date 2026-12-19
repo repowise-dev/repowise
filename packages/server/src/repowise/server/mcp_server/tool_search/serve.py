@@ -384,7 +384,7 @@ def _grep_hint_for(
         shown = ", ".join(repr(t) for t in idents[:3])
         return (
             f"Query names identifier(s) {shown} but nothing matched. Search "
-            'the identifier alone with mode="symbol", then pipe the hit '
-            "into get_symbol for its body. " + EXHAUSTIVE_SWEEP_HINT
+            'the identifier alone with mode="symbol", then read the hit at '
+            "its path:start-end. " + EXHAUSTIVE_SWEEP_HINT
         )
     return None

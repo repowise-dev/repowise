@@ -23,8 +23,8 @@ search → context → read loop with one tool call that returns:
                                    ``episodes``)
       "more_definitions":  list    only on an answer-by-union (homonym) reply
                                    whose bodies overflowed the char budget:
-                                   {file, name, line, symbol_id, hint} entries
-                                   the agent fetches with get_symbol, not Read
+                                   {file, name, line, symbol_id, hint} entries,
+                                   the hint naming the path:start-end to read
     }
 
 Answer-by-union: when the question names a symbol with N>=2 definitions no

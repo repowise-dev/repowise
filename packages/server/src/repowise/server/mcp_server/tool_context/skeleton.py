@@ -15,6 +15,11 @@ from repowise.server.mcp_server._helpers import no_source_field, serves_no_sourc
 #: Same threshold get_symbol uses to outline a container instead of inlining it.
 _FOCUS_CONTAINER_MAX_CHARS = DEFAULT_RESPONSE_CHARS // 2
 
+#: Symbols a default (smart) skeleton renders, the highest-PageRank first. A
+#: file past it served ~16 KB of signatures that agents then Read anyway; the
+#: rest fold into the elided ranges and ``include=["skeleton+"]`` lists them all.
+SKELETON_MAX_SYMBOLS = 20
+
 #: The elision marker ``build_skeleton`` writes for a folded run of lines.
 _FOLD_RE = re.compile(r"^[ \t]*\.\.\. \d+ lines \((\d+)-(\d+)\)$", re.M)
 
@@ -82,7 +87,7 @@ def _document_outline(source: str, file_path: str) -> dict[str, Any] | None:
         "verified": True,
         "note": (
             "Document over the skeleton budget: its headings with line numbers. "
-            f"Read a section with get_symbol('{file_path}:<start>-<end>')."
+            f"Read a section as {file_path}:<start>-<end>."
         ),
     }
 
@@ -178,11 +183,14 @@ async def _resolve_skeleton(
     focus_ids = set(symbol_id_variants(target)) if is_symbol_target else set()
     source_lines = source.splitlines()
     symbols = []
+    target_span: tuple[int, int] | None = None
     for r in rows:
         check = check_symbol_bounds(r, source)
         if check.approximate:
             continue
         focus = r.symbol_id in focus_ids
+        if focus:
+            target_span = (check.start_line, check.end_line)
         if focus and r.kind not in ("function", "method"):
             # Ceiling: a container body over the get_symbol outline threshold is
             # not inlined; the ranked skeleton shows its methods as signatures.
@@ -199,11 +207,19 @@ async def _resolve_skeleton(
                 focus=focus,
             )
         )
+    # skeleton+ is the explicit ask for every signature, so only smart is capped.
+    shown, listed = (
+        _top_symbols(symbols, len(source_lines)) if mode == "smart" else (symbols, len(symbols))
+    )
+    hidden = listed - len(shown)
     result = build_skeleton(
         source,
-        symbols,
+        shown,
         mode=mode,
         hotspot=bool(result_data.get("hotspot")),
+        # A capped file is a map with line ranges, read by range afterwards; the
+        # body budget would refill the room the cap freed. A focus body stays.
+        **({"token_budget": 0} if hidden > 0 else {}),
     )
     if result.mode == "raw" and (outline := _document_outline(source, file_target)):
         result_data["skeleton"] = outline
@@ -231,10 +247,15 @@ async def _resolve_skeleton(
             )
         else:
             # No row for the symbol passed the bounds check, or it is a container
-            # over the ceiling, so its body is not guaranteed here.
+            # over the ceiling, so its body is not guaranteed here. A located one
+            # is a range to read; an unlocated one still needs the lookup.
+            where = (
+                f"read {file_target}:{target_span[0]}-{target_span[1]}"
+                if target_span
+                else f"call get_symbol('{target}')"
+            )
             result_data["skeleton"]["symbol_hint"] = (
-                f"Skeleton of the file defining '{name}'. For that "
-                f"symbol's full body call get_symbol('{target}')."
+                f"Skeleton of the file defining '{name}'. For that symbol's full body {where}."
             )
     if result.mode == "raw":
         result_data["skeleton"]["note"] = (
@@ -246,8 +267,31 @@ async def _resolve_skeleton(
         result_data["skeleton"]["note"] = (
             f"Skeleton is {round(result.pct_of_full, 1)}% of the full file."
         )
+    if hidden > 0:
+        result_data["skeleton"]["more"] = (
+            f"{len(shown)} of {listed} symbols, highest PageRank first; the other "
+            f'{hidden} sit in the elided ranges. include=["skeleton+"] lists every signature.'
+        )
     if fold := _FOLD_RE.search(result.text):
         result_data["skeleton"]["fold_hint"] = (
-            f"get_symbol('{file_target}:{fold[1]}-{fold[2]}') returns the "
-            f"'({fold[1]}-{fold[2]})' fold; every fold reads the same way."
+            f"Read {file_target}:{fold[1]}-{fold[2]} for the '({fold[1]}-{fold[2]})' fold; "
+            "every fold reads the same way."
         )
+
+
+def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
+    """The symbols a default skeleton renders, and how many it could list.
+
+    At most ``SKELETON_MAX_SYMBOLS``: the focus symbol first, then PageRank,
+    ties (no graph rank) in file order. Rows ``build_skeleton`` would drop
+    (synthetic module nodes, bounds past the end) are not counted.
+    """
+    listable = [
+        s
+        for s in symbols
+        if s.name != "__module__" and s.kind != "module" and 1 <= s.start_line <= total_lines
+    ]
+    if len(listable) <= SKELETON_MAX_SYMBOLS:
+        return symbols, len(listable)
+    ranked = sorted(listable, key=lambda s: (not s.focus, -s.importance, s.start_line))
+    return ranked[:SKELETON_MAX_SYMBOLS], len(listable)

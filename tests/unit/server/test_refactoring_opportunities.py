@@ -814,8 +814,9 @@ async def test_the_detail_hands_back_structured_next_calls(client, app):
             f"{body['items'][0]['opportunity_id']}"
         )
     ).json()
-    tools = {action["tool"] for action in detail["next_actions"]}
-    assert {"get_symbol", "get_risk"} <= tools
+    tools = {action.get("tool") for action in detail["next_actions"]}
+    assert "get_risk" in tools
+    assert any(":" in action.get("read", "") for action in detail["next_actions"])
     assert detail["plans"], "the steps' payloads come back with them"
     assert detail["validation_profiles"], "validation is served, not recomputed"
 

@@ -205,6 +205,24 @@ def _parse_continuation(continuation: str | None) -> tuple[str, int, int] | None
     return path, int(first), int(last)
 
 
+def withheld_range(body: dict, symbol_id: str | None) -> str:
+    """The ``path:first-last`` to read for *symbol_id*, withheld from *body*.
+
+    From the symbol's line to the end of the cut (a symbol that opened above
+    the cut reads from the cut), else the whole ``continuation``.
+    """
+    span = _parse_continuation(body.get("continuation"))
+    if span is None:
+        return str(body.get("continuation") or "")
+    path, lo, hi = span
+    line = next(
+        (s.get("line") for s in body.get("withheld_symbols") or [] if s.get("symbol_id") == symbol_id),
+        None,
+    )
+    first = max(lo, line) if isinstance(line, int) and line <= hi else lo
+    return f"{path}:{first}-{hi}"
+
+
 def _withheld_entry(
     repo_root: Path | None,
     path: str,

@@ -68,6 +68,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     build_homonym_union_bodies,
     union_defers_to_synthesis,
 )
+from repowise.server.mcp_server.tool_answer.withheld import withheld_range
 
 # --- Serve-time size cuts ----------------------------------------------------
 
@@ -266,13 +267,13 @@ def _union_answer_payload(
         if not union_truncated
         else ". At least one body was truncated: see "
              "symbol_bodies[].withheld_symbols for what was not served, "
-             "and call get_symbol with the continuation before relying "
-             "on behaviour you cannot see."
+             "and read its continuation range before relying on behaviour "
+             "you cannot see."
     )
     if more_defs:
         note += (
-            f" {len(more_defs)} more are in more_definitions; call "
-            "get_symbol with the listed id, do NOT Read."
+            f" {len(more_defs)} more are in more_definitions; read each at "
+            "its listed range."
         )
     note += (
         " If the question was about something other than these definitions, "
@@ -908,8 +909,8 @@ async def _graded_payload(
         payload["note"] = (
             "Answer may not cover every relevant site: a cited symbol's body "
             "was truncated and the answer makes an unqualified causal claim. "
-            "Other functions may also participate; call get_symbol for the "
-            "full body or verify against "
+            "Other functions may also participate; read the body's continuation "
+            "range or verify against "
             f"{fallback_targets[0] if fallback_targets else 'the cited source'}."
         )
         if fallback_targets:
@@ -936,9 +937,7 @@ async def _graded_payload(
             "medium because on a symbol lookup the part you cannot see is part of "
             "the answer."
         )
-        payload["next_action_hint"] = (
-            f"call get_symbol id='{cut['continuation']}' for the rest of {cut['name']}"
-        )
+        payload["next_action_hint"] = f"read {cut['continuation']} for the rest of {cut['name']}"
     elif grade.lead_off_top:
         payload["note"] = (
             f"The answer names {grade.lead_off_top} first and not the top retrieval hit "
@@ -976,15 +975,22 @@ async def _attach_withheld_note(
     """Write the note and next action for a withheld symbol the answer depends on.
 
     An enclosing-symbol continuation (see :func:`_is_enclosing_continuation`)
-    is pointed at by its ``continuation``, itself a valid get_symbol id
-    ("path.py:174-221"), rather than reported as not served.
+    is pointed at by its ``continuation`` range ("path.py:174-221"), rather
+    than reported as not served. A withheld symbol is pointed at by the range
+    that holds it (:func:`withheld_range`).
     """
     _implicated = set(withheld_implicated)
     _continuing = [b for b in symbol_bodies if _is_enclosing_continuation(b, _implicated)]
     _continuing_names = {b["name"] for b in _continuing}
     _absent = [n for n in withheld_implicated if n not in _continuing_names]
-    # Only advertise an id get_symbol can answer: the regex scanner can name a
-    # non-symbol, and this id becomes the next action. Names are still reported.
+    # Only advertise a symbol that resolves: the regex scanner can name a
+    # non-symbol, and its range becomes the next action. Names are still reported.
+    _holder = {
+        s["symbol_id"]: b
+        for b in reversed(symbol_bodies)
+        for s in (b.get("withheld_symbols") or [])
+        if s.get("name") in set(_absent)
+    }
     _hint_id = await _first_resolvable_id(
         [
             s["symbol_id"]
@@ -996,15 +1002,15 @@ async def _attach_withheld_note(
         repository,
         exclude_spec,
     )
+    _hint_at = withheld_range(_holder[_hint_id], _hint_id) if _hint_id else None
     _parts = []
     if _absent:
         _parts.append(
             "Part of the code this answer depends on was not served: "
             f"{', '.join(_absent)}."
             + (
-                " Continue in this tool with "
-                f"get_symbol id='{_hint_id}' before relying on the mechanism."
-                if _hint_id
+                f" Read {_hint_at} before relying on the mechanism."
+                if _hint_at
                 else ""
             )
         )
@@ -1018,11 +1024,10 @@ async def _attach_withheld_note(
         )
     payload["note"] = " ".join(_parts)
     payload["next_action_hint"] = (
-        f"call get_symbol id='{_hint_id}' for the withheld body"
-        if _hint_id
+        f"read {_hint_at} for the withheld body"
+        if _hint_at
         else (
-            f"call get_symbol id='{_continuing[0]['continuation']}' for the rest "
-            f"of {_continuing[0]['name']}"
+            f"read {_continuing[0]['continuation']} for the rest of {_continuing[0]['name']}"
             if _continuing
             else "request the withheld body before citing"
         )

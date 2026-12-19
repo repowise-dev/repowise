@@ -144,7 +144,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `answer`, `citations` | The answer, with file and symbol citations. A quoted code block carries its file's line range |
 | `confidence` | `high`, `medium` or `low`: the one trust signal. Cite `high` directly |
 | `retrieval_quality` | With `include=["diagnostics"]`: `high`, `partial` or `weak`, rating retrieval alone |
-| `symbol_bodies` | Live bodies of symbols the answer names. Read before calling `get_symbol` |
+| `symbol_bodies` | Live bodies of symbols the answer names. A cut body's `continuation` is the `path:start-end` still to read |
 | `retrieval` | Evidence rows (one excerpt or summary each, plus key symbols). Shrinks as confidence rises |
 | `candidate_files` | Ranked paths not already in `citations`: up to 3 at `high`, else 5. Navigation, not evidence |
 | `candidates` | With `include=["evidence"]`: the top 5 files as `{path, lines?, defines?}` |
@@ -158,7 +158,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `errors` | When the question asks about production failures (what crashes in production, why a route returns 500, what a function raises) and a stored production error group matches every subject it names: up to 3 `groups` shaped as in [errors](#errors), most users first, their `runs`, and `more` naming `get_health(include=["errors"])`. `note` says how to set the release when a group placed no frame |
 | `submodules_note` | When the question names a git submodule the index skipped: one line naming up to 3 with their URLs |
 | `note`, `next_action_hint` | How the answer was built. On weak retrieval, which `best_guesses` row to start from |
-| `next_actions` | Up to 3 `get_symbol('<id>')` calls for functions the answer names without serving their bodies. With a `flow_path`, the first is `get_symbol('<id>', depth=2)` |
+| `next_actions` | Up to 3 `read <path>:<start>-<end> (<name>)` steps for functions the answer names without serving their bodies, the range checked against the live file. A function the live file cannot place gets `get_symbol('<id>')` instead. With a `flow_path`, the function the question names comes first. A function already in `anchors` is not repeated |
 | `anchors` | Code names the reply writes (in `answer`, `code_rationale` or `best_guesses`) without a line: up to 12 as `{name: "path:start-end"}`, each checked against the live file. A name gets one only when it has exactly one definition in the reply's files, or, written as a call, qualified or capitalised, exactly one production definition in the repo |
 | `call_path`, `call_path_from` | Keyless, when the question asks how a call travels and names a symbol: up to 12 hops as `caller file:call line -> callee file:definition line`, shipped code only. Naming both ends ("how does X reach Y") gives the shortest route, and `call_path_from` says whether one was found |
 
@@ -287,7 +287,7 @@ Components come from [`.repowise/components.yaml`](CONFIG.md#repowisecomponentsy
 
 ### Skeleton
 
-Every signature, the imports, and the bodies of the top symbols. Elisions carry 1-indexed line ranges, and `fold_hint` gives the `get_symbol('<path>:<start>-<end>')` call that reads one. A file with no symbol bounds is served whole (`mode: "raw"`). A long Markdown or reST document is served as its headings (`mode: "outline"`).
+The imports, the signatures of the top 20 symbols by PageRank, and the bodies of the most central ones. Elisions carry 1-indexed line ranges, and `fold_hint` names the `<path>:<start>-<end>` that reads one. A file with more than 20 symbols shows signatures only and adds `more`, the count left in the elided ranges; `include=["skeleton+"]` lists every signature. A file with no symbol bounds is served whole (`mode: "raw"`). A long Markdown or reST document is served as its headings (`mode: "outline"`).
 
 ### doc_drift
 
