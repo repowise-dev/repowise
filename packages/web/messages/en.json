@@ -606,7 +606,7 @@
       "coChangeNoticeLine": "Copied, generated, build and test-helper code no longer counts as production.",
       "coChangeNoticeMore": "What changed",
       "coChangeNoticeLess": "Hide",
-      "coChangeNoticeBody": "Most scores hold. Production scores can rise where copied libraries, generated code, documentation samples, Gradle plugin builds and shared test helpers now read as what they are, so their findings leave health and Fix first. Git-history markers still count in the score and sit beside the findings as context, now in repowise health as well. Your next update re-scores once.",
+      "coChangeNoticeBody": "Most scores hold. Production scores can rise where copied libraries, generated code, documentation samples, Gradle plugin builds and shared test helpers now read as what they are, so their findings leave production health and Fix first. Git-history markers still count in the score and sit beside the findings as context, now in repowise health as well. Your next update re-scores once.",
       "tabs": {
         "findings": "Findings",
         "deadCode": "Dead code",

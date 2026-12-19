@@ -606,7 +606,7 @@
       "coChangeNoticeLine": "复制、生成、构建和测试辅助代码不再计为生产代码。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "大多数分数保持不变。复制的库、生成的代码、文档示例、Gradle 插件构建和共享测试辅助代码现在会被识别为各自的类型，其发现项会离开健康与优先修复，因此生产代码分数可能升高。git 历史标记仍计入分数，并作为上下文显示在发现项旁边，repowise health 现在也是如此。下一次更新会重新评分一次。",
+      "coChangeNoticeBody": "大多数分数保持不变。复制的库、生成的代码、文档示例、Gradle 插件构建和共享测试辅助代码现在会被识别为各自的类型，其发现项会离开生产代码的健康与优先修复，因此生产代码分数可能升高。git 历史标记仍计入分数，并作为上下文显示在发现项旁边，repowise health 现在也是如此。下一次更新会重新评分一次。",
       "tabs": {
         "findings": "发现",
         "deadCode": "死代码",
