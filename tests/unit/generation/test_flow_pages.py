@@ -157,3 +157,21 @@ def test_flow_dependencies_map_each_step_file_to_its_page():
     builder = SimpleNamespace(graph=lambda: g, _parsed_files={})
     deps = _flow_dependencies([], builder)
     assert deps["store/write.py"] == ("flow_page:cli/run.py::run_command",)
+
+
+def test_doc_files_keeps_capitalized_vendor_and_skips_vendored_dirs(tmp_path):
+    from repowise.core.generation.flow_entries import doc_files
+
+    for rel in (
+        "docs/Vendor/guide.md",
+        "docs/vendor/lib/guide.md",
+        "docs/node_modules/pkg/readme.md",
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# Doc\n", encoding="utf-8")
+
+    found = doc_files(tmp_path)
+    assert "docs/Vendor/guide.md" in found
+    assert "docs/vendor/lib/guide.md" not in found
+    assert "docs/node_modules/pkg/readme.md" not in found
