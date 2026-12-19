@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from repowise.core.workspace.breaking_change import (
     SEVERITY_BREAKING,
     SEVERITY_WARNING,
@@ -256,6 +258,25 @@ def test_impact_resolves_service_node_id_from_consumer_service():
     consumer = report.changes[0].impacted_consumers[0]
     assert consumer.node_id == "web::apps/store"
     assert consumer.service == "apps/store"
+
+
+@pytest.mark.parametrize(
+    ("ctype", "functions", "impacted"),
+    [
+        ("code", ["b", "a"], ["a", "b"]),
+        ("code", ["a", None], [None, "a"]),
+        ("http", ["b", "a"], ["b"]),
+    ],
+)
+def test_each_function_of_a_file_that_calls_a_removed_export_is_a_consumer(
+    ctype, functions, impacted
+):
+    cid = f"{ctype}::lib::Client.charge"
+    links = [
+        replace(_link(cid, ctype, c_file="src/Shop.java"), consumer_symbol_id=f) for f in functions
+    ]
+    report = detect_breaking_changes(_store([_provider(cid, ctype)], links), _store())
+    assert [c.symbol_id for c in report.changes[0].impacted_consumers] == impacted
 
 
 def test_report_rollups_count_breaking_and_impact():

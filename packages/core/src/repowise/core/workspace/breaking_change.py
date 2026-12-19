@@ -43,6 +43,7 @@ from repowise.core.workspace.contracts import (
     Contract,
     ContractLink,
     ContractStore,
+    consumer_caller_key,
     normalize_contract_id,
 )
 
@@ -822,14 +823,19 @@ def _resolve_impacted(
 
     Prefers the current links; for a *removed* endpoint there is no current
     provider (hence no current link), so we fall back to the previous links,
-    which still record who used to call it. De-duplicated by consumer node+file.
+    which still record who used to call it. One consumer per node and file, and
+    for a ``code`` link per calling function too.
     """
     links = current_links.get(norm_id) or previous_links.get(norm_id) or []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     consumers: list[ImpactedConsumer] = []
     for lk in links:
         node_id = _node_id(lk.consumer_repo, lk.consumer_service)
-        key = (node_id, lk.consumer_file)
+        key = (
+            node_id,
+            lk.consumer_file,
+            consumer_caller_key(lk.contract_type, lk.consumer_symbol_id),
+        )
         if key in seen:
             continue
         seen.add(key)
@@ -845,7 +851,7 @@ def _resolve_impacted(
                 confidence=lk.confidence,
             )
         )
-    consumers.sort(key=lambda c: (-c.confidence, c.node_id, c.file))
+    consumers.sort(key=lambda c: (-c.confidence, c.node_id, c.file, c.symbol_id or ""))
     return consumers
 
 

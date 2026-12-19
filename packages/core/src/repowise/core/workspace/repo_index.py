@@ -24,6 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.ids import SYMBOL_SEP
+from repowise.core.ingestion.external_calls import CALL_KINDS
+from repowise.core.ingestion.heritage_resolver import heritage_ancestors
+from repowise.core.ingestion.models import HERITAGE_EDGE_TYPES
+from repowise.core.ingestion.symbol_identity import file_of_symbol, outer_scope
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -31,7 +36,12 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from repowise.core.ingestion.external_calls import ExternalCallSite
+
 _log = logging.getLogger("repowise.workspace.repo_index")
+
+#: These interfaces declare no method (their Javadoc), so they hide no overload.
+_MARKER_SUPERTYPES = frozenset({"java.io.Serializable", "java.lang.Cloneable"})
 
 # Node-id prefix ingestion gives an import target it could not resolve inside
 # the repo — a third-party package or a sibling workspace repo.
@@ -106,6 +116,10 @@ class RepoIndex:
         self._by_name: dict[str, list[IndexedSymbol]] = {}
         self._externals: list[ExternalImport] = []
         self._origins: Mapping[str, str] | None = None
+        self._calls: list[ExternalCallSite] | None = None
+        self._supertypes: dict[str, list[str]] = {}
+        self._outside_supertypes: set[str] = set()
+        self._wildcard_files: set[str] = set()
 
     @classmethod
     def from_symbols(
@@ -211,6 +225,67 @@ class RepoIndex:
                 )
             )
 
+    async def load_java_calls(self) -> None:
+        """Read the stored Java calls, and the supertypes of each type.
+
+        The calls stay None where the stored rows are not every call of the current version.
+        """
+        from sqlalchemy import select
+
+        from repowise.core.persistence.crud.external_call_sites import (
+            external_call_sites_complete,
+            list_external_call_sites,
+        )
+        from repowise.core.persistence.models import GraphEdge
+
+        if not await external_call_sites_complete(self._session, self.repo_id):
+            return
+        calls = await list_external_call_sites(self._session, self.repo_id, kinds=CALL_KINDS)
+        edges = await self._session.execute(
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == self.repo_id,
+                GraphEdge.edge_type.in_(sorted(HERITAGE_EDGE_TYPES)),
+            )
+        )
+        self._supertypes = {}
+        for child, parent in edges:
+            self._supertypes.setdefault(child, []).append(parent)
+        # A supertype outside the repo has no edge; its call record names it.
+        outside = await list_external_call_sites(
+            self._session, self.repo_id, kinds=("extends", "import")
+        )
+        self._outside_supertypes = {
+            self._type_of(row.caller_symbol_id, row.line)
+            for row in outside
+            if row.kind == "extends" and row.module not in _MARKER_SUPERTYPES
+        }
+        # An import of a package is on demand; ingestion binds no supertype through it.
+        self._wildcard_files = {
+            row.file_path for row in outside if row.kind == "import" and row.module == row.package
+        }
+        self._calls = calls
+
+    def _type_of(self, symbol_id: str, line: int) -> str:
+        # A member that starts on the line of a class header (a record's canonical
+        # constructor) is the innermost symbol there, and the row names it. Its id
+        # names the nearest type alone (``A.java::Rec::Rec`` in ``A.java::Box::Rec``).
+        # A row of a class in the body of a member is no supertype of the type.
+        symbols = self.symbols_for_file(file_of_symbol(symbol_id))
+        members = ("function", "method")
+        if not any(
+            s.symbol_id == symbol_id and s.kind in members and s.start_line == line for s in symbols
+        ):
+            return symbol_id
+        name = outer_scope(symbol_id).rpartition(SYMBOL_SEP)[2]
+        types = [
+            s.symbol_id
+            for s in symbols
+            if s.kind not in members
+            and s.start_line <= line <= s.end_line
+            and s.symbol_id.rpartition(SYMBOL_SEP)[2] == name
+        ]
+        return types[-1] if types else symbol_id
+
     # -- Public API --------------------------------------------------------
 
     @property
@@ -296,6 +371,23 @@ class RepoIndex:
         """Every ``imports`` edge leaving the repo, with the names it consumes."""
         return self._externals
 
+    def java_calls(self) -> list[ExternalCallSite] | None:
+        """The calls :meth:`load_java_calls` read, or None where they are unknown."""
+        return self._calls
+
+    def ancestors(self, type_id: str) -> set[str]:
+        """*type_id* and each type of the repo it extends or implements, at any distance."""
+        # Each step up leaves a type that has a supertype, so no chain is longer than their number.
+        return heritage_ancestors(
+            type_id, lambda t: self._supertypes.get(t, ()), max_expand_depth=len(self._supertypes)
+        )
+
+    def has_outside_supertype(self, type_id: str) -> bool:
+        """Whether *type_id* may extend or implement a type outside the repo."""
+        return (
+            type_id in self._outside_supertypes or file_of_symbol(type_id) in self._wildcard_files
+        )
+
     def public_symbols(self) -> list[IndexedSymbol]:
         """Symbols ingestion marked public, across the whole repo."""
         return [s for syms in self._by_file.values() for s in syms if s.visibility == "public"]
@@ -338,6 +430,16 @@ class WorkspaceIndex:
                 _log.warning("Could not open the index for '%s'", alias, exc_info=index)
             elif index is not None:
                 self._repos[alias] = index
+
+    async def load_java_calls(self) -> None:
+        """:meth:`RepoIndex.load_java_calls` for each open repo. A repo that fails keeps its calls unknown."""
+        repos = list(self._repos.items())
+        loaded = await asyncio.gather(
+            *(index.load_java_calls() for _alias, index in repos), return_exceptions=True
+        )
+        for (alias, _index), result in zip(repos, loaded, strict=True):
+            if isinstance(result, BaseException):
+                _log.warning("Could not read the Java calls for '%s'", alias, exc_info=result)
 
     async def close(self) -> None:
         repos = list(self._repos.values())

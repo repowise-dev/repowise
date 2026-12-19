@@ -27,6 +27,14 @@ Java files provide names. An import states no module, so a class that two module
 hold gets no consumer, and ``code_ambiguous_export`` counts each of its names,
 not the class. ``docs/reference/WORKSPACE_CONTRACTS.md`` lists the limits.
 
+**A Java call is a consumer too**, at its line, in the method that holds it, or
+the class for code outside a method (``external_call_sites``), where no supertype
+may declare a method of its name: an inherited method, an override, a name of
+``Object`` or ``Enum``, a type with a supertype outside its repo or an on-demand
+import of a package outside it, or a type of a repo whose calls are not stored
+gives none. A supertype that no stored row records, such as a generated
+superclass, is not seen, nor one whose header line goes on after its brace.
+
 **Package identity is the manifest's declared name, and only that.** It is the
 one of this repo's several package notions that can be joined to an
 ``external:<pkg>`` node id, since that id is whatever the importing source
@@ -48,8 +56,9 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.analysis.published_packages import BuildFacts, jvm_published
 from repowise.core.fsutils import repo_relative
 from repowise.core.ids import SYMBOL_SEP
+from repowise.core.ingestion.call_receiver_typing.java import _OBJECT_METHODS
 from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
-from repowise.core.ingestion.symbol_identity import local_symbol_id, outer_scope
+from repowise.core.ingestion.symbol_identity import file_of_symbol, local_symbol_id, outer_scope
 from repowise.core.pyparse import parse_python
 from repowise.core.workspace.maven_dependencies import _declared_reactor_projects
 from repowise.core.workspace.origins import (
@@ -63,6 +72,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from pathlib import Path
 
+    from repowise.core.ingestion.external_calls import ExternalCallSite
     from repowise.core.workspace.repo_index import (
         ExternalImport,
         IndexedSymbol,
@@ -105,6 +115,17 @@ _ECOSYSTEM_LANGUAGE = {"nuget": "csharp"}
 #: Kinds a consumer can import by name.
 _EXPORTABLE_KINDS = frozenset({"function", "method", "class", "interface", "struct", "enum"})
 _JAVA_TYPE_KINDS = frozenset({"class", "interface", "enum"})
+#: The methods of ``java.lang.Enum`` (its Javadoc) and the implicit ``values`` (JLS 8.9.3),
+#: which every enum may hold an overload of.
+_ENUM_METHODS = _OBJECT_METHODS | {
+    "compareTo",
+    "describeConstable",
+    "getDeclaringClass",
+    "name",
+    "ordinal",
+    "valueOf",
+    "values",
+}
 
 
 @dataclass(frozen=True)
@@ -663,6 +684,7 @@ def build_code_surface(
     # -- providers ---------------------------------------------------------
     by_name: dict[str, PublishedPackage] = {}
     by_import: dict[str, PublishedPackage] = {}
+    java_types: dict[str, IndexedSymbol] = {}  # the Java name of a type -> the type
     for package in published:
         index = workspace_index.get(package.repo)
         if index is None:
@@ -689,6 +711,8 @@ def build_code_surface(
                 continue
             seen.add(exported)
             exported_here.add(exported)
+            if package.ecosystem == "maven" and symbol.kind in _JAVA_TYPE_KINDS:
+                java_types[exported] = symbol
             rows.append(
                 Contract(
                     repo=package.repo,
@@ -724,12 +748,18 @@ def build_code_surface(
         rows = surface.by_repo.setdefault(alias, [])
         stats = surface.stats.setdefault(alias, {})
         seen_pairs: set[tuple[str, str, str]] = set()
+        calls = index.java_calls()
+        unknown: set[str] = set()  # files whose calls into a Java package are not stored
         for edge in index.external_import_edges():
             package, names, exports = _reached(edge, by_import, surface.members, java_names)
             if package is None:
                 continue
             if package.repo == alias or exclude(edge.source_file):
                 continue
+            if package.ecosystem == "maven" and (
+                calls is None or not edge.source_file.endswith(".java")
+            ):
+                unknown.add(edge.source_file)
             for name in names:
                 for exported in _consumed_exports(name, exports):
                     key = (package.name, exported, edge.source_file)
@@ -754,6 +784,42 @@ def build_code_surface(
                         )
                     )
         stats["code_consumer_imports"] = len(seen_pairs)
+        if unknown:
+            stats["code_calls_unknown"] = len(unknown)
+        called: set[tuple[str, str, int]] = set()
+        for call in calls or ():
+            found = _called(call, java_names, java_types, workspace_index)
+            if found is None or exclude(call.file_path):
+                continue
+            package, exported = found
+            if not exported:
+                stats["code_unresolved_calls"] = stats.get("code_unresolved_calls", 0) + 1
+                continue
+            if (exported, call.caller_symbol_id, call.line) in called:
+                continue
+            called.add((exported, call.caller_symbol_id, call.line))
+            rows.append(
+                Contract(
+                    repo=alias,
+                    contract_id=contract_id_for(package.name, exported),
+                    contract_type=CODE_CONTRACT_TYPE,
+                    role="consumer",
+                    file_path=call.file_path,
+                    symbol_name=f"{package.name}:{exported}",
+                    confidence=origin_confidence(_ORIGIN),
+                    origin=_ORIGIN,
+                    line=call.line,
+                    # So a link names the function that holds the call.
+                    symbol_id=call.caller_symbol_id,
+                    meta={
+                        "package": package.name,
+                        "ecosystem": package.ecosystem,
+                        EXTRACTION_LAYER_KEY: LAYER_INDEX,
+                    },
+                )
+            )
+        if called:
+            stats["code_consumer_calls"] = len(called)
 
     _log.debug(
         "Code-API surface: %d package(s), %d contract(s)",
@@ -761,6 +827,51 @@ def build_code_surface(
         sum(len(rows) for rows in surface.by_repo.values()),
     )
     return surface
+
+
+def _called(
+    call: ExternalCallSite,
+    java_names: dict[str, tuple[PublishedPackage, set[str]]],
+    java_types: dict[str, IndexedSymbol],
+    workspace_index: WorkspaceIndex,
+) -> tuple[PublishedPackage, str] | None:
+    found = java_names.get(call.module)
+    if found is None:
+        return None
+    package, exports = found
+    if call.kind == "new":
+        # A class with no constructor has the default one, which no index holds.
+        constructor = f"{call.module}.{call.module.rpartition('.')[2]}"
+        return package, constructor if constructor in exports else call.module
+    exported = f"{call.module}.{call.symbol_path}"
+    owner = java_types.get(call.module)
+    index = workspace_index.get(package.repo)
+    if exported not in exports or owner is None or index is None or index.java_calls() is None:
+        return package, ""
+    # A supertype may declare an overload of the name that the call selects.
+    inherited = _ENUM_METHODS if owner.kind == "enum" else _OBJECT_METHODS
+    if call.symbol_path in inherited or _supertype_may_declare(index, owner, call.symbol_path):
+        return package, ""
+    return package, exported
+
+
+def _supertype_may_declare(index: RepoIndex, owner: IndexedSymbol, method: str) -> bool:
+    ancestors = index.ancestors(owner.symbol_id)
+    return any(index.has_outside_supertype(a) for a in ancestors) or any(
+        _declares(index, a, method) for a in ancestors - {owner.symbol_id}
+    )
+
+
+def _declares(index: RepoIndex, type_id: str, method: str) -> bool:
+    # A method's id names the nearest type alone (``A.java::Builder::build``),
+    # so two nested types of one name in a file both count as declaring it.
+    name = type_id.rpartition(SYMBOL_SEP)[2]
+    return any(
+        s.kind == "method"
+        and s.name == method
+        and outer_scope(local_symbol_id(s.symbol_id)).rpartition(SYMBOL_SEP)[2] == name
+        for s in index.symbols_for_file(file_of_symbol(type_id))
+    )
 
 
 def _import_names(ecosystem: str, name: str, entry_files: frozenset[str] | None) -> frozenset[str]:
