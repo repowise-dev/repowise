@@ -57,47 +57,84 @@ async def _seed_and_note(result: dict[str, Any], repo: str | None) -> None:
 
 
 async def _seed_and_count(result: dict[str, Any], repo: str | None, mode: str) -> None:
-    ctx = await _resolve_repo_context(repo)
-    may_seed = _may_seed(getattr(ctx, "path", None))
-    if not (may_seed or _telemetry_on()):
+    # Cheap gates first: with telemetry off and the note given or never due
+    # here, the repository is not even resolved.
+    telemetry = _telemetry_on()
+    due = _state.request_context() is None and _unseen()
+    if not (telemetry or due):
         interaction.note_why_call(mode)
         return
-    from repowise.server.mcp_server._why_pointer import decisions_in_force
-
+    ctx = await _resolve_repo_context(repo)
+    due = due and _may_seed(getattr(ctx, "path", None))
+    if not (telemetry or due):
+        interaction.note_why_call(mode)
+        return
     in_force = await decisions_in_force(ctx.session_factory)
     interaction.note_why_call(mode, in_force)
-    # No session to remember it by (a CLI call): no note, rather than one per call.
-    if (
-        may_seed
-        and in_force == 0
-        and interaction.first_in_session(_SEED_KEY, without_session=False)
-    ):
+    if due and in_force == 0 and interaction.first_in_session(_SEED_KEY, without_session=False):
         result["seed"] = SEED_LINE
+
+
+def _unseen() -> bool:
+    """Whether this connection has not had the note yet.
+
+    No session to remember it by (a CLI call) means no note, rather than one per call.
+    """
+    return interaction.first_in_session(_SEED_KEY, without_session=False, remember=False)
+
+
+async def decisions_in_force(session_factory: Any) -> int | None:
+    """Decisions in force here: the ``governing`` count every decision surface reads.
+
+    ``None`` when the store cannot answer. A store with no authority row has
+    none, from one count, which is the case the note is for. Otherwise read
+    fresh each call (about 20 ms on a store of ~1,800 records): a cache would
+    miss scope edits and a host's authority overlay. Ceiling: cache it per
+    index state and authority log if a governed store ever makes this slow.
+    """
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.authority import count_decisions_by_lane
+    from repowise.core.persistence.crud.host_authority import acceptances
+    from repowise.core.persistence.database import get_session
+    from repowise.server.mcp_server._helpers import _get_repo
+
+    try:
+        async with get_session(session_factory) as session:
+            repository = await _get_repo(session)
+            a = acceptances()
+            logged = (
+                await session.execute(
+                    select(func.count()).select_from(a).where(a.repository_id == repository.id)
+                )
+            ).scalar_one()
+            if not logged:
+                return 0
+            return (await count_decisions_by_lane(session, repository.id))["governing"]
+    except (SQLAlchemyError, LookupError, OSError):
+        return None
 
 
 def _may_seed(path: Any) -> bool:
     from repowise.core.analysis.decisions.policy_store import layer_mode
 
-    return (
-        _state.request_context() is None
-        and path is not None
-        and layer_mode(path) == "full"
-        and _setup_done(path)
-    )
+    return path is not None and layer_mode(path) == "full" and _setup_done(path)
 
 
 def _setup_done(path: Any) -> bool:
     """Whether the last setup answer leaves no ladder step, or the user declined the pass.
 
-    Read from ``.repowise/setup.json`` as the handshake reads it. No answer
-    yet is not done: the server's first full read writes one.
+    Read from ``.repowise/setup.json`` as the handshake reads it. An answer
+    with no ladder recorded (none yet, or only a step's own note) is not
+    done: the server's first full read writes one.
     """
     from repowise.core.setup_state import has_setup_rows, read_setup_state
 
     state = read_setup_state(path)
     if state.get("completed") or state.get("dismissed"):
         return True
-    return bool(state) and not has_setup_rows(state)
+    return isinstance(state.get("rungs_open"), list) and not has_setup_rows(state)
 
 
 def _telemetry_on() -> bool:

@@ -13,13 +13,12 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
+from repowise.core.analysis.decisions.lifecycle import AGREEMENT_KIND, AGREEMENT_SCOPE
 from repowise.core.persistence.crud import bulk_upsert_decisions
 from repowise.core.persistence.crud.authority import accept_decision
 from repowise.core.persistence.models import DecisionRecord
 from repowise.server.mcp_server import _state
-from repowise.server.mcp_server._graph_files import reset_cache
 from repowise.server.mcp_server._savings import interaction, wrapper
-from repowise.server.mcp_server._why_pointer import decisions_in_force
 from repowise.server.mcp_server.tool_why import seed
 
 
@@ -58,13 +57,6 @@ class _Connection:
     """A stand-in MCP session object: weak-referenceable, one per connection."""
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache():
-    reset_cache()
-    yield
-    reset_cache()
-
-
 @pytest.fixture
 def served(tmp_path, factory, monkeypatch):
     """Serve get_why's seed step from *tmp_path* over the test store, one connection."""
@@ -92,15 +84,46 @@ async def _call(result: dict, repo: str | None = None) -> tuple[dict, dict]:
 @pytest.mark.asyncio
 async def test_the_count_is_zero_with_no_authority_row(session, factory, repo_id):
     await _add(session, repo_id, "Background only", accept=False)
-    assert await decisions_in_force(factory) == 0
+    assert await seed.decisions_in_force(factory) == 0
 
 
 @pytest.mark.asyncio
 async def test_the_count_follows_each_acceptance(session, factory, repo_id):
     await _add(session, repo_id, "First rule", accept=True)
-    assert await decisions_in_force(factory) == 1
+    assert await seed.decisions_in_force(factory) == 1
     await _add(session, repo_id, "Second rule", accept=True)
-    assert await decisions_in_force(factory) == 2
+    assert await seed.decisions_in_force(factory) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_repository_wide_agreement_is_in_force_too(session, factory, repo_id):
+    title = "Every change ships with a test"
+    await bulk_upsert_decisions(
+        session,
+        repo_id,
+        [
+            {
+                "title": title,
+                "decision": "Every change ships with a test",
+                "rationale": "untested changes broke releases",
+                "source": "session",
+                "status": "proposed",
+                "kind": AGREEMENT_KIND,
+                "affected_files": [],
+                "evidence_file": "CONTRIBUTING.md",
+                "confidence": 0.7,
+                "verification": "exact",
+                "source_quote": title,
+            }
+        ],
+    )
+    record = (
+        await session.execute(select(DecisionRecord).where(DecisionRecord.title == title))
+    ).scalar_one()
+    await accept_decision(session, record, accepter="tester", scope=[AGREEMENT_SCOPE])
+    await session.commit()
+
+    assert await seed.decisions_in_force(factory) == 1
 
 
 @pytest.mark.asyncio
@@ -143,6 +166,7 @@ async def test_no_offer_under_read_only(served, session, repo_id):
     "answer",
     [
         {},  # no setup answer yet
+        {"docs_priced": True},  # only a step's own note, no ladder yet
         {"open": 3, "offer": None, "rungs_open": [1, 4]},  # before the agent's first call
         {"open": 2, "offer": "finish_setup", "rungs_open": [3]},
     ],
@@ -203,7 +227,7 @@ async def test_without_telemetry_and_no_offer_due_the_store_is_not_read(
     async def boom(_factory):
         pytest.fail("the store was read")
 
-    monkeypatch.setattr("repowise.server.mcp_server._why_pointer.decisions_in_force", boom)
+    monkeypatch.setattr(seed, "decisions_in_force", boom)
     _, props = await _call({"mode": "path"})
     assert props["why_mode"] == "path"
     assert "why_in_force_bucket" not in props
@@ -221,17 +245,15 @@ async def test_no_session_means_no_note(served, session, repo_id, monkeypatch):
 async def test_a_store_that_cannot_answer_leaves_the_note_unspent(
     served, session, repo_id, monkeypatch
 ):
-    from repowise.server.mcp_server import _why_pointer
-
-    real = _why_pointer.decisions_in_force
+    real = seed.decisions_in_force
 
     async def unreadable(_factory):
         return None
 
-    monkeypatch.setattr(_why_pointer, "decisions_in_force", unreadable)
+    monkeypatch.setattr(seed, "decisions_in_force", unreadable)
     result, props = await _call({"mode": "path"})
     assert "seed" not in result and "why_in_force_bucket" not in props
-    monkeypatch.setattr(_why_pointer, "decisions_in_force", real)
+    monkeypatch.setattr(seed, "decisions_in_force", real)
     result, _ = await _call({"mode": "path"})
     assert result["seed"] == seed.SEED_LINE
 

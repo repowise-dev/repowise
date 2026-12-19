@@ -134,8 +134,8 @@ def first_credit(read: bytes) -> bool:
     return first_in_session(read)
 
 
-def first_in_session(key: bytes, *, without_session: bool = True) -> bool:
-    """Whether this connection sees *key* for the first time, remembering it.
+def first_in_session(key: bytes, *, without_session: bool = True, remember: bool = True) -> bool:
+    """Whether this connection sees *key* for the first time, remembering it unless told not to.
 
     A call with no session to remember it by answers *without_session*.
     """
@@ -148,7 +148,8 @@ def first_in_session(key: bytes, *, without_session: bool = True) -> bool:
         return without_session
     if key in seen:
         return False
-    seen.add(key)
+    if remember:
+        seen.add(key)
     return True
 
 

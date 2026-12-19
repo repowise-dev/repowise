@@ -190,7 +190,7 @@ async def governed_areas_line(session_factory: Any) -> str | None:
             by_file = await governing_decisions_by_file(session, repository.id)
     except (SQLAlchemyError, LookupError, OSError):
         return None
-    decisions = _decision_ids(by_file)
+    decisions = {did for rows in by_file.values() for did, _ in rows}
     if not decisions:
         return "- No decisions recorded yet: get_why reads git history and code comments."
     per_dir: Counter[str] = Counter()
@@ -206,39 +206,3 @@ async def governed_areas_line(session_factory: Any) -> str | None:
         if len(line) <= _MAX_LINE_CHARS:
             return line
     return f"- {len(decisions)} decisions govern files here: get_why(targets=[file]) first."
-
-
-def _decision_ids(by_file: dict[str, list[tuple[str, str]]]) -> set[str]:
-    return {did for rows in by_file.values() for did, _ in rows}
-
-
-async def decisions_in_force(session_factory: Any) -> int | None:
-    """Decisions governing a file here, the count :func:`governed_areas_line` names.
-
-    ``None`` when the store cannot answer. A store with no authority row has
-    none, from one count; otherwise the count is kept per index state and
-    authority-log length, since both bound what it reads. Ceiling: a run
-    that rewrites a record's staleness without either moving (none does
-    today) is seen at the next update or restart.
-    """
-    from repowise.core.persistence.crud.host_authority import acceptances
-    from repowise.server.mcp_server._graph_files import per_index
-
-    try:
-        async with get_session(session_factory) as session:
-            repository = await _get_repo(session)
-            a = acceptances()
-            logged = (
-                await session.execute(
-                    select(func.count()).select_from(a).where(a.repository_id == repository.id)
-                )
-            ).scalar_one()
-            if not logged:
-                return 0
-
-            async def build() -> int:
-                return len(_decision_ids(await governing_decisions_by_file(session, repository.id)))
-
-            return await per_index(session, repository.id, f"decisions_in_force:{logged}", build)
-    except (SQLAlchemyError, LookupError, OSError):
-        return None
