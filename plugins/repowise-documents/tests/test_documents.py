@@ -145,6 +145,24 @@ def test_page_without_text_is_left_out() -> None:
     assert "## Page 2" in text and "## Page 1" not in text
 
 
+def test_a_page_that_cannot_be_read_leaves_the_others(monkeypatch) -> None:
+    from pypdf import PageObject
+
+    real = PageObject.extract_text
+
+    def extract_text(page, *args, **kwargs):
+        if "first page" in real(page, *args, **kwargs):
+            raise ValueError("bad content stream")
+        return real(page, *args, **kwargs)
+
+    monkeypatch.setattr(PageObject, "extract_text", extract_text)
+    data = _pdf(["first page"], ["second page"])
+
+    text = DocumentsExtractor().extract(Path("spec.pdf"), data)
+
+    assert text == "## Page 2\n\nsecond page"
+
+
 def test_output_stops_at_the_page_cap(monkeypatch) -> None:
     monkeypatch.setattr(repowise_documents, "MAX_PDF_PAGES", 1)
     data = _pdf(["first page"], ["second page"], ["third page"])

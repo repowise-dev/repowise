@@ -53,13 +53,22 @@ def _escape(text: str) -> str:
     return "\n".join(lines)
 
 
-def _pdf_markdown(data: bytes, reader_type: Callable[..., Any]) -> str:
+def _page_text(reader: Any, number: int, path: Path) -> str:
+    """Page *number*'s text; empty, with a warning, when that page cannot be read."""
+    try:
+        return reader.pages[number - 1].extract_text() or ""
+    except Exception as exc:  # one bad page leaves the others readable
+        log.warning("repowise-documents could not read page %d of %s: %s", number, path, exc)
+        return ""
+
+
+def _pdf_markdown(data: bytes, reader_type: Callable[..., Any], path: Path) -> str:
     reader = reader_type(io.BytesIO(data))
     total = len(reader.pages)
     read = min(total, MAX_PDF_PAGES)
     blocks = []
     for number in range(1, read + 1):
-        text = _escape(reader.pages[number - 1].extract_text() or "").strip()
+        text = _escape(_page_text(reader, number, path)).strip()
         if text:
             blocks.append(f"## Page {number}\n\n{text}")
     if read < total:
@@ -129,7 +138,7 @@ class DocumentsExtractor:
             from pypdf import PdfReader
 
             def convert() -> str:
-                return _pdf_markdown(data, PdfReader)
+                return _pdf_markdown(data, PdfReader, path)
         else:
             from docx import Document
             from docx.table import Table
