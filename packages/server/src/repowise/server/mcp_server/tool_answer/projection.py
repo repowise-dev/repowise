@@ -790,7 +790,14 @@ def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str,
     for row, served, continuation in cuts:
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
         if continuation and row.get("continuation"):
-            hint = hint.replace(f"'{continuation}'", f"'{row['continuation']}'")
+            # The hint names the range as ``read <path>:<a>-<b>``; a longer path
+            # or number sharing the text is not it. A withheld symbol's range
+            # (its line to the same end) still holds after the cut.
+            hint = re.sub(
+                rf"(?<![\w/.-]){re.escape(continuation)}(?!\d)",
+                lambda _m, new=row["continuation"]: new,
+                hint,
+            )
     payload["next_action_hint"] = hint
 
 
