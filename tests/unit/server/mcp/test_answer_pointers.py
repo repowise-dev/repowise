@@ -243,7 +243,7 @@ def test_outside_the_reply_files_a_test_definition_neither_anchors_nor_blocks():
         _sym("tests/unit/test_tool.py", "get_context", 9, 9),
     ]
     out = anchor_names(
-        _unplaced("`get_context`"), rows, {"a.py"}, set(), _reader({"src/tool.py": PY_TOOL})
+        _unplaced("`get_context()`"), rows, {"a.py"}, set(), _reader({"src/tool.py": PY_TOOL})
     )
     assert out == {"get_context": "src/tool.py:4-5"}
     only_test = rows[1:]
@@ -264,3 +264,33 @@ def test_a_bare_name_matching_a_method_elsewhere_needs_a_qualifier_or_call():
     assert anchor_names(_unplaced("`FlowPlan.page_id`"), rows, set(), set(), read) == {
         "FlowPlan.page_id": "src/c.py:2-3"
     }
+
+
+def test_outside_the_reply_files_a_bare_lowercase_name_is_not_anchored():
+    src = ["def symbol_bodies(x):", "    return x"]
+    rows = [_sym("src/moves.py", "symbol_bodies", 1, 2)]
+    read = _reader({"src/moves.py": src})
+    assert anchor_names(_unplaced("ships `symbol_bodies`"), rows, set(), set(), read) == {}
+    assert anchor_names(
+        _unplaced("ships `symbol_bodies`"), rows, {"src/moves.py"}, set(), read
+    ) == {"symbol_bodies": "src/moves.py:1-2"}
+
+
+def test_a_module_qualifier_matches_only_a_cited_module():
+    src = ["def get(k):", "    return k"]
+    rows = [_sym("src/payload.py", "get", 1, 2)]
+    read = _reader({"src/payload.py": src})
+    assert anchor_names(_unplaced("`payload.get`"), rows, set(), set(), read) == {}
+    assert anchor_names(_unplaced("`payload.get`"), rows, {"src/payload.py"}, set(), read) == {
+        "payload.get": "src/payload.py:1-2"
+    }
+
+
+def test_a_form_feed_does_not_shift_the_served_line(tmp_path):
+    from repowise.server.mcp_server.tool_answer.pointers import _file_reader
+
+    (tmp_path / "a.py").write_bytes(b"import os\n\x0c\ndef load_config(path):\n    return path\n")
+    rows = [_sym("a.py", "load_config", 3, 4)]
+    assert anchor_names(
+        _unplaced("`load_config`"), rows, {"a.py"}, set(), _file_reader(tmp_path)
+    ) == {"load_config": "a.py:3-4"}

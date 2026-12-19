@@ -11,6 +11,7 @@ as it was.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Callable
@@ -53,6 +54,17 @@ _DEFINITION_KINDS = frozenset(
 _MAX_ANCHORS = 12
 #: Names whose definitions are fetched in one query; past it, the tail is dropped.
 _MAX_ANCHOR_NAMES = 40
+#: The symbol columns pointers read; the docstring and signature stay in the database.
+_ROW_COLUMNS = (
+    "file_path",
+    "name",
+    "parent_name",
+    "kind",
+    "start_line",
+    "end_line",
+    "symbol_id",
+    "language",
+)
 #: A ``path:line`` written right after a name: it is already placed.
 _PLACED_RE = re.compile(r"\s*[(\[]?\s*`?[\w./-]+:\d+")
 
@@ -146,12 +158,17 @@ def _unplaced(text: str) -> list[Named]:
     return [(q, n, w, c) for (q, n), (w, c) in out.items() if (q, n) not in placed]
 
 
-def _of(row: Any, qualifier: str | None) -> bool:
-    """Whether *row* is the definition ``qualifier.name`` means: its class, or its module."""
-    if qualifier is None:
+def _of(row: Any, qualifier: str | None, files: set[str]) -> bool:
+    """Whether *row* is the definition ``qualifier.name`` means: its class, or a cited module.
+
+    The module reading (``gate.apply`` -> ``gate.py``) holds only for a file the
+    reply rests on: elsewhere ``payload.get`` is a variable's method, not
+    whatever ``get`` some ``payload.py`` defines.
+    """
+    if qualifier is None or row.parent_name == qualifier:
         return True
     stem = row.file_path.rsplit("/", 1)[-1].split(".", 1)[0]
-    return row.parent_name == qualifier or stem == qualifier
+    return stem == qualifier and row.file_path in files
 
 
 def _verified_span(row: Any, read: Reader) -> tuple[int, int] | None:
@@ -214,8 +231,10 @@ def anchor_names(
     """``{written name: "path:start-end"}`` for each name with exactly one definition.
 
     One definition in the files the reply rests on wins; otherwise the name
-    must have exactly one production definition of a code kind in the repo (a
-    method only when the name is qualified or written as a call). A name the
+    must be written as code beyond doubt (qualified, a call, or with a capital,
+    as a class is) and have exactly one production definition of a code kind
+    in the repo: a bare ``symbol_bodies`` is far more often a field the reply
+    names than the one function of that name elsewhere. A name the
     reply already places, or whose line the live file does not confirm, is
     left out: a wrong line costs a Read, a missing one costs a Grep.
     """
@@ -224,25 +243,25 @@ def anchor_names(
         by_name.setdefault(row.name, []).append(row)
     anchors: dict[str, str] = {}
     seen: set[str] = set()
+    tried = 0
     for qualifier, name, written, called in named:
-        if name in located or len(anchors) >= _MAX_ANCHORS:
+        # Attempts, not successes, are capped: each may re-parse a file.
+        if name in located or tried >= _MAX_ANCHORS:
             continue
-        defs = [r for r in by_name.get(name, []) if _of(r, qualifier)]
+        defs = [r for r in by_name.get(name, []) if _of(r, qualifier, files)]
         local = [r for r in defs if r.file_path in files]
         # Outside the reply's files, production code only: a test helper or
         # fixture sharing a tool's name (``get_context``) is not what a reply means.
+        coded = bool(qualifier or called or name != name.lower())
         code = [
             r
             for r in defs
-            if r.kind in _DEFINITION_KINDS
-            and path_origin(r.file_path) == "production"
-            # A bare ``page_id`` matching one class's method elsewhere is
-            # usually a field the reply names, not that method.
-            and (r.kind != "method" or qualifier or called)
+            if coded and r.kind in _DEFINITION_KINDS and path_origin(r.file_path) == "production"
         ]
         pick = local[0] if len(local) == 1 else code[0] if not local and len(code) == 1 else None
         if pick is None:
             continue
+        tried += 1
         span = _verified_span(pick, read)
         where = f"{pick.file_path}:{span[0]}-{span[1]}" if span else None
         if where and where not in seen:
@@ -325,7 +344,9 @@ def _file_reader(root: Any) -> Reader:
     def read(path: str) -> list[str] | None:
         if path not in cache:
             text = read_repo_file_text(root, path, allow_extracted=False) if root else None
-            cache[path] = text.splitlines() if text is not None else None
+            # ``\n`` only: ``splitlines`` also breaks on form feeds and the like,
+            # which the parser's line numbers do not count.
+            cache[path] = text.split("\n") if text is not None else None
         return cache[path]
 
     return read
@@ -340,12 +361,12 @@ async def _named_rows(ctx: Any, names: set[str]) -> list:
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
         res = await session.execute(
-            select(WikiSymbol).where(
+            select(*(getattr(WikiSymbol, c) for c in _ROW_COLUMNS)).where(
                 WikiSymbol.repository_id == repo_id,
                 WikiSymbol.name.in_(names),
             )
         )
-        return list(res.scalars().all())
+        return list(res.all())
 
 
 async def attach_pointers(
@@ -371,8 +392,9 @@ async def attach_pointers(
             payload["answer"] = anchor_code_blocks(answer, files, read)
         rows = await _named_rows(ctx, wanted)
         located, _ = _located(payload)
-        anchors = anchor_names(
-            named[:_MAX_ANCHOR_NAMES], rows, _reply_files(payload), located, read
+        # Off the event loop: a moved symbol is re-parsed to verify its line.
+        anchors = await asyncio.to_thread(
+            anchor_names, named[:_MAX_ANCHOR_NAMES], rows, _reply_files(payload), located, read
         )
     except Exception:  # pointers are a convenience; never fail the answer over one
         _log.debug("get_answer: locate pointers skipped", exc_info=True)
