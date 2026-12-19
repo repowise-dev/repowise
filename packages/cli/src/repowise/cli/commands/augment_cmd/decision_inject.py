@@ -759,7 +759,9 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
         ):
             if row[0] not in seen:
                 seen.add(row[0])
-                out.append(_governing_row(row))
+                decision = _governing_row(row)
+                if decision is not None:
+                    out.append(decision)
     return out
 
 
@@ -792,12 +794,14 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 _CURRENCY_COLUMNS = ("staleness_score", "artifacts_gone", "rule_check")
 
 
-def _governing_row(row: tuple) -> dict:
+def _governing_row(row: tuple) -> dict | None:
     """One ``_governing_decisions`` row, with whether it is at ``needs_review``.
 
-    Scoped by a file link, so it has a scope and is not repo-wide.
+    ``None`` when its currency no longer governs: a decision whose files are
+    all gone at HEAD is history, as every other surface counts it. Scoped by a
+    file link, so it has a scope and is not repo-wide.
     """
-    from repowise.core.analysis.decisions.lifecycle import effective_currency
+    from repowise.core.analysis.decisions.lifecycle import effective_currency, is_governing
 
     stored, staleness, gone, rule_check = row[4:8]
     currency = effective_currency(
@@ -807,6 +811,8 @@ def _governing_row(row: tuple) -> dict:
         artifacts_gone=bool(gone),
         rule_check=rule_check,
     )
+    if not is_governing(currency):
+        return None
     return {
         "id": row[0],
         "title": row[1],

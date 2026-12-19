@@ -593,6 +593,19 @@ async def test_edit_notice_labels_a_decision_whose_code_moved(tmp_path):
     ]
 
 
+async def test_edit_notice_skips_a_decision_whose_files_are_all_gone(tmp_path):
+    """Every file it names is gone at HEAD, so it is history, not in force."""
+    await _build_wiki_db(tmp_path, _governing(2))
+    conn = sqlite3.connect(tmp_path / ".repowise" / "wiki.db")
+    conn.execute("UPDATE decision_records SET artifacts_gone = 1 WHERE id = 'd-1'")
+    conn.commit()
+    conn.close()
+
+    notice = decision_inject._edit_decision_notice(tmp_path, "src/gen/models.py", "s1", {})
+    assert notice.endswith("Rule 0 because reason 0. (id d-0)")
+    assert "d-1" not in notice
+
+
 async def test_edit_notice_reads_a_capitalised_rationale_as_its_own_sentence(tmp_path):
     await _build_wiki_db(
         tmp_path,
