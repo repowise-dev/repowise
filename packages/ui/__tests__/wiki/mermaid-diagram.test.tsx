@@ -70,6 +70,11 @@ describe("estimateDiagramSize", () => {
     expect(long.w).toBeGreaterThan(one.w);
   });
 
+  it("fans an arrow out to every node of an & group", () => {
+    const fan = estimateDiagramSize("flowchart TB\n  A --> B\n  A --> C\n  A --> D");
+    expect(estimateDiagramSize("flowchart TB\n  A --> B & C & D")).toEqual(fan);
+  });
+
   it("takes edge labels and dotted labels as arrows, never as nodes", () => {
     const plain = estimateDiagramSize("flowchart TB\n  A --> B");
     expect(estimateDiagramSize("flowchart TB\n  A -->|uses| B").w).toBe(plain.w);
@@ -80,6 +85,17 @@ describe("estimateDiagramSize", () => {
   it("sizes a sequence diagram from its participants and messages", () => {
     const s = estimateDiagramSize("sequenceDiagram\n  participant A\n  participant B\n  A->>B: hi\n  B-->>A: back");
     expect(s).toEqual({ w: 320, h: 230 });
+  });
+
+  it("reads the kind past a directive, and gives a huge chart the ratio without ranking it", () => {
+    expect(estimateDiagramSize("%%{init: {}}%%\nflowchart LR\n  A --> B")).toEqual(
+      estimateDiagramSize("flowchart LR\n  A --> B"),
+    );
+    const chain = Array.from({ length: 5000 }, (_, i) => `  n${i + 1} --> n${i}`).join("\n");
+    const huge = estimateDiagramSize(`flowchart TB\n${chain}`);
+    expect(huge.h / huge.w).toBeCloseTo(0.62);
+    const long = estimateDiagramSize(`flowchart TB\n  A["${"x".repeat(5000)} --> B`);
+    expect(long.h / long.w).toBeCloseTo(0.62);
   });
 
   it("falls back to a column-wide ratio for kinds it does not lay out", () => {

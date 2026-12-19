@@ -13,6 +13,11 @@ const NODE_GAP = 60;
 const RANK_GAP = 72;
 const CHAR_W = 8;
 const NODE_H = 56;
+// Far past any diagram a reader can take in (hand-written and generated ones
+// run to a few thousand characters, lines to a couple of hundred), and low
+// enough that the scan below stays well under a frame.
+const MAX_CHARS = 10_000;
+const MAX_LINE = 400;
 
 // Hyphens only inside an id, so `a-->b` keeps its arrow.
 const ID = String.raw`[A-Za-z_]\w*(?:-\w+)*`;
@@ -40,7 +45,9 @@ function labelChars(label: string): number {
  * (running mermaid's own) is the upgrade if that ever stops being enough.
  */
 export function estimateDiagramSize(chart: string): DiagramSize {
-  const lines = chart.trim().split("\n");
+  // `%%` directives and comments carry no layout, so the kind is the first
+  // other line.
+  const lines = chart.trim().split("\n").filter((l) => !/^\s*%%/.test(l));
   const head = lines[0]?.trim() ?? "";
 
   if (head.startsWith("sequenceDiagram")) {
@@ -52,7 +59,10 @@ export function estimateDiagramSize(chart: string): DiagramSize {
   const flow = /^(?:flowchart|graph)\s+(\w+)/.exec(head);
   if (!flow) return wide(0.5);
   const lr = flow[1] === "LR" || flow[1] === "RL";
-  if (/^\s*subgraph\b/m.test(chart)) return wide(lr ? 0.3 : 0.62);
+  // Subgraphs, and charts too big to read cheaply during render: the ranking
+  // is nodes x edges, and the label scan quadratic on a long unclosed line.
+  const tooBig = chart.length > MAX_CHARS || lines.some((l) => l.length > MAX_LINE);
+  if (tooBig || /^\s*subgraph\b/m.test(chart)) return wide(lr ? 0.3 : 0.62);
 
   const labels = new Map<string, number>();
   const edges: [string, string][] = [];
@@ -66,19 +76,22 @@ export function estimateDiagramSize(chart: string): DiagramSize {
     });
     // split() interleaves each arrow's `|label|` capture (undefined when it
     // has none) between the ids it separates.
+    // `a --> b & c` fans out: each side of an arrow is a group of ids.
     const parts = bare.split(ARROW);
-    const ids: string[] = [];
+    const groups: string[][] = [];
     parts.forEach((part, i) => {
       if (i % 2) {
         if (part) edgeLabel = Math.max(edgeLabel, part.trim().length);
         return;
       }
-      const id = BARE_ID.exec(part)?.[1];
-      if (id) ids.push(id);
+      const ids = part.split("&").flatMap((p) => BARE_ID.exec(p)?.[1] ?? []);
+      if (ids.length) groups.push(ids);
     });
     if (parts.length < 3) continue; // no arrow: a node definition only
-    for (const id of ids) if (!labels.has(id)) labels.set(id, id.length);
-    for (let i = 0; i + 1 < ids.length; i++) edges.push([ids[i]!, ids[i + 1]!]);
+    for (const id of groups.flat()) if (!labels.has(id)) labels.set(id, id.length);
+    for (let i = 0; i + 1 < groups.length; i++) {
+      for (const a of groups[i]!) for (const b of groups[i + 1]!) edges.push([a, b]);
+    }
   }
   if (labels.size === 0) return wide(lr ? 0.3 : 0.62);
 

@@ -122,6 +122,7 @@ let mermaidSignature = "";
 
 /** Sizes already drawn this session, so a diagram met again reserves exactly. */
 const drawnSizes = new Map<string, DiagramSize>();
+const MAX_DRAWN = 200;
 
 async function ensureMermaid(securityLevel: MermaidSecurityLevel) {
   const { default: mermaid } = await import("mermaid");
@@ -191,7 +192,12 @@ function useMermaidRender(
             svgEl.style.display = "block";
           }
           const size = svgNaturalSize(target);
-          if (size) drawnSizes.set(chart, size);
+          if (size) {
+            // Bounded: the oldest entry goes first once a long session has
+            // drawn a few hundred distinct diagrams.
+            if (drawnSizes.size >= MAX_DRAWN) drawnSizes.delete(drawnSizes.keys().next().value!);
+            drawnSizes.set(chart, size);
+          }
           setRenderTick((t) => t + 1);
         })
         .catch((e: unknown) => {
@@ -496,6 +502,8 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
   const [fit, setFit] = useState<{ scale: number; height: number | null } | null>(null);
   const { error, renderTick } = useMermaidRender(chart, container, securityLevel);
   const reserve = useMemo(() => drawnSizes.get(chart) ?? estimateDiagramSize(chart), [chart]);
+  // A new chart holds its own space until it is drawn, not the last one's fit.
+  useEffect(() => setFit(null), [chart]);
 
   // Fit the rendered SVG to the column it is read in. Width only: a wide
   // diagram clipped mid-subgraph is the failure this exists to stop, whereas a
