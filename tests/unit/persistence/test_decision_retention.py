@@ -50,6 +50,8 @@ def _rec(**fields) -> SimpleNamespace:
         # A decision that adds to its title is a claim of its own.
         ({"decision": "Search stops at 15 lines per file and says how many it left out."}, None),
         ({"decision": "node: modules stay outside the checkout"}, None),
+        ({"title": "Use 2 workers", "decision": "use 3 workers"}, None),
+        ({"decision": "perf(search): cap results\n\nThe cap is 15 lines per file."}, None),
     ],
 )
 def test_retirement_reason(fields, expected):
@@ -72,6 +74,7 @@ async def _seed(session, repo_id: str, spec: dict) -> DecisionRecord:
         evidence_commits_json=json.dumps(spec.get("commits", [_COMMIT])),
     )
     session.add(rec)
+    await session.flush()
     if "meta" in spec:
         session.add(
             DecisionCandidateMeta(decision_id=rec.id, repository_id=repo_id, **spec["meta"])
@@ -106,6 +109,8 @@ async def test_retires_a_mined_echo_and_signs_it(async_session):
         {"source": "agent"},
         {"source": "adr"},
         {"source": "inline_marker"},
+        {"source": "pr_review"},
+        {"source": "conventions"},
         {"meta": {"review_state": "open", "needs_split": True}},
         {"meta": {"review_state": "merged"}},
         {"meta": {"review_state": "open", "grounding_json": json.dumps({"agent": "claude"})}},
@@ -151,7 +156,6 @@ async def test_a_restatement_of_a_rule_is_dismissed_and_the_rule_is_untouched(as
             "id": "copy",
             "title": "Bound search output per file",
             "decision": _RESTATED,
-            "rationale": "Keeps replies small.",
             "files": ["src/search.py", "tests/test_search.py"],
         },
     )
@@ -200,6 +204,90 @@ async def test_two_mined_restatements_fold_into_the_fuller_one(async_session):
     assert "fedcba9876543" in json.loads(full.evidence_commits_json)
 
 
+async def test_a_restatement_that_says_why_is_kept(async_session):
+    repo = await insert_repo(async_session)
+    await _seed(
+        async_session,
+        repo.id,
+        {"id": "full", "title": "Cap search lines per file", "decision": _RULE, "rationale": "r"},
+    )
+    await _seed(
+        async_session,
+        repo.id,
+        {
+            "id": "own",
+            "title": "Bound search output per file",
+            "decision": _RESTATED,
+            "rationale": "Monorepo queries ran past 400 lines.",
+        },
+    )
+
+    assert await apply_retention(async_session, repo.id) == {}
+
+
+async def test_a_chain_of_restatements_settles_in_one_run(async_session):
+    repo = await insert_repo(async_session)
+    keep = await _seed(
+        async_session,
+        repo.id,
+        {"id": "a", "title": "Cap search lines per file", "decision": _RULE, "rationale": "r"},
+    )
+    await _seed(
+        async_session,
+        repo.id,
+        {
+            "id": "b",
+            "title": "Bound search output per file",
+            "decision": _RESTATED,
+            "commits": [_COMMIT, "fedcba9876543"],
+        },
+    )
+    await _seed(
+        async_session,
+        repo.id,
+        {
+            "id": "c",
+            "title": "Bound search output per file",
+            "decision": _RESTATED,
+            "commits": ["fedcba9876543"],
+        },
+    )
+
+    assert await apply_retention(async_session, repo.id) == {"folded": 2}
+    assert await apply_retention(async_session, repo.id) == {}
+    assert "fedcba9876543" in json.loads(keep.evidence_commits_json)
+
+
+async def test_a_record_with_adr_evidence_is_left(async_session):
+    from repowise.core.persistence.models import DecisionEvidence
+
+    repo = await insert_repo(async_session)
+    rec = await _seed(async_session, repo.id, {"id": "adr", **_ECHO})
+    async_session.add(
+        DecisionEvidence(decision_id=rec.id, source="adr", source_rank=7, evidence_file="adr/1.md")
+    )
+    await async_session.flush()
+
+    assert await apply_retention(async_session, repo.id) == {}
+    assert rec.status == "proposed"
+
+
+async def test_a_record_something_points_at_is_left(async_session):
+    repo = await insert_repo(async_session)
+    rec = await _seed(async_session, repo.id, {"id": "succ", **_ECHO})
+    await _seed(
+        async_session,
+        repo.id,
+        {"id": "old", "title": "Old rule", "status": "superseded", "rationale": "r"},
+    )
+    old = await async_session.get(DecisionRecord, "old".ljust(32, "0"))
+    old.superseded_by = rec.id
+    await async_session.flush()
+
+    assert await apply_retention(async_session, repo.id) == {}
+    assert rec.status == "proposed"
+
+
 async def test_same_commit_alone_is_not_a_restatement(async_session):
     """One PR body states several decisions; both keep their own record."""
     repo = await insert_repo(async_session)
@@ -242,3 +330,32 @@ async def test_a_retired_record_is_not_proposed_again_by_a_re_mine(async_session
     rec = await async_session.get(DecisionRecord, rec_id)
     assert rec.status == "dismissed"
     assert await apply_retention(async_session, repo.id) == {}
+
+
+async def test_a_failure_rolls_back_the_folds_and_their_vector_notes(async_session, monkeypatch):
+    import repowise.core.persistence.decision_retention as retention
+    from repowise.core.persistence.crud.decision_repairs import _DELETED_DECISIONS_KEY
+
+    repo = await insert_repo(async_session)
+    await _seed(
+        async_session,
+        repo.id,
+        {"id": "full", "title": "Cap search lines per file", "decision": _RULE, "rationale": "r"},
+    )
+    thin = await _seed(
+        async_session,
+        repo.id,
+        {"id": "thin", "title": "Bound search output per file", "decision": _RESTATED},
+    )
+    await _seed(async_session, repo.id, {"id": "echo", **_ECHO})
+    thin_id = thin.id
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(retention, "_retire", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        await apply_retention(async_session, repo.id)
+
+    assert await async_session.get(DecisionRecord, thin_id) is not None
+    assert thin_id not in async_session.info.get(_DELETED_DECISIONS_KEY, set())

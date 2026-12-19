@@ -201,8 +201,8 @@ An accepted decision has a currency, derived from the code on every read:
   records (from PR bodies, commits, code comments and sessions) that say
   nothing past their title: no decision text, a decision that only repeats
   the title, or a commit subject line, with no rationale, context,
-  consequences or alternatives. A record that restates another from the same
-  commit folds into it, or is dismissed when that one is in force. It calls no
+  consequences or alternatives. Such a record that restates another from the
+  same commit folds into it, or is dismissed when that one is in force. It calls no
   model, and never touches a record in force, pinned, reviewed, flagged as a
   bundle, or written by a person or an agent. Retired records are tombstones
   signed `repowise (rule)` with the reason:

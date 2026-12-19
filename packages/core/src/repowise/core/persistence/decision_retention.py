@@ -14,10 +14,12 @@ What it may touch
 -----------------
 Only a background record a miner wrote: ``proposed``, never accepted, still
 open for review, not flagged as bundling two decisions, not held for an
-agent, from a source in :data:`MINED_SOURCES`. A record a person or an agent
-wrote, an ADR, anything in force, pinned or reviewed is out of reach. So is
-any record that says why: a rationale, a context, consequences or rejected
-alternatives keep it, whatever its decision field looks like.
+agent, from a source in :data:`MINED_SOURCES`, with no evidence from any
+other source and nothing pointing at it (a successor link or a graph edge). A
+record a person or an agent wrote, an ADR, anything in force, pinned or
+reviewed is out of reach. So is any record that says why: a rationale, a
+context, consequences or rejected alternatives keep it, whatever its decision
+field looks like, and keep it out of a fold too.
 
 What it does
 ------------
@@ -55,9 +57,10 @@ from .crud.authority import accepted_decision_ids, dismiss_candidate
 from .crud.decision_discovery import _held_by_agent
 from .crud.decision_evidence import record_completeness
 from .crud.decision_identity import can_fold_away, duplicate_commits, duplicate_text
-from .crud.decision_lane_fold import RewordingIndex, _content, _words
+from .crud.decision_lane_fold import RewordingIndex, _content, _quantities, _words
+from .crud.decision_repairs import _DELETED_DECISIONS_KEY
 from .decision_dedupe import DedupePlan, FoldPlan, _canonical_key, apply_dedupe
-from .models import DecisionCandidateMeta, DecisionRecord
+from .models import DecisionCandidateMeta, DecisionEdge, DecisionEvidence, DecisionRecord
 
 __all__ = [
     "MINED_SOURCES",
@@ -79,10 +82,10 @@ MINED_SOURCES: frozenset[str] = frozenset({"pr", "commit", "git_archaeology", "c
 RETENTION_SIGNER = "repowise"
 RETENTION_KIND = "rule"
 
-#: A conventional-commit subject: ``perf(answer): raise the cap``.
+#: A conventional-commit subject on one line: ``perf(answer): raise the cap``.
 _COMMIT_SUBJECT = re.compile(
     r"^\s*(feat|fix|perf|refactor|chore|docs|test|tests|build|ci|style|revert)"
-    r"(\([^)]*\))?!?:\s",
+    r"(\([^)]*\))?!?:\s[^\n]*$",
     re.IGNORECASE,
 )
 
@@ -108,7 +111,9 @@ def retirement_reason(rec: Any) -> str | None:
         return "empty"
     if _COMMIT_SUBJECT.match(decision):
         return "commit_subject"
-    if _content(_words(decision)) <= _content(_words(rec.title or "")):
+    said, title = _words(decision), _words(rec.title or "")
+    # Numbers count: "Use 3 workers" under "Use 2 workers" says something.
+    if _content(said) <= _content(title) and _quantities(said) <= _quantities(title):
         return "title_echo"
     return None
 
@@ -117,8 +122,14 @@ def _eligible(
     records: list[DecisionRecord],
     accepted: set[str],
     metas: dict[str, DecisionCandidateMeta],
+    held: set[str],
 ) -> set[str]:
-    """Ids this pass may retire. See the module docstring."""
+    """Ids this pass may retire. See the module docstring.
+
+    *held* are records this pass must leave even when mined: those carrying
+    evidence from a source it does not judge, and those another record or edge
+    points at, whose lineage a fold would rewrite.
+    """
     out = set()
     for rec in records:
         meta = metas.get(rec.id)
@@ -126,6 +137,7 @@ def _eligible(
             rec.status == "proposed"
             and rec.source in MINED_SOURCES
             and rec.id not in accepted
+            and rec.id not in held
             and (meta is None or (meta.review_state == "open" and not meta.needs_split))
             and not _held_by_agent(meta)
         ):
@@ -145,6 +157,10 @@ def _restatements(
     then records this pass may not retire, then the most complete background
     record. A record this pass retired earlier keeps nobody, so a richer
     re-mine of the same claim is not dismissed for restating an empty one.
+
+    Only a record whose body holds nothing past its decision is a restatement:
+    one with its own rationale, context, consequences or alternatives would
+    lose them, so it stays a keeper.
     """
 
     def indexable(rec: DecisionRecord) -> bool:
@@ -163,7 +179,7 @@ def _restatements(
         if not indexable(rec):
             continue
         commits, text = duplicate_commits(rec), duplicate_text(rec)
-        if rec.id in eligible:
+        if rec.id in eligible and record_completeness(rec) <= 1:
             target = index.match(rec.source, commits, text, rec.title)
             if target is not None:
                 found[rec.id] = target
@@ -178,10 +194,34 @@ async def apply_retention(session: AsyncSession, repository_id: str) -> dict[str
     Idempotent: a second run finds nothing, since every record it acts on is
     folded away or dismissed. All or nothing, inside a savepoint, so a failure
     leaves the caller's transaction as it was. Folded records' vectors are
-    noted for the run that owns the store to drop.
+    noted for the run that owns the store to drop; the note lives outside the
+    transaction, so a rollback restores it too.
     """
-    async with session.begin_nested():
-        return await _apply(session, repository_id)
+    noted = set(session.info.get(_DELETED_DECISIONS_KEY, ()))
+    try:
+        async with session.begin_nested():
+            return await _settle(session, repository_id)
+    except Exception:
+        session.info[_DELETED_DECISIONS_KEY] = noted
+        raise
+
+
+#: Fold rounds per run. A fold unions its commits onto the keeper, which can
+#: bring a further restatement within reach; real stores settle in two.
+_MAX_ROUNDS = 5
+
+
+async def _settle(session: AsyncSession, repository_id: str) -> dict[str, int]:
+    """:func:`_apply` until a round folds nothing, so a second run finds nothing."""
+    counts: Counter[str] = Counter()
+    for _ in range(_MAX_ROUNDS):
+        done = await _apply(session, repository_id)
+        counts.update(done)
+        if not done.get("folded"):
+            break
+    if counts:
+        logger.info("decision_retention", repository_id=repository_id, **counts)
+    return dict(counts)
 
 
 async def _apply(session: AsyncSession, repository_id: str) -> dict[str, int]:
@@ -207,43 +247,79 @@ async def _apply(session: AsyncSession, repository_id: str) -> dict[str, int]:
         .all()
     }
     accepted = await accepted_decision_ids(session, repository_id)
-    eligible = _eligible(records, accepted, metas)
+    eligible = _eligible(records, accepted, metas, await _held(session, repository_id))
     counts: Counter[str] = Counter()
     if not eligible:
         return dict(counts)
     by_id = {rec.id: rec for rec in records}
 
     restates = _restatements(records, accepted, eligible, metas)
-    folds: dict[str, list[str]] = defaultdict(list)
-    for rec_id, target in restates.items():
-        if target in eligible:
-            folds[target].append(rec_id)
-        else:
-            reason = f"Retired automatically: restates {target[:8]} from the same commit."
-            await _retire(session, by_id[rec_id], reason)
-            counts["restates"] += 1
-    if folds:
-        plan = DedupePlan(
-            clusters=[
-                FoldPlan(
-                    canonical_id=target,
-                    canonical_title=by_id[target].title,
-                    folded=[(i, by_id[i].title, 1.0) for i in folded],
-                )
-                for target, folded in sorted(folds.items())
-            ]
-        )
-        applied = await apply_dedupe(session, repository_id, vector_store=None, plan=plan)
-        counts["folded"] += applied.folded_count
-
+    await _collapse(session, repository_id, restates, eligible, by_id, counts)
     for rec_id in sorted(eligible - set(restates)):
         reason = retirement_reason(by_id[rec_id])
         if reason is not None:
             await _retire(session, by_id[rec_id], _REASONS[reason])
             counts[reason] += 1
-    if counts:
-        logger.info("decision_retention", repository_id=repository_id, **counts)
     return dict(counts)
+
+
+async def _held(session: AsyncSession, repository_id: str) -> set[str]:
+    """Records with evidence from an unjudged source, or that something points at."""
+    unjudged = (
+        select(DecisionEvidence.decision_id)
+        .join(DecisionRecord, DecisionRecord.id == DecisionEvidence.decision_id)
+        .where(
+            DecisionRecord.repository_id == repository_id,
+            DecisionEvidence.source.notin_(sorted(MINED_SOURCES)),
+        )
+    )
+    successors = select(DecisionRecord.superseded_by).where(
+        DecisionRecord.repository_id == repository_id,
+        DecisionRecord.superseded_by.is_not(None),
+    )
+    held = set((await session.execute(unjudged)).scalars().all())
+    held |= set((await session.execute(successors)).scalars().all())
+    edges = await session.execute(
+        select(DecisionEdge.src_decision_id, DecisionEdge.dst_decision_id).where(
+            DecisionEdge.repository_id == repository_id
+        )
+    )
+    for src, dst in edges.all():
+        held.update((src, dst))
+    return held
+
+
+async def _collapse(
+    session: AsyncSession,
+    repository_id: str,
+    restates: dict[str, str],
+    eligible: set[str],
+    by_id: dict[str, DecisionRecord],
+    counts: Counter[str],
+) -> None:
+    """Fold each restatement into a background keeper, or dismiss it beside any other."""
+    folds: dict[str, list[str]] = defaultdict(list)
+    for rec_id, target in restates.items():
+        if target in eligible:
+            folds[target].append(rec_id)
+            continue
+        reason = f"Retired automatically: restates {target[:8]} from the same commit."
+        await _retire(session, by_id[rec_id], reason)
+        counts["restates"] += 1
+    if not folds:
+        return
+    plan = DedupePlan(
+        clusters=[
+            FoldPlan(
+                canonical_id=target,
+                canonical_title=by_id[target].title,
+                folded=[(i, by_id[i].title, 1.0) for i in folded],
+            )
+            for target, folded in sorted(folds.items())
+        ]
+    )
+    applied = await apply_dedupe(session, repository_id, vector_store=None, plan=plan)
+    counts["folded"] += applied.folded_count
 
 
 async def _retire(session: AsyncSession, rec: DecisionRecord, reason: str) -> None:
