@@ -1067,6 +1067,79 @@ def test_a_red_suites_profile_is_stored_with_its_failed_count(indexed) -> None:
     assert "2 tests failed" in _status().stdout
 
 
+@pytest.mark.parametrize(("unit", "scale"), [("s", 1), ("ms", 1000), ("us", 10**6), ("ns", 10**9)])
+def test_speedscope_total_words_convert_both_values_to_seconds(unit, scale) -> None:
+    run = {"unit": unit, "profile_count": 4, "longest_profile_span": 3.14 * scale}
+    assert evidence_cmd._profile_total_words(9.46 * scale, run) == (
+        "9.46 s summed over 4 profiles, the longest 3.14 s"
+    )
+
+
+def test_speedscope_total_words_keep_missing_spans_distinct_from_zero() -> None:
+    words = evidence_cmd._profile_total_words
+    assert words(10, {"unit": "ms"}) == "10 ms"
+    assert words(10, {"unit": "ms", "profile_count": 1, "longest_profile_span": 10}) == "10 ms"
+    assert words(10, {"unit": "samples", "profile_count": 2}) == "10 samples"
+    run = {"unit": "s", "profile_count": 2, "longest_profile_span": None}
+    assert words(10, run) == "10 s summed over 2 profiles"
+    assert words(10, {**run, "longest_profile_span": 0}) == "10 s summed over 2 profiles, the longest 0 s"
+
+
+def test_speedscope_single_profile_wording_and_legacy_status(indexed) -> None:
+    root, head = indexed
+    path = _speedscope(root, 4)
+    doc = json.loads(path.read_text())
+    doc["profiles"][0].update(startValue=10, endValue=14)
+    path.write_text(json.dumps(doc))
+    added = _add(str(path), "--workload", "single", "--class", "entry_point", "--commit", head)
+    assert added.exit_code == 0, added.output
+    assert "libraries 0% of 4 s;" in " ".join(added.output.split())
+    assert "libraries 0% of 4 s." in " ".join(_status().output.split())
+    with sqlite3.connect(root / ".repowise" / "wiki.db") as db:
+        db.execute("UPDATE evidence_runs SET profile_count = NULL, longest_profile_span = NULL")
+    assert "libraries 0% of 4 s." in " ".join(_status().output.split())
+
+
+
+def test_speedscope_multi_profile_duration_survives_add_and_status(indexed) -> None:
+    root, head = indexed
+    path = _speedscope(root, 1)
+    doc = json.loads(path.read_text())
+    doc["exporter"] = "py-spy"
+    doc["profiles"] = [
+        {"type": "sampled", "unit": "milliseconds", "samples": [[0]], "weights": [weight],
+         "startValue": start, "endValue": start + weight}
+        for start, weight in [(1000, 3140), (9000, 2000), (500, 2200), (3000, 2120)]
+    ]
+    path.write_text(json.dumps(doc))
+    args = (str(path), "--workload", "busy", "--class", "entry_point", "--value-kind", "cpu",
+            "--commit", head)
+    added = _add(*args)
+    assert added.exit_code == 0, added.output
+    words = "repo code itself 100%, waits 0%, libraries 0% of 9.46 s summed over 4 profiles, the longest 3.14 s"
+    assert words in " ".join(added.output.split())
+    assert "profiles merged" not in added.output
+    assert _json(_add(*args, "--format", "json"))["profiles"] == 1
+    (run,), (cost,) = _stored(root)
+    assert (run.profile_count, run.longest_profile_span, run.total_value, run.unit) == (4, 3140, 9460, "ms")
+    assert (cost.symbol_id, cost.self_value, cost.total_value, cost.total_samples) == (
+        "src/app.py::build", 9460, 9460, 4,
+    )
+    path.unlink()
+    status = _status()
+    assert status.exit_code == 0, status.output
+    assert words in " ".join(status.output.split())
+
+    # Same stacks, weights and commit, but a different declared span.
+    doc["profiles"][0]["endValue"] = 4500
+    path.write_text(json.dumps(doc))
+    changed = _add(*args)
+    assert changed.exit_code == 0, changed.output
+    assert "the longest 3.50 s" in " ".join(_status().output.split())
+    assert len(_stored(root)[0]) == 2
+
+
+
 def _speedscope(root: Path, seconds: float, samples: int = 2) -> Path:
     path = root / "app.speedscope.json"
     path.write_text(json.dumps({

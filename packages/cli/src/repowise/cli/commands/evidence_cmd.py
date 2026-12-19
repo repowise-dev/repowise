@@ -673,7 +673,7 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
         # code, computing or blocked, is the rest).
         split += f", managed code running {managed:.0%}"
     idle = summary.get("idle_share")
-    of_run = f"{_total(summary['total'])} {escape(summary['unit'])}"
+    of_run = _profile_total_words(summary["total"], summary)
     if idle and round(idle, 2) > 0:
         # Threads parked waiting for work, no repo frame on them: out of the run's total.
         of_run += f" (idle threads left out: {idle:.0%} of the time recorded)"
@@ -1296,8 +1296,7 @@ def _status_line(run: dict[str, Any]) -> str:
         # A profile stored before the split was recorded; other kinds have none.
         explained = "; time split unknown" if run["kind"] == "profile" else ""
     else:
-        unit = f" {escape(run['unit'])}" if run["unit"] else ""
-        explained = f"; {split} of {_total(run['total_value'])}{unit}"
+        explained = f"; {split} of {_profile_total_words(run['total_value'], run)}"
     units = run["units"]
     stored = (
         f"{units['matched']} of {units['total']} entries stored"
@@ -1356,6 +1355,20 @@ def _low_signal_note(token: str | None) -> str:
     return f"\n  [yellow]Low signal: {escape(LOW_SIGNAL_FIX[token])}.[/yellow]"
 
 
+def _profile_total_words(total: float | None, run: dict[str, Any]) -> str:
+    """Sum of recorded weights and, when known, the longest individual span."""
+    unit = run["unit"]
+    count = run.get("profile_count") or 0
+    per = _SECONDS.get(unit)
+    if count <= 1 or per is None or total is None:
+        return _total(total) + (f" {escape(unit)}" if unit else "")
+    words = f"{_total(total * per)} s summed over {count} profiles"
+    span = run.get("longest_profile_span")
+    if span is not None:
+        words += f", the longest {_total(span * per)} s"
+    return words
+
+
 def _total(value: float | None) -> str:
     """A run total with grouping and never exponent form: 1,234,567 or 0.25."""
     if value is None:
@@ -1403,13 +1416,16 @@ async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
     from repowise.core.evidence.compare import comparison_payload
     from repowise.core.evidence.compare_history import load_comparisons
     from repowise.core.evidence.hotness import rank_floor
-    from repowise.core.evidence.status import evidence_status
+    from repowise.core.evidence.status import evidence_status, profile_timing
     from repowise.core.persistence.crud import list_evidence_runs, unranked_notes
 
     async def read(session: Any, repo_row: Any) -> dict[str, Any]:
         runs = await list_evidence_runs(session, repo_row.id)
         out = evidence_status(runs, repo_row.head_commit)
-        shown = {w["run_id"] for w in out["workloads"]}
+        shown = {w["run_id"]: w for w in out["workloads"]}
+        for run in runs:
+            if run.id in shown:
+                shown[run.id].update(profile_timing(run))
         notes = await unranked_notes(
             session,
             repo_row.id,

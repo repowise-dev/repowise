@@ -590,6 +590,8 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         _add_run(tally, run, local, [*busy[:n], *busy[n + 1 :]])
         skipped.update(run.skipped)
     failed = [run.tests_failed for run in runs if run.tests_failed is not None]
+    counts = [run.profile_count for run in runs if run.profile_count is not None]
+    spans = [run.longest_profile_span for run in runs if run.longest_profile_span is not None]
     return ProfileRun(
         frames=tuple(index),
         stacks=tally.stacks(),
@@ -602,6 +604,8 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         # A command only when every profile names the same one.
         command=runs[0].command if len({run.command for run in runs}) == 1 else None,
         processes=sum(run.processes or 1 for run in runs),
+        profile_count=sum(counts) if len(counts) == len(runs) else None,
+        longest_profile_span=max(spans) if len(spans) == len(runs) else None,
     )
 
 

@@ -88,6 +88,8 @@ def read(data: bytes) -> ProfileRun:
     # Ceiling: the sampler's default 1 ms period; one changed with the
     # provider's own setting would count its samples wrong by that factor.
     per_ms = tool == _TRACE_EVENT and unit == "milliseconds"
+    count = 0
+    spans = []
     for profile in profiles:
         if profile.get("type") == "sampled":
             _sampled(profile, len(frames), tally, skipped, timed=unit != "none")
@@ -95,6 +97,10 @@ def read(data: bytes) -> ProfileRun:
             _evented(profile, len(frames), tally, skipped, per_ms=per_ms)
         else:
             skipped["unknown_profile_type"] = skipped.get("unknown_profile_type", 0) + 1
+            continue
+        count += 1
+        if unit != "none" and (span := _span(profile)) is not None:
+            spans.append(span)
     return ProfileRun(
         frames=frames,
         stacks=tally.stacks(),
@@ -106,7 +112,16 @@ def read(data: bytes) -> ProfileRun:
         tests_failed=_count(doc.get("testsFailed")),
         command=_program_command(tool, doc.get("name")),
         processes=_processes(profiles),
+        profile_count=count,
+        longest_profile_span=max(spans, default=None) if len(spans) == count else None,
     )
+
+
+def _span(profile: dict[str, Any]) -> float | None:
+    """Only explicit bounds describe the profile's span, even for evented data."""
+    start = _weight(profile.get("startValue"))
+    end = _weight(profile.get("endValue"))
+    return end - start if start is not None and end is not None and end >= start else None
 
 
 #: A file at least this large has its events read one at a time; a smaller one

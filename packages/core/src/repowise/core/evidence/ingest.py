@@ -552,6 +552,8 @@ def run_key(
     index_commit: str | None = None,
     report_dir: str = "",
     join_stamp: str = "",
+    *,
+    profile_timing: Mapping[str, int | float | None] | None = None,
 ) -> str:
     """One measurement's identity: its content, everything the run row records,
     the index it was joined against and how (a later index, join logic or
@@ -559,6 +561,10 @@ def run_key(
     join read, joins it afresh), and the directory its test paths were read
     from (:func:`rebase_test_entries`)."""
     digest = hashlib.blake2b(digest_size=16)
+    # Identical stacks can come from different profile spans. Keep single-profile keys stable.
+    if profile_timing and (profile_timing.get("profile_count") or 0) > 1:
+        digest.update(json.dumps(profile_timing, sort_keys=True).encode())
+        digest.update(b"\0")
     for part in (
         kind,
         str(index_commit),
