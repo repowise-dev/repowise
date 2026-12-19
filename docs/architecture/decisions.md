@@ -262,16 +262,15 @@ source, and that no `superseded_by` link or graph edge points at.
 
 - Restatements: the write path's `RewordingIndex` (same lane, shared commit,
   same decision text or title) runs over the store in keeper order, for
-  records whose body holds nothing past the decision. A match
+  records the rule below would retire; such a record is never a keeper. A match
   against another eligible record folds through `apply_dedupe`; a match
   against a record in force, retired or reviewed dismisses the restatement,
-  since folding would change that record. Folding repeats until a round folds
-  nothing, since a fold widens the keeper's commits. A shared commit alone is
-  not a match: one PR body states several decisions.
+  since folding would change that record. A shared commit alone is not a
+  match: one PR body states several decisions.
 - Empty records: dismissed when the body holds nothing past the title
   (`record_completeness` counts the decision field alone) and the decision is
-  blank, a one-line conventional-commit subject, or only words and numbers
-  the title has.
+  blank, or one line holding no word, number or negation the title lacks,
+  after any conventional-commit prefix (`perf(scope): `).
 
 Dismissals are signed `repowise`, kind `rule`, with the reason on the review
 row, and are the tombstone re-extraction honours. A record this pass retired

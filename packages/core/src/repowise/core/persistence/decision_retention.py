@@ -57,7 +57,13 @@ from .crud.authority import accepted_decision_ids, dismiss_candidate
 from .crud.decision_discovery import _held_by_agent
 from .crud.decision_evidence import record_completeness
 from .crud.decision_identity import can_fold_away, duplicate_commits, duplicate_text
-from .crud.decision_lane_fold import RewordingIndex, _content, _quantities, _words
+from .crud.decision_lane_fold import (
+    _NEGATIONS,
+    RewordingIndex,
+    _content,
+    _quantities,
+    _words,
+)
 from .crud.decision_repairs import _DELETED_DECISIONS_KEY
 from .decision_dedupe import DedupePlan, FoldPlan, _canonical_key, apply_dedupe
 from .models import DecisionCandidateMeta, DecisionEdge, DecisionEvidence, DecisionRecord
@@ -82,10 +88,10 @@ MINED_SOURCES: frozenset[str] = frozenset({"pr", "commit", "git_archaeology", "c
 RETENTION_SIGNER = "repowise"
 RETENTION_KIND = "rule"
 
-#: A conventional-commit subject on one line: ``perf(answer): raise the cap``.
-_COMMIT_SUBJECT = re.compile(
-    r"^\s*(feat|fix|perf|refactor|chore|docs|test|tests|build|ci|style|revert)"
-    r"(\([^)]*\))?!?:\s[^\n]*$",
+#: A conventional-commit prefix: ``perf(answer): ``.
+_COMMIT_PREFIX = re.compile(
+    r"^(feat|fix|perf|refactor|chore|docs|test|tests|build|ci|style|revert)"
+    r"(\([^)]*\))?!?:\s",
     re.IGNORECASE,
 )
 
@@ -93,8 +99,8 @@ _REASONS: dict[str, str] = {
     "empty": "Retired automatically: no decision text and nothing saying why.",
     "title_echo": "Retired automatically: the decision only repeats the title, "
     "and nothing says why.",
-    "commit_subject": "Retired automatically: the decision is a commit subject line, "
-    "and nothing says why.",
+    "commit_subject": "Retired automatically: the decision is a commit subject line "
+    "repeating the title, and nothing says why.",
 }
 
 
@@ -109,13 +115,27 @@ def retirement_reason(rec: Any) -> str | None:
         return None
     if not decision:
         return "empty"
-    if _COMMIT_SUBJECT.match(decision):
-        return "commit_subject"
-    said, title = _words(decision), _words(rec.title or "")
-    # Numbers count: "Use 3 workers" under "Use 2 workers" says something.
-    if _content(said) <= _content(title) and _quantities(said) <= _quantities(title):
-        return "title_echo"
-    return None
+    prefix = _COMMIT_PREFIX.match(decision)
+    if not _echoes(decision[prefix.end() :] if prefix else decision, rec.title or ""):
+        return None
+    return "commit_subject" if prefix else "title_echo"
+
+
+def _echoes(text: str, title: str) -> bool:
+    """Whether *text* is one line holding no word, number or negation *title* lacks.
+
+    Numbers count ("Use 3 workers" under "Use 2 workers" says something), and
+    so does a dropped negation ("Use Redis" under "Do not use Redis").
+    """
+    if "\n" in text:
+        return False
+    said, heading = _words(text), _words(title)
+    content, title_content = _content(said), _content(heading)
+    return (
+        content <= title_content
+        and _quantities(said) <= _quantities(heading)
+        and content & _NEGATIONS == title_content & _NEGATIONS
+    )
 
 
 def _eligible(
@@ -158,9 +178,10 @@ def _restatements(
     record. A record this pass retired earlier keeps nobody, so a richer
     re-mine of the same claim is not dismissed for restating an empty one.
 
-    Only a record whose body holds nothing past its decision is a restatement:
-    one with its own rationale, context, consequences or alternatives would
-    lose them, so it stays a keeper.
+    Only a record that says nothing past its title (:func:`retirement_reason`)
+    is a restatement, and never a keeper: anything more would be lost in a
+    fold, and a fold into a record about to be retired would lose the fold.
+    One that restates nothing kept is retired on its own.
     """
 
     def indexable(rec: DecisionRecord) -> bool:
@@ -179,11 +200,11 @@ def _restatements(
         if not indexable(rec):
             continue
         commits, text = duplicate_commits(rec), duplicate_text(rec)
-        if rec.id in eligible and record_completeness(rec) <= 1:
+        if rec.id in eligible and retirement_reason(rec) is not None:
             target = index.match(rec.source, commits, text, rec.title)
             if target is not None:
                 found[rec.id] = target
-                continue
+            continue
         index.add(rec.id, rec.source, commits, text, rec.title)
     return found
 
@@ -200,28 +221,10 @@ async def apply_retention(session: AsyncSession, repository_id: str) -> dict[str
     noted = set(session.info.get(_DELETED_DECISIONS_KEY, ()))
     try:
         async with session.begin_nested():
-            return await _settle(session, repository_id)
+            return await _apply(session, repository_id)
     except Exception:
         session.info[_DELETED_DECISIONS_KEY] = noted
         raise
-
-
-#: Fold rounds per run. A fold unions its commits onto the keeper, which can
-#: bring a further restatement within reach; real stores settle in two.
-_MAX_ROUNDS = 5
-
-
-async def _settle(session: AsyncSession, repository_id: str) -> dict[str, int]:
-    """:func:`_apply` until a round folds nothing, so a second run finds nothing."""
-    counts: Counter[str] = Counter()
-    for _ in range(_MAX_ROUNDS):
-        done = await _apply(session, repository_id)
-        counts.update(done)
-        if not done.get("folded"):
-            break
-    if counts:
-        logger.info("decision_retention", repository_id=repository_id, **counts)
-    return dict(counts)
 
 
 async def _apply(session: AsyncSession, repository_id: str) -> dict[str, int]:
@@ -260,6 +263,8 @@ async def _apply(session: AsyncSession, repository_id: str) -> dict[str, int]:
         if reason is not None:
             await _retire(session, by_id[rec_id], _REASONS[reason])
             counts[reason] += 1
+    if counts:
+        logger.info("decision_retention", repository_id=repository_id, **counts)
     return dict(counts)
 
 

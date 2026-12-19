@@ -40,8 +40,6 @@ def _rec(**fields) -> SimpleNamespace:
         ({"decision": "cap the code search results at fifteen lines"}, "title_echo"),
         # A number the title lacks is information.
         ({"decision": "cap the code search results at 15 lines"}, None),
-        ({"decision": "perf(search): cap results at 15"}, "commit_subject"),
-        ({"decision": "Fix: the cap is 15 lines per file"}, "commit_subject"),
         # Anything that says why keeps it, whatever the decision field says.
         ({"rationale": "Larger payloads crowd the agent's context."}, None),
         ({"context": "Results ran to 400 lines on monorepos."}, None),
@@ -51,6 +49,9 @@ def _rec(**fields) -> SimpleNamespace:
         ({"decision": "Search stops at 15 lines per file and says how many it left out."}, None),
         ({"decision": "node: modules stay outside the checkout"}, None),
         ({"title": "Use 2 workers", "decision": "use 3 workers"}, None),
+        ({"title": "Do not use Redis", "decision": "use Redis"}, None),
+        ({"decision": "perf(search): cap code search results at fifteen lines"}, "commit_subject"),
+        ({"decision": "perf(search): cap results so replies stay small"}, None),
         ({"decision": "perf(search): cap results\n\nThe cap is 15 lines per file."}, None),
     ],
 )
@@ -134,6 +135,8 @@ _RESTATED = (
     "Search stops at 15 lines per file and says how many lines it left out, so a "
     "monorepo query cannot crowd the agent's context window"
 )
+#: Says nothing past its title, which names the same choice as the rule's.
+_THIN = {"title": "Cap the search lines per file", "decision": "cap the search lines per file"}
 
 
 async def test_a_restatement_of_a_rule_is_dismissed_and_the_rule_is_untouched(async_session):
@@ -154,8 +157,7 @@ async def test_a_restatement_of_a_rule_is_dismissed_and_the_rule_is_untouched(as
         repo.id,
         {
             "id": "copy",
-            "title": "Bound search output per file",
-            "decision": _RESTATED,
+            **_THIN,
             "files": ["src/search.py", "tests/test_search.py"],
         },
     )
@@ -187,8 +189,7 @@ async def test_two_mined_restatements_fold_into_the_fuller_one(async_session):
         repo.id,
         {
             "id": "thin",
-            "title": "Bound search output per file",
-            "decision": _RESTATED,
+            **_THIN,
             "files": ["src/render.py"],
             "commits": [_COMMIT, "fedcba9876543"],
         },
@@ -237,8 +238,7 @@ async def test_a_chain_of_restatements_settles_in_one_run(async_session):
         repo.id,
         {
             "id": "b",
-            "title": "Bound search output per file",
-            "decision": _RESTATED,
+            **_THIN,
             "commits": [_COMMIT, "fedcba9876543"],
         },
     )
@@ -247,13 +247,12 @@ async def test_a_chain_of_restatements_settles_in_one_run(async_session):
         repo.id,
         {
             "id": "c",
-            "title": "Bound search output per file",
-            "decision": _RESTATED,
+            **_THIN,
             "commits": ["fedcba9876543"],
         },
     )
 
-    assert await apply_retention(async_session, repo.id) == {"folded": 2}
+    assert await apply_retention(async_session, repo.id) == {"folded": 1, "title_echo": 1}
     assert await apply_retention(async_session, repo.id) == {}
     assert "fedcba9876543" in json.loads(keep.evidence_commits_json)
 
@@ -345,7 +344,7 @@ async def test_a_failure_rolls_back_the_folds_and_their_vector_notes(async_sessi
     thin = await _seed(
         async_session,
         repo.id,
-        {"id": "thin", "title": "Bound search output per file", "decision": _RESTATED},
+        {"id": "thin", **_THIN},
     )
     await _seed(async_session, repo.id, {"id": "echo", **_ECHO})
     thin_id = thin.id
@@ -359,3 +358,15 @@ async def test_a_failure_rolls_back_the_folds_and_their_vector_notes(async_sessi
 
     assert await async_session.get(DecisionRecord, thin_id) is not None
     assert thin_id not in async_session.info.get(_DELETED_DECISIONS_KEY, set())
+
+
+async def test_twin_echoes_are_both_retired_not_folded(async_session):
+    """A record about to be retired keeps nothing, so nothing folds into it."""
+    repo = await insert_repo(async_session)
+    one = await _seed(async_session, repo.id, {"id": "one", **_THIN})
+    two = await _seed(
+        async_session, repo.id, {"id": "two", **_THIN, "title": "Cap search lines per file"}
+    )
+
+    assert await apply_retention(async_session, repo.id) == {"title_echo": 2}
+    assert (one.status, two.status) == ("dismissed", "dismissed")
