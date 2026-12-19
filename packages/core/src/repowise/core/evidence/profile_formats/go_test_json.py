@@ -76,9 +76,7 @@ def to_v1(data: bytes, root: Path | None = None) -> dict[str, Any]:
             grouped[key] = {
                 "outcomes": [],
                 "durations": [],
-                "first": package not in seen,
             }
-            seen.add(package)
 
         grouped[key]["outcomes"].append(outcome)
 
@@ -99,8 +97,13 @@ def to_v1(data: bytes, root: Path | None = None) -> dict[str, Any]:
         durations = ran or [seconds for _, seconds in runs["durations"]]
         elapsed = statistics.median(durations) if durations else None
 
+        ran = outcome != "skipped"
+        first = ran and package not in seen
+        if ran:
+            seen.add(package)
+
         tests.append(
-            _entry(package, name, outcome, elapsed, locate, runs["first"])
+            _entry(package, name, outcome, elapsed, locate, first)
         )
     if not tests:
         raise EvidenceFormatError(
