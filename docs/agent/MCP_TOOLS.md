@@ -332,7 +332,7 @@ Why code is shaped as it is: decision records, falling back to git archaeology a
 | `reference` | object | none | An evidence reference this tool emitted, unchanged. Accepted, not advertised |
 | `repo` | string | default repo | Or `"all"`, only with a `query` |
 
-A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`.
+A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`. While no decision is in force, the first answer of a session carries `seed`, a note asking the agent to offer the user `repowise decision discover` once (not under `read_only`, and not before setup is done).
 
 **Returns** `decisions` (binding), `candidates` (hints, not rules), `history`, `answer_basis` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_why)).
 

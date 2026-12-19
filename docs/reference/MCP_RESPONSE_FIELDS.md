@@ -523,6 +523,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | `git_archaeology` | No decision governs the path. `git_log` keeps its 5 newest rows |
 | `provenance`, `evidence_refs` | Evidence refs. Matching ids mean shared evidence, not corroboration |
 | `linked_issues` | Per decision row, up to 3 linked tracker issues (`key`, `type`, `status`, `title`, `url`), then `linked_issues_total`. Display only |
+| `seed` | Once per MCP session, while no decision is in force in the repository: an agent note to offer the user `repowise decision discover`. Not under `decisions.mode: read_only`, not while setup is unfinished, not with `repo="all"` |
 
 - **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...])` call for the full history.
 - Read the lane, not `status`. Only `repowise decision confirm` or a committed ADR marked accepted accepts a decision.
