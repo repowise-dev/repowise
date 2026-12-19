@@ -2217,8 +2217,8 @@ class PhpFrameName:
     @property
     def owner_name(self) -> str:
         """The fully qualified class or function the frame names, as written."""
-        owner = f"{self.namespace}\\{self.class_name}" if self.class_name else self.namespace
-        return owner or self.method
+        leaf = self.class_name or self.method
+        return f"{self.namespace}\\{leaf}" if self.namespace else leaf
 
 
 def parse_php_frame(text: str) -> PhpFrameName | None:

@@ -177,6 +177,28 @@ def test_a_class_two_files_declare_is_not_placed() -> None:
     assert placed.path == ""
 
 
+def test_global_class_and_namespaced_function_frames_place() -> None:
+    symbols = {
+        "src/Cart.php": [
+            _sym("Cart", "class", (2, 4), "src/Cart.php"),
+            _sym("total", "method", (3, 3), "src/Cart.php", "Cart"),
+        ],
+        "src/render.php": [_sym("render_cart", "function", (3, 3), "src/render.php")],
+    }
+    sources = {
+        "src/Cart.php": ["<?php\n", "class Cart {\n", "}\n"],
+        "src/render.php": ["<?php\n", "namespace App;\n", "function render_cart(): void {}\n"],
+    }
+    frames = tuple(
+        ProfileFrame(path="", line=0, language="php", function=name, calls=1)
+        for name in ("Cart::total", "App\\render_cart")
+    )
+    placed = place_php_frames(
+        frames, root=ROOT, symbols_by_file=symbols, read_lines=sources.get
+    )
+    assert [f.path for f in placed] == [f"{ROOT}/src/Cart.php", f"{ROOT}/src/render.php"]
+
+
 def test_parse_php_frame_shapes() -> None:
     name = parse_php_frame("App\\Shop\\Cart::total")
     assert name is not None
