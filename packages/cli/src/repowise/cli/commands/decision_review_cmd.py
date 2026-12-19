@@ -352,8 +352,8 @@ def merge_command(
 ) -> None:
     """Fold a candidate into an existing decision instead of accepting a duplicate.
 
-    INTO_ID must already be an accepted decision: merging into a candidate is
-    refused. Accept the target first with ``repowise decision confirm
+    INTO_ID must be a decision in force: merging into a candidate, or into a
+    dismissed or superseded decision, is refused. Accept the target first with ``repowise decision confirm
     INTO_ID``, or merge the other way. ``--agent`` signs the merge as that
     agent, like ``decision confirm``.
     """

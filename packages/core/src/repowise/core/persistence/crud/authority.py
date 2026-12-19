@@ -1031,8 +1031,9 @@ async def merge_candidate(
 ) -> DecisionAcceptance:
     """Fold *candidate* into an existing decision instead of accepting it twice.
 
-    The target must already be a decision: merging into a candidate would create
-    authority out of two things that have none. The candidate's evidence stays
+    The target must be a decision in force: merging into a candidate would create
+    authority out of two things that have none, and merging into a withdrawn
+    one would restore it. The candidate's evidence stays
     on its own row and its id becomes an alias of the target.
     """
     target = await session.get(DecisionRecord, into_id)
@@ -1040,10 +1041,19 @@ async def merge_candidate(
         raise ValueError(f"Unknown merge target {into_id!r}.")
     if target.id == candidate.id:
         raise ValueError("A candidate cannot be merged into itself.")
-    if not await is_accepted(session, target.id):
+    target_acceptance = await latest_acceptance(session, target.id)
+    if target_acceptance is None:
         raise ValueError(
             f"Merge target {into_id[:8]} is a candidate, not a decision. Accept it first "
             f"with `repowise decision confirm {into_id[:8]}`, or merge the other way."
+        )
+    if not is_governing(target_acceptance.currency):
+        # Folding in writes an acceptance onto the target, which would put a
+        # retired decision back in force without anyone accepting it again.
+        raise ValueError(
+            f"Merge target {into_id[:8]} is {target_acceptance.currency}, not in force. "
+            "Merge into the decision in force instead, or accept this one again "
+            f"with `repowise decision confirm {into_id[:8]}`."
         )
     if await is_accepted(session, candidate.id):
         raise ValueError(

@@ -16,7 +16,8 @@ of the defaults each mode gives the finer switches (`agent_acceptance`,
 `upkeep_prompt`, `stop_prompt`); a key stated in the config wins over its row, and
 `to_config_block` writes only keys that differ from the mode's row. Derived
 gates read the mode, not the stored keys: `captures` (mode `full` and
-`enabled`) gates every machine source, update mining and landing acceptance;
+`enabled`) gates every machine source, update mining and landing acceptance
+(which also waits while `agent_acceptance` is off or `require_approval` is on);
 `delivers` (mode not `off`) gates every hook line, the MCP decision surfaces
 and the generated agent-file block; `sends` (`sync` and `captures`) gates
 `push`. Read surfaces call `policy_store.layer_mode(path)`, which reads an
