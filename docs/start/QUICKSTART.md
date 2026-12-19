@@ -112,6 +112,11 @@ Code, the plugin adds slash commands and skills:
 /plugin install repowise@repowise
 ```
 
+The Repowise plugin in the Claude plugin directory is the hosted one
+(`repowise-hosted`). It connects to Repowise Hosted and runs nothing on your
+machine. The commands above install the full plugin, with the local engine and
+its hooks.
+
 Then restart the host, or run `/mcp` in Claude Code. Most agents read MCP
 config only at startup.
 
