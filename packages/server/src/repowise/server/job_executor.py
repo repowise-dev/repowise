@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from repowise.core.cancellation import (
     CancellationToken,
@@ -27,11 +28,13 @@ from repowise.core.cancellation import (
 from repowise.core.docs_mode import DocsMode
 from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
 from repowise.core.persistence.crud import (
-    get_generation_job,
+    claim_pending_job,
+    finish_job_if_status,
     get_repository,
     update_job_status,
 )
 from repowise.core.persistence.database import get_session, refresh_planner_stats
+from repowise.core.persistence.models import GenerationJob
 from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
@@ -424,23 +427,68 @@ async def execute_job(
     In workspace mode, pass the per-repo session factory the route committed
     the job to as ``session_factory_override``, or the job is never found.
     """
+    session_factory = session_factory_override or getattr(app_state, "session_factory", None)
+    claim = asyncio.create_task(_claim_job(session_factory, job_id))
+    try:
+        job = await asyncio.shield(claim)
+    except asyncio.CancelledError:
+        # Let the transaction finish so cleanup knows whether this worker won
+        # the claim. Shield cleanup too in case the caller cancels again.
+        cleanup = asyncio.create_task(_cancel_committed_claim(claim, session_factory))
+        await asyncio.shield(cleanup)
+        raise
+    if job is None:
+        logger.info("job_not_pending", job_id=job_id)
+        return
+    await _execute_claimed_job(job, app_state, session_factory)
+
+
+async def _claim_job(session_factory: Any, job_id: str) -> GenerationJob | None:
+    try:
+        async with get_session(session_factory) as session:
+            return await claim_pending_job(session, job_id)
+    except Exception:
+        logger.exception("job_claim_failed", job_id=job_id)
+        return None
+
+
+async def _cancel_committed_claim(
+    claim: asyncio.Task[GenerationJob | None], session_factory: Any
+) -> None:
+    job = await claim
+    if job is None:
+        return
+    try:
+        await _record_claim_cancellation(session_factory, job.id)
+    except DBAPIError as exc:
+        if not isinstance(exc, OperationalError) and not exc.connection_invalidated:
+            raise
+        logger.warning("job_claim_cancellation_retry", job_id=job.id)
+        await _record_claim_cancellation(session_factory, job.id)
+
+
+async def _record_claim_cancellation(session_factory: Any, job_id: str) -> None:
+    async with get_session(session_factory) as session:
+        await finish_job_if_status(
+            session,
+            job_id,
+            expected_statuses=("running",),
+            status="cancelled",
+            reason="Worker cancelled",
+        )
+
+
+async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_factory: Any) -> None:
+    job_id = job.id
     start = time.monotonic()
     progress: JobProgressCallback | None = None
-    session_factory = None
-
-    # Cancel flips this token (for CPU loops) and cancels the task (for awaits).
-    # The token slot is process-global, so with overlapping jobs the earlier
-    # one's thread work runs on. Fine for one active job; isolate workers if not.
+    # Only the claiming worker owns this token and the terminal status.
     cancel_token = CancellationToken()
     get_cancel_tokens(app_state)[job_id] = cancel_token
     set_active_token(cancel_token)
 
     try:
-        # Inside the try, so a missing app_state attribute fails the job
-        # instead of leaving it pending.
-        session_factory = session_factory_override or app_state.session_factory
-
-        spec = await _start_job(session_factory, job_id)
+        spec = await _load_job_spec(session_factory, job)
         if spec is None:
             return
         fts = _resolve_job_fts(app_state, spec)
@@ -471,7 +519,7 @@ async def execute_job(
             progress,
             job_id,
             status="cancelled",
-            error_message="Cancelled by user",
+            error_message="Cancelled by user" if cancel_token.cancelled else "Worker cancelled",
         )
     except Exception as exc:
         logger.exception("job_failed", job_id=job_id, error=str(exc))
@@ -480,24 +528,14 @@ async def execute_job(
         )
     finally:
         get_cancel_tokens(app_state).pop(job_id, None)
-        # Disarm only our own token, and to None: a previous token may belong
-        # to a finished (cancelled) job and would poison the next poll.
         if get_active_token() is cancel_token:
             set_active_token(None)
 
 
-async def _start_job(session_factory: Any, job_id: str) -> _JobSpec | None:
-    """Read the job and its repository, validate the mode, and mark it running.
-
-    ``None`` means there is nothing to run; a missing repository is recorded
-    as a failure on the job row first.
-    """
+async def _load_job_spec(session_factory: Any, job: GenerationJob) -> _JobSpec | None:
+    """Read the repository and validate the claimed job's mode."""
+    job_id = job.id
     async with get_session(session_factory) as session:
-        job = await get_generation_job(session, job_id)
-        if job is None:
-            logger.error("job_not_found", job_id=job_id)
-            return None
-
         repo = await get_repository(session, job.repository_id)
         if repo is None:
             logger.error("repo_not_found", job_id=job_id, repo_id=job.repository_id)
@@ -521,8 +559,6 @@ async def _start_job(session_factory: Any, job_id: str) -> _JobSpec | None:
             valid_str = ", ".join(sorted(VALID_JOB_MODES))
             raise ValueError(f"Invalid job mode '{mode}'. Expected one of: {valid_str}")
 
-        # Mark running
-        await update_job_status(session, job_id, "running")
     return spec
 
 
