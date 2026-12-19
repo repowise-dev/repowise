@@ -1,8 +1,9 @@
 """The README's first prose paragraph: what the repository says it is.
 
 Used where one sentence of the project's own framing is wanted (the C4
-system context). The repository overview reads the README in full sections
-instead (``generation.onboarding.docs``).
+system context, and the keyless repository overview's opening). The written
+repository overview reads the README in full sections instead
+(``generation.onboarding.docs``).
 """
 
 from __future__ import annotations
@@ -77,17 +78,37 @@ def _opening_paragraph(lines: list[str], start: int, *, past_headings: bool = Fa
     return _LINK.sub(_LINK_TEXT, text).strip()
 
 
-def readme_opening(repo_root: Path) -> str:
-    """The README's first prose paragraph, headed or not; "" when there is none."""
+def readme_opening(repo_root: Path, *, into_sections: bool = True) -> str:
+    """The README's first prose paragraph, headed or not; "" when there is none.
+
+    With *into_sections* false only the prose under the title counts: a README
+    whose first prose sits under a section heading ("## Installation") gives
+    "", not that section's first step.
+    """
     for rel in _DIGEST_DOCS:
         try:
             text = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        paragraph = _opening_paragraph(text.splitlines(), 0, past_headings=True)
+        lines = text.splitlines()
+        if into_sections:
+            paragraph = _opening_paragraph(lines, 0, past_headings=True)
+        else:
+            paragraph = _opening_paragraph(lines, _after_title(lines))
         if paragraph:
             return paragraph
     return ""
+
+
+def _after_title(lines: list[str]) -> int:
+    """The line after a leading ``#`` title, past badges and blank lines; 0 when
+    the README does not open with one."""
+    for i, line in enumerate(lines):
+        if not line.strip() or _DECORATION.match(line):
+            continue
+        heading = _HEADING.match(line)
+        return i + 1 if heading and len(heading.group(1)) == 1 else 0
+    return 0
 
 
 #: A module page reads the README beside its code. Smaller than the front

@@ -226,6 +226,10 @@ class RepoOverviewContext:
     # table they feed reads the same on every render. Empty when the repository
     # has no packages to tabulate.
     package_stats: list[dict] = field(default_factory=list)
+    # What the project says it is, in its own words: the root manifest's
+    # description, else the README's opening paragraph, cut to one or two
+    # sentences. The keyless page opens with it. "" when there is neither.
+    description: str = ""
 
 
 @dataclass

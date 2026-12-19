@@ -4,8 +4,10 @@
     one thing the LLM version contributes that matters is the opening
     sentence answering "what does this repository do, end-to-end?", and no
     template can derive intent from structure. Rather than bluff, the summary
-    below states what the repo is *made of* and points at the entry points to
-    read. It is the page most worth upgrading first.
+    opens with what the project says about itself (its manifest description,
+    else its README's opening, when either exists), then states what the repo
+    is *made of* and points at the entry points to read. It is the page most
+    worth upgrading first.
 
     The line figure is the traverser's size estimate over every indexed file,
     so it says so: the Overview's "lines of code" sums the measured code lines
@@ -21,6 +23,9 @@
    unordered dict, and taking item 0 called a 59%-Python repo a "dockerfile
    codebase" because that is what happened to hash first. #}
 {% set _langs = ctx.language_distribution.items() | sort(attribute='1', reverse=true) | list -%}
+{% if ctx.description %}{{ ctx.description }}
+
+{% endif -%}
 `{{ ctx.repo_name }}` is a {% if ctx.is_monorepo %}multi-package {% endif %}
 {%- if _langs %}{{ _langs[0][0] }} {% endif %}codebase of {{ ctx.total_files }} files
 {%- if ctx.is_monorepo %}, split across {{ ctx.packages | length }} packages{% endif %}.
