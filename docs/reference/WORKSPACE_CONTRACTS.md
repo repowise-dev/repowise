@@ -60,6 +60,8 @@ Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in
 
 A service that only models a table (an ORM class, no migration) links to the one service whose migration or DDL defines it. Two services that each migrate a table of one name are read as separate databases and not linked. A table on an embedded database (SQLite) links only within its own repo.
 
+Workspace contract extraction reads `.sql` files up to 8 MiB, including schema dumps with data rows. It parses DDL without building data-statement syntax trees; larger files are skipped, with their path, size and reason in the traversal debug log. This limit is independent of the main index's file-size setting. A repository's `sql_dialect` is honored; absent a setting, backtick-quoted DDL is read as MySQL. If the SQL parser cannot parse a MySQL `CREATE TABLE` body, extraction can still name a table from its literal declaration header without validating the body.
+
 ## HTTP routes and calls
 
 HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix`, Flask blueprints, Express `app.use`, Go route groups, Laravel route prefixes and `routes/api.php` under `/api`, Fastify, Koa and hapi prefixes, NestJS global prefix, versioning and `@Controller`) are added to each handler path first. A prefix that cannot be read leaves those routes out rather than at a guessed path.

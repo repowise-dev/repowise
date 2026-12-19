@@ -506,6 +506,8 @@ class FileTraverser:
         keep_unparsed: Extensions yielded (as language ``unknown``) although no
             language parses them, for a caller reading their text itself: the
             contract walk reads ``schema.prisma``. The index never passes it.
+        unparsed_size_limits: Per-extension byte ceilings for caller-read formats.
+            Other files retain the usual limits.
     """
 
     def __init__(
@@ -518,9 +520,11 @@ class FileTraverser:
         include_submodules: bool = False,
         include_nested_repos: bool = False,
         keep_unparsed: frozenset[str] = frozenset(),
+        unparsed_size_limits: dict[str, int] | None = None,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self._keep_unparsed = keep_unparsed
+        self._unparsed_size_limits = unparsed_size_limits or {}
         self.max_file_size_bytes = max_file_size_kb * 1024
         self._extra_ignore_filename = extra_ignore_filename
         self._gitignore = load_gitignore_spec(self.repo_root)
@@ -967,9 +971,12 @@ class FileTraverser:
         self, abs_path: Path, size_bytes: int, source: bytes | None = None
     ) -> _OversizeSkip | None:
         """This traverser's size verdict for one file. See :func:`size_verdict`."""
-        return size_verdict(
-            abs_path, size_bytes, max_file_size_bytes=self.max_file_size_bytes, source=source
-        )
+        limit = self.max_file_size_bytes
+        if self._unparsed_size_limits:
+            language = _language_from_name_or_ext(abs_path)
+            if language is None or language in _SKIP_GENERATED_CHECK:
+                limit = self._unparsed_size_limits.get(abs_path.suffix.lower(), limit)
+        return size_verdict(abs_path, size_bytes, max_file_size_bytes=limit, source=source)
 
     def _record_skipped_source(
         self, records: list[SkippedSourceFile], cap: int, record: SkippedSourceFile
