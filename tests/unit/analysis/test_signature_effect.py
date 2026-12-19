@@ -366,6 +366,20 @@ def test_go_result_types_still_count_once_names_are_dropped():
     assert send.effect == EFFECT_BREAKING
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("fn f(x: RangedI8<-10, 10>)", "fn f(x: RangedI8<-10, 5>)", "rust"),
+        ("function f(x: Range<-1, 1>)", "function f(x: Range<-1, 2>)", "typescript"),
+    ],
+)
+def test_a_generic_with_a_negative_first_argument_stays_one_parameter(before, after, lang):
+    # Only Go reads ``<-`` as the channel arrow.
+    effect = _effect(before, after, lang)
+    assert effect.effect == EFFECT_BREAKING
+    assert effect.reason.startswith("changed the type of `x`")
+
+
 def test_go_parameter_renames_are_compatible():
     renamed = _effect("function F(a, b int)", "function F(x int, y int)", "go")
     assert renamed.effect == EFFECT_COMPATIBLE
