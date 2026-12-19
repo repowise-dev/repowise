@@ -10,6 +10,11 @@ codex:
   frontmatter: |
     name: dead-code-cleanup
     description: Find unused files and exports, and what is safe to delete in a cleanup.
+pi:
+  dir: dead-code-cleanup
+  frontmatter: |
+    name: dead-code-cleanup
+    description: Find unused files and exports, and what is safe to delete in a cleanup.
 ---
 
 # Dead Code Cleanup with Repowise
@@ -29,7 +34,7 @@ Call `get_dead_code()` to get findings sorted by confidence tier. Useful paramet
 - `min_confidence=0.7` — raise the floor (default is 0.5) for a release-ready cleanup
 - `group_by="directory"` or `group_by="owner"` — roll up to see where the dead code concentrates and who owns the most of it
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 Run `repowise dead-code` to get findings sorted by confidence tier. Useful flags:
 - `--safe-only` — only deletion-ready findings (high confidence, no runtime-load risk factors)
 - `--kind unreachable_file` — files with no importers
@@ -37,6 +42,8 @@ Run `repowise dead-code` to get findings sorted by confidence tier. Useful flags
 - `--kind zombie_package` — monorepo packages with no consumers
 - `--min-confidence 0.7` — raise the floor for a release-ready cleanup
 - `--format json` — machine output
+{{end}}
+{{only:codex}}
 
 To roll findings up by directory or owner, the `get_dead_code` MCP tool takes
 `group_by="directory"` or `group_by="owner"`. To list it, add `+get_dead_code`
@@ -55,7 +62,7 @@ to `mcp.tools` in `.repowise/config.yaml` and restart the MCP server.
 {{only:claude-code}}
 2. Call `get_risk(targets=["path/to/file"])` to double-check dependents.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 2. Run `repowise risk --target path/to/file` to double-check dependents.
 {{end}}
 3. Recently-modified "dead" code is more likely a false positive — flag this if the finding has recent git activity.

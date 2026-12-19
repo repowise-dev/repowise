@@ -1,0 +1,12 @@
+{
+  "name": "repowise-pi",
+  "version": "0.60.1",
+  "private": true,
+  "description": "RepoWise prompt templates and skills for Pi.",
+  "license": "AGPL-3.0",
+  "keywords": ["pi-package"],
+  "pi": {
+    "prompts": ["./prompts/*.md"],
+    "skills": ["./skills"]
+  }
+}

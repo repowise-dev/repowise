@@ -56,8 +56,7 @@ def _on_disk(path: Path) -> str:
 def test_generated_plugin_file_matches_the_shared_source(path: Path) -> None:
     expected = GEN.rendered_files()[path]
     assert path.exists(), (
-        f"{path.relative_to(ROOT).as_posix()} is missing. "
-        "Run: python scripts/gen_plugin_content.py"
+        f"{path.relative_to(ROOT).as_posix()} is missing. Run: python scripts/gen_plugin_content.py"
     )
     assert _on_disk(path) == expected, (
         f"{path.relative_to(ROOT).as_posix()} has drifted from plugins/shared/. "
@@ -84,9 +83,9 @@ def test_the_two_hosts_ship_the_same_skill_bodies() -> None:
         # ...but only where the hosts spell a slash command differently.
         # Not the PR decisions block's closing marker, which is the same text.
         claude_cmds = re.sub(r"(?<!<!-- )/repowise:", "@", claude_body)
-        assert claude_cmds == codex_body.replace(
-            "/prompts:repowise-", "@"
-        ), f"{item.source.name}: the two hosts have different skill bodies"
+        assert claude_cmds == codex_body.replace("/prompts:repowise-", "@"), (
+            f"{item.source.name}: the two hosts have different skill bodies"
+        )
 
 
 def test_every_skill_reaches_both_hosts() -> None:
@@ -115,7 +114,9 @@ def test_every_skill_name_matches_its_directory() -> None:
 def test_skill_name_mismatch_fails_generation_and_check(monkeypatch) -> None:
     """A skill whose frontmatter name diverges from its directory causes --check to fail."""
     monkeypatch.setattr(
-        GEN, "skill_name_mismatches", lambda: ["mock-host: dummy frontmatter name does not match dir"]
+        GEN,
+        "skill_name_mismatches",
+        lambda: ["mock-host: dummy frontmatter name does not match dir"],
     )
     assert GEN.main(["--check"]) == 1
     assert GEN.main([]) == 1
@@ -145,9 +146,7 @@ def test_a_host_block_reaches_its_own_host_only() -> None:
     item = _item(
         "a\n{{only:codex}}\nb\n{{end}}\nc {{only:claude-code}}d{{end}}e {{only:codex}}f{{end}}\ng\n"
     )
-    assert GEN.render(item, hosts["codex"], frontmatter_keys=None).endswith(
-        "\n\na\nb\nc e f\ng\n"
-    )
+    assert GEN.render(item, hosts["codex"], frontmatter_keys=None).endswith("\n\na\nb\nc e f\ng\n")
     # An inline block that ends a line keeps the line break for the host that drops it.
     assert GEN.render(item, hosts["claude-code"], frontmatter_keys=None).endswith(
         "\n\na\nc de \ng\n"
@@ -241,3 +240,27 @@ def test_a_retired_shared_source_is_detected_and_swept(tmp_path, monkeypatch) ->
         stray_claude.unlink(missing_ok=True)
         stray_codex.unlink(missing_ok=True)
     assert GEN.main(["--check"]) == 0, "the sweep did not leave the tree clean"
+
+
+def test_pi_prompts_and_skills_use_commands_that_pi_loads() -> None:
+    pi = next(host for host in GEN.HOSTS if host.id == "pi")
+    paths = GEN.rendered_files()
+    prompts = {path.stem for path in paths if path.parent == pi.commands_root}
+    assert prompts == {f"repowise-{item.id}" for item in GEN.load_items("commands")}
+    for path, text in paths.items():
+        if not path.is_relative_to(pi.skills_root.parent):
+            continue
+        frontmatter, body = text.split("\n---\n\n", 1)
+        keys = {line.split(":", 1)[0] for line in frontmatter.splitlines() if ":" in line}
+        if path.parent == pi.commands_root:
+            assert "description" in keys
+            assert keys <= {"description", "argument-hint"}
+        assert set(re.findall(r"/(repowise-[a-z0-9-]+)\b", body)) <= prompts
+        assert not re.search(r"(?<!<!-- )/repowise:[a-z-]+", body)
+
+
+def test_one_host_block_can_be_shared_by_codex_and_pi() -> None:
+    item = _item("{{only:codex,pi}}Use the CLI.{{end}}")
+    for host in GEN.HOSTS:
+        rendered = GEN.render(item, host, frontmatter_keys=None)
+        assert ("Use the CLI." in rendered) == (host.id in {"codex", "pi"})

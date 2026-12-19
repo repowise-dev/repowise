@@ -90,9 +90,14 @@ every switch, with where each value came from.
 
 ## Notes
 
+{{only:claude-code,codex}}
 - For *querying* why code looks the way it does mid-task, prefer the `get_why`
   MCP tool (the `architectural-decisions` skill) — it returns lineage and an
   alignment score. This command is for *managing* the decision records themselves.
+{{end}}
+{{only:pi}}
+- Use `{{cmd:why}}` to look up decisions and history for a file.
+{{end}}
 - `add` prompts unless you pass `--title` and `--decision`; the other
   subcommands take ids and flags and never prompt, except `dismiss` (pass `--yes`).
 - With `--format json`, confirm, reaffirm, merge, deprecate and dismiss always

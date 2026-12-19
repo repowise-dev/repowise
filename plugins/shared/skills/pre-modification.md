@@ -10,6 +10,11 @@ codex:
   frontmatter: |
     name: pre-modification-check
     description: Before editing, moving or deleting a shared or unfamiliar file, check callers and risk.
+pi:
+  dir: pre-modification-check
+  frontmatter: |
+    name: pre-modification-check
+    description: Before editing, moving or deleting a shared or unfamiliar file, check callers and risk.
 ---
 
 # Pre-Modification Check with Repowise
@@ -21,7 +26,7 @@ Before modifying files in a Repowise-indexed codebase, assess the impact.
 {{only:claude-code}}
 Call `get_risk(targets=["path/to/file.py"])`. Per file it returns
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 Run `repowise risk --target path/to/file.py --format json`. Per file it returns
 {{end}}
 `hotspot_score`, `trend`, `risk_type`,{{only:claude-code}} `impact_surface` (top 3),{{end}}
@@ -44,7 +49,7 @@ Run `repowise risk --target path/to/file.py --format json`. Per file it returns
 {{only:claude-code}}
 Batch all targets into one call: `get_risk(targets=["file1.py", "file2.py", "module/"])`.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 Batch all targets into one call: `repowise risk --target file1.py --target file2.py`.
 {{end}}
 
@@ -53,7 +58,7 @@ Batch all targets into one call: `repowise risk --target file1.py --target file2
 {{only:claude-code}}
 If `get_risk` shows:
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 If the risk report shows:
 {{end}}
 - A `defect_profile` with `bug_magnet` set — say so plainly: this file has been fixed repeatedly and recently
@@ -64,12 +69,17 @@ If the risk report shows:
 
 ## Before refactoring or moving code
 
+{{only:claude-code,codex}}
 Call `get_context(targets=["file.py"])` first to understand the full context: what uses this file, what decisions govern it, and why it's structured this way. This prevents accidentally violating architectural decisions.
+{{end}}
+{{only:pi}}
+Run `repowise context <file>` to see what uses the file and which decisions govern it.
+{{end}}
 
 {{only:claude-code}}
 For a heavy refactor, also call `get_health(targets=["file.py"])` — the
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 For a heavy refactor, also run `repowise health --file file.py` — the
 {{end}}
 marker findings (complexity, deep nesting, low cohesion, duplication) tell
@@ -80,6 +90,6 @@ you *what* to improve while you're in there, and give you a before/after score.
 {{only:claude-code}}
 If `get_risk` returns a tool error, the MCP server may not be running. Proceed with the modification but note that risk assessment was unavailable.
 {{end}}
-{{only:codex}}
+{{only:codex,pi}}
 If `repowise risk --target` fails, the repo may not be indexed. Proceed with the modification but note that risk assessment was unavailable.
 {{end}}

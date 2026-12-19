@@ -65,7 +65,15 @@ SHARED = ROOT / "plugins" / "shared"
 #: copy that actually reaches a user, and it follows the precedent already set by
 #: the bundled ``repowise.core.upgrade`` changelog.
 CODEX_PROMPT_DATA = (
-    ROOT / "packages" / "cli" / "src" / "repowise" / "cli" / "agent_targets" / "_data" / "codex_prompts"
+    ROOT
+    / "packages"
+    / "cli"
+    / "src"
+    / "repowise"
+    / "cli"
+    / "agent_targets"
+    / "_data"
+    / "codex_prompts"
 )
 
 
@@ -105,6 +113,14 @@ HOSTS: tuple[Host, ...] = (
         command_reference="/prompts:repowise-{id}",
         command_frontmatter_keys=frozenset({"description", "argument-hint"}),
     ),
+    Host(
+        id="pi",
+        skills_root=ROOT / "plugins" / "pi" / "skills",
+        commands_root=ROOT / "plugins" / "pi" / "prompts",
+        command_filename="repowise-{id}.md",
+        command_reference="/repowise-{id}",
+        command_frontmatter_keys=frozenset({"description", "argument-hint"}),
+    ),
 )
 
 
@@ -139,7 +155,7 @@ _TOKEN = re.compile(r"\{\{cmd:([a-z0-9-]+)\}\}")
 #: the host that drops it gets no blank line. An inline ``{{end}}`` keeps the
 #: newline after it, or the lines either side would join.
 HOST_BLOCK = re.compile(
-    r"\{\{only:([a-z-]+)\}\}\n?(.*?)\{\{end\}\}(?:(?<=\n\{\{end\}\})\n)?", re.S
+    r"\{\{only:([a-z-]+(?:,[a-z-]+)*)\}\}\n?(.*?)\{\{end\}\}(?:(?<=\n\{\{end\}\})\n)?", re.S
 )
 _KEY_LINE = re.compile(r"\A([A-Za-z][A-Za-z0-9_-]*):")
 
@@ -196,9 +212,10 @@ def _host_block(item: Item, host: Host, match: re.Match[str]) -> str:
 
     An unknown host id raises: a misspelt one would drop the block for every host.
     """
-    if match.group(1) not in {h.id for h in HOSTS}:
+    selected = set(match.group(1).split(","))
+    if selected - {host.id for host in HOSTS}:
         raise ValueError(f"{item.source}: {{{{only:{match.group(1)}}}}} names no host")
-    return match.group(2) if match.group(1) == host.id else ""
+    return match.group(2) if host.id in selected else ""
 
 
 def render(item: Item, host: Host, *, frontmatter_keys: frozenset[str] | None) -> str:

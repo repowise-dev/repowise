@@ -7,10 +7,16 @@ frontmatter: |
 
 # Repowise Ask
 
+{{only:claude-code,codex}}
 Answer a question about this codebase with citations. This is the same
 synthesis the `get_answer` MCP tool performs: hybrid retrieval followed by an
 LLM answer over what it found. Unlike `{{cmd:search}}`, this **costs an LLM
 call** — use it when the user wants an answer, not a hit list.
+{{end}}
+{{only:pi}}
+Answer a question about this codebase with citations. Repowise retrieves
+relevant context and uses an LLM to synthesize the answer.
+{{end}}
 
 ## Steps
 
@@ -40,7 +46,12 @@ the other tool-adapter commands.
 
 - `confidence: high` is content-grounded — cite it directly.
 - `medium` / `low`: say so, and follow any `best_guesses` / `fallback_targets` / `candidate_files`
+{{only:claude-code,codex}}
   into `{{cmd:context}}` or `get_context` rather than inventing detail.
+{{end}}
+{{only:pi}}
+  into `{{cmd:context}}` and inspect the cited source.
+{{end}}
 - If a `note` warns that numbers may be synthesised, surface that caveat.
 - Prefer this over `{{cmd:search}}` when the user asked a *question*. Prefer
   search when they want a list of matching pages / symbols.
