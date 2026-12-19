@@ -26,6 +26,7 @@ import pytest
 from repowise.core.workspace import contracts as contracts_mod
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
+from repowise.core.workspace.update.phases import analysis_config_changed, stamp_analysis_config
 
 REPO_SOURCE = {
     "svc/api.py": ('router = APIRouter(prefix="/api")\n\n\n@router.get("/users")\ndef users(): ...\n'),
@@ -88,9 +89,9 @@ def extracted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     original_iter = base.iter_source_files
 
-    def recording_iter(repo_path, wanted, exclude=None):
+    def recording_iter(repo_path, wanted, exclude=None, **kwargs):
         seen.append(Path(repo_path).name)
-        return original_iter(repo_path, wanted, exclude)
+        return original_iter(repo_path, wanted, exclude, **kwargs)
 
     monkeypatch.setattr(base, "iter_source_files", recording_iter)
     return seen
@@ -99,6 +100,38 @@ def extracted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 async def _first_run(workspace: WorkspaceConfig, root: Path) -> ContractStore:
     """A full extraction, producing the store a later run may carry forward."""
     return await run_contract_extraction(workspace, root, [])
+
+
+async def test_no_sql_dialect_keeps_existing_stamps_and_rows(
+    workspace: WorkspaceConfig,
+    tmp_path: Path,
+    no_save: None,
+    extracted: list[str],
+) -> None:
+    """Repos without ``sql_dialect`` fingerprint as before, so upgrading re-runs nothing."""
+    assert workspace.analysis_fingerprint(tmp_path) == workspace.analysis_fingerprint()
+    first = await _first_run(workspace, tmp_path)
+    stamp_analysis_config(workspace, tmp_path)
+    extracted.clear()
+    assert not analysis_config_changed(workspace, tmp_path)
+    await run_contract_extraction(workspace, tmp_path, [], previous_store=first)
+    assert extracted == []
+
+
+async def test_repo_sql_dialect_change_invalidates_analysis_and_rows(
+    workspace: WorkspaceConfig,
+    tmp_path: Path,
+    no_save: None,
+    extracted: list[str],
+) -> None:
+    config = tmp_path / "alpha" / ".repowise" / "config.yaml"
+    first = await _first_run(workspace, tmp_path)
+    stamp_analysis_config(workspace, tmp_path)
+    extracted.clear()
+    config.write_text("sql_dialect: tsql\n", encoding="utf-8")
+    assert analysis_config_changed(workspace, tmp_path)
+    await run_contract_extraction(workspace, tmp_path, [], previous_store=first)
+    assert "alpha" in extracted
 
 
 # ---------------------------------------------------------------------------

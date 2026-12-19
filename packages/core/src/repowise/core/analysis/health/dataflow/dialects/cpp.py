@@ -374,3 +374,50 @@ class CppDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = CppDefUseDialect()
+
+
+def sizeof_arrays(fn_node: Node) -> list[tuple[int, str]]:
+    """Each ``sizeof`` of a local array in *fn_node* (``char buf[80]`` ...
+    ``sizeof(buf)``), as ``(line, name)``. Passed to a helper the array decays
+    to a pointer, where the same ``sizeof`` gives the pointer's size.
+
+    Ceiling: ``sizeof`` only, not a macro over it (``ARRAY_SIZE(buf)``), and
+    an array declared with ``[]``, not through a typedef (``Buffer buf``)."""
+    arrays: set[str] = set()
+    sites: list[tuple[int, str]] = []
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type == "array_declarator":
+            name = _local_array_name(node)
+            if name is not None:
+                arrays.add(name)
+        elif node.type == "sizeof_expression":
+            name = _sizeof_name(node)
+            if name is not None:
+                sites.append((node.start_point[0] + 1, name))
+    return [(line, name) for line, name in sites if name in arrays]
+
+
+def _local_array_name(node: Node) -> str | None:
+    """The name array declarator *node* gives a local of a ``declaration``,
+    None in a parameter (already a pointer), a struct field or a nested
+    dimension (``m[2]`` of ``m[2][3]``)."""
+    name = node.child_by_field_name("declarator")
+    if name is None or name.type != "identifier":
+        return None
+    parent = node.parent
+    while parent is not None and (
+        parent.type in _DECLARATOR_WRAPPERS or parent.type == _INIT_DECLARATOR
+    ):
+        parent = parent.parent
+    return node_text(name) if parent is not None and parent.type in _DECL_KINDS else None
+
+
+def _sizeof_name(node: Node) -> str | None:
+    """The plain name ``sizeof name`` / ``sizeof(name)`` measures, else None."""
+    value = node.child_by_field_name("value")
+    while value is not None and value.type == "parenthesized_expression":
+        value = next((c for c in value.named_children if c.type != "comment"), None)
+    return node_text(value) if value is not None and value.type == "identifier" else None

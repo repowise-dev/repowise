@@ -8,9 +8,11 @@ renders; :func:`decision_prompt_for` is that pair over this store, the one call
 from __future__ import annotations
 
 import json
+import posixpath
+from collections import Counter
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.agent_prompts.decisions import (
@@ -20,12 +22,14 @@ from repowise.core.agent_prompts.decisions import (
     decision_prompt,
 )
 from repowise.core.analysis.decisions.lifecycle import AGREEMENT_KIND, RETIRED_STATUSES
+from repowise.core.analysis.decisions.provenance import rank_for_source
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.finding_registry import stored_origin
 from repowise.core.code_origin import unscored_origin
 
 from ..models import (
     DecisionCandidateMeta,
+    DecisionEvidence,
     DecisionRecord,
     GitMetadata,
     HealthFileMetric,
@@ -36,16 +40,28 @@ from .authority import accepted_predicate, candidate_predicate
 #: Paths per ``IN`` clause, under SQLite's bound-parameter ceiling.
 _PATH_CHUNK = 500
 
+#: Independent pieces of evidence past which more no longer moves a record up:
+#: two already say the rule held beyond one change, so heat orders the rest.
+_EVIDENCE_CAP = 2
+
+#: Records from one directory in the first pass, so one busy module cannot fill it.
+_PER_DIRECTORY = 2
+
 #: An agent's own record waits for its commit to merge; it is not background.
 _PENDING_SOURCES = ("agent",)
 
 
-def _named_files(record: DecisionRecord) -> list[str]:
+def _json_strings(raw: str | None) -> list[str]:
+    """The non-empty strings of a JSON array column; anything unparsable reads as none."""
     try:
-        files = json.loads(record.affected_files_json or "[]")
+        values = json.loads(raw or "[]")
     except (TypeError, ValueError):
         return []
-    return [f for f in files if isinstance(f, str) and f] if isinstance(files, list) else []
+    return [v for v in values if isinstance(v, str) and v] if isinstance(values, list) else []
+
+
+def _named_files(record: DecisionRecord) -> list[str]:
+    return _json_strings(record.affected_files_json)
 
 
 def _held_by_agent(meta: DecisionCandidateMeta | None) -> bool:
@@ -102,17 +118,62 @@ async def _production_heat(
     return heat
 
 
+async def _evidence_strength(
+    session: AsyncSession, records: list[DecisionRecord]
+) -> dict[str, tuple[int, int, int]]:
+    """``(anchors, sources, authority)`` for each record, from its evidence rows.
+
+    *anchors* counts independent pieces of evidence (distinct commits, or files
+    for a row with no commit), capped at :data:`_EVIDENCE_CAP`; *sources* the
+    distinct sources that attest it; *authority* the best source rank, the
+    record's own source standing in when it has no evidence row.
+    """
+    rows: dict[str, list[tuple[str, int, str | None]]] = {}
+    ids = [rec.id for rec in records]
+    for start in range(0, len(ids), _PATH_CHUNK):
+        found = await session.execute(
+            select(
+                DecisionEvidence.decision_id,
+                DecisionEvidence.source,
+                DecisionEvidence.source_rank,
+                func.coalesce(DecisionEvidence.evidence_commit, DecisionEvidence.evidence_file),
+            ).where(DecisionEvidence.decision_id.in_(ids[start : start + _PATH_CHUNK]))
+        )
+        for decision_id, source, rank, anchor in found.all():
+            rows.setdefault(decision_id, []).append((source, rank or 0, anchor))
+    strength: dict[str, tuple[int, int, int]] = {}
+    for rec in records:
+        own = rows.get(rec.id, [])
+        # A record written before its evidence rows still names its commits.
+        cited = {anchor for *_, anchor in own if anchor}
+        cited |= set(_json_strings(rec.evidence_commits_json))
+        anchors = len(cited)
+        strength[rec.id] = (
+            min(anchors, _EVIDENCE_CAP),
+            len({source for source, *_ in own}),
+            max((rank for _, rank, _ in own), default=rank_for_source(rec.source)),
+        )
+    return strength
+
+
 async def background_records(
     session: AsyncSession, repository_id: str
 ) -> list[tuple[DecisionRecord, DecisionCandidateMeta | None, list[str]]]:
-    """Every background record on production code, busiest first: ``(record, meta, files)``.
+    """Every background record on production code, best evidence first: ``(record, meta, files)``.
 
     Background: never put in force, not retired, nobody has dismissed, merged
     or split it, not an agreement, and not an agent's record, or one an agent
-    confirmed, waiting for its commit to merge. A record must name a production file git has history
-    for; its place is its busiest such file (hotspot first, then hotspot
-    score, then churn), then confidence, then id, so the order is total and
-    an offset pages it. *files* are those files, busiest first.
+    confirmed, waiting for its commit to merge. A record must name a production
+    file git has history for.
+
+    Order: evidence first. A record that states its rationale leads, since a
+    rule with no stated why is rarely one an agent could break unknowingly (on
+    a judged sample, 1 in 10 of those were real against 4 in 10 with one).
+    Then independent commits or files, distinct sources and the best source's
+    rank (:func:`_evidence_strength`): a rule stated more than once is likelier
+    a rule than a one-off change. Then its busiest such file (hotspot first,
+    then hotspot score, then churn), then confidence, then id, so the order is
+    total and an offset pages it. *files* are those files, busiest first.
     """
     q = (
         select(DecisionRecord, DecisionCandidateMeta)
@@ -147,18 +208,61 @@ async def background_records(
     for rec, meta, files in records:
         busy = sorted((f for f in dict.fromkeys(files) if f in heat), key=file_key)
         if busy:
-            ranked.append((file_key(busy[0]), -(rec.confidence or 0.0), rec.id, rec, meta, busy))
-    ranked.sort(key=lambda item: item[:3])
-    return [(rec, meta, busy) for *_, rec, meta, busy in ranked]
+            ranked.append((rec, meta, busy))
+    strength = await _evidence_strength(session, [rec for rec, *_ in ranked])
+
+    def record_key(item: tuple[DecisionRecord, Any, list[str]]) -> tuple:
+        rec, _meta, busy = item
+        anchors, sources, authority = strength[rec.id]
+        stated = bool((rec.rationale or "").strip())
+        return (
+            not stated,
+            -anchors,
+            -sources,
+            -authority,
+            file_key(busy[0]),
+            -(rec.confidence or 0.0),
+            rec.id,
+        )
+
+    return sorted(ranked, key=record_key)
 
 
 async def discovery_records(
     session: AsyncSession, repository_id: str, *, limit: int = DISCOVERY_LIMIT
 ) -> list[dict[str, Any]]:
-    """The first *limit* :func:`background_records`, each naming its files busiest first."""
+    """The first *limit* :func:`background_records`, spread across the code.
+
+    At most :data:`_PER_DIRECTORY` records whose busiest file shares a directory
+    are taken while others remain, so one busy module does not fill the pass;
+    the rest fill any room left, and the pass keeps the ranked order. Each names its files busiest first
+    and its decision sentence, so the agent can see a non-decision before it
+    opens the record.
+    """
+    rows = await background_records(session, repository_id)
+    picked: list[tuple[DecisionRecord, Any, list[str]]] = []
+    seen: Counter[str] = Counter()
+    for row in rows:
+        if len(picked) >= limit:
+            break
+        place = posixpath.dirname(row[2][0])
+        if seen[place] < _PER_DIRECTORY:
+            seen[place] += 1
+            picked.append(row)
+    chosen = {rec.id for rec, *_ in picked}
+    room = max(limit - len(picked), 0)
+    chosen.update([rec.id for rec, *_ in rows if rec.id not in chosen][:room])
+    # Back in rank order, so a record the spread held back keeps its place.
+    picked = [row for row in rows if row[0].id in chosen]
     return [
-        {"id": rec.id, "title": rec.title, "source": rec.source, "files": busy}
-        for rec, _meta, busy in (await background_records(session, repository_id))[:limit]
+        {
+            "id": rec.id,
+            "title": rec.title,
+            "decision": rec.decision,
+            "source": rec.source,
+            "files": busy,
+        }
+        for rec, _meta, busy in picked
     ]
 
 

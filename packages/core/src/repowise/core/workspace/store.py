@@ -109,6 +109,8 @@ def store_path(workspace_root: Path) -> Path:
 
 def repo_stamp(repo_path: Path) -> str:
     """What must move for a repo's rows to be re-read."""
+    from repowise.core.components.catalog import DERIVATION
+
     from .registry import repo_db_path
 
     try:
@@ -116,7 +118,8 @@ def repo_stamp(repo_path: Path) -> str:
         state = f"{st.st_mtime_ns}:{st.st_size}"
     except OSError:
         state = "-"
-    return f"{state}|{int(repo_db_path(repo_path).is_file())}"
+    # The derivation version re-reads component rows derived the older way.
+    return f"{state}|{int(repo_db_path(repo_path).is_file())}|{DERIVATION}"
 
 
 @dataclass

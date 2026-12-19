@@ -548,7 +548,11 @@ export interface RefactoringOpportunityDetailResolved
   validation_profiles: Array<{ id: string } & RecommendationValidation>;
   /** The member plans' payloads, so the steps are executable in one call. */
   plans: RefactoringPlan[];
-  next_actions: Array<{ why: string; tool: string; arguments: Record<string, unknown> }>;
+  /** A tool call, or `read`: a `path:start-end` range to read. */
+  next_actions: Array<
+    | { why: string; tool: string; arguments: Record<string, unknown> }
+    | { why: string; read: string }
+  >;
   /** Present only when a step carries `relocated_by`. */
   ordering_note?: string;
 }

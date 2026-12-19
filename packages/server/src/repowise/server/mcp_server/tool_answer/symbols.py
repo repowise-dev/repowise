@@ -1078,8 +1078,8 @@ def build_homonym_union_bodies(
       renders even if it alone exceeds the budget (a homonym with one huge def
       must still answer).
     * ``more_definitions``: the defs that did not fit, each ``{file, name,
-      line, symbol_id, hint}`` with a "call get_symbol, do NOT Read" redirect so
-      the agent never falls back to Read for the remainder.
+      line, symbol_id, hint}``, the hint naming the ``path:start-end`` to read
+      (a get_symbol call when the stored bounds are unverified).
 
     Defs are ordered by (name, file_path) so output is deterministic across runs.
     """
@@ -1128,7 +1128,11 @@ def build_homonym_union_bodies(
                     "name": name,
                     "line": start,
                     "symbol_id": symbol_id,
-                    "hint": f"call get_symbol id='{symbol_id}' for this definition, do NOT Read",
+                    "hint": (
+                        f"read {path}:{start}-{end}"
+                        if start and end and not d.get("_approx")
+                        else f"call get_symbol id='{symbol_id}' for this definition"
+                    ),
                 }
             )
     return symbol_bodies, more

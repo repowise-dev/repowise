@@ -312,3 +312,19 @@ class TestJsLocalValueBindings:
         assert self._at(text) == "{ uri: '/a' }"
         # the same text with a loop that does hold refuses
         assert self._at(text.replace(between, "for (const options of list) {\n")) is None
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("(('/a'))", "/a"),
+        ("(base + '/' + id)", "${base}/${id}"),
+        ("('a', 'b')", None),
+        ("(a)(b)", None),
+        ("()", None),
+    ],
+)
+def test_a_whole_expression_in_parentheses_resolves_as_its_inside(
+    expr: str, expected: str | None
+) -> None:
+    assert resolve_string(expr, JS_SYNTAX) == expected

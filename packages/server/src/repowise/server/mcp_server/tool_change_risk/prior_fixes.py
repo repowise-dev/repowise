@@ -140,9 +140,19 @@ async def _read_prior_fixes(
     if not changed:
         return unsupported_prior_fixes("no changed lines were counted for this change")
 
+    from repowise.core.persistence.crud.analysis.health.exclude import health_exclude_spec
+
     try:
         async with get_session(session_factory) as session:
             repo_id = (await _pkg._get_repo(session)).id
+            # The health scope (config excludes and .repowiseIgnore), not the
+            # gitignore stack: ingestion keeps a tracked file a .gitignore
+            # rule matches, so its fix history is real.
+            spec = await health_exclude_spec(session, repo_id, getattr(ctx, "path", None))
+            if spec is not None:
+                changed = {p: lines for p, lines in changed.items() if not spec.match_file(p)}
+            if not changed:
+                return unsupported_prior_fixes("no changed lines were counted for this change")
             res = await session.execute(
                 select(FixEvent).where(
                     FixEvent.repository_id == repo_id,

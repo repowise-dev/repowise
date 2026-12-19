@@ -128,6 +128,31 @@ Tables, intervals and pre-registrations are in
 [BENCHMARKS.md](../BENCHMARKS.md#call-graph-accuracy-by-language) and
 [repowise-bench/graph](https://github.com/repowise-dev/repowise-bench/tree/master/graph).
 
+### Resolution edge cases
+
+- **Module-returning functions.** A Python function whose every `return` hands
+  on an imported module (`def load(): import mod; return mod`) types its call
+  as that module, so `load().f()` and `m = load(); m.f()` reach `mod.f` under
+  the return-type and local-typed origins.
+- **Chained calls on values.** A chained call nothing types on the result of a
+  library call or a constructor (`Path(p).resolve()`, a library builder) never
+  falls back to a module-level function of the same name, because that result
+  is a value. A repo function's result may be a module
+  (`_lazy_mod().helper()`), so it keeps the fallback. A library call that
+  returns a module (`importlib.import_module(name).f()`) stays unlinked.
+- **Python constructors.** The `constructs Foo` callers of `Foo.__init__` are
+  listed after its direct ones. A call that never runs `__init__` (an Enum
+  value lookup, a `__new__` returning a cached instance) is listed all the
+  same.
+- **`global_unique` skips** the method names of a language's built-in types
+  where its spec lists them (Python's `str.encode`, JavaScript's
+  `Array.prototype.map`).
+- **Native bridges.** JNI names are mangled as the JNI spec says (`_1`,
+  `_00024` for a nested class, `_0xxxx`), and an overload binds its own
+  `__<signature>` export. Platform backends that define one export in several
+  files are all linked, since the build picks one. The file pair also gets a
+  `framework` edge listing the bound functions.
+
 ---
 
 ## 1. PageRank

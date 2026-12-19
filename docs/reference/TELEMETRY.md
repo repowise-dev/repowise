@@ -1,17 +1,16 @@
 # Telemetry
 
-Repowise collects anonymous usage telemetry to help us decide what to build
-and fix. Events carry a random install id and fixed labels: which command,
-MCP tool or web view ran, which client ran it, how it went, and coarse
-environment facts. There are no usernames, no IP addresses, no file paths, no
-repository names and no source content anywhere in what we send.
+This page lists exactly what Repowise's anonymous usage telemetry sends, what
+it never sends, how to see the payload yourself, and how to turn it off.
+
+Events carry a random install id and fixed labels: which command, MCP tool or
+web view ran, which client ran it, how it went, and coarse environment facts.
+There are no usernames, no IP addresses, no file paths, no repository names and
+no source content anywhere in what we send.
 
 Telemetry is **on by default** (anonymous, opt-out). Any one of four switches
 turns it off: `repowise telemetry disable`, `REPOWISE_TELEMETRY_DISABLED=1`,
 `DO_NOT_TRACK=1` or `REPOWISE_OFFLINE=1` ([details](#how-to-opt-out)).
-
-This page documents exactly what is collected, what is never collected, how to
-verify it yourself, and how to turn it off.
 
 ## Why we collect it
 
@@ -43,13 +42,12 @@ Every event, whatever its type, carries the same anonymous envelope:
 | `is_ci` | `true` / `false` | Separate automation from humans |
 
 Every event's `properties.client` names the host that ran repowise, as one
-fixed label: `vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci` or
-`terminal`. `vscode_ext` marks a run the VS Code extension started: it sets
-`REPOWISE_CLIENT=vscode_ext`, and only a known label in that variable counts.
-Otherwise the label comes from which host-specific environment variables are
-set (never their values), from a hook's `--client` flag, or for an MCP tool call from the name
-the client announces when it connects, which can also name another supported
-agent such as `opencode` (`unknown` when nothing matches).
+fixed label: `vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci`,
+`terminal`, another supported agent such as `opencode`, or `unknown`. It comes
+from `REPOWISE_CLIENT` (the VS Code extension sets `vscode_ext`), from which
+host-specific environment variables are set (never their values), from a
+hook's `--client` flag, or from the name an MCP client announces when it
+connects.
 
 ### `command_run` - once per CLI invocation
 
@@ -58,26 +56,18 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings, a failed gate in `risk`, `doc-drift --check`, `security check` or `coverage check`) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a bad or unknown flag, cancelled with Ctrl-C, finished with gaps (`init` exit 2), or a check or gate failed (`doctor`, `perf`, `workspace check`, `risk`, `doc-drift --check`, `security check`, `coverage check`) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
-| `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message; one of the codes listed below |
-| `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
+| `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message. The codes are listed below |
+| `properties.update_notice_shown` | `true` | The run showed the "newer release available" line (`serve`, `update`, `doctor`, `next`) |
 
 `failure_reason` is set only when a failure ends the run, and only to a code
-from the catalog in `packages/cli/src/repowise/cli/errors.py`
-(`FAILURE_REASONS`). A code means the same thing in every command, and the codes
-shared with the MCP `error_reason` (every MCP code is also a CLI code) mean the
-same condition on both. The commands that run an MCP tool in process (`ask`,
-`context`, `symbol`, `why`, `search`, `risk` on files) report the reason the tool
-gave, the same one the MCP call would report, and `tool_error` when it gave none.
-Some codes are built at run time from a fixed part: a
-refused or missing option reports `invalid_<option>` or `missing_<option>`, named
-by the option as the command declares it (`invalid_runs`, `missing_workload`),
-never by what was typed, and an unknown option reports no reason; a decision
-command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
-`perf` verdict (`slower`, `behaviour_changed`, `regressed`) comes with
-`status: check_failed`.
+from the table below. A code means the same condition in every command and in
+the MCP `error_reason`. A refused or missing option reports `invalid_<option>`
+or `missing_<option>`, named by the option as the command declares it
+(`invalid_runs`, `missing_workload`), never by what was typed. A decision
+command that refuses an id reports `<verb>_refused` (`merge_refused`).
 
 | Code | Meaning |
 |---|---|
@@ -122,6 +112,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `seed_from_is_target` | --seed-from names the folder being indexed. |
 | `no_sync_base` | update has no recorded commit to update from. |
 | `missing_sync_base` | The recorded commit to update from is gone from git. |
+| `prune_held` | A refused deleted-file prune holds the sync pointers until it is reconciled. |
 | `git_diff_failed` | git could not diff the recorded commit against HEAD. |
 | `full_needs_one_repo` | --full runs on one repo, not a workspace. |
 | `full_catch_up_json_progress` | --progress json is not supported by this --full run. |
@@ -135,6 +126,11 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
+| `source_not_configured` | The source named by --source lacks a setting it needs. |
+| `source_refused` | The source's far side refused a value its settings hold. |
+| `source_unavailable` | The source's far side could not be reached. |
+| `source_failed` | The source's sync raised an error. |
+| `source_not_stored` | The source named by --source ended without storing. |
 | `bad_host` | --host names an address this machine cannot bind. |
 | `bind_failed` | The API server could not bind its host and port. |
 | `port_in_use` | The port was taken before the API server could bind it. |
@@ -159,7 +155,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `alias_exists` | A repo in the workspace already has that alias. |
 | `no_default_repo` | The workspace names no default repo and no --repo was given. |
 | `decision_not_found` | No decision has the id named. |
-| `ambiguous_id` | The id prefix matches more than one decision. |
+| `ambiguous_id` | The id prefix matches more than one decision, finding or dismissal. |
 | `already_accepted` | The decision is already in force. |
 | `acceptance_refused` | The decision lacks what acceptance requires. |
 | `supersede_refused` | The successor named cannot replace the decision. |
@@ -177,6 +173,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `sync_off` | Decision sync is off for this repo. |
 | `offline` | REPOWISE_OFFLINE is set, so nothing goes over the network. |
 | `not_github` | The repo has no GitHub origin to sync with. |
+| `bundle_incomplete` | A part of the offline bundle could not be staged. |
 | `signed_out` | Not signed in to repowise.dev. |
 | `plan_not_found` | No refactoring plan has the id named. |
 | `no_refactoring_analysis` | The index has no refactoring analysis yet. |
@@ -187,6 +184,9 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `base_not_found` | The base revision does not exist. |
 | `baseline_unreadable` | The stored baseline could not be read. |
 | `baseline_unwritable` | The baseline could not be written. |
+| `dismissals_invalid` | security-dismissals.yaml does not parse or holds an invalid entry. |
+| `dismissal_refused` | The dismissal breaks a rule: its reason, note or expiry. |
+| `agent_cannot_confirm` | Confirming a dismissal is a person's call, so an agent cannot do it. |
 | `diff_failed` | git could not produce the diff. |
 | `git_failed` | A git command failed. |
 | `internal_error` | The evaluation failed unexpectedly. |
@@ -275,7 +275,7 @@ generation is used. Never exact counts, never repo or file names:
 |---|---|---|
 | `properties.file_count_bucket` | `500-999` | Repo size distribution (a range, not a count) |
 | `properties.top_language` | `python` | Which languages to prioritise |
-| `properties.docs_mode` | `none` / `deterministic` / `llm` | How the wiki was produced: not at all, from templates, or by a model. Sent as `true` / `false` by versions before template wikis existed |
+| `properties.docs_mode` | `none` / `deterministic` / `llm` | How the wiki was produced: not at all, from templates, or by a model |
 | `properties.provider` / `properties.model` | `anthropic` / `claude-opus` | Which models generate docs |
 | `properties.embedder` | `openai` | Which embedders are in use |
 | `properties.pages_bucket` | `100-499` | Docs volume (a range) |
@@ -290,19 +290,21 @@ A few other commands add fixed labels, booleans or ranges of their own:
 |---|---|---|
 | `properties.outcome`, `properties.refusal_reason`, `properties.pages_written_bucket`, `properties.provider`, `properties.provider_kind` | `generate` | How the run ended (`generated`, `partial`, `failed`, `dry_run`, `refused`), why it refused (`declined`, `no_documentation`, `nothing_selected`), a range of pages written, the provider name and how it runs |
 | `properties.outcome` | `publish` | How the publish ended, a fixed label |
+| `properties.page_failure_kind` | `generate` ending `all_pages_failed` | The most common provider failure among the failed pages: `auth`, `rate_limit`, `unreachable`, `model_not_found`, `not_found`, else `other` |
+| `properties.embed_error_type` | `update` ending `embed_failed` | The class name of the exception that failed the embed |
 | `properties.transport`, `properties.transport_outcome` | `mcp` | The MCP transport (`stdio`, `streamable-http`, `sse`) and how the session ended |
 | `properties.link_anon_status`, `properties.already_signed_in` | `login` | The HTTP status of the install-id link (see below) and whether a session already existed |
 | `properties.client` | Codex and Cursor hooks (`augment`) | The same `client` field as above, set to `codex` or `cursor` from the hook's `--client` flag instead of the environment |
 | `properties.subscription_cli_detected` | commands that check for signed-in agent CLIs, such as `init` | Whether a signed-in agent CLI was found, a boolean |
 | `properties.hint_shown` | any command | The fixed id of a one-line hint the command printed |
 | `properties.error_leaves`, `properties.error_leaf_count` | any command that crashes | Exception class names when several failures ended the run together, and how many |
+| `properties.missing_module` | any command a failed import ends | The top-level module the import named, from a fixed list: Repowise's own dependencies (`mcp`, `numpy`) and the standard-library modules a broken Python can lack (`_sqlite3`). A grammar package reads as `tree_sitter_grammar`, anything else as `other` |
 
 ### `mcp_tool_call` - once per MCP tool call
 
-Emitted by the MCP server (`repowise mcp` / `repowise serve`) so we can see
-which tools coding agents actually use and how often answers come back stale or
-degraded. Only the tool name, coarse enums/booleans, and the size of the
-response, **never the question, query, results, paths, or repo/symbol names**:
+Sent by the MCP server (`repowise mcp` / `repowise serve`). Only the tool name,
+fixed labels, booleans and the size of the response, **never the question,
+query, results, paths, or repo/symbol names**:
 
 | Field | Example | Purpose |
 |---|---|---|
@@ -313,12 +315,13 @@ response, **never the question, query, results, paths, or repo/symbol names**:
 | `properties.confidence` | `high` / `medium` / `low` | Answer confidence distribution |
 | `properties.retrieval_quality` | `high` / `partial` / `weak` | Retrieval quality distribution; sent only when the call asked for `include=["diagnostics"]` |
 | `properties.results_bucket` | `1-3`, `4-10` | Result count for searches (a range) |
-| `properties.index_behind` | `true` / `false` | How often served content is stale: HEAD moved to a different tree since the last sync. Not sent on a call from another checkout |
-| `properties.checkout_borrowed` | `true` | The call came from a git worktree reading the main checkout's index, so its staleness is not lag `repowise update` would clear |
+| `properties.index_behind` | `true` / `false` | Whether HEAD moved to a different tree since the last sync. Not sent on a call from another checkout |
+| `properties.checkout_borrowed` | `true` | The call came from a git worktree reading the main checkout's index |
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |
-| `properties.grade_reason` | `dominant` / `not_dominant` / `admitted_gap` / `hedge_unserved` / `weak_retrieval` | What set a `get_answer` confidence, a fixed code: where the grade started, or the check that lowered it. Sent only when the call graded the answer, not on a cached reply |
+| `properties.grade_reason` | `not_dominant` | What set a `get_answer` confidence, one of the codes in the table below. Not sent on a cached reply |
+| `properties.synthesis_failure` | `timeout` / `key_rejected` / `rate_limited` / `error` / `empty` | Why `get_answer`'s model call gave no answer: the time budget ran out, the provider refused the key, it was rate limited, it failed in another way, or it returned no text. Sent only with `grade_reason` `synthesis_failed` |
 | `properties.semantic_search` | `true` / `false` | Whether retrieval had a vector leg |
 | `properties.response_chars` | `10979` | Serialised size of the response, a count only |
 | `properties.response_tokens` | `2744` | The same size as the budget's token estimate |
@@ -327,8 +330,48 @@ response, **never the question, query, results, paths, or repo/symbol names**:
 | `properties.cold_start` | `true` / `false` | Whether this was the first tool call since the MCP server started, so start-up cost can be told apart |
 | `properties.index_mode` | `none` / `template` / `model` / `mixed` | Who wrote the served index's pages; absent when the server has no index to read |
 | `properties.provider_kind` | `none` / `subscription_cli` / `local` / `api_key` / `mock` / `other` | How the model that synthesised the answer runs (an agent CLI login, a local model, a hosted API key); never the provider or model name |
+| `properties.why_mode` | `health` / `path` / `query` / `workspace` | Which kind of `get_why` call it was: the dashboard, a path, a question, or every repository. Sent only by `get_why`, not for an `id` lookup |
+| `properties.why_results_bucket` | `0` / `1-2` / `3+` | How many decision rows a `get_why` answer served (in force, background and withdrawn), as a range. Not sent for the dashboard |
+| `properties.why_in_force_bucket` | `0` / `1-9` / `10+` | How many decisions are in force in the repository, as a range. Never which ones. Not sent with `repo="all"` |
 | `properties.empty_result` | `true` / `false` | Whether the call found nothing; sent only by `search_codebase`, `get_context`, `get_answer` and `get_why`, and not on an `error` call |
 | `properties.<stage>_ms` | `retrieve_ms`: `310` | Time spent in one stage of the call. The stages are `retrieve` and `synthesize` (`get_answer`), and `score`, `health_delta`, `impacted_tests`, `patch_coverage`, `prior_fixes`, `measured`, `cross_repo`, `in_repo_contracts` and `branch_overlap` (`get_change_risk`) |
+
+`grade_reason` codes. A synthesised answer starts at `dominant`, `earned`,
+`under_floor` or `not_dominant`. When a later check lowers the grade, that
+check names the reason. A reply written without a model names why it graded as
+it did.
+
+| Code | Meaning |
+|---|---|
+| `dominant` | One retrieved page clearly led, so the answer graded high. |
+| `earned` | The answer graded high by another route, such as the served body of the code the question names. |
+| `under_floor` | One page led, but under the score high needs, so the answer graded medium. |
+| `not_dominant` | No page led, so the answer graded medium. |
+| `off_topic` | The question asks about something the repository does not hold. |
+| `hedge` | The answer hedged. |
+| `hedge_unserved` | The answer admitted a gap that is the question itself. |
+| `absent_name` | The question names code that does not exist here. |
+| `cut_off` | The answer was cut off before it finished. |
+| `admitted_gap` | The answer says part of what was asked is not in its evidence. |
+| `identifier` | The question names symbols that no top hit holds. |
+| `split_name` | A name the question uses is defined in several files and was answered as one. |
+| `clause` | The answer leaves out a later clause of a compound question. |
+| `value` | A number the answer gives is not in the retrieved material. |
+| `citation` | The answer cites no page that served a symbol. |
+| `named_file` | The answer cites files but not the top hit. |
+| `claim` | The answer names a mechanism that retrieval never showed. |
+| `exclusivity` | The answer says "the only" or "entirely" about a body that was cut. |
+| `withheld` | The answer relies on a symbol whose body was withheld. |
+| `lookup` | A lookup of one name whose own body was cut. |
+| `coverage` | The top hit leaves out more of the question than it covers. |
+| `agreement_floor` | Only the retrievers agreeing vouched for the answer, on a modest top score. |
+| `non_dominant_ceiling` | No page led and nothing else earned high. |
+| `synthesis_failed` | The model call gave no answer (see `synthesis_failure`). |
+| `graph_answered` | With no model, the answer leads with graph edges. |
+| `lead_off_top` | With no model, the answer leads with a file outside the top hits. |
+| `retrieval` | With no model, the grade follows retrieval quality. |
+| `named_body` | With no model, the answer leads with the served body of the code the question names. |
+| `weak_retrieval` | With no model, retrieval was weak. |
 
 Example `command_run` payload:
 
@@ -355,11 +398,10 @@ Example `command_run` payload:
 
 ### `view_opened` - once per web view opened
 
-Emitted by the local server when the web UI opens one of its navigation views,
-so we can see which views people use. The browser sends only the view's fixed
-id to its own server, which refuses any id not on the list and records the
-event through the same opt-out as every other event. **Never the repo, the
-page path, or anything shown on the page**:
+Sent by the local server when the web UI opens one of its navigation views. The
+browser sends only the view's fixed id to its own server, which refuses any id
+not on the list and honours the same opt-out. **Never the repo, the page path,
+or anything shown on the page**:
 
 | Field | Example | Purpose |
 |---|---|---|
@@ -368,29 +410,29 @@ page path, or anything shown on the page**:
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
 
-### `update_notice_shown` - once per newer release shown
+### `update_notice_shown` - each time a newer release is named
 
-Emitted when the MCP server names a newer release to the agent, or when the web
-UI shows its upgrade banner, so we can tell whether the notice leads to
-upgrades. The CLI reports the same thing as `update_notice_shown` on
-`command_run`.
+Sent when the MCP server names a newer release to the agent (once per server
+process for each newer release, so a client that restarts its server sends it
+again), the Claude Code SessionStart hook shows it to you, or the web UI shows
+its upgrade banner. The CLI reports the same thing as
+`update_notice_shown` on `command_run`.
 
 | Field | Example | Purpose |
 |---|---|---|
-| `properties.surface` | `mcp` / `web` | Where the notice was shown |
+| `properties.surface` | `mcp` / `session_start` / `web` | Where the notice was shown |
 
 ### `plugin_added`, `source_synced`, `provider_configured` - setup steps
 
-Emitted when a setup step that connects more of the running system or a model
-ends, so we can see which steps people finish. Every field is a fixed label: a
-plugin or source not in Repowise's own catalog is sent as `other`, and a
-provider not built into Repowise as `other`. **Never a path, a token, a
-setting's value, a repository or organization name**:
+Sent when a plugin, source or provider setup step ends. Every field is a fixed
+label, and a plugin, source or provider outside Repowise's own catalog is sent
+as `other`. **Never a path, a token, a setting's value, a repository or
+organization name**:
 
 | Event | Field | Example | Meaning |
 |---|---|---|---|
 | `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin `repowise plugins add` installed or tried to |
-| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended, once per run (declined = you said no at the prompt; a printed plan or an already installed plugin sends nothing) |
+| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended, once per run (`declined` means you said no at the prompt). A printed plan or an already installed plugin sends nothing |
 | `source_synced` | `properties.source` | `sentry` / `forge` / `other` | Which first-party source `repowise sources sync` ran, once per source |
 | `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `failed` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
 | `provider_configured` | `properties.provider` | `anthropic` / `ollama` / `other` | Which built-in provider was stored for the repo |
@@ -425,9 +467,8 @@ Nothing is linked unless you sign in.
 ## When events are sent
 
 A command never waits on the network to record an event. It appends the
-envelope to `~/.repowise/telemetry-spool.jsonl` and, on exit, starts a small
-detached process that sends what is queued and removes the file. So the send
-costs you nothing in command time, and you can read the queued file to see
+envelope to `~/.repowise/telemetry-spool.jsonl` and, on exit, a small detached
+process sends what is queued and removes the file. Read that file to see
 exactly what is about to leave your machine.
 
 Nothing is queued or sent while a test runner is driving repowise
@@ -454,7 +495,7 @@ Any one of these disables all telemetry:
 repowise telemetry disable        # persisted to ~/.repowise/platform.json
 export REPOWISE_TELEMETRY_DISABLED=1
 export DO_NOT_TRACK=1             # the cross-tool standard (https://consoledonottrack.com); also skips the PyPI release check
-export REPOWISE_OFFLINE=1         # also skips the PyPI release check and agent-CLI login probes
+export REPOWISE_OFFLINE=1         # blocks every network call repowise makes on its own (see CONFIG.md)
 ```
 
 Check the current state anytime:

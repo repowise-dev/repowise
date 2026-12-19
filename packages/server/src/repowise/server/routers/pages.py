@@ -23,7 +23,13 @@ from repowise.core.generation.page_redirects import (
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.tombstoned_pages import retired_page_successor
 from repowise.core.persistence.models import _now_utc
-from repowise.server.deps import get_db_session, scoped_repo_id, verify_api_key
+from repowise.server.deps import (
+    RoutingRepoId,
+    get_db_session,
+    repo_identifiers,
+    scoped_repo_id,
+    verify_api_key,
+)
 from repowise.server.schemas import (
     JobAcceptedResponse,
     PageResponse,
@@ -245,7 +251,7 @@ async def _outside_scope(request: Request, session: AsyncSession, repository_id:
     if scoped is None or repository_id == scoped:
         return False
     repo = await crud.get_repository(session, repository_id)
-    return repo is None or repo.name != scoped
+    return repo is None or scoped not in await repo_identifiers(session, repo)
 
 
 async def _raise_retired_miss(session: AsyncSession, page_id: str, repo_id: str | None) -> None:
@@ -273,6 +279,7 @@ async def get_page_versions_by_query(
     request: Request,
     page_id: str = Query(..., description="Page ID"),
     limit: int = Query(50, ge=1, le=200),
+    _repo_id: RoutingRepoId = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> list[PageVersionResponse]:
     """Get version history for a wiki page (page_id as query param)."""
@@ -295,6 +302,7 @@ async def update_page_notes(
     request: Request,
     body: PageNotesUpdate,
     page_id: str = Query(..., description="Page ID"),
+    _repo_id: RoutingRepoId = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> PageResponse:
     """Set or clear the human-curated note pinned above a page's generated

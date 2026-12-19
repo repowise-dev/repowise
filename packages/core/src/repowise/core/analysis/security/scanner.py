@@ -22,14 +22,16 @@ from .credentials import (
     _snippet,
     _value_span,
 )
+from .dismissals import read_dismissals, today_utc, undismissed_findings
 from .masking import mask_comments_and_strings, mask_dialect, source_lines
 from .paths import (
     _PROSE_EXTENSIONS,
     PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
+    _is_compiled_source,
+    _is_demo_key_line,
     _is_low_for_path,
     _is_low_severity_path,
-    _is_native_source,
     is_public_client_key,
 )
 from .patterns import (
@@ -43,15 +45,19 @@ from .patterns import (
     _SPANNING_PATTERNS,
     _SYMBOL_KEYWORDS,
     SECRET_KINDS,
+    SINK_SEVERITIES,
 )
 from .refinements import (
     _interpolates_sql_value,
     _is_html_type_annotation,
     _lower_committed_keystore_passwords,
     _match_starting_in,
+    _match_untagged_template,
     _weak_hash_is_an_id,
 )
-from .suppression import IGNORE_TOKEN, _allowlisted_lines, marker_silences
+from .sinks import find_sinks, sink_spec
+from .suppression import IGNORE_TOKEN, _allowlisted_lines, repo_ignored_kinds, span_silenced
+from .value_names import secret_severity
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -101,6 +107,21 @@ def _match_fstring_sql(
     return None
 
 
+def _sink_findings(file_path: str, source: str, lines: list[str]) -> list[dict]:
+    """The risky calls the language's syntax tree shows (:mod:`.sinks`)."""
+    spec = sink_spec(file_path)
+    return [
+        {
+            "kind": kind,
+            "severity": SINK_SEVERITIES[kind],
+            "snippet": _snippet(lines[line - 1]),
+            "line": line,
+            "end_line": end_line,
+        }
+        for kind, line, end_line in (find_sinks(spec, source) if spec else ())
+    ]
+
+
 def scan_source(
     file_path: str,
     source: str,
@@ -143,13 +164,18 @@ def scan_source(
 
     if not secrets_only:
         findings.extend(_call_findings(file_path, source, lambda: mask()[0]))
+        findings.extend(_sink_findings(file_path, source, lines))
 
     # Line-by-line pattern scan. A line's edges and the newline around it read
     # alike to every lookaround in ``_ANY_PATTERN``, so a file the whole-source
     # search rejects has no matching line, and most files are such.
     is_low_sev_file = _is_low_severity_path(file_path, origin)
     is_python = file_path.lower().endswith((".py", ".pyi"))
-    is_native = _is_native_source(file_path)
+    is_compiled = _is_compiled_source(file_path)
+    # ``concat_sql`` is read from the syntax tree where a language has sink rules.
+    not_here = (_JS_ONLY_KINDS if is_python or is_compiled else frozenset()) | (
+        {"concat_sql"} if sink_spec(file_path) else frozenset()
+    )
     tls_lines: list[set[int] | None] = []
     scan_lines = lines if _ANY_PATTERN.search(source) else []
     for lineno, line in enumerate(scan_lines, start=1):
@@ -162,7 +188,7 @@ def scan_source(
                 continue
             if secrets_only and kind not in SECRET_KINDS:
                 continue
-            if (is_python or is_native) and kind in _JS_ONLY_KINDS:
+            if kind in not_here:
                 continue
             if kind in _MASKED_KINDS:
                 match = pattern.search(masked_line(lineno, line))
@@ -182,7 +208,7 @@ def scan_source(
                 if match and _weak_hash_is_an_id(line, mask()[1], lineno, match.start()):
                     match = None
                 # ``static Error md5(...)`` and ``constexpr Sha1()`` define the hash.
-                if match and is_native:
+                if match and is_compiled:
                     above = mask()[1][max(0, lineno - 4) : lineno - 1]
                     before = "\n".join([*above, masked_line(lineno, line)[: match.start()]])
                     if _is_native_declaration(before):
@@ -197,6 +223,9 @@ def scan_source(
                 match = _match_starting_in(pattern, line, uncommented)
                 if match and _is_empty_public_env_assignment(line, match.end()):
                     match = None
+            elif kind == "template_literal_sql":
+                # A tagged template (``sql`...```) binds its values as parameters.
+                match = _match_untagged_template(pattern, line)
             else:
                 # Vendor key shapes are real wherever they sit, comments included.
                 match = pattern.search(line)
@@ -209,6 +238,7 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
+                    severity = secret_severity(kind, value, name, severity)
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:
@@ -262,7 +292,10 @@ def scan_source(
             findings.append(
                 {
                     "kind": kind,
-                    "severity": severity,
+                    "severity": "low"
+                    if kind == "private_key_pem"
+                    and _is_demo_key_line(source[line_start:line_end])
+                    else severity,
                     "snippet": _snippet(source[line_start:line_end]),
                     "line": start_line,
                     # The last line the match spans, so a diff-scoped reader
@@ -328,6 +361,19 @@ def _repo_root(file_info: Any) -> str | None:
     return str(absolute.parents[len(rel.parts) - 1])
 
 
+def _unsilenced(path: str, findings: list[dict], lines: list[str], dismissals: list) -> list[dict]:
+    """*findings* no marker on their span and no active dismissal silences."""
+    findings = [
+        f
+        for f in findings
+        if not (
+            0 < f["line"] <= len(lines)
+            and span_silenced(lines, f["line"], f.get("end_line", f["line"]), f["kind"])
+        )
+    ]
+    return undismissed_findings(path, findings, lines, dismissals, today_utc())
+
+
 def scan_source_map(
     parsed_files: Iterable[Any],
     source_map: Mapping[str, bytes | str],
@@ -337,16 +383,27 @@ def scan_source_map(
     A path missing from *source_map* still gets the symbol-name scan. Secret
     findings drop in a path the repository's own secret-scanner config
     allowlists; the root it is read from is the one the parsed files sit under.
+    A kind ``security.ignore_kinds`` turns off drops too, and so does a finding
+    a ``repowise-security-ignore`` marker or an active entry of
+    ``.repowise/security-dismissals.yaml`` silences.
     """
     findings_by_file: dict[str, list[dict]] = {}
     scanned_paths: list[str] = []
     allowlisted: Callable[[str], bool] | None = None
+    ignored: frozenset[str] = frozenset()
+    dismissals: list = []
     root: str | None = None
     for pf in parsed_files:
         path = pf.file_info.path
         if allowlisted is None:
             root = _repo_root(pf.file_info)
             allowlisted = secret_path_allowlist(root)
+            ignored = repo_ignored_kinds(root)
+            # Ceiling: applied when a file is scanned. A new entry reaches a
+            # file's stored findings on its next scan (an edit, a full index or
+            # a scanner bump); a dismissals digest in state.json could trigger
+            # a full rescan the way SECURITY_SCANNER_VERSION does.
+            dismissals = read_dismissals(root)
         raw = source_map.get(path, b"")
         if isinstance(raw, (bytes, bytearray)):
             source_text = raw.decode("utf-8", errors="replace")
@@ -356,15 +413,12 @@ def scan_source_map(
         findings = scan_source(path, source_text, pf.symbols, repo_root=root)
         if findings and allowlisted(path):
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
-        if findings and IGNORE_TOKEN in source_text:
+        if findings and ignored:
+            findings = [f for f in findings if f["kind"] not in ignored]
+        if findings and (dismissals or IGNORE_TOKEN in source_text):
             # The gate keeps a silenced finding to report it as suppressed; the
             # stored scan is what the dashboard and agents read, so it drops it.
-            lines = source_lines(source_text)
-            findings = [
-                f
-                for f in findings
-                if not (0 < f["line"] <= len(lines) and marker_silences(lines[f["line"] - 1], f["kind"]))
-            ]
+            findings = _unsilenced(path, findings, source_lines(source_text), dismissals)
         if findings:
             findings_by_file[path] = findings
     return findings_by_file, scanned_paths

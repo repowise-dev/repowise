@@ -1,6 +1,7 @@
 # Language Support
 
-**31 languages parsed to a full AST, 45 on the five-rung support ladder, and
+Use this page to see what Repowise gives you for each language in your
+repository. **31 languages parsed to a full AST, 45 on the five-rung support ladder, and
 framework-aware edges where an ecosystem handler exists.** Every language lands
 on one rung, and the rung tells you which parts of the pipeline produce real
 output for it. Files in any other language still appear in the wiki and are
@@ -63,67 +64,49 @@ listed per language and framework in
 | Heritage (extends / implements) | ✅ | ✅ | no | no | no |
 | Named bindings | ✅ | ✅ | no | no | no |
 | Code-health markers | ✅ | partial, see [coverage](#code-health-coverage) | Razor | no | no |
-| Dead code detection | ✅ | ✅* | ✅ | ✅ | ✅ |
+| Dead code detection | ✅ | ✅ (COBOL not judged*) | ✅ | ✅ | ✅ |
 | Semantic search and wiki pages | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Every Full and Good language has a dedicated import resolver except
 Objective-C, which resolves through a generic header-stem match, and Apex,
 which has no imports and resolves names case-insensitively within each sfdx
 project's namespace. Object Pascal resolves `uses` through the project files
-that compile each unit and matches names case-insensitively; its form files
-(`.dfm`, `.fmx`, `.lfm`) bind the event handlers they name to the unit's form
-class.
-A `.ts` file that opens with an XML declaration, a doctype or a `<TS>` root
-is a Qt Linguist translation, not TypeScript. Like any other XML file it is
-not indexed, so it never shows as an unreachable file.
-Scala, Elixir and F# have dedicated import resolvers with known gaps; see
-[Accuracy and limits](#accuracy-and-limits).
+that compile each unit, and its form files (`.dfm`, `.fmx`, `.lfm`) bind the
+event handlers they name. Scala, Elixir and F# have dedicated import resolvers
+with known gaps. See [Accuracy and limits](#accuracy-and-limits).
 
-\* COBOL files and programs get no dead-code claims: schedulers, region
-definitions outside the repo and dynamic program calls are entry paths the
-repository graph cannot observe. The one COBOL claim is a paragraph that
-nothing names and nothing falls through into, at low confidence and never
-deletion-ready.
-The COBOL and Apex grammars download on first use; offline, set
-`REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
-<dir>` stages that cache on a machine with network access; copy `<dir>` to the
-offline machine. `repowise doctor` reports whether each grammar is cached.
-COBOL is read in fixed reference format, or in free format when the source
-carries a free-format directive such as `>>SOURCE FORMAT FREE`, with `EXEC SQL/CICS/DLI` blocks and
-`COPY` statements masked before parsing; a copybook parses as a data or
-procedure fragment. `COPY` and `EXEC SQL INCLUDE` members resolve to the
-nearest copybook with that name; system copybooks such as `DFHAID` stay external.
-A program with no `PROCEDURE DIVISION` text, whose header comes from a copybook
-(the CICS `COPY CENTRY.` idiom), takes the first `COPY` followed by a statement
-or paragraph header as that header, so its paragraphs, `PERFORM`s and `CALL`s
-are read.
-A DB2 DCLGEN member (`.dcl`) is a copybook when it holds an
-`EXEC SQL DECLARE ... TABLE` and level-numbered data entries. PL/I DCLGEN
-output and OpenVMS DCL procedures share the extension and are not indexed.
-`EXEC CICS LINK` and `XCTL` link to their program when it is a literal or a
-constant moved into the program variable; any other target shows as a
-`cics-dynamic:` reference instead of a guess. A `PERFORM` binds only within
-its program and the copybooks it copies; `CALL`, `LINK` and `XCTL` bind to a
-unique PROGRAM-ID. JCL (`.jcl`, `.prc`, `.proc`) links each job step to the
-program or PROC it runs, which makes that program an entry point, and BMS
-mapsets (`.bms`) are linked from the programs that send or receive their maps.
-CICS CSD definitions, in a `.csd` file or a DFHCSDUP step's in-stream input,
-link each defined program and each transaction's program, which makes it an
-entry point. `EXEC CICS RETURN` and `START` with a `TRANSID` link to the
-program that transaction runs when every definition of it agrees.
-Health measures each paragraph and section as a function: `IF`, `WHEN` arms,
-`PERFORM UNTIL/VARYING` loops and `AND`/`OR` add to its complexity, and data-only
-copybooks have no functions to flag.
-A level-88 condition name is a child of the data item it tests, with an id such
-as `PROG.cbl::WS-RETURN-FLAG::APPL-AOK`, and stays findable by symbol search.
-These children do not count toward the 500-symbol warning for generated files.
-The advisory `cobol_unstructured_flow` marker lists each paragraph with an `ALTER`,
-a `GO TO ... DEPENDING ON`, or a `GO TO` that does not jump forward to an `...EXIT`
-paragraph of its own `PERFORM THRU` range; it never deducts from a score.
-A paragraph whose performer is in another file (a copybook's) is judged by the
-target's name alone.
-Apex dead-code findings are review-only, since the platform also reaches classes
-by name. A third-party library in a static resource counts as vendored.
+\* COBOL is not judged for dead code: its files and programs get no claims,
+because schedulers, region definitions outside the repo and dynamic program
+calls are entry paths the repository graph cannot observe. Every dead-code
+surface names its production files as not judged rather than counting zero
+findings. The one COBOL claim is a paragraph that nothing names and nothing
+falls through into, at low confidence and never deletion-ready. Apex dead-code
+findings are review-only, since the platform also reaches classes by name.
+Apex methods are judged too: a method is reported when no live Apex file,
+markup, flow, metadata record or project config names it.
+
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+`repowise-grammars` wheel that installs with repowise, so nothing downloads at
+runtime. Apex reads queries passed as string literals (`Database.query`,
+`Search.query`) with the SOQL and SOSL grammars. Wheels cover Linux (x86_64 and
+aarch64, glibc), macOS 15 or newer (x86_64 and arm64) and Windows
+(x86_64 and arm64). On any other platform the grammars download on first use.
+To use them there offline, run `repowise grammars fetch <dir>` on a machine
+with network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
+`repowise offline bundle <dir>` stages them together with the embedding model
+and the web UI. With `REPOWISE_OFFLINE` set, a grammar that is neither in the
+wheel nor staged is never downloaded, and the run reports it with the fix.
+`repowise doctor` reports where each grammar loads from.
+
+COBOL support reads fixed and free source formats, copybooks (including DB2
+DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
+job steps, BMS mapsets and CICS CSD definitions as entry points. Health measures
+each paragraph and section as a function, and the advisory
+`cobol_unstructured_flow` marker lists paragraphs with `ALTER` or non-structured
+`GO TO`. A complex paragraph can get an Extract Paragraph plan, a span moved
+into a new paragraph and `PERFORM`ed, which is then its first step in Fix
+first. Details:
+[architecture/language-support.md](../architecture/language-support.md#cobol).
 
 ## Extensions and imports
 
@@ -134,9 +117,18 @@ build files: tsconfig and Vite path aliases and workspaces, Maven and Gradle rea
 `pubspec.yaml`, `project.godot` and so on. The table per language is in
 [architecture/language-support.md](../architecture/language-support.md#extensions-and-import-resolution).
 
-`.svelte`, `.vue`, `.astro` and Razor files are projected into TypeScript or C# at the
-same byte offsets, so they get that language's queries and health markers and
-every line number points at the real source. How the projection works:
+Each build unit also records the runtime and framework versions its build
+files declare, with file and line: the Java level from Maven and Gradle, Spring
+Boot and Spring Framework versions, .NET target frameworks (legacy
+`TargetFrameworkVersion` included) and the `global.json` SDK pin,
+`requires-python` and `engines.node`. Legacy .NET projects also get their
+`packages.config` packages. Details are in
+[architecture/build-units.md](../architecture/build-units.md#declared-versions).
+
+`.svelte`, `.vue`, `.astro` and Razor files are projected into TypeScript or
+C# at the same byte offsets, so they get that language's queries and health
+markers, and every line number points at the real source. How the projection
+works:
 [architecture/language-support.md](../architecture/language-support.md#multi-language-files-the-sfc-pattern).
 
 ## Framework-aware edges
@@ -161,12 +153,68 @@ reported as unreachable.
 | GDScript | Godot scenes, autoloads, signal connections, `class_name` |
 | Apex (Salesforce) | Lightning Web Components, Aura, Visualforce, flows, Lightning pages and quick actions as entry points, object and field metadata, Apex REST resources |
 
-Two bridges cross languages: a C# P/Invoke method (`[DllImport]`,
+Two bridges cross languages. A C# P/Invoke method (`[DllImport]`,
 `[LibraryImport]`) binds to the C or C++ function it names, and a Java `native`
-or Kotlin `external` method binds to its JNI `Java_*` export. Both draw
-`framework_binds` edges, so a native function a managed caller reaches has
-callers and is not reported as dead. Details in
+or Kotlin `external` method binds to its JNI `Java_*` export, so a native
+function a managed caller reaches has callers and is not reported as dead.
+Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
+
+## References into packages
+
+References from repo code into packages and the standard library are kept in
+the `external_call_sites` table, beside the graph, so no graph node, edge or
+metric depends on them. Each row has a file, line, enclosing symbol, the package
+it reaches, and a `kind`.
+
+| Language | Recorded | Bound by |
+|----------|----------|----------|
+| Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
+| JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+| C# | `using` directives, types named in declarations, casts, patterns, `typeof` and `catch`, attributes, base types, constructions (`new X()`), static calls, static members read (`HttpContext.Current`, `HttpStatusCode.OK`, as `type` rows) and instance calls on a variable whose declared type binds | The one imported namespace that holds the name, an alias, `using static` or a fully qualified name. Imports count `global using`, `<Using>` items and the SDK's implicit usings. A repo type in scope (nested, inherited, in an enclosing namespace or an imported one) wins, and the row is dropped |
+
+Java rows carry the fully qualified type (`java.lang.Thread`,
+`javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
+`<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
+package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
+node. A type the build generates from the repo's own sources is recorded under
+the package it is imported from, since no indexed file declares it. Kotlin files
+are not read for these references.
+
+Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
+`annotation` and `extends` rows name it, so a reader that counts calls filters on
+`kind`.
+
+A C# `using` names a namespace, so a packaged catalog says which types each
+namespace holds. It covers .NET Framework 4.8, .NET Standard 2.0 and 2.1, .NET,
+ASP.NET Core and Windows desktop 6 to 11, EF Core 6 to 11 and EF 6, read from
+Microsoft's MIT-licensed reference packages, which the header of
+`ingestion/resolvers/dotnet/_data/types.json.gz` lists with their versions.
+
+- A generic type is written with its arity, as the CLR spells it
+  (`System.Collections.Generic.List`1`), since `Task` and `Task<T>` are two
+  types. An attribute keeps its full name (`[Authorize]` is
+  `AuthorizeAttribute`), and a nested type its outer one
+  (`System.Environment.SpecialFolder`).
+- `package` is the type's namespace. `external_node` is the node of the `using`
+  that brought it in (`external:nuget:Microsoft.EntityFrameworkCore` when a
+  `<PackageReference>` matches), empty where no `using` did.
+- An instance call is recorded only when the type or a base below
+  `System.Object` declares a method of that name taking that many arguments, so
+  an extension method (`list.Where(...)`) is not shown as the type's own. One
+  with the same name and argument count as a method of the type is.
+- A variable with no type written (`var x = Get()`, `x => ...`) has no
+  instance-call rows. `var x = new X()` is typed.
+- A name two imported namespaces hold, and a name from a package outside the
+  catalog, gets no row. A package type binds through an alias, `using static` or
+  its full name, and its instance calls are not recorded. ASP.NET MVC 5 and Web
+  API 2 are such packages.
+- Receivers typed `Task`, `Type`, `Uri`, `Guid`, `DateTime`, `Stream` and a few
+  other framework types have no instance-call rows, nor do C# keyword types
+  (`string.Join`), `new()` with no type name, field paths (`this.x.M()`) and
+  calls through `global::`.
+- Razor and Blazor files (`.cshtml`, `.razor`), VB.NET and F# are not read.
 
 ## Beyond code files
 
@@ -176,7 +224,7 @@ callers and is not reported as dead. Details in
   `sql_dialect` in config for dialect-specific syntax. A file that fails to
   parse is kept as plain text.
 - `CREATE TABLE` / `VIEW` become class-kind symbols with columns in the
-  signature; `CREATE FUNCTION` / `PROCEDURE` become functions.
+  signature, and `CREATE FUNCTION` / `PROCEDURE` become functions.
 - dbt `{{ ref('model') }}` and `{{ source(...) }}` become import edges, so model
   lineage, hotspots, co-change and ownership work on dbt projects. Outside dbt,
   `.sql` files get symbols and pages but no import edges.
@@ -200,8 +248,7 @@ invoked by name.
 - OpenAPI, Protobuf, GraphQL, Dockerfile, Makefile, YAML, JSON, TOML, Terraform
   and Markdown appear in the file tree and the wiki.
 - A Markdown document gets a `documents` edge to each repository file it links
-  to or names in backticks, when that reference resolves to exactly one file
-  (a bare backticked name never to a root-level file).
+  to or names in backticks, when that reference resolves to exactly one file.
   See [GRAPH.md](GRAPH.md#edge-types).
 - HTML contributes `<script src>` and `<link href>` edges, so `index.html`
   reaches `src/main.ts` in a Vite or webpack app.
@@ -262,7 +309,7 @@ Per-marker detail: [CODE_HEALTH.md](CODE_HEALTH.md).
 
 Coverage reports and profiles add measured runtime to the static graph.
 `repowise evidence setup` prints, per build unit, the test command that writes
-coverage and the commands that profile it; `coverage add` and `evidence add`
+coverage and the commands that profile it. `coverage add` and `evidence add`
 read what they write. A coverage report in lcov, Cobertura, JaCoCo, Clover or
 Go cover profile format is read for any language, from any tool. A profile
 joins to code only for Python, Go, JavaScript, Java, Kotlin, Rust, Object
@@ -276,12 +323,12 @@ Pascal, C# and C/C++ frames.
 | Go | `go test -coverprofile` | pprof (`go test -cpuprofile`) |
 | Java / Kotlin | Maven or Gradle with JaCoCo | JDK Flight Recorder (`jfr print` text), async-profiler collapsed stacks |
 | Rust | `cargo llvm-cov` | pprof (pprof-rs) |
-| C# | `dotnet test` with coverlet | Speedscope from `dotnet-trace` (`perf profile -- dotnet <app>.dll`, or attached to a server by the line `evidence setup` prints), read as thread time with idle threads left out |
+| C# | `dotnet test` with coverlet | Speedscope from `dotnet-trace` (`perf profile -- dotnet <app>.dll`, or attached to a server by the line `evidence setup` prints) |
 | Ruby | RSpec, Rails or Rake tests with SimpleCov | no |
 | PHP | PHPUnit or Pest | no |
 | Apex | none; the Salesforce CLI test-run JSON is read | no |
 | Object Pascal | DelphiCodeCoverage on a built test program; the report is read | pprof with source lines (Free Pascal built with `-gw3`) |
-| C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, symbolised by `pprof -proto` with the binary built with `-g`; `perf profile -- ./build/app ...` runs gperftools and pprof for a Linux binary the checkout built); collapsed stacks by name (`perf script \| stackcollapse-perf.pl`, VTune or Visual Studio CSV through FlameGraph's collapse scripts) |
+| C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, binary built with `-g`. `perf profile -- ./build/app ...` runs gperftools for a Linux binary the checkout built), and collapsed stacks by name (`perf script \| stackcollapse-perf.pl`, VTune or Visual Studio CSV through FlameGraph's collapse scripts) |
 | Every other language | none | no |
 
 Formats, the join rules and the workload classes:
@@ -351,31 +398,33 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
 ### Known gaps
 
 - Template dialects (Django/Jinja, Go templates, ERB, Handlebars, Blade,
-  Thymeleaf) parse as HTML and yield nothing.
+  Thymeleaf) yield no import edges. Dead code still counts a name one of them
+  writes as a possible use ([DEAD_CODE.md](DEAD_CODE.md#safe_to_delete)).
 - Svelte and Vue binding forms (`{#each}`, `v-for`) are not resolved, and the
   unused-export pass is off for both.
 - Razor has no import edges.
 - Scala import resolution is partial, and the F# import resolver has known
   gaps.
 - Elixir reads module references from `alias`, `import`, `require` and `use`
-  only. A routed Phoenix controller or LiveView, an endpoint's `plug`, a
-  supervisor child, an Oban worker, a mix task and a bare module value
-  (`error_handler: App.ErrorHandler`) give no edge or entry point.
-- PHP `include` / `require` resolves an unparenthesized literal path. The
-  `require_once(...)` form and computed paths (`__DIR__ . '/x.php'`,
-  `"$dir/x.php"`, `$GLOBALS[...] . '/x.php'`) give no edge, so a legacy
-  include-based app has fewer edges than a PSR-4 one.
+  only. Phoenix routes, endpoint `plug`s, supervisor children, Oban workers, mix
+  tasks and bare module values give no edge or entry point.
+- PHP `include` / `require` resolves only an unparenthesized literal path.
+  `require_once(...)` and computed paths (`__DIR__ . '/x.php'`) give no edge, so
+  a legacy include-based app has fewer edges than a PSR-4 one.
 - Dead code caps an unreachable file at `0.50`, whatever its git age, in
-  every language the registry does not mark as full import support (Scala,
-  Elixir, F#, Perl, Tcl, Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs)
-  and in PHP, Ruby and Swift, where computed
-  includes, autoloaded constants and same-module types reach a file with no
-  edge. See [DEAD_CODE.md](DEAD_CODE.md#confidence).
+  every language without full import support (Scala, Elixir, F#, Perl, Tcl,
+  Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs) and
+  in PHP, Ruby and Swift, where computed includes, autoloaded constants and
+  same-module types reach a file with no edge. See
+  [DEAD_CODE.md](DEAD_CODE.md#confidence).
 - COBOL dynamic `CALL` targets produce no edges.
-- Perl method calls are typed only from `$self`-style invocants, package names and constructor assignments (by variable name within the calling sub, so an inner `my $o` shadowing an outer one is not told apart); `use mro 'c3'` is read as the default depth-first order, and `use Foo;` as importing all of Foo's subs, since its `@EXPORT` list is not read. An imported sub is reached only by its bare name (not as `App::helper()` or as a method of the importing package), and a package's own sub wins over an import of the same name wherever the two sit in the file. Perl 5.38 `class` blocks own their methods, but a `:isa(Parent)` attribute is not read as inheritance.
-- Tcl resolves commands through `namespace eval` and qualified names, and follows
-  literal `source` paths and `package require`; `namespace import` and commands
-  built at run time give no edge. A `.test` file counts as Tcl only when it loads tcltest.
+- Perl method calls are typed only from `$self`-style invocants, package names
+  and constructor assignments, `use Foo;` is read as importing all of Foo's
+  subs, and a `:isa(Parent)` attribute is not read as inheritance.
+- Tcl resolves commands through `namespace eval` and qualified names, and
+  follows literal `source` paths and `package require`. `namespace import` and
+  commands built at run time give no edge. A `.test` file counts as Tcl only
+  when it loads tcltest.
 - C has no performance risk support.
 - Salesforce references are followed when the name is literal: runtime-built
   names and objects with no metadata file in the repository get no edge.
@@ -406,7 +455,7 @@ tag, a tree-sitter query, a config entry and the grammar dependency) is in
 [architecture/language-support.md](../architecture/language-support.md#adding-a-new-language),
 and the general contribution flow is in
 [CONTRIBUTING.md](../../.github/CONTRIBUTING.md). A new language starts on the
-Good or Partial rung; health markers come from separate registries described in
+Good or Partial rung. Health markers come from separate registries described in
 the same architecture page.
 
 ## See also

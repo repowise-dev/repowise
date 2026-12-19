@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from itertools import pairwise
 
 from .patterns import _KEYWORD_KINDS, _PATTERNS, SECRET_KINDS
+from .value_names import names_something
 
 _CREDENTIAL_EXACT_PLACEHOLDERS: frozenset[str] = frozenset({"password", "changeit"})
 
@@ -72,7 +74,8 @@ _REGEX_VALUE = re.compile(
 )
 # ``$`` joins a namespace to a key in JavaScript names (``SECRETS$ADD_SECRET``).
 # Digits may follow the first character (``S3_ACCESS_KEY = "s3_access_key"``).
-_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-][A-Za-z0-9_$-]*")
+# A dot joins a setting's name (``FHIR_DB_PASSWORD = "fhir.db.password"``).
+_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-][A-Za-z0-9_$.-]*")
 _CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _KEY_NAME_VALUE = re.compile(r"[a-z]+(?:[_-][a-z]+)+|[a-z_]*_[a-z_]*")
 # A dotted lowercase key path of three or more parts, each opening with a letter
@@ -118,7 +121,84 @@ _REFERENCE_PATH_VALUE = re.compile(
 # Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
 # uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
 # markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
-_FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}")
+# A build's marker (``#version#``, ``@version@``, ``%CACHE_BUSTER%``, ``<!-- insert here -->``)
+# is what the build replaces.
+_FILLED_IN_VALUE = re.compile(
+    r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}"
+    r"|([#@%])[A-Za-z]+(?:[._-][A-Za-z]+)*\1|(?:<|&lt;)!--.*--(?:>|&gt;)"
+)
+
+# A shell or CI variable anywhere in a value (``"Bearer $ACTIONS_ID_TOKEN"``,
+# ``"$TOKEN_URL&audience=sts"``, ``"$api_token"``). The ``$`` opens a word: a
+# ``$`` after a letter or digit sits inside a password (``pa$sw0rd``). The name
+# is one case, so ``$ecretPass1`` and ``$ecret123`` stay keys: a lowercase name
+# joins its words with ``_`` and only those words may carry digits.
+_SHELL_VARIABLE = re.compile(
+    r"(?<![A-Za-z0-9$])\$(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z0-9]+)*)(?![A-Za-z0-9_])"
+)
+# A format slot between the words of a name (``management.endpoint.%s.access``,
+# ``{api_token}``). Any other mark around it (``p9!{salt}!q5``) is a password's.
+_FORMAT_SLOT = re.compile(r"(?<![A-Za-z0-9])(?:%(?:\d\$)?[sd]|\{[a-z]+(?:_[a-z]+)*\})(?![A-Za-z0-9_])")
+_NAME_AROUND_SLOT = re.compile(r"[\w\s.:/-]*")
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]+")
+
+
+def _is_variable_reference(value: str) -> bool:
+    """Whether every secret-shaped part of *value* is a variable filled in when it runs.
+
+    What is left around the variables may be words and short runs (a scheme, a
+    URL's host and ``v1``, a port), never a run long enough to read as a key.
+    """
+    rest, found = _SHELL_VARIABLE.subn(" ", value)
+    if not found:
+        rest, found = _FORMAT_SLOT.subn(" ", value)
+        found = found and _NAME_AROUND_SLOT.fullmatch(rest) is not None
+    return bool(found) and all(
+        len(run) <= 5 or _is_plain_word(run) for run in _ALNUM_RUN.findall(rest)
+    )
+
+
+# The fixed head of a provider key format; the rest is the random part a real
+# key has and a placeholder fakes. ``sk_test_`` is Stripe's, so the word
+# ``test`` is looked for only after it.
+_PROVIDER_PREFIX = re.compile(
+    r"\A(?:(?:sk|rk)_(?:live|test|prod)_|github_pat_|gh[oprsu]_|xox[a-z]-|AKIA|ASIA|AIza"
+    r"|gl[a-z]{2,4}-(?:[0-9A-Za-z]{1,5}_)?|GR1348941)"
+)
+_PLACEHOLDER_KEY_WORDS = re.compile(r"(?i:test|mock|invalid|notreal|placeholder)")
+_REPEATED_RUN = re.compile(r"(.)\1{5}")
+_SEQUENCE_RUN = 6
+_LOWER_WORDS = re.compile(r"[a-z_-]{16,}")
+
+
+def _has_sequence(text: str) -> bool:
+    """A run of :data:`_SEQUENCE_RUN` consecutive characters (``123456``, ``abcdef``)."""
+    run = 1
+    for prev, cur in pairwise(text.lower()):
+        run = run + 1 if cur.isalnum() and ord(cur) - ord(prev) == 1 else 1
+        if run >= _SEQUENCE_RUN:
+            return True
+    return False
+
+
+def _is_placeholder_key(val: str) -> bool:
+    """Whether a provider-format *val* is a written-out fake, not an issued key.
+
+    Read on the random part: a placeholder word (``sk_live_test1234...``), one
+    character repeated, a counting run (``1234567890``, ``abcdef``), lowercase
+    letters only, or too few distinct characters. An issued key is random over
+    its alphabet and none of these happens to one by chance at any useful rate.
+    """
+    body = _PROVIDER_PREFIX.sub("", val)
+    if len(body) < 8:
+        return False
+    return bool(
+        _PLACEHOLDER_KEY_WORDS.search(body)
+        or _REPEATED_RUN.search(body)
+        or _has_sequence(body)
+        or _LOWER_WORDS.fullmatch(body)
+        or len(set(body)) <= max(3, len(body) // 5)
+    )
 
 
 def _is_own_name_value(value: str, name: str) -> bool:
@@ -130,7 +210,7 @@ def _is_own_name_value(value: str, name: str) -> bool:
         return False
     # ``$`` is kept: ``pass$word`` is not the name ``password``.
     normalized_name = re.sub(r"[_-]", "", name).lower()
-    normalized_value = re.sub(r"[_-]", "", value).lower()
+    normalized_value = re.sub(r"[_.-]", "", value).lower()
     return bool(normalized_name) and normalized_name.endswith(normalized_value)
 
 
@@ -159,7 +239,7 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         mixed = sum(any(map(f, val)) for f in classes)
         return mixed >= 3 or (mixed >= 2 and len(val) >= 12)
     if kind not in _KEYWORD_KINDS:
-        return True
+        return not _is_placeholder_key(val)
     if name.lower().rsplit("$", 1)[-1] in _KEYWORD_EXCLUDED_NAMES:
         return False
     value = val.strip()
@@ -170,7 +250,6 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
     )
     if _is_key_name_value(kind, value) or own_name:
         return False
-    # A leading ``--`` is a CSS custom property or a CLI flag, not a key.
     return not (
         _TEMPLATE_VALUE.search(value)
         or _SCHEME_TEMPLATE_VALUE.search(value)
@@ -178,8 +257,10 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _is_plain_word(value)
         or bool(_REFERENCE_PATH_VALUE.fullmatch(value))
         or bool(_FILLED_IN_VALUE.fullmatch(value))
+        or _is_variable_reference(value)
+        or bool(_PROVIDER_PREFIX.match(value) and _is_placeholder_key(value))
         or _is_sentence(value)
-        or value.startswith("--")
+        or names_something(kind, value, name)
     )
 
 

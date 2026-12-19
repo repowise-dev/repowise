@@ -315,6 +315,26 @@ async def test_every_limit_and_id_is_a_slice_of_one_build(async_session, monkeyp
     assert builds == 1
 
 
+async def test_the_queue_and_the_backlog_are_two_lists_of_one_build(async_session) -> None:
+    """``part`` keeps the due items or the rest, ranks kept; neither holds the
+    other's items, together they are the whole queue, and a backlog item never leads."""
+    from repowise.core.analysis.health.queue.order import DUE_TIERS
+    from repowise.core.persistence.crud.analysis import fix_first as loader
+
+    rid = await seed_fix_first(async_session)
+    loader.clear_fix_first_cache()
+    full = await load_fix_first(async_session, rid, limit=None)
+    due = await load_fix_first(async_session, rid, limit=None, part="queue")
+    backlog = await load_fix_first(async_session, rid, limit=None, part="backlog")
+    assert due.items and backlog.items
+    assert all(i.tier in DUE_TIERS for i in due.items)
+    assert all(i.tier not in DUE_TIERS for i in backlog.items)
+    assert sorted(i.rank for i in (*due.items, *backlog.items)) == [i.rank for i in full.items]
+    assert full.lead == due.items[0] and backlog.lead is None
+    head = await load_fix_first(async_session, rid, limit=1, part="backlog")
+    assert head.items == backlog.items[:1] and head.totals.shown == 1
+
+
 async def test_a_finding_item_verifies_with_measured_tests_of_its_lines(async_session) -> None:
     """A finding with no plan takes its tests from coverage of its own lines."""
     from repowise.core.analysis.health.coverage import TestCoverage

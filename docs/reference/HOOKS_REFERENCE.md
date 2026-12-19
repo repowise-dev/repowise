@@ -1,7 +1,7 @@
 # Hooks reference
 
-The exact entries repowise writes for its agent hooks, and how to run them by
-hand. For what each hook does and when it fires, see [HOOKS.md](../agent/HOOKS.md).
+Use this page to check the exact entries repowise writes for its agent hooks
+and the switch that turns each one on or off. For what each hook does and when it fires, see [HOOKS.md](../agent/HOOKS.md).
 
 ## Entries and commands
 
@@ -24,10 +24,10 @@ Which switch turns each optional entry on or off:
 
 | Entry | Switch |
 |-------|--------|
-| Command rewrite (Claude Code) | On by default: `repowise init` installs it (an interactive run asks, default Yes; `--yes` or no terminal installs it), and the Claude Code plugin's `hooks.json` ships it. `repowise init --no-distill-hook` (or `--no-editor-setup`) leaves it off, a repo that opted out stays off, and `repowise hook rewrite uninstall` removes it. `repowise hook rewrite install` adds it by hand. A rewrite follows your Claude Code rules for the original command: deny or ask leaves it alone, allow rewrites and allows it, no rule rewrites it and allows a read-only command, asks otherwise (in `auto` and `dontAsk` it leaves that command alone, in `bypassPermissions` it allows it) |
+| Command rewrite (Claude Code) | On by default: `repowise init` installs it (an interactive run asks, default Yes) and the Claude Code plugin ships it. `repowise init --no-distill-hook` (or `--no-editor-setup`) leaves it off, `repowise hook rewrite uninstall` removes it, and `repowise hook rewrite install` adds it. A rewrite follows your Claude Code permission rules for the original command: deny or ask leaves it alone, allow rewrites it, and with no rule it rewrites and allows a read-only command and asks for others (`auto` and `dontAsk` leave such a command alone, `bypassPermissions` allows it) |
 | Command rewrite (Codex) | Opt in: `repowise hook rewrite install`, which also writes the Codex entry when `~/.codex` exists |
-| Decision capture prompt | On by default; `init` and the plugin install the entry, `repowise decision config capture-prompt --off` turns it off for one repo ([decisions](../layers/DECISIONS.md)). The entry is per install; a shell call that names none of those Git operations costs one shell start and never starts Python |
-| Decision stop prompt | Off by default; `init` and the plugin install the entry, `repowise config set decisions.stop_prompt true` turns it on for one repo. With it off, a stop costs one read of `.repowise/config.yaml` |
+| Decision capture prompt | On by default. `init` and the plugin install the entry, and `repowise decision config capture-prompt --off` turns it off for one repo ([decisions](../layers/DECISIONS.md)) |
+| Decision stop prompt | Off by default. `init` and the plugin install the entry, and `repowise config set decisions.stop_prompt true` turns it on for one repo |
 | Coverage re-ingest | `hooks.coverage_reingest: true` in `.repowise/config.yaml`, applied by the next `repowise coverage add`, `init` or `update` ([test intelligence](../layers/TEST_INTELLIGENCE.md)) |
 | Health gate | `repowise hook health-gate install`, which writes `hooks.health_gate: true` and the entry together |
 
@@ -42,14 +42,10 @@ Claude Code commands marked "guarded" are written wrapped in a presence check:
 if command -v repowise-augment >/dev/null 2>&1; then exec repowise-augment; fi
 ```
 
-The Claude Code plugin ships these hooks independently of the CLI, so "plugin
-installed, `repowise` not installed" is a supported state. A partial install
-reaches it too: on Windows a running MCP server holds `repowise.exe` open, so an
-installer can stop after writing only some console scripts. Without the guard,
-either state prints `command not found` on every matched tool call. The guard is
-POSIX (`command -v` plus `exec`), forwards stdin unchanged, and behaves
-identically when the script is present. An install carrying the bare name is
-rewritten on the next `repowise init`.
+The guard keeps a hook silent when the Claude Code plugin is installed without
+the CLI, or after a partial install, instead of printing `command not found` on
+every matched tool call. An entry with the bare name is rewritten on the next
+`repowise init`.
 
 Codex hooks carry no shell guard, because a Codex hook command is not
 documented to run through a shell. The repo's `.codex/hooks.json` names
@@ -58,8 +54,8 @@ install that wrote it when it is not.
 
 ## Other settings `init` writes
 
-- `SessionStart` excludes `compact`: the block usually survives compaction in
-  the summary, and emitting it again would double it.
+- `SessionStart` does not match `compact`, because the block usually survives
+  compaction in the summary.
 - `env.ENABLE_TOOL_SEARCH=true` is set in `~/.claude/settings.json` so MCP tool
   schemas load on demand. A value you already set, including `false`, is left
   alone.
@@ -68,7 +64,7 @@ install that wrote it when it is not.
 
 ## Entry points
 
-`repowise-augment` is the import-isolated console script the agent hooks call;
+`repowise-augment` is the console script the agent hooks call, and
 `repowise augment` is the same engine as a CLI subcommand. `repowise-rewrite`
 backs the command-rewrite hook. None of them is meant for everyday manual use.
 See [CLI reference](CLI_REFERENCE.md#repowise-augment).

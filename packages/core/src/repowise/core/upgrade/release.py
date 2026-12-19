@@ -20,6 +20,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+# The leading numeric release parts (``0.15.2`` -> ``(0, 15, 2)``), one parser for every version,
+# and the comparison every update notice makes (light to import, so hooks read it too).
+from repowise.core.inventory.versions import is_newer_version
+from repowise.core.inventory.versions import release_parts as parse_release
 from repowise.core.platform.telemetry import update_check_disabled
 
 from .changelog import (
@@ -63,44 +67,6 @@ _HIGHLIGHTS_CACHE_PATH = Path.home() / ".repowise" / "release-highlights.json"
 #: Parsed notes of the releases between the running and the latest version, for
 #: the same reason a file of its own.
 _NEWER_NOTES_CACHE_PATH = Path.home() / ".repowise" / "release-notes.json"
-
-
-# --- version comparison ---------------------------------------------------
-
-
-def parse_release(version: str) -> tuple[int, ...] | None:
-    """Parse the leading numeric release parts of *version* (``0.15.2`` -> ``(0,15,2)``).
-
-    Pre-release/local suffixes (``-rc1``, ``+local``) are ignored. Returns
-    ``None`` when no numeric component can be parsed.
-    """
-    parts: list[int] = []
-    for chunk in version.strip().split("."):
-        digits = ""
-        for ch in chunk:
-            if ch.isdigit():
-                digits += ch
-            else:
-                break
-        if not digits:
-            break
-        parts.append(int(digits))
-    return tuple(parts) or None
-
-
-def is_newer_version(latest: str, current: str) -> bool:
-    """Return ``True`` if *latest* is a strictly newer release than *current*.
-
-    Unparsable versions yield ``False`` (no update decision) rather than raising.
-    """
-    lat = parse_release(latest)
-    cur = parse_release(current)
-    if lat is None or cur is None:
-        return False
-    length = max(len(lat), len(cur))
-    lat = lat + (0,) * (length - len(lat))
-    cur = cur + (0,) * (length - len(cur))
-    return lat > cur
 
 
 # --- upgrade command ------------------------------------------------------
