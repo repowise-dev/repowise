@@ -72,8 +72,9 @@ critical, and several findings on one function count mostly once
 
 Bands are absolute, so a 6.2 means the same everywhere. On the 2,770-file benchmark
 corpus, files under 4.0 carry 16.9 times the per-file defect rate of files at 8.0 and
-above. Repository KPIs are average health, hotspot health (hotspot files only; both
-weighted by code lines) and the worst performer. A file in an unsupported language is
+above. Repository KPIs are average health, hotspot health (the hotspots the hotspot
+list shows, so no tests, vendored or generated files; both weighted by code lines) and
+the worst performer (the lowest-scoring production file). A file in an unsupported language is
 not analysed, never scored as a 10.
 
 | Control | Values | Effect |
