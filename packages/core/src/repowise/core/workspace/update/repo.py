@@ -229,9 +229,18 @@ async def _incremental_repo_update(
     timings.start("run")
     cfg = load_repo_config(repo_path)
     merged_excludes = await _merged_repo_excludes(repo_path, exclude_patterns)
+    from ...ingestion.extractor_claims import resolve_claim_changes
+
     with timed(timings, "diff"):
+        claim_changes = await resolve_claim_changes(repo_path, state)
         file_diffs, working_tree_paths = await asyncio.to_thread(
-            _changed_file_diffs, repo_path, state, base_ref, include_working_tree, merged_excludes
+            _changed_file_diffs,
+            repo_path,
+            state,
+            base_ref,
+            include_working_tree,
+            merged_excludes,
+            claim_changes,
         )
     if (
         not file_diffs
@@ -472,8 +481,12 @@ def _changed_file_diffs(
     base_ref: str,
     include_working_tree: bool,
     exclude_patterns: list[str] | None = None,
+    claim_changes: Any = None,
 ) -> tuple[list, list[str] | None]:
     """The ``base_ref..HEAD`` diffs, plus working-tree ones when asked.
+
+    *claim_changes* (a :class:`~repowise.core.ingestion.extractor_claims.ClaimChanges`)
+    adds the files whose document extractor moved since the last index.
 
     Returns ``(file_diffs, working_tree_paths)``; the paths are ``None`` on the
     commit-anchored path.
@@ -504,7 +517,7 @@ def _changed_file_diffs(
         detector.get_changed_files(base_ref, head),
         working_tree_diffs,
     )
-    return file_diffs, working_tree_paths
+    return detector.with_claim_changes(file_diffs, claim_changes), working_tree_paths
 
 
 async def _partial_analysis(
