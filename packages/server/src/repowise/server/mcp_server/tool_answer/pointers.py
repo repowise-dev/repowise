@@ -212,17 +212,21 @@ def _verified_span(row: Any, read: Reader, parses: dict) -> tuple[int, int] | No
     return check.start_line, check.end_line
 
 
-def _located(payload: dict[str, Any]) -> set[str]:
-    """Names the reply already gives a line for: listed symbols and served bodies."""
-    names: set[str] = set()
+def _listed_lines(payload: dict[str, Any]):
+    """``(name, line)`` of each symbol a guess or evidence row lists."""
     for key, field, line_key in (
         ("best_guesses", "functions", "line"),
         ("retrieval", "key_symbols", "start_line"),
     ):
-        for row in payload.get(key) or []:
-            for sym in (row.get(field) or []) if isinstance(row, dict) else []:
-                if isinstance(sym, dict) and isinstance(sym.get(line_key), int):
-                    names.add(str(sym.get("name")))
+        rows = [r for r in payload.get(key) or [] if isinstance(r, dict)]
+        for sym in (sym for row in rows for sym in row.get(field) or []):
+            if isinstance(sym, dict):
+                yield sym.get("name"), sym.get(line_key)
+
+
+def _located(payload: dict[str, Any]) -> set[str]:
+    """Names the reply already gives a line for: listed symbols and served bodies."""
+    names = {str(name) for name, line in _listed_lines(payload) if isinstance(line, int)}
     bodies = payload.get("symbol_bodies") or []
     return names | {str(b.get("name")) for b in bodies if isinstance(b, dict)}
 
@@ -247,6 +251,23 @@ def _reply_files(payload: dict[str, Any]) -> set[str]:
     return files
 
 
+def _definition(rows: list, named: Named, files: set[str]) -> Any | None:
+    """The one definition *named* means among *rows*, or None when it is not settled."""
+    qualifier, name, written, called = named
+    defs = [r for r in rows if _of(r, qualifier, files) and _in_module(r, written)]
+    local = [r for r in defs if r.file_path in files]
+    if local:
+        return local[0] if len(local) == 1 else None
+    if not (qualifier or called or name != name.lower()):
+        return None
+    # Outside the reply's files, production code only: a test helper or
+    # fixture sharing a tool's name (``get_context``) is not what a reply means.
+    code = [
+        r for r in defs if r.kind in _DEFINITION_KINDS and path_origin(r.file_path) == "production"
+    ]
+    return code[0] if len(code) == 1 else None
+
+
 def anchor_names(
     named: list[Named],
     rows: list,
@@ -268,33 +289,19 @@ def anchor_names(
     for row in rows:
         by_name.setdefault(row.name, []).append(row)
     anchors: dict[str, str] = {}
-    seen: set[str] = set()
     tried = 0
     parses: dict = {}
     for qualifier, name, written, called in named:
         # Attempts, not successes, are capped: each may re-parse a file.
         if name in located or tried >= _MAX_ANCHORS:
             continue
-        defs = [
-            r for r in by_name.get(name, []) if _of(r, qualifier, files) and _in_module(r, written)
-        ]
-        local = [r for r in defs if r.file_path in files]
-        # Outside the reply's files, production code only: a test helper or
-        # fixture sharing a tool's name (``get_context``) is not what a reply means.
-        coded = bool(qualifier or called or name != name.lower())
-        code = [
-            r
-            for r in defs
-            if coded and r.kind in _DEFINITION_KINDS and path_origin(r.file_path) == "production"
-        ]
-        pick = local[0] if len(local) == 1 else code[0] if not local and len(code) == 1 else None
+        pick = _definition(by_name.get(name, []), (qualifier, name, written, called), files)
         if pick is None:
             continue
         tried += 1
         span = _verified_span(pick, read, parses)
         where = f"{pick.file_path}:{span[0]}-{span[1]}" if span else None
-        if where and where not in seen:
-            seen.add(where)
+        if where and where not in anchors.values():
             anchors[written] = where
     return anchors
 
@@ -398,6 +405,26 @@ async def _named_rows(ctx: Any, names: set[str]) -> list:
         return list(res.all())
 
 
+async def _lookups(
+    payload: dict[str, Any], repo: str | None, files: list[str], named: list[Named], wanted: set
+) -> tuple[list, dict[str, str]]:
+    """Anchor the answer's quoted code in place; return the named rows and the anchors."""
+    from repowise.server.mcp_server._helpers import _resolve_repo_context
+
+    ctx = await _resolve_repo_context(repo)
+    read = _file_reader(getattr(ctx, "path", None))
+    if files and "```" in payload["answer"]:
+        payload["answer"] = anchor_code_blocks(payload["answer"], files, read)
+    if not wanted:
+        return [], {}
+    rows = await _named_rows(ctx, wanted)
+    # Off the event loop: a moved symbol is re-parsed to verify its line.
+    anchors = await asyncio.to_thread(
+        anchor_names, named, rows, _reply_files(payload), _located(payload), read
+    )
+    return rows, anchors
+
+
 async def attach_pointers(
     payload: dict[str, Any], repo: str | None, question: str = "", chain: bool = False
 ) -> None:
@@ -407,28 +434,13 @@ async def attach_pointers(
     if repo == "all" or payload.get("error") or not isinstance(answer, str) or not texts:
         return
     files = _answer_files(payload)
-    named = list({row[:2]: row for t in texts for row in _unplaced(t)}.values())
-    named = named[:_MAX_ANCHOR_NAMES]
+    named = list({row[:2]: row for t in texts for row in _unplaced(t)}.values())[:_MAX_ANCHOR_NAMES]
     helpers = {name for _, name in _named(answer)} if files else set()
     wanted = helpers | {row[1] for row in named}
-    blocks = bool(files) and "```" in answer
-    if not wanted and not blocks:
+    if not wanted and not (files and "```" in answer):
         return
-    rows: list = []
-    anchors: dict[str, str] = {}
     try:
-        from repowise.server.mcp_server._helpers import _resolve_repo_context
-
-        ctx = await _resolve_repo_context(repo)
-        read = _file_reader(getattr(ctx, "path", None))
-        if blocks:
-            payload["answer"] = anchor_code_blocks(answer, files, read)
-        if wanted:
-            rows = await _named_rows(ctx, wanted)
-            # Off the event loop: a moved symbol is re-parsed to verify its line.
-            anchors = await asyncio.to_thread(
-                anchor_names, named, rows, _reply_files(payload), _located(payload), read
-            )
+        rows, anchors = await _lookups(payload, repo, files, named, wanted)
     except Exception:  # pointers are a convenience; never fail the answer over one
         _log.debug("get_answer: locate pointers skipped", exc_info=True)
         return
