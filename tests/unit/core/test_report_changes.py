@@ -672,3 +672,31 @@ def test_a_change_outside_every_component_is_told_apart_from_an_unknown_one():
         "1 component(s) changed; 1 change(s) outside every component, 1 with components not known"
     )
     assert summary["data"]["outside_every_component"] == 1
+
+
+def test_checklist_line_names_the_attention_kinds():
+    from repowise.core.report.sections.changes import _checklist_line
+
+    line = _checklist_line({
+        "kept": True, "ok": 6, "attention": 1, "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": [
+            {"kind": "health_delta", "status": "attention", "basis": "measured"},
+            {"kind": "owners", "status": "ok", "basis": "measured"},
+        ],
+    })
+    assert line == (
+        "6 ok, 1 attention (health_delta), 4 unknown; "
+        "built 2026-12-18T03:58:37+00:00"
+    )
+
+
+def test_checklist_line_without_attention_has_no_parenthesis():
+    from repowise.core.report.sections.changes import _checklist_line
+
+    line = _checklist_line({
+        "kept": True, "ok": 6, "attention": 0, "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": [{"kind": "owners", "status": "ok", "basis": "measured"}],
+    })
+    assert line == "6 ok, 0 attention, 4 unknown; built 2026-12-18T03:58:37+00:00"
