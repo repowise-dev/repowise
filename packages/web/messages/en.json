@@ -2049,6 +2049,8 @@
       "openFileHint": "Double-click a file to open it.",
       "loading": "Drawing the dependency map…",
       "loadingHint": "Reading the files and the links between them. The larger the repository, the longer this takes.",
+      "empty": "Nothing to draw in this scope",
+      "emptyHint": "Try another scope or view above.",
       "truncation": {
         "showing": "Showing the <shown></shown> most-connected files of <total></total>.",
         "slowerHint": " Loading more will be slower.",

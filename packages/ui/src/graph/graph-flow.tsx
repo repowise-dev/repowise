@@ -36,7 +36,7 @@ import {
   type GraphToolbarCopy,
   type GraphNodeFilterCopy,
 } from "./graph-toolbar";
-import { GraphLegend, type GraphLegendCopy } from "./graph-legend";
+import { GRAPH_LEGEND_COPY, GraphLegend, type GraphLegendCopy } from "./graph-legend";
 import { GraphNodeFilter } from "./graph-toolbar";
 import { GraphCanvasShell } from "./graph-canvas-shell";
 import { GraphContextMenu } from "./graph-context-menu";
@@ -90,11 +90,20 @@ export interface GraphFlowCopy {
   loading?: string | undefined;
   /** Under {@link loading}. Names no duration: the wait grows with the repository. */
   loadingHint?: string | undefined;
+  /** Shown when a scope has nothing to draw. Optional, English default. */
+  empty?: string | undefined;
+  /** Under {@link empty}. */
+  emptyHint?: string | undefined;
 }
 
 const LOADING = "Drawing the dependency map…";
 const LOADING_HINT =
   "Reading the files and the links between them. The larger the repository, the longer this takes.";
+// A scope that draws nothing is a fact about the scope, not a broken index:
+// the files overview draws a repo's files even when none links to another.
+// Re-index advice here sent people to rebuild a healthy index.
+const EMPTY = "Nothing to draw in this scope";
+const EMPTY_HINT = "Try another scope or view above.";
 
 export const GRAPH_FLOW_COPY: GraphFlowCopy = {
   allCommunities: "All communities",
@@ -704,9 +713,9 @@ export function GraphFlow(props: GraphFlowProps) {
   // runs after it has already painted. So on the commit where an async build
   // first becomes necessary — the fetch has landed, the build has not started
   // — every loading flag reads false while `sigmaGraph` is still null, and the
-  // canvas paints its "No graph data" empty state for a frame. Deriving the
-  // wait during render closes the gap: any repo above ASYNC_BUILD_THRESHOLD
-  // (1,000 nodes) hit this on every full / dead / hot load.
+  // canvas paints its empty state for a frame. Deriving the wait during
+  // render closes the gap: any repo above ASYNC_BUILD_THRESHOLD (1,000 nodes)
+  // hit this on every full / dead / hot load.
   const isAwaitingAsyncBuild = needsAsyncBuild && !asyncSigmaGraph;
 
   useEffect(() => {
@@ -1316,6 +1325,17 @@ export function GraphFlow(props: GraphFlowProps) {
     return { members, boundary: communitySlice.nodes.length - members };
   }, [communitySlice]);
 
+  // An empty canvas unmounts the toolbar that closes the path finder and the
+  // flow panel, so they are closed with it rather than reopening, unasked,
+  // when the scope fills again.
+  const canvasEmptied =
+    !isLoading && !isAwaitingAsyncBuild && !isBuildingGraph && !(displayGraph && displayGraph.order > 0);
+  useEffect(() => {
+    if (!canvasEmptied) return;
+    setShowPathFinder(false);
+    setShowFlows(false);
+  }, [canvasEmptied]);
+
   // No hooks below this line.
   //
   // The header stays up while the graph loads, so the scope switcher works and
@@ -1347,6 +1367,19 @@ export function GraphFlow(props: GraphFlowProps) {
 
   const showOverlayCounts =
     !!displayGraph && displayGraph.order > 0 && (isDeadView || isHotView);
+  // Nothing drawn: the canvas shows its empty state alone. Search and trace
+  // have nothing to act on and the key would describe marks that are not
+  // there, so both go; the node filter stays, as the way back from an empty
+  // dead or hot view.
+  const legendCopy = { ...GRAPH_LEGEND_COPY, ...copy.legend };
+  const isEmptyCanvas = canvasEmptied;
+  const nodeFilterControl =
+    // Withdrawn inside a community: the slice endpoint returns the whole
+    // community whatever the signal says, so the pill lit, the URL changed
+    // and the canvas did not.
+    isConstellation || isInsideCommunity ? undefined : (
+      <GraphNodeFilter viewMode={viewMode} onViewChange={handleViewChange} copy={copy.nodeFilter} />
+    );
   const hasCanvasStatus =
     (isEgoActive && !!selectedNodeId) || (showOverlayCounts && !!overlayStats);
 
@@ -1354,7 +1387,11 @@ export function GraphFlow(props: GraphFlowProps) {
   // hand, docs are asked for by name, a community panel follows a hub click,
   // and the inspector is merely a selection. Three panels used to stack on the
   // same edge with a host callback arbitrating between them.
-  const railContent = showPathFinder && renderPathFinder
+  // An empty canvas has nothing to trace or inspect, and its toolbar is gone,
+  // so a path finder or flow panel left open would have no way to close.
+  const railContent = isEmptyCanvas
+    ? rail
+    : showPathFinder && renderPathFinder
     ? renderPathFinder({
         initialFrom: pathFrom,
         initialTo: pathTo,
@@ -1507,28 +1544,30 @@ export function GraphFlow(props: GraphFlowProps) {
               copy={copy.population}
             />
           )}
-          <GraphToolbar
-            viewMode={viewMode}
-            showPathFinder={showPathFinder}
-            pathFinderAvailable={Boolean(renderPathFinder)}
-            onTogglePathFinder={() => {
-              setShowPathFinder((s) => !s);
-              setShowFlows(false);
-              setActiveFlowIdx(null);
-            }}
-            showFlows={showFlows}
-            onToggleFlows={() => {
-              setShowFlows((s) => !s);
-              setActiveFlowIdx(null);
-              setShowPathFinder(false);
-            }}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            searchMatchCount={searchResults.length}
-            searchTotalCount={displayGraph?.order ?? 0}
-            onSearchKeyDown={handleSearchKeyDown}
-            copy={copy.toolbar}
-          />
+          {!isEmptyCanvas && (
+            <GraphToolbar
+              viewMode={viewMode}
+              showPathFinder={showPathFinder}
+              pathFinderAvailable={Boolean(renderPathFinder)}
+              onTogglePathFinder={() => {
+                setShowPathFinder((s) => !s);
+                setShowFlows(false);
+                setActiveFlowIdx(null);
+              }}
+              showFlows={showFlows}
+              onToggleFlows={() => {
+                setShowFlows((s) => !s);
+                setActiveFlowIdx(null);
+                setShowPathFinder(false);
+              }}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              searchMatchCount={searchResults.length}
+              searchTotalCount={displayGraph?.order ?? 0}
+              onSearchKeyDown={handleSearchKeyDown}
+              copy={copy.toolbar}
+            />
+          )}
         </div>
       }
       banner={
@@ -1549,6 +1588,27 @@ export function GraphFlow(props: GraphFlowProps) {
       }
       rail={railContent}
       footer={
+        isEmptyCanvas ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {nodeFilterControl}
+            {/* A scope of third-party modules alone (the module select offers
+                them) is empty while they are hidden: the switch that shows
+                them stays. */}
+            {overviewData && overviewData.hiddenExternal > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-text-secondary)]">
+                {legendCopy.thirdPartyHidden(overviewData.hiddenExternal)}
+                <button
+                  type="button"
+                  onClick={() => setShowExternal(true)}
+                  aria-label={legendCopy.showThirdParty}
+                  className="rounded px-1 py-0.5 font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                >
+                  {legendCopy.show}
+                </button>
+              </span>
+            )}
+          </div>
+        ) : (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <GraphLegend
             nodeCount={displayGraph?.order ?? 0}
@@ -1563,18 +1623,7 @@ export function GraphFlow(props: GraphFlowProps) {
                   sliceCounts,
                 }
               : {})}
-            nodeFilter={
-              // Withdrawn inside a community: the slice endpoint returns the
-              // whole community whatever the signal says, so the pill lit, the
-              // URL changed and the canvas did not.
-              isConstellation || isInsideCommunity ? undefined : (
-                <GraphNodeFilter
-                  viewMode={viewMode}
-                  onViewChange={handleViewChange}
-                  copy={copy.nodeFilter}
-                />
-              )
-            }
+            nodeFilter={nodeFilterControl}
             {...(communityLabels ? { communityLabels } : {})}
             onCommunityClick={openCommunityPanel}
             activeCommunities={activeCommunities ?? undefined}
@@ -1627,6 +1676,7 @@ export function GraphFlow(props: GraphFlowProps) {
             </div>
           )}
         </div>
+        )
       }
       overlay={
         <>
@@ -1685,11 +1735,8 @@ export function GraphFlow(props: GraphFlowProps) {
       ) : !isLoading ? (
         <div className="flex items-center justify-center h-full">
           <EmptyState
-            title={overlayEmptyState?.title ?? "No graph data"}
-            description={
-              overlayEmptyState?.description ??
-              "This scope came back with nothing to draw. Try another scope, or re-index the repo if it was added recently."
-            }
+            title={overlayEmptyState?.title ?? copy.empty ?? EMPTY}
+            description={overlayEmptyState?.description ?? copy.emptyHint ?? EMPTY_HINT}
           />
         </div>
       ) : null}
