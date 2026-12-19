@@ -177,6 +177,49 @@ def test_merge_with_only_named_changes_is_dropped(tmp_path):
     assert {c.change_id: c.head_sha for c in changes}["pr-4"] == up
 
 
+def test_unnamed_merge_inherits_the_newest_branch_commit_title(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit")
+    r.git("checkout", "-q", "-b", "feature")
+    r.commit("src/a.py", "fix: first issue")
+    r.commit("src/b.py", "fix: second issue")
+    r.git("checkout", "-q", "main")
+    merge = r.merge("feature", "Merge branch 'feature' into main")
+
+    change = {c.head_sha: c for c in _changes(r)}[merge]
+
+    assert change.title == "fix: second issue"
+    assert change.category == "fix"
+
+
+def test_merge_body_title_still_wins_over_branch_commits(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit")
+    r.git("checkout", "-q", "-b", "feature")
+    r.commit("src/a.py", "feat: branch work")
+    r.git("checkout", "-q", "main")
+    merge = r.merge("feature", "Merge branch 'feature' into main\n\nfix: explicit merge title")
+
+    change = {c.head_sha: c for c in _changes(r)}[merge]
+
+    assert change.title == "fix: explicit merge title"
+    assert change.category == "fix"
+
+
+def test_self_identifying_merge_keeps_its_subject_without_a_body_title(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit")
+    r.git("checkout", "-q", "-b", "feature")
+    r.commit("src/a.py", "fix: branch work")
+    r.git("checkout", "-q", "main")
+    subject = "Merge pull request #7 from bob/feature"
+    merge = r.merge("feature", subject)
+
+    change = {c.head_sha: c for c in _changes(r)}[merge]
+
+    assert change.title == subject
+
+
 def test_identity_order_pr_then_change_id_then_merge_then_commit():
     body = f"Text\n\nChange-Id: {GERRIT_ID}"
     assert change_identity("Add x (#5)", body, "s", False, "github")[:2] == ("pr", "5")
