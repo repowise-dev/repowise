@@ -560,6 +560,45 @@ def test_csharp_result_without_prior_await_still_blocks(body):
     assert _csharp_async(body) == [("blocking_sync_in_async", ".Result")]
 
 
+_ZERO_TIMEOUT_WAIT = [
+    ("while (done.Wait(0)) { await Task.Delay(1); }", "Wait(0) drain loop"),
+    ("while (done.Wait(0)) { await Task.Delay(1); } if (c) { done.Wait(0); }", "Wait(0) twice"),
+    ("done.Wait(TimeSpan.Zero);", "Wait(TimeSpan.Zero)"),
+    ("done.Wait(System.TimeSpan.Zero);", "Wait(System.TimeSpan.Zero)"),
+    ("done.Wait(0x0);", "Wait(0x0)"),
+    ("done.Wait(0_0);", "Wait(0_0)"),
+    ("done.Wait(0L);", "Wait(0L)"),
+]
+
+
+@pytest.mark.parametrize(
+    "body", [c[0] for c in _ZERO_TIMEOUT_WAIT], ids=[c[1] for c in _ZERO_TIMEOUT_WAIT]
+)
+def test_csharp_zero_timeout_wait_is_a_poll(body):
+    """``Wait(0)`` returns at once, so it does not stall the async method."""
+    assert _csharp_async(body) == []
+
+
+_STILL_BLOCKING_WAIT = [
+    ("done.Wait();", "no timeout", ".Wait()"),
+    ("done.Wait(50);", "non-zero timeout", ".Wait()"),
+    ("done.Wait(token);", "cancellation token", ".Wait()"),
+    ("done.Wait(timeout);", "variable timeout", ".Wait()"),
+    ("done.Wait(0, token);", "zero plus token", ".Wait()"),
+    ("done.GetResult();", "GetResult", ".GetResult()"),
+]
+
+
+@pytest.mark.parametrize(
+    "body,api",
+    [c[0::2] for c in _STILL_BLOCKING_WAIT],
+    ids=[c[1] for c in _STILL_BLOCKING_WAIT],
+)
+def test_csharp_wait_without_zero_timeout_still_blocks(body, api):
+    """Only a literal zero timeout excuses ``Wait``; every other form blocks."""
+    assert _csharp_async(body) == [("blocking_sync_in_async", api)]
+
+
 def test_go_sql_rows_scan_not_io_in_loop():
     """``rows.Scan`` inside ``for rows.Next()`` is a cursor decode, not a sink.
 

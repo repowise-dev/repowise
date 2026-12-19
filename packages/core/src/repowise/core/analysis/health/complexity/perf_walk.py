@@ -1002,7 +1002,11 @@ class _PerfWalk:
                 self._on_sink(call, kind, chain, cur, nxt)
         if self.do_blocking and cur.in_async and not call.awaited:
             api = dialect.blocking_sync_api(call.root_name, call.method)
-            if api is not None and not dialect.task_already_complete(call_node):
+            if (
+                api is not None
+                and not dialect.task_already_complete(call_node)
+                and not dialect.zero_timeout_wait(call_node)
+            ):
                 self.hits.append(
                     PerfHit(
                         "blocking_sync_in_async", call.line, nxt.func, api, func_start=nxt.start
