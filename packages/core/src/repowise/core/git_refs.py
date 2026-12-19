@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .analysis.change_risk.features import _git, split_revspec
+from .analysis.git_cli import run_git
 from .forges import parse_remote
 
 __all__ = [
@@ -377,12 +378,34 @@ def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]
         return []
     # The commits of "a...b" are "a..b"; three dots is diff syntax, not a range.
     base, _sep, head = parts
-    out = _read(repo_path, ["log", "--reverse", "--format=%x00%H", "--name-only", f"{base}..{head}"])
+    try:
+        # Bytes: text mode's universal newlines would turn a \r in a path into \n.
+        proc = run_git(
+            ["log", "-z", "--reverse", "--format=format:%H", "--name-only", f"{base}..{head}"],
+            repo_path,
+            text=False,
+        )
+    except _GIT_FAILURES:
+        return []
+    if proc.returncode != 0:
+        return []
+    out = proc.stdout.decode("utf-8", "replace")
     sets: list[frozenset[str]] = []
-    for block in out.split("\x00"):
-        paths = {line.strip() for line in block.splitlines()[1:] if line.strip()}
-        if paths:
-            sets.append(frozenset(paths))
+    current: set[str] | None = None
+    for token in out.split("\0"):
+        if not token:
+            if current:
+                sets.append(frozenset(current))
+            current = None
+            continue
+        if current is not None:
+            current.add(token)
+            continue
+        _sha, sep, first_path = token.partition("\n")
+        if sep and first_path:
+            current = {first_path}
+    if current:
+        sets.append(frozenset(current))
     return sets
 
 
