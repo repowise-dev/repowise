@@ -171,3 +171,119 @@ def test_uv_workspace_members_not_external(tmp_path):
         '[project]\nname = "app_core"\ndependencies = ["app"]\n', encoding="utf-8"
     )
     assert {r.name for r in extract_external_systems(tmp_path)} == {"httpx"}
+
+
+def test_spaced_version_specifiers_markers_options_and_urls(tmp_path):
+    _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = [
+    "requests >= 2.31",
+    "httpx>=0.27",
+    "rich >=13, <15",
+    "uvicorn[standard] >= 0.30 ; python_version >= '3.11'",
+    "mylib @ https://example.com/mylib.whl",
+    "plainpkg",
+]
+""",
+    )
+    _write(
+        tmp_path,
+        "requirements.txt",
+        "django == 4.2.1 --hash=sha256:abc123 # inline comment\n",
+    )
+
+    records = {(r.name, r.declared_in): r.version for r in extract_external_systems(tmp_path)}
+    assert records[("requests", "pyproject.toml")] == ">=2.31"
+    assert records[("httpx", "pyproject.toml")] == ">=0.27"
+    assert records[("rich", "pyproject.toml")] == ">=13,<15"
+    assert records[("uvicorn", "pyproject.toml")] == ">=0.30"
+    assert records[("mylib", "pyproject.toml")] is None
+    assert records[("plainpkg", "pyproject.toml")] is None
+    assert records[("django", "requirements.txt")] == "==4.2.1"
+
+
+def test_requirements_line_continuations(tmp_path):
+    _write(
+        tmp_path,
+        "requirements.txt",
+        "requests==2.31.0 \\\n"
+        "    --hash=sha256:abc \\\n"
+        "    --hash=sha256:def\n"
+        "idna==3.7\\\n"
+        "    --hash=sha256:ghi\n"
+        "rich >=13, \\   \n"
+        "    <15\n"
+        "urllib3==2.0\\",
+    )
+    _write(
+        tmp_path,
+        "requirements-options.txt",
+        "requests \\\n    --no-binary :all:\n",
+    )
+
+    records = {(r.name, r.declared_in): r.version for r in extract_external_systems(tmp_path)}
+    assert records == {
+        ("requests", "requirements.txt"): "==2.31.0",
+        ("idna", "requirements.txt"): "==3.7",
+        ("rich", "requirements.txt"): ">=13,<15",
+        ("urllib3", "requirements.txt"): "==2.0",
+        ("requests", "requirements-options.txt"): None,
+    }
+
+
+def test_requirements_continuations_follow_pip_comment_and_line_rules(tmp_path):
+    # pip never continues a comment line, a comment line ends a continuation, continuation
+    # depends on each physical line, and continued -r includes are not packages.
+    (tmp_path / "requirements.txt").write_bytes(
+        b"# Generated from C:\\work\\project\\\n"
+        b"requests==2.31.0\n"
+        b"django==4.2 \\\n"
+        b"    # pinned by ops \\\n"
+        b"flask==3.0.0\n"
+        b"urllib3==2.0\\\\\n"
+        b"\n"
+        b"idna==3.7\n"
+        b"-r \\\n"
+        b"    other.txt\n"
+        b"rich==13.0 \\\r\n"
+        b"    --hash=sha256:abc\r\n"
+    )
+
+    records = {r.name: r.version for r in extract_external_systems(tmp_path)}
+    assert records == {
+        "requests": "==2.31.0",
+        "django": "==4.2",
+        "flask": "==3.0.0",
+        "urllib3": "==2.0",
+        "idna": "==3.7",
+        "rich": "==13.0",
+    }
+
+
+def test_extras_after_a_space_are_not_part_of_the_version(tmp_path):
+    _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = [
+    "requests [security, socks] >= 2.0",
+    "httpx [http2]",
+    "mylib [extra] @ https://example.com/mylib.whl",
+]
+""",
+    )
+    _write(tmp_path, "requirements.txt", "flask [async] == 3.0\n")
+
+    records = {(r.name, r.declared_in): r.version for r in extract_external_systems(tmp_path)}
+    assert records == {
+        ("requests", "pyproject.toml"): ">=2.0",
+        ("httpx", "pyproject.toml"): None,
+        ("mylib", "pyproject.toml"): None,
+        ("flask", "requirements.txt"): "==3.0",
+    }

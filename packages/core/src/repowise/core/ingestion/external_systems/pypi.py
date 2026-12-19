@@ -34,9 +34,9 @@ _REQ_LINE = re.compile(
     r"""^
     \s*
     (?P<name>[A-Za-z0-9_][A-Za-z0-9_.\-]*)
-    (?:\[[^\]]*\])?
+    \s*(?:\[[^\]]*\])?
     \s*
-    (?P<spec>[^;#\s]*)
+    (?P<spec>[^;#]*)
     """,
     re.VERBOSE,
 )
@@ -148,12 +148,33 @@ def _parse_requirements(
     declared_in = manifest_path.relative_to(repo_root).as_posix()
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
-    for raw in text.splitlines():
+    # Join backslash continuations the way pip does: a comment line never continues
+    # and ends a continuation, and each physical line decides whether the next joins.
+    lines = iter(text.splitlines())
+    for raw in lines:
+        raw = raw.rstrip()
+        cont = raw.endswith("\\") and not raw.lstrip().startswith("#")
+        while cont:
+            raw = raw.rstrip("\\")
+            nxt = next(lines, None)
+            if nxt is None or nxt.lstrip().startswith("#"):
+                break
+            nxt = nxt.rstrip()
+            cont = nxt.endswith("\\")
+            raw += nxt
         line = raw.split("#", 1)[0].strip()
         if not line or line.startswith("-"):
             continue
         _add_pep508(records, seen, line, declared_in, is_dev=is_dev)
     return records
+
+
+def _clean_spec(raw: str) -> str | None:
+    """Normalize a PEP 508 version specifier, dropping pip options and direct URLs."""
+    spec = re.split(r"(?:^|\s)--", raw.strip(), maxsplit=1)[0].strip()
+    if not spec or spec.startswith("@"):
+        return None
+    return re.sub(r"\s+", "", spec) or None
 
 
 def _add_pep508(
@@ -172,7 +193,7 @@ def _add_pep508(
     name = match.group("name").strip()
     if not name:
         return
-    version = match.group("spec").strip() or None
+    version = _clean_spec(match.group("spec"))
     _add_simple(records, seen, name, version, declared_in, is_dev=is_dev)
 
 
