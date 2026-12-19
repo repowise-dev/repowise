@@ -149,7 +149,7 @@ credit is unchanged.
 | Surface | Files listed | Size of each |
 |---|---|---|
 | MCP `get_context` | File cards, and the file a symbol skeleton renders | One Read, as the counterfactual measured it |
-| MCP `get_answer` | Cited files of an answered reply; inlined whole bodies otherwise | Same |
+| MCP `get_answer` | Cited files of an answered reply; inlined whole bodies otherwise; in order, until the 40,000-token read ceiling | Same |
 | MCP `get_symbol` | The file each served body or range came from | Same |
 | Hook re-read collapse and Read skeleton | The file whose Read was replaced | The replaced Read |
 
@@ -161,8 +161,10 @@ or index access to a tool call or hook.
 The count is distinct (session, path). Within one host session a path is
 credited once across surfaces, owned by the first usable event that served it.
 A whole-file Read of that path later in the session, seen by the Read hook,
-cancels the credit (`savings_file_reads`): a Read with no offset or limit, or a
-range that returned at least 90% of the file. A ranged Read of part of the file
+cancels the credit (`savings_file_reads`): a Read with no offset or limit, a
+range that returned at least 90% of the file, or, when the Read result does not
+say how long the file is, a range from the top that came back shorter than its
+limit. A ranged Read of part of the file
 leaves the credit in place, because the agent still did not read the rest. The session key is hashed without the surface
 or the repository root: the hooks key it by the host's session id, and the MCP
 server by the same id when the host exports it (`CLAUDE_CODE_SESSION_ID`),

@@ -227,6 +227,9 @@ def test_a_range_covering_nearly_the_whole_file_cancels_the_credit(repo: Path) -
     ("tool_input", "file_block", "whole"),
     [
         ({}, {"numLines": 120, "totalLines": 120}, True),
+        # A rangeless Read returns the first 2,000 lines, the same window the credit sized.
+        ({}, {"numLines": 2000, "totalLines": 10_000}, True),
+        ({"offset": "1", "limit": "50"}, {"numLines": 50}, False),
         ({"offset": 40, "limit": 20}, {"numLines": 20, "totalLines": 120}, False),
         ({"offset": 1, "limit": 2000}, {"numLines": 120, "totalLines": 120}, True),
         ({"offset": 3, "limit": 5}, {"numLines": 5, "totalLines": 6}, False),

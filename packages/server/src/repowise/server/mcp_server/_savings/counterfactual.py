@@ -310,14 +310,16 @@ def _answer_paths(result: dict[str, Any]) -> set[str]:
     }
 
 
-def _whole_body_paths(result: dict[str, Any]) -> set[str]:
-    """Files a verified, uncut symbol body was served from."""
+def _whole_body_paths(result: dict[str, Any]) -> list[str]:
+    """Files a verified, uncut symbol body was served from, in the order served."""
     rows = [r for r in result.get("symbol_bodies") or [] if isinstance(r, dict)]
-    return {
-        row["path"]
-        for row in rows
-        if isinstance(row.get("path"), str) and row.get("verified") is True and _uncut(row)
-    }
+    return list(
+        dict.fromkeys(
+            row["path"]
+            for row in rows
+            if isinstance(row.get("path"), str) and row.get("verified") is True and _uncut(row)
+        )
+    )
 
 
 def _uncut(row: dict[str, Any]) -> bool:
@@ -347,8 +349,8 @@ def answer_replaced_tokens(result: dict[str, Any], read_cost: ReadCost | None = 
         return ANSWER_SEARCH_FLOOR + _capped_reads(cited, read_cost)
     paths = _answer_paths(result)
     bodies = _whole_body_paths(result)
-    reads = _capped_reads(sorted(bodies), read_cost)
-    return reads + len(paths - bodies) * SEARCH_FLOOR_PER_HIT
+    reads = _capped_reads(bodies, read_cost)
+    return reads + len(paths - set(bodies)) * SEARCH_FLOOR_PER_HIT
 
 
 def _estimate_get_answer(result: dict[str, Any]) -> int:

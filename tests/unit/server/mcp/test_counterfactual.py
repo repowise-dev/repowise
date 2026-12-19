@@ -120,9 +120,18 @@ def test_get_answer_under_the_ceiling_credits_every_cited_read() -> None:
 
 
 def test_a_keyless_answer_caps_the_bodies_it_credits() -> None:
-    bodies = [{"path": f"f{i}.py", "verified": True} for i in range(6)]
+    paths = ["z.py", "m.py", "a.py", "q.py", "b.py", "c.py"]
+    bodies = [{"path": path, "verified": True} for path in paths]
     result = {"answer": "", "degraded": "no-llm-provider", "symbol_bodies": bodies}
-    assert cf.answer_replaced_tokens(result, lambda _p: 10_000) == cf.ANSWER_READ_CEILING
+    sized: list[str] = []
+
+    def read_cost(path: str) -> int:
+        sized.append(path)
+        return 10_000
+
+    assert cf.answer_replaced_tokens(result, read_cost) == cf.ANSWER_READ_CEILING
+    # In the order the bodies were served, not by name.
+    assert sized == paths[:4]
 
 
 def test_a_low_or_keyless_answer_credits_only_what_it_served() -> None:
