@@ -1148,7 +1148,7 @@ _MAX_IDENTIFIER_CHARS = 100
 def clean_identifiers(raw: Any) -> tuple[tuple[str, ...], dict[str, Any] | None]:
     """The names of *raw* worth ranking, and an ``ignored_arguments`` entry for the rest.
 
-    A bare string is one name. Blanks and repeats (any case) drop silently; a
+    A bare string is one name. Blanks and exact repeats drop silently; a
     name that is not a string, is longer than :data:`_MAX_IDENTIFIER_CHARS` or
     comes past the first :data:`_MAX_IDENTIFIERS` is counted in the entry. The
     call answers either way.
@@ -1156,15 +1156,16 @@ def clean_identifiers(raw: Any) -> tuple[tuple[str, ...], dict[str, Any] | None]
     if raw is None:
         return (), None
     items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else [raw]
-    kept: dict[str, str] = {}
+    kept: dict[str, None] = {}
     dropped = 0
     for item in items:
         name = item.strip() if isinstance(item, str) else None
         if name is None or len(name) > _MAX_IDENTIFIER_CHARS:
             dropped += 1
-        elif name and name.lower() not in kept:
-            kept[name.lower()] = name
-    names = tuple(kept.values())
+        elif name:
+            # Case is kept: ``FooBar`` ranks as two words, ``foobar`` as one.
+            kept.setdefault(name, None)
+    names = tuple(kept)
     dropped += max(0, len(names) - _MAX_IDENTIFIERS)
     note = None
     if dropped:
@@ -1213,6 +1214,10 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         _stamp_completeness(payload)
         if dropped:
             payload.setdefault("_meta", {}).setdefault("ignored_arguments", []).append(dropped)
+        # Named like scope and repo, so a call rebuilt from the recovery keeps its leg.
+        recovery = payload.get("_meta", {}).get("projection", {}).get("recovery")
+        if names and recovery:
+            recovery["arguments"]["identifiers"] = list(names)
         await _declare_replaced_reads(payload, root, repo)
         return payload
 

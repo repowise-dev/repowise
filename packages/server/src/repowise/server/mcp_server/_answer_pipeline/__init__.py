@@ -117,9 +117,10 @@ _NAME_DOC_LEG_WEIGHT = 1.0
 
 # The caller's ``identifiers`` (names it believes are involved) query the same
 # name documents as a leg of their own, never appended to the question: words
-# added to the question dilute every other leg. Below the question's own name
-# leg, since a guessed name is weaker evidence than the asked words.
-_IDENTIFIER_LEG_WEIGHT = 0.4
+# added to the question dilute every other leg. 1.0 over 0.25, 0.4, 0.7 and
+# 1.5, chosen on the dev split of real prompts on public repos with names
+# guessed from the prompt alone, and checked on held-out questions.
+_IDENTIFIER_LEG_WEIGHT = 1.0
 
 
 async def hybrid_retrieve(
