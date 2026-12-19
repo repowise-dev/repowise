@@ -305,6 +305,7 @@ class CostTracker:
         self._repo_id = repo_id
         self._session_cost: float = 0.0
         self._session_tokens: int = 0
+        self._has_unknown_model: bool = False
         self._buffered = buffered
         # Pending rows when buffered; flushed in one transaction by ``flush``.
         self._pending: list[dict[str, Any]] = []
@@ -327,6 +328,11 @@ class CostTracker:
     def session_tokens(self) -> int:
         """Cumulative tokens (input + output) for this tracker instance."""
         return self._session_tokens
+
+    @property
+    def has_unknown_model(self) -> bool:
+        """True if any recorded call used a model without known pricing."""
+        return self._has_unknown_model
 
     @property
     def operation(self) -> str:
@@ -386,8 +392,12 @@ class CostTracker:
         float
             Cost in USD for this call.
         """
-        pricing = _get_pricing(model)
-        cost = (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
+        pricing = resolve_model_pricing(model)
+        if pricing is None:
+            cost = 0.0
+            self._has_unknown_model = True
+        else:
+            cost = (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
 
         self._session_cost += cost
         self._session_tokens += input_tokens + output_tokens
