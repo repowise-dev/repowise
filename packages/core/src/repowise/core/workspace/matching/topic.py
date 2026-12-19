@@ -30,6 +30,7 @@ from repowise.core.workspace.contracts import (
     TOPIC_KIND_QUEUE,
     TOPIC_PATTERN,
     TOPIC_PATTERN_GLOB,
+    TOPIC_PATTERN_MQTT,
     TOPIC_PATTERN_NATS,
     TOPIC_PATTERN_REGEX,
     TOPIC_PREFIX,
@@ -88,6 +89,7 @@ def pattern_matches(syntax: str, pattern: str, name: str) -> bool:
     """True when a subscription on *pattern* (in *syntax*) receives topic *name*.
 
     ``nats``: ``*`` is one dot-separated token, a final ``>`` one or more.
+    ``mqtt``: ``+`` is one slash-separated token, ``#`` zero or more.
     ``glob`` (Redis ``PSUBSCRIBE``): shell wildcards over the whole name.
     ``regex`` (Kafka ``topicPattern``): the whole name.
     """
@@ -96,12 +98,28 @@ def pattern_matches(syntax: str, pattern: str, name: str) -> bool:
         if words[-1] == ">":
             words[-1:] = ["*", "#"]
         return _words_match(tuple(words), tuple(name.split(".")))
+    if syntax == TOPIC_PATTERN_MQTT:
+        return _mqtt_matches(pattern, name)
     if syntax == TOPIC_PATTERN_GLOB:
         return fnmatchcase(name, pattern.lower())
     if syntax == TOPIC_PATTERN_REGEX:
         compiled = _compiled(pattern)
         return compiled is not None and compiled.fullmatch(name) is not None
     return False
+
+
+def _mqtt_matches(pattern: str, name: str) -> bool:
+    levels = pattern.split("/")
+    names = name.split("/")
+    if name.startswith("$") and levels[0] in ("+", "#"):
+        return False
+    if levels[-1] == "#":
+        levels.pop()
+        if len(names) < len(levels):
+            return False
+    elif len(names) != len(levels):
+        return False
+    return all(level == "+" or level == part for level, part in zip(levels, names, strict=False))
 
 
 def matching_keys(consumer: Contract, provider_index: dict[str, list[Contract]]) -> list[str]:
@@ -111,6 +129,10 @@ def matching_keys(consumer: Contract, provider_index: dict[str, list[Contract]])
     pattern = str(consumer.meta.get("topic", ""))
     if not syntax or not _WILDCARD_CHARS_RE.sub("", pattern):
         return keys
+    # Provider keys are case-folded for lookup. MQTT verifies the original
+    # topic on each candidate before making a link.
+    if syntax == TOPIC_PATTERN_MQTT:
+        pattern = pattern.lower()
     return keys + [
         k
         for k in provider_index
@@ -163,6 +185,12 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
         return False
     if not same_transport(provider, consumer):
         return False
+    if "mqtt" in (provider.meta.get("broker"), consumer.meta.get("broker")):
+        pattern = str(consumer.meta.get("topic", consumer.contract_id.removeprefix(TOPIC_PREFIX)))
+        name = str(provider.meta.get("topic", provider.contract_id.removeprefix(TOPIC_PREFIX)))
+        if consumer.meta.get(TOPIC_PATTERN) == TOPIC_PATTERN_MQTT:
+            return _mqtt_matches(pattern, name)
+        return pattern == name
     job = consumer.meta.get("job")
     both_laravel = provider.meta.get("broker") == consumer.meta.get("broker") == "laravel"
     if (job or both_laravel) and provider.meta.get("job") != job:

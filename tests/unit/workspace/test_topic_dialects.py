@@ -44,19 +44,25 @@ class TestKafka:
         assert sorted(c.contract_id for c in rows) == ["topic::orders", "topic::refunds"]
 
     def test_kafka_template_provider(self, tmp_path: Path) -> None:
-        c = _one(_extract(tmp_path, "Publisher.java", 'kafkaTemplate.send("orders", p);'), "provider")
+        c = _one(
+            _extract(tmp_path, "Publisher.java", 'kafkaTemplate.send("orders", p);'), "provider"
+        )
         assert c.contract_id == "topic::orders"
 
     def test_kafkajs_producer_reads_the_topic_key(self, tmp_path: Path) -> None:
         c = _one(
-            _extract(tmp_path, "producer.js", "await producer.send({ topic: 'payments', messages });"),
+            _extract(
+                tmp_path, "producer.js", "await producer.send({ topic: 'payments', messages });"
+            ),
             "provider",
         )
         assert c.contract_id == "topic::payments"
 
     def test_kafkajs_subscribe_reads_a_topics_array(self, tmp_path: Path) -> None:
         rows = _extract(
-            tmp_path, "consumer.ts", "await consumer.subscribe({ topics: ['a.created', 'a.deleted'] });"
+            tmp_path,
+            "consumer.ts",
+            "await consumer.subscribe({ topics: ['a.created', 'a.deleted'] });",
         )
         assert sorted(c.contract_id for c in rows) == ["topic::a.created", "topic::a.deleted"]
 
@@ -94,7 +100,10 @@ class TestKafka:
         ("rel", "src"),
         [
             ("pub.go", 'const Orders = "orders"\nc.ConsumePartition(Orders, 0, 0)\n'),
-            ("Pub.java", 'static final String ORDERS = "orders";\nkafkaTemplate.send(ORDERS, p);\n'),
+            (
+                "Pub.java",
+                'static final String ORDERS = "orders";\nkafkaTemplate.send(ORDERS, p);\n',
+            ),
         ],
     )
     def test_constants_fold_in_go_and_java(self, tmp_path: Path, rel: str, src: str) -> None:
@@ -323,9 +332,7 @@ class TestGoAmqp:
 
 
 class TestDeclaredQueues:
-    def test_amqplib_assert_queue_names_the_bound_and_consumed_queue(
-        self, tmp_path: Path
-    ) -> None:
+    def test_amqplib_assert_queue_names_the_bound_and_consumed_queue(self, tmp_path: Path) -> None:
         src = _AMQP + (
             "const q = await ch.assertQueue('audit');\n"
             "await ch.bindQueue(q.queue, 'orders', 'order.*');\n"
@@ -351,9 +358,7 @@ class TestDeclaredQueues:
 
 
 class TestPythonClassConstants:
-    def test_pika_publish_reads_unspaced_class_constants_through_self(
-        self, tmp_path: Path
-    ) -> None:
+    def test_pika_publish_reads_unspaced_class_constants_through_self(self, tmp_path: Path) -> None:
         src = (
             "import pika\n\nclass Publisher:\n"
             "    EXCHANGE='robot-shop'\n"
@@ -384,13 +389,37 @@ class TestNats:
         ("rel", "src", "role"),
         [
             ("sub.py", 'import nats\nawait nc.subscribe("events.created", cb=h)\n', "consumer"),
-            ("Pub.java", 'import io.nats.client.Connection;\nnc.publish("events.created", data);', "provider"),
+            (
+                "Pub.java",
+                'import io.nats.client.Connection;\nnc.publish("events.created", data);',
+                "provider",
+            ),
             ("pub.ts", _NATS_TS + "nc.publish('events.created', sc.encode(x));", "provider"),
-            ("pub.mjs", "import { connect } from '@nats-io/transport-node';\nnc.publish('events.created', x);", "provider"),
-            ("ws.js", 'import { connect } from "nats.ws";\nnc.publish("events.created", x);', "provider"),
-            ("cjs.js", 'const { connect } = require("nats");\nnc.publish("events.created", x);', "provider"),
-            ("aio.py", "from nats.aio.client import Client\nawait nc.publish('events.created', b)\n", "provider"),
-            ("deno.ts", 'import { connect } from "npm:nats@2";\nnc.publish("events.created", x);', "provider"),
+            (
+                "pub.mjs",
+                "import { connect } from '@nats-io/transport-node';\nnc.publish('events.created', x);",
+                "provider",
+            ),
+            (
+                "ws.js",
+                'import { connect } from "nats.ws";\nnc.publish("events.created", x);',
+                "provider",
+            ),
+            (
+                "cjs.js",
+                'const { connect } = require("nats");\nnc.publish("events.created", x);',
+                "provider",
+            ),
+            (
+                "aio.py",
+                "from nats.aio.client import Client\nawait nc.publish('events.created', b)\n",
+                "provider",
+            ),
+            (
+                "deno.ts",
+                'import { connect } from "npm:nats@2";\nnc.publish("events.created", x);',
+                "provider",
+            ),
         ],
     )
     def test_nats_in_other_languages(self, tmp_path: Path, rel: str, src: str, role: str) -> None:
@@ -400,8 +429,6 @@ class TestNats:
     @pytest.mark.parametrize(
         ("rel", "src"),
         [
-            ("mqtt.js", "const mqtt = require('mqtt');\nclient.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"),
-            ("paho.py", "import paho.mqtt.client as mqtt\nclient.publish('home/kitchen/temp', v)\nclient.subscribe('home/#')\n"),
             ("ably.ts", "import * as Ably from 'ably';\nclient.publish('orders', d);\n"),
             ("main.go", 'nc.Publish("events.created", d)\n'),
         ],
@@ -425,6 +452,77 @@ class TestNats:
         src = _NATS_GO + 'nc.Subscribe("events.created", h)\n'
         c = _one(_extract(tmp_path, "sub.go", src), "consumer")
         assert "pattern" not in c.meta
+
+
+class TestMqtt:
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            (
+                "mqtt.js",
+                "const mqtt = require('mqtt');\nclient.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n",
+            ),
+            (
+                "paho.py",
+                "import paho.mqtt.client as mqtt\nclient.publish('home/kitchen/temp', v)\nclient.subscribe('home/#')\n",
+            ),
+            (
+                "paho.java",
+                'import org.eclipse.paho.client.mqttv3.MqttClient;\nclient.publish("home/kitchen/temp", v);\nclient.subscribe("home/#");\n',
+            ),
+            (
+                "hivemq.java",
+                'import com.hivemq.client.mqtt.MqttClient;\nclient.topic("home/kitchen/temp");\nclient.topicFilter("home/#");\n',
+            ),
+            (
+                "app.cs",
+                'using MQTTnet;\nbuilder.WithTopic("home/kitchen/temp");\nclient.SubscribeAsync("home/#");\n',
+            ),
+        ],
+    )
+    def test_mqtt_clients(self, tmp_path: Path, rel: str, src: str) -> None:
+        rows = _extract(tmp_path, rel, src)
+        pub = _one(rows, "provider")
+        sub = _one(rows, "consumer")
+        assert pub.contract_id == "topic::home/kitchen/temp"
+        assert pub.meta["broker"] == "mqtt"
+        assert "pattern" not in pub.meta
+        assert sub.contract_id == "topic::home/#"
+        assert sub.meta["broker"] == "mqtt"
+        assert sub.meta["pattern"] == "mqtt"
+
+    def test_nothing_without_an_mqtt_client(self, tmp_path: Path) -> None:
+        src = "client.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"
+        assert _extract(tmp_path, "plain.js", src) == []
+
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            (
+                "hivemq.java",
+                "import com.hivemq.client.mqtt.MqttClient;\n"
+                'subtopic("x/y"); retopic("x/y"); $topic("x/y"); client.retopicFilter("x/#");\n',
+            ),
+            (
+                "mqttnet.cs",
+                'using MQTTnet;\nclient.ReSubscribeAsync("x/#"); builder.BuildWithTopic("x/y");\n',
+            ),
+        ],
+    )
+    def test_mqtt_method_suffixes_are_not_contracts(
+        self, tmp_path: Path, rel: str, src: str
+    ) -> None:
+        assert _extract(tmp_path, rel, src) == []
+
+    def test_plain_topic_is_not_a_pattern(self, tmp_path: Path) -> None:
+        src = "const mqtt = require('mqtt');\nclient.subscribe('home/kitchen/temp');\n"
+        sub = _one(_extract(tmp_path, "mqtt.js", src), "consumer")
+        assert "pattern" not in sub.meta
+
+    def test_single_level_wildcard_is_a_pattern(self, tmp_path: Path) -> None:
+        src = "const mqtt = require('mqtt');\nclient.subscribe('home/+/temp');\n"
+        sub = _one(_extract(tmp_path, "mqtt.js", src), "consumer")
+        assert sub.meta["pattern"] == "mqtt"
 
 
 class TestKafkaPattern:
@@ -606,8 +704,8 @@ class TestAws:
     def test_brace_headed_refusals_count_apart(self, tmp_path: Path) -> None:
         (tmp_path / "main.go").write_text(
             'import "github.com/segmentio/kafka-go"\n'
-            "w := &kafka.Writer{Topic: os.Getenv(\"A\")}\n"
-            "r := kafka.NewReader(kafka.ReaderConfig{Topic: os.Getenv(\"B\")})\n",
+            'w := &kafka.Writer{Topic: os.Getenv("A")}\n'
+            'r := kafka.NewReader(kafka.ReaderConfig{Topic: os.Getenv("B")})\n',
             encoding="utf-8",
         )
         stats: dict[str, int] = {}
@@ -617,7 +715,11 @@ class TestAws:
     def test_sns_topic_arn_names_its_last_field(self, tmp_path: Path) -> None:
         src = "new PublishCommand({ TopicArn: 'arn:aws:sns:eu-west-1:123:orders', Message: m });\n"
         c = _one(_extract(tmp_path, "p.ts", src), "provider")
-        assert (c.contract_id, c.meta["broker"], c.meta["kind"]) == ("topic::orders", "sns", "topic")
+        assert (c.contract_id, c.meta["broker"], c.meta["kind"]) == (
+            "topic::orders",
+            "sns",
+            "topic",
+        )
 
     def test_boto3_keywords(self, tmp_path: Path) -> None:
         src = "sqs.send_message(QueueUrl='https://sqs.x/1/jobs', MessageBody='x')\n"
@@ -914,7 +1016,9 @@ class TestNestMicroservices:
     _IMPORT = "import { EventPattern, MessagePattern, ClientProxy } from '@nestjs/microservices';\n"
 
     def test_handlers(self, tmp_path: Path) -> None:
-        src = self._IMPORT + "@EventPattern('ticket.sold')\nf() {}\n@MessagePattern('sum')\ng() {}\n"
+        src = (
+            self._IMPORT + "@EventPattern('ticket.sold')\nf() {}\n@MessagePattern('sum')\ng() {}\n"
+        )
         rows = _extract(tmp_path, "c.ts", src)
         assert {(c.role, c.contract_id, c.meta["broker"]) for c in rows} == {
             ("consumer", "topic::ticket.sold", "nestjs"),
@@ -1502,11 +1606,7 @@ class TestGoKafka:
         }
 
     def test_a_consume_without_a_topic_list_is_not_read(self, tmp_path: Path) -> None:
-        src = (
-            'import "github.com/IBM/sarama"\n'
-            "var g sarama.ConsumerGroup\n"
-            'db.Consume(ctx, "x")\n'
-        )
+        src = 'import "github.com/IBM/sarama"\nvar g sarama.ConsumerGroup\ndb.Consume(ctx, "x")\n'
         assert _extract(tmp_path, "main.go", src) == []
 
     def test_a_segmentio_message_is_not_a_publish(self, tmp_path: Path) -> None:
@@ -1530,7 +1630,9 @@ _SB = "using Azure.Messaging.ServiceBus;\n"
 
 class TestAzureServiceBus:
     def test_a_sender_and_a_processor_meet_on_the_queue(self, tmp_path: Path) -> None:
-        sender = _SB + 'var sender = client.CreateSender("orders");\nawait sender.SendMessageAsync(m);\n'
+        sender = (
+            _SB + 'var sender = client.CreateSender("orders");\nawait sender.SendMessageAsync(m);\n'
+        )
         processor = (
             _SB
             + 'var processor = client.CreateProcessor("orders", new ServiceBusProcessorOptions());\n'
@@ -1575,7 +1677,10 @@ class TestAzureServiceBus:
         }
 
     def test_a_commented_out_call_is_not_read(self, tmp_path: Path) -> None:
-        src = _SB + '// var sender = client.CreateSender("old-orders");\n/* client.CreateProcessor("x"); */\n'
+        src = (
+            _SB
+            + '// var sender = client.CreateSender("old-orders");\n/* client.CreateProcessor("x"); */\n'
+        )
         assert _extract(tmp_path, "Old.cs", src) == []
 
     def test_client_calls_need_the_library_import(self, tmp_path: Path) -> None:

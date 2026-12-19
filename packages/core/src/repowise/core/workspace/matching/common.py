@@ -109,13 +109,18 @@ class MatchState:
         One queue bound to two exchanges is two links, so an aliased key names
         the provider's id too.
         """
+        mqtt = "mqtt" in (consumer.meta.get("broker"), provider.meta.get("broker"))
         dedup_key = (
-            normalize_contract_id(consumer.contract_id),
+            consumer.contract_id if mqtt else normalize_contract_id(consumer.contract_id),
             consumer.repo,
             consumer.file_path,
             provider.repo,
             provider.file_path,
-            normalize_contract_id(provider.contract_id) if via_alias else "",
+            provider.contract_id
+            if mqtt
+            else normalize_contract_id(provider.contract_id)
+            if via_alias
+            else "",
         )
         if dedup_key in self.seen:
             # The same call written twice in one file: already linked, so later
