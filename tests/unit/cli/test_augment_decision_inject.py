@@ -1101,6 +1101,19 @@ async def test_a_pre_split_store_yields_no_candidates(tmp_path, monkeypatch):
     assert "Rotate the auth keys nightly" not in block
 
 
+async def test_a_pre_split_store_still_names_its_governing_decision(tmp_path):
+    """No acceptance table to read a currency from: the line keeps its id, unlabelled."""
+    await _build_wiki_db(tmp_path, _governing(1))
+    conn = sqlite3.connect(tmp_path / ".repowise" / "wiki.db")
+    conn.execute("DROP TABLE decision_acceptances")
+    conn.commit()
+    conn.close()
+
+    notice = decision_inject._edit_decision_notice(tmp_path, "src/gen/models.py", "s1", {})
+    assert notice is not None
+    assert notice.endswith("Rule 0 because reason 0. (id d-0)")
+
+
 async def test_candidate_injections_are_recorded(tmp_path, monkeypatch):
     """The usage-feedback miner has to be able to ask whether a candidate the
     agent was shown was then followed or contradicted."""

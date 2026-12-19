@@ -771,16 +771,21 @@ def _currency_inputs(conn: sqlite3.Connection) -> str:
     the reason :func:`_kind_column` gives; one an older store lacks reads NULL.
     """
     stored = "NULL"
-    if _accepted_clause(conn, "d") != _UNMIGRATED:
+    if {"currency", "seq", "action"} <= _table_columns(conn, "decision_acceptances"):
         stored = (
             "(SELECT a.currency FROM decision_acceptances a WHERE a.decision_id = d.id "
             "AND a.action NOT IN ('pinned', 'unpinned') ORDER BY a.seq DESC LIMIT 1)"
         )
-    try:
-        have = {c[1] for c in conn.execute("PRAGMA table_info(decision_records)")}
-    except sqlite3.Error:
-        have = set()
+    have = _table_columns(conn, "decision_records")
     return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in _CURRENCY_COLUMNS)])
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Column names of *table*, empty when it is absent or unreadable."""
+    try:
+        return {c[1] for c in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return set()
 
 
 #: Record columns :func:`_currency_inputs` reads, in the order :func:`_governing_row` takes them.

@@ -100,7 +100,7 @@ async def _why_health_dashboard(repo: str | None) -> dict:
         repository = await _get_repo(session)
         health = await get_decision_health_summary(session, repository.id)
         # The count every surface quotes, not a tally of this summary's lanes.
-        in_force = (await count_decisions_by_lane(session, repository.id))["in_force"]
+        lanes = await count_decisions_by_lane(session, repository.id)
 
         stale = health["stale_decisions"]
         proposed = health["proposed_awaiting_review"]
@@ -111,8 +111,8 @@ async def _why_health_dashboard(repo: str | None) -> dict:
         result_data = {
             "mode": "health",
             "summary": (
-                f"{in_force} in force · "
-                f"{health['summary'].get('stale', 0)} need review · "
+                f"{lanes['in_force']} in force · "
+                f"{lanes['needs_review']} need review · "
                 f"{len(proposed)} proposed · "
                 f"{len(ungoverned)} ungoverned hotspots"
             ),
