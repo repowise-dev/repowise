@@ -104,9 +104,7 @@ async def test_the_count_follows_each_acceptance(session, factory, repo_id):
 
 
 @pytest.mark.asyncio
-async def test_the_first_answer_with_none_in_force_offers_discovery_once(
-    served, session, repo_id
-):
+async def test_the_first_answer_with_none_in_force_offers_discovery_once(served, session, repo_id):
     first, props = await _call({"mode": "path"})
     second, _ = await _call({"mode": "search"})
 

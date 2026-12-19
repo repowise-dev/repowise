@@ -247,13 +247,17 @@ def _why_facts(live: interaction.Interaction, result: Any) -> dict[str, str]:
     if live.why_in_force is not None:
         facts["why_in_force_bucket"] = live.why_in_force
     if live.why_mode != "health" and isinstance(result, dict) and not result.get("error"):
-        cards = result.get("target_context")
-        cards = [c for c in cards.values() if isinstance(c, dict)] if isinstance(cards, dict) else []
-        rows = len(result.get("decisions") or []) + sum(
-            len(card.get(key) or []) for card in cards for key in _WHY_ROW_KEYS
-        )
+        rows = _why_rows(result)
         facts["why_results_bucket"] = "0" if rows == 0 else "1-2" if rows <= 2 else "3+"
     return facts
+
+
+def _why_rows(result: dict[str, Any]) -> int:
+    cards = result.get("target_context")
+    cards = [c for c in cards.values() if isinstance(c, dict)] if isinstance(cards, dict) else []
+    return len(result.get("decisions") or []) + sum(
+        len(card.get(key) or []) for card in cards for key in _WHY_ROW_KEYS
+    )
 
 
 def _results_count_bucket(result: Any) -> str | None:
@@ -393,6 +397,7 @@ def _emit_telemetry(
         _telemetry_properties(tool, result, duration_ms, cold_start=cold_start, include=include),
     )
 
+
 #: ``_meta`` key a tool sets to declare its own counterfactual (see
 #: :func:`declare_replaced`). The wrapper reads it and, on a lean envelope,
 #: removes it, so it never reaches the agent.
@@ -476,9 +481,7 @@ def _observe_baseline(tool: str, result: Any) -> None:
         if isinstance(result, dict) and result.get("error"):
             from repowise.server.mcp_server import _state
 
-            record_mcp_dead_end(
-                _state.served_path(), tool, response_tokens(result)
-            )
+            record_mcp_dead_end(_state.served_path(), tool, response_tokens(result))
         return
 
     delivered = response_tokens(result)

@@ -237,9 +237,7 @@ async def decisions_in_force(session_factory: Any) -> int | None:
                 return 0
 
             async def build() -> int:
-                return len(
-                    _decision_ids(await governing_decisions_by_file(session, repository.id))
-                )
+                return len(_decision_ids(await governing_decisions_by_file(session, repository.id)))
 
             return await per_index(session, repository.id, f"decisions_in_force:{logged}", build)
     except (SQLAlchemyError, LookupError, OSError):

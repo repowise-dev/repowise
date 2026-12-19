@@ -52,8 +52,11 @@ async def _seed_and_note(result: dict[str, Any], repo: str | None) -> None:
         interaction.note_why_call("workspace")
         return
     mode = _MODES.get(str(result.get("mode")))
-    if mode is None:
-        return
+    if mode is not None:
+        await _seed_and_count(result, repo, mode)
+
+
+async def _seed_and_count(result: dict[str, Any], repo: str | None, mode: str) -> None:
     ctx = await _resolve_repo_context(repo)
     may_seed = _may_seed(getattr(ctx, "path", None))
     if not (may_seed or _telemetry_on()):
