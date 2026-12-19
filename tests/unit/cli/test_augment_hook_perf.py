@@ -52,10 +52,12 @@ def _fake_home(tmp_path: Path) -> dict[str, str]:
     measures the *default* user's import graph. Under that variable the stamp is
     never written, so every call falls through to the ``is_editor_setup_disabled``
     check and imports ``editor_setup`` — the exact thing this asserts against.
+    ``REPOWISE_CONFIG_DIR`` is dropped too, so the user config is the fake home's.
     """
     env = dict(os.environ)
     env["HOME"] = env["USERPROFILE"] = str(tmp_path)
     env.pop("REPOWISE_SKIP_EDITOR_SETUP", None)
+    env.pop("REPOWISE_CONFIG_DIR", None)
     return env
 
 

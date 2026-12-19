@@ -177,6 +177,18 @@ def test_attribution_enabled_follows_config_edits(home: Path, tmp_path: Path) ->
     assert attribution_enabled(MagicMock()) is True  # not a path: user file only
 
 
+def test_user_file_follows_the_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path / "home"))
+    _write(tmp_path / "home" / ".repowise" / "config.yaml", "attribution:\n  enabled: false\n")
+    monkeypatch.delenv("REPOWISE_CONFIG_DIR", raising=False)
+    assert attribution.user_config_path() == tmp_path / "home" / ".repowise" / "config.yaml"
+    assert attribution_enabled(None) is False
+
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "isolated"))
+    assert attribution.user_config_path() == tmp_path / "isolated" / "config.yaml"
+    assert attribution_enabled(None) is True
+
+
 # ---------------------------------------------------------------------------
 # Three-state labels and coverage math
 # ---------------------------------------------------------------------------

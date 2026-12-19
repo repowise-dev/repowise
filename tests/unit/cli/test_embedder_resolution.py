@@ -913,8 +913,10 @@ def _clear_embedder_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
-def _write_global_config(home: Path, **keys: object) -> None:
-    global_dir = home / ".repowise"
+def _write_global_config(**keys: object) -> None:
+    from repowise.core.repo_config import global_config_dir
+
+    global_dir = global_config_dir()
     global_dir.mkdir(parents=True, exist_ok=True)
     (global_dir / "config.yaml").write_text(yaml.safe_dump(keys), encoding="utf-8")
 
@@ -926,7 +928,7 @@ def test_global_config_embedder_is_used_when_nothing_is_exported(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="openai", embedder_api_key="sk-test")
+    _write_global_config(embedder="openai", embedder_api_key="sk-test")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert resolve_embedder(None) == "openai"
@@ -939,7 +941,7 @@ def test_a_pinned_mock_is_not_a_choice_anyone_made(
     from repowise.cli.providers.keys import global_config_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="mock")
+    _write_global_config(embedder="mock")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert global_config_embedder() is None
@@ -952,7 +954,7 @@ def test_the_environment_still_outranks_the_global_config(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="openai", embedder_api_key="sk-test")
+    _write_global_config(embedder="openai", embedder_api_key="sk-test")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     monkeypatch.setenv("GEMINI_API_KEY", "gk-test")
 
@@ -965,7 +967,7 @@ def test_an_explicit_flag_still_outranks_the_global_config(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="openai", embedder_api_key="sk-test")
+    _write_global_config(embedder="openai", embedder_api_key="sk-test")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert resolve_embedder("ollama") == "ollama"
@@ -1024,7 +1026,7 @@ def test_a_global_backend_with_no_key_is_not_selected(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="openai")
+    _write_global_config(embedder="openai")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert resolve_embedder(None) == "mock"
@@ -1037,7 +1039,7 @@ def test_a_keyless_global_backend_is_still_selected(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="ollama")
+    _write_global_config(embedder="ollama")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert resolve_embedder(None) == "ollama"
@@ -1050,7 +1052,7 @@ def test_the_repo_env_overlay_outranks_the_global_config(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="gemini", embedder_api_key="gk-test")
+    _write_global_config(embedder="gemini", embedder_api_key="gk-test")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert resolve_embedder(None, {"OPENAI_API_KEY": "sk-x"}) == "openai"
@@ -1062,7 +1064,7 @@ def test_repowise_embedder_outranks_the_global_config(
     from repowise.cli.providers.embedders import resolve_embedder
 
     _clear_embedder_env(monkeypatch)
-    _write_global_config(tmp_path, embedder="openai", embedder_api_key="sk-test")
+    _write_global_config(embedder="openai", embedder_api_key="sk-test")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     monkeypatch.setenv("REPOWISE_EMBEDDER", "edenai")
 
@@ -1079,7 +1081,7 @@ def test_a_repo_pin_outranks_the_global_config(
     repo = tmp_path / "repo"
     repo.mkdir()
     _write_config(repo, embedder="mock")
-    _write_global_config(tmp_path, embedder="openai", embedder_api_key="sk-test")
+    _write_global_config(embedder="openai", embedder_api_key="sk-test")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     assert resolve_embedder_for_repo(repo) == "mock"

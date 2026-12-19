@@ -66,7 +66,7 @@ SETTINGS: tuple[Setting, ...] = (
         "REPOWISE_CONFIG_DIR",
         "str",
         "~/.repowise",
-        "Folder holding the saved global provider choice (provider_config.json).",
+        "Folder holding the user-level config: provider_config.json and config.yaml.",
     ),
     _e(
         "REPOWISE_PRICING_WARM",

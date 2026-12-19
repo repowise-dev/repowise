@@ -64,9 +64,9 @@ _EMBED_ENV = (
 def embed_env(monkeypatch, tmp_path) -> dict:
     """Clean embedder env, a tmp global config dir and a scripted prompt."""
     _own_env(monkeypatch, *_EMBED_ENV)
-    monkeypatch.setattr(_embedder, "_GLOBAL_CONFIG_DIR", tmp_path / "global")
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
     state: dict = {"config": {}, "answers": [], "prompts": []}
-    monkeypatch.setattr(_embedder, "load_config", lambda _p: state["config"])
+    monkeypatch.setattr(_embedder, "read_global_embedder_config", lambda: state["config"])
 
     def fake_prompt(text, default=None, **_kw):
         state["prompts"].append((text.strip(), default))

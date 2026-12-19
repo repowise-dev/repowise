@@ -26,7 +26,7 @@ _VARS = (
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch, tmp_path):
-    for var in _VARS:
+    for var in (*_VARS, "REPOWISE_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
 
@@ -76,6 +76,28 @@ def test_key_chain_env_repo_env_global(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "from-shell")
     assert resolve.resolve_embedder_key("openai", repo).key == "from-shell"
     assert resolve.resolve_embedder_key("ollama") == resolve.KeyLookup(None, ())
+
+
+def test_config_dir_keeps_the_home_embedder_settings_out(tmp_path, monkeypatch):
+    home = tmp_path / "home" / ".repowise"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "embedder: openai\nembedder_api_key: from-home\n", encoding="utf-8"
+    )
+    isolated = tmp_path / "isolated"
+    isolated.mkdir()
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(isolated))
+
+    assert resolve.global_config_path() == isolated / "config.yaml"
+    assert resolve.resolve_embedder_name() == ("mock", "default")
+    assert resolve.resolve_embedder_key("openai").key is None
+
+    (isolated / "config.yaml").write_text(
+        "embedder: gemini\nembedder_api_key: from-isolated\n", encoding="utf-8"
+    )
+    assert resolve.resolve_embedder_name() == ("gemini", "global")
+    assert resolve.resolve_embedder_key("gemini").key == "from-isolated"
+    assert resolve.embedder_reason("gemini", "global") == f"set in {isolated / 'config.yaml'}"
 
 
 def test_kwargs_pass_the_resolved_key_and_model(tmp_path, monkeypatch):
@@ -359,9 +381,8 @@ def test_no_config_base_url_leaves_the_env_var_to_the_embedder(tmp_path, _trust_
 
 def test_config_yaml_base_url_does_not_get_a_global_key(tmp_path, _trust_store):
     repo = _repo(tmp_path, _GATEWAY)
-    home = tmp_path / "home" / ".repowise"
-    home.mkdir(parents=True)
-    (home / "config.yaml").write_text(
+    resolve.global_config_path().parent.mkdir(parents=True, exist_ok=True)
+    resolve.global_config_path().write_text(
         "embedder: openai\nembedder_api_key: sk-global\n", encoding="utf-8"
     )
     with pytest.raises(_trust_store.UntrustedBaseUrlError):

@@ -215,6 +215,7 @@ def test_global_config_supplies_missing_embedder_key(monkeypatch, tmp_path):
         "embedder: openai\nembedder_api_key: sk-from-global\n", encoding="utf-8"
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("REPOWISE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("REPOWISE_EMBEDDER", "openai")
 
     embedder = _server._resolve_embedder()

@@ -68,8 +68,10 @@ class AttributionSettings:
 
 
 def user_config_path() -> Path:
-    """Resolved per call so tests can redirect ``Path.home``."""
-    return Path.home() / ".repowise" / "config.yaml"
+    """``config.yaml`` in :func:`~repowise.core.repo_config.global_config_dir`."""
+    from repowise.core.repo_config import global_config_dir
+
+    return global_config_dir() / "config.yaml"
 
 
 def _read_yaml(path: Path) -> tuple[dict[str, Any], str | None]:
