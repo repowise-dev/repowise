@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from .calibration import load_telemetry_averages
-from .heuristics import HEURISTIC_VARIANCE, heuristic_tokens
+from .heuristics import (
+    HEURISTIC_VARIANCE,
+    heuristic_tokens,
+    model_profile,
+    sized_tokens,
+)
 from .pricing import lookup_cost, lookup_embedding_cost
 from .types import CostEstimate, CostRange, PageTypePlan
 
@@ -36,6 +41,29 @@ def _tokens_per_page(
     return heuristic_tokens(page_type)
 
 
+def _plan_tokens(
+    plan: PageTypePlan,
+    *,
+    telemetry: dict[str, tuple[float, float]],
+    factors: tuple[float, float],
+) -> tuple[float, float]:
+    in_factor, out_factor = factors
+    uncalibrated = plan.page_type not in STRUCTURAL_PAGE_TYPES and plan.page_type not in telemetry
+    if plan.sizes and uncalibrated:
+        plan_input = 0.0
+        plan_output = 0.0
+        for size in plan.sizes:
+            size_in, size_out = sized_tokens(plan.page_type, size)
+            plan_input += size_in * in_factor
+            plan_output += size_out * out_factor
+        return plan_input, plan_output
+    inp, out = _tokens_per_page(plan.page_type, telemetry=telemetry)
+    if uncalibrated:
+        inp *= in_factor
+        out *= out_factor
+    return inp * plan.model_count, out * plan.model_count
+
+
 def estimate_cost(
     plans: list[PageTypePlan],
     provider_name: str,
@@ -62,11 +90,14 @@ def estimate_cost(
     total_pages = sum(p.count for p in plans)
     total_input = 0.0
     total_output = 0.0
+    in_factor, out_factor = model_profile(model_name)
 
     for plan in plans:
-        inp, out = _tokens_per_page(plan.page_type, telemetry=telemetry)
-        total_input += inp * plan.model_count
-        total_output += out * plan.model_count
+        plan_input, plan_output = _plan_tokens(
+            plan, telemetry=telemetry, factors=(in_factor, out_factor)
+        )
+        total_input += plan_input
+        total_output += plan_output
 
     # An unpriced model is estimated as free; the CLI gate has always done so.
     input_rate, output_rate = lookup_cost(model_name) or (0.0, 0.0)
