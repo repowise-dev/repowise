@@ -48,6 +48,7 @@ from repowise.server.mcp_server._graph_files import (
     keep_projected_edge,
     per_index,
 )
+from repowise.server.mcp_server._page_paths import PAGELESS_FILE
 
 # Edge kinds that form the file-level dependency graph. ``imports`` is
 # file-to-file already; ``calls`` is symbol-to-symbol and gets projected to
@@ -422,7 +423,10 @@ async def expand_via_flow_path(
     if not hits:
         return hits, []
 
-    top_hit = hits[0].get("target_path")
+    # The best page, so a pageless row leading the window never moves the
+    # pages: it neither picks the flow's language nor scales its boost.
+    parent = next((h for h in hits if h.get("page_type") != PAGELESS_FILE), hits[0])
+    top_hit = parent.get("target_path")
 
     anchors = await _resolve_question_anchors(session, repo_id, question, question_ids)
     # A flow is single-language, and the confident top hit fixes which one: a
@@ -479,7 +483,7 @@ async def expand_via_flow_path(
     path_nodes = path_nodes[:_FLOW_MAX_INJECT]
 
     hit_by_path = {h.get("target_path"): h for h in hits}
-    parent_score = hits[0].get("score", 0.0)
+    parent_score = parent.get("score", 0.0)
     flow_score = parent_score * _FLOW_DAMPING
 
     # A path file already in the candidate set is usually ranked below the cap
