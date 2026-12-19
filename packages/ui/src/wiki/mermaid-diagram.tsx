@@ -195,7 +195,7 @@ function useMermaidRender(
           if (size) {
             // Bounded: the oldest entry goes first once a long session has
             // drawn a few hundred distinct diagrams.
-            if (drawnSizes.size >= MAX_DRAWN) drawnSizes.delete(drawnSizes.keys().next().value!);
+            if (!drawnSizes.has(chart) && drawnSizes.size >= MAX_DRAWN) drawnSizes.delete(drawnSizes.keys().next().value!);
             drawnSizes.set(chart, size);
           }
           setRenderTick((t) => t + 1);

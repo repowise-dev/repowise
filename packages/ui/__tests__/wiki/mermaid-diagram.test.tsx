@@ -70,6 +70,15 @@ describe("estimateDiagramSize", () => {
     expect(long.w).toBeGreaterThan(one.w);
   });
 
+  it("reads quoted labels whole and hyphenated ids that start with a keyword", () => {
+    const parsed = estimateDiagramSize('flowchart LR\n  A["Parse (AST)"] --> B');
+    const labelled = estimateDiagramSize('flowchart LR\n  A["Parse xASTx"] --> B');
+    expect(parsed).toEqual(labelled);
+    expect(estimateDiagramSize("flowchart LR\n  class-service --> db")).toEqual(
+      estimateDiagramSize("flowchart LR\n  klass-service --> db"),
+    );
+  });
+
   it("fans an arrow out to every node of an & group", () => {
     const fan = estimateDiagramSize("flowchart TB\n  A --> B\n  A --> C\n  A --> D");
     expect(estimateDiagramSize("flowchart TB\n  A --> B & C & D")).toEqual(fan);
@@ -80,6 +89,8 @@ describe("estimateDiagramSize", () => {
     expect(estimateDiagramSize("flowchart TB\n  A -->|uses| B").w).toBe(plain.w);
     expect(estimateDiagramSize("flowchart TB\n  A -.contains.-> B").w).toBe(plain.w);
     expect(estimateDiagramSize("flowchart TB\n  A-->B")).toEqual(plain);
+    expect(estimateDiagramSize("flowchart TB\n  A -- Yes --> B").w).toBe(plain.w);
+    expect(estimateDiagramSize("graph TB;A-->B;")).toEqual(plain);
   });
 
   it("sizes a sequence diagram from its participants and messages", () => {
