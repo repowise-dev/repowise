@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Any
 
 from ....entry_candidacy import is_reachability_root
 from ....ingestion.models import REACHABILITY_USE_EDGE_TYPES
-from ..apex_reachability import is_apex_entry_member
 from ..constants import (
     _CONTAINER_USE_LANGUAGES,
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
+    JVM_NESTED_TYPE_REGISTRARS,
     _is_fixture_path,
 )
 from ..contract_methods import is_com_method_implementation, is_contract_method
@@ -23,7 +23,12 @@ from ..decorator_rules import (
     _is_symbol_deprecated,
 )
 from ..finding_helpers import _is_synthetic_node, _symbol_span
-from ..jvm_reachability import defines_main
+from ..jvm_reachability import (
+    annotation_names,
+    defines_main,
+    is_framework_handler,
+    is_named_bean,
+)
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
@@ -101,6 +106,8 @@ class UnusedExportPass:
                 if sym.get("visibility") != "public":
                     continue
                 if not self._is_export_candidate(file_ctx, sym, dynamic_patterns):
+                    continue
+                if self._framework_holds(file_ctx, sym_id, sym):
                     continue
                 rescued, unsatisfied_guard = self._export_use_evidence(file_ctx, sym_id, sym)
                 if rescued:
@@ -217,7 +224,10 @@ class UnusedExportPass:
         handler), which the importer check rescues one name at a time.
         """
         return any(
-            (edge.get("edge_type") in ("dynamic_uses", "framework") and not edge.get("imported_names"))
+            (
+                edge.get("edge_type") in ("dynamic_uses", "framework")
+                and not edge.get("imported_names")
+            )
             or edge.get("dynamic_hint")
             for edge in (
                 self.graph.get_edge_data(pred, node, {}) for pred in self.graph.predecessors(node)
@@ -254,11 +264,7 @@ class UnusedExportPass:
         where every import names a package and package calls resolve precisely.
         """
         file_stem = Path(str(node)).stem
-        if (
-            not file_stem
-            or file_stem in ("__init__", "index")
-            or node_data.get("language") == "go"
-        ):
+        if not file_stem or file_stem in ("__init__", "index") or node_data.get("language") == "go":
             return []
         importers = []
         for pred in self.graph.predecessors(node):
@@ -312,6 +318,10 @@ class UnusedExportPass:
             return False
         if _is_declaration_only(sym):
             return False
+        # A generator's output (a Lombok builder, a MapStruct ``Impl``): no
+        # source declares it, so there is nothing to delete.
+        if sym.get("is_synthesized"):
+            return False
         # Dotted names are namespace path fragments, not exports.
         if "." in sym_name:
             return False
@@ -332,10 +342,11 @@ class UnusedExportPass:
         decorators = sym.get("decorators", [])
 
         meta = self.ctx._framework_meta_annotations(sym.get("file_path", ""))
-        if _is_framework_registered(decorators, meta):
+        if _is_framework_registered(decorators, meta) or is_named_bean(sym):
             return True
-        # A ``global`` nested Apex class is reached by subscribers and ``Type.forName``.
-        if is_apex_entry_member(sym):
+        # A ``global`` nested Apex class is reached by subscribers and
+        # ``Type.forName``, an Apex interface method through its interface.
+        if self.ctx._apex().reached_by_runtime(sym):
             return True
         if _declared_deliberately_unused(decorators):
             return True
@@ -355,6 +366,21 @@ class UnusedExportPass:
         # as values, annotations, decorators), see ``ingestion/python_local_refs.py``.
         local_refs = node_data.get("local_refs")
         return bool(local_refs and sym_name in local_refs)
+
+    def _framework_holds(self, file_ctx: _ExportFile, sym_id: str, sym: dict) -> bool:
+        """Whether a framework holds this type: it declares a method the framework
+        dispatches to, or sits in a type that registers its nested types."""
+        if sym.get("kind") == "class" and any(
+            data.get("edge_type") == "has_method" and is_framework_handler(self.graph.nodes[member])
+            for _, member, data in self.graph.out_edges(sym_id, data=True)
+        ):
+            return True
+        parent = sym.get("parent_name")
+        return bool(parent) and any(
+            other.get("name") == parent
+            and not JVM_NESTED_TYPE_REGISTRARS.isdisjoint(annotation_names(other))
+            for _, other in file_ctx.symbol_pairs
+        )
 
     def _imported_packages(self, node: Any) -> frozenset[str]:
         """Top-level packages *node* imports, from its ``external:`` edges."""
@@ -514,7 +540,10 @@ class UnusedExportPass:
         if risk_factors:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
-        if self.ctx._dynamic_import_dirs and str(Path(node).parent) in self.ctx._dynamic_import_dirs:
+        if (
+            self.ctx._dynamic_import_dirs
+            and str(Path(node).parent) in self.ctx._dynamic_import_dirs
+        ):
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
         return confidence
 

@@ -93,6 +93,9 @@ export interface FirstLookItem {
   fingerprint: string;
   /** The stored rows (or next actions) a mark on this item writes to. */
   members: FirstLookMember[];
+  /** The id before it was scoped to the repository, the same in every repository
+   * (`repowise mark` takes it too). Absent on reports before schema 2. */
+  key?: string | null;
 }
 
 export interface FirstLookSection {

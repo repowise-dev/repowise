@@ -136,7 +136,8 @@ def plugin_path_arguments(text: bytes) -> list[str]:
     out: list[str] = []
     for call in _code_matches(text, _PLUGIN_CALL_RE):
         arg = text[call.end() : _value_end(text, call.end())].strip()
-        if arg[:1] in _QUOTES and _string_end(arg, 0) == len(arg) - 1:
+        # ``arg and``: a call with no argument is empty, and ``b"" in _QUOTES`` is true.
+        if arg and arg[:1] in _QUOTES and _string_end(arg, 0) == len(arg) - 1:
             out.extend(string_literals(arg))
     return out
 

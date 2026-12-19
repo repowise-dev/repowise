@@ -48,6 +48,7 @@ from .node_clients import (
     client_calls,
     client_mounts,
 )
+from .thin_wrappers import thin_wrapper_calls, thin_wrapper_mounts
 from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
@@ -679,6 +680,7 @@ class JsClientsDialect:
             | factory_mounts(ctx)
             | url_builder_mounts(ctx)
             | wrapper_mounts(ctx)
+            | thin_wrapper_mounts(ctx)
         )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
@@ -701,4 +703,6 @@ class JsClientsDialect:
         constants = (
             string_constants(content, JS_SYNTAX) if any("${" in m.url for m in matches) else {}
         )
-        return from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)
+        found = from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)
+        seen = {(c.line, c.contract_id) for c in found}
+        return found + [c for c in thin_wrapper_calls(ctx) if (c.line, c.contract_id) not in seen]

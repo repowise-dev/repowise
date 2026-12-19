@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from ...test_paths import paired_test_names
+from ...test_paths import can_pair_as_test, paired_test_names
 from ..function_test_map import FunctionTests, function_test_map
 from ..test_reachability import files_reached_by_tests, files_with_paired_tests
 from .perf import CallGraphIndex
@@ -13,7 +13,7 @@ from .perf import CallGraphIndex
 
 def _path_basenames(all_paths: set[str]) -> set[str]:
     """Final ``/``-separated component of each path, for paired-test lookups."""
-    return {p.rsplit("/", 1)[-1] for p in all_paths}
+    return {p.rsplit("/", 1)[-1] for p in all_paths if can_pair_as_test(p)}
 
 
 def _has_paired_test_file(rel_path: str, path_basenames: set[str]) -> bool:

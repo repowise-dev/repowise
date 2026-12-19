@@ -163,6 +163,7 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
 def install_decision_chain(rec: StepRecorder) -> None:
     """The decision repairs shared by ``persist_analysis`` and the CLI full update."""
     import repowise.core.analysis.decision_evolution as decision_evolution
+    import repowise.core.analysis.decisions.adr_presence as adr_presence
     import repowise.core.analysis.decisions.head_artifacts as head_artifacts
     import repowise.core.analysis.decisions.reverts as reverts
     import repowise.core.persistence.decision_id_migration as decision_id_migration
@@ -191,6 +192,7 @@ def install_decision_chain(rec: StepRecorder) -> None:
     )
     rec.patch(crud, "recompute_decision_staleness", ret=0)
     rec.patch(reverts, "apply_revert_supersession")
+    rec.patch(adr_presence, "apply_adr_presence")
     rec.patch(head_artifacts, "apply_head_artifact_check")
     rec.patch(persist, "refresh_governance_findings")
 

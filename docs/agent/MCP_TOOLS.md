@@ -252,7 +252,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 | `pattern` | string | none | Alias for `query`, which wins when both are given. Accepted, not advertised |
 | `limit` | int | `5` | Max results (distinct files outside `symbol` mode), up to 20 |
 | `mode` | string | `"auto"` | `auto`, `concept`, `symbol`, `path`, `hybrid`; unknown runs as `auto` |
-| `kind` | string | none | `implementation`, `test`, `config` or `doc` |
+| `kind` | string | none | `implementation`, `test`, `config` or `doc` (prose files and document sections). `code` is the first three together |
 | `symbol_kind` | string | none | Symbol filter, e.g. `function`, `class`, `method` |
 | `page_type` | string | none | One page type, usually `file_page` or `module_page`. Accepted, not advertised |
 | `repo` | string | default repo | In a workspace, `"all"` searches every repo; a single-repo server does not advertise it and serves it as the one repo |
@@ -369,7 +369,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `targets` | list[string] | none (dashboard) | File paths or `module:<name>`; misses go to `unresolved` |
-| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
+| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group), `backlog` (Fix first's later items in place of its queue) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
 | `only` | list[string] | none | Keep these top-level keys; identity, totals and recovery always survive |
 | `limit` | int | `20` | Rows per ranked list, max 50; `0` for none |
 | `cursor` | int | `0` | Offset into a ranked list (or `fix_first` when named in `only`); `recovery` names the next call |
@@ -393,7 +393,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | `repo` | string | default repo | `"all"` not supported |
 
 - Pass only one of `fix_id`, `finding_id`, `plan_id`, `opportunity_id`. Two return `mode: "conflict"`.
-- `fix_first` shows five items unless `limit` comes with `only=["fix_first"]`, which pages up to 25.
+- `fix_first` shows five items unless `limit` comes with `only=["fix_first"]`, which pages up to 25. Its items are the due queue (`now`, `next`); `later` items are the backlog, listed by `include=["backlog"]` (`backlog_call`).
 - Pair `include` with `only` to keep one block, e.g. `get_health(include=["refactoring"], only=["refactoring_opportunities"])`.
 
 **Returns** `mode`, `fix_first`, `kpis`, `gap_analysis`, `worst_files`, `high_leverage_files`, `top_findings`, `unresolved` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_health)). A `fix_first` lead carries `first_step` and `verify`, so you can start it without a `fix_id` call.

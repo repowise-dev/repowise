@@ -203,6 +203,32 @@ async def _record_unindexed_submodules(result: Any, session: Any, repo_id: str) 
         record_unindexed_submodules(repo, stats.unindexed_submodules)
 
 
+async def persist_document_sections(
+    result: Any, session: Any, repo_id: str, repo_path: Any = None
+) -> list[str]:
+    """Write the heading sections of the run's documents and Markdown files.
+
+    Sets ``result.document_section_pages`` to the rows written, for the caller
+    to index once its session closes, and returns the section ids that went
+    away, which leave FTS and the vector store with the other swept ids.
+    """
+    from repowise.core.ingestion.document_sections import sync_document_sections_sql
+
+    root = repo_path or getattr(result, "repo_path", "")
+    if not root:
+        result.document_section_pages = []
+        return []
+    pages, obsolete = await sync_document_sections_sql(
+        session,
+        repo_id,
+        root,
+        getattr(result, "parsed_files", None),
+        getattr(result, "source_map", None),
+    )
+    result.document_section_pages = pages
+    return obsolete
+
+
 async def persist_pipeline_result(
     result: Any,
     session: Any,
@@ -312,6 +338,7 @@ async def persist_pipeline_result(
     swept_page_ids += await sweep_store_hygiene(
         session, repo_id, getattr(result, "parsed_files", None)
     )
+    swept_page_ids += await persist_document_sections(result, session, repo_id)
 
     # Placement depends on the whole page set, so it is computed here rather
     # than during generation, after the sweep has retired anything stale.

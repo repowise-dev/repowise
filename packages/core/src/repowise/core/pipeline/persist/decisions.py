@@ -210,8 +210,8 @@ async def apply_decision_lifecycle(
     *,
     skip: Callable[[str, Exception], None] | None = None,
 ) -> None:
-    """Retire decisions whose commits were reverted or whose HEAD artifacts are gone,
-    and put in force an agent's decisions whose commits landed on the default branch.
+    """Retire decisions whose commits were reverted, whose ADR file was deleted, or whose
+    HEAD artifacts are gone, follow renamed ADR files, and put in force an agent's decisions whose commits landed on the default branch.
 
     Every run, whether or not it stored decisions. Each pass is best-effort: a
     failure goes to ``skip(step, exc)`` when given, else to the debug log.
@@ -227,6 +227,15 @@ async def apply_decision_lifecycle(
             skip("Revert supersession", _revert_err)
         else:
             logger.debug("revert_supersession_skipped", error=str(_revert_err))
+    try:
+        from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
+
+        await apply_adr_presence(session, repo_id, repo_path)
+    except Exception as _adr_err:
+        if skip is not None:
+            skip("ADR file check", _adr_err)
+        else:
+            logger.debug("adr_presence_skipped", error=str(_adr_err))
     try:
         from repowise.core.analysis.decisions.head_artifacts import apply_head_artifact_check
 

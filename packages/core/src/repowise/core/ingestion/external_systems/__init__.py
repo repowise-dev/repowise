@@ -66,7 +66,7 @@ def _matches_pattern(filename: str) -> ModuleType | None:
     lower = filename.lower()
     if lower.startswith("requirements") and lower.endswith(".txt"):
         return pypi
-    if lower.endswith(".csproj"):
+    if lower.endswith(".csproj") or lower == "packages.config":
         return nuget
     if lower.endswith(".gemspec"):
         return gem
@@ -126,9 +126,9 @@ def extract_external_systems(
     candidates = list(manifest_paths) if manifest_paths is not None else _discover(repo_root)
 
     records: list[ExternalSystemRecord] = []
-    # Maven and Gradle read all their manifests in one pass: a version can be
-    # set in another file (a parent POM, a catalog, a convention script).
-    batched: dict[ModuleType, list[Path]] = {maven: [], gradle: []}
+    # Maven, Gradle and NuGet read all their manifests in one pass: a version can be
+    # set in another file (a parent POM, a catalog, a Directory.Packages.props).
+    batched: dict[ModuleType, list[Path]] = {maven: [], gradle: [], nuget: []}
     for path in candidates:
         parser = _parser_for(path)
         if parser is None:
@@ -158,9 +158,10 @@ def _drop_first_party(
     """Drop deps on the repo's own packages: they are containers, not external systems."""
     if not records:
         return records
-    own = {_dist_key(n) for n in first_party_package_names(Path(repo_root))}
-    # A gem or Composer package the repo holds is matched in its own ecosystem
-    # only, so no other ecosystem's records change.
+    own = {
+        (manifest_ecosystem(filename), _dist_key(name))
+        for filename, name in first_party_package_names(Path(repo_root))
+    }
     ecosystems = {r.ecosystem for r in records}
     own_in: dict[str, set[str]] = {}
     if gem.ecosystem in ecosystems:
@@ -170,7 +171,8 @@ def _drop_first_party(
     return [
         r
         for r in records
-        if _dist_key(r.name) not in own and r.name.lower() not in own_in.get(r.ecosystem, ())
+        if (r.ecosystem, _dist_key(r.name)) not in own
+        and r.name.lower() not in own_in.get(r.ecosystem, ())
     ]
 
 

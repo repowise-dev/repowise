@@ -49,6 +49,7 @@ from repowise.server.routers._repo_pricing import (
 from repowise.server.routers._repo_settings import repo_response, save_settings, stored_settings
 from repowise.server.routers._repo_summary import _freshness_for, _summary_rows_for
 from repowise.server.routers.page_archive import router as page_archive_router
+from repowise.server.scheduler import EXTERNAL_INDEXER_ENV, external_indexer
 from repowise.server.schemas import (
     JobAcceptedResponse,
     RepoCreate,
@@ -208,7 +209,13 @@ async def _has_active_job(session: AsyncSession, repo_id: str) -> bool:
 
 
 async def _enqueue_index_job(request: Request, session_factory, repo_id: str) -> str | None:
-    """Create and launch an ``initial_index`` job unless one is already active."""
+    """Create and launch an ``initial_index`` job unless one is already active.
+
+    ``None`` too when another process does the indexing, so registering a
+    repository still works on such a server.
+    """
+    if external_indexer():
+        return None
     async with get_session(session_factory) as session:
         if await _has_active_job(session, repo_id):
             return None
@@ -494,13 +501,29 @@ def _accepted(job_id: str) -> JobAcceptedResponse:
     return JobAcceptedResponse(job_id=job_id, stream_token=mint_stream_token(job_id))
 
 
+def _refuse_when_indexing_is_external() -> None:
+    """Raise 409 when another process keeps the index current.
+
+    Two writers on one index race, and the update lock cannot always see a
+    writer in another container, so such a server starts no job at all.
+    """
+    if external_indexer():
+        raise HTTPException(
+            status_code=409,
+            detail=f"This server starts no index jobs: {EXTERNAL_INDEXER_ENV} is set, "
+            "so another process keeps the index current",
+        )
+
+
 async def _ensure_no_active_job(session: AsyncSession, repo_id: str) -> None:
-    """Raise 409 if a pending/running job already holds this repo.
+    """Raise 409 if a pending/running job already holds this repo, or if this
+    server starts no jobs (``REPOWISE_EXTERNAL_INDEXER``).
 
     The active-job guard is repo-wide: overlapping runs share a process-global
     cancel-token slot, so a second concurrent job is refused rather than started.
     Shared by every job-launching endpoint.
     """
+    _refuse_when_indexing_is_external()
     if await _has_active_job(session, repo_id):
         raise HTTPException(
             status_code=409, detail="A job is already in progress for this repository"
@@ -691,6 +714,7 @@ async def index_repo(
     from repowise.server.repo_db import ensure_repo_registration
 
     repo = await _get_repo_or_404(session, repo_id)
+    _refuse_when_indexing_is_external()
 
     # Carry settings (e.g. a wiki_style chosen at registration) into the
     # repo-local row this call may be creating; an existing row is never

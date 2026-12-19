@@ -47,14 +47,28 @@ dependencies = [
     "tree-sitter-dart>=0.1,<1",
     "tree-sitter-kotlin>=1,<2",
     "tree-sitter-ruby>=0.23,<1",
-    "tree-sitter-c-sharp>=0.23,<1",
+    # Ceiling 0.24: 0.24 parses C# 14 extension blocks as extension_declaration
+    # and 0.25 also renames tuple patterns and file-scoped namespaces; the C#
+    # queries and extractors read the 0.23 shapes. Lift the bound once they
+    # read both (#7660).
+    "tree-sitter-c-sharp>=0.23,<0.24",
     "tree-sitter-swift>=0.7.4,<0.8",
     "tree-sitter-scala>=0.23,<1",
     "tree-sitter-php>=0.23,<1",
     "tree-sitter-pascal>=0.11,<1",
-    # No standalone Python wheel exists for COBOL. This pack supplies the
-    # maintained ABI-14 grammar and caches it on first use.
-    "tree-sitter-language-pack>=1.14,<2",
+    # No standalone Python wheel exists for COBOL, Apex, Tcl, SOQL or SOSL.
+    # This pack loads them, from repowise-grammars when it holds them for the
+    # installed pack release and otherwise from a download on first use. The
+    # upper bound is the release repowise-grammars is built from (PACK_VERSION
+    # in scripts/build_grammar_wheels.py), so a newer pack never leaves that
+    # wheel unused. A bound, not a pin: macOS 14 has no 1.29 wheel and can keep
+    # an older pack.
+    "tree-sitter-language-pack>=1.14,<=1.29.0",
+    # Those grammars prebuilt as the pack's own cache for that release, so
+    # nothing downloads at runtime. Only where a platform wheel is
+    # published: a glibc or macOS too old for it gets the any wheel, which holds
+    # no libraries and leaves the download in place.
+    "repowise-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64'))",
     "tree-sitter-luau>=1.2,<2",
     "tree-sitter-bash>=0.23,<1",
     "tree-sitter-gdscript>=6.1,<7",
@@ -200,6 +214,12 @@ namespaces = true
 "repowise.core.test_runners" = ["_data/*.gradle"]
 # Per-model benchmark rows the output-savings estimate is calibrated from.
 "repowise.core.savings" = ["_data/output_calibration.json"]
+# The remediation report's selling gate: which (layer, kind, language family) it sells.
+"repowise.core.report.remediation" = ["_data/finding_precision.yaml"]
+# Runtime and framework end-of-life snapshot read by repowise.core.inventory.eol.
+"repowise.core.inventory" = ["_data/eol.json"]
+# .NET reference-assembly type names, written by scripts/gen_dotnet_type_catalog.py.
+"repowise.core.ingestion.resolvers.dotnet" = ["_data/types.json.gz"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
@@ -209,7 +229,12 @@ members = [
     "packages/core",
     "packages/cli",
     "packages/server",
+    "packages/grammars",
 ]
+
+[tool.uv.sources]
+# Built from source here, with no libraries: tests exercise the download path.
+repowise-grammars = { workspace = true }
 
 [dependency-groups]
 dev = [

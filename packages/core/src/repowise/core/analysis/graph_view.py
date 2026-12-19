@@ -51,6 +51,15 @@ def heritage_ancestors(graph: Any, class_id: str) -> set[str]:
     return seen
 
 
+def is_extended(graph: Any, class_id: str) -> bool:
+    """Whether another class in the graph extends *class_id*: a subclass may
+    override any of its non-final methods, so moving one out of it changes
+    which code runs."""
+    return class_id in graph and any(
+        data.get("edge_type") == "extends" for _u, _v, data in graph.in_edges(class_id, data=True)
+    )
+
+
 def _language_of(path: str) -> str:
     """The registry's language tag for *path*, or ``"unknown"``."""
     name = PurePosixPath(path.replace("\\", "/")).name

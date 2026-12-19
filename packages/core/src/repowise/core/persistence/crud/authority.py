@@ -1314,6 +1314,7 @@ async def deprecate_decision(
     *,
     reason: str = "",
     accepter: str = "",
+    artifact: str = "",
     kind: str = "person",
     accepter_session: str = "",
     force: bool = False,
@@ -1322,7 +1323,8 @@ async def deprecate_decision(
 
     On a decision this withdraws authority and logs it as ``deprecated``, so
     the log tells a retirement from a dismissal. A candidate has no authority
-    to withdraw: its status moves and its review row is signed.
+    to withdraw: its status moves and its review row is signed. *artifact*
+    signs for a tracked file instead of a person, as it does on an acceptance.
     """
     if await is_accepted(session, record.id):
         # Sets the status to ``deprecated`` and moves the links.
@@ -1331,7 +1333,8 @@ async def deprecate_decision(
             record,
             action="deprecated",
             currency="dismissed",
-            accepter=accepter or "unrecorded",
+            accepter=accepter or ("" if artifact else "unrecorded"),
+            artifact=artifact,
             kind=kind,
             accepter_session=accepter_session,
             note=reason,
@@ -1340,11 +1343,57 @@ async def deprecate_decision(
         return
     meta = await _review_meta(session, record)
     meta.dismissed_reason = reason
-    _sign_review(meta, accepter, kind, accepter_session)
+    _sign_review(meta, accepter or artifact, kind, accepter_session)
     record.status = "deprecated"
     record.updated_at = _now_utc()
     await session.flush()
     await sync_links_from_record(session, record)
+
+
+async def deprecation_notes(
+    session: AsyncSession, decision_ids: Iterable[str]
+) -> dict[str, tuple[str, str]]:
+    """``(reason, signer kind)`` of the deprecation each id last had.
+
+    A decision's is its latest ``deprecated`` log row, a candidate's its review
+    row; the log wins when both exist, since only a decision has one. The
+    latest row counts even when its reason is empty: a later deprecation
+    without a reason still replaces the earlier one's.
+    """
+    ids = list(dict.fromkeys(decision_ids))
+    if not ids:
+        return {}
+    meta = await session.execute(
+        select(
+            DecisionCandidateMeta.decision_id,
+            DecisionCandidateMeta.dismissed_reason,
+            DecisionCandidateMeta.dismissed_by_kind,
+        ).where(DecisionCandidateMeta.decision_id.in_(ids))
+    )
+    notes = {did: (reason or "", kind or "") for did, reason, kind in meta.all()}
+    a = acceptances()
+    logged = await session.execute(
+        select(a.decision_id, a.note, a.accepter_kind)
+        .where(a.decision_id.in_(ids), a.action == "deprecated")
+        .order_by(a.seq)
+    )
+    # Ascending, so each id ends on its latest deprecation.
+    notes.update({did: (note, kind) for did, note, kind in logged.all()})
+    return notes
+
+
+async def recent_authority(
+    session: AsyncSession, decision_id: str, limit: int = 2
+) -> list[DecisionAcceptance]:
+    """*decision_id*'s latest authority rows, newest first; marks are skipped."""
+    a = acceptances()
+    result = await session.execute(
+        select(a)
+        .where(a.decision_id == decision_id, _authority_row(a))
+        .order_by(a.seq.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
 
 
 async def list_candidates(

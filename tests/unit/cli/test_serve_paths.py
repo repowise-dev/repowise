@@ -418,6 +418,8 @@ def fake_download(monkeypatch, tmp_path) -> dict:
 
 def test_download_web_replaces_cache_and_writes_marker(web_cache, fake_download) -> None:
     web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
     (web_cache / "stale.js").write_text("old")
     (web_cache / "old_dir").mkdir()
     fake_download["body"] = _tarball({"server.js": b"// new", ".next/x.js": b"1"})
@@ -430,6 +432,7 @@ def test_download_web_replaces_cache_and_writes_marker(web_cache, fake_download)
         )
     ]
     assert sorted(p.name for p in web_cache.iterdir()) == [".next", ".version", "server.js"]
+    assert (web_cache / "server.js").read_text() == "// new"
     assert (web_cache / ".version").read_text() == "1.2.3"
     assert list(fake_download["tmp_dir"].iterdir()) == []
 
@@ -446,11 +449,276 @@ def test_download_web_http_error_keeps_cache(web_cache, fake_download) -> None:
     assert list(fake_download["tmp_dir"].iterdir()) == []
 
 
+@pytest.mark.parametrize("offline", ["", "1"])
+@pytest.mark.parametrize("as_dir", [False, True])
+def test_web_bundle_env_installs_a_local_tarball_without_network(
+    web_cache, fake_download, monkeypatch, tmp_path, as_dir, offline
+) -> None:
+    monkeypatch.setenv("REPOWISE_OFFLINE", offline)
+    staged = tmp_path / "bundle"
+    staged.mkdir()
+    (staged / "repowise-web.tar.gz").write_bytes(_tarball({"server.js": b"// staged"}))
+    target = staged if as_dir else staged / "repowise-web.tar.gz"
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(target))
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert fake_download["urls"] == []
+    assert (web_cache / "server.js").read_bytes() == b"// staged"
+    assert (web_cache / ".version").read_text() == "1.2.3"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_web_bundle_env_missing_file_fails_without_network(
+    web_cache, fake_download, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(tmp_path / "nope.tar.gz"))
+    assert serve_cmd._download_web("1.2.3") is False
+    assert fake_download["urls"] == []
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("override", "url"),
+    [
+        ("https://mirror.example/repowise/", "https://mirror.example/repowise/repowise-web.tar.gz"),
+        ("https://mirror.example/web-0.1.tar.gz", "https://mirror.example/web-0.1.tar.gz"),
+        ("https://mirror.example/web.tar.gz?sig=abc", "https://mirror.example/web.tar.gz?sig=abc"),
+        (
+            "https://mirror.example/web?ref=main",
+            "https://mirror.example/web/repowise-web.tar.gz?ref=main",
+        ),
+        (
+            "https://mirror.example/web/?ref=main",
+            "https://mirror.example/web/repowise-web.tar.gz?ref=main",
+        ),
+    ],
+)
+def test_web_bundle_env_mirror_url(web_cache, fake_download, monkeypatch, override, url) -> None:
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", override)
+    fake_download["body"] = _tarball({"server.js": b"// mirror"})
+    assert serve_cmd._download_web("1.2.3") is True
+    assert fake_download["urls"] == [("GET", url)]
+
+
+@pytest.mark.parametrize("override", ["", "https://mirror.example/repowise/"])
+def test_offline_refuses_a_remote_web_ui_and_names_the_bundle(
+    web_cache, fake_download, monkeypatch, capsys, override
+) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("old")
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", override)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert fake_download["urls"] == []
+    assert (web_cache / "server.js").read_text() == "old"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+    output = " ".join(capsys.readouterr().out.split())
+    assert "REPOWISE_OFFLINE is set. Set REPOWISE_WEB_BUNDLE to a local copy" in output
+    assert "repowise offline bundle" in output
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_a_mirror_error_page_keeps_the_cached_ui(
+    web_cache, fake_download, monkeypatch, truncated
+) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("old")
+    (web_cache / ".version").write_text("1.2.2")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", "https://mirror.example/repowise/")
+    if truncated:  # a cut-off download raises EOFError, not TarError
+        full = _tarball({"server.js": os.urandom(200_000)})
+        fake_download["body"] = full[: len(full) // 2]
+    else:
+        fake_download["body"] = b"<html>Sign in</html>"
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert (web_cache / "server.js").read_text() == "old"
+    assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_a_bundle_for_another_version_is_refused(
+    web_cache, fake_download, monkeypatch, tmp_path
+) -> None:
+    staged = tmp_path / "bundle"
+    staged.mkdir()
+    (staged / "repowise-web.tar.gz").write_bytes(_tarball({"server.js": b"// old"}))
+    (staged / "VERSION").write_text("1.2.2")
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", str(staged))
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert not (web_cache / ".version").exists()
+
+
+def _refused(url: str) -> httpx.HTTPStatusError:
+    """What ``raise_for_status`` raises for a 403 from *url*, which its text quotes."""
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        httpx.Response(403, request=httpx.Request("GET", url)).raise_for_status()
+    return refused.value
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://ci:s3cret@mirror.example/web.tar.gz",
+        "https://s3cret@mirror.example/web.tar.gz",
+        "https://mirror.example/web.tar.gz?token=s3cret",
+        "https://mirror.example/web.tar.gz#s3cret",
+        "https://ci:s3cret/x@mirror.example/web.tar.gz",
+    ],
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        _refused("https://cdn.example/web.tar.gz?sig=s3cret"),
+        httpx.InvalidURL("Invalid port: 's3cret'"),
+        httpx.RemoteProtocolError("Invalid URL in location header: Invalid port: 's3cret'."),
+    ],
+    ids=["status", "invalid", "redirect"],
+)
+def test_a_mirror_token_is_never_printed(
+    web_cache, fake_download, monkeypatch, tmp_path, capsys, url, error
+) -> None:
+    """Neither the source line nor the error names the token, its own or a redirect's."""
+    from repowise.cli.commands.offline_cmd import _stage_web
+
+    monkeypatch.setenv("REPOWISE_WEB_BUNDLE", url)
+    assert "s3cret" in str(error)
+    fake_download["error"] = error
+
+    assert serve_cmd._download_web("1.2.3") is False
+    out = capsys.readouterr().out
+    assert "mirror.example" in out
+    step = _stage_web(tmp_path / "web")
+    assert step.status == "FAIL" and "mirror.example" in step.detail
+    assert "s3cret" not in out + step.detail
+
+
 def test_download_web_bad_archive_returns_false(web_cache, fake_download) -> None:
     fake_download["body"] = b"not a tarball"
     assert serve_cmd._download_web("1.2.3") is False
     assert not (web_cache / ".version").exists()
     assert list(fake_download["tmp_dir"].iterdir()) == []
+
+
+def test_download_web_rolls_back_a_failed_promotion(web_cache, fake_download, monkeypatch) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    replace = _web_assets.replace_with_retry
+    staged_contents = []
+
+    def cannot_promote(src, dst):
+        if src.name.startswith(f".{web_cache.name}.new-"):
+            staged_contents.append(
+                ((src / "server.js").read_text(), (src / ".version").read_text())
+            )
+            raise PermissionError("cache directory is busy")
+        replace(src, dst)
+
+    monkeypatch.setattr(_web_assets, "replace_with_retry", cannot_promote)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert staged_contents == [("// new", "1.2.3")]
+    assert (web_cache / "server.js").read_text() == "// old"
+    assert (web_cache / ".version").read_text() == "1.2.2"
+    assert not list(web_cache.parent.glob(f".{web_cache.name}.new-*"))
+    assert not web_cache.with_name(f".{web_cache.name}.previous").exists()
+
+
+def test_download_web_waits_for_another_cache_writer(web_cache, fake_download, monkeypatch) -> None:
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    try_lock = _web_assets.try_lock_file
+    waited = []
+
+    def lock_after_wait(lock):
+        return bool(waited) and try_lock(lock)
+
+    monkeypatch.setattr(_web_assets, "try_lock_file", lock_after_wait)
+    monkeypatch.setattr(_web_assets.time, "sleep", waited.append)
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert len(waited) == 1
+    assert _web_assets._web_is_cached("1.2.3")
+
+
+def test_download_web_leaves_cache_alone_when_lock_times_out(
+    web_cache, fake_download, monkeypatch
+) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    active_stage = web_cache.with_name(f".{web_cache.name}.new-active")
+    active_stage.mkdir()
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    monkeypatch.setattr(_web_assets, "try_lock_file", lambda _lock: False)
+    monkeypatch.setattr(_web_assets, "_CACHE_LOCK_TIMEOUT", 0.0)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert (web_cache / "server.js").read_text() == "// old"
+    assert _web_assets._web_is_cached("1.2.2")
+    assert active_stage.is_dir()
+
+
+def test_download_web_reaps_staging_left_by_an_interrupted_writer(web_cache, fake_download) -> None:
+    abandoned = web_cache.with_name(f".{web_cache.name}.new-abandoned")
+    abandoned.mkdir()
+    (abandoned / "server.js").write_text("// partial")
+    other = web_cache.with_name(".other.new-abandoned")
+    other.mkdir()
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert not abandoned.exists()
+    assert other.is_dir()
+    assert (web_cache / "server.js").read_text() == "// new"
+    assert _web_assets._web_is_cached("1.2.3")
+
+
+def test_download_web_uses_matching_cache_if_another_writer_still_has_the_lock(
+    web_cache, fake_download, monkeypatch
+) -> None:
+    fake_download["body"] = _tarball({"server.js": b"// redundant"})
+
+    def another_writer_publishes(_lock):
+        web_cache.mkdir()
+        (web_cache / "server.js").write_text("// published")
+        (web_cache / ".version").write_text("1.2.3")
+        return False
+
+    monkeypatch.setattr(_web_assets, "try_lock_file", another_writer_publishes)
+    monkeypatch.setattr(_web_assets, "_CACHE_LOCK_TIMEOUT", 0.0)
+
+    assert serve_cmd._download_web("1.2.3") is True
+    assert (web_cache / "server.js").read_text() == "// published"
+    assert _web_assets._web_is_cached("1.2.3")
+
+
+def test_download_web_reports_both_rename_errors(web_cache, fake_download, monkeypatch) -> None:
+    web_cache.mkdir()
+    (web_cache / "server.js").write_text("// old")
+    (web_cache / ".version").write_text("1.2.2")
+    fake_download["body"] = _tarball({"server.js": b"// new"})
+    backup = web_cache.with_name(f".{web_cache.name}.previous")
+    replace = _web_assets.replace_with_retry
+    messages = []
+
+    def failed_renames(src, dst):
+        if src == backup:
+            raise PermissionError("restore denied")
+        if dst == web_cache:
+            raise PermissionError("promotion denied")
+        replace(src, dst)
+
+    monkeypatch.setattr(_web_assets, "replace_with_retry", failed_renames)
+    monkeypatch.setattr(_web_assets.console, "print", messages.append)
+
+    assert serve_cmd._download_web("1.2.3") is False
+    assert any("Failed to extract web UI: promotion denied" in message for message in messages)
+    assert any(str(backup) in message and "restore denied" in message for message in messages)
+    assert (backup / "server.js").read_text() == "// old"
+    assert (backup / ".version").read_text() == "1.2.2"
 
 
 @pytest.fixture
@@ -789,6 +1057,16 @@ def test_serve_no_assets_runs_api_only(serve) -> None:
     names = _names(serve["events"])
     assert names[4:] == ["find_local", "cached", "download", "uvicorn"]
     assert serve["lock"]["ui_port"] is None
+
+
+def test_serve_offline_without_assets_does_not_send_you_to_the_network(serve, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_OFFLINE", "1")
+    result = _invoke()
+    assert "Could not get the web UI" in result.output
+    assert "repowise serve --refresh-ui" in result.output
+    assert "Check the network" not in result.output
+    assert "docker" not in result.output
+    assert _names(serve["events"])[-1] == "uvicorn"
 
 
 def test_serve_frontend_that_fails_to_start(serve) -> None:

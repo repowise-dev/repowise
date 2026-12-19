@@ -28,9 +28,10 @@ from .paths import (
     _PROSE_EXTENSIONS,
     PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
+    _is_compiled_source,
+    _is_demo_key_line,
     _is_low_for_path,
     _is_low_severity_path,
-    _is_native_source,
     is_public_client_key,
 )
 from .patterns import (
@@ -44,6 +45,7 @@ from .patterns import (
     _SPANNING_PATTERNS,
     _SYMBOL_KEYWORDS,
     SECRET_KINDS,
+    SINK_SEVERITIES,
 )
 from .refinements import (
     _interpolates_sql_value,
@@ -53,7 +55,9 @@ from .refinements import (
     _match_untagged_template,
     _weak_hash_is_an_id,
 )
+from .sinks import find_sinks, sink_spec
 from .suppression import IGNORE_TOKEN, _allowlisted_lines, repo_ignored_kinds, span_silenced
+from .value_names import secret_severity
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -103,6 +107,21 @@ def _match_fstring_sql(
     return None
 
 
+def _sink_findings(file_path: str, source: str, lines: list[str]) -> list[dict]:
+    """The risky calls the language's syntax tree shows (:mod:`.sinks`)."""
+    spec = sink_spec(file_path)
+    return [
+        {
+            "kind": kind,
+            "severity": SINK_SEVERITIES[kind],
+            "snippet": _snippet(lines[line - 1]),
+            "line": line,
+            "end_line": end_line,
+        }
+        for kind, line, end_line in (find_sinks(spec, source) if spec else ())
+    ]
+
+
 def scan_source(
     file_path: str,
     source: str,
@@ -145,13 +164,18 @@ def scan_source(
 
     if not secrets_only:
         findings.extend(_call_findings(file_path, source, lambda: mask()[0]))
+        findings.extend(_sink_findings(file_path, source, lines))
 
     # Line-by-line pattern scan. A line's edges and the newline around it read
     # alike to every lookaround in ``_ANY_PATTERN``, so a file the whole-source
     # search rejects has no matching line, and most files are such.
     is_low_sev_file = _is_low_severity_path(file_path, origin)
     is_python = file_path.lower().endswith((".py", ".pyi"))
-    is_native = _is_native_source(file_path)
+    is_compiled = _is_compiled_source(file_path)
+    # ``concat_sql`` is read from the syntax tree where a language has sink rules.
+    not_here = (_JS_ONLY_KINDS if is_python or is_compiled else frozenset()) | (
+        {"concat_sql"} if sink_spec(file_path) else frozenset()
+    )
     tls_lines: list[set[int] | None] = []
     scan_lines = lines if _ANY_PATTERN.search(source) else []
     for lineno, line in enumerate(scan_lines, start=1):
@@ -164,7 +188,7 @@ def scan_source(
                 continue
             if secrets_only and kind not in SECRET_KINDS:
                 continue
-            if (is_python or is_native) and kind in _JS_ONLY_KINDS:
+            if kind in not_here:
                 continue
             if kind in _MASKED_KINDS:
                 match = pattern.search(masked_line(lineno, line))
@@ -184,7 +208,7 @@ def scan_source(
                 if match and _weak_hash_is_an_id(line, mask()[1], lineno, match.start()):
                     match = None
                 # ``static Error md5(...)`` and ``constexpr Sha1()`` define the hash.
-                if match and is_native:
+                if match and is_compiled:
                     above = mask()[1][max(0, lineno - 4) : lineno - 1]
                     before = "\n".join([*above, masked_line(lineno, line)[: match.start()]])
                     if _is_native_declaration(before):
@@ -214,6 +238,7 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
+                    severity = secret_severity(kind, value, name, severity)
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:
@@ -267,7 +292,10 @@ def scan_source(
             findings.append(
                 {
                     "kind": kind,
-                    "severity": severity,
+                    "severity": "low"
+                    if kind == "private_key_pem"
+                    and _is_demo_key_line(source[line_start:line_end])
+                    else severity,
                     "snippet": _snippet(source[line_start:line_end]),
                     "line": start_line,
                     # The last line the match spans, so a diff-scoped reader

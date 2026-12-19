@@ -399,7 +399,9 @@ HOTSPOT_HALFLIFE_DAYS: float = 180.0
 #: v6: a commit a coding agent authored counts, in a file's owners, top
 #: authors, bus factor and blame owners, for the human its ``Co-authored-by``
 #: trailer or its committer names; with neither it stays the agent's.
-GIT_HISTORY_VERSION: int = 6
+#: v7: a machine-local or placeholder email (``none@none``) is no identity, so
+#: the authors sharing it are told apart by name, case folded.
+GIT_HISTORY_VERSION: int = 7
 GIT_HISTORY_VERSION_KEY = "git_history_version"
 #: Stored under :data:`GIT_HISTORY_VERSION_KEY` by ``repowise attribution
 #: backfill`` so the next update re-walks history to label the newly bound

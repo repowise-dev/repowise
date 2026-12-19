@@ -24,7 +24,8 @@ from repowise.core.persistence.models import (
     SecurityFinding,
 )
 from repowise.core.report.first_look.collect import collect_first_look
-from repowise.core.report.first_look.model import dead_code_ref, item_id
+from repowise.core.report.first_look.context import repository_scope
+from repowise.core.report.first_look.model import dead_code_ref, item_id, scoped_item_id
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.staleness import staleness
 from repowise.core.report.first_look.store import load_report, store_report
@@ -139,7 +140,9 @@ async def test_every_section_reads_the_rows_next_reads(async_session) -> None:
     # One fix (check it is private, then rotate) covers both files: one item.
     (secret,) = sections["security"]
     assert [loc.path for loc in secret.locations] == ["scripts/tool.py", "src/settings.py"]
-    assert secret.id == item_id("security", "credentials", "")
+    # Scoped to the repository, so another repo's credentials item has another id.
+    scope = await repository_scope(async_session, rid, None)
+    assert secret.id == scoped_item_id(item_id("security", "credentials", ""), scope)
     assert secret.rules == ("hardcoded_password",)
     assert secret.title_facts["files"] == 2
     assert secret.severity == "plan"
@@ -258,23 +261,83 @@ async def test_the_stored_report_round_trips_and_goes_stale(async_session) -> No
     (await async_session.get(Repository, rid)).head_commit = "d" * 40
     await async_session.commit()
     found = await staleness(async_session, rid, report)
+    scope = await repository_scope(async_session, rid, None)
+    credentials = scoped_item_id(item_id("security", "credentials", ""), scope)
     # The credentials group keeps its id with one file fewer: changed, not fixed.
     assert found.fixed == () and found.new == ()
-    assert found.changed == (item_id("security", "credentials", ""),)
+    assert found.changed == (credentials,)
     assert found.behind
 
     await async_session.execute(delete(SecurityFinding))
     await async_session.commit()
     found = await staleness(async_session, rid, report)
-    assert found.fixed == (item_id("security", "credentials", ""),)
+    assert found.fixed == (credentials,)
 
 
-async def test_deletions_below_the_batch_floor_are_not_listed(async_session) -> None:
+async def test_deletions_below_the_batch_floor_are_listed_and_counted(async_session) -> None:
+    """Below the floor `next` makes no deletion action, but the report still
+    lists the deletion-ready export its count names, with no batch prompt."""
     rid = await _seed(async_session)
     await async_session.execute(
         delete(DeadCodeFinding).where(DeadCodeFinding.symbol_name.in_(("f2", "f3")))
     )
     await async_session.commit()
     report = await collect_first_look(async_session, rid, now=NOW)
-    rules = {i.rule for i in report.section("dead_code").items}
-    assert rules == {"unreachable_file"}
+    section = report.section("dead_code")
+    assert {i.rule for i in section.items} == {"safe_to_delete", "unreachable_file"}
+    assert section.facts["safe"] == section.facts["safe_exports"] == 1
+    assert section.facts["batch_action_id"] is None
+
+
+async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:
+    """A C# interface method called in a loop elsewhere: the item points at the
+    call in the caller's file and function, never the caller's line in the
+    interface file (which may be far shorter than that line)."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    iface = "src/Services/IStateService.cs"
+    caller = "src/Import/ImportManager.cs"
+    async_session.add_all(
+        [
+            *(
+                HealthFileMetric(repository_id=rid, file_path=p, code_origin="production",
+                                 score=6.0, nloc=80, is_test=False)
+                for p in (iface, caller)
+            ),
+            PerformanceOpportunity(
+                repository_id=rid, opportunity_id="perf_iface", status="open",
+                execution_context="production", actionability_state="advisory",
+                plan_state="available", fix_strategy="batch_or_prefetch_io",
+                boundary_kind="network", biomarker_type="io_in_loop", file_path=iface,
+                intervention_symbol=f"{iface}::IStateService::GetByCountryAsync",
+                affected_call_sites_total=2, affected_files_total=2, queue_eligible=True,
+                queue_value=2,
+                details_json=json.dumps(
+                    {
+                        "may_lead": True,
+                        "plan": {
+                            "steps": [
+                                {"order": 1, "action": "Add a form that takes every key at once",
+                                 "symbol": f"{iface}::IStateService::GetByCountryAsync",
+                                 "file_path": iface, "line": None},
+                                {"order": 2, "action": "Batch the call",
+                                 "symbol": f"{caller}::ImportManager::ImportStatesAsync",
+                                 "file_path": caller, "line": 3042, "loop_line": 3018},
+                            ]
+                        },
+                    }
+                ),
+            ),
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    (item,) = _by_section(report)["performance"]
+
+    assert item.title_facts["symbol"] == "IStateService::GetByCountryAsync"
+    assert item.locations[0].to_json() == {
+        "path": caller, "line": 3042, "symbol": "ImportManager::ImportStatesAsync"
+    }
+    assert item.link.params == {"path": caller, "line": 3042}
+    prompt = await render_item_prompt(async_session, rid, item)
+    assert f"{iface}:3042" not in prompt and f"{caller}:3042" in prompt

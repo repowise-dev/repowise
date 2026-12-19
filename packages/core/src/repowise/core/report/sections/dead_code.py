@@ -2,7 +2,11 @@
 
 Counts come from the stored summary every dead-code surface serves, with the
 workspace's cross-repo cut when the context carries one; the stored
-``safe_to_delete`` flag is never read.
+``safe_to_delete`` flag is never read. Findings are candidates for a person
+to confirm, not a removal list, so the headline says so and names the files
+holding the strongest ones (:data:`TOP_FILES`). Production code in a language no pass
+judges is named as unresolved, and a repository whose production code is all
+in such languages gets no count at all: a zero there would read as a pass.
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ from typing import Any
 from repowise.core.report.model import ReportContext, Section, check, report_sections
 
 _METHOD = "static reachability findings, open status, tiered by confidence"
+#: Files the headline names, strongest candidates first.
+TOP_FILES = 10
 
 
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
@@ -29,27 +35,41 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             )
         ]
     summary = await get_dead_code_summary(
-        ctx.session, ctx.repository_id, **(ctx.cross_repo or {})
+        ctx.session, ctx.repository_id, top=TOP_FILES, **(ctx.cross_repo or {})
     )
+    # Only with no finding: a pass the coverage sentence does not name (single-file
+    # components) can still have found something.
+    if summary["not_judged"] and not summary["judged_languages"] and not summary["total_findings"]:
+        return [_unjudged(summary["not_judged"])]
     tiers = summary["confidence_summary"]
     out = [
         check(
             "dead-code",
             reason=(
-                f"{summary['total_findings']} open finding(s), {summary['total_lines']} line(s) "
-                "where counted"
+                f"{summary['total_findings']} dead-code candidate(s) to confirm before removal, "
+                f"{summary['total_lines']} line(s) where counted"
             ),
-            details=[f"{kind}: {n}" for kind, n in sorted(summary["by_kind"].items())],
+            details=[
+                *_top_file_details(summary),
+                *(f"{kind}: {n}" for kind, n in sorted(summary["by_kind"].items())),
+                *_coverage_details(summary),
+            ],
             method=_METHOD,
             basis="inferred",
-            data={"by_kind": summary["by_kind"], "lines": summary["total_lines"]},
+            data={
+                "by_kind": summary["by_kind"],
+                "lines": summary["total_lines"],
+                "top_files": summary["top_files"],
+            },
         )
     ]
+    if summary["not_judged"]:
+        out.append(_unjudged(summary["not_judged"], name="dead-code:not-judged"))
     for tier in ("high", "medium", "low"):
         out.append(
             check(
                 f"dead-code:{tier}",
-                reason=f"{tiers[tier]} finding(s) at {tier} confidence",
+                reason=f"{tiers[tier]} candidate(s) at {tier} confidence",
                 details=[TIER_DESCRIPTIONS[tier]],
                 method=_METHOD,
                 basis="inferred",
@@ -67,6 +87,49 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             )
         )
     return out
+
+
+def _top_file_details(summary: dict[str, Any]) -> list[str]:
+    """One line per file holding the strongest candidates, with its confidence."""
+    top = summary["top_files"]
+    lines = [
+        f"{t['file_path']}: {t['tier']} confidence ({t['confidence']:.2f}), {_what(t)}, "
+        f"{t['lines']} line(s)"
+        for t in top
+    ]
+    if top:
+        lines.insert(0, f"strongest candidates, {len(top)} file(s) by confidence:")
+    return lines
+
+
+def _what(top: dict[str, Any]) -> str:
+    if top["whole"] == "file":
+        return "unreachable file"
+    if top["whole"] == "package":
+        return "unused package"
+    return f"{top['findings']} unused symbol(s)"
+
+
+def _coverage_details(summary: dict[str, Any]) -> list[str]:
+    """The coverage line over the judged languages: which kinds no pass judges."""
+    from repowise.core.analysis.dead_code.serving import coverage_line
+
+    judged = dict.fromkeys(summary["judged_languages"], 0)
+    line = coverage_line(judged, private_listed=False, private_opt_in=None)
+    return [line] if line else []
+
+
+def _unjudged(not_judged: dict[str, int], *, name: str = "dead-code") -> dict[str, Any]:
+    """An unresolved item for production code no dead-code pass judges."""
+    from repowise.core.analysis.dead_code.serving import not_judged_text
+
+    return check(
+        name,
+        reason=f"not judged for {not_judged_text(not_judged)}",
+        method="the language registry's dead-code exemptions, over the production files",
+        basis="unresolved",
+        data={"not_judged": not_judged},
+    )
 
 
 report_sections.register(

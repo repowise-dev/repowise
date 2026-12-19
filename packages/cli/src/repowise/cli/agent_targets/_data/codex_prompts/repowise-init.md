@@ -106,8 +106,8 @@ Core flags:
 
 Embeddings:
   --embedder NAME        Embedder for semantic search: gemini, openai,
-                         openrouter, ollama, fastembed, edenai, mock (default:
-                         detected from keys)
+                         openrouter, ollama, fastembed, edenai, litellm, mock
+                         (default: detected from keys)
 
 Cost control:
   --concurrency N        Max parallel LLM calls (default: 10)

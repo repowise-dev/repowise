@@ -90,7 +90,7 @@ class ManualContractLink:
 
     from_repo: str
     to_repo: str
-    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data"
+    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code" | "package"
     contract_id: str  # normalized contract ID
     from_role: str = "consumer"  # the from_repo's role
 

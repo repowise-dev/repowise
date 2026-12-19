@@ -18,7 +18,13 @@ from repowise.core.analysis.next_call import ActionCommand
 #:
 #: 4 (0.63): a hard-coded secret matched by keyword is a plan-tier check
 #: before any rotation; a provider key format is the act-now rotation.
-ACTIONS_MODEL_VERSION = 4
+#:
+#: 5: a Fix first finding's action carries its measured effort, and an ``XL``
+#: one is ordered as ``XL``.
+#:
+#: 6: Fix first's head is read from its due items alone, so a backlog item
+#: (``later``) that ranked into the first places no longer hides a due one.
+ACTIONS_MODEL_VERSION = 6
 
 #: The places every surface shows first: the overview's next actions.
 NEXT_ACTIONS_HEAD = 3

@@ -25,7 +25,6 @@ when ``--full`` is passed.
 from __future__ import annotations
 
 import contextlib
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +32,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands.decision_lanes import (
     print_lane_estimate,
     run_and_report_lanes,
@@ -123,7 +123,7 @@ def _gate_cost(
     # Nothing to ask on a run that cannot be asked. Without this the confirm
     # reads EOF, raises, and the caller reports a successful run that generated
     # nothing, which is the worst of the three possible answers.
-    if est.estimated_cost_usd > COST_GATE_USD and not yes and not sys.stdin.isatty():
+    if est.estimated_cost_usd > COST_GATE_USD and not yes and not stdin_is_console():
         raise click.ClickException(
             f"This would spend about {format_cost(est)} and there is no terminal to "
             "confirm on. Re-run with --yes to accept the cost."

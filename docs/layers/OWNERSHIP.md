@@ -71,7 +71,11 @@ Sample `get_context` ownership block:
 
 Commits that only move a file do not count as authoring it. Author names and
 emails go through the repository's `.mailmap`, and GitHub `noreply` addresses
-for one login fold into one person. Each file keeps its top 50 authors.
+for one login fold into one person. A machine-local or placeholder address that
+several names commit under (`none@none` from an imported history, a build box's
+`build@host.local`) is no identity, so its authors are told apart by name. Names
+that differ only in case are one person. Names that differ in spelling are never
+merged on their own: map them in `.mailmap`. Each file keeps its top 50 authors.
 
 A commit a coding agent authored counts for the person behind it: the first
 `Co-authored-by` trailer that names a person, else a human committer. With no

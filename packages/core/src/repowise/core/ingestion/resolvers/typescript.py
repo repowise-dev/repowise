@@ -158,8 +158,8 @@ def _resolve_in_repo(module_path: str, importer_path: str, ctx: ResolverContext)
         return lib_resolved
 
     # Non-relative: try tsconfig path-alias resolution first.
+    importer_abs = str(ctx.repo_path / importer_path) if ctx.repo_path else importer_path
     if ctx.tsconfig_resolver is not None:
-        importer_abs = str(ctx.repo_path / importer_path) if ctx.repo_path else importer_path
         alias_resolved = ctx.tsconfig_resolver.resolve(module_path, importer_abs)
         if alias_resolved is not None:
             return alias_resolved
@@ -170,6 +170,13 @@ def _resolve_in_repo(module_path: str, importer_path: str, ctx: ResolverContext)
     nuxt_resolved = resolve_nuxt_alias(module_path, importer_path, ctx)
     if nuxt_resolved is not None:
         return nuxt_resolved
+
+    # ``@/`` with no alias declared for it: the package's ``src/``, after Nuxt,
+    # whose ``@/`` is its source directory.
+    if ctx.tsconfig_resolver is not None and module_path.startswith("@/"):
+        src_resolved = ctx.tsconfig_resolver.resolve_src_alias(module_path, importer_abs)
+        if src_resolved is not None:
+            return src_resolved
 
     # Workspace package (npm/yarn/pnpm ``workspaces``): turn ``@myorg/foo``
     # into the sibling package's entry point rather than an external node.

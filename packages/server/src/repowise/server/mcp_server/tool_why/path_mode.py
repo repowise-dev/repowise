@@ -436,7 +436,9 @@ async def _stamp_still_true(
     """Ask git whether the top governing record still holds, and say so on it."""
     # Only the top record: the git query is affordable once per call, and the
     # first-ranked record is the one a reader acts on. Candidates never get it.
-    if not governing:
+    # A rule whose code is missing or changed says so in ``rule_changed``; a
+    # line on how little its files moved would read as the opposite.
+    if not governing or "rule_changed" in governing[0]:
         return
     top = next(d for d in matched if d.id == governing[0]["id"])
     # Counted from the latest review, as the stored staleness score is.

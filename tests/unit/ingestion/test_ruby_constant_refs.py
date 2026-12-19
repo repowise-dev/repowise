@@ -169,3 +169,40 @@ def test_namespaced_receiver_resolves_its_whole_path(tmp_path: Path) -> None:
     caller = "app/controllers/invoices_controller.rb::InvoicesController::create"
     assert graph.has_edge(caller, "app/services/billing/invoice.rb::Billing::Invoice::initialize")
     assert not graph.has_edge(caller, "app/models/invoice.rb::Invoice::initialize")
+
+
+def test_compact_namespaced_class_is_a_node_its_references_and_methods_meet(
+    tmp_path: Path,
+) -> None:
+    """``class Billing::Invoice`` is a class node: its methods hang off it, it
+    inherits from its superclass, and a reference to ``Billing::Invoice``
+    reaches its file."""
+    root = tmp_path / "repo"
+    files = {
+        "config/application.rb": "module App; class Application; end; end\n",
+        "app/models/application_record.rb": "class ApplicationRecord\nend\n",
+        "app/models/billing/invoice.rb": (
+            "class Billing::Invoice < ApplicationRecord\n  def total\n  end\nend\n"
+        ),
+        "app/services/report.rb": (
+            "class Report\n  def build\n    Billing::Invoice.where(paid: true)\n  end\nend\n"
+        ),
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    _parsed, _sources, builder, _structure, _count = build_repo_graph(
+        root, [], collect_sources=True, read_only=True
+    )
+    graph = builder.graph()
+    invoice = "app/models/billing/invoice.rb::Billing::Invoice"
+    assert graph.nodes[invoice]["kind"] == "class"
+    assert _edge(graph, invoice, f"{invoice}::total")["edge_type"] == "has_method"
+    assert (
+        _edge(graph, invoice, "app/models/application_record.rb::ApplicationRecord")["edge_type"]
+        == "extends"
+    )
+    assert (
+        _edge(graph, "app/services/report.rb", "app/models/billing/invoice.rb")["edge_type"]
+        == "type_use"
+    )

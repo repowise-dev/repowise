@@ -53,17 +53,18 @@ _CPP_MACRO_SCAN_EXTS: tuple[str, ...] = (
 )
 
 
-def _stamp_entry(graph: Any, parsed_files: dict, path: str) -> None:
+def _stamp_entry(graph: Any, parsed_files: dict, path: str, *, starts: bool = True) -> None:
     """Stamp an entry on both the graph node and ``FileInfo``.
 
     The node flag feeds dead code, ``FileInfo`` the entry-point list and tour.
     A test file only becomes a reachability root: a runner loads it, but no
-    reader enters the system there.
+    reader enters the system there. Nor does one whose start is empty
+    (*starts* False): a Go library built with ``func main() {}``.
     """
     node = graph.nodes.get(path) if graph is not None else None
     info = getattr(parsed_files.get(path), "file_info", None)
     is_test = bool((node or {}).get("is_test") or getattr(info, "is_test", False))
-    flag = "is_reachability_root" if is_test else "is_entry_point"
+    flag = "is_entry_point" if starts and not is_test else "is_reachability_root"
     if node is not None:
         node[flag] = True
     if info is not None:
@@ -124,7 +125,10 @@ def _warmup_jvm(ctx: ResolverContext) -> None:
     # H2 aliases, MyBatis type handlers, P6Spy).
     entry_fqns.update(resource_class_names(ctx))
 
-    root_paths = {path for fqn in entry_fqns for path in index.files_for_fqn(fqn)}
+    # A nested class (``Outer$Factory``) lives in its outer class's file.
+    root_paths = {
+        path for fqn in entry_fqns for path in index.files_for_fqn(fqn.partition("$")[0])
+    }
     # A bare name is a default-package class, which the index does not key.
     if bare := {n for n in entry_fqns if "." not in n}:
         root_paths.update(_default_package_definers(graph, index, bare))
@@ -581,14 +585,15 @@ def _warmup_go(ctx: ResolverContext) -> None:
     TypeScript warmup does for a ``package.json``'s published files, for the
     per-symbol public API flag (``analysis.public_api``).
     """
-    from .resolvers.go_workspace import exported_go_files, get_or_build_go_index
+    from ..entry_candidacy import go_main_is_empty
+    from .resolvers.go_workspace import _read_text, exported_go_files, get_or_build_go_index
 
     index = get_or_build_go_index(ctx)
     graph = getattr(ctx, "graph", None)
     parsed = getattr(ctx, "parsed_files", None) or {}
     for pkg in index.packages.values():
         for path in pkg.main_files:
-            _stamp_entry(graph, parsed, path)
+            _stamp_entry(graph, parsed, path, starts=not go_main_is_empty(_read_text(ctx, path)))
     if graph is None:
         return
     for path in exported_go_files(index):

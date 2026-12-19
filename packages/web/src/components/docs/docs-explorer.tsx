@@ -62,7 +62,8 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     isLoading: pageLoading,
     mutate: mutateSelectedPage,
   } = useSWR(
-    selectedPageId ? `page:${selectedPageId}` : null,
+    // The key usePage gives the same page, so both read one cache entry.
+    selectedPageId ? `page:${repoId}:${selectedPageId}` : null,
     () => getPageById(selectedPageId!, repoId),
     // No retry: the one expected failure is a ?page= id that no longer exists,
     // and retrying a 404 just delays the empty state.

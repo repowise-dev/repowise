@@ -20,7 +20,7 @@ from .....analysis.health.ranking import sort_metrics_worst_first
 from .....analysis.health.scope import scores_language
 from .....analysis.health.scoring import SCORE_FIELDS
 from .....test_paths import is_test_related_path
-from ....batches import chunked
+from ....batches import chunked, scalars_in
 from ....models import GraphNode, HealthFileMetric, HealthFinding, _new_uuid
 from ..._shared import _BATCH_SIZE, _batch_delete_in
 from .exclude import _filter_excluded_paths, health_exclude_spec
@@ -312,11 +312,8 @@ async def get_health_metrics(
     ``ORDER BY score``.
     """
     q = select(HealthFileMetric).where(HealthFileMetric.repository_id == repository_id)
-    if file_paths is not None:
-        q = q.where(HealthFileMetric.file_path.in_(file_paths))
-    result = await session.execute(q)
     rows = _filter_excluded_paths(
-        list(result.scalars().all()),
+        await scalars_in(session, q, HealthFileMetric.file_path, file_paths),
         await health_exclude_spec(session, repository_id),
     )
     if len(rows) < 2:
