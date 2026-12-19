@@ -30,6 +30,7 @@ vi.mock("@repowise-dev/ui/files", async (importActual) => {
 });
 
 import FileEntityPage from "./page";
+import { HeadingHashScroll } from "@/components/files/heading-hash-scroll";
 
 function makeDetail(overrides: Partial<FileDetailResponse> = {}): FileDetailResponse {
   return {
@@ -56,7 +57,9 @@ async function renderPage(tab?: string, line?: string, path = "src/app.py") {
     params: Promise.resolve({ id: "repo-1", path: path.split("/") }),
     searchParams: Promise.resolve({ ...(tab ? { tab } : {}), ...(line ? { line } : {}) }),
   });
-  return { ...mocks.panelArgs[0]!, ...page.props.children.props };
+  // PageFrame's first child is the host; a Markdown file adds its heading scroller after it.
+  const host = [page.props.children].flat()[0];
+  return { ...mocks.panelArgs[0]!, ...host.props };
 }
 
 describe("file page ?line=N", () => {
@@ -141,6 +144,19 @@ describe("file page Markdown", () => {
       expect(page.refetchTabs).not.toContain("doc");
     },
   );
+
+  it("scrolls to a section's heading only where the file's own Markdown renders", async () => {
+    const children = async (wiki_page: typeof wiki | null) => {
+      mocks.getFileDetail.mockResolvedValue(makeDetail({ file_path: path, wiki_page }));
+      const page = await FileEntityPage({
+        params: Promise.resolve({ id: "repo-1", path: path.split("/") }),
+        searchParams: Promise.resolve({}),
+      });
+      return [page.props.children].flat().filter(Boolean);
+    };
+    expect((await children(null)).map((c) => c.type)).toContain(HeadingHashScroll);
+    expect((await children(wiki)).map((c) => c.type)).not.toContain(HeadingHashScroll);
+  });
 
   it.each(["src/app.py", "README.mdx", "README.md.bak", "report.pdf"])(
     "ignores the language field for %s",

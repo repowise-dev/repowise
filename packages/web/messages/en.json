@@ -63,6 +63,7 @@
       "repositories": "Repositories",
       "files": "Files",
       "pages": "Pages",
+      "documentSection": "Document section",
       "askGroup": "Ask",
       "askWithQuery": "Ask repowise: “{query}”",
       "askEmpty": "Ask repowise…",
