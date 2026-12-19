@@ -769,14 +769,20 @@ def _currency_inputs(conn: sqlite3.Connection) -> str:
     """The columns :func:`effective_currency` reads, as a ``SELECT`` fragment over ``d``.
 
     The stored currency is the latest acceptance row that is not a pin mark,
-    the row ``authority.decision_currencies`` reads. Each column is probed for
-    the reason :func:`_kind_column` gives; one an older store lacks reads NULL.
+    the row ``authority.decision_currencies`` reads. Spelled in SQL because
+    this path opens the store with stdlib sqlite3 and cannot load the ORM that
+    function runs on; the marks come from the same ``MARK_ACTIONS``. Each
+    column is probed for the reason :func:`_kind_column` gives; one an older
+    store lacks reads NULL.
     """
+    from repowise.core.analysis.decisions.lifecycle import MARK_ACTIONS
+
     stored = "NULL"
     if {"currency", "seq", "action"} <= _table_columns(conn, "decision_acceptances"):
+        marks = ", ".join(f"'{m}'" for m in sorted(MARK_ACTIONS))
         stored = (
             "(SELECT a.currency FROM decision_acceptances a WHERE a.decision_id = d.id "
-            "AND a.action NOT IN ('pinned', 'unpinned') ORDER BY a.seq DESC LIMIT 1)"
+            f"AND a.action NOT IN ({marks}) ORDER BY a.seq DESC LIMIT 1)"
         )
     have = _table_columns(conn, "decision_records")
     return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in _CURRENCY_COLUMNS)])

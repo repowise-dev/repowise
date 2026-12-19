@@ -665,6 +665,50 @@ async def test_an_agreement_alone_is_in_force_but_not_listed(session, repo, tmp_
     assert in_force == len(ids) == 1
 
 
+async def test_agreements_never_crowd_a_named_decision_out_of_the_window(
+    session, repo, tmp_path, pin_everything
+):
+    from repowise.core.persistence.crud.authority import accept_decision
+
+    records = [
+        DecisionRecord(
+            repository_id=repo.id,
+            title=f"Agreement {i}",
+            status="active",
+            kind=AGREEMENT_KIND,
+            decision=f"agreement {i}",
+            rationale="the team agreed",
+            source="session",
+            affected_files_json="[]",
+            evidence_file=f"agreement-{i}",
+            staleness_score=0.0,
+        )
+        for i in range(fetcher_mod._MAX_PINNED_DECISIONS * 3)
+    ]
+    records.append(
+        DecisionRecord(
+            repository_id=repo.id,
+            title="Keep the store local",
+            status="active",
+            decision="the store is a local SQLite file",
+            rationale="no network on the hook path",
+            source="cli",
+            affected_files_json='["src/store.py"]',
+            evidence_file="control",
+            staleness_score=0.4,  # ordered after every agreement by staleness alone
+        )
+    )
+    session.add_all(records)
+    await session.flush()
+    for rec in records:
+        await accept_decision(session, rec, accepter="tester")
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert [d.title for d in data.decisions] == ["Keep the store local"]
+
+
 async def test_fetch_avg_confidence(session, repo, tmp_path):
     await _add_page(session, repo.id, "file_page:src/a.py", "file_page", "src/a.py", "content")
     # Update confidence manually

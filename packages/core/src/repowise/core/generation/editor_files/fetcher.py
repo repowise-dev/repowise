@@ -434,9 +434,11 @@ class EditorFileDataFetcher:
         accepted = (
             select(DecisionRecord)
             .where(DecisionRecord.repository_id == self._repo_id, accepted_predicate())
-            # Pinned first, so the window below always holds them.
+            # Pinned first, so the window below always holds them, and named
+            # decisions before agreements, so agreements never crowd them out.
             .order_by(
                 DecisionRecord.id.in_(pinned_ids).desc(),
+                (func.coalesce(DecisionRecord.kind, "") == AGREEMENT_KIND).asc(),
                 DecisionRecord.staleness_score.asc(),
                 DecisionRecord.id,
             )
