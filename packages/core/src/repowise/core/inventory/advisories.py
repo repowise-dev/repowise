@@ -652,7 +652,11 @@ def merge_mentions(mentions: Sequence[PackageMention]) -> tuple[PackageAdvisorie
 
 
 def _verdict(
-    advisory: Advisory, ecosystem: str | None, source_versions: Sequence[str], declared: Sequence[dict]
+    advisory: Advisory,
+    ecosystem: str | None,
+    name: str,
+    source_versions: Sequence[str],
+    declared: Sequence[dict],
 ) -> tuple[bool | None, str | None, str]:
     """``(affected, version, basis)`` for one advisory on one package.
 
@@ -669,7 +673,7 @@ def _verdict(
     verdicts: list[tuple[bool | None, str | None]] = []
     for d in declared:
         eco = ecosystem or str(d["package_key"]).split(":", 1)[0]
-        pinned = exact_version(eco, d["version"], d.get("declared_in"))
+        pinned = exact_version(eco, d["version"], d.get("declared_in"), package=name)
         verdicts.append((advisory.affects(eco, pinned) if pinned else None, pinned))
     for state in (True, None):
         hit = next((v for v in verdicts if v[0] is state), None)
@@ -719,7 +723,7 @@ async def join_usage(
     from repowise.core.inventory.usage import load_usage_index, package_usages
 
     index = await load_usage_index(session, repository_id)
-    declared = sorted({(d.ecosystem, d.name) for d in index.declarations})
+    declared = sorted({(d.ecosystem, d.package or d.name) for d in index.declarations})
     document = advisory_sources.get(source).read(location, packages=declared)
     packages = merge_mentions(document.mentions)
     # An empty document says nothing: it leaves the stored one in place.
@@ -731,8 +735,9 @@ async def join_usage(
             session, repository_id, packages,
             format=document.format, sha256=document.sha256, source=location,
         )
+    queries = [(p.name, p.ecosystem) for p in packages]
     docs = await package_usages(
-        session, repository_id, repo_root, [(p.name, p.ecosystem) for p in packages], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     matched: list[dict[str, Any]] = []
     not_found: list[dict[str, Any]] = []
@@ -742,7 +747,9 @@ async def join_usage(
             row["direct"] = pkg.direct
         advisories, clear = [], []
         for a in pkg.advisories:
-            affected, version, basis = _verdict(a, pkg.ecosystem, pkg.versions, doc["declared"])
+            affected, version, basis = _verdict(
+                a, pkg.ecosystem, pkg.name, pkg.versions, doc["declared"]
+            )
             if affected is False:
                 clear.append({"id": a.id, "version": version})
             else:

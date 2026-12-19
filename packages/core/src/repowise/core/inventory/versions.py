@@ -243,6 +243,16 @@ _BARE = re.compile(r"^\s*([^\s,\[\]()*]+)\s*$")
 _POM = "pom.xml"
 
 
+def _npm_alias_spec(spec: str, package: str | None) -> str:
+    """*spec* with an alias's ``npm:<package>@`` dropped; empty for an alias of another package."""
+    if not spec.startswith("npm:"):
+        return spec
+    aliased, _, rest = spec[4:].rpartition("@")
+    if not aliased or package is None or aliased.casefold() != package.casefold():
+        return ""
+    return rest
+
+
 def _declaration_pins(ecosystem: str, manifest: str | None) -> bool:
     """Whether a version declared in *manifest* is the version the build resolves.
 
@@ -259,7 +269,10 @@ def _declaration_pins(ecosystem: str, manifest: str | None) -> bool:
 
 
 def exact_version(
-    ecosystem: str | None, spec: str | None, manifest: str | None = None
+    ecosystem: str | None,
+    spec: str | None,
+    manifest: str | None = None,
+    package: str | None = None,
 ) -> str | None:
     """The one version a declared *spec* pins, or ``None`` for a range or an unknown form.
 
@@ -267,14 +280,15 @@ def exact_version(
     bare ``1.2.3`` means ``^1.2.3``), and ``[1.2.3]`` or a bare ``1.2.3`` in a
     NuGet project or a ``pom.xml`` (*manifest*, the declaring file). A go.mod
     ``require`` and a Gradle version are minimums that the build may raise, so
-    they pin nothing here.
+    they pin nothing here. An npm alias (``npm:pg@1.2.3``) pins its registry
+    package only: ``None`` unless that is *package*.
     """
     if not spec or not isinstance(spec, str):
         return None
     if ecosystem == "pypi":
         m = _PYPI_EXACT.match(spec)
     elif ecosystem == "npm":
-        m = _NPM_EXACT.match(spec)
+        m = _NPM_EXACT.match(_npm_alias_spec(spec, package))
     elif ecosystem == "cargo":
         m = _CARGO_EXACT.match(spec)
     elif ecosystem in ("maven", "nuget"):

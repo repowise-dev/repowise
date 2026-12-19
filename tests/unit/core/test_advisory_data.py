@@ -115,6 +115,12 @@ def test_exact_version(eco, spec, want):
     assert exact_version(eco, spec) == want
 
 
+def test_an_npm_alias_pins_its_registry_package_only():
+    assert exact_version("npm", "npm:@sentry/node@8.0.0", package="@sentry/node") == "8.0.0"
+    assert exact_version("npm", "npm:pg-native@3.0.0", package="pg") is None
+    assert exact_version("npm", "npm:pg@^8.11.0", package="pg") is None
+
+
 def test_a_bare_maven_version_pins_only_in_a_pom():
     # Maven uses the nearest declaration; Gradle (recorded as maven) takes the
     # highest version any path asks for, so its bare version is a minimum.
@@ -397,6 +403,48 @@ async def test_raw_records_are_evaluated_against_exact_pins(session, tmp_path): 
     assert yaml["advisories"][0]["affected"] is True
     assert yaml["advisories"][0]["version"] == "6.0.1" and yaml["advisories"][0]["fix"] == "6.0.2"
     assert yaml["not_affected"] == [{"id": "YAML-OLD", "version": "6.0"}]
+
+
+async def test_an_alias_pin_counts_as_a_pin_of_its_registry_package(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="pg", ecosystem="npm",
+                       version="8.11.0", declared_in="package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+    ])  # fmt: skip
+    await session.commit()
+    old = {
+        "id": "PG-OLD",
+        "affected": [{"package": {"ecosystem": "npm", "name": "pg"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "8.0.0"}]}]}],
+    }  # fmt: skip
+    result = await join_usage(session, REPO, tmp_path, _write(tmp_path, [old]))
+    (pg,) = [r for r in result["matched"] if r["name"] == "pg"]
+    assert "advisories" not in pg
+    assert pg["not_affected"] == [{"id": "PG-OLD", "version": "8.11.0"}]
+
+
+async def test_an_alias_is_not_judged_by_its_manifest_key(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", ecosystem="npm",
+                       version="1.0.0", declared_in="tools/package.json"),
+    ])  # fmt: skip
+    await session.commit()
+    new = {
+        "id": "DB-NEW",
+        "affected": [{"package": {"ecosystem": "npm", "name": "db"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "2.0.0"}]}]}],
+    }  # fmt: skip
+    result = await join_usage(session, REPO, tmp_path, _write(tmp_path, [new]))
+    (db,) = result["matched"]
+    assert "advisories" not in db
+    assert db["not_affected"] == [{"id": "DB-NEW", "version": "1.0.0"}]
 
 
 async def test_maven_and_nuget_pins_are_evaluated(session, tmp_path):  # noqa: F811

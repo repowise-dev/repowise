@@ -384,17 +384,20 @@ async def _join(
 
     pkgs = [p for p in stored.packages if p.advisories]
     index = await load_usage_index(session, repository_id)
+    queries = [(p.name, p.ecosystem) for p in pkgs]
     docs = await package_usages(
-        session, repository_id, repo_root, [(p.name, p.ecosystem) for p in pkgs], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     joined: list[_Package] = []
     for pkg, doc in zip(pkgs, docs, strict=True):
-        decls, mapped = index.match(pkg.name, pkg.ecosystem)
+        decls, mapped = index.match(pkg.name, pkg.ecosystem, registry=True)
         ecosystem = _ecosystem(pkg, decls)
         verdicts = tuple(
             (a, affected, version)
             for a in pkg.advisories
-            for affected, version, _basis in [_verdict(a, ecosystem, pkg.versions, doc["declared"])]
+            for affected, version, _basis in [
+                _verdict(a, ecosystem, pkg.name, pkg.versions, doc["declared"])
+            ]
             if affected is not False
         )
         if verdicts:
