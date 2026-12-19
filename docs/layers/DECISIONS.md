@@ -316,8 +316,9 @@ Agents get decisions at the moment they matter, with near-zero fixed cost per se
 | `get_why(query="why is caching split?", targets=[...])` | Ranked decision search, optionally anchored to paths |
 | `get_why(query=..., repo="all")` | The same search across every workspace repo |
 
-When no decision covers a path, `get_why` falls back to git history for that
-file, then to a rationale comment in the source. With `mode: off` it answers
+When no decision covers a path, `get_why` answers with its rules lane empty;
+`include=["history"]` adds the git history for that file and any rationale
+comment in the source. With `mode: off` it answers
 only that decisions are off. Full parameters:
 [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_why).
 

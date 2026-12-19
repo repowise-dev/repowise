@@ -282,20 +282,34 @@ async def _hydrate_response_decision_evidence(
         await _attach_response_decision_evidence(session, result, records)
 
 
+async def authority_by_id(session: Any, repository_id: str) -> dict[str, str]:
+    """``{id: "accepted" | "withdrawn"}`` for every decision ever accepted.
+
+    ``accepted`` is what still binds (``governing_only``); ``withdrawn`` was
+    accepted once and has since left force. A candidate is absent, so
+    :func:`~.projection._authority_of` labels it by default.
+    """
+    governing = await accepted_decision_ids(session, repository_id, governing_only=True)
+    ever = await accepted_decision_ids(session, repository_id)
+    return {did: "accepted" if did in governing else "withdrawn" for did in ever}
+
+
+def in_force(authority: dict[str, str]) -> set[str]:
+    """The ids of *authority* that still bind."""
+    return {did for did, label in authority.items() if label == "accepted"}
+
+
 async def _load_corpus(repo: str | None, targets: list[str] | None) -> tuple:
-    """Repo context, corpus, git metadata for targets, and the acceptance set.
+    """Repo context, corpus, git metadata for targets, and each record's authority.
 
     The prologue both target-aware modes open with, so both answer from the
-    same filtered corpus.
+    same filtered corpus. The authority map is :func:`authority_by_id`.
     """
     ctx = await _resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         all_decisions = await _decision_corpus(session, repository.id, _get_exclude_spec(ctx.path))
-        # ``governing_only``: what still binds, not what was ever accepted.
-        accepted = await accepted_decision_ids(
-            session, repository.id, governing_only=True
-        )
+        authority = await authority_by_id(session, repository.id)
         # Load git metadata for targets (for origin context in results)
         target_git = await _load_target_git(session, repository.id, targets)
-    return ctx, repository, all_decisions, target_git, accepted
+    return ctx, repository, all_decisions, target_git, authority
