@@ -281,7 +281,14 @@ def packages_vulns(min_tier: str | None, fail_on: str, repo: str | None, fmt: st
     if fmt == "json":
         emit_json({"advisories": [r.as_dict() for r in rows], "fail_on": fail_on, "failed": failing})
     elif fmt == "sarif":
-        emit_json(_vulns_sarif(rows))
+        doc, skipped = _vulns_sarif(rows)
+        emit_json(doc)
+        if skipped:
+            click.echo(
+                f"Note: omitted {skipped} advisory(ies) without an import site from SARIF; "
+                "use --format json to list them.",
+                err=True,
+            )
     else:
         _print_vulns(rows, hidden=total - len(rows))
     if failing:
@@ -325,17 +332,19 @@ def _print_vulns(rows: list[Any], hidden: int = 0) -> None:
 _SARIF_LEVEL = {"package_called": "warning"}
 
 
-def _vulns_sarif(rows: list[Any]) -> dict[str, Any]:
+def _vulns_sarif(rows: list[Any]) -> tuple[dict[str, Any], int]:
     """One result per advisory with an evidence site, located at its first site."""
     from repowise.cli import __version__
     from repowise.core.ci import sarif
 
     rules: dict[str, dict] = {}
     results = []
+    skipped = 0
     for r in rows:
         if not r.shown_sites:
             # Code scanning needs a location; an advisory without one is in
             # the text and JSON output.
+            skipped += 1
             continue
         tier = r.shown_tier
         rule_id = f"advisory/{tier}"
@@ -362,7 +371,8 @@ def _vulns_sarif(rows: list[Any]) -> dict[str, Any]:
                 {"tier": tier, "severity": r.advisory.severity},
             )
         )
-    return sarif.run("repowise", __version__, list(rules.values()), results)
+    props = {"omittedWithoutSite": skipped} if skipped else None
+    return sarif.run("repowise", __version__, list(rules.values()), results, properties=props), skipped
 
 
 @packages_group.command("check")

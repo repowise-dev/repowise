@@ -37,7 +37,7 @@ What each tier rests on:
 - **Placeholder versions:** a version a scanner copied from a template (`@project.version@`, `${spring.version}`) counts as no version, so its advisories stay undecided unless a manifest pins the package.
 - **No discounting:** Repowise never says a vulnerable package is unused or test-only, and makes no claim about which function inside a package an advisory affects.
 
-`--fail-on TIER` (default `package_called`) exits 1 when an advisory sits at that tier or stronger, for CI (`imported` also counts `unknown`). It exits 2 when nothing was checked: no document was imported, or the imported one only lists packages. `--format sarif` writes one result per advisory at its first site, for code scanning.
+`--fail-on TIER` (default `package_called`) exits 1 when an advisory sits at that tier or stronger, for CI (`imported` also counts `unknown`). It exits 2 when nothing was checked: no document was imported, or the imported one only lists packages. `--format sarif` writes one result per advisory at its first site, for code scanning; advisories without an import site are omitted (reported on stderr and in the run's `omittedWithoutSite` property).
 
 `repowise packages check pypi:requests@2.31.0` answers from the stored document before a package is added: `has_advisories` (with the fix above that version), `ok` (the document names the package and no advisory covers the version), or `unknown_no_source` (no document, one that only lists packages, or one that does not name the package). Repowise does not look the package up anywhere, but an `advisory-source` plugin can supply a feed.
 
