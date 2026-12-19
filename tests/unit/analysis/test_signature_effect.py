@@ -359,6 +359,8 @@ def test_go_result_types_still_count_once_names_are_dropped():
         "function F() -> (chan int, error)", "function F() -> (chan string, error)", "go"
     )
     assert unnamed.effect == EFFECT_BREAKING
+    generic = _effect("function F() -> (Foo [int])", "function F() -> (Bar [int])", "go")
+    assert generic.effect != EFFECT_NONE
 
 
 def test_go_parameter_renames_are_compatible():

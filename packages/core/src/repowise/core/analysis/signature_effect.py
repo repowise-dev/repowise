@@ -343,6 +343,9 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
 
 # Go keywords that open a type, so ``chan int`` in a result list is a type, not ``name Type``.
 _GO_TYPE_KEYWORDS = frozenset({"chan", "func", "map", "struct", "interface"})
+# ``Foo [int]`` is a generic instance, not ``Foo`` of a type ``[int]``: an
+# array or slice type goes on past its brackets.
+_GO_BARE_BRACKETS = re.compile(r"^\[[^\]]*\]$")
 
 
 def _go_result_types(returns: str, lang: str | None) -> str:
@@ -362,7 +365,11 @@ def _go_result_types(returns: str, lang: str | None) -> str:
     # Go names every result or none. ``(chan int, error)`` parses as a name
     # ``chan`` with no type left for ``error``; read that as the unnamed form.
     named = all(
-        r.kind == "param" and r.type and r.name.isidentifier() and r.name not in _GO_TYPE_KEYWORDS
+        r.kind == "param"
+        and r.type
+        and r.name.isidentifier()
+        and r.name not in _GO_TYPE_KEYWORDS
+        and not _GO_BARE_BRACKETS.match(r.type)
         for r in results
     )
     types = [r.type for r in results] if named else raw
