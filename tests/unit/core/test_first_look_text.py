@@ -375,6 +375,11 @@ def test_a_functions_importers_are_its_files() -> None:
     assert "import it" not in text
 
 
+def test_a_low_scoring_file_calls_nloc_code_lines_not_lines() -> None:
+    text = item_text(_item("health", "lowest_health_file", "src/big.py"))
+    assert "over 300 code lines" in text
+
+
 def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
     text = item_text(_item("health", "lowest_health_file", "src/big.py"))
     assert "`repowise health --file src/big.py`" in text
