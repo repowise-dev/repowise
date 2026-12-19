@@ -11,21 +11,21 @@ resolve is left out, so the name stays a ``${endpoints.cartsUrl}`` base token.
 A member that is one read of the environment (``billingUrl: process.env.BILLING_URL``)
 settles to ``${process.env.BILLING_URL}``, so the call is placed by the variable.
 
-Ceilings, stated rather than guessed at. Such a member is refused where its module may give
-it another value: the module assigns to ``process.env`` or names it as a parameter (also as a
-default, ``f(a = process.env.X) {``); it names ``exports`` again; ``module.exports = {`` is
-in a block, after a control header or in an expression; a later entry sets the key, a parent
-of it, or may set any key (a spread, a shorthand, a method, a getter, a computed key, a
-comment that holds a comma); or another ``module.exports`` module of its folder (``config/``
-for ``config/index.js``) gives the key or a parent of it another value, or holds such an
-entry: one file per environment, which a build picks. Not seen, so the member takes the
-variable: a module that a build puts in its place from another folder, a module of its folder
-that sets its exports in another form (``export default``, ``exports.k =``,
-``module.exports = require(...)``), and a write to the environment through an alias of
-``process.env``, a destructured ``env``, ``||=``, ``??=``, ``&&=``, ``delete``,
-``Object.defineProperty`` or ``Reflect.set``. A fallback or a TypeScript assertion
-(``as string``, ``!``) around the read gives no member; a template around it is a string
-member like any other.
+Ceilings, stated rather than guessed at. Such a member is refused where its module may give it
+another value: the module assigns to ``process.env`` or names it as a parameter (also as a
+default, ``f(a = process.env.X) {``), or names ``process['env']``; it names ``exports`` again;
+``module.exports = {`` is in a block, after a control header or in an expression; a later entry
+sets the key, a parent of it, or may set any key (a spread, a shorthand, a method, a getter, a
+computed key, a comment that holds a comma); or another ``module.exports`` module of its folder
+(``config/`` for ``config/index.js``) gives the key or a parent of it another value, or holds
+such an entry: one file per environment, which a build picks. Not seen, so the member takes the
+variable: a module that a build puts in its place from another folder, or from its folder
+without the key, a module of its folder that sets its exports in another form
+(``export default``, ``exports.k =``, ``module.exports = require(...)``), and a write to the
+environment through an alias of ``process.env``, a destructured ``env``, ``||=``, ``??=``,
+``&&=``, ``delete``, ``Object.defineProperty`` or ``Reflect.set``. A fallback or a TypeScript
+assertion (``as string``, ``!``) around the read gives no member; a template around it is a
+string member like any other.
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ _ANY = "commonjs-exports"
 _EXPORTS_RE = re.compile(r"module\.exports\s*=\s*\{")
 _EXPORTS_WORD_RE = re.compile(r"(?<![\w$])exports(?![\w$])")
 _EXPORTS_NAMED_RE = re.compile(r"""\bmodule\s*[\[,]\s*(['"`])exports\1""")
+_PROCESS_ENV_NAMED_RE = re.compile(r"""\bprocess\s*\[\s*(['"`])env\1""")
 _HEADER_OPEN_RE = re.compile(r"(?<![\w$.])(?:if|for(?:\s+await)?|while|with)\s*\(")
 # The end of the code before a statement that a control header or an expression holds.
 _HELD_RE = re.compile(r"(?:\b(?:if|else|do|while|for|with)\b[^;{}]*|=>|[=?:&|,(])$")
@@ -87,6 +88,7 @@ def _sole_exports(ctx: ScanContext, at: int) -> bool:
         or _block_end(code, at, len(code)) < len(code)
         or len(_EXPORTS_WORD_RE.findall(code)) > 1
         or _EXPORTS_NAMED_RE.search(ctx._mask() or "")
+        or _PROCESS_ENV_NAMED_RE.search(ctx._mask() or "")
         or _js_rebinding_re("process.env").search(code)
     )
 

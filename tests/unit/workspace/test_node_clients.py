@@ -375,6 +375,7 @@ class TestRequestSuperagentNeedleAndHttp:
             # Each form below may give the member another value: the token stays its name.
             ({"cfg.js": _OF(_E + " || '/x'")}, "api", "api"),
             ({"cfg.js": _ENV + "process.env.BILLING = '/x';"}, "api", "api"),
+            ({"cfg.js": _ENV + "process['env'].BILLING = '/x';"}, "api", "api"),
             ({"cfg.js": _ENV + "const s = module.exports;\ns.api = '/x';"}, "api", "api"),
             ({"cfg.js": "if (dev) {\n" + _ENV + "// don't\n}\n"}, "api", "api"),
             ({"cfg.js": "if (dev)\n  " + _ENV}, "api", "api"),
