@@ -35,8 +35,10 @@ Installing it is the opt-in. To leave some files out, exclude them
 
 **PDF.** Each page's text goes under `## Page N`, so each page is its own
 section. A page with no text (a blank page, or a scanned page with no text
-layer) is left out, and so is a page that cannot be read, with a warning. Reading stops after the first 500 pages, and the text ends
-with a line saying how many were read (`Read the first 500 of 812 pages.`).
+layer) is left out, and so is a page that cannot be read, with a warning.
+Reading stops after the first 500 pages, and the text ends with a
+`## Pages not read` section saying how many were read
+(`Read the first 500 of 812 pages.`).
 
 **Word (`.docx`).** Paragraphs and tables in document order. A paragraph styled
 `Heading 1` to `Heading 6` becomes a Markdown heading of that level (`Heading

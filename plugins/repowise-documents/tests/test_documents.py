@@ -126,6 +126,17 @@ def test_a_merged_docx_cell_is_read_once() -> None:
     assert text == "wide | narrow"
 
 
+def test_a_vertically_merged_docx_cell_is_read_once() -> None:
+    def build(document) -> None:
+        table = document.add_table(rows=3, cols=2)
+        table.cell(0, 0).merge(table.cell(1, 0)).text = "tall"
+        for (r, c), value in {(0, 1): "a", (1, 1): "b", (2, 0): "c", (2, 1): "d"}.items():
+            table.cell(r, c).text = value
+
+    text = DocumentsExtractor().extract(Path("t.docx"), _docx(build))
+    assert text == "tall | a\nb\nc | d"
+
+
 def test_pdf_pages_become_sections() -> None:
     data = _pdf(["# apt install foo", "```", FILLER], ["Page two text.", FILLER])
 
@@ -169,7 +180,7 @@ def test_output_stops_at_the_page_cap(monkeypatch) -> None:
 
     text = DocumentsExtractor().extract(Path("spec.pdf"), data)
 
-    assert text == "## Page 1\n\nfirst page\n\nRead the first 1 of 3 pages."
+    assert text == "## Page 1\n\nfirst page\n\n## Pages not read\n\nRead the first 1 of 3 pages."
 
 
 def test_unreadable_files_give_an_empty_document(caplog) -> None:

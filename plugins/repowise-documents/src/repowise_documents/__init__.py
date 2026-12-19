@@ -5,8 +5,8 @@ It turns a ``.pdf`` or ``.docx`` file into Markdown, which repowise splits into
 one searchable section per page or heading (``docs/spec.pdf#page-2``):
 
 * a PDF gives each page's text under ``## Page N``. A page with no text is left
-  out, and reading stops at :data:`MAX_PDF_PAGES` with a line saying how many
-  pages were read, so the same bytes always give the same text;
+  out, and reading stops at :data:`MAX_PDF_PAGES` with a ``## Pages not read``
+  section saying how many were read, so the same bytes always give the same text;
 * a Word document gives its paragraphs and tables in document order, and a
   ``Heading N`` paragraph becomes a Markdown heading of level N.
 
@@ -72,7 +72,8 @@ def _pdf_markdown(data: bytes, reader_type: Callable[..., Any], path: Path) -> s
         if text:
             blocks.append(f"## Page {number}\n\n{text}")
     if read < total:
-        blocks.append(f"Read the first {read} of {total} pages.")
+        # Its own section, so the notice is never cited as the last page's text.
+        blocks.append(f"## Pages not read\n\nRead the first {read} of {total} pages.")
     return "\n\n".join(blocks)
 
 
@@ -95,13 +96,15 @@ def _paragraph_block(paragraph: Any) -> str:
 
 def _table_rows(table: Any) -> Iterator[str]:
     """One line per row, its cells joined by `` | ``; a merged cell is read once."""
+    # A merged cell comes back once per grid column and row it spans. The set
+    # holds the cell elements themselves, so none is freed and its id reused.
+    seen: set[Any] = set()
     for row in table.rows:
-        cells, seen = [], set()
+        cells = []
         for cell in row.cells:
-            # A merged cell is returned once per grid column it spans.
-            if id(cell._tc) in seen:
+            if cell._tc in seen:
                 continue
-            seen.add(id(cell._tc))
+            seen.add(cell._tc)
             cells.append(" ".join(cell.text.split()))
         if any(cells):
             yield " | ".join(cells)
