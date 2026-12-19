@@ -1,4 +1,4 @@
-"""Heading-based document sectioning and full-text index synchronization."""
+"""Document sectioning and full-text index synchronization for documents and Markdown."""
 
 from __future__ import annotations
 
@@ -104,9 +104,11 @@ def _listing_after(line: str, previous: str, listing: str) -> str:
         return "" if line == listing else listing
     if not _ASCIIDOC_LISTING_RE.fullmatch(line):
         return ""
-    # A dashed underline below a title, as in man-page sources, is not a
-    # listing opener. A block attribute or title can precede a real opener.
-    underlined_title = line.startswith("-") and previous and not previous.startswith(("[", "."))
+    underlined_title = (
+        line.startswith("-")
+        and len(line) == len(previous)
+        and not previous.startswith(("[", ".", "="))
+    )
     return "" if underlined_title else line
 
 
@@ -181,7 +183,6 @@ def _can_merge_into_parent(
     has_subsections = idx + 1 < len(raw_sections) and raw_sections[idx + 1]["level"] > sec["level"]
     if has_subsections:
         return None
-    # A nested section always starts with the heading recognized by the parser.
     substantive = "\n".join(sec["lines"][1:]).strip()
     if len(substantive) >= _TINY_SECTION_CHARS:
         return None
@@ -351,13 +352,6 @@ def split_document_into_sections(
     *,
     is_extracted: bool = False,
 ) -> list[DocumentSection]:
-    """Split a document into heading-based sections.
-
-    Size bounds:
-    - Long sections over :data:`_MAX_SECTION_CHARS` are split on paragraph breaks.
-    - Tiny leaf sections under :data:`_TINY_SECTION_CHARS` are merged into their parent.
-    - Plain-text files retain start/end lines; extracted files have no source lines.
-    """
     lines = markdown.splitlines()
     if not lines:
         return []
@@ -368,7 +362,6 @@ def split_document_into_sections(
 
 
 def is_document_file(path: Path | str, file_info: Any | None = None) -> bool:
-    """Whether *path* can supply searchable document sections."""
     if _is_asciidoc(path):
         return True
     p_str = str(path).lower()

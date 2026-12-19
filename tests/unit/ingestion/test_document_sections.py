@@ -744,6 +744,24 @@ def test_asciidoc_underlined_manpage_title_keeps_following_sections():
     ]
 
 
+@pytest.mark.parametrize(
+    ("preceding", "slugs"),
+    [
+        ("== Install", ["billing", "refunds", "install", "returns"]),
+        ("== X", ["billing", "refunds", "x", "returns"]),
+        ("A paragraph introducing the example.", ["billing", "refunds", "returns"]),
+    ],
+)
+def test_asciidoc_listing_can_immediately_follow_text(preceding, slugs):
+    doc = _ASCIIDOC + (
+        f"{preceding}\n----\n== Example\nThis line belongs to the listing body.\n----\n\n"
+        "== Returns\n\nThis section follows the listing and must still be indexed.\n"
+    )
+    sections = split_document_into_sections("billing.adoc", doc)
+    assert [section.slug for section in sections] == slugs
+    assert "== Example" in sections[-2].content
+
+
 def test_markdown_horizontal_rule_does_not_start_listing():
     doc = (
         "# Guide\n\nThis guide has enough text to form a section of its own.\n\n----\n\n"
