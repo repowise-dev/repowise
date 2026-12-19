@@ -114,7 +114,8 @@ async def test_a_pageless_test_file_ranks_below_its_source(pageless_mcp, monkeyp
     _keyless(monkeypatch)
     files = (await get_answer("exec command highlighting"))["candidate_files"]
     test_file = "src/config/exec-command-highlighting.test.ts"
-    assert files.index(_TS_TARGET) < files.index(test_file)
+    # Below its source, or out of the shortlist altogether.
+    assert test_file not in files or files.index(_TS_TARGET) < files.index(test_file)
 
 
 def _pages_only(monkeypatch) -> None:

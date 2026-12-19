@@ -21,19 +21,21 @@ rank, never baked into the stored index: only production files are returned.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import math
 import re
 from array import array
 from collections import Counter
 from typing import Any, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 from repowise.server.mcp_server._graph_files import graph_file_paths, per_index
-from repowise.server.mcp_server._helpers import _get_repo
+from repowise.server.mcp_server._helpers import _get_exclude_spec, _get_repo, is_excluded
+from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._page_paths import in_scope
 from repowise.server.mcp_server._prose_symbols import _file_pages, _fold, _pageless_row
@@ -45,6 +47,8 @@ _B = 0.75
 
 # Per symbol: a signature's first words name its parameters and types; a long
 # one is mostly repetition. A docstring's head says what the symbol is for.
+# Words are ASCII letters and digits, as in the other name legs: a name in
+# another script adds no words (ceiling: a Unicode-aware split on both sides).
 _SIGNATURE_WORDS = 30
 _DOCSTRING_CHARS = 400
 
@@ -54,8 +58,22 @@ _NAME_WEIGHT = 2
 
 # Files scored before the origin filter. The corpus keeps every indexed file so
 # the stored index never depends on health rows; tests share production's
-# words, so the window leaves room for them to be dropped.
-_ORIGIN_WINDOW = 60
+# words (often several test files per source file), so the window leaves room
+# for them to be dropped. One origin query reads up to 400 paths.
+_ORIGIN_WINDOW = 200
+
+# Question words scored, rarest first.
+_MAX_QUESTION_WORDS = 16
+
+# A signature longer than this is a parameter list the word cap cuts anyway.
+_SIGNATURE_CHARS = 300
+
+# Graph nodes that name a framework or package (``framework:nextjs``), not a file.
+_SYNTHETIC = re.compile(r"^[\w.-]+:")
+
+# repo_id -> (index state key, build task) for a build whose caller timed out
+# before it finished; the next question takes it over.
+_BUILDS: dict[str, tuple[str, asyncio.Future]] = {}
 
 _SPLIT = re.compile(r"[^A-Za-z0-9]+")
 
@@ -144,44 +162,54 @@ def rank_name_documents(
     index: _NameDocIndex, question: str, limit: int, scope: str | None = None
 ) -> list[tuple[str, float]]:
     """The *limit* best ``(path, score)`` pairs for *question*, best first."""
+    # The rarest words decide the ranking; a pasted stack trace's hundredth
+    # common word only costs a scan of its long posting list.
+    words = sorted(
+        (w for w in question_words(question) if w in index.postings),
+        key=lambda w: (-index.idf[w], w),
+    )[:_MAX_QUESTION_WORDS]
     scores: dict[int, float] = {}
-    for word in question_words(question):
-        posting = index.postings.get(word)
-        if posting is None:
-            continue
+    for word in words:
         idf = index.idf[word]
-        for i, weight in zip(*posting, strict=True):
+        for i, weight in zip(*index.postings[word], strict=True):
             scores[i] = scores.get(i, 0.0) + idf * weight
-    ranked = sorted(scores.items(), key=lambda item: (-item[1], index.paths[item[0]]))
-    out = []
-    for i, score in ranked:
-        path = index.paths[i]
-        if scope and not in_scope(path, scope):
-            continue
-        out.append((path, score))
-        if len(out) >= limit:
-            break
-    return out
+    if scope:
+        scores = {i: v for i, v in scores.items() if in_scope(index.paths[i], scope)}
+    best = heapq.nsmallest(limit, scores.items(), key=lambda item: (-item[1], index.paths[item[0]]))
+    return [(index.paths[i], score) for i, score in best]
 
 
 async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
     # Read before ``per_index`` takes its lock, since that lock is not reentrant.
-    paths = await graph_file_paths(session, repo_id)
+    key = index_state_key(await _get_repo(session))
+    paths = [p for p in await graph_file_paths(session, repo_id) if not _SYNTHETIC.match(p)]
 
     async def build() -> _NameDocIndex:
-        res = await session.execute(
-            select(
-                WikiSymbol.file_path,
-                WikiSymbol.name,
-                WikiSymbol.parent_name,
-                WikiSymbol.signature,
-                WikiSymbol.docstring,
-            ).where(WikiSymbol.repository_id == repo_id)
-        )
-        rows = [tuple(r) for r in res.all()]
-        known = set(paths) | {r[0] for r in rows if r[0]}
-        # About 3 s on a 120k-symbol index: off the loop, so other calls go on.
-        return await asyncio.to_thread(build_name_index, sorted(known), rows)
+        loop = asyncio.get_running_loop()
+        running = _BUILDS.get(repo_id)
+        if running is None or running[0] != key or running[1].get_loop() is not loop:
+            # Only the heads the documents keep are read: a docstring's tail
+            # would sit in memory for the whole build.
+            res = await session.execute(
+                select(
+                    WikiSymbol.file_path,
+                    WikiSymbol.name,
+                    WikiSymbol.parent_name,
+                    func.substr(WikiSymbol.signature, 1, _SIGNATURE_CHARS),
+                    func.substr(WikiSymbol.docstring, 1, _DOCSTRING_CHARS),
+                ).where(WikiSymbol.repository_id == repo_id)
+            )
+            rows = [tuple(r) for r in res.all()]
+            # About 3 s on a 120k-symbol index, so off the loop. Shielded and
+            # kept: a question that times out leaves the build running, and the
+            # next question takes its result instead of starting another.
+            task = asyncio.ensure_future(asyncio.to_thread(build_name_index, paths, rows))
+            running = _BUILDS[repo_id] = (key, task)
+        value = await asyncio.shield(running[1])
+        # Handed to the cache now; only a build nobody waited out stays here.
+        if _BUILDS.get(repo_id) is running:
+            del _BUILDS[repo_id]
+        return value
 
     return await per_index(session, repo_id, "name_documents", build, persist=True)
 
@@ -191,20 +219,25 @@ async def name_document_pages(
 ) -> list[dict]:
     """Production files whose name document best matches *question*, as page rows.
 
-    A file with no page gets a pageless row; a deleted file gets none.
+    A file with no page gets a pageless row; a deleted or excluded file gets none.
     """
     if max_files <= 0 or not question_words(question):
         return []
+    exclude = _get_exclude_spec(ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         index = await _name_doc_index(session, repository.id)
-        window = [p for p, _ in rank_name_documents(index, question, _ORIGIN_WINDOW, scope)]
+        window = await asyncio.to_thread(
+            rank_name_documents, index, question, _ORIGIN_WINDOW, scope
+        )
+        window = [p for p, _ in window if not is_excluded(p, exclude)]
         if not window:
             return []
         origins = await file_origins(session, repository.id, window)
         # No origin read (a lookup error) keeps nothing: this leg only adds
         # shipped code, and a missing leg costs nothing.
-        ranked = [p for p in window if origins.get(p) == "production"][:max_files]
+        shipped = [p for p in window if origins.get(p) == "production"]
+        deleted = await deleted_file_paths(session, repository.id, shipped)
+        ranked = [p for p in shipped if p not in deleted][:max_files]
         by_path = await _file_pages(session, ranked)
-        deleted = await deleted_file_paths(session, repository.id, ranked)
-    return [by_path.get(p) or _pageless_row(p, "") for p in ranked if p not in deleted]
+    return [by_path.get(p) or _pageless_row(p, "") for p in ranked]

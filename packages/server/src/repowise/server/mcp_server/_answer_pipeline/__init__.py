@@ -169,7 +169,11 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
             rank + (_RRF_K if full else _FILENAME_LEG_RRF_K)
         )
         entry["_sources"].add("filename")
-    for rank, h in leg_ranks(doc_results):
+    # A page ranks among the leg's pages, so pageless rows never move it; a
+    # pageless row ranks at its own place, so the leg's weak tail stays weak.
+    for full_rank, (rank, h) in enumerate(leg_ranks(doc_results)):
+        if h.page_type == PAGELESS_FILE:
+            rank = full_rank
         entry = fused.setdefault(h.page_id, _hit_dict_from_result(h))
         entry["score"] = entry.get("score", 0.0) + _NAME_DOC_LEG_WEIGHT / (rank + _RRF_K)
         entry["_sources"].add("names")

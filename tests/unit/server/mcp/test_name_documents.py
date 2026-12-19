@@ -47,11 +47,19 @@ def test_doc_words_split_identifiers_and_keep_repeats():
     assert doc_words("") == []
 
 
-def test_a_file_whose_names_fit_together_ranks_first():
+def test_a_file_whose_names_fit_together_ranks_above_one_sharing_a_word():
     index = build_name_index(sorted(_FILES), _rows())
     ranked = [p for p, _ in rank_name_documents(index, _QUESTION, 10)]
+    # The test file spells the question too; the origin filter drops it later.
     assert ranked[0] in {_TARGET, "tests/persistence/test_symbol_store.py"}
     assert ranked.index(_TARGET) < ranked.index("app/cli/update_command.py")
+    assert ranked.index(_TARGET) < ranked.index("app/models/symbol.py")
+
+
+def test_a_long_question_scores_only_its_rarest_words():
+    index = build_name_index(sorted(_FILES), _rows())
+    pasted = _QUESTION + " " + " ".join(f"word{i}" for i in range(200))
+    assert rank_name_documents(index, pasted, 3) == rank_name_documents(index, _QUESTION, 3)
 
 
 def test_rank_honours_scope_and_an_empty_index():
@@ -125,6 +133,46 @@ async def test_leg_serves_production_files_paged_or_not(ctx):
     assert rows[0] == (_TARGET, "file")
     assert ("app/models/symbol.py", "file_page") in rows
     assert all(not p.startswith("tests/") for p, _ in rows)
+
+
+@pytest.mark.asyncio
+async def test_leg_skips_graph_nodes_that_are_not_files(ctx, session, repo_id):
+    session.add(
+        GraphNode(
+            id="ndx",
+            repository_id=repo_id,
+            node_id="framework:persistence",
+            node_type="file",
+            language="",
+            symbol_count=0,
+            created_at=_NOW,
+        )
+    )
+    await session.commit()
+    assert "framework:persistence" not in [p for p, _ in await _paths(ctx, "persistence")]
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_build_is_taken_over_not_repeated(ctx, monkeypatch):
+    import asyncio
+
+    from repowise.server.mcp_server import _name_documents
+
+    calls = []
+    real = _name_documents.build_name_index
+
+    def slow(paths, rows):
+        calls.append(1)
+        import time
+
+        time.sleep(0.3)
+        return real(paths, rows)
+
+    monkeypatch.setattr(_name_documents, "build_name_index", slow)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(name_document_pages(ctx, _QUESTION, max_files=8), timeout=0.05)
+    assert (await _paths(ctx))[0] == (_TARGET, "file")
+    assert calls == [1]
 
 
 @pytest.mark.asyncio

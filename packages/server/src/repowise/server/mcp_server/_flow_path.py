@@ -179,13 +179,7 @@ async def _resolve_question_anchors(
 
     tokens = sorted({t for t in _question_terms(question) if len(t) >= 4})
     if tokens:
-        stem_to_paths = await per_index(
-            session,
-            repo_id,
-            "file_page_stems",
-            lambda: _file_page_stems(session, repo_id),
-            persist=True,
-        )
+        stem_to_paths = await file_page_stems(session, repo_id)
         for token in tokens:
             for stem, paths in stem_to_paths.items():
                 if not _token_matches_stem(token, stem):
@@ -197,6 +191,17 @@ async def _resolve_question_anchors(
                         anchors.setdefault(p, "module")
 
     return anchors
+
+
+async def file_page_stems(session: Any, repo_id: str) -> dict[str, list[str]]:
+    """:func:`_file_page_stems`, built once per index state."""
+    return await per_index(
+        session,
+        repo_id,
+        "file_page_stems",
+        lambda: _file_page_stems(session, repo_id),
+        persist=True,
+    )
 
 
 async def _file_page_stems(session: Any, repo_id: str) -> dict[str, list[str]]:
