@@ -20,6 +20,9 @@ _FOCUS_CONTAINER_MAX_CHARS = DEFAULT_RESPONSE_CHARS // 2
 #: rest fold into the elided ranges and ``include=["skeleton+"]`` lists them all.
 SKELETON_MAX_SYMBOLS = 20
 
+#: Roughly what the ``more`` line costs, so a cap that saves less is not applied.
+_MORE_CHARS = 160
+
 #: The elision marker ``build_skeleton`` writes for a folded run of lines.
 _FOLD_RE = re.compile(r"^[ \t]*\.\.\. \d+ lines \((\d+)-(\d+)\)$", re.M)
 
@@ -212,15 +215,18 @@ async def _resolve_skeleton(
         _top_symbols(symbols, len(source_lines)) if mode == "smart" else (symbols, len(symbols))
     )
     hidden = listed - len(shown)
-    result = build_skeleton(
-        source,
-        shown,
-        mode=mode,
-        hotspot=bool(result_data.get("hotspot")),
+    hotspot = bool(result_data.get("hotspot"))
+    result = build_skeleton(source, symbols, mode=mode, hotspot=hotspot)
+    if hidden > 0:
         # A capped file is a map with line ranges, read by range afterwards; the
         # body budget would refill the room the cap freed. A focus body stays.
-        **({"token_budget": 0} if hidden > 0 else {}),
-    )
+        capped = build_skeleton(source, shown, mode=mode, hotspot=hotspot, token_budget=0)
+        # Short runs between picks render verbatim, so tiny symbols can show
+        # anyway: cap only when it is the smaller reply, ``more`` line included.
+        if len(capped.text) + _MORE_CHARS < len(result.text):
+            result = capped
+        else:
+            shown, hidden = symbols, 0
     if result.mode == "raw" and (outline := _document_outline(source, file_target)):
         result_data["skeleton"] = outline
         return
@@ -270,7 +276,8 @@ async def _resolve_skeleton(
     if hidden > 0:
         result_data["skeleton"]["more"] = (
             f"{len(shown)} of {listed} symbols, by PageRank then file order; the other "
-            f'{hidden} sit in the elided ranges. include=["skeleton+"] lists every signature.'
+            f'{hidden} sit in the elided ranges. include=["skeleton+"] keeps every line '
+            "outside function bodies."
         )
     if fold := _FOLD_RE.search(result.text):
         result_data["skeleton"]["fold_hint"] = (
@@ -282,11 +289,11 @@ async def _resolve_skeleton(
 def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
     """The symbols a default skeleton renders, and how many it could list.
 
-    At most ``SKELETON_MAX_SYMBOLS`` picks: the focus symbol first, then
-    PageRank, ties (no graph rank) in file order. A container holding a pick
-    is shown too, so a method never renders without its class line. Rows
-    ``build_skeleton`` would drop (synthetic module nodes, bounds past the
-    end) are not counted.
+    At most ``SKELETON_MAX_SYMBOLS``: the focus symbol first, then PageRank,
+    ties (no graph rank) in file order. A pick brings the containers holding
+    it, inside the same limit, so a method never renders without its class
+    line. Rows ``build_skeleton`` would drop (synthetic module nodes, bounds
+    past the end) are not counted.
     """
     listable = [
         s
@@ -296,11 +303,16 @@ def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
     if len(listable) <= SKELETON_MAX_SYMBOLS:
         return symbols, len(listable)
     ranked = sorted(listable, key=lambda s: (not s.focus, -s.importance, s.start_line))
-    picked = ranked[:SKELETON_MAX_SYMBOLS]
-    holders = [
-        s
-        for s in listable
-        if s not in picked
-        and any(s.start_line < p.start_line and p.end_line <= s.end_line for p in picked)
-    ]
-    return picked + holders, len(listable)
+    picked: list[Any] = []
+    for sym in ranked:
+        needed = [sym] + [
+            h
+            for h in listable
+            if h.start_line < sym.start_line and sym.end_line <= h.end_line and h not in picked
+        ]
+        if sym in picked or len(picked) + len(needed) > SKELETON_MAX_SYMBOLS:
+            continue
+        picked += needed
+        if len(picked) == SKELETON_MAX_SYMBOLS:
+            break
+    return picked, len(listable)

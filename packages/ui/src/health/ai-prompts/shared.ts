@@ -89,7 +89,7 @@ export const FLAVOR_PREAMBLE = Object.fromEntries(
       source: "The findings below were detected by repowise's static analyzer.",
       open: "the file, its callers, its tests and its neighbors",
       mcpTail:
-        "Before re-reading files by hand, pull the context repowise already computed: call `get_context([...])` for the file skeleton (every signature + the bodies of the most central symbols, ~37% of a full Read), a ranged read of the path:start-end it lists for the exact bytes of one function, `get_risk([...])` before editing to see blast radius, co-change partners, and test gaps, and `get_why(...)` for the decision behind the current shape.",
+        "Before re-reading files by hand, pull the context repowise already computed: call `get_context([...], include=[\"skeleton\"])` for the file skeleton (the most central signatures with their line ranges), a ranged read of the path:start-end it lists for the exact bytes of one function, `get_risk([...])` before editing to see blast radius, co-change partners, and test gaps, and `get_why(...)` for the decision behind the current shape.",
     }),
   ]),
 ) as Record<AiPromptFlavor, string>;

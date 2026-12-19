@@ -287,7 +287,7 @@ Components come from [`.repowise/components.yaml`](CONFIG.md#repowisecomponentsy
 
 ### Skeleton
 
-The imports, the signatures of the top 20 symbols by PageRank, and the bodies of the most central ones. Elisions carry 1-indexed line ranges, and `fold_hint` names the `<path>:<start>-<end>` that reads one. A file with more than 20 symbols shows signatures only and adds `more`, the count left in the elided ranges; `include=["skeleton+"]` lists every signature. A file with no symbol bounds is served whole (`mode: "raw"`). A long Markdown or reST document is served as its headings (`mode: "outline"`).
+The imports, the signatures of the top 20 symbols by PageRank, and the bodies of the most central ones. Elisions carry 1-indexed line ranges, and `fold_hint` names the `<path>:<start>-<end>` that reads one. A file with more than 20 symbols shows signatures only and adds `more`, the count left in the elided ranges; `include=["skeleton+"]` keeps every line outside function bodies. A file with no symbol bounds is served whole (`mode: "raw"`). A long Markdown or reST document is served as its headings (`mode: "outline"`).
 
 ### doc_drift
 

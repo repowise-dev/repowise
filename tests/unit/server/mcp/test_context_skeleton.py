@@ -465,6 +465,47 @@ def test_a_capped_pick_inside_a_class_brings_its_class_line():
     shown, listed = _top_symbols([cls, *methods], 300)
 
     assert listed == SKELETON_MAX_SYMBOLS + 4
-    assert cls in shown  # unranked, but it holds the picks
-    assert len(shown) == SKELETON_MAX_SYMBOLS + 1
-    assert methods[0] not in shown and methods[-1] in shown
+    assert cls in shown  # unranked, but it holds the picks, inside the limit
+    assert len(shown) == SKELETON_MAX_SYMBOLS
+    assert methods[-1] in shown and methods[0] not in shown
+
+
+@pytest.mark.asyncio
+async def test_a_cap_that_saves_nothing_is_not_applied(setup_mcp, session, tmp_path, monkeypatch):
+    """One-line symbols render verbatim between picks; then the uncapped reply is served."""
+    from repowise.server.mcp_server import _state, get_context
+    from repowise.server.mcp_server.tool_context.skeleton import SKELETON_MAX_SYMBOLS
+
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    count = SKELETON_MAX_SYMBOLS + 1
+    path = _write_source(tmp_path)
+    tail = "".join(f"x_{n:02d} = {n}\n" for n in range(count))
+    path.write_text(path.read_text(encoding="utf-8") + tail, encoding="utf-8")
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Repository, WikiSymbol
+
+    repo = (await session.execute(select(Repository))).scalars().first()
+    for n in range(count):
+        session.add(
+            WikiSymbol(
+                id=f"one_{n}",
+                repository_id=repo.id,
+                file_path="src/auth/service.py",
+                symbol_id=f"src/auth/service.py::x_{n:02d}",
+                name=f"x_{n:02d}",
+                qualified_name=f"auth.service.x_{n:02d}",
+                kind="variable",
+                signature=f"x_{n:02d} = {n}",
+                start_line=101 + n,
+                end_line=101 + n,
+                language="python",
+            )
+        )
+    await session.flush()
+
+    sk = (await get_context(["src/auth/service.py"], include=["skeleton"]))["targets"][
+        "src/auth/service.py"
+    ]["skeleton"]
+    assert "more" not in sk
+    assert all(f"x_{n:02d} = {n}" in sk["text"] for n in range(count))
