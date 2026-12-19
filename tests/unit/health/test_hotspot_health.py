@@ -130,3 +130,26 @@ def test_nloc_weighted_score_is_the_one_weighting_helper() -> None:
     assert nloc_weighted_score(rows) == 3.0
     # The same helper, restricted to a subset, is what hotspot health is.
     assert hotspot_health(rows, {"a.py", "b.py"}) == round(nloc_weighted_score(rows), 2)
+
+
+@dataclass
+class _OriginMetric(_Metric):
+    code_origin: str | None = None
+    is_test: bool = False
+
+
+def test_hotspot_health_averages_the_hotspots_the_list_shows() -> None:
+    """A flagged test, vendored or generated file is not one of the hotspots a
+    surface counts, so it does not move their average either."""
+    rows = [
+        _OriginMetric("src/app.py", 8.0, 100, code_origin="production"),
+        _OriginMetric("tests/test_app.py", 2.0, 5_000, code_origin="test", is_test=True),
+        _OriginMetric("vendor/lib.js", 1.0, 5_000, code_origin="vendored"),
+        _OriginMetric("gen/api_pb2.py", 1.0, 5_000, code_origin="generated"),
+        # Stamped before ``code_origin`` existed: its test flag decides.
+        _OriginMetric("tests/old_test.py", 1.0, 5_000, is_test=True),
+    ]
+    paths = {r.file_path for r in rows}
+    assert hotspot_health(rows, paths) == 8.0
+    kpis = compute_kpis(rows, paths)
+    assert kpis["hotspot_health"] == 8.0

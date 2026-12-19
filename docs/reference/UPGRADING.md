@@ -35,6 +35,18 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ## Behaviour changes worth knowing about
 
+### 0.65.0: one refresh on update
+
+- Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health (`HEALTH_ANALYZER_VERSION` 49, Fix first 6, actions 6), rescans security (`SECURITY_SCANNER_VERSION` 11), re-walks git history (`GIT_HISTORY_VERSION` 7), re-parses each file (`PARSER_SCHEMA_VERSION` 17), rebuilds external call sites (`EXTERNAL_CALL_SITES_VERSION` 3) and re-extracts routes, and contracts where they are on (`CONTRACTS_VERSION` 20). `STORE_FORMAT_VERSION` is unchanged at 3. Database migrations 0164 to 0167 apply on their own.
+- Health scores move where copied, generated, build or test-helper code stops counting as production. Its findings leave production health and Fix first.
+
+### 0.65.0: smaller behaviour changes
+
+- **`repowise health` lists git-history markers as context.** They still count in the score and the total. In `--format json`, `findings` holds code-shape findings and `history_context` holds the history markers, with the same row shape.
+- **Change summaries.** With a configured model, `update` summarises the newest 50 changes once, in the background. Set `changes.summaries: false` to send nothing.
+- **A repository-limited token reads only its repositories.** Routes and MCP tools that read the whole server or workspace (`repo="all"`, workspace chat, workspace-wide tools) need a token that covers every member. Adding or removing a provider API key needs a token without a repository limit.
+- **Confirm a keyless endpoint from a repository's config once per machine.** A non-loopback `<provider>.base_url` in a repository's `.repowise/config.yaml` is used only once it is confirmed on that machine, for keyless providers such as Ollama and for the embedder too. Confirm it with `repowise config set <provider>.base_url <url>` in a terminal, in `repowise init` or in the web UI's settings. Endpoints set in the shell are unaffected.
+
 ### 0.64.0: one refresh on update
 
 - Run `repowise update` once. It re-scores health, rescans security, re-extracts contracts and routes, and re-parses each file. No re-indexing is needed.
@@ -187,7 +199,8 @@ When a release changes how git history becomes stored rows, the first `update` r
 
 ## Checking your version
 
-- CLI: `repowise --version`, or `repowise doctor` for an update check with the upgrade command for your install method.
+- CLI: `repowise --version`, or `repowise doctor` for an update check with the upgrade command for your install method. `repowise next` in a terminal prints the same line when a newer release is out.
+- Claude Code: a session start shows a one-line message when a newer release is out, at most once a day.
 - Web UI: the version is shown in the sidebar footer, with a dot when a newer release is available.
 
 ## See also

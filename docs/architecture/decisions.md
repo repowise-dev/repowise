@@ -48,9 +48,24 @@ A stored preset that enumerates its sources does not silently gain
 
 Source details:
 
-- **ADR** (`adr.py`): files in a fixed set of ADR directories, up to 60. Nygard
-  and MADR headings plus YAML frontmatter map to record fields. A status of
-  `accepted` or `approved` maps to `active`. Self-acceptance happens in
+- **ADR** (`adr.py`): files in a fixed set of ADR directories, the folder an
+  adr-tools `.adr-dir` file names, and numbered files one subfolder below
+  either; up to 60, highest number first within a folder. README, index,
+  overview and template pages are skipped. Nygard and MADR headings plus YAML
+  frontmatter map to record fields; headings are read past numbering,
+  decoration and bracketed translations, with a small map for Chinese section
+  names, and `Status:`/`Decision:` lines under the title count as sections.
+  An ADR with no Context or Decision section takes the prose under its title
+  as the decision when it is numbered or declares a status and that prose is
+  not a list of links. A status of `accepted` or `approved` maps to `active`.
+  `adr_files.py` scopes the record to the production code files its Decision
+  text names: backticked and linked paths (the doc-drift extractor and
+  resolver), and `rule_check`'s cited identifiers inside code spans that
+  resolve through the parsed symbols to exactly one production definition
+  (`Owner.member` by its class or module). Rejected options and negated
+  sentences are dropped first;
+  the scope is capped by `scope.bind_scope_files` and keeps the empty, binding
+  scope basis. Self-acceptance happens in
   `persistence/crud/decision_ingest.py`: only `adr` is a tracked-artifact
   source, and only when git tracks the evidence file.
 - **Inline markers** (`markers.py`): `WHY|DECISION|TRADEOFF|ADR|RATIONALE|REJECTED`

@@ -275,6 +275,16 @@ def test_repo_overview_renders_without_error(jinja_env, repo_overview_ctx):
     assert result
 
 
+def test_stub_overview_says_its_line_figure_is_an_estimate(jinja_env, repo_overview_ctx):
+    """The traverser's size estimate over every file is not the Overview's
+    measured lines of code, so the essay says what its figure is."""
+    from dataclasses import replace
+
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    result = template.render(ctx=replace(repo_overview_ctx, total_loc=12345), repo_git_summary=None)
+    assert "**Lines:** about 12,345 across all files, estimated from size" in result
+
+
 def test_repo_overview_has_heading(jinja_env, repo_overview_ctx):
     result = render(jinja_env, "repo_overview.j2", repo_overview_ctx)
     assert "##" in result
@@ -411,7 +421,6 @@ def test_spotlight_renders_no_question_block_or_source_copy(jinja_env, symbol_sp
     result = render(jinja_env, "symbol_spotlight.j2", symbol_spotlight_ctx)
     assert "## Questions" not in result
     assert "## Implementation" not in result
-
 
 
 # ---------------------------------------------------------------------------

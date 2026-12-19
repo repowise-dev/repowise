@@ -13,17 +13,21 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from ...code_origin import code_origin
+from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
+from ...ingestion.traverser import TEMPLATE_REASON
+from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
@@ -81,6 +85,7 @@ from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
 from .name_occurrences import (
     IDENTIFIER_RE,
+    JS_IDENTIFIER_RE,
     clamp_named_types,
     clamp_path_mentions,
     clamp_unverified_absence,
@@ -130,7 +135,12 @@ from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
     _nested_class_used,
     _non_importable_kinds,
 )
+from .template_scripts import clamp_template_scripts
+from .text_loads import drop_text_loaded
 from .token_cache import token_cache
+
+if TYPE_CHECKING:
+    from ...build_units import BuildUnitIndex
 
 #: The unindexed scan below and the repo-wide absence check ask the same
 #: question of different file sets, so they share one identifier shape rather
@@ -183,8 +193,12 @@ class DeadCodeAnalyzer:
         unindexed_source_files: list[tuple[str, str]] | None = None,
         dotnet_index: Any | None = None,
         as_of: datetime | None = None,
+        build_units: BuildUnitIndex | None = None,
     ) -> None:
         self.graph = graph
+        # The repo's build units (``GraphBuilder.build_units``): a package
+        # another unit declares a dependency on is no zombie.
+        self._build_units = build_units
         # "Now" for git-age checks; resolved from the repo on first use.
         self._as_of = as_of
         # The C# resolver's project index (``GraphBuilder.dotnet_index``):
@@ -206,7 +220,7 @@ class DeadCodeAnalyzer:
         self._unindexed_source_files = list(unindexed_source_files or [])
         self._repo_root = repo_root
         self._source_map = source_map
-        self._unindexed_tokens: frozenset[str] | None = None
+        self._unindexed_tokens: dict[str, str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
         self._unindexed_specifiers: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
@@ -309,6 +323,23 @@ class DeadCodeAnalyzer:
             csharp_named_files=self._csharp_named_files,
             swift_named_files=self._swift_named_files,
             apex_live_files=self._apex().live,
+            meta_registered_files=self._meta_registered_files(),
+        )
+
+    def _meta_registered_files(self) -> frozenset[str]:
+        """JVM files declaring a symbol a repo meta-annotation registers."""
+        self._framework_meta_annotations("")
+        if not self._meta_annotations:
+            return frozenset()
+        return frozenset(
+            path
+            for path in self._source_map
+            if path.endswith((".java", ".kt"))
+            and (meta := self._framework_meta_annotations(path))
+            and any(
+                _is_framework_registered(sym.get("decorators") or [], meta)
+                for _, sym in self._defined_symbols(path)
+            )
         )
 
     def _apex(self) -> ApexLiveness:
@@ -397,17 +428,23 @@ class DeadCodeAnalyzer:
             findings,
             self._source_map,
             self._preprocessed_declaration_sites(),
-            self._unindexed_identifier_tokens(),
+            self._unindexed_identifier_tokens().keys(),
         )
         # Same for Go, scoped to the package and to importers naming it.
         findings = drop_go_package_uses(findings, self._source_map, self.graph)
         # And Pascal, scoped to the unit and the units that ``uses`` it.
         findings = drop_pascal_name_uses(findings, self._source_map, self.graph)
+        # And a script a page loads by URL, or a class a document includes.
+        findings = drop_text_loaded(
+            findings, self._source_map, lambda: self._unread_texts(pages_too=True), self._repo_root
+        )
         # Before the confidence filter, not after: a finding an unread importer
         # could explain must be able to fall *below* min_confidence and drop
         # out entirely, rather than being reported at a number it no longer
         # deserves.
         findings = self._clamp_for_unindexed_importers(findings)
+        templates = [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
+        findings = clamp_template_scripts(findings, templates, self.graph, self._source_map)
         # Before the name search: an ``expect``'s own ``actual`` files write its
         # name, which that search would read as a use elsewhere.
         findings = settle_platform_declarations(findings, self._source_map)
@@ -474,21 +511,36 @@ class DeadCodeAnalyzer:
     def _published_api_languages(
         self, findings: list[DeadCodeFindingData], type_names: dict[str, frozenset[str]]
     ) -> dict[str, str]:
-        """Language of each file whose finding is about public API.
+        """Language of each file or package whose finding is about public API.
 
         Every unused export is; an unreachable file only when it declares a
-        public type (*type_names*).
+        public type (*type_names*); a zombie package always, in the language
+        most of its files are written in that has a published-package rule.
         """
         files = {
             f.file_path
             for f in findings
             if f.kind is DeadCodeKind.UNUSED_EXPORT or type_names.get(f.file_path)
         }
-        return {
+        languages = {
             path: self.graph.nodes[path].get("language", "")
             for path in files
             if self.graph.has_node(path)
         }
+        packages = {f.file_path for f in findings if f.kind is DeadCodeKind.ZOMBIE_PACKAGE}
+        return languages | self._package_languages(packages) if packages else languages
+
+    def _package_languages(self, packages: set[str]) -> dict[str, str]:
+        """Each top-level package's most common language that has a published-package rule."""
+        counts: dict[str, Counter[str]] = {}
+        for node, data in self.graph.nodes(data=True):
+            language = data.get("language", "")
+            if data.get("node_type") == "symbol" or language not in PUBLISHED_ROOTS:
+                continue
+            top = str(node).partition("/")[0]
+            if top in packages:
+                counts.setdefault(top, Counter())[language] += 1
+        return {pkg: c.most_common(1)[0][0] for pkg, c in counts.items()}
 
     # ------------------------------------------------------------------
     # Detection methods
@@ -530,8 +582,8 @@ class DeadCodeAnalyzer:
             sites.setdefault(data.get("name", ""), []).append((data.get("file_path", ""), start, end))
         return sites
 
-    def _unindexed_identifier_tokens(self) -> frozenset[str]:
-        """Identifiers appearing in the source files ingestion never read.
+    def _unindexed_identifier_tokens(self) -> dict[str, str]:
+        """Identifiers in the source files ingestion never read, each with a file writing it.
 
         Suppressing every finding whenever any file was skipped would gut the
         feature on a repo with one vendored bundle. Reading the skipped files
@@ -548,17 +600,43 @@ class DeadCodeAnalyzer:
         if self._unindexed_tokens is not None:
             return self._unindexed_tokens
         if not self._unindexed_source_files or self._repo_root is None:
-            self._unindexed_tokens = frozenset()
+            self._unindexed_tokens = {}
             return self._unindexed_tokens
 
-        tokens: set[str] = set()
+        tokens: dict[str, str] = {}
+        for rel_path, blob, is_template in self._unread_texts():
+            # ``finditer`` rather than ``findall``: the latter materialises
+            # every match at once, roughly 500k bytes objects for a 4 MB blob.
+            file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
+            if is_template:
+                # A script's name may hold ``$``, which the plain shape splits.
+                file_tokens |= {m.decode("ascii") for m in JS_IDENTIFIER_RE.findall(blob)}
+            tokens.update(dict.fromkeys(file_tokens - tokens.keys(), rel_path))
+            self._unindexed_specifiers.update(
+                _module_key(m.group(1).decode("utf-8", "ignore"))
+                for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
+            )
+            # Swift's same-module type references can explain a whole-file
+            # finding, but generated/vendor sources cannot vouch for liveness.
+            self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
+        self._unindexed_tokens = tokens
+        return self._unindexed_tokens
+
+    def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
+        """``(path, text, is_template)`` of each skipped file, within the read budget.
+
+        *pages_too* also reads a page skipped as minified (one long inline
+        script line), whose script tags still load files.
+        """
+        if self._repo_root is None:
+            return
         budget = _UNINDEXED_SCAN_TOTAL_BYTES
         for rel_path, reason in self._unindexed_source_files:
-            # A minified bundle is the one skipped file that must NOT feed this
-            # set. It is machine-packed and carries its whole dependency tree
+            # A minified bundle is the one skipped file that must NOT be read.
+            # It is machine-packed and carries its whole dependency tree
             # inlined, so a single 700 KB vendor bundle contributes tens of
             # thousands of identifiers and would clamp most of the report.
-            if reason == "minified":
+            if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
                 continue
             if budget <= 0:
                 break
@@ -568,19 +646,7 @@ class DeadCodeAnalyzer:
             except OSError:
                 continue
             budget -= len(blob)
-            # ``finditer`` rather than ``findall``: the latter materialises
-            # every match at once, roughly 500k bytes objects for a 4 MB blob.
-            file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
-            tokens.update(file_tokens)
-            self._unindexed_specifiers.update(
-                _module_key(m.group(1).decode("utf-8", "ignore"))
-                for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
-            )
-            # Swift's same-module type references can explain a whole-file
-            # finding, but generated/vendor sources cannot vouch for liveness.
-            self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
-        self._unindexed_tokens = frozenset(tokens)
-        return self._unindexed_tokens
+            yield rel_path, blob, reason == TEMPLATE_REASON
 
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]
@@ -632,11 +698,15 @@ class DeadCodeAnalyzer:
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
             if not name or name not in tokens:
                 continue
+            if finding.kind is DeadCodeKind.UNUSED_EXPORT:
+                # The reason is what every surface shows, and "no importers" is
+                # the inference this file takes away.
+                finding.reason = f"'{name}' is not imported, but {tokens[name]} names it"
             finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
             finding.safe_to_delete = False
             finding.evidence.append(
                 f"'{name}' appears in a file that was not indexed "
-                f"({skipped_names}), so its references could not be checked"
+                f"({tokens[name]}), so its references could not be checked"
             )
         return findings
 

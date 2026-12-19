@@ -13,7 +13,7 @@ supports:
 
 ``package_called``
     A function production code reaches makes a proven call into the package,
-    at a call site shown. Python only (:data:`CALL_SITE_ECOSYSTEMS`).
+    at a call site shown. Python and Java (:data:`CALL_SITE_ECOSYSTEMS`).
 ``imported``
     Shipping code imports the package; no call is claimed.
 ``unknown``
@@ -55,8 +55,11 @@ from repowise.core.inventory.vuln_reach import (
 #: call sites are stored but not claimed, because a call on a module a
 #: ``jest.mock``/``vi.mock`` replaced is recorded as a call into the package;
 #: add ``"npm"`` once the call-site writer refuses those bindings and a fresh
-#: precision sample passes. Go has no call sites.
-CALL_SITE_ECOSYSTEMS = frozenset({"pypi"})
+#: precision sample passes. Go has no call sites, and a C# row rarely
+#: names a package the catalog does not hold. A Maven call counts through
+#: the import that bound its type, so only a call on a type a single-type
+#: import names reaches a declared artifact (``jvm_packages``).
+CALL_SITE_ECOSYSTEMS = frozenset({"pypi", "maven"})
 
 #: The tiers the surfaces show, strongest first. Ceiling: no symbol-level
 #: claim is made (OSV names no PyPI or npm symbols, and Go import-path
@@ -381,17 +384,20 @@ async def _join(
 
     pkgs = [p for p in stored.packages if p.advisories]
     index = await load_usage_index(session, repository_id)
+    queries = [(p.name, p.ecosystem) for p in pkgs]
     docs = await package_usages(
-        session, repository_id, repo_root, [(p.name, p.ecosystem) for p in pkgs], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     joined: list[_Package] = []
     for pkg, doc in zip(pkgs, docs, strict=True):
-        decls, mapped = index.match(pkg.name, pkg.ecosystem)
+        decls, mapped = index.match(pkg.name, pkg.ecosystem, registry=True)
         ecosystem = _ecosystem(pkg, decls)
         verdicts = tuple(
             (a, affected, version)
             for a in pkg.advisories
-            for affected, version, _basis in [_verdict(a, ecosystem, pkg.versions, doc["declared"])]
+            for affected, version, _basis in [
+                _verdict(a, ecosystem, pkg.name, pkg.versions, doc["declared"])
+            ]
             if affected is not False
         )
         if verdicts:

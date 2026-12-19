@@ -6,7 +6,9 @@ repository comes from before a scoped credential can call it.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
+import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,10 +29,12 @@ from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import InMemoryVectorStore
 from repowise.core.providers.embedding.base import KeylessEmbedder
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+from repowise.core.workspace.registry import RepoRegistry
 from repowise.server import auth
 from repowise.server.app import create_app
 from repowise.server.auth import Principal
 from repowise.server.mcp_server import _state
+from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 from repowise.server.mcp_server._http_auth import call_denial
 
 ALPHA, BETA = "id-alpha", "id-beta"
@@ -250,6 +254,115 @@ async def test_workspace_answers_a_full_credential_and_refuses_a_scoped_one(
             auth.set_authenticator(None)
     assert scoped.status_code == 403
     assert "beta" not in scoped.text
+
+
+def _index_as(root: Path, repo_id: str) -> None:
+    """A repo-local index at *root* holding the one row a scope check reads."""
+    (root / ".repowise").mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(root / ".repowise" / "wiki.db")) as conn:
+        conn.execute("CREATE TABLE repositories (id TEXT)")
+        conn.execute("INSERT INTO repositories VALUES (?)", (repo_id,))
+        conn.commit()
+
+
+@pytest.fixture
+def served_workspace(workspace_app, tmp_path, monkeypatch):
+    """The workspace app as it starts: the config on disk, each member indexed."""
+    config = workspace_app.state.workspace_config
+    config.save(tmp_path)
+    for name, repo_id in (("alpha", ALPHA), ("beta", BETA)):
+        _index_as(tmp_path / name, repo_id)
+    monkeypatch.setattr(_state, "_registry", RepoRegistry(tmp_path, config))
+    monkeypatch.setattr(_state, "_cross_repo_enricher", None)
+    return workspace_app
+
+
+@pytest.fixture
+def call_as(served_workspace, monkeypatch):
+    """``await call_as(scope, method, path)``: the status a credential limited to *scope* gets."""
+    authenticator = _ScopedAuthenticator()
+    monkeypatch.setattr(auth, "get_authenticator", lambda: authenticator)
+    monkeypatch.setattr(deps, "get_authenticator", lambda: authenticator)
+
+    async def call(scope: set[str], method: str = "GET", path: str = "/api/workspace") -> int:
+        authenticator.principal = Principal("token:ci", "token", repo_scope=frozenset(scope))
+        transport = ASGITransport(app=served_workspace, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            return (await client.request(method, path, params={"repo_id": ALPHA})).status_code
+
+    return call
+
+
+async def test_workspace_reads_need_a_scope_that_covers_every_member(
+    served_workspace, call_as
+) -> None:
+    routes = [
+        r for r in _api_routes(served_workspace.routes) if r.path.startswith("/api/workspace")
+    ]
+    reads = [r.path for r in routes if "GET" in r.methods]
+    writes = [(_label(r).split()[0], _url(r, BETA)) for r in routes if "GET" not in r.methods]
+    assert len(reads) > 15
+    assert {m for m, _ in writes} == {"POST", "DELETE"}
+    for path in reads:
+        for partial in ({ALPHA}, {"beta"}, set()):
+            assert await call_as(partial, path=path) == 403, path
+        for full in ({ALPHA, BETA}, {"alpha", "beta"}, {ALPHA, "beta", "elsewhere"}):
+            assert await call_as(full, path=path) != 403, path
+    assert await call_as({ALPHA, BETA}) == 200
+    for method, path in writes:
+        assert await call_as({ALPHA, BETA}, method, path) == 403, path
+
+
+async def test_a_member_added_later_closes_the_workspace_until_it_is_covered(
+    call_as, tmp_path
+) -> None:
+    assert await call_as({ALPHA, BETA}) == 200
+    # Another process adds it: this server still holds the two it started with.
+    config = WorkspaceConfig.load(tmp_path)
+    config.add_repo(RepoEntry(path="gamma", alias="gamma"))
+    config.save(tmp_path)
+    assert await call_as({ALPHA, BETA}) == 403
+    assert await call_as({ALPHA, BETA, "gamma"}) == 200
+    assert await call_as({ALPHA, BETA, "id-gamma"}) == 403  # no index yet, so no id
+    _index_as(tmp_path / "gamma", "id-gamma")
+    assert await call_as({ALPHA, BETA, "id-gamma"}) == 200
+
+
+async def test_a_member_moved_to_another_checkout_is_checked_again(call_as, tmp_path) -> None:
+    _index_as(tmp_path / "other", "id-other")
+    config = WorkspaceConfig.load(tmp_path)
+    config.remove_repo("beta")
+    config.add_repo(RepoEntry(path="other", alias="beta"))
+    config.save(tmp_path)
+    assert await call_as({ALPHA, BETA}) == 403
+    assert await call_as({ALPHA, BETA, "id-other"}) == 200
+
+
+async def test_a_removed_member_still_counts_while_the_map_names_it(
+    served_workspace, call_as, monkeypatch
+) -> None:
+    served_workspace.state.workspace_config.remove_repo("beta")
+    served_workspace.state.workspace_config.save(Path(served_workspace.state.workspace_root))
+    assert await call_as({ALPHA}) == 200
+    old_map = CrossRepoEnricher.from_data(system_graph={"nodes": [{"id": "beta", "repo": "beta"}]})
+    monkeypatch.setattr(_state, "_cross_repo_enricher", old_map)
+    assert await call_as({ALPHA}) == 403
+    assert await call_as({ALPHA, "beta"}) == 200
+
+
+async def test_an_unreadable_member_list_covers_nobody(call_as, tmp_path) -> None:
+    (tmp_path / ".repowise-workspace.yaml").write_text("repos: [", encoding="utf-8")
+    assert await call_as({ALPHA, BETA}) == 403
+
+
+async def test_a_workspace_with_no_member_is_covered_by_no_limited_token(
+    served_workspace, call_as, tmp_path
+) -> None:
+    config = served_workspace.state.workspace_config
+    for alias in ("alpha", "beta"):
+        config.remove_repo(alias)
+    config.save(tmp_path)
+    assert await call_as({ALPHA, BETA}) == 403
 
 
 async def test_the_body_names_the_repo_a_tool_surface_update_writes(

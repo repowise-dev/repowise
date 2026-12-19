@@ -20,7 +20,9 @@ from repowise.core.analysis.dead_code.serving import (
     coverage_line,
     dead_code_finding_id,
     excluded_kinds,
+    judged_split,
     merge_summary_counts,
+    not_judged_text,
     rollup_by_directory,
     rollup_by_owner,
     serialize_finding,
@@ -66,7 +68,7 @@ async def _get_dead_code_all_repos(
 
     async def _one_repo(
         ctx: Any,
-    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool]:
+    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool, dict[str, int]]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
             failed = await dead_code_failed(session, repository.id)
@@ -78,13 +80,14 @@ async def _get_dead_code_all_repos(
             repo_findings, withheld = filters.split_withheld(repo_findings)
             repo_findings, gated = filters.split_gated(repo_findings)
             origins = await finding_origins(session, repository.id, repo_findings)
+            not_judged = judged_split(await production_languages(session, repository.id))[1]
         served, outside = split_production(
             serve_findings(repo_findings, **_cross_repo_cut(ctx.alias)), origins
         )
         serialized = [
             serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
         ]
-        return serialized, summary_counts(served), withheld, gated, outside, failed
+        return serialized, summary_counts(served), withheld, gated, outside, failed, not_judged
 
     fed = Federation()
     answered = await fed.run(_one_repo)
@@ -92,13 +95,16 @@ async def _get_dead_code_all_repos(
     merged_withheld: dict[str, dict] = {}
     merged_gated: dict[str, dict] = {}
     merged_outside: dict[str, int] = {}
-    for _, (_, _, withheld, gated, outside, _) in answered:
+    merged_not_judged: dict[str, int] = {}
+    for _, (_, _, withheld, gated, outside, _, not_judged) in answered:
         for into, held in ((merged_withheld, withheld), (merged_gated, gated)):
             for name, entry in held.items():
                 merged = into.setdefault(name, {**entry, "count": 0})
                 merged["count"] += entry["count"]
         for origin, count in outside.items():
             merged_outside[origin] = merged_outside.get(origin, 0) + count
+        for language, files in not_judged.items():
+            merged_not_judged[language] = merged_not_judged.get(language, 0) + files
 
     summary = build_summary(
         merge_summary_counts([part[1] for _, part in answered]),
@@ -108,6 +114,8 @@ async def _get_dead_code_all_repos(
         merged_gated,
         merged_outside,
     )
+    if merged_not_judged:
+        summary["not_judged"] = merged_not_judged
     tiers = build_tiers(merged_findings, limit, tier)
     _drop_empty_tier_descriptions(tiers)
 
@@ -308,6 +316,7 @@ async def get_dead_code(
             session, repository.id, cache_key=index_state_key(repository)
         )
         origins = await finding_origins(session, repository.id, all_findings)
+        languages = await production_languages(session, repository.id)
 
     served, outside = split_production(
         serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
@@ -325,6 +334,9 @@ async def get_dead_code(
     tiers = build_tiers(serialized, limit, tier, on_overflow=_keep_overflow)
     counts = summary_counts(served)
     summary = build_summary(counts, len(serialized), filters, withheld, gated, outside)
+    _judged, not_judged = judged_split(languages)
+    if not_judged:
+        summary["not_judged"] = not_judged
 
     result: dict[str, Any] = {"summary": summary, "tiers": tiers}
     if group_by == "directory":
@@ -343,7 +355,7 @@ async def get_dead_code(
     # A list that holds every match can read as exhaustive; say what no pass judged.
     if _shows_every_match(tiers) and (
         line := coverage_line(
-            await _production_languages(ctx),
+            languages,
             private_listed=_private_shown(include_internals, filters),
             private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
         )
@@ -420,12 +432,6 @@ async def _knows_directory(
     return row.first() is not None
 
 
-async def _production_languages(ctx: Any) -> list[str]:
-    async with get_session(ctx.session_factory) as session:
-        repository = await _get_repo(session)
-        return await production_languages(session, repository.id)
-
-
 def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
     """Whether a call with *include_internals* lists ``unused_internal``: the
     registry withholds a hidden type even when asked for it."""
@@ -466,6 +472,8 @@ def _headline(
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
     if outside := sum((summary.get("outside_production") or {}).values()):
         line += f", {outside} outside production code (see summary.outside_production)"
+    if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
+        line += f"; not judged for {not_judged}"
     return line + "." + _unfinished_note(unfinished)
 
 

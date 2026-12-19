@@ -162,6 +162,86 @@ async def test_npm_calls_are_not_claimed(session, tmp_path):  # noqa: F811
     assert await called_advisories_in_files(session, REPO, tmp_path, ["src/app/web.ts"]) == {}
 
 
+async def _seed_maven(session, tmp_path, kinds: tuple[str, ...]) -> None:  # noqa: F811
+    """A Java entry point importing a declared Spring artifact, with stored references of *kinds*."""
+    from dataclasses import replace
+
+    from repowise.core.persistence.models import ExternalSystem, GraphNode
+
+    path, node = "src/main/java/App.java", "external:org.springframework.web.client.RestTemplate"
+    session.add_all(
+        [
+            ExternalSystem(
+                id=11, repository_id=REPO, name="org.springframework:spring-web",
+                ecosystem="maven", version="5.3.0", declared_in="pom.xml",
+            ),
+            GraphNode(
+                repository_id=REPO, node_id=path, node_type="file", language="java",
+                is_entry_point=True,
+            ),
+            GraphNode(
+                repository_id=REPO, node_id=node, node_type="external", external_system_id=11,
+            ),
+            GraphEdge(
+                repository_id=REPO, source_node_id=path, target_node_id=node,
+                imported_names_json='["RestTemplate"]', edge_type="imports",
+            ),
+        ]
+    )  # fmt: skip
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_text(
+        "import org.springframework.web.client.RestTemplate;\n", encoding="utf-8"
+    )
+    base = ExternalCallSite(
+        file_path=path, line=2, caller_symbol_id=f"{path}::__module__", ecosystem="maven",
+        module=node.removeprefix("external:"), package="org.springframework.web.client",
+        external_node=node, local_name="rest", symbol_path="", binding="explicit",
+    )  # fmt: skip
+    rows = [
+        replace(base, kind=kind, symbol_path="getForObject" if kind == "call" else "")
+        for kind in kinds
+    ]
+    await replace_external_call_sites(session, REPO, {path: rows}, scope=None, live_paths=[path])
+    doc = {
+        "results": [
+            {
+                "packages": [
+                    {
+                        "package": {
+                            "name": "org.springframework:spring-web",
+                            "version": "5.3.0",
+                            "ecosystem": "Maven",
+                        },
+                        "vulnerabilities": [{"id": "GHSA-4wrc-f8pq-fpqp"}],
+                    }
+                ]
+            }
+        ]
+    }
+    (tmp_path / "maven.json").write_text(json.dumps(doc), encoding="utf-8")
+    await join_usage(session, REPO, tmp_path, str(tmp_path / "maven.json"), store=True)
+    await session.commit()
+
+
+async def test_a_reached_java_call_makes_a_maven_package_called(session, tmp_path):  # noqa: F811
+    await _seed_maven(session, tmp_path, ("import", "type", "call"))
+    (row,) = await tier_advisories(session, REPO, tmp_path)
+    assert row.shown_tier == "package_called"
+    assert row.as_dict()["sites"] == [
+        {
+            "path": "src/main/java/App.java",
+            "line": 2,
+            "symbol": "org.springframework.web.client.RestTemplate.getForObject",
+        }
+    ]
+
+
+async def test_java_references_that_call_nothing_stay_imported(session, tmp_path):  # noqa: F811
+    await _seed_maven(session, tmp_path, ("import", "type", "annotation"))
+    (row,) = await tier_advisories(session, REPO, tmp_path)
+    assert (row.shown_tier, row.tier.basis) == ("imported", "import")
+
+
 async def test_incomplete_call_table_stays_imported(session, tmp_path):  # noqa: F811
     await _seed_calls(session, complete=False)
     await _import(session, tmp_path, "osv-scanner.json")
@@ -176,6 +256,26 @@ async def test_a_version_outside_the_range_is_dropped(session, tmp_path):  # noq
     # requests is declared ">=2.31": a range, so the verdict stays undecided.
     rows = await tier_advisories(session, REPO, tmp_path)
     assert [(r.package, r.affected) for r in rows] == [("requests", None)]
+
+
+async def test_an_alias_is_not_tiered_under_its_manifest_key(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", ecosystem="npm",
+                       version="1.0.0", declared_in="tools/package.json"),
+    ])  # fmt: skip
+    new = {
+        "id": "DB-NEW",
+        "affected": [{"package": {"ecosystem": "npm", "name": "db"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "2.0.0"}]}]}],
+    }  # fmt: skip
+    (tmp_path / "db.json").write_text(json.dumps([new]), encoding="utf-8")
+    await join_usage(session, REPO, tmp_path, str(tmp_path / "db.json"), store=True)
+    await session.commit()
+    assert await tier_advisories(session, REPO, tmp_path) == []
 
 
 async def test_called_in_files_only_names_files_whose_call_is_reached(session, tmp_path):  # noqa: F811

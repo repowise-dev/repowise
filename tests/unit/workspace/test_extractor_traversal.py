@@ -23,6 +23,43 @@ def _rel_paths(repo: Path) -> set[str]:
     return {rel for rel, _suffix, _content in iter_source_files(repo, _PY)}
 
 
+def test_sql_contract_ceiling_does_not_change_other_files(tmp_path: Path) -> None:
+    from repowise.core.ingestion.traverser import FileTraverser
+    from repowise.core.workspace.statement_sites import _repo_texts
+
+    (tmp_path / "schema.sql").write_bytes(b"CREATE TABLE users (id INT);\n" * 20000)
+    (tmp_path / "other.prisma").write_bytes(b"model User {}\n" * 40000)
+    extensions = frozenset({".sql", ".prisma"})
+    assert {path for path, _, _ in iter_source_files(tmp_path, extensions, sql_contracts=True)} == {
+        "schema.sql"
+    }
+    assert list(iter_source_files(tmp_path, extensions)) == []
+    assert "schema.sql" not in _repo_texts(tmp_path)
+    assert "schema.sql" not in {info.path for info in FileTraverser(tmp_path).traverse()}
+
+
+def test_oversize_sql_contract_is_skipped_with_reason(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    from repowise.core.ingestion import traverser as traverser_mod
+    from repowise.core.ingestion.traverser import FileTraverser
+
+    log = Mock()
+    monkeypatch.setattr(traverser_mod, "log", log)
+    limit = 8 * 1024 * 1024
+    (tmp_path / "huge.sql").write_bytes(b"x" * (limit + 1))
+    assert list(iter_source_files(tmp_path, frozenset({".sql"}), sql_contracts=True)) == []
+    traverser = FileTraverser(tmp_path, unparsed_size_limits={".sql": limit})
+    assert list(traverser.traverse()) == []
+    log.debug.assert_any_call(
+        "Skipping oversized file",
+        path="huge.sql",
+        size_kb=(limit + 1) // 1024,
+        reason="over_max_size",
+    )
+    assert traverser.stats.oversized_unparsed_files[0].reason == "no_parser_over_max_size"
+
+
 def test_iter_source_files_skips_nested_git_repo(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("print('main')", encoding="utf-8")
     nested = tmp_path / "vendored"

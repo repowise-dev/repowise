@@ -791,3 +791,19 @@ def test_init_stores_the_first_setup_answer_for_the_first_call_to_mark(tmp_path:
     record_agent_call(repo_path, "2026-12-09T10:00:00.000000Z")
     assert read_setup_state(repo_path)["offer"] == "finish_setup"
 
+
+
+def test_a_terminal_gets_the_newer_release_line(
+    canned, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where a person reads it; a piped run (an agent's) pays no PyPI call."""
+    shown: list[bool] = []
+    monkeypatch.setattr(next_cmd, "_release_advisory", lambda: shown.append(True))
+    canned(_view([_action(1, "plan", "Do it")], []))
+
+    _run(str(tmp_path))
+    assert shown == []
+
+    monkeypatch.setattr(type(next_cmd.console), "is_terminal", property(lambda self: True))
+    _run(str(tmp_path))
+    assert shown == [True]

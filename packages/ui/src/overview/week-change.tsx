@@ -3,7 +3,7 @@ import { formatScore } from "@repowise-dev/types/health";
 import type { PeriodHealthSummaryResponse, WinsResponse } from "@repowise-dev/types/history";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 import { readPeriodHealth } from "../commits/period-health";
-import { formatNumber } from "../lib/format";
+import { formatDateWith, formatNumber } from "../lib/format";
 
 /** The window the line covers, in days. */
 export const WEEK_DAYS = 7;
@@ -16,6 +16,8 @@ export interface ScoreMove {
 }
 
 export interface WeekChange {
+  /** The window's last day: the clock `weekChange` was given. */
+  until: Date;
   /** The health trend has no point a full window back yet. */
   firstWeek: boolean;
   health: ScoreMove | null;
@@ -64,6 +66,7 @@ export function weekChange(
   const read = period ? readPeriodHealth(period) : null;
   const top = wins?.findings_resolved.top_commits?.[0];
   return {
+    until: now,
     firstWeek: before == null,
     health: before ? move(summary.health.average_health, before.average_health) : null,
     hotspots:
@@ -90,6 +93,8 @@ export function weekMoved(change: WeekChange): boolean {
 
 export interface WeekChangeCopy {
   label: string;
+  /** The label when the window ended before today: "7 days to Oct 24". */
+  labelTo: (day: string) => string;
   /** `delta` is signed ("+0.2", "−0.1"), or null when the score held. */
   health: (score: string, delta: string | null) => string;
   hotspots: (score: string, delta: string | null) => string;
@@ -101,10 +106,14 @@ export interface WeekChangeCopy {
   nothing: string;
   /** No trend point a week back and nothing else to report. */
   firstWeek: string;
+  /** `nothing` and `firstWeek` for a window that ended before today. */
+  nothingThen: string;
+  firstThen: string;
 }
 
 export const WEEK_CHANGE_COPY: WeekChangeCopy = {
   label: "Last 7 days",
+  labelTo: (day) => `7 days to ${day}`,
   health: (score, delta) => `Health ${score} ${delta ? `(${delta})` : "(no change)"}`,
   hotspots: (score, delta) => `hotspots ${score} ${delta ? `(${delta})` : "(no change)"}`,
   findings: (better, worse) =>
@@ -113,7 +122,23 @@ export const WEEK_CHANGE_COPY: WeekChangeCopy = {
     `Biggest single cleanup: ${subject}, ${formatNumber(resolved)} ${resolved === 1 ? "finding" : "findings"} resolved.`,
   nothing: "Nothing changed this week.",
   firstWeek: "First week: changes show from next week.",
+  nothingThen: "Nothing changed that week.",
+  firstThen: "Nothing earlier to compare with.",
 };
+
+/**
+ * The window's day when it ended before *today*: a host that anchors the
+ * window to an index time (a snapshot opened weeks later) must not call that
+ * week the last seven days. Null when it ends today, or the host gave no
+ * wall clock (its window then runs to now).
+ */
+export function weekEndedBefore(until: Date, today: Date | null | undefined): string | null {
+  // The epoch is `newestSnapshot`'s "no snapshot": no window to name.
+  if (today == null || until.getTime() <= 0) return null;
+  const day = (d: Date) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  if (day(until) >= day(today)) return null;
+  return formatDateWith(until, { month: "short", day: "numeric", timeZone: "UTC" });
+}
 
 /** "+0.2" or "−0.1", with a true minus sign. */
 export function signed(delta: number): string {
@@ -130,8 +155,11 @@ export function WeekChangeLine({
   winHref,
   LinkComponent,
   copy,
+  today,
 }: {
   change: WeekChange;
+  /** The wall clock, when the window is anchored to something older (an index time). */
+  today?: Date | undefined;
   /** Where the named cleanup links: its commit. Omitted, it is plain text. */
   winHref?: ((sha: string) => string) | undefined;
   LinkComponent?: React.ElementType | undefined;
@@ -145,12 +173,17 @@ export function WeekChangeLine({
   if (change.findings) parts.push(c.findings(change.findings.better, change.findings.worse));
   if (change.hotspots) parts.push(c.hotspots(...score(change.hotspots)));
   const { win } = change;
-  const quiet = weekMoved(change) ? null : change.firstWeek ? c.firstWeek : c.nothing;
+  const ended = weekEndedBefore(change.until, today);
+  const quiet = weekMoved(change)
+    ? null
+    : change.firstWeek
+      ? ended ? c.firstThen : c.firstWeek
+      : ended ? c.nothingThen : c.nothing;
 
   return (
     <p className="m-0 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">
       <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {c.label}
+        {ended ? c.labelTo(ended) : c.label}
       </span>
       {quiet ? (
         <span>{quiet}</span>

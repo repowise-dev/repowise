@@ -45,6 +45,12 @@ import { ZOOM_FRAME, ZoomCanvasError, ZoomCanvasSkeleton } from "@/components/zo
 import { useZoomCanvasLabels } from "@/components/zoom/use-zoom-canvas-labels";
 import { ZOOM_SHEET_INSET_PX, ZoomSheet } from "@/components/zoom/zoom-sheet";
 import { useZoomC4, ZoomC4Provider } from "@/components/zoom/zoom-detail-c4";
+import {
+  useGraphSince,
+  ZoomSincePanel,
+  ZoomSinceSections,
+  ZoomSinceToggle,
+} from "@/components/zoom/zoom-since";
 
 /** Stable identities, so an unselected / unloaded render does not churn props. */
 const EMPTY_RELATIONS: ZoomRelation[] = [];
@@ -128,7 +134,26 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
   );
   // The toggle only means something when a test layer was set aside.
   const hasTestLayer = useMemo(() => (zoomMap ? testLayerIds(zoomMap).size > 0 : false), [zoomMap]);
-  const { c4, containers, highlightIds, hasExternals } = useZoomC4(zoomMap, container);
+  const { c4, containers, highlightIds: containerIds, hasExternals } = useZoomC4(zoomMap, container);
+  const openCard = useCallback(
+    (id: string) => {
+      // Select first: the sheet it opens is what the fly frames beside.
+      select(id);
+      return canvasRef.current?.flyTo(id) ?? false;
+    },
+    [select],
+  );
+  // The panel unmounts as the sheet opens; keyboard focus goes to the map.
+  const pickFromPanel = useCallback(
+    (id: string) => {
+      openCard(id);
+      canvasRef.current?.focus();
+    },
+    [openCard],
+  );
+  // "Since" mode: what changed lit on the map, every other card faint.
+  const sinceMode = useGraphSince({ repoId, zoomMap, selected, containerIds, setContainer, open: openCard });
+  const { since } = sinceMode;
   const canvasLabels = useZoomCanvasLabels();
   const showStats = process.env.NODE_ENV === "development";
   const ready = zoomMap && !isLoading;
@@ -151,14 +176,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
         {/* Holds the search box's place while the map loads, so the header does not shift. */}
         {isLoading && <Skeleton aria-hidden className="h-[26px] w-60" />}
         {ready && (
-          <ZoomSearch
-            map={zoomMap}
-            onPick={(id) => {
-              // Select first: the sheet it opens is what the fly frames beside.
-              select(id);
-              flyTo(id);
-            }}
-          />
+          <ZoomSearch map={zoomMap} onPick={openCard} />
         )}
         {ready && hasTestLayer && (
           <label className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
@@ -171,6 +189,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             {t("showTestLinks")}
           </label>
         )}
+        {ready && <ZoomSinceToggle on={sinceMode.on} onChange={sinceMode.setOn} since={since} />}
         {/* The export has its own endpoint and does not need the zoom map, but
             a map that failed to load is the cheapest signal that this repo has
             nothing indexed to export either. */}
@@ -192,7 +211,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             onFocusChange={onFocusChange}
             showStats={showStats}
             relationVerbs={relationVerbs}
-            highlightIds={highlightIds}
+            highlightIds={sinceMode.highlightIds}
             showTestLinks={showTestLinks}
             relationsByNode={relationsByNode}
             selectionInsetRight={ZOOM_SHEET_INSET_PX}
@@ -209,7 +228,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
               onSelectedChange={setRelationVerbs}
               containers={containers}
               container={container}
-              onContainerChange={setContainer}
+              onContainerChange={sinceMode.pickContainer}
               hasExternals={hasExternals}
               linksLegend={
                 <ZoomLinksLegend
@@ -222,6 +241,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
             />
             <ZoomHint />
           </ZoomControls>
+          {sinceMode.on && !selected && <ZoomSincePanel since={since} onPick={pickFromPanel} />}
           {selected && (
             <ZoomSheet onClose={closeSheet}>
               <ZoomC4Provider value={c4}>
@@ -232,6 +252,7 @@ export default function KnowledgeGraphPage({ params }: { params: Promise<{ id: s
                   relationVerbs={relationVerbs}
                   onClose={closeSheet}
                   onZoom={flyTo}
+                  extra={<ZoomSinceSections repoId={repoId} briefing={since.briefing} components={sinceMode.components} />}
                 />
               </ZoomC4Provider>
             </ZoomSheet>

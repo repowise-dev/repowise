@@ -285,6 +285,71 @@ def test_set_validates_type_choices_and_bounds(repo):
     assert _config(repo) == {}
 
 
+_REWRITTEN = "C:/Program Files/Git/app"
+
+
+def _git_bash(monkeypatch, **env):
+    for name in ("MSYSTEM", "EXEPATH", "SHELL", "MSYS_NO_PATHCONV"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"EXEPATH": r"C:\Program Files\Git"},  # git-bash.exe
+        {"EXEPATH": r"C:\Program Files\Git\bin"},  # bin/bash.exe, as editors start it
+        {"SHELL": r"C:\Program Files\Git\usr\bin\bash.exe"},  # usr/bin/bash.exe
+    ],
+)
+def test_set_warns_when_git_bash_rewrote_the_path(repo, monkeypatch, env):
+    # Git Bash rewrites /app under its install dir before repowise starts. The
+    # warning names the fix; the stored value and exit code are unchanged.
+    _git_bash(monkeypatch, MSYSTEM="MINGW64", **env)
+    code, out = _run(repo, "set", "exclude_patterns", _REWRITTEN)
+    assert code == 0
+    assert "MSYS_NO_PATHCONV=1" in out
+    assert "looks like Git Bash" in out
+    assert _config(repo)["exclude_patterns"] == [_REWRITTEN]
+    parsed = _json(repo, "set", "exclude_patterns", _REWRITTEN)
+    assert parsed["_exit"] == 0  # the warning rides in the JSON payload; stdout stays pure JSON
+    assert "MSYS_NO_PATHCONV=1" in parsed["warning"]
+    assert parsed["after"]["value"] == [_REWRITTEN]
+
+
+@pytest.mark.parametrize(
+    ("env", "value"),
+    [
+        ({"EXEPATH": r"C:\Program Files\Git\bin"}, "C:/Program Files/GitHub/app"),
+        ({"SHELL": r"C:\bin\bash.exe"}, "C:/work/app"),
+        ({"SHELL": "/usr/bin/bash"}, "/app"),
+        ({}, _REWRITTEN),
+    ],
+)
+def test_set_does_not_warn_for_a_value_outside_the_git_install(repo, monkeypatch, env, value):
+    _git_bash(monkeypatch, MSYSTEM="MINGW64", **env)
+    code, out = _run(repo, "set", "exclude_patterns", value)
+    assert code == 0 and "MSYS_NO_PATHCONV" not in out
+
+
+def test_set_does_not_warn_outside_git_bash(repo, monkeypatch):
+    _git_bash(monkeypatch, EXEPATH=r"C:\Program Files\Git")
+    code, out = _run(repo, "set", "exclude_patterns", _REWRITTEN)
+    assert code == 0 and "MSYS_NO_PATHCONV" not in out
+
+
+def test_set_does_not_warn_when_msys_no_pathconv_already_set(repo, monkeypatch):
+    # With MSYS_NO_PATHCONV=1 the shell rewrote nothing, so a value that lives
+    # under the Git install was typed on purpose and must not be blamed on a
+    # rewrite.
+    _git_bash(monkeypatch, MSYSTEM="MINGW64", EXEPATH=r"C:\Program Files\Git")
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    code, out = _run(repo, "set", "exclude_patterns", _REWRITTEN)
+    assert code == 0 and "MSYS_NO_PATHCONV" not in out
+    assert _config(repo)["exclude_patterns"] == [_REWRITTEN]
+
+
 def test_set_a_list(repo):
     _json(repo, "set", "exclude_patterns", "vendor/,dist/")
     assert _config(repo) == {"exclude_patterns": ["vendor/", "dist/"]}

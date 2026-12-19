@@ -294,6 +294,7 @@ def _fix(
     plans=(),
     steps=("Extract the loop body",),
     level: str = "high",
+    lines: int | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=fid,
@@ -308,12 +309,13 @@ def _fix(
             steps=tuple(SimpleNamespace(text=s) for s in steps), summary="Do it"
         ),
         confidence=SimpleNamespace(level=level),
+        effort=SimpleNamespace(lines=lines),
     )
 
 
 _QUEUE = SimpleNamespace(
     items=(
-        _fix("fix1_run", "finding", "src/core.py", findings=("hf_run",)),
+        _fix("fix1_run", "finding", "src/core.py", findings=("hf_run",), lines=48),
         _fix("fix1_god", "finding", "src/core.py", findings=("hf_god",)),
         _fix("fix1_tool", "finding", "scripts/tool.py", findings=("hf_run",)),
         _fix("fix1_later", "finding", "src/core.py", tier="later", findings=("hf_run",)),
@@ -410,6 +412,10 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
     assert counts["dependencies:unknown:unaudited"] == 1
 
     complexity = [u for u in units if u["theme"] == "complexity"]
+    # Sized from Fix first's own count, not the target's 60-line span.
+    assert [u["size"] for u in complexity if u["facts"]["lines_touched"] == 48] == [
+        size("lines_touched", 48)
+    ]
     assert {(u["kind"], u["locations"][0]["path"]) for u in complexity} == {
         ("complex_method", "src/core.py"),
         ("complex_method", "src/legacy/Old.java"),

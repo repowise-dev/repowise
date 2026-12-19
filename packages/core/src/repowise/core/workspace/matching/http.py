@@ -126,6 +126,10 @@ _INTERNAL_HOST_SUFFIXES = (".local", ".internal", ".svc.cluster.local")
 #: rather than from a :mod:`..service_names` source.
 VIA_SERVICE_BASES = "service_bases"
 VIA_REPO_ALIAS = "repo_alias"
+#: A public host placed in a workspace repo because its calls are that repo's routes.
+VIA_ROUTE_OVERLAP = "route_overlap"
+#: Distinct routes a public host's calls must share with one repo before it reads as that repo.
+_HOST_ROUTE_EVIDENCE = 3
 
 
 def _resolve_consumer_target(
@@ -224,6 +228,132 @@ def annotate_consumer_targets(
                 c.meta["target_via"] = via.source
                 if via.file:
                     c.meta["target_evidence"] = via.file
+    _place_public_hosts(contracts)
+
+
+def _place_public_hosts(contracts: list[Contract]) -> None:
+    """Read an unmapped public host as the one workspace repo serving its calls' routes.
+
+    A frontend often names its backend by a public host (``https://api.acme.com``)
+    no config maps, which reads as third-party. When the host's calls hit at
+    least :data:`_HOST_ROUTE_EVIDENCE` distinct routes of one other repo, and
+    at least half of its distinct calls, and no other repo serves as many,
+    the host is that repo. A real third-party API (Stripe, GitHub) shares a
+    route or two with a workspace by chance, not most of its calls.
+    """
+    by_host: dict[str, list[Contract]] = defaultdict(list)
+    for c in contracts:
+        host = _public_host(c)
+        if host:
+            by_host[host].append(c)
+    if not by_host:
+        return
+    routes = _routes_by_repo(contracts)
+    for calls in by_host.values():
+        repo = _serving_repo(calls, routes)
+        if repo is None:
+            continue
+        for c in calls:
+            c.meta.pop("external", None)
+            c.meta["target_repo"] = repo
+            c.meta["target_via"] = VIA_ROUTE_OVERLAP
+
+
+def _public_host(c: Contract) -> str | None:
+    """The public host an HTTP call marked third-party names, ``None`` for any other contract."""
+    if c.role != "consumer" or c.contract_type != "http" or not c.meta.get("external"):
+        return None
+    host = c.meta.get("host")
+    return str(host) if host and not c.meta.get("base_token") else None
+
+
+_Route = tuple[str, tuple[str, ...]]
+_RouteIndex = dict[str, dict[int, list[_Route]]]
+
+
+def _route_key(contract: Contract) -> _Route | None:
+    """``(method, segments)`` of *contract*'s path with mount and version prefixes off.
+
+    The same reduction the candidate pass matches on, so ``/api/v1/users``
+    meets ``/users``.
+    """
+    split = _split_http_id(normalize_contract_id(contract.contract_id))
+    if split is None:
+        return None
+    return split[0], tuple(_segments(_candidate_http_path(split[1])))
+
+
+def _routes_by_repo(contracts: list[Contract]) -> _RouteIndex:
+    """``{repo: {segment count: [route]}}`` of every HTTP provider naming a resource.
+
+    A catch-all (``/{param}``, ``/api/{param}``) meets any call and so is no
+    evidence of which repo a host is.
+    """
+    out: _RouteIndex = defaultdict(lambda: defaultdict(list))
+    for p in contracts:
+        if p.role == "provider" and p.contract_type == "http":
+            key = _route_key(p)
+            if key is not None and _names_a_resource(list(key[1])):
+                out[p.repo][len(key[1])].append(key)
+    return out
+
+
+def _evidence_keys(calls: list[Contract]) -> set[_Route]:
+    """The distinct routes of *calls* that could tell one backend from another.
+
+    An operational path (``/health``, ``/status``) is served by nearly every
+    service, so it says nothing about which one a host is.
+    """
+    out: set[_Route] = set()
+    for c in calls:
+        key = _route_key(c)
+        if key is not None and _tells_backends_apart(key):
+            out.add(key)
+    return out
+
+
+def _tells_backends_apart(key: _Route) -> bool:
+    segments = list(key[1])
+    return not _is_generic_path("/" + "/".join(segments)) and _names_a_resource(segments)
+
+
+def _served_routes(keys: set[_Route], by_length: dict[int, list[_Route]]) -> tuple[int, int]:
+    """``(calls served, distinct provider routes they reach)`` for one repo."""
+    calls = 0
+    reached: set[_Route] = set()
+    for method, path in keys:
+        hits = [
+            route
+            for route in by_length.get(len(path), ())
+            if _methods_compatible(method, route[0]) and _param_hits(list(path), list(route[1])) is not None
+        ]
+        if hits:
+            calls += 1
+            reached.update(hits)
+    return calls, len(reached)
+
+
+def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
+    """The one repo other than the callers' own serving most of *calls*' distinct routes.
+
+    It must reach :data:`_HOST_ROUTE_EVIDENCE` distinct routes of its own and
+    serve at least half of the host's distinct calls, operational ones counted.
+    """
+    keys = _evidence_keys(calls)
+    every_call = {normalize_contract_id(c.contract_id) for c in calls}
+    own = {c.repo for c in calls}
+    scored = sorted(
+        ((repo, *_served_routes(keys, by_length)) for repo, by_length in routes.items() if repo not in own),
+        key=lambda row: -row[1],
+    )
+    if not scored:
+        return None
+    repo, served, reached = scored[0]
+    if reached < _HOST_ROUTE_EVIDENCE or served * 2 < len(every_call):
+        return None
+    if len(scored) > 1 and scored[1][1] == served:
+        return None
+    return repo
 
 
 _TARGET_KEYS = ("target_repo", "external", "target_via", "target_evidence", "route_path")

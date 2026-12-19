@@ -442,6 +442,12 @@ class ResolveMixin:
         try:
             index = get_or_build_index(ctx)
             added = 0
+            # Present (even empty) once the index has said which types are
+            # split, so health can tell "not split" from "not known". Published
+            # only when complete: a map cut short by an error would read as
+            # "not split" for the types it missed.
+            self._graph.graph.pop("split_partial_types", None)  # a rebuild starts over
+            split: dict[str, list[str]] | None = {} if index is not None else None
             if index is not None and index.partial_types:
                 repo = index.repo_path
                 for fqn, files in sorted(index.partial_types.items()):
@@ -466,6 +472,16 @@ class ResolveMixin:
                         self._partial_fragments[key] = (
                             () if key in self._partial_fragments else fragments
                         )
+                    # One edge per file pair holds one name, and a pair that
+                    # already had an edge gets none, so the split names are
+                    # kept on the graph as well (``build_split_partial_types``).
+                    # A part outside the graph (``Form1.Designer.cs``, ``.g.cs``)
+                    # still makes the type split.
+                    if split is not None and len(files) >= 2:
+                        for rel in rels:
+                            names = split.setdefault(rel, [])  # a list: to_json dumps it
+                            if local_name not in names:
+                                names.append(local_name)
                     if len(rels) < 2:
                         continue
                     for a in rels:
@@ -480,6 +496,8 @@ class ResolveMixin:
                                 hint_source="partial_class",
                             )
                             added += 1
+            if split is not None:
+                self._graph.graph["split_partial_types"] = split
             log.info("partial_class_edges", added=added)
         except Exception as exc:
             log.warning("dotnet_partials_failed", error=str(exc))
@@ -676,14 +694,16 @@ class ResolveMixin:
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
         jvm_index: Any | None = None,
+        dotnet_index: Any | None = None,
     ) -> None:
         """Run three-tier call resolution and add CALLS edges to the graph.
 
         *registrations* also links registering decorators to what they
         decorate, over every file. *cpp_index* is the C/C++ workspace index
         the build already made, so the call resolver does not make another;
-        *rails_index* is the Zeitwerk index and *jvm_index* the Java and Kotlin
-        package index, on the same terms.
+        *rails_index* is the Zeitwerk index, *jvm_index* the Java and Kotlin
+        package index and *dotnet_index* the .NET project index, on the same
+        terms.
         """
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
@@ -700,6 +720,7 @@ class ResolveMixin:
             heritage_parents=self._heritage_parents(),
             partial_fragments=self._partial_fragments,
             csharp_project_usings=self._csharp_project_usings,
+            dotnet_index=dotnet_index,
             cpp_index=cpp_index,
             rails_index=rails_index,
             jvm_index=jvm_index,
@@ -837,7 +858,7 @@ class ResolveMixin:
         external_sites: dict[str, list[ExternalCallSite]],
     ) -> None:
         """Add each file's imports and type names into packages, ahead of its
-        calls, where its language binds them by type (Java)."""
+        calls, where its language binds them by type (Java, C#)."""
         for path in paths:
             refs = resolver.external_refs_of_file(path)
             if refs:

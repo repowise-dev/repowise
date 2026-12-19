@@ -135,7 +135,8 @@ tool names, and `expires_at` is an ISO 8601 time. A token with `repos` is checke
 against the repository the route reads: the `repo_id` in its path, or the
 `repo_id` query parameter on a route that documents one. Any other route answers
 it with `403`, except the repository and chat session listings, which return
-only what is in scope. Settings every repository shares, such as a provider's
+only what is in scope, and the `GET /api/workspace` routes, which answer a token
+that covers every member of the workspace. Settings every repository shares, such as a provider's
 API key, need a token without `repos`. A token with `tools` is
 refused on every REST route except chat, which runs only the tools in its
 scope. The same check guards the MCP streamable HTTP and SSE transports, which

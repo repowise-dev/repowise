@@ -23,6 +23,7 @@ from typing import Any
 
 from ..code_origin import path_origin
 from .call_inheritance import _EXTERNAL_PREFIX
+from .call_receiver_typing.csharp import CSharpTypeVisibility
 from .call_receiver_typing.java import JavaTypeVisibility
 from .external_calls import (
     EXTERNAL_CALL_ECOSYSTEMS,
@@ -32,7 +33,7 @@ from .external_calls import (
     package_root,
 )
 from .languages.receiver_types import external_type_name
-from .models import CallSite, NamedBinding
+from .models import CallSite, NamedBinding, TypeMention
 from .parser_helpers import _find_enclosing_symbol
 from .source_text import source_bytes
 from .symbol_identity import module_symbol_id
@@ -92,11 +93,31 @@ class TypeBinder:
     prove; *static_member* is ``(file, name) -> (type, member)`` for a name a
     static import binds; *import_rows* is ``file -> (line, local name, target,
     member)`` per import of non-repo code.
+
+    A language that proves the member too reads its own calls and mentions:
+    *call* is ``(file, call) -> (type, local name, member, kind)`` and
+    *mention* ``(file, scope symbol, mention) -> (type, local name, member)``.
     """
 
     bind: Callable[[Any, str, str, str], BoundType | None]
-    static_member: Callable[[Any, str, str], tuple[BoundType, str] | None]
+    static_member: Callable[[Any, str, str], tuple[BoundType, str] | None] | None
     import_rows: Callable[[Any, str], Iterable[tuple[int, str, BoundType, str]]]
+    call: (
+        Callable[[Any, str, CallSite], tuple[BoundType, str, str, ExternalRefKind] | None] | None
+    ) = None
+    mention: (
+        Callable[[Any, str, str, TypeMention], tuple[BoundType, str, str] | None] | None
+    ) = None
+
+    def read_mention(
+        self, resolver: Any, file_path: str, scope_id: str, mention: TypeMention
+    ) -> tuple[BoundType, str, str] | None:
+        """``(type, local name, member)`` of *mention*, None for a repo or unproven type."""
+        if self.mention is not None:
+            return self.mention(resolver, file_path, scope_id, mention)
+        target = self.bind(resolver, file_path, scope_id, mention.name)
+        member = "<init>" if mention.kind == "new" else ""
+        return None if target is None else (target, mention.name, member)
 
 
 #: Languages whose references bind through type names, not import bindings:
@@ -104,6 +125,13 @@ class TypeBinder:
 #: language of :data:`EXTERNAL_CALL_ECOSYSTEMS` records calls through an import
 #: binding (:meth:`ExternalCallsMixin._call_binding`).
 TYPE_BINDERS: dict[str, TypeBinder] = {
+    "csharp": TypeBinder(
+        CSharpTypeVisibility._csharp_external_type,
+        None,
+        CSharpTypeVisibility._csharp_import_rows,
+        CSharpTypeVisibility._csharp_call,
+        CSharpTypeVisibility._csharp_mention,
+    ),
     "java": TypeBinder(
         JavaTypeVisibility._java_external_type,
         JavaTypeVisibility._java_static_member,
@@ -140,7 +168,22 @@ class ExternalCallsMixin:
     def _typed_call_site(
         self, binder: TypeBinder, file_path: str, call: CallSite, language: str, ecosystem: str
     ) -> ExternalCallSite | None:
-        """The call *call* makes on a non-repo type, for a language of :data:`TYPE_BINDERS`.
+        """The call *call* makes on a non-repo type, for a language of :data:`TYPE_BINDERS`."""
+        # No argument list: the site names a method without calling it (``Api::send``).
+        if call.argument_count is None:
+            return None
+        if binder.call is not None:
+            read = binder.call(self, file_path, call)
+        else:
+            read = self._named_type_call(binder, file_path, call, language)
+        if read is None:
+            return None
+        return _type_site(file_path, call.line, call.caller_symbol_id or "", ecosystem, *read)
+
+    def _named_type_call(
+        self, binder: TypeBinder, file_path: str, call: CallSite, language: str
+    ) -> tuple[BoundType, str, str, ExternalRefKind] | None:
+        """``(type, name as written, member, kind)`` of a call, for a binder with no *call*.
 
         A bare name a static import binds is a ``static_call``. A receiver
         that is a variable is typed by its declaration in this file, and the
@@ -149,30 +192,20 @@ class ExternalCallsMixin:
         ``((X) x).m()``). Ceiling: a field declared in a repo ancestor's file,
         a field path (``a.b.m()``) and a ``var`` no construction types are not read.
         """
-        # No argument list: the site names a method without calling it (``Api::send``).
-        if call.argument_count is None:
-            return None
-        caller_id = call.caller_symbol_id or ""
         receiver = call.receiver_name
         if not receiver:
-            member = binder.static_member(self, file_path, call.target_name)
-            if member is None:
-                return None
-            return _type_site(
-                file_path, call.line, caller_id, ecosystem, member[0], call.target_name,
-                member[1], "static_call",
-            )  # fmt: skip
+            static_member = binder.static_member
+            member = static_member and static_member(self, file_path, call.target_name)
+            return (member[0], call.target_name, member[1], "static_call") if member else None
         found = self._receiver_written_type(file_path, call, language, receiver)
         if found is None:
             return None
         written, kind = found
-        target = binder.bind(self, file_path, caller_id, written)
+        target = binder.bind(self, file_path, call.caller_symbol_id or "", written)
         # An all-capitals name no import names is a constant far more often than a type.
         if target is None or (target.binding == "wildcard" and written.isupper()):
             return None
-        return _type_site(
-            file_path, call.line, caller_id, ecosystem, target, receiver, call.target_name, kind
-        )
+        return target, receiver, call.target_name, kind
 
     def _receiver_written_type(
         self, file_path: str, call: CallSite, language: str, receiver: str
@@ -224,22 +257,17 @@ class ExternalCallsMixin:
         ranges = sorted((start, end, sym_id) for sym_id, (start, end) in spans.items())
         scopes: dict[int, str] = {}
         for mention in parsed.type_mentions if parsed else ():
-            if mention.kind == "parameter":
+            if mention.kind in ("parameter", "variable"):
                 continue  # a declaration, read by the binder's scope check
             scope = scopes.get(mention.line)
             if scope is None:
                 scope = scopes[mention.line] = (
                     _find_enclosing_symbol(mention.line, ranges) or module_id
                 )
-            target = binder.bind(self, file_path, scope, mention.name)
-            if target is not None:
-                member = "<init>" if mention.kind == "new" else ""
-                out.append(
-                    _type_site(
-                        file_path, mention.line, scope, ecosystem, target, mention.name,
-                        member, mention.kind,
-                    )
-                )  # fmt: skip
+            read = binder.read_mention(self, file_path, scope, mention)
+            if read is not None:
+                kind = "type" if mention.kind == "member" else mention.kind
+                out.append(_type_site(file_path, mention.line, scope, ecosystem, *read, kind))
         return out
 
     def _call_binding(

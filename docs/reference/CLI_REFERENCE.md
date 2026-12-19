@@ -141,7 +141,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | off; the plan screen offers it when Codex is installed |
 | `--distill-hook` / `--no-distill-hook` | Claude Code hooks that compact what the agent sees: noisy commands run through `repowise distill`, and whole-file reads, many-file greps and re-reads come back shorter. See [DISTILL.md](../agent/DISTILL.md). `--no-distill-hook` also turns the repo off in config. | on |
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook. Undo with `repowise hook uninstall`. | on |
-| `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. | on |
+| `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. A run with no terminal writes the user-level entry and hooks only with `--yes`. | on |
 | `--save-key` / `--no-save-key` | Save the run's key to `.repowise/.env` (git-ignored, owner-only), so the MCP server, `serve` and `update` can call the model later. Off with `REPOWISE_NO_SAVE_KEY=1`. It adds a `.gitignore` line, so pair `--no-editor-setup` with `--no-save-key` to leave the repo untouched. | on |
 | `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with a configured provider (a signed-in Claude Code, Codex or OpenCode needs `--provider`). With `--no-prose` it replaces model-written docs unasked. | off |
 | `--all` | Folder of repos: index all (as do `--yes` and piped stdin). | picker |
@@ -549,7 +549,11 @@ repowise next --horizon quarter --all
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
 `repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
-`done`, `ack`, `false-positive` or `snooze`.
+`done`, `ack`, `false-positive` or `snooze`. An `fl_` id is scoped to its repository
+(its remote, else its name), so two repositories never share one. Each item also
+carries `key`, its unscoped id, which `mark` accepts and under which an item's own
+answer is kept, so an id from an older report (schema 1) still finds its item and
+answers survive a remote being added or renamed.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done
@@ -853,6 +857,7 @@ risk and test-quality smells. Guide: [`docs/layers/CODE_HEALTH.md`](../layers/CO
 | `--verbose`, `-v` | Pipeline debug logs. | off |
 
 - By default it reads what `init` / `update` stored and writes nothing. `repowise status` shows `Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: <path>)`.
+- History markers (change entropy, co-change scatter, code age volatility, prior defects, many authors, hidden coupling and the rest read from git) are never rows in the findings list: the table counts them in its total and names them on one `History context` line (with `--file` or `--module`, by row), and JSON lists them under `history_context`, beside `findings`. MCP `get_health` and the web findings list hold them the same way.
 - With no runtime evidence stored, the report ends with a line pointing at `repowise evidence setup`. With evidence that ranks no function, a `Measured (ranks no function, status <status>)` block says why and what to run (JSON `measured_costs`: `{status, note, command}`).
 - Languages in preview for a layer get a dim line with the measured precision (refactoring, performance and dead code on Java, C#, C, C++, and dead code on Kotlin and Swift).
 
@@ -1202,7 +1207,7 @@ repowise evidence tests                  # groups of tests that make the suite s
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
 | `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`); `production` for a production file |
-| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
+| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
 | `--value-kind` | `cpu` or `wall`, the clock a profile sampled. Required when the file does not say (collapsed stacks, py-spy). | the profile's own |
 | `--allow-partial` | Store the run even when over half its entries do not map. Flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset, or `now`. | the time the file records, else unknown |
@@ -1436,11 +1441,12 @@ repowise packages check pypi:requests@2.31.0
 
 ### `repowise changes`
 
-List, show and export merged changes read from git at each index and update.
+List, show and export merged changes read from git at each index and update, and say what changed in a window.
 
 ```bash
 repowise changes list --needs-attention
 repowise changes show pr-123 --format in-toto
+repowise changes brief --window 30d --depth technical
 ```
 
 A change is one first-parent commit, identified by its Perforce changelist (from a git-p4 or p4-fusion mirror), PR or
@@ -1456,6 +1462,9 @@ MR number, Gerrit `Change-Id`, or sha, in that order.
 | `--needs-attention` | `list` | Changes whose kept checklist flags an item. Changes never opened or exported have no checklist and are skipped. | off |
 | `--limit` / `--offset` | `list` | Page size / skip. | `30` / `0` |
 | `--since` / `--until` | `export` | Merged on or after / before (UTC, `--until` exclusive). | |
+| `--window` | `brief` | `7d` or `30d` back from the newest change. | `7d` |
+| `--since` | `brief` | Changes merged since this time (UTC); overrides `--window`. | |
+| `--depth` | `brief` | `plain` or `technical`: who the model's prose is for. | `plain` |
 | `--format` | all | `table` or `json`. `show` adds `in-toto` (Statement v1). `export` is `json` (JSON Lines) or `csv`. | `table`; `export`: `json` |
 | `--evidence` / `--no-evidence` | `show` | Print the checklist. | on |
 | `--refresh` | `show`, `export` | Rebuild checklists. | off |
@@ -1558,10 +1567,11 @@ repowise events --since 7d --kind bus_factor_drop
 | Kind | Fires when | Evidence |
 |------|------------|----------|
 | `security_finding_introduced` | A high-severity security finding appears in the working tree. | Finding kind, severity, file and line, never the matched text. |
-| `health_regression` | A production file drops a band into Fair, Needs work or At risk, or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
+| `health_regression` | A production file drops a band into Needs work or At risk (`events.health_regression_band` sets the mildest band that fires), or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
 | `new_error_group` | `evidence add` stores a production error group the workload never had before (the alert rule). | Function, route, counts, workload and environment, never the message, users or request. |
 
 - Each `init` and `update` snapshots every component and the repository's high findings. What moved since the previous run becomes an event. An analyzer or scanner upgrade starts a fresh baseline.
+- A finding in a file that git reports as renamed between the two runs is not a new one, and the file's score is compared with the one at its old path.
 - Test, generated and vendored code never fires `health_regression`. Security findings there are already rated low unless they are a real provider key.
 - `repowise check` and the CI gates record no events: they run without an index or a database, and the CI run reports their verdict.
 - Stored as CloudEvents JSON lines in `.repowise/events.jsonl`. The web UI shows them on the Commits page. `GET /api/repos/{id}/events` adds `snapshot_runs`, `empty_reason` (`baseline_only`, `nothing_moved`, `no_match`) and `empty_note`.
@@ -1643,7 +1653,7 @@ what was resolved since the first look.
 | `--format` | `html` (written to `.repowise/reports/repo-report.html` and opened), `md` (the top section, reads on its own), or `json` (for agents). Markdown and JSON carry no prompt. | `html` |
 | `--out` | Output file. | stdout for `md` and `json` |
 | `--since-last` | What was fixed, changed or found new since the report was written. | off |
-| `--prompt` | Print the whole-report agent prompt: the open items with their ids and the `repowise mark` commands. | off |
+| `--prompt` | Print the whole-report agent prompt: the open items each section shows, with their ids, places and one-line text, how many more are open, and the `repowise mark` commands. Standing conditions (bus factor) stay out. | off |
 | `--llm` | Write a new report at HEAD whose prose one model call writes. Prints the cost first and asks. | off |
 | `--yes`, `-y` | With `--llm`, skip the cost question. | off |
 

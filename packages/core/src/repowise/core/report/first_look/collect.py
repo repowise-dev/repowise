@@ -26,6 +26,7 @@ from .model import (
     SetupStep,
     Stamp,
     first_look_sections,
+    scoped_item_id,
 )
 from .rank import group_items, order_items, section_key, top_items
 
@@ -52,7 +53,13 @@ async def collect_sections(
         try:
             async with ctx.session.begin_nested():
                 found = await section.collect(ctx)
-            out[key] = dataclasses.replace(found, items=group_items(found.items))
+            out[key] = dataclasses.replace(
+                found,
+                items=tuple(
+                    dataclasses.replace(i, id=scoped_item_id(i.id, ctx.repository), key=i.id)
+                    for i in group_items(found.items)
+                ),
+            )
         except UnavailableError as exc:
             unavailable[key] = str(exc) or _UNREADABLE
         except Exception:  # one section must not cost the report

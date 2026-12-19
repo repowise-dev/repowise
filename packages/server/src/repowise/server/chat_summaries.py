@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from repowise.core.analysis.dead_code.serving import not_judged_text
+
 
 def _overview_summary(result: dict[str, Any]) -> str:
     title = result.get("title", "")
@@ -86,7 +88,10 @@ def _dead_code_summary(result: dict[str, Any]) -> str:
     high_count = tiers.get("high", {}).get("count", 0)
     total = summary.get("total_findings", 0)
     lines = summary.get("deletable_lines", 0)
-    return f"{total} findings ({high_count} high-confidence), {lines} deletable lines"
+    line = f"{total} findings ({high_count} high-confidence), {lines} deletable lines"
+    if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
+        line += f"; not judged for {not_judged}"
+    return line
 
 
 _SUMMARIZERS: dict[str, Callable[[dict[str, Any]], str]] = {

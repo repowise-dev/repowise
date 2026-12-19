@@ -28,12 +28,13 @@ from __future__ import annotations
 import bisect
 import functools
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import ScanContext, line_at
-from ..langs import CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY
+from ..langs import CPP, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY
 from ..strings import match_paren, split_top_level
 from .dialect import build_table_consumer
 from .names import split_qualified, strip_quotes
@@ -59,6 +60,191 @@ _STRING_RE = re.compile(
     r"|'(?P<sq>(?:[^'\\\n]|\\.)*)'",
     re.DOTALL,
 )
+
+# Comments are tokens so each ends at its first terminator, without gap backtracking.
+_CPP_TOKEN_RE = re.compile(
+    r"(?P<comment>//(?:\\\r?\n|[^\n])*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))"
+    r'|(?P<invalidraw>(?<=\w)R"(?P<bad_delim>[^ ()\\\t\r\n]{0,16})'
+    r'\(.*?(?:\)(?P=bad_delim)"|\Z))'
+    r'|(?<!\w)(?:u8|u|U|L)?R"(?P<delim>[^ ()\\\t\r\n]{0,16})'
+    r'\((?P<raw>.*?)(?P<rawend>\)(?P=delim)"|\Z)'
+    r'|(?<!\w)(?:u8|u|U|L)?"(?P<string>(?:[^"\\\r\n]|\\[\s\S])*)'
+    r'(?P<stringend>"|(?=\r?\n|\Z))'
+    r"|(?<![\w'])(?:u8|u|U|L)?'(?:[^'\\\r\n]|\\[^\r\n]){1,4}'",
+    re.DOTALL,
+)
+_CPP_ESCAPE_RE = re.compile(r"\\(?:\r?\n|[\\\"'nrt])")
+_CPP_ESCAPES = {"\\n": "\n", "\\r": "\r", "\\t": "\t", "\\\n": "", "\\\r\n": ""}
+_PRINTF_RE = re.compile(
+    r"%(?:\d+\$)?[-+#]*0?(?:[1-9]\d*|\*)?(?:\.(?:\d+|\*))?"
+    r"(?:hh|ll|[hljztL])?[diouxXfFeEgGaAcspn%]"
+)
+_CPP_WORD_RE = re.compile(r"\b(?:from|into|set)\b")
+# Comments the lexer skips between adjacent literals: block comments and line comments. Both
+# their length and their number are capped (real ones between literals are few and short), so a
+# candidate never rescans a long comment or a long run of comment lines.
+_COMMENT_CAP = 256
+_CPP_GAP = rf"\s*(?:(?:/\*(?:[^*]|\*(?!/)){{0,{_COMMENT_CAP}}}\*/|//[^\n]{{0,{_COMMENT_CAP}}}\n)\s*){{0,8}}"
+_CPP_START_RE = re.compile(
+    r'"(?:\s|\()*?(?:select|insert|update|delete|merge|replace|with|create|explain'
+    r"|truncate|call|exec|declare|set|begin|copy)\s"
+    r'|"(?:select|insert|update|delete|merge|replace)"' + _CPP_GAP + r'"'
+    r'|"(?:s|se|sel|sele|selec|i|in|ins|inse|inser|u|up|upd|upda|updat'
+    r'|d|de|del|dele|delet|m|me|mer|merg|r|re|rep|repl|repla|replac)"' + _CPP_GAP + r'"'
+    r'|"\s*(?:--\s|/\*)'
+)
+_CPP_TARGET_RE = re.compile(r'"[^"\r\n]*\b(?:from|into|set)\b')
+
+
+def _raw_prefix_start(content: str, start: int) -> int:
+    """Where the encoding prefix (``u8``, ``u``, ``U``, ``L``) of the ``r"`` at *start* begins."""
+    if start >= 2 and content[start - 2 : start] == "u8":
+        return start - 2
+    if start and content[start - 1] in "ul":
+        return start - 1
+    return start
+
+
+def _opens_raw(content: str, start: int) -> bool:
+    """Whether the ``r"`` at *start* opens a raw literal: a valid delimiter, then ``(``, and no
+    identifier character glued to its prefix."""
+    opener = content.find("(", start + 2, start + 19)
+    if opener == -1:
+        return False
+    prefix = _raw_prefix_start(content, start)
+    if prefix and (content[prefix - 1].isalnum() or content[prefix - 1] == "_"):
+        return False
+    return not any(c.isspace() or c in ')\\"' for c in content[start + 2 : opener])
+
+
+def _cpp_has_raw(content: str) -> bool:
+    start = content.find('r"')
+    while start != -1:
+        if _opens_raw(content, start):
+            return True
+        start = content.find('r"', start + 2)
+    return False
+
+
+def _cpp_might_have_sql(content: str) -> bool:
+    lowered = content.lower()
+    # Escapes and line splices become spaces, as the lexer decodes them: `\nFROM` must read as a
+    # word boundary, and a literal continued on the next line must read as one line.
+    decoded = _CPP_ESCAPE_RE.sub(" ", lowered)
+    return bool(_CPP_WORD_RE.search(decoded)) and (
+        (bool(_CPP_TARGET_RE.search(decoded)) and bool(_CPP_START_RE.search(decoded)))
+        or _cpp_has_raw(lowered)
+    )
+
+
+_CPP_COMPONENT_RE = re.compile(rf"(?:{_PRINTF_RE.pattern}|[A-Za-z_0-9])+")
+_DYNAMIC_TABLE = "__repowise_dynamic_table__"
+_CPP_ATTACHED_PRINTF_RE = re.compile(
+    rf"(?:[A-Za-z0-9_]{_PRINTF_RE.pattern}|{_PRINTF_RE.pattern}[A-Za-z0-9_])"
+)
+
+
+def _cpp_unescape(string: str) -> str:
+    if "\\" not in string:
+        return string
+    return _CPP_ESCAPE_RE.sub(lambda m: _CPP_ESCAPES.get(m.group(), m.group()[1:]), string)
+
+
+def _cpp_piece(match: re.Match[str]) -> tuple[str, str]:
+    """Classify one lexer token: ``("text", value)`` for a complete string or raw literal,
+    ``("skip", "")`` for a comment or an unterminated literal (they neither join nor split),
+    ``("split", "")`` for anything else (a character literal ends a run of literals)."""
+    if match.group("comment") is not None:
+        return "skip", ""
+    raw, string = match.group("raw", "string")
+    if raw is not None:
+        return ("text", raw) if match.group("rawend") else ("skip", "")
+    if string is not None:
+        return ("text", _cpp_unescape(string)) if match.group("stringend") else ("skip", "")
+    return "split", ""
+
+
+def _cpp_adjacent(content: str, end: int, start: int) -> bool:
+    """Whether only whitespace (and line splices) separates two tokens."""
+    gap = content[end:start].replace("\\\r\n", "").replace("\\\n", "")
+    return not gap or gap.isspace()
+
+
+def _cpp_literals(content: str) -> Iterator[tuple[str, int]]:
+    """Yield adjacent C/C++ literals, retaining the line of the first token."""
+    parts: list[str] = []
+    start = end = 0
+    for match in _CPP_TOKEN_RE.finditer(content):
+        if parts and not _cpp_adjacent(content, end, match.start()):
+            yield "".join(parts), start
+            parts = []
+        end = match.end()
+        kind, text = _cpp_piece(match)
+        if kind == "text":
+            if not parts:
+                start = match.start()
+            parts.append(text)
+        elif kind == "split" and parts:
+            yield "".join(parts), start
+            parts = []
+    if parts:
+        yield "".join(parts), start
+
+
+def _skip_sql_gap(literal: str, pos: int) -> int:
+    """First index from *pos* past quoting, whitespace and short SQL comments."""
+    while pos < len(literal):
+        if literal[pos] in '"`[]' or literal[pos].isspace():
+            pos += 1
+        elif literal.startswith("/*", pos):
+            close = literal.find("*/", pos + 2, pos + 2 + _COMMENT_CAP)
+            if close < 0:
+                break
+            pos = close + 2
+        elif literal.startswith("--", pos):
+            newline = literal.find("\n", pos, pos + 2 + _COMMENT_CAP)
+            if newline < 0:
+                break
+            pos = newline + 1
+        else:
+            break
+    return pos
+
+
+def _is_dynamic(
+    component: str, fragment: str, placeholders: list[re.Match[str]], qualifier: bool
+) -> bool:
+    """Whether a name component built around placeholders is runtime-chosen, not a static hint.
+
+    Static only when stripping placeholders at its edges leaves a clean identifier that is not a
+    schema (no qualification dot follows) and no placeholder sits inside it.
+    """
+    return (
+        not fragment
+        or fragment.startswith("_")
+        or fragment.endswith("_")
+        or qualifier
+        or any(p.start() and p.end() < len(component) for p in placeholders)
+    )
+
+
+def _cpp_sql(literal: str) -> str:
+    # Only a clean static table fragment at the boundary can be a table hint.
+    def replace(match: re.Match[str]) -> str:
+        component = match.group()
+        placeholders = list(_PRINTF_RE.finditer(component))
+        if not placeholders:
+            return component
+        fragment = _PRINTF_RE.sub("", component)
+        next_char = _skip_sql_gap(literal, match.end())
+        if _is_dynamic(
+            component, fragment, placeholders, literal[next_char : next_char + 1] == "."
+        ):
+            return _DYNAMIC_TABLE
+        return fragment
+
+    return _CPP_COMPONENT_RE.sub(replace, literal)
+
 
 # A literal must contain one of these verb shapes to be treated as SQL at all.
 # ``UPDATE`` alone matches prose ("update the settings"), so it requires its
@@ -455,11 +641,47 @@ def _is_jpql(
     return False
 
 
+_CPP_REPLACE_INTO_RE = re.compile(r"^(\s*)REPLACE(?=\s+INTO\b)")
+
+
+def _jpql_positions(content: str) -> tuple[list[int], list[int]]:
+    """Offsets of ``@NamedQuery`` annotations and query-building calls, for :func:`_is_jpql`."""
+    named = [
+        m.start() for m in _JPQL_NAMED_QUERY_RE.finditer(content) if m.group(1) == "NamedQuery"
+    ]
+    return named, [m.start() for m in _JPQL_QUERY_RE.finditer(content)]
+
+
+def _candidate_literals(content: str, cpp: bool) -> Iterator[tuple[str, int]]:
+    """``(text, offset)`` of each string literal. C/C++ joins adjacent literals and reads
+    MySQL ``REPLACE INTO`` as ``INSERT INTO``."""
+    if cpp:
+        return (
+            (_CPP_REPLACE_INTO_RE.sub(r"\1INSERT", s, count=1) if "REPLACE" in s else s, start)
+            for s, start in _cpp_literals(content)
+        )
+    return (
+        (next(g for g in m.groups() if g is not None), m.start())
+        for m in _STRING_RE.finditer(content)
+    )
+
+
+def _looks_like_sql(s: str, cpp: bool) -> bool:
+    """Whether literal *s* reads as a SQL statement (C/C++ also accepts a printf-built name)."""
+    if len(s) < _MIN_LITERAL_LEN or not _opens_with_sql(s) or not _SQL_VERB_RE.search(s):
+        return False
+    return bool(
+        _UPPER_VERB_RE.search(s)
+        or _SQL_PUNCT_RE.search(s)
+        or (cpp and _CPP_ATTACHED_PRINTF_RE.search(s))
+    )
+
+
 class SqlStringsDialect:
     """Consumers from SQL literals in app code (all supported app languages)."""
 
     name = "sql-strings"
-    extensions = PYTHON | JS_TS | JAVA | KOTLIN | GO | CSHARP | RUBY | PHP
+    extensions = PYTHON | JS_TS | JAVA | KOTLIN | GO | CSHARP | RUBY | PHP | CPP
     # A SQL literal holds one of the verbs `_SQL_VERB_RE` reads, in some case.
     requires = tuple(
         spelling
@@ -467,12 +689,19 @@ class SqlStringsDialect:
         for spelling in (verb.upper(), verb, verb.capitalize())
     )
 
+    @classmethod
+    def file_gate(cls, ctx: ScanContext) -> bool:
+        """C/C++ reads split verbs; other languages retain their original gate."""
+        return _cpp_might_have_sql(ctx.content) if ctx.suffix in CPP else ctx.has_any(cls.requires)
+
     def extract(self, ctx: ScanContext) -> list[Contract]:
         out: list[Contract] = []
         seen: set[str] = set()
         for literal, line in self._sql_literals(ctx.content, ctx.suffix):
             for table_raw, verb in self._tables_in(literal):
-                if table_raw.lower().strip('"`[]') in _SQL_KEYWORDS:
+                if table_raw.lower().strip('"`[]') in _SQL_KEYWORDS or (
+                    ctx.suffix in CPP and _DYNAMIC_TABLE in table_raw.lower()
+                ):
                     continue
                 key = table_raw.lower()
                 if key in seen:
@@ -493,28 +722,17 @@ class SqlStringsDialect:
     @classmethod
     def _sql_literals(cls, content: str, suffix: str = "") -> list[tuple[str, int]]:
         """``(literal, line)`` for each SQL-looking string literal in *content*."""
+        cpp = suffix in CPP
+        jpql = _jpql_positions(content) if suffix in _JVM_EXTENSIONS else None
         literals: list[tuple[str, int]] = []
-        is_jvm = suffix in _JVM_EXTENSIONS
-        named_positions: list[int] | None = None
-        query_positions: list[int] | None = None
-        if is_jvm:
-            named_positions = [
-                m.start()
-                for m in _JPQL_NAMED_QUERY_RE.finditer(content)
-                if m.group(1) == "NamedQuery"
-            ]
-            query_positions = [m.start() for m in _JPQL_QUERY_RE.finditer(content)]
-        for m in _STRING_RE.finditer(content):
-            s = next(g for g in m.groups() if g is not None)
-            if (
-                len(s) >= _MIN_LITERAL_LEN
-                and _opens_with_sql(s)
-                and _SQL_VERB_RE.search(s)
-                and (_UPPER_VERB_RE.search(s) or _SQL_PUNCT_RE.search(s))
-            ):
-                if is_jvm and _is_jpql(content, m.start(), named_positions, query_positions):
-                    continue
-                literals.append((s, line_at(content, m.start())))
+        for s, start in _candidate_literals(content, cpp):
+            if not _looks_like_sql(s, cpp):
+                continue
+            if cpp:
+                s = _cpp_sql(s)
+            if jpql is not None and _is_jpql(content, start, *jpql):
+                continue
+            literals.append((s, line_at(content, start)))
         return literals
 
     def _tables_in(self, literal: str) -> list[tuple[str, str]]:

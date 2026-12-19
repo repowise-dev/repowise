@@ -6,10 +6,14 @@
     template can derive intent from structure. Rather than bluff, the summary
     below states what the repo is *made of* and points at the entry points to
     read. It is the page most worth upgrading first.
+
+    The line figure is the traverser's size estimate over every indexed file,
+    so it says so: the Overview's "lines of code" sums the measured code lines
+    of scored files and is a different number.
 -#}
 # Repository Overview: {{ ctx.repo_name }}
 
-**Files:** {{ ctx.total_files }} | **Lines:** {{ ctx.total_loc }}{% if ctx.is_monorepo %} | **Monorepo:** {{ ctx.packages | length }} packages{% endif %}{% if ctx.circular_dependency_count > 0 %} | **Static import cycles:** {{ ctx.circular_dependency_count }}{% endif %}
+**Files:** {{ ctx.total_files }} | **Lines:** about {{ '{:,}'.format(ctx.total_loc) }} across all files, estimated from size{% if ctx.is_monorepo %} | **Monorepo:** {{ ctx.packages | length }} packages{% endif %}{% if ctx.circular_dependency_count > 0 %} | **Static import cycles:** {{ ctx.circular_dependency_count }}{% endif %}
 
 ## Project Summary
 
