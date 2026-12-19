@@ -294,3 +294,35 @@ def test_a_form_feed_does_not_shift_the_served_line(tmp_path):
     assert anchor_names(
         _unplaced("`load_config`"), rows, {"a.py"}, set(), _file_reader(tmp_path)
     ) == {"load_config": "a.py:3-4"}
+
+
+def test_a_renamed_symbol_whose_new_name_contains_the_old_is_not_anchored():
+    renamed = [ln.replace("load_config", "load_config_v2") for ln in PY]
+    rows = [_sym("a.py", "load_config", 4, 5)]
+    assert _anchors("`load_config`", rows, source=renamed) == {}
+
+
+def test_a_fully_qualified_name_must_name_the_module_holding_it():
+    rows = [_sym("src/one.py", "send", 9, 10, "method", "Client")]
+    read = _reader({"src/one.py": PY})
+    assert anchor_names(_unplaced("`two.Client.send()`"), rows, {"src/one.py"}, set(), read) == {}
+    assert anchor_names(_unplaced("`one.Client.send()`"), rows, {"src/one.py"}, set(), read) == {
+        "one.Client.send": "src/one.py:9-10"
+    }
+
+
+async def test_a_fenced_block_with_no_code_names_still_gets_its_line_range(monkeypatch, tmp_path):
+    import repowise.server.mcp_server._helpers as helpers
+    from repowise.server.mcp_server.tool_answer.pointers import attach_pointers
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/compose.ts").write_text("\n".join(SOURCE) + "\n")
+
+    async def ctx(_repo):
+        return SimpleNamespace(path=tmp_path)
+
+    monkeypatch.setattr(helpers, "_resolve_repo_context", ctx)
+    answer = "```ts\nif (i <= index) {\n  throw new Error('next() called multiple times')\n}\nindex = i\n```\n(src/compose.ts)"
+    payload = {"answer": answer, "citations": ["src/compose.ts"]}
+    await attach_pointers(payload, None)
+    assert "(src/compose.ts:7-10)" in payload["answer"]

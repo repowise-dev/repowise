@@ -168,22 +168,52 @@ def _of(row: Any, qualifier: str | None, files: set[str]) -> bool:
     if qualifier is None or row.parent_name == qualifier:
         return True
     stem = row.file_path.rsplit("/", 1)[-1].split(".", 1)[0]
-    return stem == qualifier and row.file_path in files
+    return stem == qualifier and not row.parent_name and row.file_path in files
 
 
-def _verified_span(row: Any, read: Reader) -> tuple[int, int] | None:
-    """*row*'s ``(start, end)`` checked against the live file, or None when it cannot be."""
-    from repowise.server.mcp_server._verify import check_symbol_bounds
+def _in_module(row: Any, written: str) -> bool:
+    """Whether the module a fully qualified name writes (``one.Client.send``) holds *row*."""
+    outer = re.split(r"\.|::", written)[:-2]
+    if not outer:
+        return True
+    return outer[-1] in re.split(r"[/.]", row.file_path)
+
+
+def _whole_word_at(lines: list[str], name: str, start: int) -> bool:
+    """Whether *name* is written whole at or just past *start* (past decorators).
+
+    The shared bounds gate matches a substring, so ``load_config_v2`` on the
+    stored line would pass for ``load_config``; an anchor wants the name itself.
+    """
+    pattern = re.compile(rf"(?<![\w$#]){re.escape(name)}(?![\w$#])")
+    return any(pattern.search(text) for text in lines[max(start - 1, 0) : start + 20])
+
+
+def _verified_span(row: Any, read: Reader, parses: dict) -> tuple[int, int] | None:
+    """*row*'s ``(start, end)`` checked against the live file, or None when it cannot be.
+
+    *parses* memoises one re-parse per file across the names of one reply.
+    """
+    from repowise.server.mcp_server._verify import check_symbol_bounds, parse_live_symbols
 
     lines = read(row.file_path)
     if not lines:
         return None
-    check = check_symbol_bounds(row, "\n".join(lines))
-    return (check.start_line, check.end_line) if check.verified else None
+    text = "\n".join(lines)
+
+    def parsed() -> list | None:
+        if row.file_path not in parses:
+            parses[row.file_path] = parse_live_symbols(row, text)
+        return parses[row.file_path]
+
+    check = check_symbol_bounds(row, text, parsed)
+    if not check.verified or not _whole_word_at(lines, row.name, check.start_line):
+        return None
+    return check.start_line, check.end_line
 
 
-def _located(payload: dict[str, Any]) -> tuple[set[str], set[tuple[str, str]]]:
-    """Names the reply already gives a line for, and the ``(path, name)`` bodies it serves."""
+def _located(payload: dict[str, Any]) -> set[str]:
+    """Names the reply already gives a line for: listed symbols and served bodies."""
     names: set[str] = set()
     for key, field, line_key in (
         ("best_guesses", "functions", "line"),
@@ -193,12 +223,8 @@ def _located(payload: dict[str, Any]) -> tuple[set[str], set[tuple[str, str]]]:
             for sym in (row.get(field) or []) if isinstance(row, dict) else []:
                 if isinstance(sym, dict) and isinstance(sym.get(line_key), int):
                     names.add(str(sym.get("name")))
-    bodies = {
-        (b.get("path"), b.get("name"))
-        for b in payload.get("symbol_bodies") or []
-        if isinstance(b, dict)
-    }
-    return names | {n for _, n in bodies}, bodies
+    bodies = payload.get("symbol_bodies") or []
+    return names | {str(b.get("name")) for b in bodies if isinstance(b, dict)}
 
 
 def _reply_texts(payload: dict[str, Any]) -> list[str]:
@@ -244,11 +270,14 @@ def anchor_names(
     anchors: dict[str, str] = {}
     seen: set[str] = set()
     tried = 0
+    parses: dict = {}
     for qualifier, name, written, called in named:
         # Attempts, not successes, are capped: each may re-parse a file.
         if name in located or tried >= _MAX_ANCHORS:
             continue
-        defs = [r for r in by_name.get(name, []) if _of(r, qualifier, files)]
+        defs = [
+            r for r in by_name.get(name, []) if _of(r, qualifier, files) and _in_module(r, written)
+        ]
         local = [r for r in defs if r.file_path in files]
         # Outside the reply's files, production code only: a test helper or
         # fixture sharing a tool's name (``get_context``) is not what a reply means.
@@ -262,7 +291,7 @@ def anchor_names(
         if pick is None:
             continue
         tried += 1
-        span = _verified_span(pick, read)
+        span = _verified_span(pick, read, parses)
         where = f"{pick.file_path}:{span[0]}-{span[1]}" if span else None
         if where and where not in seen:
             seen.add(where)
@@ -379,23 +408,27 @@ async def attach_pointers(
         return
     files = _answer_files(payload)
     named = list({row[:2]: row for t in texts for row in _unplaced(t)}.values())
+    named = named[:_MAX_ANCHOR_NAMES]
     helpers = {name for _, name in _named(answer)} if files else set()
-    wanted = helpers | {row[1] for row in named[:_MAX_ANCHOR_NAMES]}
-    if not wanted:
+    wanted = helpers | {row[1] for row in named}
+    blocks = bool(files) and "```" in answer
+    if not wanted and not blocks:
         return
+    rows: list = []
+    anchors: dict[str, str] = {}
     try:
         from repowise.server.mcp_server._helpers import _resolve_repo_context
 
         ctx = await _resolve_repo_context(repo)
         read = _file_reader(getattr(ctx, "path", None))
-        if files and "```" in answer:
+        if blocks:
             payload["answer"] = anchor_code_blocks(answer, files, read)
-        rows = await _named_rows(ctx, wanted)
-        located, _ = _located(payload)
-        # Off the event loop: a moved symbol is re-parsed to verify its line.
-        anchors = await asyncio.to_thread(
-            anchor_names, named[:_MAX_ANCHOR_NAMES], rows, _reply_files(payload), located, read
-        )
+        if wanted:
+            rows = await _named_rows(ctx, wanted)
+            # Off the event loop: a moved symbol is re-parsed to verify its line.
+            anchors = await asyncio.to_thread(
+                anchor_names, named, rows, _reply_files(payload), _located(payload), read
+            )
     except Exception:  # pointers are a convenience; never fail the answer over one
         _log.debug("get_answer: locate pointers skipped", exc_info=True)
         return
