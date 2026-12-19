@@ -1857,14 +1857,22 @@ def _unscanned_reasons(
         return ["member: calls through untyped receivers are not scanned"]
     if held is None:
         return []
-    candidates = [
-        rel
-        for rel in sorted(held)
-        if rel not in scanned
-        and classification_token(rel) not in DOC_EXTENSIONS
-        and path_origin(rel) not in UNMAINTAINED_ORIGINS
-    ]
+    candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel)]
     member_hit, others, more = _unscanned_hits(root, name, candidates, exts if member else None)
+    return _unscanned_phrases(member_hit, others, more)
+
+
+def _may_hold_a_site(rel: str) -> bool:
+    """Whether an unscanned file holding the name could hold a site to edit:
+    not a document, and not vendored or generated (see ``_unscanned_reasons``)."""
+    return (
+        classification_token(rel) not in DOC_EXTENSIONS
+        and path_origin(rel) not in UNMAINTAINED_ORIGINS
+    )
+
+
+def _unscanned_phrases(member_hit: str | None, others: list[str], more: int) -> list[str]:
+    """The reasons :func:`_unscanned_hits`'s answer gives."""
     reasons: list[str] = []
     if member_hit is not None:
         reasons.append(f"member: an unscanned file names it: {member_hit}")
