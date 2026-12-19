@@ -77,6 +77,24 @@ def _coerce(value: Any, info: Any) -> Any:
     return value
 
 
+def numeric_argument(value: Any, default: Any) -> tuple[Any, str | None]:
+    """*value* with a numeric string read as the int it spells, and the string
+    that spelled no number, or ``None``.
+
+    The transport turns ``limit="5"`` into ``5`` before a tool runs; a host
+    calling a tool through ``tool_middleware`` gets no such step, so the tool
+    itself takes the string. One that spells no number falls back to
+    *default*, and the caller names it in its reply. Anything that is not a
+    string is returned unchanged.
+    """
+    if not isinstance(value, str):
+        return value, None
+    try:
+        return int(value.strip()), None
+    except ValueError:
+        return default, value
+
+
 def normalize(arguments: dict[str, Any], arg_model: Any, advertised: list[str]) -> dict[str, Any]:
     """*arguments* with the shapes above coerced. Records unknown keys for the call.
 
