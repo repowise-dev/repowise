@@ -286,7 +286,140 @@
     },
     "stats": {
       "title": "By the Numbers",
-      "description": "The things about this codebase you can't see anywhere else: how big it got, when it started, when the work happens, and the records it holds."
+      "description": "The things about this codebase you can't see anywhere else: how big it got, when it started, when the work happens, and the records it holds.",
+      "ui": {
+        "weekdays": {
+          "mon": "Monday",
+          "tue": "Tuesday",
+          "wed": "Wednesday",
+          "thu": "Thursday",
+          "fri": "Friday",
+          "sat": "Saturday",
+          "sun": "Sunday"
+        },
+        "weekdaysShort": {
+          "mon": "Mon",
+          "tue": "Tue",
+          "wed": "Wed",
+          "thu": "Thu",
+          "fri": "Fri",
+          "sat": "Sat",
+          "sun": "Sun"
+        },
+        "hour": "{hour12}{period}",
+        "joinTwoDays": "{first} and {second}",
+        "dateRange": "{start} to {end}",
+        "daysUnit": "{count, plural, one {day} other {days}}",
+        "hoursUnit": "{count, plural, one {hour} other {hours}}",
+        "yearsUnit": "{count, plural, one {year} other {years}}",
+        "commitsUnit": "commits",
+        "sentenceSeparator": " ",
+        "momentumRecentOnly": "in the last 90 days",
+        "momentumSame": "the same as {prior, number} the 90 days before",
+        "momentumUp": "up from {prior, number} the 90 days before",
+        "momentumDown": "down from {prior, number} the 90 days before",
+        "momentumCompare": "{recent, number} commits against {prior, number} the 90 days before",
+        "momentumSteady": "Steady",
+        "underAnHourValue": "Under",
+        "underAnHourUnit": "an hour",
+        "archetypeWeekendProjectName": "Weekend Project",
+        "archetypeWeekendProjectBecause": "{pct}% of commits land on {days}. This is somebody's nights-and-weekends thing.",
+        "archetypeNightShiftName": "Night Shift",
+        "archetypeNightShiftBecause": "{pct}% of commits are written between 10pm and 5am.",
+        "archetypeDawnPatrolName": "Dawn Patrol",
+        "archetypeDawnPatrolBecause": "{pct}% of commits land before 9am, most of it shipped before the day starts.",
+        "archetypeWeekendWorkshopName": "Weekend Workshop",
+        "archetypeWeekendWorkshopBecause": "{pct}% of commits land on {days}. The week does not stop on Friday.",
+        "archetypeOfficeHoursName": "Office Hours",
+        "archetypeOfficeHoursBecause": "{pct}% of commits fall inside working hours on working days.",
+        "archetypeAlwaysOnName": "Always On",
+        "archetypeAlwaysOnBecause": "It takes {hours} different hours of the day to account for 80% of the work.",
+        "archetypeSteadyStateName": "Steady State",
+        "archetypeSteadyStateBecause": "Busiest on {day}s, with no strong pull toward any part of the clock.",
+        "originDateOnly": "Root commit, {date}.",
+        "originWithAuthor": "Root commit, {date} by {author}.",
+        "originWithSubject": "Root commit, {date}: <q>{subject}</q>.",
+        "originWithSubjectAndAuthor": "Root commit, {date}: <q>{subject}</q> by {author}.",
+        "punchCardAriaLabel": "Coding rhythm",
+        "punchCardTitle": "When the work happens",
+        "punchCardClockLocal": "Each author's local time",
+        "punchCardClockUtc": "Hours in UTC",
+        "punchCardGridAriaLabel": "Commits by weekday and hour. Use the arrow keys to read each hour.",
+        "punchCardCellReadout": "<b>{day}, {hour}</b>: {commits, plural, one {# commit} other {# commits}}, {pct}% of all work.",
+        "punchCardPeakReadout": "Busiest hour: <b>{day}, {hour}</b>, {commits, number} commits. Tap or point at any hour to read it.",
+        "punchCardFooterLocal": "Each commit sits at its author's own local time, from the UTC offset git recorded with it.",
+        "punchCardFooterUtc": "Too few commits carry a UTC offset, so hours are shown in UTC rather than mixing two clocks.",
+        "punchCardWeekendShareLabel": "Weekend share",
+        "punchCardWeekendShare": "<b>{pct}%</b> of commits land on {days}.",
+        "punchCardQuietHoursLabel": "Quiet hours",
+        "punchCardQuietHoursPartial": "None of the latest {commits, number} commits landed between <b>{from}</b> and <b>{to}</b>.",
+        "punchCardQuietHoursAll": "No commit has ever landed between <b>{from}</b> and <b>{to}</b>.",
+        "punchCardBusiestWeekdayLabel": "Busiest weekday",
+        "punchCardBusiestWeekday": "<b>{day}</b>, with {commits, number} commits.",
+        "thisRepo": "This repo",
+        "asOf": "As of {date}",
+        "headlineArchetype": "{name} ships like a <strong>{archetype}</strong>.",
+        "headlineSize": "{name} is a <strong>{size}</strong>.",
+        "sizeClasses": {
+          "seedling": {
+            "name": "Seedling",
+            "blurb": "A fresh sprout, small enough to hold in your head."
+          },
+          "hamlet": {
+            "name": "Hamlet",
+            "blurb": "A cozy codebase you could read in an afternoon."
+          },
+          "village": {
+            "name": "Village",
+            "blurb": "A tidy village. A few neighborhoods, easy to walk."
+          },
+          "town": {
+            "name": "Town",
+            "blurb": "A proper town with its own districts and main streets."
+          },
+          "city": {
+            "name": "City",
+            "blurb": "A real city: busy, layered, plenty going on."
+          },
+          "metropolis": {
+            "name": "Metropolis",
+            "blurb": "A sprawling metropolis with serious infrastructure."
+          },
+          "megalopolis": {
+            "name": "Megalopolis",
+            "blurb": "A vast megalopolis, its own self-contained world."
+          }
+        },
+        "indexStorage": "Its Repowise index (documentation, symbols and vectors) takes {size} on disk.",
+        "scopeComplete": "Every commit, {range}.",
+        "scopePartial": "Drawn from the latest {commits, number} of {total, number} commits, {range}.",
+        "gaugeLinesOfCode": "Lines of code",
+        "gaugeAge": "Age",
+        "sinceDate": "since {date}",
+        "gaugePeople": "People",
+        "gaugePeopleSub": "have committed",
+        "gaugeActiveDays": "Active days",
+        "gaugeActiveDaysPartial": "in the latest {commits, number} commits",
+        "gaugeActiveDaysAll": "with at least one commit",
+        "gaugeTests": "Tests",
+        "perHundredUnit": "per 100",
+        "gaugeTestsSub": "lines of source",
+        "gaugeTakenBack": "Taken back",
+        "gaugeTakenBackSub": "lines ever written",
+        "tempoTitle": "Tempo",
+        "latestCommits": "Latest {commits, number} commits",
+        "latestCount": "latest {commits, number}",
+        "gaugeLongestStreak": "Longest streak",
+        "gaugeLongestSilence": "Longest silence",
+        "gaugeBusiestDay": "Busiest day",
+        "busiestDayWithMonth": "{date}. Busiest month {month}, {total, number}",
+        "gaugeCodeHalfLife": "Code half-life",
+        "gaugeCodeHalfLifeSub": "Half the files have gone unchanged this long",
+        "gaugeLast90Days": "Last 90 days",
+        "paceBefore": "before",
+        "paceLast90": "last 90",
+        "chronotypesUnavailable": "Commit-hour habits need each commit's local time, which this index does not carry."
+      }
     },
     "commits": {
       "periodLede": {

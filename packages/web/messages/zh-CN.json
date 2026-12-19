@@ -286,7 +286,140 @@
     },
     "stats": {
       "title": "数据一览",
-      "description": "这些是这个代码库在其他地方看不到的信息：它有多大、从何时开始、工作发生在什么时间，以及它保持的纪录。"
+      "description": "这些是这个代码库在其他地方看不到的信息：它有多大、从何时开始、工作发生在什么时间，以及它保持的纪录。",
+      "ui": {
+        "weekdays": {
+          "mon": "星期一",
+          "tue": "星期二",
+          "wed": "星期三",
+          "thu": "星期四",
+          "fri": "星期五",
+          "sat": "星期六",
+          "sun": "星期日"
+        },
+        "weekdaysShort": {
+          "mon": "周一",
+          "tue": "周二",
+          "wed": "周三",
+          "thu": "周四",
+          "fri": "周五",
+          "sat": "周六",
+          "sun": "周日"
+        },
+        "hour": "{hour24}:00",
+        "joinTwoDays": "{first}和{second}",
+        "dateRange": "{start} 至 {end}",
+        "daysUnit": "天",
+        "hoursUnit": "小时",
+        "yearsUnit": "年",
+        "commitsUnit": "次提交",
+        "sentenceSeparator": "",
+        "momentumRecentOnly": "最近 90 天",
+        "momentumSame": "与前 90 天的 {prior, number} 次持平",
+        "momentumUp": "高于前 90 天的 {prior, number} 次",
+        "momentumDown": "低于前 90 天的 {prior, number} 次",
+        "momentumCompare": "{recent, number} 次提交，前 90 天为 {prior, number} 次",
+        "momentumSteady": "平稳",
+        "underAnHourValue": "不到",
+        "underAnHourUnit": "1 小时",
+        "archetypeWeekendProjectName": "周末项目",
+        "archetypeWeekendProjectBecause": "{pct}% 的提交落在{days}，典型的业余时间作品。",
+        "archetypeNightShiftName": "夜班节奏",
+        "archetypeNightShiftBecause": "{pct}% 的提交写于 22:00 至次日 5:00 之间。",
+        "archetypeDawnPatrolName": "晨光先锋",
+        "archetypeDawnPatrolBecause": "{pct}% 的提交落在 9:00 之前，大多在一天正式开始前就已交付。",
+        "archetypeWeekendWorkshopName": "周末工坊",
+        "archetypeWeekendWorkshopBecause": "{pct}% 的提交落在{days}，节奏并未在周五停下。",
+        "archetypeOfficeHoursName": "朝九晚六",
+        "archetypeOfficeHoursBecause": "{pct}% 的提交落在工作日的办公时段内。",
+        "archetypeAlwaysOnName": "全天候运转",
+        "archetypeAlwaysOnBecause": "需要跨足一天中的 {hours} 个不同时段，才覆盖 80% 的工作量。",
+        "archetypeSteadyStateName": "稳态推进",
+        "archetypeSteadyStateBecause": "{day}最忙，整体没有明显偏向某个时段。",
+        "originDateOnly": "初始提交于 {date}。",
+        "originWithAuthor": "初始提交于 {date}，作者 {author}。",
+        "originWithSubject": "初始提交于 {date}：<q>{subject}</q>。",
+        "originWithSubjectAndAuthor": "初始提交于 {date}：<q>{subject}</q>，作者 {author}。",
+        "punchCardAriaLabel": "编码节奏",
+        "punchCardTitle": "工作发生的时段",
+        "punchCardClockLocal": "按作者当地时间",
+        "punchCardClockUtc": "按 UTC 时间",
+        "punchCardGridAriaLabel": "按星期与小时统计的提交热图。使用方向键查看每个时段。",
+        "punchCardCellReadout": "<b>{day} {hour}</b>：{commits, number} 次提交，占全部工作的 {pct}%。",
+        "punchCardPeakReadout": "最忙时段：<b>{day} {hour}</b>，共 {commits, number} 次提交。点击或悬停任意时段查看详情。",
+        "punchCardFooterLocal": "每次提交都按 git 记录的 UTC 偏移量换算为作者当地时间。",
+        "punchCardFooterUtc": "带有 UTC 偏移量的提交过少，因此统一按 UTC 展示，避免混用两种时钟。",
+        "punchCardWeekendShareLabel": "周末占比",
+        "punchCardWeekendShare": "<b>{pct}%</b> 的提交落在{days}。",
+        "punchCardQuietHoursLabel": "静默时段",
+        "punchCardQuietHoursPartial": "最近 {commits, number} 次提交中，没有任何一次落在 <b>{from}</b> 至 <b>{to}</b> 之间。",
+        "punchCardQuietHoursAll": "从未有提交落在 <b>{from}</b> 至 <b>{to}</b> 之间。",
+        "punchCardBusiestWeekdayLabel": "最忙星期",
+        "punchCardBusiestWeekday": "<b>{day}</b>，共 {commits, number} 次提交。",
+        "thisRepo": "此仓库",
+        "asOf": "截至 {date}",
+        "headlineArchetype": "{name} 的交付节奏就像<strong>{archetype}</strong>。",
+        "headlineSize": "{name} 的体量属于<strong>{size}</strong>。",
+        "sizeClasses": {
+          "seedling": {
+            "name": "幼苗",
+            "blurb": "一株新芽，体量小到可以完整装进脑海。"
+          },
+          "hamlet": {
+            "name": "小村落",
+            "blurb": "小巧舒适的代码库，一个下午就能通读一遍。"
+          },
+          "village": {
+            "name": "村庄",
+            "blurb": "整洁的小村，寥寥几个街区，轻松就能走遍。"
+          },
+          "town": {
+            "name": "城镇",
+            "blurb": "初具规模的城镇，有清晰的片区与主干道。"
+          },
+          "city": {
+            "name": "城市",
+            "blurb": "真正的城市：繁忙、层次丰富，处处都在运转。"
+          },
+          "metropolis": {
+            "name": "大都会",
+            "blurb": "绵延开阔的大都会，背后是厚重的基础设施。"
+          },
+          "megalopolis": {
+            "name": "巨型都市圈",
+            "blurb": "浩瀚的巨型都市圈，自成一方天地。"
+          }
+        },
+        "indexStorage": "其 Repowise 索引（文档、符号与向量）在磁盘上占用 {size}。",
+        "scopeComplete": "涵盖全部提交，{range}。",
+        "scopePartial": "统计自全部 {total, number} 次提交中最近的 {commits, number} 次，{range}。",
+        "gaugeLinesOfCode": "代码行数",
+        "gaugeAge": "仓龄",
+        "sinceDate": "始于 {date}",
+        "gaugePeople": "贡献者",
+        "gaugePeopleSub": "参与提交",
+        "gaugeActiveDays": "活跃天数",
+        "gaugeActiveDaysPartial": "最近 {commits, number} 次提交内",
+        "gaugeActiveDaysAll": "至少有一次提交",
+        "gaugeTests": "测试",
+        "perHundredUnit": "每 100 行",
+        "gaugeTestsSub": "源代码",
+        "gaugeTakenBack": "代码回撤",
+        "gaugeTakenBackSub": "累计写入",
+        "tempoTitle": "节奏",
+        "latestCommits": "最近 {commits, number} 次提交",
+        "latestCount": "最近 {commits, number} 次",
+        "gaugeLongestStreak": "最长连续提交",
+        "gaugeLongestSilence": "最长静默期",
+        "gaugeBusiestDay": "最忙一天",
+        "busiestDayWithMonth": "{date}。最忙月份 {month}，共 {total, number} 次",
+        "gaugeCodeHalfLife": "代码半衰期",
+        "gaugeCodeHalfLifeSub": "半数文件已有这么久未曾改动",
+        "gaugeLast90Days": "最近 90 天",
+        "paceBefore": "前90天",
+        "paceLast90": "近90天",
+        "chronotypesUnavailable": "提交时段习惯需要每次提交的当地时间，而当前索引未包含该信息。"
+      }
     },
     "commits": {
       "periodLede": {
