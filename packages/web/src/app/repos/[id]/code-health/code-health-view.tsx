@@ -29,7 +29,6 @@
 import dynamic from "next/dynamic";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 import { HeartPulse, RotateCw } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
@@ -388,18 +387,14 @@ export function CodeHealthView() {
           release's version so a reader who dismissed an earlier one sees it. */}
       <ReleaseNotice
         id="health-scoring"
-        version="0.64.0"
-        title={
-          <Link href={`/repos/${repoId}/production`} className="hover:underline">
-            {t("performanceNoticeLead")}
-          </Link>
-        }
+        version="0.65.0"
+        title={t("coChangeNoticeTitle")}
         detail={t("coChangeNoticeBody")}
         detailLabel={t("coChangeNoticeMore")}
         hideLabel={t("coChangeNoticeLess")}
         dismissLabel={tc("dismiss")}
       >
-        {t("coChangeNoticeTitle")}
+        {t("coChangeNoticeLine")}
       </ReleaseNotice>
 
       {meta ? (
