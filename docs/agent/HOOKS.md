@@ -167,7 +167,11 @@ repowise then answers it from the index, which holds every path.
 
 **Edit-time notices.** When the agent edits a file governed by decisions in
 force, it gets up to three of them, one line each with the rationale, once per
-session per decision and at most six per session. A file with a repeated
+session per decision and at most six per session. Each line ends with the
+decision's short id, which `get_why(id=...)` and `repowise decision show`
+accept, and says `needs review` when the code it names has moved since it was
+accepted:
+`... is governed by a standing decision: Keep retries in the client. The server is not idempotent. (id 3f9a1c2e, needs review)` A file with a repeated
 bug-fix history gets a one-line heads-up too (see
 [bug history](../layers/BUG_HISTORY.md)).
 

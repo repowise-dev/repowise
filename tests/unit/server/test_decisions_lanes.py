@@ -252,6 +252,12 @@ async def test_lane_counts_partition_the_repository(
     await _seed(sf, repo["id"], title="Drifted", accept=True, staleness=0.9)
     await _seed(sf, repo["id"], title="Candidate one")
     await _seed(sf, repo["id"], title="Candidate two", status="active")
+    scopeless = await _seed(sf, repo["id"], title="Names nothing", accept=True)
+    async with get_session(sf) as session:
+        rec = await crud.get_decision(session, scopeless)
+        rec.affected_files_json = "[]"
+        rec.affected_modules_json = "[]"
+        await session.flush()
 
     res = await client.get(f"/api/repos/{repo['id']}/decisions/lane-counts")
     assert res.status_code == 200, res.text
@@ -259,7 +265,7 @@ async def test_lane_counts_partition_the_repository(
 
     assert counts["active"] == 1
     assert counts["needs_review"] == 1
-    assert counts["uncheckable"] == 0
+    assert counts["uncheckable"] == 1
     assert counts["history"] == 0
     assert counts["candidates"] == 2
     # The five exclusive lanes add up, and governing rolls up the two that bind.
@@ -272,6 +278,9 @@ async def test_lane_counts_partition_the_repository(
         == counts["total"]
     )
     assert counts["governing"] == 2
+    # In force is every accepted record outside history: the one count the
+    # MCP banner, get_why's dashboard and ``decision status`` all quote.
+    assert counts["in_force"] == 3
 
 
 @pytest.mark.asyncio

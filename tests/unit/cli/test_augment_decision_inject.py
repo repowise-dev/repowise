@@ -571,7 +571,44 @@ async def test_edit_notice_one_decision_is_exactly_one_line(tmp_path):
     notice = decision_inject._edit_decision_notice(tmp_path, "src/gen/models.py", "s1", {})
     assert notice == (
         "[repowise] src/gen/models.py is governed by a standing decision: "
-        "Rule 0 because reason 0."
+        "Rule 0 because reason 0. (id d-0)"
+    )
+
+
+async def test_edit_notice_labels_a_decision_whose_code_moved(tmp_path):
+    """A ``needs_review`` decision is still delivered, but says so.
+
+    An agent cannot otherwise tell a rule that holds from one whose files have
+    churned since anyone accepted it.
+    """
+    specs = _governing(2)
+    specs[1]["staleness"] = 0.9
+    await _build_wiki_db(tmp_path, specs)
+    lines = decision_inject._edit_decision_notice(
+        tmp_path, "src/gen/models.py", "s1", {}
+    ).splitlines()[1:]
+    assert lines == [
+        "- Rule 0 because reason 0. (id d-0)",
+        "- Rule 1 because reason 1. (id d-1, needs review)",
+    ]
+
+
+async def test_edit_notice_reads_a_capitalised_rationale_as_its_own_sentence(tmp_path):
+    await _build_wiki_db(
+        tmp_path,
+        [
+            {
+                "id": "0123456789abcdef",
+                "title": "Count real dead-code lines",
+                "decision": "x",
+                "rationale": "The previous estimates were invented.",
+                "links": [("src/dead.py", "file")],
+            }
+        ],
+    )
+    notice = decision_inject._edit_decision_notice(tmp_path, "src/dead.py", "s1", {})
+    assert notice.endswith(
+        "Count real dead-code lines. The previous estimates were invented. (id 01234567)"
     )
 
 
@@ -581,7 +618,7 @@ async def test_edit_notice_names_up_to_three_decisions_one_line_each(tmp_path):
     lines = notice.splitlines()
     assert lines[0] == "[repowise] src/gen/models.py is governed by standing decisions:"
     assert len(lines) == 4
-    assert all(ln.startswith("- Rule ") and ln.endswith(".") for ln in lines[1:])
+    assert all(ln.startswith("- Rule ") and ln.endswith(")") for ln in lines[1:])
     # The two left over are named on the next edit, not lost.
     again = decision_inject._edit_decision_notice(tmp_path, "src/gen/models.py", "s1", {})
     assert len(again.splitlines()) == 3
@@ -695,8 +732,8 @@ async def test_edit_notice_no_double_period_when_rationale_ends_a_sentence(tmp_p
     notice = decision_inject._edit_decision_notice(tmp_path, "src/cli.py", "s1", {})
     assert notice is not None
     assert "because to ensure usability on narrow terminals" in notice
-    assert notice.endswith("terminals.")
-    assert not notice.endswith("..")
+    assert notice.endswith("terminals. (id d-cli)")
+    assert ".." not in notice
 
 
 async def test_edit_notice_no_period_after_clipped_rationale(tmp_path):
@@ -714,8 +751,8 @@ async def test_edit_notice_no_period_after_clipped_rationale(tmp_path):
     )
     notice = decision_inject._edit_decision_notice(tmp_path, "src/embed.py", "s1", {})
     assert notice is not None
-    assert notice.endswith("…")
-    assert not notice.endswith("….")
+    assert notice.endswith("… (id d-embed)")
+    assert "…." not in notice
 
 
 async def test_edit_notice_respects_session_cap(tmp_path):
@@ -1350,7 +1387,7 @@ def test_an_edit_to_a_governed_file_gets_exactly_one_short_notice(tmp_path):
     notices = [ln for ln in context.splitlines() if "governed by" in ln]
     assert notices == [
         "[repowise] src/core/auth.py is governed by a standing decision: Use JWT auth "
-        "because session cookies broke the mobile clients."
+        f"because session cookies broke the mobile clients. (id {decision_id[:8]})"
     ]
 
 

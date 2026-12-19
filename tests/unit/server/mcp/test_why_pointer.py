@@ -132,7 +132,7 @@ async def test_the_instructions_line_names_where_decisions_sit(session, factory,
     line = await governed_areas_line(factory)
 
     assert line is not None
-    assert line.startswith("- 1 decisions govern files, most in auth/")
+    assert line.startswith("- 1 decisions in force, most in auth/")
     assert "get_why(targets=[file])" in line
 
 

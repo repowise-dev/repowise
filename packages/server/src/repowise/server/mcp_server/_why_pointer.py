@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.crud.authority import (
     accepted_predicate,
+    count_decisions_by_lane,
     decision_currencies,
     governing_decisions_by_file,
 )
@@ -188,10 +189,11 @@ async def governed_areas_line(session_factory: Any) -> str | None:
         async with get_session(session_factory) as session:
             repository = await _get_repo(session)
             by_file = await governing_decisions_by_file(session, repository.id)
+            # The count every surface quotes; the areas come from the files.
+            in_force = (await count_decisions_by_lane(session, repository.id))["in_force"]
     except (SQLAlchemyError, LookupError, OSError):
         return None
-    decisions = {did for rows in by_file.values() for did, _ in rows}
-    if not decisions:
+    if not in_force:
         return "- No decisions recorded yet: get_why reads git history and code comments."
     per_dir: Counter[str] = Counter()
     for path, rows in by_file.items():
@@ -200,9 +202,9 @@ async def governed_areas_line(session_factory: Any) -> str | None:
     # Fewer areas until the line fits; none when one name alone is too long.
     for n in range(len(names), 0, -1):
         line = (
-            f"- {len(decisions)} decisions govern files, most in {', '.join(names[:n])}: "
+            f"- {in_force} decisions in force, most in {', '.join(names[:n])}: "
             "get_why(targets=[file]) first."
         )
         if len(line) <= _MAX_LINE_CHARS:
             return line
-    return f"- {len(decisions)} decisions govern files here: get_why(targets=[file]) first."
+    return f"- {in_force} decisions in force here: get_why(targets=[file]) first."

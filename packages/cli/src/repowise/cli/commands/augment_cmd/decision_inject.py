@@ -748,7 +748,7 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
     node = "RTRIM(REPLACE(l.node_id, char(92), '/'), '/')"
     with contextlib.suppress(sqlite3.Error):
         for row in conn.execute(
-            "SELECT d.id, d.title, d.decision, d.rationale "
+            f"SELECT d.id, d.title, d.decision, d.rationale, {_currency_inputs(conn)} "
             "FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
             f"WHERE l.link_type = 'file' AND ({node} = ?1 "
             f"OR substr(?1, 1, length({node}) + 1) = {node} || '/') "
@@ -763,9 +763,52 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
     return out
 
 
+def _currency_inputs(conn: sqlite3.Connection) -> str:
+    """The columns :func:`effective_currency` reads, as a ``SELECT`` fragment over ``d``.
+
+    The stored currency is the latest acceptance row that is not a pin mark,
+    the row ``authority.decision_currencies`` reads. Each column is probed for
+    the reason :func:`_kind_column` gives; one an older store lacks reads NULL.
+    """
+    stored = "NULL"
+    if _accepted_clause(conn, "d") != _UNMIGRATED:
+        stored = (
+            "(SELECT a.currency FROM decision_acceptances a WHERE a.decision_id = d.id "
+            "AND a.action NOT IN ('pinned', 'unpinned') ORDER BY a.seq DESC LIMIT 1)"
+        )
+    try:
+        have = {c[1] for c in conn.execute("PRAGMA table_info(decision_records)")}
+    except sqlite3.Error:
+        have = set()
+    return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in _CURRENCY_COLUMNS)])
+
+
+#: Record columns :func:`_currency_inputs` reads, in the order :func:`_governing_row` takes them.
+_CURRENCY_COLUMNS = ("staleness_score", "artifacts_gone", "rule_check")
+
+
 def _governing_row(row: tuple) -> dict:
-    """One ``_governing_decisions`` row."""
-    return {"id": row[0], "title": row[1], "decision": row[2], "rationale": row[3]}
+    """One ``_governing_decisions`` row, with whether it is at ``needs_review``.
+
+    Scoped by a file link, so it has a scope and is not repo-wide.
+    """
+    from repowise.core.analysis.decisions.lifecycle import effective_currency
+
+    stored, staleness, gone, rule_check = row[4:8]
+    currency = effective_currency(
+        stored or "active",
+        has_scope=True,
+        staleness=staleness or 0.0,
+        artifacts_gone=bool(gone),
+        rule_check=rule_check,
+    )
+    return {
+        "id": row[0],
+        "title": row[1],
+        "decision": row[2],
+        "rationale": row[3],
+        "needs_review": currency == "needs_review",
+    }
 
 
 def _session_evidence_count(conn: sqlite3.Connection, decision_id: str) -> int:
@@ -782,7 +825,13 @@ def _session_evidence_count(conn: sqlite3.Connection, decision_id: str) -> int:
 
 
 def _governing_reason(decision: dict, sessions_n: int) -> str:
-    """``<title> because <why>`` for one governing decision, with its closing mark."""
+    """``<title> because <why>.`` for one governing decision, then its id tag.
+
+    The tag carries the first eight characters of the id, which ``get_why(id=)``
+    and ``decision show`` resolve as a prefix, and ``needs review`` when the
+    code the decision names has moved since it was accepted: it is still
+    delivered, but the agent must be able to tell it from one that holds.
+    """
     why = _clip(decision["rationale"] or decision["decision"], _CLIP_RATIONALE)
     if _echoes_title(decision["title"], why):
         why = ""  # legacy rows echo the title into decision/rationale
@@ -791,11 +840,15 @@ def _governing_reason(decision: dict, sessions_n: int) -> str:
     # ends a sentence must not add a second terminal mark.
     why = why.rstrip(".!? ")
     if why:
-        text += f" because {why}"
+        # A rationale written as its own sentence reads as one, not as
+        # "because The ...".
+        text += f". {why}" if why[:1].isupper() else f" because {why}"
     if sessions_n >= 2:
         text += f" (seen in {sessions_n} sessions)"
     # A clipped rationale already ends in an ellipsis; do not follow it with ".".
-    return text if text.endswith("…") else text + "."
+    text = text if text.endswith("…") else text + "."
+    review = ", needs review" if decision.get("needs_review") else ""
+    return f"{text} (id {decision['id'][:8]}{review})"
 
 
 def _edit_decision_notice(repo_path: Path, rel: str, session_id: str, state: dict) -> str | None:
