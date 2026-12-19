@@ -322,7 +322,7 @@ get_change_risk(revspec="main..HEAD", per_commit=True)
 
 ## `get_why`
 
-Why code is shaped as it is: decision records, falling back to git archaeology and mined rationale comments when no decision governs a path. Call it before a refactor or before diverging from a pattern.
+Why code is shaped as it is: decision records, plus git archaeology and mined rationale comments with `include=["history"]` when no decision governs a path. Call it before a refactor or before diverging from a pattern.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|

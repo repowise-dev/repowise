@@ -513,10 +513,11 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | Field | Meaning |
 |-------|---------|
 | `decisions` | Accepted in a recorded event. Treat as constraints |
-| `candidates` | Inferred, never accepted: hints, not rules (`candidates_note`). Max 3 |
+| `candidates` | Inferred, never accepted, still open: hints, not rules (`candidates_note`). A dismissed, merged or retired candidate is not served on a path. Max 3 |
 | `history` | Accepted, then withdrawn. Max 2 |
 | `answer_basis` | Strongest lane: `decision`, `episode`, `rationale`, `archaeology`, `documentation`, `candidate`. Only `decision` rules |
-| `authority` | Per row: `accepted` or `candidate` |
+| `authority` | Per row, in every mode and with `repo="all"`: `accepted` (in force), `withdrawn` (accepted, since retired) or `candidate` |
+| `superseded_by` | Only on a replaced record: the id of the record that replaced it, served just before it in search |
 | `currency` | Accepted rows: `active`, `needs_review` (files moved, still binds), `uncheckable`, `superseded`, `dismissed`. Candidates: `review_state: "open"` |
 | `rule_changed` | Only on an accepted row whose rule no longer matches the code: what went away, or which names it states no code or test file holds. Replaces `still_true` on that row |
 | `alignment` | Path mode: `governing_count`, `active_count`, `deprecated_count`, `uncheckable_count`, `candidate_count`, and `score` |
@@ -525,6 +526,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | `linked_issues` | Per decision row, up to 3 linked tracker issues (`key`, `type`, `status`, `title`, `url`), then `linked_issues_total`. Display only |
 | `seed` | Once per MCP session, while no decision is in force in the repository: an agent note to offer the user `repowise decision discover`. Not under `decisions.mode: read_only`, not while setup is unfinished, not with `repo="all"` |
 
+- **A search row whose title and tags share no word with the question** is served by title alone: it names the question's words only in passing, so it is not the answer and does not make `answer_basis` `decision`.
 - **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...])` call for the full history.
 - Read the lane, not `status`. Only `repowise decision confirm` or a committed ADR marked accepted accepts a decision.
 - `candidates` and `history` shed first under budget, so an absent lane may mean a tight budget.
