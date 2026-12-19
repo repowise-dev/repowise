@@ -272,8 +272,8 @@ def _union_answer_payload(
     )
     if more_defs:
         note += (
-            f" {len(more_defs)} more are in more_definitions; read each at "
-            "its listed range."
+            f" {len(more_defs)} more are in more_definitions; follow each "
+            "entry's hint."
         )
     note += (
         " If the question was about something other than these definitions, "
