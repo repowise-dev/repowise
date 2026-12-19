@@ -7,8 +7,10 @@ parameter lists and asks the narrower question: could a call site written
 against the old signature stop working?
 
 The reading depends on the language. Where callers can name arguments (Python,
-C#, Kotlin), a rename breaks them; where they cannot (JavaScript, Go, Java,
-Apex), it does not. Where types are checked at the call (TypeScript, Rust, Go, Java,
+C#, Kotlin, Swift), a rename breaks them; where they cannot (JavaScript, Go,
+Java, Apex, and Ruby or Dart outside their keyword and named groups), it does
+not. A Go result's name is local to the body, so naming or unnaming one is no
+change at all. Where types are checked at the call (TypeScript, Rust, Go, Java,
 Apex), a retyped parameter or return breaks callers; where they are not (Python,
 JavaScript), it is only an annotation.
 
@@ -33,8 +35,11 @@ EFFECT_UNKNOWN = "unknown"  # unparseable, or a change this module cannot judge
 # Callers can pass arguments by name, so a parameter's name is contract.
 # Unlisted languages (and ``None``) are treated as named: fail closed.
 _POSITIONAL_ONLY_LANGUAGES = frozenset(
-    {"javascript", "typescript", "go", "java", "c", "cpp", "rust", "apex"}
+    {"javascript", "typescript", "go", "java", "c", "cpp", "rust", "apex", "ruby", "dart"}
 )
+# Ruby's ``key:`` and Dart's ``{...}`` / ``[...]`` groups stay name-bound: a
+# Ruby keyword is ``keyword_only`` and never pairs by slot, and a Dart group is
+# compared whole as one parameter.
 # Annotations are not checked at the call, so a retype is not a break.
 # Unlisted languages (and ``None``) are treated as typed: fail closed.
 _LENIENT_TYPE_LANGUAGES = frozenset({"python", "javascript", "ruby", "php"})
@@ -331,7 +336,37 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
         receiver = params[0].name
         params = params[1:]
     returns = re.sub(r"^(->|:)\s*", "", sig[close + 1 :].strip()).strip()
+    if lang == "go":
+        returns = _go_result_types(returns, lang)
     return _Signature(params=params, returns=returns, receiver=receiver)
+
+
+# Go keywords that open a type, so ``chan int`` in a result list is a type, not ``name Type``.
+_GO_TYPE_KEYWORDS = frozenset({"chan", "func", "map", "struct", "interface"})
+
+
+def _go_result_types(returns: str, lang: str | None) -> str:
+    """A Go result list with its names dropped: ``(retErr error)`` reads ``error``.
+
+    Result names are local to the function body; the function's type, and so
+    every caller, sees only the result types. A list this cannot read is
+    returned as written, so the comparison stays textual.
+    """
+    if not (returns.startswith("(") and _close_paren(returns, 0, lang) == len(returns) - 1):
+        return returns
+    raw = _split(returns[1:-1], lang)
+    if not raw:
+        return returns
+    results = [_parse_go(text, n, lang) for n, text in enumerate(raw)]
+    _group_go(results)
+    # Go names every result or none. ``(chan int, error)`` parses as a name
+    # ``chan`` with no type left for ``error``; read that as the unnamed form.
+    named = all(
+        r.kind == "param" and r.type and r.name.isidentifier() and r.name not in _GO_TYPE_KEYWORDS
+        for r in results
+    )
+    types = [r.type for r in results] if named else raw
+    return types[0] if len(types) == 1 else f"({', '.join(types)})"
 
 
 def _parsed(signature: str, language: str | None, kind: str | None) -> _Signature | None:

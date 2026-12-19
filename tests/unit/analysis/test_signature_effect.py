@@ -323,3 +323,74 @@ def test_go_any_is_the_empty_interface():
     )
     assert same.effect == EFFECT_NONE
     assert _effect("func F(x interface {})", "func F(x int)", "go").effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Naming or unnaming a result keeps the function type.
+        (
+            "func (h *Hydrator) Restore(ctx context.Context, infos []*ltx.FileInfo) -> error",
+            "func (h *Hydrator) Restore(ctx context.Context, infos []*ltx.FileInfo) -> (retErr error)",
+        ),
+        (
+            "func (r *Replica) restore(ctx context.Context, opt RestoreOptions) -> (err error)",
+            "func (r *Replica) restore(ctx context.Context, opt RestoreOptions) -> error",
+        ),
+        ("function F() -> (n int, err error)", "function F() -> (int, error)"),
+        ("function F() -> (a, b int)", "function F() -> (x int, y int)"),
+        ("function F() -> (error)", "function F() -> error"),
+        ("function F() -> (ch chan int, err error)", "function F() -> (chan int, error)"),
+    ],
+)
+def test_go_result_names_are_not_contract(before, after):
+    assert _effect(before, after, "go").effect == EFFECT_NONE
+
+
+def test_go_result_types_still_count_once_names_are_dropped():
+    changed = _effect(
+        "function F() -> (n int, err error)", "function F() -> (n int64, err error)", "go"
+    )
+    assert changed.effect == EFFECT_BREAKING
+    assert "`(int, error)` to `(int64, error)`" in changed.reason
+    added = _effect("function F() -> (err error)", "function F() -> (n int, err error)", "go")
+    assert added.effect == EFFECT_BREAKING
+    unnamed = _effect(
+        "function F() -> (chan int, error)", "function F() -> (chan string, error)", "go"
+    )
+    assert unnamed.effect == EFFECT_BREAKING
+
+
+def test_go_parameter_renames_are_compatible():
+    renamed = _effect("function F(a, b int)", "function F(x int, y int)", "go")
+    assert renamed.effect == EFFECT_COMPATIBLE
+    unnamed = _effect(
+        "func (s *S) F(ctx context.Context)", "func (s *S) F(_ context.Context)", "go"
+    )
+    assert unnamed.effect == EFFECT_COMPATIBLE
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang", "effect"),
+    [
+        # Positional parameters are never passed by name in Ruby or Dart.
+        ("def f(a, b = 1)", "def f(x, b = 1)", "ruby", EFFECT_COMPATIBLE),
+        ("void f(int a)", "void f(int x)", "dart", EFFECT_COMPATIBLE),
+        # A Ruby keyword and a Dart named group still bind by name.
+        ("def f(a, key:)", "def f(a, other:)", "ruby", EFFECT_BREAKING),
+        (
+            "void f(int a, {required int b})",
+            "void f(int a, {required int c})",
+            "dart",
+            EFFECT_BREAKING,
+        ),
+        # Where callers can name arguments, a rename still breaks them.
+        ("def f(a, b)", "def f(a, c)", "python", EFFECT_BREAKING),
+        ("fun f(a: Int)", "fun f(b: Int)", "kotlin", EFFECT_BREAKING),
+        ("func f(a: Int)", "func f(b: Int)", "swift", EFFECT_BREAKING),
+        ("void F(int a)", "void F(int b)", "csharp", EFFECT_BREAKING),
+        ("function f($a)", "function f($b)", "php", EFFECT_BREAKING),
+    ],
+)
+def test_parameter_renames_follow_whether_callers_can_name_them(before, after, lang, effect):
+    assert _effect(before, after, lang).effect == effect
