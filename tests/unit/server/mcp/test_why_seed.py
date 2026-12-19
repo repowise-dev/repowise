@@ -152,6 +152,19 @@ async def test_no_offer_once_a_decision_is_in_force(served, session, repo_id):
 
 
 @pytest.mark.asyncio
+async def test_no_offer_once_the_person_declined_seeding(served, session, repo_id):
+    from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
+
+    await dismiss_decisions_seed(session, repo_id)
+    await session.commit()
+
+    result, props = await _call({"mode": "path"})
+
+    assert "seed" not in result
+    assert props["why_in_force_bucket"] == "0"
+
+
+@pytest.mark.asyncio
 async def test_no_offer_under_read_only(served, session, repo_id):
     (served / ".repowise" / "config.yaml").write_text(
         "decisions:\n  mode: 'read_only'\n", encoding="utf-8"
