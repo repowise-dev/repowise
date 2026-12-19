@@ -239,11 +239,11 @@ def check_repo_staleness(
 
 
 def stamps_moved(repo_path: Path) -> bool:
-    """Whether an indexed repo's health, security or git history stamp is behind this build.
+    """Whether an indexed repo's health, security, git history or extractor stamp is behind.
 
     Work no commit explains: rows scored by an older health analyzer, findings
-    an older security scanner wrote, or git rows written under older history
-    rules. A repo with no recorded sync, or
+    an older security scanner wrote, git rows written under older history
+    rules, or documents read by another set of document extractors. A repo with no recorded sync, or
     no local store and no configured database, has no rows for either stamp
     to describe. Under a configured database the repository row is not looked
     up: this check stays offline, and a member with a moved stamp but no rows
@@ -252,6 +252,7 @@ def stamps_moved(repo_path: Path) -> bool:
     """
     from ...analysis.health import health_analyzer_changed
     from ...analysis.security.patterns import security_scanner_changed
+    from ...ingestion.extractor_claims import extractor_claims_moved
     from ...ingestion.git_indexer import git_history_stale
     from ...persistence.database import has_db_store
 
@@ -262,6 +263,7 @@ def stamps_moved(repo_path: Path) -> bool:
         health_analyzer_changed(state)
         or security_scanner_changed(state)
         or git_history_stale(state)
+        or extractor_claims_moved(state)
     )
 
 

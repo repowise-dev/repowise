@@ -17,13 +17,16 @@ from __future__ import annotations
 import difflib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Literal
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Literal
 
 import structlog
 
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import is_candidate_source_path, is_repowise_output
+
+if TYPE_CHECKING:
+    from .extractor_claims import ClaimChanges
 
 log = structlog.get_logger(__name__)
 
@@ -305,6 +308,67 @@ class ChangeDetector:
                     )
                 )
         return stale
+
+    def with_claim_changes(
+        self, file_diffs: list[FileDiff], changes: ClaimChanges | None
+    ) -> list[FileDiff]:
+        """*file_diffs* plus the files whose document extractor moved.
+
+        A newly claimed extension's tracked files arrive as added, a re-versioned
+        one's as modified (re-extracted), and a released one's as deleted with
+        ``unindexable`` set so the prune drops rows of a file still on disk, the
+        way a fresh index would never have read it. A released file's diff
+        replaces any other for its path: an earlier source parsed it with no
+        extractor. Any other claim diff only fills a path the commit range and
+        working tree did not already report. Untracked files are left to the
+        working-tree source, as on every other update.
+        """
+        if not changes:
+            return file_diffs
+        merged = {diff.path: diff for diff in file_diffs}
+        for diff in merged.values():
+            # Content-synced indexes report a dropped file as deleted already;
+            # one that is still on disk left only because its claim did.
+            if (
+                diff.status == "deleted"
+                and PurePosixPath(diff.path).suffix.lower() in changes.released
+                and (self.repo_path / diff.path).is_file()
+            ):
+                diff.unindexable = True
+        for diff in self._claim_change_diffs(changes):
+            if diff.unindexable or diff.path not in merged:
+                merged[diff.path] = diff
+        return list(merged.values())
+
+    def _claim_change_diffs(self, changes: ClaimChanges) -> list[FileDiff]:
+        repo = self._get_repo()
+        if repo is None:
+            return []
+        base = f"{self._prefix}/" if self._prefix else ""
+        specs = [f":(icase){base}*{ext}" for ext in sorted(changes.extensions)]
+        listing = repo.git.ls_files("-z", "--", *specs)
+        paths = (self._within(raw) for raw in listing.split("\0") if raw)
+        diffs = (self._claim_change_diff(path, changes) for path in paths if path)
+        return [diff for diff in diffs if diff is not None]
+
+    def _claim_change_diff(self, path: str, changes: ClaimChanges) -> FileDiff | None:
+        from .traverser import _detect_language
+
+        abs_path = self.repo_path / path
+        if not abs_path.is_file():
+            return None  # gone from disk: the commit or working-tree diff says so
+        suffix = PurePosixPath(path).suffix.lower()
+        if suffix in changes.released:
+            if _detect_language(abs_path) != "unknown":
+                return None  # a script read as code, never by the extractor
+            return FileDiff(path, "deleted", path, None, None, None, unindexable=True)
+        status: Literal["added", "modified"] = (
+            "added" if suffix in changes.claimed else "modified"
+        )
+        diff = self._unindexable_as_deleted(self._added_from_disk(path, abs_path, status=status))
+        if diff.status == "added" and diff.new_parsed is None:
+            return None  # excluded, over its ceiling or code: a fresh index skips it too
+        return diff
 
     def _added_from_disk(
         self,

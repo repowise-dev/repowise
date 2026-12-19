@@ -957,10 +957,15 @@ and version, with no automatic eviction (deleting the directory only causes
 reconversion). The Markdown also yields `documents` edges to the repository
 files it links to or names ([edge types](../layers/GRAPH.md#edge-types)).
 
-Bump `version` when extraction behaviour changes, then run
-`repowise init --force` to rebuild the index. A version change alone does not
-rescan a clean repository. `repowise plugins` shows which extractor owns a
-claimed extension.
+Bump `version` when extraction behaviour changes. Each index records which
+extractor name and version handled each claimed extension, and
+`repowise update` compares that record with the installed set. When an
+extractor is installed, its extensions' tracked files are indexed. When one
+is removed, their rows and document sections are dropped as if the files had
+been deleted. When the owner or `version` of an extension changes, its files
+are extracted again. No commit is needed, and an unchanged set costs the
+update nothing. Untracked files follow `--working-tree`, as for any other
+change. `repowise plugins` shows which extractor owns a claimed extension.
 
 Size limits for claimed documents:
 

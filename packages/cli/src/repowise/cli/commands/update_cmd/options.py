@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
 
 from .config_changes import ConfigChanges
@@ -83,6 +84,8 @@ class UpdateRun:
     refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Extensions whose document extractor moved since the last index.
+    claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
     stale_db_paths: list[str] = field(default_factory=list)
     stale_deterministic_ids: set[str] = field(default_factory=set)

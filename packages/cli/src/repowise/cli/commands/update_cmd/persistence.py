@@ -985,6 +985,12 @@ def _persist_index_only_update(
         )
     content_clean = not (failed_steps or prune_refusals or content_docs_pending)
     _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
+    if not (failed_steps or prune_refusals):
+        # Files an extractor change added or dropped are in this persist; a run
+        # that left work behind keeps the old stamp so the next one re-covers them.
+        from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+
+        stamp_extractor_claims(new_state)
     backfill_docs_pointer(new_state, state)
     if template_wiki and pages_rendered and head:
         new_state["last_docs_commit"] = head
