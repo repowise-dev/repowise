@@ -205,6 +205,12 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
             # next question takes its result instead of starting another.
             task = asyncio.ensure_future(asyncio.to_thread(build_name_index, paths, rows))
             running = _BUILDS[repo_id] = (key, task)
+            entry = running
+            # A build that fails with nobody waiting is dropped too, so the
+            # next question builds again rather than taking over the error.
+            task.add_done_callback(
+                lambda t: t.cancelled() or t.exception() is None or _drop_build(repo_id, entry)
+            )
         try:
             value = await asyncio.shield(running[1])
         except asyncio.CancelledError:
