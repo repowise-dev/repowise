@@ -5,7 +5,8 @@ nothing the agent reads says how to get one. The first answer of a session
 then carries one ``seed`` line: an offer the agent makes the user once,
 since putting a decision in force is the user's call. Never while setup has a
 step left that the user has not declined (setup comes first), under ``decisions.mode:
-read_only``, across every repository, or for a host that embeds the tools
+read_only``, once the person declined seeding (``repowise next --dismiss
+decisions``), across every repository, or for a host that embeds the tools
 (its users have no CLI).
 
 The same count, bucketed, goes on the call's anonymous telemetry with the
@@ -71,8 +72,32 @@ async def _seed_and_count(result: dict[str, Any], repo: str | None, mode: str) -
         return
     in_force = await decisions_in_force(ctx.session_factory)
     interaction.note_why_call(mode, in_force)
-    if due and in_force == 0 and interaction.first_in_session(_SEED_KEY, without_session=False):
+    if (
+        due
+        and in_force == 0
+        and not await _declined(ctx.session_factory)
+        and interaction.first_in_session(_SEED_KEY, without_session=False)
+    ):
         result["seed"] = SEED_LINE
+
+
+async def _declined(session_factory: Any) -> bool:
+    """Whether the person declined seeding here (``repowise next --dismiss decisions``).
+
+    A store that cannot answer counts as declined: no note beats an unwanted one.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.analysis.setup_facts import decisions_seed_declined
+    from repowise.core.persistence.database import get_session
+    from repowise.server.mcp_server._helpers import _get_repo
+
+    try:
+        async with get_session(session_factory) as session:
+            repository = await _get_repo(session)
+            return await decisions_seed_declined(session, repository.id)
+    except (SQLAlchemyError, LookupError, OSError):
+        return True
 
 
 def _unseen() -> bool:
