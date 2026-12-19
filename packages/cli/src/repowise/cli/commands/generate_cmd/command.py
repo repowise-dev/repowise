@@ -12,7 +12,6 @@ what happens to the pages that summarize a regenerated concept page.
 from __future__ import annotations
 
 import contextlib
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
@@ -434,6 +434,8 @@ def run_generate(
             "[red]No page was written: every planned page failed.[/red] Fix the cause "
             "above, then run [cyan]repowise generate --unwritten[/cyan]."
         )
+        with contextlib.suppress(Exception):
+            _record_page_failure_kind(outcome.generated_pages)
         raise failed_exit("all_pages_failed")
     return outcome
 
@@ -453,7 +455,9 @@ def _selection(
 
     # Bare `generate` on a terminal shows the wiki state and writes the unwritten
     # concept pages. Piped / `--yes` / flagged runs skip straight to that default.
-    interactive = not explicit and not yes and sys.stdin.isatty()
+    # Not ``isatty()``, which Windows answers true for ``< NUL``: an agent's run
+    # then asked the cascade question and failed on the empty read.
+    interactive = not explicit and not yes and stdin_is_console()
 
     # An explicit pick pulls in the pages that summarize it (dependents); the
     # interactive path asks when it would change the outcome.
@@ -496,7 +500,7 @@ def _generate_provider(
         # "No provider configured" error. Unlike the bare-run default, this fires
         # even with explicit page flags, so a keyless `generate --all` still onboards,
         # not just a bare `generate`.
-        can_prompt_provider = console.is_terminal and sys.stdin.isatty() and not yes
+        can_prompt_provider = console.is_terminal and stdin_is_console() and not yes
         provider = resolve_provider_or_prompt(
             provider_name, model, repo_path, reasoning=reasoning, interactive=can_prompt_provider
         )
@@ -565,6 +569,33 @@ def _wrote_nothing_and_failed(outcome: Any) -> bool:
     c = _account_for_plan(planned, outcome.generated_pages, outcome.swept_page_ids)
     # A reused page is not written: a dead sign-in on a rerun still fails.
     return c["failed"] > 0 and c["written"] == 0
+
+
+#: The provider failures a failed page can name (``ProviderIssueKind``).
+_PAGE_FAILURE_KINDS = frozenset(
+    {"auth", "rate_limit", "unreachable", "model_not_found", "not_found"}
+)
+
+
+def _record_page_failure_kind(pages: list[Any]) -> None:
+    """Report which provider failure most failed pages share, as a fixed kind.
+
+    ``all_pages_failed`` alone cannot say whether a key, a limit or the network
+    stopped the run. A failure the hints do not recognise reads as ``other``.
+    """
+    from collections import Counter
+
+    from repowise.core.generation.models import STUB_FALLBACK_ERROR, STUB_FALLBACK_HINT
+
+    kinds: Counter[str] = Counter()
+    for page in pages:
+        meta = page.metadata or {}
+        if STUB_FALLBACK_ERROR not in meta:
+            continue
+        kind = (meta.get(STUB_FALLBACK_HINT) or {}).get("kind")
+        kinds[kind if kind in _PAGE_FAILURE_KINDS else "other"] += 1
+    if kinds:
+        telemetry.add_command_outcome(page_failure_kind=kinds.most_common(1)[0][0])
 
 
 def _model_wrote_a_page(outcome: Any) -> bool:
