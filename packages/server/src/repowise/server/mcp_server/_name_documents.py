@@ -205,13 +205,24 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
             # next question takes its result instead of starting another.
             task = asyncio.ensure_future(asyncio.to_thread(build_name_index, paths, rows))
             running = _BUILDS[repo_id] = (key, task)
-        value = await asyncio.shield(running[1])
+        try:
+            value = await asyncio.shield(running[1])
+        except asyncio.CancelledError:
+            raise  # the build goes on; the next question takes it over
+        except BaseException:
+            # A failed build is not kept: the next question builds again.
+            _drop_build(repo_id, running)
+            raise
         # Handed to the cache now; only a build nobody waited out stays here.
-        if _BUILDS.get(repo_id) is running:
-            del _BUILDS[repo_id]
+        _drop_build(repo_id, running)
         return value
 
     return await per_index(session, repo_id, "name_documents", build, persist=True)
+
+
+def _drop_build(repo_id: str, entry: tuple[str, asyncio.Future]) -> None:
+    if _BUILDS.get(repo_id) is entry:
+        del _BUILDS[repo_id]
 
 
 async def name_document_pages(

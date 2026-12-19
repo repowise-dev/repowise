@@ -176,6 +176,26 @@ async def test_a_timed_out_build_is_taken_over_not_repeated(ctx, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_build_is_built_again(ctx, monkeypatch):
+    from repowise.server.mcp_server import _name_documents
+
+    real = _name_documents.build_name_index
+    calls = []
+
+    def flaky(paths, rows):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("transient")
+        return real(paths, rows)
+
+    monkeypatch.setattr(_name_documents, "build_name_index", flaky)
+    with pytest.raises(RuntimeError):
+        await name_document_pages(ctx, _QUESTION, max_files=8)
+    assert (await _paths(ctx))[0] == (_TARGET, "file")
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_leg_drops_a_deleted_file(ctx, session, repo_id):
     session.add(_page(repo_id, _TARGET, 1))
     await session.commit()
