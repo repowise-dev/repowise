@@ -649,16 +649,13 @@ def _reads_whole_file(tool_input: dict, tool_output: object) -> bool:
 
     if is_unbounded_read(tool_input):
         return True
-    if not isinstance(tool_input, dict):
-        return False
     file_block = tool_output.get("file") if isinstance(tool_output, dict) else None
-    file_block = file_block if isinstance(file_block, dict) else {}
-    total = file_block.get("totalLines")
+    total = file_block.get("totalLines") if isinstance(file_block, dict) else None
     lines = _read_output_line_count(tool_output)
     if isinstance(total, int) and total > 0:
         return lines >= total * _WHOLE_READ_SHARE
-    offset, limit = tool_input.get("offset"), tool_input.get("limit")
-    from_top = offset is None or (isinstance(offset, int) and offset <= 1)
+    limit = tool_input.get("limit")
+    from_top = tool_input.get("offset") in (None, 0, 1)
     return from_top and isinstance(limit, int) and 0 < lines < limit
 
 
