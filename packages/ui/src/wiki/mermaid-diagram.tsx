@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { resolveToken, useThemeVersion } from "../shared/use-theme-tokens";
 import { toFriendlyMessage } from "../lib/errors";
+import { Skeleton } from "../ui/skeleton";
+import { estimateDiagramSize, type DiagramSize } from "./mermaid-size";
 
 type MermaidSecurityLevel = "strict" | "loose";
 
@@ -118,6 +120,9 @@ function mermaidThemeConfig() {
 
 let mermaidSignature = "";
 
+/** Sizes already drawn this session, so a diagram met again reserves exactly. */
+const drawnSizes = new Map<string, DiagramSize>();
+
 async function ensureMermaid(securityLevel: MermaidSecurityLevel) {
   const { default: mermaid } = await import("mermaid");
   const config = mermaidThemeConfig();
@@ -185,6 +190,8 @@ function useMermaidRender(
             // content-sized containers — the old "blank maximize dialog" bug.
             svgEl.style.display = "block";
           }
+          const size = svgNaturalSize(target);
+          if (size) drawnSizes.set(chart, size);
           setRenderTick((t) => t + 1);
         })
         .catch((e: unknown) => {
@@ -485,8 +492,10 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [maximized, setMaximized] = useState(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
-  const [fit, setFit] = useState<{ scale: number; height: number } | null>(null);
+  // `height` is null for an SVG that states no size: it shows unscaled.
+  const [fit, setFit] = useState<{ scale: number; height: number | null } | null>(null);
   const { error, renderTick } = useMermaidRender(chart, container, securityLevel);
+  const reserve = useMemo(() => drawnSizes.get(chart) ?? estimateDiagramSize(chart), [chart]);
 
   // Fit the rendered SVG to the column it is read in. Width only: a wide
   // diagram clipped mid-subgraph is the failure this exists to stop, whereas a
@@ -500,9 +509,8 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
     if (!frame || renderTick === 0) return;
     const refit = () => {
       const size = svgNaturalSize(container);
-      if (!size) return;
       const scale = fitScale(size, frame.clientWidth - FRAME_PADDING, Infinity);
-      setFit({ scale, height: size.h * scale });
+      setFit({ scale, height: size ? size.h * scale : null });
     };
     refit();
     // Re-fit when the column resizes — the sidebar collapsing is a resize, and
@@ -550,11 +558,23 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
           role="img"
           aria-label="Mermaid diagram"
           className="flex justify-center overflow-y-auto overflow-x-hidden p-4"
-          style={{ maxHeight: "75vh", ...(fit ? { height: fit.height + FRAME_PADDING } : {}) }}
+          style={{ maxHeight: "75vh", ...(fit?.height != null ? { height: fit.height + FRAME_PADDING } : {}) }}
         >
+          {/* Until the drawing is fitted, a silhouette of about its fitted
+              size holds the space, so the page does not grow under the reader
+              when mermaid lands. Width-capped like the fit, so its aspect
+              ratio gives the scaled height in any column, server-rendered
+              included. The drawing waits out of flow, clipped to nothing. */}
+          {!fit && (
+            <Skeleton
+              aria-hidden
+              className="shrink-0"
+              style={{ width: reserve.w, maxWidth: "100%", aspectRatio: `${reserve.w} / ${reserve.h}` }}
+            />
+          )}
           <div
             ref={setContainer}
-            className="w-max shrink-0"
+            className={fit ? "w-max shrink-0" : "invisible absolute h-0 w-0 overflow-hidden"}
             style={fit ? { transform: `scale(${fit.scale})`, transformOrigin: "top center" } : {}}
           />
         </div>

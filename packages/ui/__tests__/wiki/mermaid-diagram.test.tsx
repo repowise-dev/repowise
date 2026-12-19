@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MermaidDiagram } from "../../src/wiki/mermaid-diagram.js";
+import { estimateDiagramSize } from "../../src/wiki/mermaid-size.js";
 
 const mermaid = vi.hoisted(() => ({
   initialize: vi.fn(),
@@ -38,6 +39,52 @@ describe("MermaidDiagram theme", () => {
     expect(css).not.toContain("--color-accent-fill");
     expect(css).toContain("fill: var(--color-bg-elevated)");
     expect(css).toContain("color: var(--color-text-primary)");
+  });
+});
+
+describe("MermaidDiagram space", () => {
+  it("holds an estimated space until the drawing lands, then shows the drawing in its place", async () => {
+    render(<MermaidDiagram chart={"flowchart TB\n  reserve_a --> reserve_b"} />);
+    const frame = screen.getAllByRole("img", { name: "Mermaid diagram" }).at(-1)!;
+    const silhouette = frame.querySelector("[data-skeleton]") as HTMLElement;
+    expect(silhouette).toBeTruthy();
+    expect(silhouette.style.aspectRatio).toMatch(/^\d+(\.\d+)? \/ \d+(\.\d+)?$/);
+    await waitFor(() => expect(frame.querySelector("[data-skeleton]")).toBeNull());
+    expect(frame.querySelector("svg")).toBeTruthy();
+  });
+});
+
+describe("estimateDiagramSize", () => {
+  it("reads a left-to-right chain as wide and short, and top-down as tall", () => {
+    const lr = estimateDiagramSize('flowchart LR\n  A["Alpha"] --> B["Beta"] --> C["Gamma"] --> D["Delta"]');
+    const tb = estimateDiagramSize('flowchart TB\n  A["Alpha"] --> B["Beta"] --> C["Gamma"] --> D["Delta"]');
+    expect(lr.w).toBeGreaterThan(lr.h * 3);
+    expect(tb.h).toBeGreaterThan(tb.w);
+  });
+
+  it("widens a rank for every node that shares it, and reads labels, not ids", () => {
+    const one = estimateDiagramSize("flowchart LR\n  A --> B");
+    const fan = estimateDiagramSize("flowchart LR\n  A --> B\n  A --> C\n  A --> D");
+    expect(fan.h).toBeGreaterThan(one.h);
+    const long = estimateDiagramSize('flowchart LR\n  A["A much longer label here"] --> B');
+    expect(long.w).toBeGreaterThan(one.w);
+  });
+
+  it("takes edge labels and dotted labels as arrows, never as nodes", () => {
+    const plain = estimateDiagramSize("flowchart TB\n  A --> B");
+    expect(estimateDiagramSize("flowchart TB\n  A -->|uses| B").w).toBe(plain.w);
+    expect(estimateDiagramSize("flowchart TB\n  A -.contains.-> B").w).toBe(plain.w);
+    expect(estimateDiagramSize("flowchart TB\n  A-->B")).toEqual(plain);
+  });
+
+  it("sizes a sequence diagram from its participants and messages", () => {
+    const s = estimateDiagramSize("sequenceDiagram\n  participant A\n  participant B\n  A->>B: hi\n  B-->>A: back");
+    expect(s).toEqual({ w: 320, h: 230 });
+  });
+
+  it("falls back to a column-wide ratio for kinds it does not lay out", () => {
+    const pie = estimateDiagramSize('pie\n  "a": 1');
+    expect(pie.h / pie.w).toBeCloseTo(0.5);
   });
 });
 
