@@ -388,6 +388,7 @@ _BLOCK_BUDGET_CHARS = 1_320
 _PIN_LINE_BUDGET_CHARS = 160
 #: The seed offer, about 42 tokens, read only while no decision is in force.
 _SEED_LINE_BUDGET_CHARS = 180
+_SEED = "No decisions are in force yet."
 
 _KEYLESS = {
     "content_provenance": "template",
@@ -408,8 +409,9 @@ def test_the_default_block_fits_its_budget(gen, scope, in_force):
             index_scope=scope,
         )
     )
-    budget = _BLOCK_BUDGET_CHARS + (0 if in_force else _SEED_LINE_BUDGET_CHARS)
-    assert len(rendered) <= budget, rendered
+    # The seed offer has its own allowance, so it cannot hide growth elsewhere.
+    rest = "\n".join(line for line in rendered.splitlines() if _SEED not in line)
+    assert len(rest) <= _BLOCK_BUDGET_CHARS, rendered
 
 
 def test_pinned_decisions_add_one_capped_line_each(gen):
@@ -460,9 +462,6 @@ def test_without_the_moment_lines_the_pointer_stands_alone(gen):
     assert f"- {_POINTER}\n" in rendered
 
 
-_SEED = "No decisions are in force yet."
-
-
 @pytest.mark.parametrize("sections", [None, ALL_SECTIONS], ids=["default", "all"])
 def test_with_none_in_force_the_agent_offers_the_discovery_pass_once(gen, sections):
     kw = {"sections": sections} if sections else {}
@@ -471,7 +470,7 @@ def test_with_none_in_force_the_agent_offers_the_discovery_pass_once(gen, sectio
     assert len(lines) == 1
     # An offer the user answers, after setup: never a standing task.
     assert "offer the user once" in lines[0]
-    assert "Once Repowise setup is finished" in lines[0]
+    assert "After setup is finished, between tasks" in lines[0]
     assert "`repowise decision discover`" in lines[0]
     assert len(lines[0]) <= _SEED_LINE_BUDGET_CHARS
 
@@ -479,6 +478,8 @@ def test_with_none_in_force_the_agent_offers_the_discovery_pass_once(gen, sectio
 def test_the_seed_offer_goes_once_a_decision_is_in_force(gen):
     assert _SEED not in gen.render(_full_data(decisions=[]))
     assert _SEED not in gen.render(_full_data())
+    # Pinned decisions are in force, whatever the flag says.
+    assert _SEED not in gen.render(_full_data(decisions_in_force=False))
 
 
 def test_the_seed_offer_needs_full_mode_and_the_decisions_section(gen):
