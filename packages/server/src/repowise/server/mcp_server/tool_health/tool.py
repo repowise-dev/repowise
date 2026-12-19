@@ -250,7 +250,9 @@ async def get_health(
             )
             _attach_semantics(detail, req)
             await _cite_linked_issues(session, repository.id, detail)
-            return _note_inapplicable_controls(detail, scope, counts)
+            return _note_inapplicable_controls(
+                detail, scope, counts, rejected_limit=req.rejected_limit
+            )
         data = await load_health_data(session, repository, reference_repository, ctx.path, req)
         # The rest stays inside the session: the analysis meta queries it, and a
         # query on a closed session checks out a connection nothing returns.

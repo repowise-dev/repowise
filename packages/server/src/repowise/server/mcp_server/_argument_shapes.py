@@ -65,6 +65,30 @@ def _as_list(value: str) -> Any:
 _DEFAULT = object()
 
 
+def coerce_int_limit(value: Any, default: int) -> tuple[int, Any]:
+    """Coerce an in-process ``limit`` argument to ``int``.
+
+    Over MCP, FastMCP validates arguments and coerces a numeric string like
+    ``"5"`` to ``5``. Hosts calling tools in-process through
+    ``tool_middleware`` skip that step, so a quoted number or non-numeric
+    string reaches the tool raw. Returns ``(resolved_limit, rejected_value)``,
+    where ``rejected_value`` is ``None`` when *value* resolved cleanly (or was
+    ``None``) and the original *value* when it fell back to *default*.
+    """
+    if value is None:
+        return default, None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value, None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            try:
+                return int(stripped), None
+            except ValueError:
+                pass
+    return default, value
+
+
 def _coerce(value: Any, info: Any) -> Any:
     """*value* in the shape *info*'s annotation takes, or :data:`_DEFAULT`."""
     optional = not info.is_required()

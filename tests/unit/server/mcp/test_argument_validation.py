@@ -582,3 +582,83 @@ class TestMissRemedies:
 
         assert result["error"] == "get_answer reads one repo at a time, not repo='all'."
         assert result["remedy"] == "Omit repo: this server serves one repository."
+
+
+class TestInProcessNumericLimit:
+    # Hosts calling tools in-process via tool_middleware skip FastMCP's pydantic
+    # coercion, so numeric strings like "5" arrived as str and crashed on `<=`/`max`.
+
+    def test_coerce_int_limit_helper(self):
+        from repowise.server.mcp_server._argument_shapes import coerce_int_limit
+
+        assert coerce_int_limit(5, 10) == (5, None)
+        assert coerce_int_limit("5", 10) == (5, None)
+        assert coerce_int_limit(" 5 ", 10) == (5, None)
+        assert coerce_int_limit("0", 10) == (0, None)
+        assert coerce_int_limit("-1", 10) == (-1, None)
+        assert coerce_int_limit(None, 10) == (10, None)
+        assert coerce_int_limit("many", 10) == (10, "many")
+        assert coerce_int_limit("", 10) == (10, "")
+        assert coerce_int_limit(True, 10) == (10, True)
+
+    @pytest.mark.asyncio
+    async def test_search_codebase_in_process_string_limit(self, setup_mcp):
+        from repowise.server.mcp_server import tool_middleware
+        from repowise.server.mcp_server.tool_search import search_codebase
+
+        wrapped = tool_middleware(search_codebase)
+        by_int = await wrapped(query="AuthService", limit=5)
+        by_str = await wrapped(query="AuthService", limit="5")
+        assert by_str["results"] == by_int["results"]
+        assert "ignored_arguments" not in by_str
+
+        clamped = await wrapped(query="AuthService", limit="50")
+        assert _entry(clamped, "limit") == {"argument": "limit", "values": [50], "clamped_to": 20}
+
+        bad = await wrapped(query="AuthService", limit="many")
+        assert "error" not in bad
+        assert _entry(bad, "limit")["values"] == ["many"]
+
+    @pytest.mark.asyncio
+    async def test_get_dead_code_in_process_string_limit(self, setup_mcp):
+        from repowise.server.mcp_server import tool_middleware
+        from repowise.server.mcp_server.tool_dead_code import get_dead_code
+
+        wrapped = tool_middleware(get_dead_code)
+        by_int = await wrapped(limit=5)
+        by_str = await wrapped(limit="5")
+        assert by_str["tiers"] == by_int["tiers"]
+        assert "ignored_arguments" not in by_str
+
+        clamped = await wrapped(limit="50")
+        assert "clamped to 25" in clamped["limit_note"]
+
+        bad = await wrapped(limit="many")
+        assert "error" not in bad
+        assert _entry(bad, "limit")["values"] == ["many"]
+
+    @pytest.mark.asyncio
+    async def test_get_health_in_process_string_limit(self, setup_mcp, health_data):
+        from repowise.server.mcp_server import tool_middleware
+        from repowise.server.mcp_server.tool_health import get_health
+
+        wrapped = tool_middleware(get_health)
+        by_int = await wrapped(limit=5)
+        by_str = await wrapped(limit="5")
+        assert by_str["fix_first"] == by_int["fix_first"]
+        assert "ignored_arguments" not in by_str
+
+        one_int = await wrapped(only=["worst_files"], limit=1)
+        one_str = await wrapped(only=["worst_files"], limit="1")
+        assert len(one_str["worst_files"]) == 1
+        assert one_str["worst_files"] == one_int["worst_files"]
+
+        bad = await wrapped(limit="many")
+        assert "error" not in bad
+        assert bad["ignored_arguments"] == {"limit": "many"}
+
+    @pytest.mark.asyncio
+    async def test_transport_still_rejects_non_numeric_limit(self, setup_mcp):
+        result = await _call("search_codebase", {"query": "AuthService", "limit": "many"})
+        assert "error" in result
+        assert "`limit`" in result["error"]

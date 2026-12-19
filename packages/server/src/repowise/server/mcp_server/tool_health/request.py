@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.refactoring.serving import (
@@ -12,6 +13,7 @@ from repowise.core.analysis.health.refactoring.serving import (
     DEFAULT_VIEW as _REFACTORING_VIEW_DEFAULT,
 )
 from repowise.core.analysis.health.scoring import ALL_DIMENSIONS
+from repowise.server.mcp_server._argument_shapes import coerce_int_limit
 
 # ``include`` names that land under a different response key, so ``only`` can
 # use the same name. ``signals`` has no top-level key (it merges into
@@ -120,12 +122,15 @@ class HealthRequest:
     withheld_types: frozenset[str] = field(init=False)
     #: The caller passed ``limit``: a response grows past a default only when asked.
     limit_explicit: bool = field(init=False)
+    rejected_limit: Any = field(init=False, default=None)
     include_unverified: bool = field(init=False)
 
     def __post_init__(self) -> None:
-        self.limit_explicit = self.limit is not None
+        resolved_limit, rejected_limit = coerce_int_limit(self.limit, DEFAULT_LIMIT)
+        self.rejected_limit = rejected_limit
+        self.limit_explicit = self.limit is not None and rejected_limit is None
         # ``0`` means totals and no rows, as on the REST coverage route.
-        self.limit = max(DEFAULT_LIMIT if self.limit is None else self.limit, 0)
+        self.limit = max(resolved_limit, 0)
         self.cursor = max(self.cursor, 0)
         if self.refactoring_view not in _REFACTORING_VIEWS:
             self.refactoring_view = _REFACTORING_VIEW_DEFAULT

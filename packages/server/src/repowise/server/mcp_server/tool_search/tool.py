@@ -17,6 +17,7 @@ from repowise.server.mcp_server._answer_pipeline.leg_record import (
     degraded_legs,
     retrieval_legs,
 )
+from repowise.server.mcp_server._argument_shapes import coerce_int_limit
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._helpers import (
     _get_repo,
@@ -93,17 +94,31 @@ def _query_from_pattern(query: str, pattern: str | None, ignored: list[dict[str,
     return query
 
 
+#: Default number of results returned when ``limit`` is omitted or unusable.
+DEFAULT_LIMIT = 5
+
 #: The most results one call returns. A larger ``limit`` is cut to it and
 #: reported: past it the rows are the long ranked tail, and the response
 #: budget would shed them anyway, at several times the bytes.
 MAX_LIMIT = 20
 
 
-def _clamp_limit(limit: int, ignored: list[dict[str, Any]]) -> int:
-    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*."""
-    if limit <= MAX_LIMIT:
-        return limit
-    ignored.append({"argument": "limit", "values": [limit], "clamped_to": MAX_LIMIT})
+def _clamp_limit(limit: Any, ignored: list[dict[str, Any]]) -> int:
+    """*limit* coerced to ``int`` and capped at :data:`MAX_LIMIT`; cuts or fallbacks go to *ignored*."""
+    resolved, rejected = coerce_int_limit(limit, DEFAULT_LIMIT)
+    if rejected is not None:
+        ignored.append(
+            {
+                "argument": "limit",
+                "values": [rejected],
+                "valid": ["integer"],
+                "default": DEFAULT_LIMIT,
+            }
+        )
+        return resolved
+    if resolved <= MAX_LIMIT:
+        return resolved
+    ignored.append({"argument": "limit", "values": [resolved], "clamped_to": MAX_LIMIT})
     return MAX_LIMIT
 
 
