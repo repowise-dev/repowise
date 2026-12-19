@@ -14,7 +14,9 @@ from contextlib import closing
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from repowise.core.analysis.health.scoring import hotspot_rows
 from repowise.core.analysis.held_origins import shown_hotspot_count
+from repowise.core.persistence.crud import get_health_metrics, get_hotspot_file_paths
 from repowise.core.persistence.crud.analysis.dead_code import get_dead_code_summary
 from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
 from repowise.core.persistence.database import init_db
@@ -70,6 +72,13 @@ async def test_every_hotspot_count_is_the_lists_count(file_session) -> None:
 
     # Production, tooling and the unscored production file; never tests or vendored code.
     assert listed == workspace == init_line == 4
+
+    # The hotspot health KPI averages the same files, less the unscored one it
+    # has no score for, so its caption's count names the files it averaged.
+    averaged = hotspot_rows(
+        await get_health_metrics(session, rid), await get_hotspot_file_paths(session, rid)
+    )
+    assert sorted(m.file_path for m in averaged) == ["src/api.py", "src/app.py", "tools/gen.py"]
 
 
 async def test_report_tiles_quote_the_shared_counts(file_session) -> None:
