@@ -1648,7 +1648,8 @@ how many and how long.
 **`repowise report repo [PATH]`** (alias `repowise report first-look`, and bare `repowise report`): the repo report `init`
 writes after the first index. What Repowise found, most urgent first, each item with its path and line, a link into the
 app and a "Fix with your agent" prompt, plus its status from [`repowise mark`](#repowise-mark-id-status), what is new and
-what was resolved since the first look.
+what was resolved since the first look. An item the analysis stopped listing while the commit stayed the same reads as
+"no longer listed (same commit)", not resolved: the analysis changed, the code did not.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
