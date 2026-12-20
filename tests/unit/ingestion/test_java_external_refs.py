@@ -344,6 +344,20 @@ class A {
     }
 
 
+def test_a_wildcard_of_a_class_brings_in_only_its_own_member_types(tmp_path: Path) -> None:
+    """``import q.Outer.*;`` brings in ``Outer.Mid``, not ``Outer.Mid.Entry``; ``r.Outer`` too."""
+    files = {
+        "src/p/A.java": "package p;\n\nimport q.Outer.*;\nimport r.Outer.*;\nimport org.lib.*;\n\n"
+        "class A {\n    Entry e;\n    Mid m;\n}\n",
+        "src/q/Outer.java": "package q;\npublic class Outer {\n"
+        "    public static class Mid { public static class Entry {} }\n}\n",
+        "src/r/Outer.java": "package r;\npublic class Outer {\n    public static class Mid {}\n}\n",
+    }
+    rows = _rows(_build(tmp_path, files), "src/p/A.java")
+    assert (8, "type", "org.lib.Entry", "", "wildcard") in rows
+    assert not {row for row in rows if row[1] == "type" and row[2].endswith(".Mid")}
+
+
 def test_a_member_type_inherited_through_a_repo_parent_is_not_the_wildcards(
     tmp_path: Path,
 ) -> None:
