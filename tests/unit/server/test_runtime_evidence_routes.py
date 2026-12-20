@@ -566,6 +566,7 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
         "run_id": "r1",
         "rank": 1,
         "share": 0.2,
+        "wait_share": 0.3,
         "share_low": 0.1,
         "share_high": 0.3,
         "inclusive": 0.4,
