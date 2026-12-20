@@ -653,17 +653,16 @@ def _tests_words(row: Mapping[str, Any]) -> str:
     return "no test ran it" if ran else "no test reaches it"
 
 
-def _facts(row: Mapping[str, Any]) -> str:
-    """The measurement and who and what stands behind it, on one line."""
+def _measurement_words(row: Mapping[str, Any]) -> list[str]:
+    """Report the cost that earned the rank. Only self time has an interval and samples."""
     parts = []
-    if row.get("relationship"):
-        return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
+    waits = row.get("wait_share")
     if row.get("statements"):
         parts.extend(_statement_words(row))
     elif row.get("routes"):
         parts.extend(_route_words(row))
-    elif row.get("wait_share") is not None:
-        parts.append(f"waits {_pct(row['wait_share'])} of the run")
+    elif waits is not None:
+        parts.append(f"waits {_pct(waits)} of the run")
     elif row.get("share") is not None:
         interval = ""
         if row.get("share_low") is not None and row.get("share_high") is not None:
@@ -674,8 +673,16 @@ def _facts(row: Mapping[str, Any]) -> str:
         parts.append(f"self with libraries {_pct(row['share'])} of the run{interval}")
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
-    if row.get("samples") is not None and row.get("wait_share") is None:
+    if row.get("samples") is not None and waits is None:
         parts.append(_samples_words(row["samples"]))
+    return parts
+
+
+def _facts(row: Mapping[str, Any]) -> str:
+    """The measurement and who and what stands behind it, on one line."""
+    if row.get("relationship"):
+        return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
+    parts = _measurement_words(row)
     callers = row.get("callers_total")
     if callers is not None:
         parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
