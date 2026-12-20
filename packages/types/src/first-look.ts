@@ -224,8 +224,13 @@ export type FirstLookLivingItem = FirstLookItem & FirstLookLiving;
 export interface FirstLookBaseline {
   /** Null when no first look is stored yet: the page then shows the report now. */
   stamp: FirstLookStamp | null;
-  /** Items gone from the index since, each with the sentence the report gave it. */
-  resolved: (FirstLookLivingItem & { text: string })[];
+  /** Items gone from the index since, each with the sentence the report gave it and why it left:
+   *  `reclassified` (the commit has not moved, so the analysis changed, not the code),
+   *  `code_changed` (the commit moved), null when either commit is unknown. */
+  resolved: (FirstLookLivingItem & {
+    text: string;
+    reason?: "reclassified" | "code_changed" | null;
+  })[];
 }
 
 /** The report rebuilt from the index on every read, compared with the first look. */
