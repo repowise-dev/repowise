@@ -106,35 +106,8 @@ _PENDING = {
 }
 
 
-def verify_baseline(connection: Connection) -> None:
-    """Verify a pinned snapshot while holding write locks until the stamp commits."""
-    if connection.scalar(text("SELECT current_schema()")) != "public":
-        raise RuntimeError("Automatic verification supports only the public schema.")
-    # Resolve historical data queries only against the schema we inspect.
-    connection.exec_driver_sql("SET LOCAL search_path = public, pg_temp")
-    if connection.scalar(
-        text("""
-        SELECT EXISTS (
-            SELECT FROM pg_class WHERE relname = 'alembic_version'
-            AND relnamespace <> 'public'::regnamespace
-        )
-    """)
-    ):
-        raise RuntimeError("Found Alembic history in another schema. Check search_path.")
-    if not connection.scalar(
-        text("""
-        SELECT EXISTS (
-            SELECT FROM pg_extension e JOIN pg_depend d
-              ON d.refclassid = 'pg_extension'::regclass AND d.refobjid = e.oid
-            JOIN pg_attribute a ON a.atttypid = d.objid
-            WHERE e.extname = 'vector' AND d.classid = 'pg_type'::regclass
-              AND d.deptype = 'e' AND a.attrelid = to_regclass('public.wiki_pages')
-              AND a.attname = 'embedding' AND NOT a.attisdropped
-        )
-    """)
-    ):
-        raise RuntimeError("Missing pgvector extension or wiki_pages.embedding.")
-    # Do not lock unrelated tables on a partial or shared database.
+def _lock_baseline_tables(connection: Connection) -> None:
+    """Lock the candidate tables and validate any empty version table."""
     names = connection.scalars(
         text("""
         SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
@@ -163,6 +136,37 @@ def verify_baseline(connection: Connection) -> None:
     """)
     ):
         raise RuntimeError("Unexpected alembic_version definition.")
+
+
+def verify_baseline(connection: Connection) -> None:
+    """Verify a pinned snapshot while holding write locks until the stamp commits."""
+    if connection.scalar(text("SELECT current_schema()")) != "public":
+        raise RuntimeError("Automatic verification supports only the public schema.")
+    # Resolve historical data queries only against the schema we inspect.
+    connection.exec_driver_sql("SET LOCAL search_path = public, pg_temp")
+    if connection.scalar(
+        text("""
+        SELECT EXISTS (
+            SELECT FROM pg_class WHERE relname = 'alembic_version'
+            AND relnamespace <> 'public'::regnamespace
+        )
+    """)
+    ):
+        raise RuntimeError("Found Alembic history in another schema. Check search_path.")
+    if not connection.scalar(
+        text("""
+        SELECT EXISTS (
+            SELECT FROM pg_extension e JOIN pg_depend d
+              ON d.refclassid = 'pg_extension'::regclass AND d.refobjid = e.oid
+            JOIN pg_attribute a ON a.atttypid = d.objid
+            WHERE e.extname = 'vector' AND d.classid = 'pg_type'::regclass
+              AND d.deptype = 'e' AND a.attrelid = to_regclass('public.wiki_pages')
+              AND a.attname = 'embedding' AND NOT a.attisdropped
+        )
+    """)
+    ):
+        raise RuntimeError("Missing pgvector extension or wiki_pages.embedding.")
+    _lock_baseline_tables(connection)
     actual = _catalog(connection)
     profiles = (_MIGRATED, _RECONCILED, _SUPPLEMENTED)
     if actual not in profiles:
@@ -172,6 +176,10 @@ def verify_baseline(connection: Connection) -> None:
         ]
         closest = min(differences, key=len)
         raise RuntimeError("Schema differs from 0167 in " + ", ".join(closest))
-    for revision, query in _PENDING.items():
-        if connection.scalar(text(f"SELECT EXISTS ({query})")):
-            raise RuntimeError(f"Data requires review for migration {revision}.")
+    # CASE stops at the first pending revision in migration order.
+    checks = " ".join(
+        f"WHEN EXISTS ({query}) THEN '{revision}'" for revision, query in _PENDING.items()
+    )
+    pending = connection.scalar(text(f"SELECT CASE {checks} END"))
+    if pending:
+        raise RuntimeError(f"Data requires review for migration {pending}.")

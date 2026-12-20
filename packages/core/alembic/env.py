@@ -62,14 +62,8 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def _check_postgres_baseline(connection: Connection) -> None:
-    """Guard online upgrades without interfering with inspection or explicit stamp."""
-    migration = context.get_context()
-    # Alembic passes a sequence for stamp and no destination for current.
-    destination = migration.opts.get("destination_rev")
-    if not isinstance(destination, str) or destination == "base":
-        return
-
+def _postgres_tables(connection: Connection) -> list[str]:
+    """Find visible initial tables and reject a misdirected search path."""
     # An unqualified version table can resolve to a different schema than the
     # tables that 0001 would create. Check before Alembic creates its own table.
     rows = connection.execute(
@@ -110,8 +104,20 @@ def _check_postgres_baseline(connection: Connection) -> None:
                 f"Found RepoWise tables in schema {other} outside the empty target. "
                 "Check DATABASE_URL and search_path before migrating."
             )
+        return []
+    return tables
+
+
+def _check_postgres_baseline(connection: Connection) -> None:
+    """Guard online upgrades without interfering with inspection or explicit stamp."""
+    migration = context.get_context()
+    # Alembic passes a sequence for stamp and no destination for current.
+    destination = migration.opts.get("destination_rev")
+    if not isinstance(destination, str) or destination == "base":
         return
-    if migration.get_current_heads():
+
+    tables = _postgres_tables(connection)
+    if not tables or migration.get_current_heads():
         return
 
     from repowise.core.persistence.postgres_baseline import REVISION, verify_baseline
