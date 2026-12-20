@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -1355,6 +1356,13 @@ def _low_signal_note(token: str | None) -> str:
     return f"\n  [yellow]Low signal: {escape(LOW_SIGNAL_FIX[token])}.[/yellow]"
 
 
+def _profile_seconds(seconds: float) -> str:
+    """Keep short durations visible in fixed point, down to nanoseconds."""
+    if 0 < seconds < 0.01:
+        return format(Decimal(f"{seconds:.3g}"), "f")
+    return _total(seconds)
+
+
 def _profile_total_words(total: float | None, run: dict[str, Any]) -> str:
     """Sum of recorded weights and, when known, the longest individual span."""
     unit = run["unit"]
@@ -1362,10 +1370,10 @@ def _profile_total_words(total: float | None, run: dict[str, Any]) -> str:
     per = _SECONDS.get(unit)
     if count <= 1 or per is None or total is None:
         return _total(total) + (f" {escape(unit)}" if unit else "")
-    words = f"{_total(total * per)} s summed over {count} profiles"
+    words = f"{_profile_seconds(total * per)} s summed over {count} profiles"
     span = run.get("longest_profile_span")
     if span is not None:
-        words += f", the longest {_total(span * per)} s"
+        words += f", the longest {_profile_seconds(span * per)} s"
     return words
 
 
