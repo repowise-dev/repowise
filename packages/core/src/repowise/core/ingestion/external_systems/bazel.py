@@ -76,10 +76,10 @@ _RULE_CALL_RE = re.compile(
 _STRING_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 # A string literal (triple-quoted first), or a ``#`` comment outside one.
 _STRING_OR_COMMENT_RE = re.compile(
-    r'"""(?:\\.|[^\\])*?"""'
-    r"|'''(?:\\.|[^\\])*?'''"
-    r'|"(?:\\.|[^"\\\n])*"'
-    r"|'(?:\\.|[^'\\\n])*'"
+    r'"""(?:\\[\s\S]|[^\\])*?"""'
+    r"|'''(?:\\[\s\S]|[^\\])*?'''"
+    r'|"(?:\\[\s\S]|[^"\\\n])*"'
+    r"|'(?:\\[\s\S]|[^'\\\n])*'"
     r"|#[^\n]*"
 )
 

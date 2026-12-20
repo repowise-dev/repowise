@@ -113,6 +113,21 @@ cc_library(
     assert t.srcs == ["interop.cc"]
 
 
+def test_hash_after_line_continuation_in_string_is_not_a_comment(tmp_path):
+    _write(tmp_path, "BUILD", r"""
+cc_test(
+    name = "filter_test",
+    args = ["--input=a \
+        #b"],
+    srcs = ["filter_test.cc"],
+    deps = [":filter"],
+)
+""")
+    t = bazel.parse_bazel_build(tmp_path / "BUILD", repo_root=tmp_path).targets[0]
+    assert t.srcs == ["filter_test.cc"]
+    assert t.deps == [":filter"]
+
+
 def test_is_bazel_repo(tmp_path):
     assert bazel.is_bazel_repo(tmp_path) is False
     (tmp_path / "MODULE.bazel").write_text("module(name='x')", encoding="utf-8")
