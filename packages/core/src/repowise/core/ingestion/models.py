@@ -506,6 +506,7 @@ class HeritageRelation:
     parent_name: str  # superclass, interface, or trait name
     kind: HeritageKind  # relationship type
     line: int  # 1-indexed line of the class definition
+    written: str = ""  # the parent as a Java heading writes it
 
 
 # ---------------------------------------------------------------------------

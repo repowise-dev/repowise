@@ -171,7 +171,7 @@ def surface_fingerprint(parsed: Any) -> str:
         parsed.module_name,
         sorted((_symbol_key(s) for s in parsed.symbols), key=repr),
         sorted(
-            ((r.child_name, r.parent_name, str(r.kind)) for r in parsed.heritage),
+            ((r.child_name, r.parent_name, str(r.kind), r.written) for r in parsed.heritage),
             key=repr,
         ),
         sorted(parsed.exports),

@@ -35,6 +35,7 @@ from .external_calls import (
 from .languages.receiver_types import external_type_name
 from .models import CallSite, NamedBinding, TypeMention
 from .parser_helpers import _find_enclosing_symbol
+from .resolvers.java import java_package_of
 from .source_text import source_bytes
 from .symbol_identity import module_symbol_id
 from .type_names import strip_type_arguments
@@ -540,10 +541,7 @@ def _type_path(written: str) -> bool:
     (lower-case segments), then type names alone (``Map.Entry``,
     ``java.util.Objects``), never a field (``System.out``, ``Foo.CONSTANT``).
     Ceiling: a field named like a type (``Config.Client``) reads as one."""
-    parts = written.split(".")
-    while len(parts) > 1 and parts[0][:1].islower():
-        parts.pop(0)
-    head, *nested = parts
+    head, *nested = written.removeprefix(java_package_of(written)).lstrip(".").split(".")
     if not head[:1].isupper():
         return False
     return all(part[:1].isupper() and not part.isupper() for part in nested)

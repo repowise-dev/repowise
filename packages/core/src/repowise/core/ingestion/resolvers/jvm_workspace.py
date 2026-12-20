@@ -24,6 +24,7 @@ import structlog
 
 from repowise.core.fs_walk import glob_via
 from repowise.core.ingestion.source_text import decode_source
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -249,6 +250,13 @@ class JvmWorkspaceIndex:
             if files:
                 return files
         return ()
+
+    def type_id_in_package(self, package: str, *path: str) -> str:
+        """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
+        unless one file declares its top-level type. Ceiling: a type or a ``package``
+        line in a comment or a text block reads as a declaration."""
+        files = self.files_for_fqn(f"{package}.{path[0]}")
+        return make_symbol_id(files[0], *path) if len(files) == 1 else ""
 
     def file_in_package_by_stem(self, pkg_fqn: str, name: str) -> str | None:
         """Match a simple name against the files of one package only.

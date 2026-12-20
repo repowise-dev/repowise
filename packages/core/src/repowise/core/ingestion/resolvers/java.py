@@ -136,7 +136,8 @@ def resolve_java_import_all(
 def java_package_of(fqn: str) -> str:
     """The package of a dotted Java name: its leading lower-case segments
     (``java.util`` of ``java.util.Map.Entry``). Ceiling: a package segment
-    written with a capital is read as a type."""
+    that does not start with a lower-case letter (``Com``, ``_impl``) is read
+    as a type."""
     parts = fqn.split(".")
     package = []
     for part in parts:
