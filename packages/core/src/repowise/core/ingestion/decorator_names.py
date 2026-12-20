@@ -1,12 +1,16 @@
-"""The base name of one decorator or annotation token, shared by every reader."""
+"""The base names of decorator and annotation tokens, shared by every reader."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 # Python decorators that make a function an attribute read, not a call.
 PROPERTY_DECORATORS = frozenset({"property", "cached_property"})
 _PROPERTY_ACCESSOR_SUFFIXES = (".setter", ".getter", ".deleter")
+#: Quoted literals, blanked before splitting on ``@`` so an argument such as
+#: ``"/deprecated"`` or ``"@x"`` never becomes a token of its own.
+QUOTED_STRING_RE: re.Pattern[str] = re.compile(r'"[^"]*"')
 
 
 def decorator_base(raw: str) -> str:
@@ -23,6 +27,16 @@ def decorator_base(raw: str) -> str:
         return base[:paren].strip()
     parts = base.split()
     return parts[0] if parts else base
+
+
+def decorator_bases(decorators: Iterable[str]) -> list[str]:
+    """The base name of every annotation in *decorators*, one per ``@`` token."""
+    return [
+        decorator_base(token)
+        for blob in decorators
+        for token in QUOTED_STRING_RE.sub('""', str(blob)).split("@")
+        if token.strip()
+    ]
 
 
 def is_property_getter(decorators: Iterable[str]) -> bool:

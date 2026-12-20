@@ -266,7 +266,7 @@ in `JVM_HANDLER_ANNOTATIONS` (routes, listeners, exception mappers, scheduled
 jobs) or taking an `@Observes` parameter, and a type nested in a class marked
 by `JVM_NESTED_TYPE_REGISTRARS`. A repository's own Kotlin `annotation class`
 or Java `@interface` carrying one of these annotations counts as one
-(`meta_annotations.py`).
+(`ingestion/meta_annotations.py`).
 
 ## Serving
 

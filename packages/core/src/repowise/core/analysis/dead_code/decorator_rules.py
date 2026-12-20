@@ -8,10 +8,11 @@ C# and C++ attributes arrive with their brackets already stripped by the parser.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 
+from ...ingestion.decorator_names import QUOTED_STRING_RE as _QUOTED_STR_RE
 from ...ingestion.decorator_names import decorator_base as _decorator_base
+from ...ingestion.decorator_names import decorator_bases as _decorator_bases
 from .constants import (
     _DELIBERATELY_UNUSED_ANNOTATIONS,
     _FRAMEWORK_DECORATOR_SUFFIXES,
@@ -37,11 +38,6 @@ _DEPRECATED_DECORATOR_BASES: frozenset[str] = frozenset(
         "System.ObsoleteAttribute",
     }
 )
-
-
-#: Quoted literals, blanked before splitting on ``@`` so an argument such as
-#: ``"/deprecated"`` or ``"@x"`` never becomes a token of its own.
-_QUOTED_STR_RE: re.Pattern[str] = re.compile(r'"[^"]*"')
 
 
 def _declared_deliberately_unused(decorators: Iterable[str]) -> bool:
@@ -107,16 +103,6 @@ def _is_framework_registered(
         segment == "register" or segment.startswith("register_")
         for segment in (b.rsplit(".", 1)[-1] for b in bases)
     )
-
-
-def _decorator_bases(decorators: Iterable[str]) -> list[str]:
-    """The base name of every annotation in *decorators*, one per ``@`` token."""
-    return [
-        _decorator_base(token)
-        for blob in decorators
-        for token in _QUOTED_STR_RE.sub('""', str(blob)).split("@")
-        if token.strip()
-    ]
 
 
 def _is_receiver_registration(base: str) -> bool:

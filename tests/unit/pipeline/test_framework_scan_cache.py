@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from repowise.core.ingestion import spring_beans
 from repowise.core.ingestion.framework_edges import alembic_runner, pytest_edges, test_path_strings
 from repowise.core.pipeline.incremental import build_repo_graph
 
@@ -45,6 +46,8 @@ _FILES = {
     "tests/api/conftest.py": "import pytest\n\n@pytest.fixture\ndef token():\n    return 't'\n",
     "tests/api/test_api.py": "def test_api(token, db):\n    assert token\n",
     "tests/test_migrate.py": "from app.db import migrate\n\ndef test_migrate():\n    migrate()\n",
+    "app/Config.java": 'import org.springframework.context.annotation.*;\n@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
+    "app/Use.java": 'import org.springframework.context.annotation.*;\n@Component class Use {\n  Use(@Qualifier("a") Client c) {}\n}\n',
 }
 # One test file changes; a helper an unchanged test already names appears.
 _EDITS = {
@@ -81,7 +84,7 @@ def _build(root: Path) -> Any:
 @pytest.fixture
 def counted(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     """Which files each cached scan actually ran on."""
-    calls: dict[str, list[str]] = {"path_strings": [], "lex": [], "alembic": []}
+    calls: dict[str, list[str]] = {"path_strings": [], "lex": [], "alembic": [], "spring": []}
 
     def wrap(module: Any, name: str, key: str, path_of: Any) -> None:
         real = getattr(module, name)
@@ -95,6 +98,7 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     wrap(test_path_strings, "path_string_candidates", "path_strings", lambda a: a[0])
     wrap(pytest_edges, "_lex", "lex", lambda a: a[0][:40])
     wrap(alembic_runner, "names_alembic", "alembic", lambda a: a[0])
+    wrap(spring_beans, "read", "spring", lambda a: a[0][:40])
     return calls
 
 
@@ -141,6 +145,7 @@ def test_warm_scan_reruns_only_changed_files(
     assert counted["path_strings"] == ["tests/api/test_api.py", "tests/later_helper.py"]
     assert len(counted["lex"]) == 1  # the edited test's tokenize pass only
     assert counted["alembic"] == ["tests/api/test_api.py", "tests/later_helper.py"]
+    assert counted["spring"] == []
 
 
 def test_scan_cache_from_another_scanner_build_is_ignored(
@@ -171,10 +176,8 @@ def test_scan_cache_from_other_grammars_is_ignored(
     cold = sorted(counted["path_strings"])
     counted["path_strings"].clear()
     monkeypatch.setattr(scan_cache, "parser_dependency_versions", lambda: "other grammars")
-    scan_cache.scan_fingerprint.cache_clear()
-    try:
-        _build(tree)
-    finally:
-        scan_cache.scan_fingerprint.cache_clear()
+    monkeypatch.setattr(scan_cache, "scan_fingerprint", scan_cache.scan_fingerprint.__wrapped__)
+
+    _build(tree)
 
     assert sorted(counted["path_strings"]) == cold

@@ -8,12 +8,12 @@ so its result is cached under ``(scan, path, content hash)``, the parse
 cache's key. Anything that depends on the rest of the repository (the path
 set, the graph) is applied after the lookup and never cached.
 
-The fingerprint covers the scanner modules' source, the parser schema version,
-the Python version (``ast`` and ``tokenize`` output differs between versions)
-and the parser's grammars, as the parse cache does. Ceiling: a behavior change
-in a helper outside those modules needs a ``PARSER_SCHEMA_VERSION`` bump.
-Best-effort like the parse cache: any load or save error means a cold scan,
-and only entries used this run are kept.
+The fingerprint covers the scanner modules' source, the parser schema version
+and the Python version (``ast`` and ``tokenize`` output differs between
+versions). Ceiling: a behavior change in a helper outside those modules needs
+a ``PARSER_SCHEMA_VERSION`` bump. Best-effort like the parse cache: any load
+or save error means a cold scan, and only entries used this run are kept.
+The parser's grammars are in it too, as in the parse cache.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ _SCANNER_SOURCES = (
     _INGESTION_DIR / "extractors" / "synthetic_symbols" / "lombok.py",
     _INGESTION_DIR / "type_names.py",
     _INGESTION_DIR / "languages" / "python_strings.py",
+    _INGESTION_DIR / "languages" / "receiver_types.py",
     _INGESTION_DIR / "source_text.py",
     _INGESTION_DIR.parent / "pyparse.py",
 )
