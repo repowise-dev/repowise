@@ -101,6 +101,8 @@ def read(data: bytes) -> ProfileRun:
         count += 1
         if unit != "none" and (span := _span(profile)) is not None:
             spans.append(span)
+    # merge_repeated_runs scales both weights and bounds to report an average.
+    averaged = doc.get("repowiseAveraged") is True
     return ProfileRun(
         frames=frames,
         stacks=tally.stacks(),
@@ -112,15 +114,18 @@ def read(data: bytes) -> ProfileRun:
         tests_failed=_count(doc.get("testsFailed")),
         command=_program_command(tool, doc.get("name")),
         processes=_processes(profiles),
-        profile_count=count,
-        longest_profile_span=max(spans, default=None) if len(spans) == count else None,
+        profile_count=None if averaged else count,
+        longest_profile_span=max(spans, default=None) if not averaged and len(spans) == count else None,
     )
 
 
 def _span(profile: dict[str, Any]) -> float | None:
     """Only explicit bounds describe the profile's span, even for evented data."""
-    start = _weight(profile.get("startValue"))
-    end = _weight(profile.get("endValue"))
+    try:
+        start = _weight(profile.get("startValue"))
+        end = _weight(profile.get("endValue"))
+    except OverflowError:  # JSON integers can exceed the range of a float.
+        return None
     return end - start if start is not None and end is not None and end >= start else None
 
 

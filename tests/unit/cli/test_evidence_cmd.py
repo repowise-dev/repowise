@@ -1085,6 +1085,42 @@ def test_speedscope_total_words_keep_missing_spans_distinct_from_zero() -> None:
     assert words(10, {**run, "longest_profile_span": 0}) == "10 s summed over 2 profiles, the longest 0 s"
 
 
+@pytest.mark.parametrize(("unit", "total", "longest"), [
+    ("ms", "0.003", "0.002"), ("us", "0.000003", "0.000002"),
+    ("ns", "0.000000003", "0.000000002"),
+])
+def test_speedscope_short_spans_stay_positive(unit, total, longest) -> None:
+    run = {"unit": unit, "profile_count": 2, "longest_profile_span": 2}
+    assert evidence_cmd._profile_total_words(3, run) == (
+        f"{total} s summed over 2 profiles, the longest {longest} s"
+    )
+
+
+def test_speedscope_repeated_runs_show_average_in_add_and_status(indexed) -> None:
+    from repowise.core.evidence.profile_command import merge_repeated_runs
+
+    root, head = indexed
+    docs = []
+    for seconds in (0.2, 0.4):
+        path = _speedscope(root, seconds)
+        doc = json.loads(path.read_text())
+        doc["profiles"][0].update(startValue=0, endValue=seconds)
+        docs.append(doc)
+    path.write_text(json.dumps(merge_repeated_runs(docs)))
+    added = _add(str(path), "--workload", "average", "--class", "entry_point", "--commit", head)
+    assert added.exit_code == 0, added.output
+    path.unlink()
+    status = _status()
+    assert status.exit_code == 0, status.output
+    for result in (added, status):
+        assert "libraries 0% of 0.30 s" in " ".join(result.output.split())
+        assert "summed over" not in result.output
+        assert "the longest" not in result.output
+    (run,), (cost,) = _stored(root)
+    assert run.total_value == pytest.approx(0.3)
+    assert cost.total_samples == 4
+
+
 def test_speedscope_single_profile_wording_and_legacy_status(indexed) -> None:
     root, head = indexed
     path = _speedscope(root, 4)

@@ -145,6 +145,7 @@ def test_speedscope_declared_spans_are_independent_of_sample_and_event_weights()
 @pytest.mark.parametrize("bounds", [
     {}, {"startValue": 0}, {"endValue": 4}, {"startValue": 5, "endValue": 4},
     {"startValue": False, "endValue": 1}, {"startValue": 0, "endValue": float("inf")},
+    {"startValue": 0, "endValue": 10**400}, {"startValue": 10**400, "endValue": 1},
 ])
 def test_speedscope_does_not_guess_a_missing_span(bounds) -> None:
     partial = {"type": "sampled", "unit": "seconds", "samples": [[1]], "weights": [42], **bounds}
