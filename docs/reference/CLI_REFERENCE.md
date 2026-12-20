@@ -1747,7 +1747,7 @@ repowise saved --missed
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--by` | `operation`, `surface`, `agent`, `model`, `day`. | `operation` |
-| `--since` | ISO date, that day included. | |
+| `--since` | Include events at or after this ISO date or timestamp. Dates start at local midnight. A timestamp without an offset uses local time. | |
 | `--model` | Prices `--missed` estimates only. | latest agent session model, else `claude-sonnet-4-6` |
 | `--missed` | Distillable-looking commands that were not rewritten. | off |
 | `--missed-days` | `--missed` window. | `7.0` |
