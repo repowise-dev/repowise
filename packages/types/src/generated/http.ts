@@ -3636,6 +3636,7 @@ export interface MeasuredRow {
   run_id: string;
   rank: number;
   share: number | null;
+  wait_share?: number | null;
   share_low: number | null;
   share_high: number | null;
   inclusive: number | null;
@@ -5309,6 +5310,7 @@ export interface RouteRow {
   run_id: string;
   rank: number;
   share: number | null;
+  wait_share?: number | null;
   share_low: number | null;
   share_high: number | null;
   inclusive: number | null;
@@ -5954,6 +5956,7 @@ export interface StatementRow {
   run_id: string;
   rank: number;
   share: number | null;
+  wait_share?: number | null;
   share_low: number | null;
   share_high: number | null;
   inclusive: number | null;

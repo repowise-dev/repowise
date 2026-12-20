@@ -124,6 +124,29 @@ def test_the_json_form_holds_every_field_with_its_source() -> None:
     assert "slower" not in row and "on_static_findings" not in row
 
 
+def test_wait_owner_reports_its_share_of_the_run_without_self_interval_or_samples() -> None:
+    for share, percent, samples in [(0.6534, 65, 0), (0.656, 66, 1)]:
+        measured = _measured(wait_share=share, self_share=0, total_share=0.66, samples=samples)
+        row = action_row(measured, workload_name="w", workload_class="entry_point").as_dict()
+        assert (row["wait_share"], row["share"], row["samples"]) == (share, 0, samples)
+        assert row["sources"]["wait_share"] == "workload_hotness"
+        assert f"waits {percent}% of the run · with callees 66% · tests not mapped" in row_text(row)
+
+
+def test_missing_or_null_wait_share_keeps_the_self_measurement() -> None:
+    for measured in (
+        _measured(),
+        _measured(wait_share=None),
+        _measured(repo_self_share=0.2, wait_share=0.7),  # SymbolHotness: run split
+    ):
+        row = action_row(measured, workload_name="w", workload_class="entry_point").as_dict()
+        assert "wait_share" not in row and "wait_share" not in row["sources"]
+        assert (
+            "self with libraries 9% of the run (7% to 11%) · with callees 12% · 63 samples · tests not mapped"
+            in row_text(row)
+        )
+
+
 def test_silence_without_a_source() -> None:
     row = action_row(_measured(), workload_name="pytest", workload_class="unit_test").as_dict()
 

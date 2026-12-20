@@ -3634,6 +3634,8 @@ class WorkloadHotness(Base):
     tier: Mapped[str] = mapped_column(String(16), nullable=False)
     total_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Own waits as a share of the run, only when they earned the rank.
+    wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The interval of the self share; NULL without sample counts.
     share_low: Mapped[float | None] = mapped_column(Float, nullable=True)
     share_high: Mapped[float | None] = mapped_column(Float, nullable=True)
