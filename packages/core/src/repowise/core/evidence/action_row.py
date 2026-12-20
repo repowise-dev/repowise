@@ -653,15 +653,11 @@ def _tests_words(row: Mapping[str, Any]) -> str:
     return "no test ran it" if ran else "no test reaches it"
 
 
-def _measurement_words(row: Mapping[str, Any]) -> list[str]:
+def _profile_words(row: Mapping[str, Any]) -> list[str]:
     """Report the cost that earned the rank. Only self time has an interval and samples."""
     parts = []
     waits = row.get("wait_share")
-    if row.get("statements"):
-        parts.extend(_statement_words(row))
-    elif row.get("routes"):
-        parts.extend(_route_words(row))
-    elif waits is not None:
+    if waits is not None:
         parts.append(f"waits {_pct(waits)} of the run")
     elif row.get("share") is not None:
         interval = ""
@@ -682,7 +678,12 @@ def _facts(row: Mapping[str, Any]) -> str:
     """The measurement and who and what stands behind it, on one line."""
     if row.get("relationship"):
         return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
-    parts = _measurement_words(row)
+    if row.get("statements"):
+        parts = _statement_words(row)
+    elif row.get("routes"):
+        parts = _route_words(row)
+    else:
+        parts = _profile_words(row)
     callers = row.get("callers_total")
     if callers is not None:
         parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
