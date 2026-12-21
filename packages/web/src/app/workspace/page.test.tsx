@@ -65,6 +65,17 @@ beforeEach(() => {
 });
 
 describe("the workspace page", () => {
+  it("shows the workspace folder name for a root repository", async () => {
+    mocks.getWorkspace.mockResolvedValue({
+      workspace_name: "estate",
+      workspace_root: "/home/user/ws-root",
+      repos: [{ ...repo("primary"), path: "." }],
+    });
+    render(await WorkspaceDashboardPage());
+    expect(screen.getByText("ws-root")).toBeTruthy();
+    expect(screen.queryByText(".")).toBeNull();
+  });
+
   it("names the lowest-health repo from the attention order, not the display sort", async () => {
     mocks.getWorkspace.mockResolvedValue({
       workspace_name: "estate",

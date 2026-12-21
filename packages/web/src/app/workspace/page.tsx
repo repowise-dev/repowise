@@ -150,7 +150,7 @@ export default async function WorkspaceDashboardPage() {
   const byNeed = repos
     .slice()
     .sort(byAttention(jobs))
-    .map((r) => toRow(r, jobs));
+    .map((r) => toRow(r, jobs, workspace.workspace_root));
   // Named from the attention order, so a tie never follows the display sort.
   const lowest = lowestRepoHealth(byNeed);
   const rows = orderRepositories(

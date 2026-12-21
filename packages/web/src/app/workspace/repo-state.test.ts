@@ -53,6 +53,29 @@ function job(repo: string, status: JobResponse["status"], over: Partial<JobRespo
 }
 
 describe("a workspace row", () => {
+  it.each([
+    ["/home/user/ws-root", "ws-root"],
+    ["/home/user/ws-root/", "ws-root"],
+    ["C:\\Users\\dev\\ws-root", "ws-root"],
+    ["C:\\Users\\dev\\ws-root\\", "ws-root"],
+    ["/", "/"],
+    ["C:\\", "C:\\"],
+  ])("labels the root repository in %s without changing its path", (root, label) => {
+    const repo = entry("primary", { path: "." });
+    expect(toRow(repo, undefined, root).localPath).toBe(label);
+    expect(repo.path).toBe(".");
+  });
+
+  it.each(["", null, undefined])("uses the alias when the workspace root is %j", (root) => {
+    const repo = entry("primary", { path: "." });
+    expect(toRow(repo, undefined, root).localPath).toBe(repo.alias);
+  });
+
+  it.each(["svc", "./svc", "packages/api", "packages\\api"])("preserves the path %s", (path) => {
+    const repo = entry("service", { path });
+    expect(toRow(repo, undefined, "/home/user/ws-root").localPath).toBe(path);
+  });
+
   it("links only an indexed repository, never back to the workspace", () => {
     expect(toRow(entry("api")).href).toBe("/repos/id-api/overview");
     expect(toRow(entry("new", { status: "needs_index", repo_id: null })).href).toBeNull();
