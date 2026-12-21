@@ -144,57 +144,63 @@ def _try_acquire_lock_at(
         f"{UPDATE_LOCK_FILENAME}.{os.getpid()}.{threading.get_ident()}.{os.urandom(4).hex()}.tmp"
     )
 
-    def _read_existing() -> dict[str, Any] | None:
-        return _read_lock_at(lock_path)
-
-    for _ in range(2):
-        try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path.write_text(data, encoding="utf-8")
-            # Atomic create-with-content: the lock either doesn't exist or
-            # holds a complete payload — contenders can never read a
-            # half-written file.
-            os.link(tmp_path, lock_path)
-            _keep_alive(lock_path, data)
-        except FileExistsError:
-            existing = _read_existing()
-            if existing is not None:
-                return existing
-            # Stale lock: clear it and retry the exclusive create.
-            with contextlib.suppress(OSError):
-                lock_path.unlink(missing_ok=True)
-            continue
-        except OSError:
-            return None
-        finally:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink(missing_ok=True)
-        return None
-    # Both create attempts lost a race against a stale lock that was then
-    # unlinked. Rather than falling through to a bare read — which can return
-    # ``None`` ("acquired") with *no lock file on disk*, letting a caller
-    # proceed without holding the lock — make one final exclusive create.
-    # Winner: return ``None`` (owned). Loser: report the fresh winner.
-    # Still-unreadable degrades to acquired, as everywhere.
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path.write_text(data, encoding="utf-8")
-        os.link(tmp_path, lock_path)
-        _keep_alive(lock_path, data)
-    except FileExistsError:
-        return _read_existing()
+        for attempt in range(3):
+            try:
+                os.link(tmp_path, lock_path)
+            except FileExistsError:
+                owner = _read_lock_at(lock_path)
+                if owner is not None:
+                    return owner
+                if attempt == 2 or not _remove_stale_lock(lock_path):
+                    break
+            else:
+                _keep_alive(lock_path, data)
+                return None
+        return _read_lock_at(lock_path) or {"pid": None, "target_commit": None}
     except OSError:
         return None
     finally:
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
-    return None
+
+
+def _remove_stale_lock(lock_path: Path) -> bool:
+    try:
+        return _remove_lock_at(lock_path, stale=True)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _remove_lock_at(lock_path: Path, *, stale: bool) -> bool:
+    from repowise.core.procutils import try_lock_file, unlock_file
+
+    guard = lock_path.with_name(lock_path.name + ".guard")
+    with guard.open("a+b") as handle:
+        if not try_lock_file(handle):
+            raise BlockingIOError
+        try:
+            payload = _read_payload(lock_path)
+            if stale:
+                if _live_owner(lock_path, payload) is not None:
+                    return False
+            elif not _is_own(payload):
+                return False
+            lock_path.unlink()
+            return True
+        finally:
+            unlock_file(handle)
 
 
 def try_acquire_update_lock(repo_path: Path, target_commit: str | None) -> dict[str, Any] | None:
     """Atomically acquire the update lock. ``None`` means acquired.
 
-    Returns the live owner's payload when another update already holds the
+    Returns a busy payload with an unknown pid during contested recovery,
+    or the live owner's payload when another update already holds the
     lock, so the caller can report who it lost to and bail. The payload is
     written to a private temp file and hard-linked into place, so the lock
     only ever becomes visible with its full content — an exclusive create
@@ -226,19 +232,11 @@ def update_workspace_lock(workspace_root: Path) -> dict[str, Any] | None:
 
 
 def _release_lock_at(lock_path: Path) -> None:
-    """Remove the lock, unless a holder in another container or machine has it:
-    then this run's own lock was taken over after its heartbeat stopped."""
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        holder = json.loads(lock_path.read_text(encoding="utf-8")).get("holder")
-        if holder is not None and holder != holder_id():
-            return
-    # Windows refuses to delete a file another reader (a heartbeat) has open
-    # for that moment, so try again briefly.
     for attempt in range(3):
         try:
-            lock_path.unlink(missing_ok=True)
+            _remove_lock_at(lock_path, stale=False)
             return
-        except PermissionError:
+        except (BlockingIOError, PermissionError):
             time.sleep(0.05 * (attempt + 1))
         except OSError:
             return
@@ -362,15 +360,21 @@ def _read_lock_at(lock_path: Path) -> dict[str, Any] | None:
     workspace guard gets the same crash recovery: a dead or recycled owner's
     lock is treated as absent, a live owner's is honored regardless of age.
     """
-    from repowise.core.procutils import pid_alive, process_create_token
-
-    if not lock_path.exists():
+    try:
+        return _live_owner(lock_path, _read_payload(lock_path))
+    except OSError:
         return None
+
+
+def _read_payload(lock_path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(lock_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
+
+def _live_owner(lock_path: Path, payload: dict[str, Any]) -> dict[str, Any] | None:
     age = lock_age_seconds(payload)
     if age is None:
         return None
@@ -378,23 +382,24 @@ def _read_lock_at(lock_path: Path) -> dict[str, Any] | None:
     if holder is not None and holder != holder_id():
         return payload if _foreign_holder_alive(lock_path) else None
 
-    pid = payload.get("pid")
-    if isinstance(pid, int) and pid > 0:
-        alive = pid_alive(pid)
-        if alive is False:
-            return None
-        if alive is True:
-            stored_token = payload.get("pid_create_token")
-            if isinstance(stored_token, str) and stored_token:
-                current_token = process_create_token(pid)
-                if current_token is not None and current_token != stored_token:
-                    return None
-            return payload
+    alive = _local_holder_alive(payload)
+    if alive is None:
+        alive = age <= UPDATE_LOCK_STALE_AFTER_SECONDS
+    return payload if alive else None
 
-    # Liveness unknown: fall back to the wall clock.
-    if age > UPDATE_LOCK_STALE_AFTER_SECONDS:
+
+def _local_holder_alive(payload: dict[str, Any]) -> bool | None:
+    from repowise.core.procutils import pid_alive, process_create_token
+
+    pid = payload.get("pid")
+    if not isinstance(pid, int) or pid <= 0:
         return None
-    return payload
+    alive = pid_alive(pid)
+    stored_token = payload.get("pid_create_token")
+    if not alive or not isinstance(stored_token, str) or not stored_token:
+        return alive
+    current_token = process_create_token(pid)
+    return current_token is None or current_token == stored_token
 
 
 def _foreign_holder_alive(lock_path: Path) -> bool:
