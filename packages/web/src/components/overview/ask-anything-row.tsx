@@ -98,12 +98,16 @@ export function AskAnythingRow({
 
   return (
     <div className="flex flex-col gap-2.5">
+      {/* The field's focus ring sits on the whole composer, drawn as the shared
+          ring is (2px --color-focus-ring outline, 2px offset): an outline, so
+          it stays in forced-colors mode, and only for the field, so a focused
+          Ask button shows its own ring and not two. */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           ask(question, true);
         }}
-        className="group relative flex items-center gap-2.5 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] py-2 pl-3.5 pr-2 transition-colors focus-within:border-[var(--color-border-hover)] focus-within:ring-2 focus-within:ring-[var(--color-focus-ring)]"
+        className="group relative flex items-center gap-2.5 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] py-2 pl-3.5 pr-2 transition-colors focus-within:border-[var(--color-border-hover)] has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[var(--color-focus-ring)]"
       >
         {/* Plum rail on the leading edge. This was the Code Health hero's
             ember, borrowed so the two read as related; the row is now on the

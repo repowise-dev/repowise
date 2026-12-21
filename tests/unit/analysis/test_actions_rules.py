@@ -231,8 +231,8 @@ def test_regressions_up_to_three_files_are_per_file() -> None:
     b = next(a for a in out.actions if a.target_path == "src/b.py")
     assert b.title == "Restore the test coverage recent changes lost in `src/b.py`"
     assert "2 coverage drops" in b.impact
-    # The window is named by its last commit: an old index must not read as this week.
-    assert b.impact.startswith(f"1 commit in the week to {ANCHOR:%b} {ANCHOR.day} added")
+    # The window is named by its last commit: an old index must not read as the last 7 days.
+    assert b.impact.startswith(f"1 commit in the 7 days to {ANCHOR:%b} {ANCHOR.day} added")
 
 
 def test_regressions_over_three_files_roll_up() -> None:

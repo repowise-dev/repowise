@@ -315,10 +315,12 @@ describe("the status sentence", () => {
     const now = action({ id: "n", tier: "act_now", horizons: ["week"] });
     render(<NextActions data={response([now], [action()])} hrefFor={() => null} />);
     expect(
-      screen.getByText("1 thing worth doing in the week to Sep 28, the last indexed commit, 1 of them now."),
+      screen.getByText("1 thing worth doing in the 7 days to Sep 28, the last indexed commit, 1 of them now."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
-    expect(screen.getByText("1 thing worth doing this quarter.")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 thing worth doing in the 90 days to Sep 28, the last indexed commit."),
+    ).toBeInTheDocument();
   });
 
   it("names the anchor's own day whatever the offset or the viewer's timezone", () => {
@@ -326,7 +328,7 @@ describe("the status sentence", () => {
       const data = { ...response([action({ horizons: ["week"] })], []), anchor };
       const { unmount } = render(<NextActions data={data} hrefFor={() => null} />);
       expect(
-        screen.getByText("1 thing worth doing in the week to Sep 28, the last indexed commit."),
+        screen.getByText("1 thing worth doing in the 7 days to Sep 28, the last indexed commit."),
       ).toBeInTheDocument();
       unmount();
     }
@@ -342,7 +344,7 @@ describe("the status sentence", () => {
     );
     expect(
       screen.getByText(
-        "1 thing worth doing in the week to Sep 28, the last indexed commit, 1 of them now · 2 setup steps.",
+        "1 thing worth doing in the 7 days to Sep 28, the last indexed commit, 1 of them now · 2 setup steps.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Do next · 1 · 2 setup steps" })).toBeInTheDocument();
@@ -355,7 +357,7 @@ describe("the status sentence", () => {
     fireEvent.click(screen.getByRole("radio", { name: /^7 days/ }));
     expect(
       screen.getByText(
-        "Nothing needs you in the week to Sep 28, the last indexed commit. 1 thing is worth planning this quarter.",
+        "Nothing needs you in the 7 days to Sep 28, the last indexed commit. 1 thing in the 90 days to Sep 28 is worth planning.",
       ),
     ).toBeInTheDocument();
   });

@@ -236,12 +236,11 @@ const setupIn = (h: ActionsResponse["horizons"][ActionHorizonKey]) => h.by_tier.
  */
 function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): string {
   const until = anchorDay(data.anchor);
-  const window =
-    horizon === "week"
-      ? until
-        ? `in the week to ${until}, the last indexed commit`
-        : "this week"
-      : "this quarter";
+  // Named as the tabs read, ending at the last indexed commit, as the server words it.
+  const span = (days: number) => (until ? `in the ${days} days to ${until}` : `in the last ${days} days`);
+  const week = span(7);
+  const quarter = span(90);
+  const window = `${horizon === "week" ? week : quarter}${until ? ", the last indexed commit" : ""}`;
   const work = workIn(data.horizons[horizon]);
   const steps = setupIn(data.horizons[horizon]);
   if (work === 0) {
@@ -250,8 +249,8 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
     if (other === 0) return `Nothing stands out ${window}.${setup}`;
     const tail =
       horizon === "week"
-        ? `${other === 1 ? "is" : "are"} worth planning this quarter`
-        : `came up ${until ? `in the week to ${until}` : "this week"}`;
+        ? `${quarter} ${other === 1 ? "is" : "are"} worth planning`
+        : `came up ${week}`;
     return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.${setup}`;
   }
   const now = data.horizons[horizon].by_tier.act_now ?? 0;

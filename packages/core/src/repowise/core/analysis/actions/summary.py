@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from .rules._text import plural, week_to
+from .rules._text import days_to, plural
 from .setup import LADDER_RUNGS
 
 
@@ -46,13 +46,11 @@ def _setup_part(steps: int, *, after_work: bool) -> str:
 def _sentence(
     horizons: dict[str, Any], name: str, anchor: datetime | None, steps: int | None
 ) -> str:
-    # The window is named because "this week" is the repository's last week of
-    # commits, which is not always the calendar's.
-    week = week_to(anchor)
-    if name == "week":
-        window = f"{week}, the last indexed commit" if anchor else "this week"
-    else:
-        window = "this quarter"
+    # Each window is named as its tab reads (7 days, 90 days) and by the day it
+    # ends: the repository's last indexed commit, which is not always today.
+    week, quarter = days_to(anchor, 7), days_to(anchor, 90)
+    span = week if name == "week" else quarter
+    window = f"{span}, the last indexed commit" if anchor else span
     total = work(horizons[name])
     left = setup_steps(horizons[name]) if steps is None else steps
     setup = _setup_part(left, after_work=total > 0)
@@ -61,9 +59,9 @@ def _sentence(
         if other == 0:
             return f"Nothing stands out {window}.{setup}"
         if name == "week":
-            tail = f"{'is' if other == 1 else 'are'} worth planning this quarter"
+            tail = f"{quarter} {'is' if other == 1 else 'are'} worth planning"
         else:
-            tail = f"came up {week if anchor else 'this week'}"
+            tail = f"came up {week}"
         return f"Nothing needs you {window}. {plural(other, 'thing')} {tail}.{setup}"
     now = int(horizons[name].get("by_tier", {}).get("act_now", 0))
     now_part = f", {now} of them now" if now else ""
