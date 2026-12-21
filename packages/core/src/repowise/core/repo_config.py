@@ -111,12 +111,12 @@ def global_config_dir() -> Path:
     """Where the user-level config files live: ``$REPOWISE_CONFIG_DIR``, else
     :func:`user_config_dir`. Resolved per call so tests can move either.
 
-    One folder for every reader, so an isolated run that sets the variable sees
-    none of the home folder's provider, embedder or attribution settings. A
-    repository's ``.repowise/.env`` cannot set it (see ``repo_env``).
+    One folder for the provider and embedder readers, so an isolated run that
+    sets the variable sees none of the home folder's provider or embedder
+    settings. A repository's ``.repowise/.env`` cannot set it (see ``repo_env``).
     """
     config_dir = os.environ.get("REPOWISE_CONFIG_DIR", "")
-    return Path(config_dir) if config_dir else user_config_dir()
+    return Path(config_dir).expanduser() if config_dir else user_config_dir()
 
 
 def is_user_config_dir(path: Path | str) -> bool:

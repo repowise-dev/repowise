@@ -78,6 +78,17 @@ def test_key_chain_env_repo_env_global(tmp_path, monkeypatch):
     assert resolve.resolve_embedder_key("ollama") == resolve.KeyLookup(None, ())
 
 
+def test_config_dir_expands_a_tilde(tmp_path, monkeypatch):
+    from repowise.core.providers.llm import resolve as llm_resolve
+    from repowise.core.repo_config import global_config_dir
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", "~/isolated")
+    assert global_config_dir() == tmp_path / "isolated"
+    assert resolve.global_config_path() == tmp_path / "isolated" / "config.yaml"
+    assert llm_resolve.global_config_path().parent == tmp_path / "isolated"
+
+
 def test_config_dir_keeps_the_home_embedder_settings_out(tmp_path, monkeypatch):
     home = tmp_path / "home" / ".repowise"
     home.mkdir(parents=True)
