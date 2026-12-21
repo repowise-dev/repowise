@@ -295,6 +295,28 @@ def _is_ancestor(repo: Any, sha: str, head: str) -> bool:
     return True
 
 
+def _landed_by(repo: Any, sha: str, head: str) -> str:
+    """The first-parent commit of *head* that landed *sha*: *sha* itself when
+    it is on the main line, else the merge that brought it in.
+
+    The newest stored change can be one split out of a merge (it shares the
+    merge's time), so its head is off the main line. Reading ``sha..head``
+    from there would read that merge again and store it a second time.
+    """
+    try:
+        path = repo.git.rev_list("--first-parent", "--ancestry-path", f"{sha}..{head}").split()
+    except Exception:
+        return sha
+    if not path:
+        return sha
+    oldest = path[-1]
+    try:
+        first_parent = repo.git.rev_parse(f"{oldest}^1")
+    except Exception:
+        return sha
+    return sha if first_parent == sha else oldest
+
+
 def reconstruct_changes(
     repo: Any,
     forge: ForgeKind | str,
@@ -321,6 +343,9 @@ def reconstruct_changes(
             return []
         if not _is_ancestor(repo, since_sha, head):
             return None
+        since_sha = _landed_by(repo, since_sha, head)
+        if since_sha == head:
+            return []
     rev = f"{since_sha}..{head}" if since_sha else head
     records = _first_parent_records(repo, rev, limit)
     if not records:

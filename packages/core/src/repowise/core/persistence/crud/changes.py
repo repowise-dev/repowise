@@ -196,33 +196,55 @@ async def get_change_first_stored(session: AsyncSession, repository_id: str) -> 
     return {sha: at for sha, at in rows.tuples().all() if at is not None}
 
 
-async def get_store_mark(
-    session: AsyncSession, repository_id: str
-) -> tuple[datetime | None, str | None]:
-    """``(newest created_at, newest merged change's head sha)``: how far the
-    store has got, which a reader's "since last visit" cursor records."""
+@dataclass(frozen=True)
+class StoreMark:
+    """The change store as one briefing reads it: every figure is over the
+    changes stored by ``stored``, so a change an index commits between two of
+    these reads is in all of them or in none."""
+
+    #: Newest ``created_at``: what a reader's cursor records.
+    stored: datetime | None
+    #: Head sha of the newest merged change.
+    head: str | None
+    #: Newest and oldest merge times.
+    newest: datetime | None
+    oldest: datetime | None
+
+
+async def get_store_mark(session: AsyncSession, repository_id: str) -> StoreMark:
+    """How far the store has got (see :class:`StoreMark`)."""
     stored = await session.scalar(
         select(func.max(Change.created_at)).where(Change.repository_id == repository_id)
     )
+    if stored is None:
+        return StoreMark(None, None, None, None)
+    upto = (Change.repository_id == repository_id, Change.created_at <= stored)
+    newest, oldest = (
+        await session.execute(
+            select(func.max(Change.merged_at), func.min(Change.merged_at)).where(*upto)
+        )
+    ).one()
     head = (
         await session.execute(
             select(Change.head_sha)
-            .where(Change.repository_id == repository_id)
+            .where(*upto)
             .order_by(Change.merged_at.desc().nulls_last(), Change.change_id)
             .limit(1)
         )
     ).scalar_one_or_none()
-    return stored, head
+    return StoreMark(stored, head, newest, oldest)
 
 
-async def change_head_stored(session: AsyncSession, repository_id: str, head_sha: str) -> bool:
-    """Whether a change with *head_sha* is still stored (not rewritten away)."""
-    found = await session.scalar(
-        select(Change.id)
-        .where(Change.repository_id == repository_id, Change.head_sha == head_sha)
-        .limit(1)
+async def change_first_stored(
+    session: AsyncSession, repository_id: str, head_sha: str
+) -> datetime | None:
+    """When the change with *head_sha* was first stored; ``None`` when it is
+    no longer stored (rewritten away)."""
+    return await session.scalar(
+        select(func.min(Change.created_at)).where(
+            Change.repository_id == repository_id, Change.head_sha == head_sha
+        )
     )
-    return found is not None
 
 
 @dataclass(frozen=True)

@@ -564,6 +564,7 @@ export interface BriefingWindow {
   until?: string | null;
   cursor?: string | null;
   history_reset?: boolean;
+  history_from?: string | null;
   changes: number;
   production_changes: number;
   components_touched: number;

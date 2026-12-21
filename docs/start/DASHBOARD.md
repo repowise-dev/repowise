@@ -51,8 +51,10 @@ that changed most with their changes, what might break, the shape of the code
 and the other changes, or the repository model's prose once it is written
 (see [Since you looked](../layers/CHANGES.md#since-you-looked)). Pick the
 window (since last visit, 7 days, 30 days) and Plain or Technical. The browser
-keeps, per repository, the newest change it has shown you. On a return visit
-the panel opens on what merged after it, in place of the 7-day line.
+keeps, per repository, how far the changes had got when it last showed you a
+briefing. On a return visit the panel opens on the changes indexed since, in
+place of the 7-day line, including ones merged earlier that arrived later (a
+release branch merged in).
 
 ## Docs
 

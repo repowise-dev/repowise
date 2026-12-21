@@ -5,6 +5,7 @@ import {
   afterParam,
   defaultWindow,
   keepSeenMarker,
+  markerDate,
   readSeenMarker,
   readVisitMarker,
   sinceParam,
@@ -54,7 +55,23 @@ describe("since marker", () => {
     expect(sinceParam(marker)).toBe("2026-12-09T06:59:15.000Z");
     expect(afterParam(marker)).toBe(cursor);
     expect(defaultWindow(marker)).toBe("since");
-    expect(windowCoversVisit(marker, { kind: "30d", since: "2026-12-01T00:00:00+00:00" })).toBe(true);
+    // A cursor counts what arrived, merged whenever: only a since window covers it.
+    expect(windowCoversVisit(marker, { kind: "30d", since: "2026-12-01T00:00:00+00:00" })).toBe(false);
+    expect(windowCoversVisit(marker, { kind: "since", since: "2026-12-09T06:59:15+00:00" })).toBe(true);
+    // Shown as a date, never as the stored JSON.
+    expect(markerDate(marker)).toBe("2026-12-09T06:59:15+00:00");
+    expect(markerDate("2026-12-01T00:00:00+00:00")).toBe("2026-12-01T00:00:00+00:00");
+    expect(markerDate(null)).toBeNull();
+  });
+
+  it("orders cursors to the microsecond", () => {
+    const newer = "2026-12-21T10:00:00.123900+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: newer });
+    keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: "2026-12-21T10:00:00.123400+00:00~abcdef12" });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(newer);
+    const newest = "2026-12-21T10:00:00.1240+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: newest });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(newest);
   });
 
   it("upgrades a time-only marker to a cursor, and never back", () => {
@@ -77,6 +94,15 @@ describe("since marker", () => {
     keepSeenMarker("r1", { until: "2026-12-01T00:00:00+00:00", cursor: reset });
     expect(afterParam(readSeenMarker("r1")!)).toBe(reset);
     expect(sinceParam(readSeenMarker("r1")!)).toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("takes an older cursor once the server says history was reset", () => {
+    const seen = "2026-12-21T10:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: seen });
+    // A force-push dropped the newest stored change: the store now ends earlier.
+    const older = "2026-12-20T09:00:00+00:00~0123abcd";
+    keepSeenMarker("r1", { until: "2026-12-01T00:00:00+00:00", cursor: older, history_reset: true });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(older);
   });
 
   it("holds a cursor marker for the visit too", () => {

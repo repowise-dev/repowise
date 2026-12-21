@@ -273,8 +273,12 @@ class BriefingWindow(BaseModel):
     #: Keep this and send it back as ``after`` for "since last visit": the
     #: changes stored after it, by identity rather than merge time.
     cursor: str | None = None
-    #: The newest change seen at ``after`` is gone: history was rewritten since.
+    #: The newest change seen at ``after`` is gone (history was rewritten) or
+    #: the store was built afresh since: the reader's place is lost.
     history_reset: bool = False
+    #: Set when indexed history starts after ``since`` (the commit limit, a
+    #: young repository): the window really covers ``history_from..until``.
+    history_from: str | None = None
     changes: int
     #: Changes that edited production code (by ``code_origin``).
     production_changes: int

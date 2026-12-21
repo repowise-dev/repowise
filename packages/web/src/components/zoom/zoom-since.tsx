@@ -19,7 +19,7 @@ import { formatDate } from "@repowise-dev/ui/lib/format";
 import type { ZoomMap, ZoomNode } from "@repowise-dev/ui/zoom";
 import type { BriefingWindowKind, ChangeBriefingResponse } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
-import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
+import { defaultWindow, keepSeenMarker, markerDate, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 import {
   BreakList,
   signalsText,
@@ -160,7 +160,7 @@ function SinceStatus({ since }: { since: ZoomSince }) {
   if (b.window.changes === 0) {
     return (
       <p className="m-0 text-xs text-[var(--color-text-secondary)]">
-        {b.window.kind === "since" ? o("nothingSince", { date: formatDate(since.marker ?? b.window.since) }) : o("nothingInWindow")}
+        {b.window.kind === "since" ? o("nothingSince", { date: formatDate(markerDate(since.marker) ?? b.window.since) }) : o("nothingInWindow")}
       </p>
     );
   }

@@ -46,6 +46,8 @@ interface Marker {
 export interface SeenWindow {
   until?: string | null;
   cursor?: string | null;
+  /** The marker's history is gone: its cursor gives way to this one, older or not. */
+  history_reset?: boolean;
 }
 
 function readMarker(value: string | null | undefined): Marker | null {
@@ -62,9 +64,17 @@ function readMarker(value: string | null | undefined): Marker | null {
   return parsed(value) == null ? null : { at: value, cursor: null };
 }
 
-/** Where a cursor's store time sits, to keep the marker moving forward only. */
+/**
+ * Where a cursor's store time sits, in microseconds, to keep the marker moving
+ * forward only. `Date` keeps milliseconds, and two index runs can store
+ * changes within one, so the fraction is read to the microsecond here.
+ */
 function cursorTime(cursor: string | null): number | null {
-  return cursor ? parsed(cursor.split("~")[0]) : null;
+  if (!cursor) return null;
+  const stamp = cursor.split("~")[0];
+  const fraction = /\.(\d+)/.exec(stamp)?.[1] ?? "";
+  const ms = parsed(stamp.replace(/\.\d+/, ""));
+  return ms == null ? null : ms * 1000 + Number(fraction.padEnd(6, "0").slice(0, 6));
 }
 
 /** The stored marker (opaque; pass it back to the helpers here), or null on a first visit or unreadable storage. */
@@ -107,24 +117,15 @@ export function readVisitMarker(repoId: string): string | null {
  * marker. A marker never moves back: not to an older cursor (a stale tab
  * rendering late), and a time-only one not to an earlier time. A cursor
  * always replaces a time-only marker, and an equal cursor time with another
- * head is a rewritten history, which moves it.
+ * head is a rewritten history, which moves it, as does any cursor from a
+ * window that says `history_reset`.
  */
 export function keepSeenMarker(repoId: string, seen: SeenWindow | string | null | undefined): void {
   const win: SeenWindow = typeof seen === "string" || seen == null ? { until: seen } : seen;
   const until = win.until ?? null;
   if (parsed(until) == null) return;
   const cursor = win.cursor && cursorTime(win.cursor) != null ? win.cursor : null;
-  const stored = readMarker(readSeenMarker(repoId));
-  if (stored) {
-    if (cursor) {
-      const was = cursorTime(stored.cursor);
-      if (stored.cursor === cursor) return;
-      if (was != null && was > (cursorTime(cursor) as number)) return;
-    } else {
-      if (stored.cursor) return; // a time alone says less than the cursor kept
-      if ((parsed(stored.at) as number) >= (parsed(until) as number)) return;
-    }
-  }
+  if (!movesOn(readMarker(readSeenMarker(repoId)), until as string, cursor, !!win.history_reset)) return;
   const value = cursor ? JSON.stringify({ at: until, cursor }) : (until as string);
   try {
     window.localStorage.setItem(key(repoId), value);
@@ -133,19 +134,35 @@ export function keepSeenMarker(repoId: string, seen: SeenWindow | string | null 
   }
 }
 
+/** Whether a marker for (`until`, `cursor`) replaces `stored` (see `keepSeenMarker`). */
+function movesOn(stored: Marker | null, until: string, cursor: string | null, reset: boolean): boolean {
+  if (!stored) return true;
+  if (!cursor) return !stored.cursor && (parsed(stored.at) as number) < (parsed(until) as number);
+  if (stored.cursor === cursor) return false;
+  // After a rewrite the store can end earlier than the marker; the new
+  // cursor is the baseline, or every visit would read as reset again.
+  const was = cursorTime(stored.cursor);
+  return reset || was == null || was <= (cursorTime(cursor) as number);
+}
+
 /**
  * Whether a briefing shown for `window` covers everything since the visit's
  * marker, so the marker may move: always for a first visit or a `since`
- * window, and for 7 or 30 days only when they reach back to the marker. A
- * reader away for a month who looks at seven days has not seen the rest.
+ * window, and for 7 or 30 days only when they reach back to a time-only
+ * marker. A reader away for a month who looks at seven days has not seen the
+ * rest; a cursor marker moves on a `since` window only.
  */
 export function windowCoversVisit(
   visitMarker: string | null,
   window: { kind: string; since?: string | null },
 ): boolean {
   if (!visitMarker || window.kind === "since") return true;
+  const m = readMarker(visitMarker);
+  // A cursor counts what arrived since, merged when it may: a change indexed
+  // since the visit but merged weeks ago is in no 7 or 30 day window.
+  if (m?.cursor) return false;
   const start = parsed(window.since);
-  const marker = parsed(readMarker(visitMarker)?.at);
+  const marker = parsed(m?.at);
   return start != null && marker != null && start <= marker;
 }
 
@@ -163,6 +180,11 @@ export function defaultWindow(marker: string | null): BriefingWindowKind {
 export function sinceParam(marker: string): string {
   const m = readMarker(marker);
   return new Date(parsed(m?.at) ?? 0).toISOString();
+}
+
+/** The marker's date to show ("since Dec 9"): its time, never the stored JSON. */
+export function markerDate(marker: string | null): string | null {
+  return marker ? (readMarker(marker)?.at ?? null) : null;
 }
 
 /** The cursor to send as `after`, or undefined for a time-only marker. */

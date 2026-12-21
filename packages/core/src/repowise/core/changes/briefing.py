@@ -111,8 +111,19 @@ class Window:
     #: The store as this window read it: newest ``created_at``, newest change's head.
     stored: datetime | None = None
     head: str | None = None
-    #: The newest change the reader saw is no longer stored: history was rewritten.
+    #: The newest change the reader saw is no longer stored (history was
+    #: rewritten), or the store was built afresh since.
     history_reset: bool = False
+    #: The oldest stored change's merge time: history before it is not indexed.
+    oldest: datetime | None = None
+
+    @property
+    def history_from(self) -> datetime | None:
+        """When indexed history starts, if after the window's start: a 30 day
+        window over 13 days of history says so rather than claim 30."""
+        if self.after is not None or self.oldest is None or self.oldest <= self.since:
+            return None
+        return self.oldest
 
     @property
     def cursor(self) -> str | None:
@@ -160,33 +171,38 @@ async def resolve_window(
     backdated, or brought in by a release branch merged since. *since* is then
     only the date the reader is told.
     """
-    from sqlalchemy import func, select
+    from repowise.core.persistence.crud import change_first_stored, get_store_mark
 
-    from repowise.core.persistence.crud import change_head_stored, get_store_mark
-    from repowise.core.persistence.models import Change
-
-    newest = as_utc(
-        await session.scalar(
-            select(func.max(Change.merged_at)).where(Change.repository_id == repo_id)
-        )
-    )
+    mark = await get_store_mark(session, repo_id)
+    newest = as_utc(mark.newest)
     if newest is None:
         return None
-    stored, head = await get_store_mark(session, repo_id)
-    mark = {"anchor": newest, "stored": as_utc(stored), "head": head}
+    common = {
+        "anchor": newest,
+        "stored": as_utc(mark.stored),
+        "head": mark.head,
+        "oldest": as_utc(mark.oldest),
+    }
     start = as_utc(since)
     if kind == SINCE:
         if start is None:
             raise ValueError("a 'since' window needs a start")
         if after is None:
             # UTC throughout: SQLite drops an offset, so 10:00+05:30 would read as 10:00 UTC.
-            return Window(SINCE, start, **mark)
+            return Window(SINCE, start, **common)
         seen, seen_head = parse_cursor(after)
-        reset = not await change_head_stored(session, repo_id, seen_head)
-        return Window(SINCE, start, after=seen, history_reset=reset, **mark)
+        first = as_utc(await change_first_stored(session, repo_id, seen_head))
+        # Gone: history was rewritten. Stored after the cursor was taken: the
+        # store was built afresh (a new database, ``init --force``), and every
+        # change in it reads as new; the reader's place in it is lost either way.
+        if first is not None and first > seen:
+            # A fresh store: every change in it is newer than the cursor, so
+            # count by merge time from the reader's date instead.
+            return Window(SINCE, start, history_reset=True, **common)
+        return Window(SINCE, start, after=seen, history_reset=first is None, **common)
     if kind not in WINDOW_DAYS:
         raise ValueError(f"unknown window {kind!r}; one of {', '.join([*WINDOW_DAYS, SINCE])}")
-    return Window(kind, newest - timedelta(days=WINDOW_DAYS[kind]), **mark)
+    return Window(kind, newest - timedelta(days=WINDOW_DAYS[kind]), **common)
 
 
 async def window_rows(session: Any, repo_id: str, window: Window) -> list[Any]:
@@ -300,6 +316,7 @@ def build_briefing(
             "until": _iso(newest or window.until or window.anchor),
             "cursor": window.cursor,
             "history_reset": window.history_reset,
+            "history_from": _iso(window.history_from),
             "changes": len(facts.rows),
             "production_changes": production,
             "components_touched": len(ranked),

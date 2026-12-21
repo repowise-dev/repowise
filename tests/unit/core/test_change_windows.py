@@ -192,6 +192,11 @@ async def test_a_force_push_to_older_history_says_history_was_reset(store):
     )
     assert out["window"]["history_reset"] is True
     assert out["window"]["changes"] == 0
+    # The store now ends no later than the marker: a reader must take this
+    # older cursor as the baseline (since-marker.ts does on history_reset).
+    assert (
+        br.parse_cursor(out["window"]["cursor"])[0] <= br.parse_cursor(seen["window"]["cursor"])[0]
+    )
     # The new cursor is a fresh baseline: the next visit is not reset again.
     nxt = await _brief(
         factory,
@@ -238,7 +243,69 @@ async def test_a_release_branch_merged_after_the_visit_brings_its_prs_into_the_n
     landed = {c["id"]: c["merged_at"] for t in out["themes"] for c in t["changes"]}
     when = datetime.fromtimestamp(T0 + 7_200, tz=UTC).isoformat()
     assert landed.get("pr-5") == when and landed.get("pr-6") == when
-    assert merge  # the bookkeeping merge itself is dropped: nothing left to it
+    # The bookkeeping merge itself is dropped: nothing is left to it.
+    assert f"merge-{merge}" not in await _window_ids(factory, repo_id, r, window="30d")
+    # The next update starts from the merge that landed them, not from inside
+    # it: nothing is read twice and the merge does not come back.
+    after = await _brief(factory, repo_id, r)
+    r.commit("src/later.py", "feat: later (#8)", at=T0 + 9_000)
+    await _index(factory, repo_id, r)
+    assert await _next_visit(factory, repo_id, r, after) == ["pr-8"]
+    assert f"merge-{merge}" not in await _window_ids(factory, repo_id, r, window="30d")
+
+
+@pytest.mark.asyncio
+async def test_a_store_built_afresh_reads_as_reset_not_as_all_history(store, tmp_path):
+    from repowise.core.persistence.crud import delete_changes
+    from repowise.core.persistence.database import get_session
+
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)
+    r.commit("src/b.py", "feat: b (#2)", at=T0 + 60)
+    async with get_session(factory) as session:  # a new database, `init --force`
+        await delete_changes(session, repo_id)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(seen["window"]["until"]),
+        after=seen["window"]["cursor"],
+    )
+    assert out["window"]["history_reset"] is True
+    # Counted from the reader's date, not every change in the new store.
+    ids = await _window_ids(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(seen["window"]["until"]),
+        after=seen["window"]["cursor"],
+    )
+    assert sorted(ids) == ["pr-1", "pr-2"]  # the marker's own change shows again, inclusive
+    assert out["window"]["changes"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_window_longer_than_the_indexed_history_says_where_history_starts(store):
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r, window="30d")
+    # The store's oldest change is the seed, 60 days back: 30 days are covered.
+    assert out["window"]["history_from"] is None
+    from sqlalchemy import delete
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import Change
+
+    async with get_session(factory) as session:  # the commit limit cut older history
+        await session.execute(delete(Change).where(Change.change_id != "pr-1"))
+    out = await _brief(factory, repo_id, r, window="30d")
+    assert out["window"]["history_from"] == datetime.fromtimestamp(T0, tz=UTC).isoformat()
 
 
 # -- merge shapes ------------------------------------------------------------------------
@@ -252,6 +319,55 @@ def _reconstructed(r: _Repo):
         return reconstruct_changes(repo, "github", limit=100)
     finally:
         repo.close()
+
+
+def test_an_update_from_a_change_split_out_of_a_merge_does_not_read_the_merge_again(tmp_path):
+    from repowise.core.git_repo import Repo
+
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit", at=T0)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    r.commit("src/fix.py", "fix: guard (#5)", at=T0 + 10)
+    r.git("checkout", "-q", "-b", "feature", at=T0)
+    r.commit("src/feat.py", "feat: x", at=T0 + 20)
+    r.git("checkout", "-q", "release", at=T0)
+    pr6 = r.merge("feature", "Merge pull request #6 from me/feature\n\nfeat: x", at=T0 + 30)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 40)
+    r.merge("release", "Merge branch 'release'", at=T0 + 50)
+    r.commit("src/later.py", "feat: later (#8)", at=T0 + 60)
+    # pr-6 shares the merge's time, so it can be the newest stored change an
+    # update starts from; its head is off the main line.
+    repo = Repo(r.root)
+    try:
+        got = reconstruct_changes(repo, "github", limit=100, since_sha=pr6, taken={})
+    finally:
+        repo.close()
+    assert [c.change_id for c in got] == ["pr-8"]
+
+
+def test_a_back_merged_branch_inside_a_release_merge_claims_only_its_own_commits(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit", at=T0)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    r.commit("src/r1.py", "fix: on release (#20)", at=T0 + 10)
+    r.git("checkout", "-q", "-b", "feature", at=T0)
+    r.commit("src/f1.py", "f1", at=T0 + 20)
+    r.git("checkout", "-q", "main", at=T0)
+    main_work = r.commit("src/m.py", "feat: main work (#21)", at=T0 + 30)
+    r.git("checkout", "-q", "feature", at=T0)
+    r.merge("main", "Merge branch 'main' into feature", at=T0 + 40)  # back-merge
+    r.commit("src/f2.py", "f2", at=T0 + 50)
+    r.git("checkout", "-q", "release", at=T0)
+    r.merge("feature", "Merge pull request #22 from me/feature\n\nfeat: f", at=T0 + 60)
+    r.git("checkout", "-q", "main", at=T0)
+    r.merge("release", "Merge branch 'release'", at=T0 + 70)
+    got = {c.change_id: c for c in _reconstructed(r)}
+    assert set(got) >= {"pr-20", "pr-21", "pr-22"}
+    assert main_work not in got["pr-22"].commit_shas
+    assert got["pr-20"].commit_shas == [got["pr-20"].head_sha]
+    shas = [s for c in got.values() for s in c.commit_shas]
+    assert len(shas) == len(set(shas))
 
 
 def test_named_squash_and_unnamed_merges_group_as_documented(tmp_path):
