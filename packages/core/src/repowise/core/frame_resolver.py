@@ -2275,6 +2275,23 @@ def place_php_frames(
     ambiguous, not a match. Anything else keeps its path and stays outside
     the checkout, counted.
     """
+    by_owner = _php_owner_files(symbols_by_file, read_lines)
+    base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
+    return tuple(_php_placed(frame, by_owner, base) for frame in frames)
+
+
+def _php_declared_owners(namespace: str, symbols: Sequence[IndexedSymbol]) -> Iterator[str]:
+    """The fully qualified names one PHP file's *symbols* declare as owners."""
+    for s in symbols:
+        if s.kind in _PHP_TYPE_KINDS or (s.kind == "function" and not _id_parent(s)):
+            yield f"{namespace}\\{s.name}" if namespace else s.name
+
+
+def _php_owner_files(
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> dict[str, set[str]]:
+    """Case-folded fully qualified owner name -> the indexed files declaring it."""
     by_owner: dict[str, set[str]] = {}
     for rel, symbols in symbols_by_file.items():
         if not rel.endswith(".php") or path_origin(rel) in ("vendored", "generated"):
@@ -2282,22 +2299,22 @@ def place_php_frames(
         namespace = _php_file_namespace(read_lines(rel) if read_lines else None)
         if namespace is None:
             continue
-        for s in symbols:
-            if s.kind in _PHP_TYPE_KINDS or (s.kind == "function" and not _id_parent(s)):
-                fqn = f"{namespace}\\{s.name}" if namespace else s.name
-                by_owner.setdefault(fqn.casefold(), set()).add(rel)
-    base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
-    out: list[ProfileFrame] = []
-    for frame in frames:
-        name = parse_php_frame(frame.function) if frame.language == "php" else None
-        if name is None or "/" in frame.path.replace("\\", "/"):
-            out.append(frame)
-            continue
-        files = by_owner.get(name.owner_name.casefold(), set())
-        out.append(
-            frame if len(files) != 1 else replace(frame, path=f"{base}/{next(iter(files))}")
-        )
-    return tuple(out)
+        for fqn in _php_declared_owners(namespace, symbols):
+            by_owner.setdefault(fqn.casefold(), set()).add(rel)
+    return by_owner
+
+
+def _php_placed(
+    frame: ProfileFrame, by_owner: Mapping[str, set[str]], base: str
+) -> ProfileFrame:
+    """*frame* on the one indexed file declaring its owner, else unchanged."""
+    name = parse_php_frame(frame.function) if frame.language == "php" else None
+    if name is None or "/" in frame.path.replace("\\", "/"):
+        return frame
+    files = by_owner.get(name.owner_name.casefold(), set())
+    if len(files) != 1:
+        return frame
+    return replace(frame, path=f"{base}/{next(iter(files))}")
 
 
 async def load_php_symbols(session: Any, repository_id: str) -> dict[str, list[IndexedSymbol]]:
@@ -2330,6 +2347,23 @@ async def load_php_symbols(session: Any, repository_id: str) -> dict[str, list[I
     return symbols
 
 
+def _php_candidates(
+    name: PhpFrameName, symbols: Sequence[IndexedSymbol]
+) -> list[IndexedSymbol]:
+    """The direct members of *name*'s class (or plain functions) matching it."""
+    from repowise.core.ingestion.symbol_identity import local_symbol_id
+
+    owner = (name.class_name or "").casefold()
+    return [
+        s
+        for s in symbols
+        if s.kind in _CALLABLE_KINDS
+        and s.name.casefold() == name.method.casefold()
+        and _id_parent(s).casefold() == owner
+        and local_symbol_id(s.symbol_id).count("::") <= 1
+    ]
+
+
 def _php(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
     """A PHP frame joined by name: the one method its class declares, or its function.
 
@@ -2340,20 +2374,10 @@ def _php(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipRe
     put on a same-named method of another class. With a line (an Excimer
     speedscope frame), the line must lie in the method it names.
     """
-    from repowise.core.ingestion.symbol_identity import local_symbol_id
-
     name = parse_php_frame(frame.function)
     if name is None:
         return "no_second_signal"
-    owner = (name.class_name or "").casefold()
-    found = [
-        s
-        for s in symbols
-        if s.kind in _CALLABLE_KINDS
-        and s.name.casefold() == name.method.casefold()
-        and _id_parent(s).casefold() == owner
-        and local_symbol_id(s.symbol_id).count("::") <= 1
-    ]
+    found = _php_candidates(name, symbols)
     if not found:
         return "no_span"
     if frame.line >= 1:

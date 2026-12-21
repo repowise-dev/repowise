@@ -146,89 +146,110 @@ def _counters(entry: Any) -> tuple[int, float] | None:
     return int(ct), float(wt)
 
 
-def read(data: bytes) -> ProfileRun:
-    """Read bytes of an XHProf map into a :class:`ProfileRun`."""
-    raw = _parse(data)
-    # name -> (calls, inclusive wt); edges parent -> [(child, ct, wt)].
-    calls: dict[str, int] = {}
-    inclusive: dict[str, float] = {}
-    outgoing: dict[str, float] = {}
-    parents: dict[str, list[tuple[str, float]]] = {}
-    order: list[str] = []
-    skipped: dict[str, int] = {}
+class _Edges:
+    """One XHProf map's names and edges, as :func:`_collect` gathers them."""
 
-    def note(name: str) -> None:
-        if name not in calls:
-            calls[name] = 0
-            inclusive[name] = 0.0
-            outgoing[name] = 0.0
-            parents[name] = []
-            order.append(name)
+    def __init__(self) -> None:
+        # name -> calls / inclusive wt / outgoing wt; child -> [(parent, wt)].
+        self.calls: dict[str, int] = {}
+        self.inclusive: dict[str, float] = {}
+        self.outgoing: dict[str, float] = {}
+        self.parents: dict[str, list[tuple[str, float]]] = {}
+        self.order: list[str] = []
+        self.skipped: dict[str, int] = {}
 
+    def note(self, name: str) -> None:
+        if name not in self.calls:
+            self.calls[name] = 0
+            self.inclusive[name] = 0.0
+            self.outgoing[name] = 0.0
+            self.parents[name] = []
+            self.order.append(name)
+
+    def malformed(self) -> None:
+        self.skipped["malformed_entry"] = self.skipped.get("malformed_entry", 0) + 1
+
+
+def _collect(raw: dict[str, Any]) -> _Edges:
+    """Gather *raw*'s edges and bare entries; malformed entries are counted."""
+    edges = _Edges()
     for key, entry in raw.items():
         counters = _counters(entry)
         if not isinstance(key, str) or counters is None:
-            skipped["malformed_entry"] = skipped.get("malformed_entry", 0) + 1
+            edges.malformed()
             continue
         ct, wt = counters
         if _EDGE in key:
             parent, _, child = key.partition(_EDGE)
             if not parent or not child:
-                skipped["malformed_entry"] = skipped.get("malformed_entry", 0) + 1
+                edges.malformed()
                 continue
-            note(parent)
-            note(child)
-            calls[child] += ct
-            inclusive[child] += wt
-            outgoing[parent] += wt
-            parents[child].append((parent, wt))
+            edges.note(parent)
+            edges.note(child)
+            edges.calls[child] += ct
+            edges.inclusive[child] += wt
+            edges.outgoing[parent] += wt
+            edges.parents[child].append((parent, wt))
         else:
             # The root entry (main()) carries the run's own inclusive time;
             # a bare function entry, which some forks also write, its total.
-            note(key)
-            calls[key] = max(calls[key], ct)
-            inclusive[key] = max(inclusive[key], wt)
-    if _ROOT not in calls:
+            edges.note(key)
+            edges.calls[key] = max(edges.calls[key], ct)
+            edges.inclusive[key] = max(edges.inclusive[key], wt)
+    return edges
+
+
+def _chain(edges: _Edges, index: dict[str, int], name: str) -> tuple[int, ...]:
+    """The heaviest caller chain to *name*, root first, cycle-safe."""
+    path = [name]
+    seen = {name}
+    while len(path) < 64:
+        cands = [(wt, p) for p, wt in edges.parents[path[-1]] if p not in seen]
+        if not cands:
+            break
+        heaviest = max(cands)[1]
+        seen.add(heaviest)
+        path.append(heaviest)
+    path.reverse()
+    return tuple(index[n] for n in path)
+
+
+def _apportion(
+    tally: StackTally, edges: _Edges, index: dict[str, int], name: str, self_time: float
+) -> None:
+    """Charge *name*'s self time to its callers by each edge's share."""
+    incoming = edges.parents[name]
+    total_edge = sum(wt for _, wt in incoming)
+    if not incoming or total_edge <= 0:
+        tally.add(_chain(edges, index, name), self_time, samples=None)
+        return
+    for parent, wt in incoming:
+        share = self_time * wt / total_edge
+        if share <= 0:
+            continue
+        stack = _chain(edges, index, parent)
+        if not stack or stack[-1] != index[name]:
+            stack = (*stack, index[name])
+        tally.add(stack, share, samples=None)
+
+
+def read(data: bytes) -> ProfileRun:
+    """Read bytes of an XHProf map into a :class:`ProfileRun`."""
+    edges = _collect(_parse(data))
+    if _ROOT not in edges.calls:
         raise _refuse("the file is not XHProf data: no main() entry")
 
     frames = tuple(
-        ProfileFrame(path="", line=0, language="php", function=name, calls=calls[name])
-        for name in order
+        ProfileFrame(path="", line=0, language="php", function=name, calls=edges.calls[name])
+        for name in edges.order
     )
-    index = {name: i for i, name in enumerate(order)}
-
-    def chain(name: str) -> tuple[int, ...]:
-        """The heaviest caller chain to *name*, root first, cycle-safe."""
-        path = [name]
-        seen = {name}
-        while len(path) < 64:
-            cands = [(wt, p) for p, wt in parents[path[-1]] if p not in seen]
-            if not cands:
-                break
-            heaviest = max(cands)[1]
-            seen.add(heaviest)
-            path.append(heaviest)
-        path.reverse()
-        return tuple(index[n] for n in path)
+    index = {name: i for i, name in enumerate(edges.order)}
 
     tally = StackTally()
-    for name in order:
-        self_time = max(0.0, inclusive[name] - outgoing[name])
-        if self_time <= 0:
-            continue
-        edges = parents[name]
-        total_edge = sum(wt for _, wt in edges)
-        if not edges or total_edge <= 0:
-            tally.add(chain(name), self_time, samples=None)
-            continue
-        for parent, wt in edges:
-            share = self_time * wt / total_edge
-            if share <= 0:
-                continue
-            stack = chain(parent)
-            if not stack or stack[-1] != index[name]:
-                stack = (*stack, index[name])
-            tally.add(stack, share, samples=None)
+    for name in edges.order:
+        self_time = max(0.0, edges.inclusive[name] - edges.outgoing[name])
+        if self_time > 0:
+            _apportion(tally, edges, index, name, self_time)
 
     return ProfileRun(
         frames=frames,
@@ -237,7 +258,7 @@ def read(data: bytes) -> ProfileRun:
         value_kind="wall",
         tool_name="XHProf",
         ordering_only=True,
-        skipped=skipped,
+        skipped=edges.skipped,
     )
 
 
