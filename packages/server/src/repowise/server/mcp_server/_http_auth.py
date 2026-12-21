@@ -27,7 +27,7 @@ from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from starlette.authentication import AuthCredentials
 from starlette.datastructures import Headers
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -156,8 +156,9 @@ class BearerGate:
     bearers with 401, and hands the principal to the MCP app.
 
     Whether a credential is configured is checked per request, so a tokens
-    file created after start-up gates the transport too; with none, requests
-    pass straight through as before.
+    file created after start-up gates the transport too. With none, a loopback
+    peer passes straight through and any other gets 403, as on the REST API
+    (``LocalAuthenticator.authenticate``).
     """
 
     def __init__(self, app: ASGIApp, endpoint: str) -> None:
@@ -166,8 +167,21 @@ class BearerGate:
         self.verifier = PrincipalTokenVerifier()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not get_authenticator().configured():
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
+            return
+        if not get_authenticator().configured():
+            from repowise.server.deps import client_is_local
+
+            if client_is_local(HTTPConnection(scope)):
+                await self.app(scope, receive, send)
+                return
+            body = {
+                "error": "forbidden",
+                "error_description": "This server has no API key, so it answers only "
+                "this machine. Set REPOWISE_API_KEY or bind to 127.0.0.1.",
+            }
+            await _send_json(send, 403, body, [])
             return
         root = scope.get("root_path", "")
         path = scope["path"]

@@ -65,6 +65,15 @@ def _ui_port(monkeypatch: pytest.MonkeyPatch) -> None:
             "GET",
             {"X-Forwarded-Host": "rebound.example:3000", "Sec-Fetch-Site": "same-origin"},
         ),
+        # A browser sends no Fetch Metadata to a plain-http origin and no Origin
+        # on a same-origin GET, so a rebound name arrives with no browser header:
+        # straight to the API port, through the UI's proxy, and as the UI's
+        # server-rendered read (which names the reader's Host the same way).
+        ("GET", {"Host": "rebound.example:7337"}),
+        ("GET", {"X-Forwarded-Host": "rebound.example:3000"}),
+        ("PATCH", {"Host": "rebound.example:7337"}),
+        # A malformed Host is not a loopback one.
+        ("GET", {"Host": "localhost:notaport"}),
     ],
 )
 async def test_other_pages_are_refused(method: str, headers: dict[str, str]) -> None:
@@ -87,6 +96,14 @@ async def test_other_pages_are_refused(method: str, headers: dict[str, str]) -> 
         # The API's own origin, and a URL typed into the address bar.
         ("PATCH", {"Origin": "http://127.0.0.1:7337"}),
         ("GET", {"Sec-Fetch-Site": "none"}),
+        # Tools on this machine by name or address, the wildcard address a wide
+        # bind prints included: an address literal cannot be rebound.
+        ("GET", {"Host": "localhost:7337"}),
+        ("GET", {"Host": "[::1]:7337"}),
+        ("GET", {"Host": "0.0.0.0:7337"}),
+        # The UI's server-rendered reads for a reader on loopback.
+        ("GET", {"Host": "localhost:7337", "X-Forwarded-Host": "localhost:3000"}),
+        ("GET", {"Host": "localhost:7337", "X-Forwarded-Host": "127.0.0.1:3000"}),
     ],
 )
 async def test_own_ui_and_tools_are_served(method: str, headers: dict[str, str]) -> None:

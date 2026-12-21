@@ -161,8 +161,13 @@ bearer. Without one, the UI's server uses `REPOWISE_API_KEY`.
 "Local" means a loopback peer address, not `REPOWISE_HOST`. An unknown peer is
 remote, and `Forwarded`/`X-Forwarded-For` headers are not trusted. A same-host
 reverse proxy makes every peer loopback, so that setup needs the key.
-`repowise serve --host 0.0.0.0` without a key prints a warning at startup and
-remote requests are refused as above.
+`repowise serve --host 0.0.0.0` without a key prints a warning at startup,
+remote requests are refused as above, and the web UI listens on 127.0.0.1
+only, since it passes every request on to the API from loopback.
+
+A keyless server answers only a `Host` (and `X-Forwarded-Host`, which the web
+UI sets) of `localhost` or an IP address, so open the UI at
+`localhost` or `127.0.0.1`. Any other name needs the key.
 
 ### 2.3 Which endpoints enforce it
 

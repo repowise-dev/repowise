@@ -1252,8 +1252,8 @@ def _warn_on_open_bind(transport: str, host: str) -> None:
     if host in ("0.0.0.0", "::") and not os.environ.get("REPOWISE_API_KEY"):
         _log.warning(
             "SECURITY WARNING: MCP server (%s) is binding to %s without "
-            "REPOWISE_API_KEY. All tools are unauthenticated and "
-            "network-accessible. Set REPOWISE_API_KEY or bind to 127.0.0.1.",
+            "REPOWISE_API_KEY: requests from other machines will be refused. "
+            "Set REPOWISE_API_KEY to allow them, or bind to 127.0.0.1.",
             transport,
             host,
         )

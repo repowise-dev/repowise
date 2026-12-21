@@ -2105,7 +2105,7 @@ repowise mcp --tools "+get_dependency_path,-get_dead_code"
 |------|--------------|---------|
 | `--transport` | `stdio` (editors), `streamable-http` (HTTP clients), or `sse` (legacy). | `stdio` |
 | `--port` | HTTP/SSE port. | `7338` |
-| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns that every tool is unauthenticated and network-accessible. | `REPOWISE_HOST`, else `127.0.0.1` |
+| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns, and requests from other machines are refused with `403`. | `REPOWISE_HOST`, else `127.0.0.1` |
 | `--tools` | A profile (`core`, `lean`, `standard`, `all`) optionally followed by `+name`/`-name`. `+`/`-` alone adjust the client's default, and a comma list is an allowlist. Overrides config. | `mcp.tools`, else `standard` on Claude Code and `core` on other clients |
 | `--all` | Every tool, including opt-in and workspace. | off |
 | `--no-workspace` | Nested repo ignores the enclosing workspace's default. | auto-detect |
