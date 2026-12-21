@@ -236,17 +236,19 @@ Two kinds of evidence count. First, each measured row's own history: when
 a change on the main line is read, so is the main line's history of each
 measured symbol's file up to that change. The versions where a line naming the
 symbol was added or removed find the commit that last gained it (at most 20),
-and the versions before it are checked to lack it, with no wildcard import,
-no import of the name and, for a member, no bases on its class. A row reads
-born when that gain is one of the window's own changes and the file lacked
-the symbol in the version the window started on, whichever of the window's
-changes were read. A history that cannot be read cleanly, or whose gain may
-have brought the symbol in from elsewhere (a file the commit changed named it
-before), says nothing, and a gain the reader already saw overrules the second
-kind. Second, an earlier read change of the window brought it into being, on
-clear evidence (no earlier change of the window left unread or partly
-compared in that file, no earlier removal of the same symbol, no two changes
-sharing a merge time).
+and the versions before it are checked to lack it, with no wildcard import, no
+import, export or export alias of the name and, for a member, no bases on its
+class. A row reads born when that gain is one of the window's own changes and
+the file lacked the symbol in the version the window started on, whichever of
+the window's changes were read. A row with a history is decided by it: a gain
+before the window, or one where the symbol may have been reachable just before
+(a file the commit changed named it, or the version before fails the check),
+keeps it measured. A history that cannot be read cleanly says nothing. Second,
+for a row with no history (or whose gain inside the window no change of it
+names), an earlier read change of the window brought it into being, on clear
+evidence (no earlier change of the window left unread or partly compared in
+that file, no earlier removal of the same symbol, no two changes sharing a
+merge time).
 
 - Works with no model: the ranking, shape and breaking facts are measured.
 - With a model (the same switch, gate and spend rules as the summaries above),
