@@ -42,12 +42,20 @@ def _interpolates_sql_value(line: str, start: int, lines: list[str], lineno: int
 
 
 # A tag right before a template literal (``sql`...```, ``db.sql<Row>`...```,
-# ``Prisma.sql`...```, ``tx?.sql`...```): the tag receives the interpolations as
-# separate values, and an SQL tag binds them as parameters. A keyword before the
-# backtick (``return `...```) is not a tag. ``String.raw`` is the one standard
-# tag that joins the values back into plain text, so it stays reported.
+# ``Prisma.sql`...```, ``tx?.sql`...```, ``this.getSql(tx)`...```,
+# ``tags["sql"]`...```, ``this.sql!`...```): the tag receives the interpolations
+# as separate values, and an SQL tag binds them as parameters. In JS a template
+# right after ``)`` or ``]`` is always tagged by the call or element result
+# before it. A keyword before the backtick (``return `...```) is not a tag.
+# ``String.raw`` is the one standard tag that joins the values back into plain
+# text, so it stays reported. Ceiling: one line is read, so a tag expression
+# split across lines is seen only from its last line.
+_TEMPLATE_TAG_NAME = r"[A-Za-z_$][\w$]*"
+_TEMPLATE_TAG_MEMBER = rf"\s*\??\.\s*{_TEMPLATE_TAG_NAME}"
 _TEMPLATE_TAG = re.compile(
-    r"(?<![\w$.])([A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*)\s*(?:<[^<>`]*>)?\s*\Z"
+    rf"(?:(?<![\w$.])({_TEMPLATE_TAG_NAME}(?:{_TEMPLATE_TAG_MEMBER})*)"
+    rf"|[)\]](?:{_TEMPLATE_TAG_MEMBER})*)"
+    r"\s*!?\s*(?:<[^<>`]*>)?\s*\Z"
 )
 _NOT_A_TAG = frozenset(
     {
@@ -62,6 +70,8 @@ def _is_tagged_template(line: str, start: int) -> bool:
     tag = _TEMPLATE_TAG.search(line[:start])
     if tag is None:
         return False
+    if tag.group(1) is None:  # a call or element-access result
+        return True
     name = re.sub(r"[\s?]", "", tag.group(1))
     return name not in _NOT_A_TAG and name != "String.raw"
 
