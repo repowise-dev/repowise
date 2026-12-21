@@ -321,6 +321,54 @@ async def test_mcp_no_key_refuses_other_machines() -> None:
     assert (await _get(gated, "/mcp", peer="::1")).text == "served"
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        # DNS rebinding on a wildcard bind, where the SDK's own check is off.
+        {"Host": "rebound.example:7338"},
+        {"X-Forwarded-Host": "rebound.example:7338"},
+        # A page elsewhere, even when the name is loopback.
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+    ],
+)
+async def test_mcp_no_key_refuses_rebound_names_and_other_pages(headers) -> None:
+    gated = gate(_inner_app(), "/mcp")
+    assert (await _get(gated, "/mcp", headers, method="POST")).status_code == 403
+
+
+async def test_mcp_no_key_serves_local_tools_and_local_pages() -> None:
+    gated = gate(_inner_app(), "/mcp")
+    # An MCP client, and a browser tool on another loopback port (an inspector).
+    assert (await _get(gated, "/mcp", {"Host": "localhost:7338"})).text == "served"
+    local_page = {"Origin": "http://localhost:6274"}
+    assert (await _get(gated, "/mcp", local_page, method="POST")).text == "served"
+
+
+def test_mcp_http_transports_keep_the_socket_peer(monkeypatch) -> None:
+    """The keyless gate decides from the peer, so uvicorn must not rewrite it."""
+    import asyncio
+
+    import uvicorn
+
+    from repowise.server.mcp_server._server import mcp
+
+    configs: list = []
+
+    class _Server:
+        def __init__(self, config) -> None:
+            configs.append(config)
+
+        async def serve(self) -> None:
+            return None
+
+    monkeypatch.setattr(uvicorn, "Server", _Server)
+    asyncio.run(mcp.run_streamable_http_async())
+    asyncio.run(mcp.run_sse_async())
+    assert [c.proxy_headers for c in configs] == [False, False]
+    assert all(isinstance(c.app, _http_auth.BearerGate) for c in configs)
+
+
 async def test_mcp_key_serves_other_machines_with_the_bearer(shared_key) -> None:
     gated = gate(_inner_app(), "/mcp")
     assert (await _get(gated, "/mcp", peer="203.0.113.7")).status_code == 401

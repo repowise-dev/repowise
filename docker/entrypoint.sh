@@ -5,11 +5,13 @@ set -e
 # thing standing between the API and the network is the port publishing.
 # The web UI relays every request to the API over loopback, so a keyless UI
 # reachable from outside would make every caller look local: keep it inside.
+# "Unset" as the server reads it: an empty REPOWISE_API_KEY still counts as set.
 UI_HOST="0.0.0.0"
-if [ -z "${REPOWISE_API_KEY}" ]; then
+if [ -z "${REPOWISE_API_KEY+set}" ]; then
   UI_HOST="127.0.0.1"
-  echo "WARNING: REPOWISE_API_KEY is not set. Requests from outside the container" \
-       "will be refused, and the web UI listens inside it only. Set REPOWISE_API_KEY."
+  echo "WARNING: REPOWISE_API_KEY is not set, so the web UI and API answer only" \
+       "inside this container and a published port 3000 will not connect." \
+       "Set REPOWISE_API_KEY (see docker/README.md)."
 fi
 
 # Start the FastAPI backend

@@ -151,6 +151,22 @@ def _metadata_doc(scope: Scope, resource_path: str) -> dict:
     return protected_resource_metadata(origin + prefix + resource_path, servers)
 
 
+def _keyless_allows(conn: HTTPConnection) -> bool:
+    """Whether a server with no credential serves this request.
+
+    The peer must be loopback, as on the REST API. ``Host`` (and
+    ``X-Forwarded-Host``) must not be a name DNS could rebind, and a browser
+    ``Origin`` must be on loopback (any port, as the SDK's own loopback
+    allowlist), since a wildcard bind turns the SDK's rebinding check off.
+    """
+    from repowise.server.deps import _hosts_not_rebindable, _loopback_port, client_is_local
+
+    if not client_is_local(conn) or not _hosts_not_rebindable(conn.headers):
+        return False
+    origin = conn.headers.get("origin")
+    return origin is None or _loopback_port(origin) is not None
+
+
 class BearerGate:
     """ASGI wrapper: serves the metadata document, rejects missing or invalid
     bearers with 401, and hands the principal to the MCP app.
@@ -171,15 +187,13 @@ class BearerGate:
             await self.app(scope, receive, send)
             return
         if not get_authenticator().configured():
-            from repowise.server.deps import client_is_local
-
-            if client_is_local(HTTPConnection(scope)):
+            if _keyless_allows(HTTPConnection(scope)):
                 await self.app(scope, receive, send)
                 return
             body = {
                 "error": "forbidden",
                 "error_description": "This server has no API key, so it answers only "
-                "this machine. Set REPOWISE_API_KEY or bind to 127.0.0.1.",
+                "local tools on this machine. Set REPOWISE_API_KEY to serve others.",
             }
             await _send_json(send, 403, body, [])
             return

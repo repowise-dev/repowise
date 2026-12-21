@@ -777,6 +777,27 @@ class _RepowiseMCP(FastMCP):
 
         return gate(super().sse_app(mount_path), self.settings.sse_path)
 
+    async def run_sse_async(self, mount_path: str | None = None) -> None:  # type: ignore[override]
+        await self._serve_http(self.sse_app(mount_path))
+
+    async def run_streamable_http_async(self) -> None:  # type: ignore[override]
+        await self._serve_http(self.streamable_http_app())
+
+    async def _serve_http(self, app: Any) -> None:
+        """The SDK's uvicorn run, with proxy headers off: the keyless gate
+        decides from the socket peer (``deps.client_is_local``), and uvicorn's
+        default rewrites a loopback peer from ``X-Forwarded-For``."""
+        import uvicorn
+
+        config = uvicorn.Config(
+            app,
+            host=self.settings.host,
+            port=self.settings.port,
+            log_level=self.settings.log_level.lower(),
+            proxy_headers=False,
+        )
+        await uvicorn.Server(config).serve()
+
     def _request_principal(self) -> Any:
         try:
             request = self._mcp_server.request_context.request

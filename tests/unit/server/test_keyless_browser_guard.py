@@ -74,6 +74,11 @@ def _ui_port(monkeypatch: pytest.MonkeyPatch) -> None:
         ("PATCH", {"Host": "rebound.example:7337"}),
         # A malformed Host is not a loopback one.
         ("GET", {"Host": "localhost:notaport"}),
+        # Names a resolver may send to loopback are still names: refused.
+        ("GET", {"Host": "localhost.:7337"}),
+        ("GET", {"Host": "app.localhost:7337"}),
+        # A comma list is not one host.
+        ("GET", {"X-Forwarded-Host": "localhost:3000, rebound.example:3000"}),
     ],
 )
 async def test_other_pages_are_refused(method: str, headers: dict[str, str]) -> None:
@@ -101,6 +106,8 @@ async def test_other_pages_are_refused(method: str, headers: dict[str, str]) -> 
         ("GET", {"Host": "localhost:7337"}),
         ("GET", {"Host": "[::1]:7337"}),
         ("GET", {"Host": "0.0.0.0:7337"}),
+        ("GET", {"Host": "LOCALHOST:7337"}),
+        ("GET", {"Host": "[::ffff:127.0.0.1]:7337"}),
         # The UI's server-rendered reads for a reader on loopback.
         ("GET", {"Host": "localhost:7337", "X-Forwarded-Host": "localhost:3000"}),
         ("GET", {"Host": "localhost:7337", "X-Forwarded-Host": "127.0.0.1:3000"}),
@@ -135,3 +142,30 @@ def test_create_app_puts_the_guard_outside_cors(monkeypatch) -> None:
     classes = [m.cls for m in create_app().user_middleware]
     assert classes[0] is _KeylessBrowserGuard
     assert classes.index(_KeylessBrowserGuard) < classes.index(CORSMiddleware)
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_host_is_refused() -> None:
+    """HTTP/1.1 always names a Host; one that names none cannot be vouched for."""
+    sent: list[dict] = []
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/repos",
+        "raw_path": b"/api/repos",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 7337),
+        "scheme": "http",
+        "root_path": "",
+    }
+    await _guarded_app()(scope, receive, send)
+    assert sent[0]["status"] == 403
