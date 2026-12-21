@@ -428,3 +428,26 @@ def test_brief_prints_themes_shape_and_what_might_break():
     lines = brief_lines(out)
     assert "     pr-7  feat: ranges" in lines
     assert "     Nothing measured changes a public interface." in lines
+    assert not any("structure of" in line for line in lines)
+
+
+def test_brief_says_when_the_structure_is_not_read():
+    from repowise.cli.commands.changes_cmd import brief_lines
+
+    out = {
+        "window": {"kind": "7d", "since": "2026-03-03T00:00:00+00:00", "until": "2026-03-10T00:00:00+00:00",
+                   "changes": 40, "production_changes": 38, "components_touched": 3},
+        "depth": "plain",
+        "themes": [],
+        "might_break": [],
+        "shape": {"files": {"added": 0, "removed": 0, "renamed": 0}, "files_added": [],
+                  "dependencies": [], "links": [], "links_total": 0},
+        "other_changes": 0,
+        "coverage": {"changes": 40, "structure_read": 0, "structure_pending": 34,
+                     "structure_failed": 2, "summaries": 0},
+    }
+    lines = brief_lines(out)
+    assert lines[-2:] == [
+        "The structure of 34 larger change(s) is not read yet, so these counts may grow.",
+        "The structure of 2 change(s) could not be read, so its facts are unknown.",
+    ]

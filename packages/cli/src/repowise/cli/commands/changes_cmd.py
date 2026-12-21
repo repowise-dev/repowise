@@ -521,6 +521,25 @@ def brief_lines(out: dict) -> list[str]:
     lines += _break_lines(out["might_break"])
     if out["other_changes"]:
         lines.append(f"{out['other_changes']} other change(s).")
+    return lines + _coverage_lines(out.get("coverage") or {})
+
+
+def _coverage_lines(coverage: dict) -> list[str]:
+    """What the shape and break lines above did not read yet, as the web briefing says it.
+
+    Without these a window whose structure is still to read prints "0 file(s)
+    added" and "Nothing measured changes a public interface" as if measured.
+    """
+    lines = []
+    if pending := coverage.get("structure_pending"):
+        lines.append(
+            f"The structure of {pending} larger change(s) is not read yet, "
+            "so these counts may grow."
+        )
+    if failed := coverage.get("structure_failed"):
+        lines.append(
+            f"The structure of {failed} change(s) could not be read, so its facts are unknown."
+        )
     return lines
 
 
