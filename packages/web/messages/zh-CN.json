@@ -2538,7 +2538,11 @@
     "identity": {
       "lines": "{lines} 行代码",
       "synced": "{when}同步",
-      "localOnly": "仅本地"
+      "localOnly": "仅本地",
+      "indexedCommit": "构建此索引所用的提交",
+      "current": "与 HEAD 一致",
+      "behindLabel": "落后于 HEAD",
+      "behind": "索引位于 {indexed}，而当前检出位于 {live}，因此下方数据早于最新的提交。"
     },
     "ago": {
       "now": "刚刚",
@@ -2692,7 +2696,13 @@
       "inferred": "（推断）",
       "openRow": "打开：{title}",
       "moreFor": "{title} 的更多操作",
-      "empty": "本周没有需要处理的事项。"
+      "emptyComplete": "没有发现需要优先修复的问题。Repowise 在此索引上运行了 {checks, number} 项检查。",
+      "emptyPartial": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。未检查：{missing}。",
+      "emptySetup": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。完成 {steps, number} 个设置步骤后，Repowise 可以检查更多内容。",
+      "openSetup": "打开设置",
+      "emptyUnchecked": "Repowise 尚未在此索引上运行检查。",
+      "unavailable": "无法加载建议。",
+      "retry": "重试"
     },
     "nextStep": {
       "next": "下一步",
@@ -2704,8 +2714,8 @@
       "agentWaitingTitle": "向你的代理询问这个仓库",
       "agentWaitingBody": "你的代理已连接，但尚未调用此索引。重启它以加载 repowise 工具，然后向它询问这个仓库。",
       "agentWaitingAction": "代理设置",
-      "syncTitle": "让此索引保持最新",
-      "syncBody": "安装同步钩子，让索引、这些数字和最近 7 天的变化在每次提交后更新。",
+      "syncTitle": "开启自动同步",
+      "syncBody": "自动同步未开启，因此索引只在手动同步时更新。同步钩子会在每次提交后更新索引、这些数字和最近 7 天的变化。",
       "syncAction": "开启同步",
       "progress": "已完成 {done}/{total} 项设置步骤"
     },

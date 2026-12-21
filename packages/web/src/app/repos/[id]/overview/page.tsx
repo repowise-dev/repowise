@@ -15,17 +15,17 @@ import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
 import { AskAnythingRow } from "@/components/overview/ask-anything-row";
-import { NextActionsPanel } from "@/components/overview/next-actions-panel";
+import { NextActionsPanel, NextActionsUnavailable } from "@/components/overview/next-actions-panel";
+import { Callout } from "@repowise-dev/ui/shared/callout";
 import { SinceYouLooked } from "@/components/overview/since-you-looked";
 import { PublishOverviewSection } from "@/components/hosted/publish";
 import { WelcomeMoment } from "@/components/welcome/welcome-moment";
 import { welcomeFigures } from "@/lib/welcome-moment";
 import { overviewBodyCopy, overviewRelativeTime } from "./overview-copy";
 import {
+  indexFreshness,
   OverviewBody,
-  OverviewSection,
   RepoIdentityHeader,
-
   remoteWebUrl,
   weekStart,
   type OverviewRoutes,
@@ -38,7 +38,12 @@ export const metadata: Metadata = { title: "Overview" };
 
 interface Props {
   params: Promise<{ id: string }>;
+  /** A deep link into "Do next": `?horizon=quarter&actions=all#do-next`. */
+  searchParams?: Promise<{ horizon?: string | string[]; actions?: string | string[] }>;
 }
+
+/** Marks an actions read that failed, as distinct from a server without actions. */
+const FAILED = "failed" as const;
 
 async function safeFetch<T>(fn: () => Promise<T>): Promise<T | null> {
   try {
@@ -70,7 +75,15 @@ function identityMeta(
   const primaryLanguage = summary.languages[0]?.language;
   if (primaryLanguage) meta.push({ label: primaryLanguage, dot: true });
   meta.push({ label: summary.repo.default_branch, mono: true });
-  if (summary.repo.head_commit) meta.push({ label: summary.repo.head_commit.slice(0, 7), mono: true });
+  if (summary.repo.head_commit) {
+    meta.push({
+      label: summary.repo.head_commit.slice(0, 7),
+      mono: true,
+      title: t("identity.indexedCommit"),
+    });
+  }
+  // Quiet in the normal state; a behind index gets the notice under the header instead.
+  if (indexFreshness(summary.repo) === "current") meta.push({ label: t("identity.current") });
   if (totalNloc != null) {
     meta.push({ label: t("identity.lines", { lines: formatLOC(totalNloc) }), mono: true });
   }
@@ -93,8 +106,13 @@ function identityMeta(
  * hosted so a new signal lands on both surfaces at once instead of being added
  * twice and drifting.
  */
-export default async function OverviewPage({ params }: Props) {
+export default async function OverviewPage({ params, searchParams }: Props) {
   const { id } = await params;
+  const query = (await searchParams) ?? {};
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  const horizonParam = one(query.horizon);
+  const deepHorizon = horizonParam === "week" || horizonParam === "quarter" ? horizonParam : undefined;
+  const deepExpanded = one(query.actions) === "all";
 
   // Every fetch the page needs, in one wave, on the server. Nothing below
   // renders client-side: this is a static read, so a hydration boundary would
@@ -109,7 +127,11 @@ export default async function OverviewPage({ params }: Props) {
       throw err;
     }),
     safeFetch(() => getProviders()),
-    safeFetch(() => getActions(id)),
+    // A 404 is a server that predates actions (the attention areas stand in);
+    // any other failure is said as such, never shown as an empty list.
+    getActions(id).catch((err: unknown) =>
+      err instanceof ApiClientError && err.status === 404 ? null : FAILED,
+    ),
     // The change line's findings: the Commits page's summary for
     // its "week" window, the same window the line's health trend reads.
     safeFetch(() => getCommitHealthSummary(id, { since })),
@@ -141,25 +163,36 @@ export default async function OverviewPage({ params }: Props) {
       ? { input: active.input_cost_per_1k, output: active.output_cost_per_1k }
       : null;
 
+  const quickActions = isFresh ? null : (
+    <QuickActionsWrapper
+      variant="header"
+      repoId={id}
+      repoName={repo.name}
+      pageCount={sync.page_count || stats.file_count}
+      modelName={providers?.active.model ?? sync.last_sync_model ?? ""}
+      costPer1k={costPer1k}
+      lastSyncAt={sync.last_sync_at}
+      lastResyncAt={sync.last_resync_at}
+    />
+  );
+  // Behind HEAD: the warning leads, with Sync beside it rather than across the header.
+  const behind = !isFresh && indexFreshness(repo) === "behind";
   const header = (
     <RepoIdentityHeader
       name={repo.name}
       owner={repo.owner}
       remoteUrl={repo.remote_url}
       meta={isFresh ? [] : meta}
-      actions={
-        isFresh ? null : (
-          <QuickActionsWrapper
-            variant="header"
-            repoId={id}
-            repoName={repo.name}
-            pageCount={sync.page_count || stats.file_count}
-            modelName={providers?.active.model ?? sync.last_sync_model ?? ""}
-            costPer1k={costPer1k}
-            lastSyncAt={sync.last_sync_at}
-            lastResyncAt={sync.last_resync_at}
-          />
-        )
+      actions={behind ? null : quickActions}
+      notice={
+        behind ? (
+          <Callout tone="warning" label={tOverview("identity.behindLabel")} action={quickActions}>
+            {tOverview("identity.behind", {
+              indexed: (repo.head_commit ?? "").slice(0, 7),
+              live: (repo.live_head ?? "").slice(0, 7),
+            })}
+          </Callout>
+        ) : null
       }
     />
   );
@@ -181,7 +214,8 @@ export default async function OverviewPage({ params }: Props) {
   // builds Setup's list from the same actions view), so the docs step is read
   // here. Waiting on /setup instead held the whole page on its CLI probe, which
   // takes tens of seconds whenever its cache has expired.
-  const docsStepOpen = (actions?.horizons.week?.actions ?? []).some(
+  const view = actions === FAILED ? null : actions;
+  const docsStepOpen = (view?.horizons.week?.actions ?? []).some(
     (a) => a.tier === "improve_signal" && a.rule === "docs_model_ready",
   );
 
@@ -238,9 +272,12 @@ export default async function OverviewPage({ params }: Props) {
         beforeExplore: <PublishOverviewSection repoId={id} />,
         // A server that predates actions returns 404; the page then keeps the
         // attention areas in their old place rather than showing an empty list.
-        actions: actions ? (
-          <NextActionsPanel repoId={id} data={actions} />
-        ) : undefined,
+        actions:
+          actions === FAILED ? (
+            <NextActionsUnavailable />
+          ) : actions ? (
+            <NextActionsPanel repoId={id} data={actions} horizon={deepHorizon} expanded={deepExpanded} />
+          ) : undefined,
       }}
     />
   );

@@ -204,7 +204,7 @@ export function WorkspaceNextActions({
       defaultOpen={false}
       // Folded-only: once open, the status line and the first row say the same.
       hint={
-        <span className="[overflow-wrap:anywhere] group-open/section:hidden">
+        <span className="[overflow-wrap:anywhere] group-data-[open=true]/section:hidden">
           {total > 0 ? (
             <>
               {c.hintWork(total, horizon)}

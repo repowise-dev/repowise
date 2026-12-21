@@ -7,6 +7,11 @@ import {
   actionsCoverage,
 } from "../../src/workspace/workspace-next-actions.js";
 
+/** The section starts folded; open it to read its rows. */
+function openSection() {
+  fireEvent.click(within(screen.getByRole("heading", { level: 2 })).getByRole("button"));
+}
+
 function action(id: string, title: string, tier: NextAction["tier"] = "plan"): NextAction {
   return {
     id,
@@ -90,6 +95,7 @@ describe("WorkspaceNextActions", () => {
         contractsHref="/workspace/contracts"
       />,
     );
+    openSection();
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(headings).toEqual(["Across repositories", "frontend", "backend"]);
     // The full list opens on the time frame shown here.
@@ -112,6 +118,7 @@ describe("WorkspaceNextActions", () => {
         loadPrompt={loadPrompt}
       />,
     );
+    openSection();
     fireEvent.click(screen.getByRole("listitem", { name: /Open Clean up/ }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Prompt from core")).toBeInTheDocument();
@@ -129,6 +136,7 @@ describe("WorkspaceNextActions", () => {
         loadPrompt={loadPrompt}
       />,
     );
+    openSection();
     fireEvent.click(screen.getByRole("button", { name: /Copy prompt: Clean up/ }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Row prompt")).toBeInTheDocument();
@@ -143,10 +151,10 @@ describe("WorkspaceNextActions", () => {
         contractsHref="/workspace/contracts"
       />,
     );
-    const details = container.querySelector("details");
-    expect(details).not.toBeNull();
-    expect(details).not.toHaveAttribute("open");
-    const summary = container.querySelector("summary")!;
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(within(heading).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    // The count and the lead item sit beside the heading, outside its name.
+    const summary = heading.parentElement!;
     expect(summary).toHaveTextContent("Do next");
     // Cross-repo work leads the open list, so it leads the folded heading too.
     expect(summary).toHaveTextContent(
@@ -163,7 +171,7 @@ describe("WorkspaceNextActions", () => {
         contractsHref="/workspace/contracts"
       />,
     );
-    expect(container.querySelector("summary")).toHaveTextContent(
+    expect(screen.getByRole("heading", { level: 2 }).parentElement).toHaveTextContent(
       "4 things this week · top: Clean up app.tsx in frontend",
     );
   });
@@ -186,17 +194,17 @@ describe("WorkspaceNextActions", () => {
     );
 
   it("says nothing stands out only when every repository was checked", () => {
-    const { container } = render_({
+    render_({
       repos: [quiet("backend", "b1"), quiet("frontend", "f1")],
       cross_repo: [],
     });
-    expect(container.querySelector("summary")).toHaveTextContent("Nothing stands out this quarter");
+    expect(screen.getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("Nothing stands out this quarter");
     expect(screen.getByText("Nothing stands out this quarter in 2 repositories.")).toBeInTheDocument();
   });
 
   it("scopes a clean result to the repositories checked when one was not", () => {
-    const { container } = render_({ repos: [quiet("backend", "b1"), data.repos[2]!], cross_repo: [] });
-    const summary = container.querySelector("summary")!;
+    render_({ repos: [quiet("backend", "b1"), data.repos[2]!], cross_repo: [] });
+    const summary = screen.getByRole("heading", { level: 2 }).parentElement!;
     expect(summary).toHaveTextContent("1 of 2 repositories checked");
     expect(summary).not.toHaveTextContent("Nothing stands out");
     expect(
@@ -206,8 +214,8 @@ describe("WorkspaceNextActions", () => {
   });
 
   it("makes no claim about the code when no repository could be checked", () => {
-    const { container } = render_({ repos: [data.repos[2]!], cross_repo: [] });
-    expect(container.querySelector("summary")).toHaveTextContent("No repository checked");
+    render_({ repos: [data.repos[2]!], cross_repo: [] });
+    expect(screen.getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("No repository checked");
     expect(screen.queryByText(/Nothing stands out/)).toBeNull();
     expect(screen.queryByText(/why nothing came up/)).toBeNull();
   });
@@ -227,6 +235,7 @@ describe("the link to a repository's full list", () => {
         contractsHref="/workspace/contracts"
       />,
     );
+    openSection();
     expect(screen.queryByText(/All 265/)).toBeNull();
     expect(screen.getByRole("link", { name: "Open Do next in backend" })).toBeInTheDocument();
   });

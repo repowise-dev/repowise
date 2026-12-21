@@ -2725,7 +2725,11 @@
     "identity": {
       "lines": "{lines} lines of code",
       "synced": "synced {when}",
-      "localOnly": "local only"
+      "localOnly": "local only",
+      "indexedCommit": "The commit this index was built from",
+      "current": "matches HEAD",
+      "behindLabel": "Behind HEAD",
+      "behind": "The index is at {indexed} and this checkout is at {live}, so the figures below predate the newest commits."
     },
     "ago": {
       "now": "just now",
@@ -2879,7 +2883,13 @@
       "inferred": "(inferred)",
       "openRow": "Open {title}",
       "moreFor": "More for {title}",
-      "empty": "Nothing to do this week."
+      "emptyComplete": "No priority fixes found. Repowise ran {checks, plural, one {# check} other {# checks}} over this index.",
+      "emptyPartial": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. Not checked: {missing}.",
+      "emptySetup": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. {steps, plural, one {# setup step} other {# setup steps}} would let Repowise check more.",
+      "openSetup": "Open setup",
+      "emptyUnchecked": "Repowise has not run its checks over this index yet.",
+      "unavailable": "Recommendations could not be loaded.",
+      "retry": "Retry"
     },
     "nextStep": {
       "next": "Next",
@@ -2891,8 +2901,8 @@
       "agentWaitingTitle": "Ask your agent about this repo",
       "agentWaitingBody": "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
       "agentWaitingAction": "Agent setup",
-      "syncTitle": "Keep this index current",
-      "syncBody": "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
+      "syncTitle": "Turn on automatic sync",
+      "syncBody": "Automatic sync is off, so the index only moves when you sync by hand. The sync hook updates it, these figures and the last 7 days after every commit.",
       "syncAction": "Turn on sync",
       "progress": "{done} of {total} setup steps done"
     },
