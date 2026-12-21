@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.65.0] - 2026-12-21
 
-repowise 0.65 tells you what changed since you last looked. The Overview leads with the components a change touched, what might break and a plain-words summary of each change, and the knowledge graph lights the same components. Fix first is one queue of what is due now on every surface, and `repowise decision discover` hands your agent one prompt to record the rules your busiest code already follows.
+repowise 0.65 tells you what changed since you last looked. The Overview opens on your current change and Do next, then a short briefing: the components a change touched, what might break with how sure that is and how much was checked, and a plain-words summary of each change, with the full read in a side sheet. The knowledge graph lights the same components. Fix first is one queue of what is due now on every surface, and `repowise decision discover` hands your agent one prompt to record the rules your busiest code already follows.
 
 repowise now runs fully air-gapped. `REPOWISE_OFFLINE=1` blocks every network call repowise makes on its own, `repowise offline bundle` stages what an offline machine needs in one folder, the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars install with the package, and embeddings run through litellm on Bedrock, Azure OpenAI, Vertex or your own gateway. Quality gates post to Azure DevOps and Bitbucket pull requests, with templates for Azure Pipelines, Bitbucket Pipelines and Jenkins.
 
@@ -20,7 +20,7 @@ Java, C#, COBOL and Apex code reads sharper. Dead code knows what JVM, .NET and 
 
 ### Highlights
 
-- **What changed since you looked** · The Overview leads with the components a change touched, what might break and a plain-words summary, since your last visit or over 7 or 30 days, and the knowledge graph lights them. → /repos/:id/overview
+- **What changed since you looked** · A short briefing since your last visit or over 7 or 30 days: the components touched, what might break with how sure it is and how much was checked, and the full read in a side sheet. → /repos/:id/overview
 - **Fix first as a queue** · What is due now is one queue on every surface, later items wait in a backlog apart, and each finding is sized from the lines its fix touches. → /repos/:id/code-health
 - **Decisions your agent can find** · `repowise decision discover` lists the records with real evidence first and gives your agent one prompt to record the rules your busiest code follows. → /repos/:id/decisions
 - **Runs fully air-gapped** · `REPOWISE_OFFLINE=1` blocks every call repowise makes on its own, `repowise offline bundle` stages grammars, model, web UI and wheels, and embeddings run through litellm on Bedrock, Azure OpenAI or Vertex.
@@ -42,9 +42,12 @@ Thank you to everyone who built this release with us.
 
 #### What changed since you looked
 
-- **The Overview shows what changed since you looked** (#7656). The top components a window touched and their changes, what might break, the shape of the code and the model's prose once written, with a since last visit, 7 or 30 days picker and a Plain or Technical toggle. It takes the place of the seven-day line for a returning reader, and the marker is kept per repository in the browser.
+- **The Overview shows what changed since you looked** (#7656, #7804). A short version opens first, then one row per part of the briefing (what is different now, the shape of the code, what might break) with its count, and the full briefing reads in a side sheet whose place is kept in the URL. Pick since last visit, 7 or 30 days, Plain or Technical. A change reads as a quiet `#12` or `!12` link to its change page, as its code host writes it, and an unknown reference is left out rather than guessed. Each component opens its wiki page. The health score and its weekly move lead the briefing's numbers line, and the Ask row offers questions about the week when a model, a local model or a signed-in agent CLI is set up. The marker is kept per repository in the browser.
+- **What might break is measured, and says how sure it is** (#7803, #7813, #7801). Each row names `Class.method`, links to the interface on the change page and reads measured or not confirmed, and a coverage line says how many production changes were checked for interface breaks. A method moved to a base class, a name an alias or re-export keeps, a property that became an attribute, private or Go `internal/` code and the members of a removed class are not breaks. A move, an unknown signature effect, a framework-registered handler and a symbol an earlier change in the same window added read uncertain, and only measured breaks lift a component in the ranking. "Nothing breaks" is said only when every change was checked.
+- **Windows that keep their word** (#7802). Since last visit remembers the changes you saw by identity, so a change merged in the same second as one you saw, indexed later, backdated or brought in by a release branch shows on the next visit. A force-push or a fresh index says history was reset, a change split out of an unnamed merge is dated when the merge reached the main line, and a window's ranking stays put.
+- **The prose keeps to what was measured** (#7801). Its "Might break" names exactly the measured breaks, plain briefings lead with numbers, and an empty, cut-off or sectionless reply is rejected while the measured briefing stays. A failed briefing reads `failed` while it waits to retry, and links the model writes render as text, except links to change pages.
 - **The knowledge graph lights what changed** (#7667). A "Since you looked" switch lights the window's top components (at most 7, never half the touched ones) and keeps the rest faint. A lit card's sheet shows its changes and what might break there, and the Overview's component links open it.
-- **`repowise changes brief`** (#7654). The CLI, `GET /changes/briefing` and `get_overview(include=["changes"]).briefing` say what changed in a window: components ranked against each other on production lines, structure and public API breaks, and the repo model's prose (plain or technical) when one is configured.
+- **`repowise changes brief`** (#7654, #7801, #7802, #7811). The CLI, `GET /changes/briefing` and `get_overview(include=["changes"]).briefing` say what changed in a window: components ranked against each other on production lines, structure and public API breaks, and the repo model's prose (plain or technical) when one is configured. The response carries code host references, interface-check coverage, a `certainty` and `qualified` name per might-break row, and `window.cursor`, `window.history_reset` and `window.history_from`, and a request takes `after`. `get_overview(include=["changes"])` returns the facts without prose and waits 5 seconds, and the CLI says an uncertain row "possibly changed".
 - **Change Records lead with the shape of the change** (#7604). Every checklist opens with files added, removed or renamed, dependencies declared or dropped, new links between components and public API removed or changed, and the change page links each touched component on the knowledge graph.
 - **A plain-words summary of each change** (#7615). With a configured model, each change gets a headline, before and after, how, structure and what to keep in mind, written in the background after updates and kept per head commit. `changes.summaries: false` turns it off.
 
@@ -138,6 +141,7 @@ Thank you to everyone who built this release with us.
 
 ### Changed
 
+- **The Overview pages read in the order you act** (#7808, #7809). The repository Overview opens with whether its index matches HEAD and the current change ("5 uncommitted files · Working tree", or the branch), then the snapshot, Do next, Since you looked, the Ask row and All findings by area. Snapshot figures name their unit (Hotspot health / 10, Security findings, Line coverage, Single-author files) and each whole figure is its link. The workspace overview opens as triage: one status line, what needs attention, Do next open on three rows with their prompts, then the repositories as aligned columns of health, hotspot files, docs freshness and indexed commit. In a workspace the sidebar's home is Workspace overview and Setup names its scope. Do next's time frames read 7 days and 90 days on the repository Overview.
 - **MCP replies name a range to read** (#7711). `get_answer` `next_actions`, continuation and withheld-body hints, `more_definitions`, skeleton folds, `get_health` next steps and the agent skills point at `path:start-end`, and `get_symbol` stays for explicit ids. A default `get_context` skeleton of a file with more than 20 symbols shows the top 20 signatures by PageRank and says how many it left out, and `include=["skeleton+"]` keeps every line outside function bodies.
 - **Copied, generated, build and test-helper code reads by what it is** (#7499). Folders a README calls a copy, libraries under `libs/` or `external/` carrying someone else's license, documentation build modules, WSDL-imported Apex, unminified bundles, the repository's own Gradle plugin builds, anonymous Apex scripts and shared JVM or Robot Framework test helpers stay out of production health, Fix first and dead code. Scripts under `wwwroot/Scripts/` read as production.
 - **Fix first leads with tangled code** (#7567, #7568). A function whose nesting stays under 4 and whose cognitive complexity is at most 1.15 times its CCN waits in `later` with the reason "flat", whatever its size, and `later` items rank by the size of their problem.
@@ -150,7 +154,7 @@ Thank you to everyone who built this release with us.
 - `mcp_server.ports` exports `without_arguments` for hosts that run tools with no checkout (#7375).
 - A workspace call made through a setting that holds an address with a base path (`http://orders:8080/orders-api`) links to the route under that path (#7739).
 - A Node call on a `module.exports` settings member that reads `process.env.X` resolves through `X`, not the member name (#7731).
-- Internal: providers share one litellm import and one gateway URL lookup (#7469), one silo threshold constant (#6800), a cheaper thin-wrapper sink gate (#7566), and reusable ranking, naming and anchor seams in core (#7755).
+- Internal: providers share one litellm import and one gateway URL lookup (#7469), one silo threshold constant (#6800), a cheaper thin-wrapper sink gate (#7566), reusable ranking, naming and anchor seams in core (#7755), and a window briefing other callers can build, store and render as plain text without a checkout (#7811).
 
 ### Fixed
 
@@ -165,6 +169,7 @@ Thank you to everyone who built this release with us.
 - `init`, the repo report, `repowise health`, `get_health`, the Fix first card and `repowise next` quote the same hotspot, due and safe-to-remove counts (#7669).
 - Fix first names a function the walk could not name by its place ("the function at SlotEntry.ts:169"), and the Refactoring All tab and empty list count what is left correctly (#7709).
 - The Problems tile on the savings view says it counts health findings and high-risk files (#7715).
+- **The Overview pages tell their states apart** (#7806, #7807). A workspace that fails to load says so with Retry instead of suggesting `repowise init`, an unknown repository says not found and a failed read keeps its URL, and both Overviews say when an index is behind HEAD with Sync beside it. A member with no index or a missing directory says what to do, a failed recommendations read says so with Retry, and Do next says nothing stands out only when every check ran, naming what was not checked. Folded sections keep their headings for screen readers, and find-in-page opens them.
 - Graph views keep drawing when a colour or edge-type update lands while a refresh is pending (#7749).
 - Mermaid diagrams hold their drawn size while they render, and docs views have exactly one h1, in the web UI and VS Code (#7707).
 - A docs page's version history names its repository, so repository-limited sign-ins and workspace servers load it (#7602).
@@ -212,6 +217,8 @@ Thank you to everyone who built this release with us.
 - The embedding truncation warning shows only for embedders that truncate (#7451), `config set` warns when Git Bash rewrote a path (#7414), an undecodable existing hook is reported cleanly (#7468), `distill` runs multi-token hook commands through Git Bash on Windows (#7557), and parser warnings such as `parser.symbol_bloat` show in the `init` log (#4497).
 - `save_repo_config` keeps the file's mode and the umask (#7382), and the providers plan route bounds its call count and reuses a finished count (#5664).
 - The GitHub App install link `repowise publish` prints for a private repo opens the repowise-dev app's install page (#7529).
+- `repowise update` on a model-written wiki writes document sections, so Markdown added after `init`, an index built before sections existed and files a newly installed document extractor claims become searchable by section (#7779).
+- `repowise update` patches the graph again on repos with framework routes (Next.js pages and the like), so the graph snapshot is saved and an update no longer rebuilds the graph in full (#7769).
 - A failed `repowise reindex` to a new embedding model keeps the working vectors and the old config, and switches only once the first batch commits (#7677).
 - `repowise update` refreshes package versions when only `gradle.properties` or `Directory.Build.props` changed (#7685).
 - `repowise events --since` and the events API honour a UTC offset in the cutoff, and an oversized relative window is a usage error (#7745).
@@ -232,6 +239,8 @@ Thank you to everyone who built this release with us.
 - Python client names inside other receivers read as what they are, not HTTP calls (#7363).
 - T-SQL scripts split on `GO` batches, so CREATE statements after the first batch become symbols (#7639), and Bazel BUILD files with a quote in a `#` comment no longer merge neighbouring targets (#7748).
 - A Java class that extends or implements a type written with its package (`x.q.Api`) links to that type, not a same-named class in its own package (#7754).
+- A Java call on a method's result is typed by the return type as the method's own file reads it, so `make().tag("d")` reaches the `Item` that `make` returns, not a same-named type the caller sees (#7810).
+- A Java type's annotations, supertypes and record components are recorded at the type, not at a generated member such as a record's canonical constructor or a Lombok getter (#7815).
 - A TS/JS barrel's `export { x } from` clause wins over an `export *` of the same name, so calls resolve to the right file (#7727).
 
 #### Dead code
@@ -289,6 +298,7 @@ Thank you to everyone who built this release with us.
 - The architecture map runs its hierarchical layout in a worker and loads the layout engine on demand, and the map holds still while it loads (#7371).
 - The public API of JavaScript and TypeScript files that re-export each other in a cycle is read once per file, and names in such a cycle are found (#7477).
 - Betweenness allocates state only for the nodes it reaches (#7387).
+- The workspace overview stores each member's Do next view on first read, so a later open reads it in about 15 ms instead of up to 1.3 s (#7784).
 
 ### Documentation
 
