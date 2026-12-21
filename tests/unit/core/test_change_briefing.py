@@ -268,6 +268,10 @@ def repo(tmp_path: Path) -> tuple[Path, str, str]:
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "chore: seed", when="2026-02-18T00:00:00Z")
     seed = _git(root, "rev-parse", "HEAD")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "test: a (#6)", when="2026-03-07T00:00:00Z")
     (root / "src" / "a.py").write_text("def a(x, y):\n    return x\n", encoding="utf-8")
     (root / "src" / "web.py").write_text("def w():\n    return 3\n", encoding="utf-8")
     _git(root, "add", ".")
@@ -323,7 +327,7 @@ async def seeded(tmp_path, repo):
         ),
         _row(
             "pr-6",
-            seed,
+            _git(root, "rev-parse", f"{head}^"),
             newest - timedelta(days=3),
             [{"path": "tests/test_a.py", "added": 9, "deleted": 0}],
         ),

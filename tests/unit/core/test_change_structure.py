@@ -622,9 +622,13 @@ def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
     assert st.api_added(inputs) == []
 
 
-def _commit(root: Path, files: dict[str, str], when: str, message: str) -> str:
-    _write(root, files)
-    _git(root, "add", ".")
+
+def _commit(root: Path, files: dict[str, str | None], when: str, message: str) -> str:
+    for rel, text in files.items():
+        if text is None:
+            (root / rel).unlink()
+    _write(root, {k: v for k, v in files.items() if v is not None})
+    _git(root, "add", "-A")
     # Author and committer at the same moment: the committer time is the main line's clock.
     env = {
         **os.environ,
@@ -646,6 +650,7 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     # a second small change adds `is_test_project_dir`, and a large change
     # removes both it and `old_api`. Only the large change is read (the
     # briefing reads the 30 largest), so the birth is in no read shape.
+    from datetime import UTC, datetime
     from types import SimpleNamespace
 
     from repowise.core.changes import ranking as rk
@@ -664,13 +669,11 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     _git(root, "config", "commit.gpgsign", "false")
     path = "src/lib/paths.py"
     base = "def is_test_path(p):\n    return 'test' in p\n\n\ndef old_api():\n    return 1\n"
-    _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
+    seed = _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
     edited = base + "\n\ndef other():\n    return 2\n"
-    _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
-    added = (
-        edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
-    )
-    _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
+    edit = _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
+    added = edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    add = _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
     removed = (
         "def is_test_path(p):\n    return _is_test_project_dir(p)\n\n\n"
         "def other():\n    return 2\n\n\n"
@@ -683,7 +686,12 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo_row = await upsert_repository(session, name="repo", local_path=str(root))
-            big = SimpleNamespace(change_id="pr-3", head_sha=head, identity_kind=None)
+            big = SimpleNamespace(
+                change_id="pr-3",
+                head_sha=head,
+                identity_kind=None,
+                merged_at=datetime(2026, 2, 3, tzinfo=UTC),
+            )
             facts = await change_structure(session, repo_row.id, root, big, history=True)
     finally:
         await engine.dispose()
@@ -693,21 +701,20 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     }
     jan1, feb2 = 1767225600, 1769990400
     assert facts.api_history == {
-        f"{path}::is_test_project_dir": [feb2],
-        f"{path}::old_api": [jan1],
+        f"{path}::is_test_project_dir": {"commit": add, "gained": feb2, "since": 0},
+        f"{path}::old_api": {"commit": seed, "gained": jan1, "since": 0},
     }
 
-    def change(cid: str, day: int):
-        from datetime import datetime
-
+    def change(cid: str, sha: str, day: int):
         return SimpleNamespace(
             change_id=cid,
+            head_sha=sha,
             merged_at=datetime(2026, 2, day),
             files_json=json.dumps([{"path": path}]),
             files_changed=1,
         )
 
-    window = [change("pr-3", 3), change("pr-2", 2), change("pr-1", 1)]
+    window = [change("pr-3", head, 3), change("pr-2", add, 2), change("pr-1", edit, 1)]
     marked = rk.mark_born({"pr-3": rk.shape_from_facts(facts)}, window)["pr-3"].api
     assert {(r["symbol"], r["certainty"]) for r in marked} == {
         ("is_test_project_dir", "uncertain"),  # the window's reader never had it
@@ -715,55 +722,86 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     }
 
 
-def _history_repo(tmp_path: Path, steps: list[dict[str, str]]) -> tuple[Path, str]:
+def _history_repo(tmp_path: Path, steps: list[dict[str, str | None]]) -> tuple[Path, list[str]]:
     root = tmp_path / "hist"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "commit.gpgsign", "false")
-    head = ""
-    for day, files in enumerate(steps, start=1):
-        head = _commit(root, files, f"2026-01-{day:02d}T00:00:00Z", f"step {day}")
-    return root, head
+    shas = [
+        _commit(root, files, f"2026-01-{day:02d}T00:00:00Z", f"step {day}")
+        for day, files in enumerate(steps, start=1)
+    ]
+    return root, shas
 
 
-def _measured(sid: str) -> dict:
-    path, *rest = sid.split("::")
-    return {"symbol_id": sid, "path": path, "symbol": rest[-1], "certainty": "measured"}
+def _history(root: Path, head: str, *sids: str, landed: int | None = None) -> dict:
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    pair = GitRevisionSource(str(root)).resolve(head)
+    when = int(_git(root, "log", "-1", "--format=%ct", head)) if landed is None else landed
+    rows = []
+    for sid in sids:
+        path, *rest = sid.split("::")
+        rows.append({"symbol_id": sid, "path": path, "symbol": rest[-1], "certainty": "measured"})
+    return st.api_history(str(root), pair, when, rows)
 
 
 def test_a_symbol_brought_in_from_elsewhere_has_no_history_that_says_born(tmp_path):
-    # Moved from a.py into b.py, or added to a class that inherits: the code
-    # (or the member) was reachable before, so its history says nothing.
-    root, head = _history_repo(
+    # Moved in from another file (one with a non-ASCII name, which git quotes
+    # unless asked not to), bound by a wildcard import before, or added to a
+    # class that inherited until just before: the reader may have had it.
+    root, shas = _history_repo(
         tmp_path,
         [
             {
-                "a.py": "def foo():\n    return 1\n",
-                "k.py": "class Base:\n    def run(self):\n        return 1\n\n\nclass K(Base):\n    pass\n",
+                "src/café.py": "def foo():\n    return 1\n",
+                "w.py": "from impl import *\n",
+                "k.py": "from base import Base\n\n\nclass K(Base):\n    pass\n",
             },
-            {"a.py": "X = 1\n", "b.py": "def foo():\n    return 1\n"},
-            {
-                "k.py": "class Base:\n    def run(self):\n        return 1\n\n\nclass K(Base):\n    def run(self):\n        return 2\n"
-            },
+            {"src/café.py": "X = 1\n", "b.py": "def foo():\n    return 1\n"},
+            {"w.py": "def bar():\n    return 1\n", "k.py": "class K:\n    pass\n"},
+            {"k.py": "class K:\n    def run(self):\n        return 2\n"},
             {"c.py": "def fresh():\n    return 3\n"},
+            {"e.py": "X = 0\n"},
         ],
     )
-    rows = [_measured(s) for s in ("b.py::foo", "k.py::K::run", "c.py::fresh")]
-    got = st.api_history(str(root), head, rows, {})
-    assert set(got) == {"c.py::fresh"}  # only the one made where it lives
-    # Git cannot read the base: nothing is known, nothing changes.
-    assert st.api_history(str(root), "0" * 40, rows, {}) == {}
+    got = _history(root, shas[-1], "b.py::foo", "w.py::bar", "k.py::K::run", "c.py::fresh")
+    # `run`'s file lacked it cleanly only from step 3 on (step 1 inherited).
+    assert set(got) == {"k.py::K::run", "c.py::fresh"}
+    assert got["c.py::fresh"] == {"commit": shas[4], "gained": 1767225600 + 4 * 86400, "since": 0}
+    assert got["k.py::K::run"]["since"] == 1767225600 + 2 * 86400
+    # A change whose head is not where it landed (split out of a merge) reads none.
+    assert _history(root, shas[-1], "c.py::fresh", landed=1) == {}
+
+
+def test_a_declaration_whose_name_was_already_in_the_file_still_reads_its_history(tmp_path):
+    # `# foo` then `def foo`: the name's count holds, so `git log -S` would
+    # skip the declaration's arrival. Here `foo` was declared, dropped, and
+    # declared again. The file lacked it from step 3 on, so a window whose
+    # oldest change is step 4 began without it; one whose oldest change is
+    # step 3 began on step 2's file, which had it (``since`` is not before).
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {"a.py": "# foo\n"},
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "X = 1\n"},
+            {"a.py": "def foo():\n    return 2\n"},
+            {"z.py": "Y = 2\n"},
+        ],
+    )
+    got = _history(root, shas[-1], "a.py::foo")["a.py::foo"]
+    assert got["commit"] == shas[3] and got["since"] == 1767225600 + 2 * 86400
 
 
 def test_a_shallow_clone_reads_no_birth_at_its_cut(tmp_path):
     # In a clone cut short, the oldest commit has no parent but is no first
     # commit: a symbol there since long before reads not known, never born.
-    root, _ = _history_repo(
+    root, shas = _history_repo(
         tmp_path,
         [{"a.py": "def old():\n    return 1\n"}, {"b.py": "X = 1\n"}, {"c.py": "Y = 2\n"}],
     )
+    assert _history(root, shas[-1], "a.py::old")["a.py::old"]["since"] == 0
     clone = tmp_path / "shallow"
-    _git(tmp_path, "clone", "-q", "--depth", "1", root.as_uri(), str(clone))
-    head = _git(clone, "rev-parse", "HEAD")
-    assert st.api_history(str(clone), head, [_measured("a.py::old")], {}) == {}
-    assert st.api_history(str(root), _git(root, "rev-parse", "HEAD"), [_measured("a.py::old")], {})
+    _git(tmp_path, "clone", "-q", "--depth", "2", root.as_uri(), str(clone))
+    assert _history(clone, shas[-1], "a.py::old") == {}

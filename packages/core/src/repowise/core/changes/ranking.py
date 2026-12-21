@@ -80,10 +80,11 @@ class Shape:
     #: Ids of public symbols the change brought into being; ``None`` for a
     #: shape kept before this was recorded (not known: nothing reads as born).
     api_added: list[str] | None = None
-    #: ``{symbol_id: times}`` the main line gained or lost a measured row's
-    #: symbol (:func:`~.structure.api_history`); ``None`` for a shape kept
-    #: before this was recorded, and a row left out is not known.
-    api_history: dict[str, list[int]] | None = None
+    #: ``{symbol_id: {"commit", "gained", "since"}}``: the main-line commit
+    #: that last gained a measured row's symbol (:func:`~.structure.api_history`);
+    #: ``None`` for a shape kept before this was recorded, and a row left out
+    #: is not known.
+    api_history: dict[str, dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -460,13 +461,15 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
     its later removal or change is no measured break for them. The row stays
     (a mark, never a hide). *rows* are the window's changes, newest first.
 
-    Two kinds of evidence, either enough:
+    Two kinds of evidence:
 
     * the row's own main-line history (``api_history``, read with the
-      change): the main line lacked the symbol at its path before the
-      window's oldest change. This holds whichever changes of the window
-      were read, so an addition by a small change outside the read set
-      still counts;
+      change): the commit that last gained the symbol at its path is one of
+      the window's own changes, and the file was checked to lack it from
+      before the window's oldest change. This holds whichever changes of the
+      window were read, so an addition by a small change outside the read set
+      still counts. A history whose gain came before the window's start also
+      overrules a birth read from ``api_added`` (the reader had it);
     * an earlier change of the window brought it into being (``api_added``),
       read from the window's changes as below.
 
@@ -488,7 +491,8 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
     a forwarding import, a path renamed away and re-created, a change split
     out of a merge alone), the reason a birth is a mark. The window's start
     is its oldest change's merge time: a window by cursor that holds a
-    backdated change starts earlier, so fewer rows read born.
+    backdated change starts earlier, and a gain the reader saw before the
+    cursor is no change of the window, so neither reads born.
     """
     from collections import Counter
 
@@ -496,7 +500,9 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
 
     times = Counter(r.merged_at for r in rows)
     dated = [as_utc(r.merged_at).timestamp() for r in rows if r.merged_at is not None]
-    births = _Births(start=min(dated) if dated else None)
+    births = _Births(
+        start=min(dated) if dated else None, heads={getattr(r, "head_sha", None) for r in rows}
+    )
     out = dict(shapes)
     for row in reversed(rows):
         shape = out.get(row.change_id)
@@ -530,6 +536,8 @@ class _Births:
     blind: bool = False
     #: The window's start (epoch seconds), its oldest change's merge time.
     start: float | None = None
+    #: The head commits of the window's changes.
+    heads: set[str] = field(default_factory=set)
 
     def distrust(self, row: Any) -> None:
         files = stored_files(row)
@@ -539,19 +547,28 @@ class _Births:
     def mark(self, shape: Shape) -> Shape:
         api = shape.api or []
         self.existed.update(r.get("symbol_id") for r in api)
-        born = self.born | {
-            sid for sid, times in (shape.api_history or {}).items() if self._absent(times)
-        }
+        history = shape.api_history or {}
+        had = {sid for sid, h in history.items() if self._seen_gain(h)}
+        born = (self.born - had) | {sid for sid, h in history.items() if self._gained_inside(h)}
         if not any(r.get("symbol_id") in born for r in api):
             return shape
         return replace(shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in api])
 
-    def _absent(self, times: Sequence[int]) -> bool:
-        """Whether the main line lacked the symbol at the window's start: it
-        gains and loses it in turn, so an even count before the start.
-        Ceiling: a gain in the same second as the window's oldest change,
-        but before it, reads inside the window (the clock is per second)."""
-        return self.start is not None and sum(t < self.start for t in times) % 2 == 0
+    def _seen_gain(self, h: Mapping[str, Any]) -> bool:
+        """Whether the reader had the symbol: no change of the window gained
+        it (the gain came before the window, or before the reader's cursor)."""
+        return self.start is not None and h.get("commit") not in self.heads
+
+    def _gained_inside(self, h: Mapping[str, Any]) -> bool:
+        """Whether one of the window's own changes gained the symbol, with
+        the file checked to lack it in the version the window started on: one
+        from strictly before its oldest change (a version of that same second
+        may be that change itself, so it proves nothing)."""
+        return (
+            self.start is not None
+            and h.get("commit") in self.heads
+            and int(h.get("since", self.start)) < self.start
+        )
 
     def _existed(self, sid: str) -> bool:
         parts = sid.split("::")

@@ -1069,20 +1069,26 @@ async def change_structure(
     only a window's ranking uses (``api_history``)."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
     from repowise.core.changes import structure as st
+    from repowise.core.utc import as_utc
 
     root = str(repo_root)
     pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
     api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
     facts = await _structure(session, repo_id, root, pair, manifest, api)
-    if not history or not facts.api:
+    landed = getattr(row, "merged_at", None)
+    if not history or not facts.api or landed is None:
         return facts
     # When the main line gained each measured symbol, so a window can tell a
     # symbol its reader never had from a real break (``ranking.mark_born``).
-    history = await asyncio.to_thread(
-        st.api_history, root, pair.base_sha or None, facts.api, pair.rename_map()
-    )
-    return replace(facts, api_history=history)
+    try:
+        found = await asyncio.to_thread(
+            st.api_history, root, pair, as_utc(landed).timestamp(), facts.api
+        )
+    except Exception as exc:  # the history is extra: losing it costs no other fact
+        logger.debug("change_history_failed", change=row.change_id, error=str(exc))
+        found = {}
+    return replace(facts, api_history=found)
 
 
 async def _production_links(

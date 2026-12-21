@@ -300,16 +300,21 @@ def test_a_symbol_the_main_line_gained_inside_the_window_is_no_measured_break():
     def at(day: int) -> int:  # the window holds Jan 1 to Jan 3
         return int(datetime(2026, 1, 1, tzinfo=UTC).timestamp()) + (day - 1) * 86400
 
-    row = _api_row
+    def gain(commit: str, day: int, since: int) -> dict:
+        return {"commit": commit, "gained": at(day), "since": since}
+
     history = {
-        "t.py::fresh": [at(2)],  # gained by unread pr-2
-        "t.py::old": [at(-90)],  # there long before the window
-        "t.py::back": [at(-30), at(1), at(2)],  # lost and restored inside it
-        "t.py::first": [at(1)],  # gained by the window's oldest change
+        "t.py::fresh": gain("c2", 2, 0),  # gained by unread pr-2, never there before
+        "t.py::old": gain("c0", -90, 0),  # gained long before the window
+        "t.py::first": gain("c1", 1, at(-5)),  # gained by the oldest change
+        "t.py::unsure": gain("c2", 2, at(2)),  # absence checked only since inside it
+        "t.py::seen": gain("c9", 2, 0),  # a gain that is no change of this window
     }
     shapes = {
         "pr-3": rk.Shape(
-            api=[row(s) for s in [*history, "t.py::unknown"]], api_added=[], api_history=history
+            api=[_api_row(s) for s in [*history, "t.py::unknown"]],
+            api_added=[],
+            api_history=history,
         )
     }
     rows = [
@@ -317,11 +322,14 @@ def test_a_symbol_the_main_line_gained_inside_the_window_is_no_measured_break():
         _window_change("pr-2", 2, ("t.py",)),
         _window_change("pr-1", 1, ("t.py",)),
     ]
+    for row, head in zip(rows, ("c3", "c2", "c1"), strict=True):
+        row.head_sha = head
     assert _sure(shapes, rows)["pr-3"] == [
         ("t.py::fresh", "uncertain"),
         ("t.py::old", "measured"),
-        ("t.py::back", "measured"),  # the window's reader had it
         ("t.py::first", "uncertain"),
+        ("t.py::unsure", "measured"),  # not shown absent at the start
+        ("t.py::seen", "measured"),  # the reader saw it land (a cursor window)
         ("t.py::unknown", "measured"),  # no history read: as before
     ]
     marked = rk.mark_born(shapes, rows)["pr-3"].api[0]
@@ -329,3 +337,17 @@ def test_a_symbol_the_main_line_gained_inside_the_window_is_no_measured_break():
     # Kept and read back with the shape; a shape kept before it reads not known.
     assert rk.shape_of(rk.shape_dict(shapes["pr-3"])).api_history == history
     assert rk.shape_of({"api": []}).api_history is None
+
+
+def test_a_history_the_reader_saw_overrules_a_birth_read_from_the_window():
+    # pr-2 adds `f` by its own account, but the row's history says the gain
+    # the main line knows came before the window: the reader had it.
+    shapes = {
+        "pr-2": rk.Shape(api=[], api_added=["a.py::f"]),
+        "pr-3": rk.Shape(
+            api=[_api_row("a.py::f")],
+            api_history={"a.py::f": {"commit": "old", "gained": 0, "since": 0}},
+        ),
+    }
+    rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1)]
+    assert _sure(shapes, rows)["pr-3"] == [("a.py::f", "measured")]
