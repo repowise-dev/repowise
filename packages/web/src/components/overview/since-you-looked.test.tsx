@@ -13,7 +13,7 @@ vi.mock("@/lib/hooks/use-change-briefing", () => ({ useChangeBriefing: mocks.hoo
 const model = vi.hoisted(() => ({ ready: true }));
 vi.mock("@/components/setup/use-setup", () => ({ useCanAsk: () => model.ready }));
 
-import { briefingSections, linkCitations, shortChangeId, SinceYouLooked } from "./since-you-looked";
+import { briefingSections, displayTitle, linkCitations, shortChangeId, SinceYouLooked } from "./since-you-looked";
 
 const UNTIL = "2026-12-09T06:59:15+00:00";
 
@@ -208,6 +208,16 @@ describe("SinceYouLooked", () => {
     // Nor a guess at the forge's syntax, which would read as verified.
     expect(screen.queryByText("#99")).toBeNull();
     expect(screen.getByText(/See the docs/)).toBeTruthy();
+    // Words the model linked to a change with no ref stay as words.
+    cleanup();
+    seen({
+      briefing: {
+        ...briefing({ prose_status: "ready", prose: "## The short version\n\n- See [the parser change](/repos/r1/changes/pr-99) for more." }),
+        refs: {},
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/See the parser change for more/)).toBeTruthy();
     expect(screen.queryByRole("link", { name: "the docs" })).toBeNull();
   });
 
@@ -459,6 +469,14 @@ describe("briefing sections", () => {
       ["Notes", "notes-2"],
     ]);
     expect(sections[1]?.body).toContain("## not a heading");
+  });
+});
+
+describe("change titles", () => {
+  it("drop a conventional-commit prefix and keep any other first word", () => {
+    expect(displayTitle("feat(report): remediation units")).toBe("remediation units");
+    expect(displayTitle("fix!: stop the shake")).toBe("stop the shake");
+    expect(displayTitle("Python: drop 3.8 support")).toBe("Python: drop 3.8 support");
   });
 });
 

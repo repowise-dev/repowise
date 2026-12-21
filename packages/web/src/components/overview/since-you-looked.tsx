@@ -383,7 +383,11 @@ function useBriefingLinks(repoId: string, b: Briefing): MarkdownLinkRenderer {
         } catch {
           /* a malformed escape in model-written text: keep the id as written */
         }
-        return <ChangeRef repoId={repoId} id={id} label={refFor(b, id)} />;
+        const label = refFor(b, id);
+        if (label) return <ChangeRef repoId={repoId} id={id} label={label} />;
+        // No ref: a bare citation (its text is the id) is left out, never shown as
+        // `pr-12`; words the model linked stay as words.
+        return typeof children === "string" && CITATION_TEXT.test(children) ? null : <>{children}</>;
       }
       // Anything else the model wrote (another page, a chat question, a site) is its words only.
       return <>{children}</>;
@@ -967,8 +971,11 @@ function AskThisWindow({ repoId, briefing }: { repoId: string; briefing: Briefin
 
 /** A conventional-commit prefix (`feat(report): `) is the author's filing, not the reader's news. */
 export function displayTitle(title: string): string {
-  return title.replace(/^[a-z]+(\([^)]*\))?!?:\s+/i, "");
+  return title.replace(CONVENTIONAL_PREFIX, "");
 }
+
+/** Only the conventional-commit types: "Python: drop 3.8" keeps its first word. */
+const CONVENTIONAL_PREFIX = /^(feat|fix|chore|docs|refactor|perf|test|build|ci|style|revert)(\([^)]*\))?!?:\s+/i;
 
 /** A theme's top changes, each to its change page: the headline when a model wrote one, else the title. */
 export function ThemeChanges({ repoId, theme }: { repoId: string; theme: Briefing["themes"][number] }) {
