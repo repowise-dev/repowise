@@ -44,6 +44,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..framework_facts import NUXT, NUXT_CONFIGS, npm_manifests, nuxt_src_dir
+from ..js_parameter_lists import PARAMETER_LIST_RE
 from ..sfc_source import vue_component_name_from_stem
 from .ts_workspace import _probe_path
 
@@ -278,7 +279,7 @@ def _declares(ctx: ResolverContext, path: str, name: str) -> bool:
     word = rf"\b{re.escape(name)}\b"
     return bool(
         re.search(rf"(?:const|let|var|function|class)\s+{word}", text)
-        or re.search(rf"\([^()]*{word}[^()]*\)\s*(?:=>|\{{|:)", text)
+        or any(re.search(word, m[1]) for m in PARAMETER_LIST_RE.finditer(text))
         # A typed or defaulted parameter, whose list may nest parentheses.
         or re.search(rf"[(,]\s*{word}\s*\??\s*[:=](?!=)", text)
         or re.search(rf"(?:const|let|var)\s*[{{\[][^}}\]]*{word}[^}}\]]*[}}\]]\s*=", text)

@@ -14,8 +14,11 @@ the one gate and comment check every contract type shares.
 
 from __future__ import annotations
 
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from repowise.core.analysis.import_drift import import_resolver
 
 from ..base import ScanContext, select_files
 from ..dialect import ContractDialect, run_dialect, union_extensions
@@ -171,7 +174,10 @@ class HttpExtractor:
         these contracts states its own denominator.
         """
         scanned = select_files(repo_path, self.source_extensions(), exclude, files)
-        mounts = self._collect_mounts(scanned, repo_alias, Path(repo_path))
+        root = Path(repo_path)
+        imports = cache(partial(import_resolver, root.resolve(), [f[0] for f in scanned]))
+        context = partial(ScanContext, repo_alias, repo_root=root, imports=imports)
+        mounts = self._collect_mounts(scanned, context)
 
         from ..from_index import (
             CONSUMER_INDEX_SUFFIXES,
@@ -182,9 +188,7 @@ class HttpExtractor:
 
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
-            ctx = ScanContext(
-                repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=Path(repo_path)
-            )
+            ctx = context(rel_path, suffix, content, mounts, repo_index)
             # Python sits in both sets now, so one test covers the provider
             # pass (which reads the declarations above a span) and the consumer
             # pass (which reads the span itself).
@@ -233,7 +237,7 @@ class HttpExtractor:
         return contracts
 
     def _collect_mounts(
-        self, files: list[SourceFile], repo_alias: str, repo_root: Path
+        self, files: list[SourceFile], context: Callable[..., ScanContext]
     ) -> dict[str, str]:
         """Build the unambiguous repo-wide ``router-var -> mount-prefix`` map.
 
@@ -249,7 +253,7 @@ class HttpExtractor:
         ]
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in files:
-            ctx = ScanContext(repo_alias, rel_path, suffix, content, repo_root=repo_root)
+            ctx = context(rel_path, suffix, content)
             for dialect in collectors:
                 # A collector may gate its repo-wide pass apart from extraction.
                 gate = getattr(dialect, "mount_requires", dialect.requires)

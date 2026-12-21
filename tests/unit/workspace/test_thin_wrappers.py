@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
+
+from repowise.core.analysis.import_drift import import_resolver
 from repowise.core.workspace.extractors.http import HttpExtractor
 
 
@@ -74,10 +78,12 @@ def test_a_member_wrapping_no_client_is_no_wrapper(tmp_path: Path) -> None:
     assert _calls(_write(tmp_path, {"a.js": text})) == set()
 
 
-def test_a_config_object_wrapper_with_an_imported_base(tmp_path: Path) -> None:
+@pytest.mark.parametrize("op", ["||", "??"])
+def test_a_config_object_wrapper_with_an_imported_base(tmp_path: Path, op: str) -> None:
     files = {
         "src/constants/index.js": (
-            "export const API_BASE_URL = process.env.REACT_APP_API || 'http://localhost:8080/api';\n"
+            f"export const API_BASE_URL = process.env.REACT_APP_API {op} "
+            "'http://localhost:8080/api';\n"
         ),
         "src/util/APIUtils.js": (
             "import { API_BASE_URL } from '../constants';\n"
@@ -101,8 +107,27 @@ def test_a_config_object_wrapper_with_an_imported_base(tmp_path: Path) -> None:
     }
 
 
+def test_a_name_set_in_a_comment_or_a_string_is_still_the_import(tmp_path: Path) -> None:
+    files = {
+        "src/config.js": "export const API = 'https://h.example.com/api';\n",
+        "src/api.js": "import { API } from './config';\n// API = 'old'\nconst note = 'API = x';\n"
+        + "const get = p => fetch(`${API}${p}`);\nget('/polls');\n",
+    }
+    assert _calls(_write(tmp_path, files)) == {("src/api.js", 5, "GET", "/api/polls")}
+
+
+def test_a_url_constant_exported_by_a_clause_is_the_base_of_a_wrapper(tmp_path: Path) -> None:
+    files = {
+        "src/config.js": "const API = 'https://h.example.com/api';\nexport { API };\n",
+        "src/api.js": "import { API } from './config';\n"
+        "const get = p => fetch(`${API}${p}`);\nget('/polls');\n",
+    }
+    assert _calls(_write(tmp_path, files)) == {("src/api.js", 3, "GET", "/api/polls")}
+
+
 def test_stacked_wrappers_travel_to_the_files_importing_them(tmp_path: Path) -> None:
     files = {
+        "package.json": "{}",
         "src/common/config.js": (
             'export const API_URL =\n  import.meta.env.VITE_API_URL || "https://api.example.com/api";\n'
         ),
@@ -143,6 +168,117 @@ def test_stacked_wrappers_travel_to_the_files_importing_them(tmp_path: Path) -> 
         ("src/store/auth.js", 3, "POST", "/api/users/login"),
         ("src/store/auth.js", 6, "PUT", "/api/articles/{param}"),
     }
+
+
+def _tokens(repo: Path) -> set[tuple[str, str, str]]:
+    return {
+        (c.file_path, c.meta["path"], c.meta.get("base_token", ""))
+        for c in HttpExtractor().extract(repo, "web")
+        if c.role == "consumer"
+    }
+
+
+_CALLER = (
+    "import axios from 'axios';\nimport { E as host } from '@/config';\n"
+    "axios.get(`${host}/orders`);\n"
+)
+_SETTING = "export const E = process.env.API;\n"
+_X = "const X = process.env.API;\n"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {
+            "src/config.ts": (
+                "const X = import.meta.env.API;\nconst Y = process.env.OTHER;\n"
+                "export { X as E };\n// export { Y as E };\n"
+            )
+        },
+        {
+            "src/config/index.ts": "export { X as E } from './m0';\n",
+            "src/config/m9.ts": _X + "export { X };\n",
+            **{f"src/config/m{i}.ts": f"export {{ X }} from './m{i + 1}';\n" for i in range(9)},
+        },
+        {
+            "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}',
+            "config.ts": _SETTING,
+            "src/config.ts": "export const E = process.env.OTHER;\n",
+        },
+    ],
+)
+def test_an_exported_setting_gives_its_variable_where_it_is_imported(
+    tmp_path: Path, config: dict[str, str]
+) -> None:
+    files = {"package.json": "{}", **config, "src/a.ts": _CALLER}
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "API")}
+
+
+def test_a_wrapper_base_imported_through_a_re_export_gives_its_variable(tmp_path: Path) -> None:
+    files = {
+        "src/config/index.ts": "export { E } from './env';\n",
+        "src/config/env.ts": "export const E = process.env.API ?? '';\n",
+        "src/api.ts": "import { E } from './config';\nexport const get = p => fetch(`${E}${p}`);\n",
+        "src/a.ts": "import { get } from './api';\nget('/orders');\n",
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "API")}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"src/config.ts": "let E = process.env.API;\nE = 'https://x';\nexport { E };\n"},
+        {"src/config.ts": "export let E = process.env.API;\nE = 'https://x';\n"},
+        {"src/config.ts": _X + "export { X as Q };\nmodule.exports = { E: X };\n"},
+        {"src/config.ts": _X + "export { X as Q };\nexports.E = X;\n"},
+        *(
+            {"src/config.ts": _SETTING, "src/a.ts": _CALLER + code}
+            for code in [
+                "function f() { const { host } = a; }\n",
+                "const f = (host): { a: 1 } => host;\n",
+                "const f = (a,\n  host) => host;\n",
+                "function f(a,\n  host): void {}\n",
+                "class C { save(a,\n  host) {} }\n",
+                "[1].map(host => host);\n",
+                "Object.assign(host, {});\n",
+                "const k = { function: 1 };\nhost = 'h';\ng();\n",
+            ]
+        ),
+        {"src/config.ts": _SETTING, "tsconfig.json": '{"compilerOptions": {"baseUrl": 7}}'},
+        {"src/config.ts": "export { E } from './config';\n"},
+    ],
+)
+def test_an_exported_setting_that_no_code_settles_keeps_its_name(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    files = {"package.json": "{}", "src/a.ts": _CALLER, **files}
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "host")}
+
+
+def test_only_the_imported_name_that_the_file_binds_again_keeps_its_name(tmp_path: Path) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": _SETTING + "export const F = process.env.OTHER;\n",
+        "src/a.ts": _CALLER + "import { F } from '@/config';\naxios.get(`${F}/users`);\n"
+        "function f(F) {}\nfunction g(a = o.host) {}\nif (\n  host\n) {}\n",
+    }
+    assert _tokens(_write(tmp_path, files)) == {
+        ("src/a.ts", "/orders", "API"),
+        ("src/a.ts", "/users", "F"),
+    }
+
+
+def test_the_resolver_is_built_once_and_only_where_a_file_asks(tmp_path: Path) -> None:
+    relative = {
+        "src/a.ts": "import axios from 'axios';\nimport { f } from './b';\naxios.get('/x');\n",
+        "src/b.ts": "export const f = 1;\n",
+    }
+    asking = {"src/config.ts": _SETTING, "src/a.ts": _CALLER, "src/b.ts": _CALLER}
+    with patch(f"{HttpExtractor.__module__}.import_resolver", wraps=import_resolver) as built:
+        _tokens(_write(tmp_path / "relative", relative))
+        assert built.call_count == 0
+        _tokens(_write(tmp_path / "asking", {"package.json": "{}", **asking}))
+        assert built.call_count == 1
 
 
 def test_a_parameter_shadowing_a_wrapper_is_not_it(tmp_path: Path) -> None:

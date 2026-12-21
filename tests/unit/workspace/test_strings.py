@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from repowise.core.workspace.extractors.strings import (
+    GO_SYNTAX,
     JS_SYNTAX,
     PHP_SYNTAX,
     PYTHON_SYNTAX,
@@ -97,6 +100,65 @@ class TestJsConstants:
 
     def test_a_const_built_by_concatenation(self) -> None:
         assert _js("const BASE = '/api';\nconst URL = BASE + '/users';\n", "URL") == "/api/users"
+
+    @pytest.mark.parametrize(
+        ("setting", "expected"),
+        [
+            ("process.env.API ?? ''", "${process.env.API}/p/${v}/w"),
+            ('import.meta.env.API || ""', "${process.env.API}/p/${v}/w"),
+            ("process.env['API']", "${process.env.API}/p/${v}/w"),
+            ("process.env.API ?? '/x'", None),
+            ("process.env.API || '' || '/x'", None),
+            ("process.env.API.trim()", None),
+            ("process.env.API\n  || '/x'", None),
+            ("import.meta.env.MODE", None),
+            ("process.env.MODE", "${process.env.MODE}/p/${v}/w"),
+            ("'https://h.example.com'", None),
+        ],
+    )
+    def test_a_condition_on_a_setting_is_the_setting_and_the_tail(
+        self, setting: str, expected: str | None
+    ) -> None:
+        url = "h ? `${h}/p/${v}/${w}` : `/p/${v}/${w}`"
+        src = f"const w = 'w';\nconst h = {setting};\nconst URL = {url};\n"
+        assert _js(src, "URL") == expected
+
+    def test_a_setting_alone_leaves_the_holes_of_a_template_as_written(self) -> None:
+        assert _js("const PORT = process.env.PORT;\n", "`${api.base()}/u`") == "${api.base()}/u"
+
+    def test_the_settings_of_a_file_are_counted_once_not_for_each_template(self) -> None:
+        src = "".join(f"const S{i} = process.env.V{i};\n" for i in range(3000))
+        constants = string_constants(src, JS_SYNTAX)
+        start = time.perf_counter()
+        for i in range(3000):
+            assert resolve_string(f"`/a/${{x{i}()}}`", JS_SYNTAX, constants) == f"/a/${{x{i}()}}"
+        assert time.perf_counter() - start < 1
+
+    @pytest.mark.parametrize(
+        "rhs",
+        [
+            's ? `${s}/dev/api` : "/api"',
+            's ? "${s}/p" : "/p"',
+            "s ? `/${s}/q` : '/q'",
+            "s ? `${d}/p` : '/p'",
+            "s ? `${s}/p/${id}` : '/p/${id}'",
+            "s ? `${s}/p/${s}` : `/p/${s}`",
+            "s ? `${s}api` : 'api'",
+            "$s ? `${$s}/p` : '/p'",
+            "s ? `${s}/p` : d ? '/p' : '/q'",
+            "process.env.S || '' ? `${process.env.S || ''}/p` : '/p'",
+        ],
+    )
+    def test_a_condition_that_is_not_a_value_with_a_fallback_is_refused(self, rhs: str) -> None:
+        assert _js("const s = process.env.S ?? '';\n", rhs) is None
+
+    def test_a_nested_condition_is_refused_not_recursed_into(self) -> None:
+        deep = "c ? `${c}/p` : " + "(c ? `${c}/p` : " * 500 + "'/p'" + ")" * 500
+        assert _js(f"const c = process.env.C;\nconst URL = {deep};\n", "URL") is None
+
+    def test_a_setting_and_a_condition_outside_js_are_not_read(self) -> None:
+        assert resolve_string('process.env.C ? `${process.env.C}/p` : "/p"', GO_SYNTAX) is None
+        assert string_constants("c = process.env.C\n", PYTHON_SYNTAX) == {}
 
     def test_object_members_fold(self) -> None:
         src = "export const QUEUES = {\n  ticketSold: 'ticket.sold',\n  'guest-in': \"guest.in\",\n} as const;\n"
@@ -271,6 +333,7 @@ class TestJsLocalValueBindings:
             "try { go(); } catch ({ message: options }) {\n",
             "class S {\n  save<T>(options: T): void {\n",
             "for (const options of list)\n  go(options) %\n  ",
+            "xs.map((options: Opts): Promise<Row> => {\n",
         ],
     )
     def test_a_binding_that_holds_at_the_use_refuses(self, between: str) -> None:
@@ -305,6 +368,7 @@ class TestJsLocalValueBindings:
             "for (const options of list) go(options)\n",
             "for await (const options of stream) {\n  go(options);\n}\n",
             "const body = flag ?\n  build(options) : name ? { a: 1 } : null;\n",
+            "const c = <Row options={options} />;\n",
         ],
     )
     def test_a_binding_that_does_not_hold_at_the_use_does_not_refuse(self, between: str) -> None:

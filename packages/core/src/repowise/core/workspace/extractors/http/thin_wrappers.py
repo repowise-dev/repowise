@@ -29,18 +29,25 @@ to the files importing them through the mount pass.
 
 Ceilings: a path built conditionally (``slug ? `${r}/${slug}` : r``) is no
 template, so that wrapper is not read. A class method is left to the readers of
-``this.http`` clients. An import is followed when its specifier is relative or
-uses the ``@/`` alias for ``src/``.
+``this.http`` clients. An import is followed to the file the graph build resolves it to.
+``export default X``, ``export *``, ``export let``, ``export var`` and a CommonJS export carry no
+setting. ``import type { E }`` settles ``E`` as a value import does. An imported name inside
+parentheses on one line before ``:``, ``{`` or ``=>`` (``if (API) {``) is taken as a parameter
+there, and keeps its name in the whole file. A binding of an imported name that the reader does
+not see leaves the import settled where that binding holds: a parameter after one whose type or
+default holds parentheses (``(cb: (x) => void, E)``), a rest parameter (``...E``), ``let E;``
+with no value, an inner ``function E`` or ``class E``, a destructuring assignment (``[E] = a``).
 """
 
 from __future__ import annotations
 
 import json
-import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.js_parameter_lists import PARAMETER_LIST_RE
+from repowise.core.ingestion.models import Import
 from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.workspace.origins import ContractOrigin
 
@@ -48,19 +55,25 @@ from ..base import line_at
 from ..calls import FileStrings
 from ..langs import JS_EXTENSION_RE
 from ..strings import (
+    ENV_READ_RE,
+    FALLBACK_OP_RE,
+    JS_NAME_RE,
     JS_SYNTAX,
     Arg,
     call_arguments,
+    js_binds,
     match_paren,
     select_argument,
+    setting_text,
     split_top_level,
 )
 from .client_calls import is_rooted_url, method_from_argument, method_from_options
 from .dialect import build_consumer_contract
+from .express import _exported_locals
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from repowise.core.workspace.contracts import Contract
 
@@ -68,6 +81,7 @@ if TYPE_CHECKING:
 
 _WRAPPER_KEY = "thin-wrapper:"
 _CONSTANT_KEY = "module-constant:"
+_REEXPORT_KEY = "module-reexport:"
 # Present when any file of the repo exports a wrapper or a constant.
 _ANY = "thin-wrapper-exports"
 
@@ -81,12 +95,13 @@ _METHOD_ENTRY_RE = re.compile(r"(?:^|[{,])\s*method\s*(?::\s*(?P<value>[^,}]+?))
 _PARAM_NAME_RE = re.compile(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*(?:[?:=,]|$)")
 # An environment read with a literal fallback (`process.env.X || 'http://localhost/api'`).
 _ENV_FALLBACK_RE = re.compile(
-    r"^(?:process\.env|import\.meta\.env)\.[\w$]+\s*(?:\|\||\?\?)\s*(?P<value>.+)$", re.DOTALL
+    rf"^{ENV_READ_RE.pattern}\.[\w$]+\s*(?:{FALLBACK_OP_RE.pattern})\s*(?P<value>.+)$", re.DOTALL
 )
 _EXPORT_CONST_RE = re.compile(
     r"^[ \t]*export\s+(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*",
     re.MULTILINE,
 )
+_EXPORT_CLAUSE_RE = re.compile(r"\bexport\s*\{")
 _EXPORT_DEFAULT_NAME_RE = re.compile(r"^[ \t]*export\s+default\s+(?P<name>[A-Za-z_$][\w$]*)\s*;?\s*$", re.MULTILINE)
 
 # A function's head, its parameter list opening at the end of the match.
@@ -523,12 +538,15 @@ def _module_path(rel_path: str) -> str:
     return path.removesuffix("/index") if path.endswith("/index") else path
 
 
-def _imported_module(rel_path: str, spec: str) -> str | None:
-    if spec.startswith("."):
-        return _module_path(posixpath.normpath(posixpath.join(posixpath.dirname(rel_path), spec)))
-    if spec.startswith("@/"):
-        return _module_path("src/" + spec[2:])
-    return None
+def _imported_module(ctx: ScanContext, spec: str) -> str | None:
+    if ctx.imports is None:
+        return None
+    imp = Import("", spec, [], spec.startswith("."), None)
+    try:  # JS and TS imports resolve alike
+        found = ctx.imports()(imp, ctx.rel_path, "typescript")
+    except Exception:  # a config the resolver cannot read leaves the aliases unread
+        return None
+    return _module_path(found[0]) if found else None
 
 
 def _import_keys(ctx: ScanContext) -> list[tuple[str, str]]:
@@ -537,21 +555,46 @@ def _import_keys(ctx: ScanContext) -> list[tuple[str, str]]:
 
     out = []
     for local, imported, spec in _imports(ctx.content):
-        module = _imported_module(ctx.rel_path, spec)
+        module = _imported_module(ctx, spec)
         if module is not None:
             out.append((local, f"{module}:{imported}"))
     return out
+
+
+def _imported_constant(mounts: Mapping[str, str], key: str) -> str | None:
+    seen: set[str] = set()
+    while key not in seen:
+        seen.add(key)
+        if (value := mounts.get(_CONSTANT_KEY + key)) is not None:
+            return value
+        key = mounts.get(_REEXPORT_KEY + key, key)
+    return None
+
+
+def _imported_constants(ctx: ScanContext) -> dict[str, str]:
+    if _ANY not in ctx.mounts:
+        return {}
+    found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
+    # A name the file binds again is not the import where that binding holds; its scope is not read.
+    bound = _binds(ctx, found)
+    return {name: t for name, t in found.items() if name not in bound}
+
+
+def _binds(ctx: ScanContext, names: Iterable[str]) -> frozenset[str]:
+    code = mask_source(ctx.content, ctx.suffix, strings=True)
+    # Also a name of a parameter list on one line, in a form the reader may miss.
+    lists = (m[1] for m in PARAMETER_LIST_RE.finditer(code) if "\n" not in m[0])
+    listed = {n for text in lists for n in JS_NAME_RE.findall(text)}
+    return js_binds(code, names) | listed.intersection(names)
 
 
 def _imported(ctx: ScanContext, strings: FileStrings) -> dict[str, Wrapper]:
     """Wrappers this file imports, keyed as it calls them; imported constants settled into *strings*."""
     if _ANY not in ctx.mounts:
         return {}
+    strings.settled.update(_imported_constants(ctx))
     out: dict[str, Wrapper] = {}
     for local, key in _import_keys(ctx):
-        constant = ctx.mounts.get(_CONSTANT_KEY + key)
-        if constant is not None:
-            strings.settled[local] = constant
         value = ctx.mounts.get(_WRAPPER_KEY + key)
         if value is None:
             continue
@@ -570,7 +613,7 @@ def _settled_bases(wrapper: Wrapper, bases: dict[str, str], mounts: Mapping[str,
     """
     template = wrapper.template
     for name, key in bases.items():
-        value = mounts.get(_CONSTANT_KEY + key)
+        value = _imported_constant(mounts, key)
         if value is not None:
             template = template.replace("${" + name + "}", value)
     return Wrapper(wrapper.params, wrapper.method, template, wrapper.lead)
@@ -648,13 +691,28 @@ def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
 
 
 def _constant_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
-    """``export const API = 'https://...'`` as mount entries, for a wrapper's base."""
+    """Exported URL constants, settings (``${process.env.API}``) and re-exports as mount entries."""
     strings = FileStrings(ctx.content, JS_SYNTAX)
     out: dict[str, str] = {}
     for m in _EXPORT_CONST_RE.finditer(ctx.content):
-        text = _exported_constant(ctx.content[m.end() : _expression_end(code, m.end())], strings)
+        expr = ctx.content[m.end() : _expression_end(code, m.end())]
+        text = _exported_constant(expr, strings)
+        if not text and m.group(0).split()[1] == "const":  # a let or var can be set again
+            text = setting_text(expr)
         if text is not None and is_rooted_url(text):
             out[f"{_CONSTANT_KEY}{module}:{m.group('name')}"] = text
+    if _EXPORT_CLAUSE_RE.search(ctx.content) is None:
+        return out
+    masked = mask_source(ctx.content, ctx.suffix)
+    for exported, (local, spec) in _exported_locals(masked, commonjs=False).items():
+        if spec is not None:
+            if (target := _imported_module(ctx, spec)) is not None:
+                out[f"{_REEXPORT_KEY}{module}:{exported}"] = f"{target}:{local}"
+            continue
+        expr = strings.constants.get(local)
+        text = expr and (_exported_constant(expr, strings) or setting_text(expr))
+        if text and is_rooted_url(text):
+            out[f"{_CONSTANT_KEY}{module}:{exported}"] = text
     return out
 
 

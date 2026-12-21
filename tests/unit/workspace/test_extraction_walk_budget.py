@@ -40,7 +40,8 @@ REPO_SOURCE = {
     ),
     "svc_a/db.py": 'Q = "SELECT id FROM users WHERE id = :id"\n',
     "svc_a/pyproject.toml": '[project]\nname = "svc-a"\n',
-    "svc_b/client.ts": "await fetch('/api/users');\n",
+    "svc_b/client.ts": "import { E } from './config';\nawait fetch(`${E}/api/users`);\n",
+    "svc_b/config.ts": "export const E = process.env.API;\n",
     "svc_b/package.json": '{"name": "svc-b"}\n',
     "svc_b/queue.js": "channel.sendToQueue('jobs', payload);\n",
 }
