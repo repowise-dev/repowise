@@ -50,15 +50,17 @@ def _interpolates_sql_value(line: str, start: int, lines: list[str], lineno: int
 # backtick (``return `...```) is not a tag. ``String.raw`` is the one standard
 # tag that joins the values back into plain text, so it stays reported.
 # Ceiling: the last :data:`_TAG_WINDOW` characters of one line are read, so a
-# tag split across lines is seen only from its last line, a condition holding a
-# ``(`` in a string or a comment before it reads as a call, type arguments nest
-# one level, and ``String["raw"]`` passes as a tag.
+# tag split across lines is seen only from its last line, a comment holding a
+# paren inside a condition, or between ``if`` and its ``(``, makes it read as a
+# call, type arguments nest one level, and ``String["raw"]`` passes as a tag.
 _TEMPLATE_TAG_MEMBER = r"\s*!?\??\.\s*[A-Za-z_$][\w$]*"
 _TEMPLATE_TAG_NAME = re.compile(rf"(?<![\w$.])[A-Za-z_$][\w$]*(?:{_TEMPLATE_TAG_MEMBER})*\Z")
 _TEMPLATE_TAG_RESULT = re.compile(rf"[)\]](?:{_TEMPLATE_TAG_MEMBER})*\Z")
 # The tag's type arguments, nested one level (``db.sql<Map<K, V>>``).
 _TEMPLATE_TAG_ARGS = re.compile(r"<(?:[^<>`]|<[^<>`]*>)*>\Z")
 _CONTROL_HEAD = re.compile(r"(?<![\w$.])(?:if|while|for(?:\s+await)?|with|switch)\s*\Z")
+# A quoted string, blanked before parens are matched: its ``(`` is not code.
+_QUOTED = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
 # The member chain is matched from each name on the line, so a line of
 # thousands of ``.x`` would cost quadratic time; a real tag is far shorter.
 _TAG_WINDOW = 256
@@ -72,7 +74,8 @@ _NOT_A_TAG = frozenset(
 
 def _opening_paren(text: str) -> int:
     """Where the ``(`` matching the ``)`` ending *text* sits, or -1 when it is
-    not on this line."""
+    not on this line. Parens inside quoted strings are skipped."""
+    text = _QUOTED.sub(lambda m: " " * len(m.group()), text)
     depth = 0
     for i in range(len(text) - 1, -1, -1):
         if text[i] == ")":
@@ -88,16 +91,19 @@ def _is_tagged_template(line: str, start: int) -> bool:
     """Whether the template literal opening at *start* on *line* follows a tag."""
     # Peeled off the end one part at a time: one pattern with a run of optional
     # parts, each allowing spaces around it, backtracks badly on a long line.
-    head = line[max(0, start - _TAG_WINDOW) : start].rstrip()
-    if (args := _TEMPLATE_TAG_ARGS.search(head)) is not None:
+    # Matches start in the window but their lookbehinds see the whole line, so
+    # a word the window cuts is not read as a name.
+    head = line[:start].rstrip()
+    floor = max(0, len(head) - _TAG_WINDOW)
+    if (args := _TEMPLATE_TAG_ARGS.search(head, floor)) is not None:
         head = head[: args.start()].rstrip()
     head = head.removesuffix("!").rstrip()  # TS's non-null assertion
-    if _TEMPLATE_TAG_RESULT.search(head) is not None:
+    if _TEMPLATE_TAG_RESULT.search(head, floor) is not None:
         if not head.endswith(")"):
             return True
         opening = _opening_paren(head)
-        return opening == -1 or _CONTROL_HEAD.search(head[:opening]) is None
-    tag = _TEMPLATE_TAG_NAME.search(head)
+        return opening == -1 or _CONTROL_HEAD.search(head, max(0, opening - 64), opening) is None
+    tag = _TEMPLATE_TAG_NAME.search(head, floor)
     if tag is None:
         return False
     name = re.sub(r"[\s?!]", "", tag.group(0))
