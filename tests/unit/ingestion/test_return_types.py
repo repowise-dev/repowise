@@ -21,6 +21,8 @@ def test_declared_return_type_reads_stored_signature() -> None:
         ("function f(cb: () -> Foo) -> Bar", "Bar"),  # Kotlin / Swift function-typed parameter
         ("function f(cb: () -> Foo)", None),
         ("fn f(cb: impl Fn() -> Foo) -> Bar", "Bar"),
+        ("fn pick<F: Fn(i32) -> i32>(f: F) -> i32", "i32"),  # an arrow inside a generic bound
+        ("function f<F extends (x: number) => void>(cb: F, n: number) -> void", "void"),
         ("func (r *T) Name(a int) -> int", "int"),  # a go receiver list comes first
         ("function make -> Repo", "Repo"),  # a Swift signature with no list
     ],
@@ -36,6 +38,8 @@ def test_declared_return_type_follows_the_parameter_list(
     [
         ("run() -> void", 0),
         ("make(Map<String, Integer> values, int count) -> Product", 2),
+        ("function f<F extends (x: number) => void>(cb: F, n: number)", 2),
+        ("fn pick<F: Fn(i32) -> i32>(f: F) -> i32", 1),
         ("broken", None),
     ],
 )
