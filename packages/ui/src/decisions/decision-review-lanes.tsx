@@ -102,11 +102,6 @@ export const SECTION_LABEL: Record<DecisionSection, string> = {
   history: "History",
 };
 
-/**
- * What the section holds, and what the reader can do with it. Shown under the
- * tab row, because a section whose name is a noun still owes the reader a
- * sentence about why its rows are in it.
- */
 /** The empty title per section, read as a sentence ("Nothing in force", not "Nothing in in force"). */
 const LANE_EMPTY_TITLE: Record<DecisionSection, string> = {
   in_force: "Nothing in force",
@@ -115,6 +110,11 @@ const LANE_EMPTY_TITLE: Record<DecisionSection, string> = {
   history: "No history yet",
 };
 
+/**
+ * What the section holds, and what the reader can do with it. Shown under the
+ * tab row, because a section whose name is a noun still owes the reader a
+ * sentence about why its rows are in it.
+ */
 const LANE_DESCRIPTION: Record<DecisionSection, string> = {
   in_force:
     "Decisions in force. An agent editing a file one of these names is told about it. Pinned ones come first: a person holds them as law, and an agent asks before replacing one.",
