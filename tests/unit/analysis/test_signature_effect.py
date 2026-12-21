@@ -388,6 +388,16 @@ def test_a_negative_comparison_in_a_default_still_parses():
     assert with_comparison.reason == "renamed `y` to `z`, which callers never name"
 
 
+def test_a_negative_comparison_leaves_an_earlier_negative_generic_whole():
+    # Only the ``<-`` that does not close is read again as a comparison.
+    before = "function f(x: Range<-1, 1>, y = a<-1)"
+    effect = _effect(before, "function f(x: Range<-1, 2>, y = a<-1)", "typescript")
+    assert effect.effect == EFFECT_BREAKING
+    assert effect.reason.startswith("changed the type of `x`")
+    renamed = _effect(before, "function f(x: Range<-1, 1>, z = a<-1)", "typescript")
+    assert renamed.reason == "renamed `y` to `z`, which callers never name"
+
+
 def test_go_parameter_renames_are_compatible():
     renamed = _effect("function F(a, b int)", "function F(x int, y int)", "go")
     assert renamed.effect == EFFECT_COMPATIBLE
