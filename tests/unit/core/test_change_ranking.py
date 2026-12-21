@@ -170,3 +170,7 @@ def test_only_a_measured_break_lifts_a_component():
         for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=sure)], owner)
     }
     assert lifted["api"].signals["breaking"] == 1 and lifted["api"].score > ranked["api"].score
+    # A row kept before certainty was written derives it: a removal is measured.
+    old = rk.Shape(api=[{"kind": "api", "change": "removed", "path": "api/routes.py"}])
+    kept = {r.name: r for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=old)], owner)}
+    assert kept["api"].signals["breaking"] == 1

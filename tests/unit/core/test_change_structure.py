@@ -297,7 +297,7 @@ def test_a_method_moved_up_to_a_base_class_is_no_removal():
             "class ForgeApi:\n    def request(self, path):\n        return path\n\n\n"
             "class Paged(ForgeApi):\n    def close(self):\n        return None\n"
         ),
-        "forges/gitlab.py": "from forges.rest import Paged\n\n\nclass GitLabClient(rest.Paged):\n    pass\n",
+        "forges/gitlab.py": "from forges import rest\n\n\nclass GitLabClient(rest.Paged):\n    pass\n",
     }
     # `request` two hops up, `close` one; the module prefix on the base is read through.
     assert _api(base, head) == []
@@ -329,12 +329,23 @@ def test_an_alias_that_keeps_the_old_name_is_no_removal():
     assert _api(base, head) == []
 
 
-def test_a_method_that_became_an_attribute_is_no_removal():
+def test_a_property_that_became_an_attribute_is_no_removal():
     base = {"db.py": "class Results:\n    @property\n    def columns(self):\n        return []\n"}
     head = {
         "db.py": "class Results:\n    def __init__(self, columns):\n        self.columns = columns\n"
     }
     assert _api(base, head) == []
+
+
+def test_a_keyword_argument_or_local_named_like_the_method_hides_no_removal():
+    base = {"job.py": "class Job:\n    def run(self):\n        return 1\n\n    def go(self):\n        return 2\n"}
+    head = {
+        "job.py": (
+            "class Job:\n    def go(self):\n        run = 1\n"
+            "        return start(\n            run=True,\n        )\n"
+        )
+    }
+    assert _api(base, head) == [("Job.run", "removed", "measured", None)]
 
 
 def test_a_removed_class_carries_its_members_in_one_row():
@@ -393,6 +404,7 @@ def test_closed_paths_read_private_packages_go_internal_and_underscore_modules()
 
     class _Source:
         def read(self, sha, paths):
+            assert sha == "base"
             return {p: manifests[p] for p in paths if p in manifests}
 
     paths = [
@@ -405,11 +417,10 @@ def test_closed_paths_read_private_packages_go_internal_and_underscore_modules()
         "pkg/__init__.py",
         "pkg/api.py",
     ]
-    assert st.closed_paths(_Source(), "head", paths) == {
+    # An underscore Python module is often the public API its package re-exports.
+    assert st.closed_paths(_Source(), "base", paths) == {
         "packages/web/src/a.tsx",
         "internal/lock.go",
-        "pkg/_impl/core.py",
-        "pkg/_util.py",
     }
 
 
@@ -487,3 +498,77 @@ def test_certainty_is_derived_for_a_row_kept_before_it_was_written():
     assert st.certainty_of({"change": "signature", "effect": "breaking"}) == "measured"
     assert st.certainty_of({"change": "signature", "effect": "unknown"}) == "uncertain"
     assert st.certainty_of({"change": "removed", "certainty": "uncertain"}) == "uncertain"
+
+
+def test_an_inherited_member_whose_signature_takes_fewer_calls_reads_uncertain():
+    base = {"c.py": "class Base:\n    pass\n\n\nclass C(Base):\n    def send(self, url):\n        return url\n"}
+    head = {
+        "c.py": (
+            "class Base:\n    def send(self, url, timeout):\n        return url\n\n\n"
+            "class C(Base):\n    pass\n"
+        )
+    }
+    rows = _api(base, head)
+    assert [(q, c, k) for q, c, k, _ in rows] == [("C.send", "removed", "uncertain")]
+    assert rows[0][3].startswith("now inherited from Base")
+
+
+def test_a_plain_method_replaced_by_a_value_still_reads_removed():
+    base = {"c.py": "class C:\n    def close(self):\n        return None\n"}
+    head = {"c.py": "class C:\n    def __init__(self):\n        self.close = False\n"}
+    assert _api(base, head) == [("C.close", "removed", "measured", None)]
+
+
+def test_a_class_name_rebound_to_an_import_keeps_its_members_rows():
+    base = {"a.py": "class Client:\n    def send(self, m):\n        return m\n"}
+    head = {"a.py": "from other import Client\n"}
+    # The class name still resolves, so no class row; its members say what changed.
+    assert _api(base, head) == [("Client.send", "removed", "measured", None)]
+
+
+def test_a_type_only_import_keeps_no_name_alive():
+    base = {"a.ts": "export function connect(url: string) {}\n"}
+    head = {"a.ts": "import type { connect } from './b';\nexport const other = 1;\n"}
+    assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_typescript_re_export_keeps_the_name():
+    base = {"a.ts": "export function f() {}\n"}
+    head = {"a.ts": "export { g as f } from './b';\n"}
+    assert _api(base, head) == []
+
+
+def test_a_package_face_elsewhere_does_not_cover_a_move():
+    base = {"pkg/old.py": "def connect(url):\n    return url\n"}
+    head = {
+        "pkg/new.py": "def connect(url):\n    return url\n",
+        "other/__init__.py": "from pkg.new import connect\n",
+    }
+    assert _api(base, head) == [("connect", "removed", "uncertain", "moved to pkg/new.py")]
+
+
+def test_a_side_that_parses_with_errors_or_a_lost_deleted_blob_reads_unknown():
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.change_health.sources import FileChange
+
+    base = {"a.py": b"def f(x):\n    return x\n", "gone.py": b"def g():\n    return 1\n"}
+    head = {"a.py": b"def f(\n"}
+
+    class _Source:
+        def read(self, sha, paths):
+            side = {"a.py": base["a.py"]} if sha == "b" else head  # gone.py's blob is lost
+            return {p: side[p] for p in paths if p in side}
+
+    pair = SimpleNamespace(
+        base_sha="b",
+        head_sha="h",
+        working_tree=False,
+        changes=[
+            FileChange(head_path="a.py", base_path="a.py", status="modified"),
+            FileChange(head_path=None, base_path="gone.py", status="deleted"),
+        ],
+        rename_map=lambda: {},
+    )
+    got_base, got_head, unparsed, _ = st._parsed_sides(_Source(), pair, ["a.py", "gone.py"])
+    assert (got_base, got_head, unparsed) == ([], [], ["a.py", "gone.py"])

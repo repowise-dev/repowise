@@ -176,8 +176,10 @@ def _well_formed(blobs: Mapping[str, bytes]) -> None:
 
     for path, raw in blobs.items():
         try:
+            # Decoded as the extractors decode it, so a BOM they cannot read
+            # reads unknown here too.
             if path.endswith(".json"):
-                json.loads(raw)
+                json.loads(raw.decode("utf-8"))
             elif path.endswith(".toml"):
                 tomllib.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
@@ -312,13 +314,14 @@ def _parsed_sides(
     # removed (or none as changed): such a file is compared on neither side.
     # Which sides must exist comes from the change itself, not from what the
     # reads returned: a deleted file has no head side, an added one no base.
-    both = (
-        {c.path for c in mine if c.head_path and c.base_path and not (c.is_new or c.is_deleted)}
-        if pair.base_sha
-        else set()
-    )
-    base_ok, head_ok = {pf.file_info.path for pf in base}, {pf.file_info.path for pf in head}
-    lost = (both - head_ok) | (both - base_ok)
+    # A side that parsed with errors where the other did not (a syntax error
+    # left mid-edit) measures no removal either.
+    want_head = {c.path for c in mine if c.head_path and not c.is_deleted}
+    want_base = {c.path for c in mine if c.base_path and not c.is_new} if pair.base_sha else set()
+    base_ok = {pf.file_info.path: bool(pf.parse_errors) for pf in base}
+    head_ok = {pf.file_info.path: bool(pf.parse_errors) for pf in head}
+    lost = (want_head - head_ok.keys()) | (want_base - base_ok.keys())
+    lost |= {p for p in want_head & want_base if head_ok.get(p, False) != base_ok.get(p, False)}
     text = {p: raw.decode("utf-8", "replace") for p, raw in head_raw.items() if p in head_ok}
     return (
         [pf for pf in base if pf.file_info.path not in lost],
@@ -328,18 +331,21 @@ def _parsed_sides(
     )
 
 
-def closed_paths(source: Any, head_sha: str | None, paths: Sequence[str]) -> frozenset[str]:
-    """The *paths* no consumer outside the repository can import, read at head.
+def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> frozenset[str]:
+    """The *paths* no consumer outside the repository could import before the
+    change, read at its base (a break is to what consumers had).
 
     * JavaScript or TypeScript under a ``package.json`` that says
       ``"private": true`` (an app, or a workspace package never published);
     * Go under an ``internal/`` directory (the toolchain refuses the import
-      from outside its parent);
-    * Python under a module or package whose name starts with one underscore.
+      from outside its parent).
 
     Ceiling: a JS/TS file of a published package still counts even when the
     package's entry (``exports``/``main``) never reaches it; reading that
-    reachability is the upgrade path.
+    reachability is the upgrade path. A nearest manifest that does not
+    parse leaves its files open. Python has no such marker: an
+    underscore module (``pkg/_core.py``) is often the public API re-exported
+    by ``pkg/__init__.py``, so it is not closed.
     """
     import json
     import posixpath
@@ -358,18 +364,15 @@ def closed_paths(source: Any, head_sha: str | None, paths: Sequence[str]) -> fro
     ]
     wanted = sorted({manifest(d) for p in js for d in dirs(p)})
     private: dict[str, bool] = {}
-    for rel, raw in (_head_bytes(source, head_sha, wanted) if wanted else {}).items():
+    for rel, raw in (source.read(base_sha, wanted) if wanted and base_sha else {}).items():
         try:
             private[rel] = json.loads(raw).get("private") is True
         except (ValueError, AttributeError):
-            continue  # unreadable: the nearer-or-farther manifest decides
+            private[rel] = False  # unreadable: nothing says it is closed
     out = set()
     for p in paths:
         segments = p.split("/")
-        if (p.endswith(".go") and "internal" in segments[:-1]) or (
-            p.endswith(".py")
-            and any(s.startswith("_") and not s.startswith("__") for s in segments)
-        ):
+        if p.endswith(".go") and "internal" in segments[:-1]:
             out.add(p)
         elif p in js:
             nearest = next((manifest(d) for d in dirs(p) if manifest(d) in private), None)
@@ -394,8 +397,7 @@ async def api_inputs(
     base_parsed, head_parsed, unparsed, head_text = await asyncio.to_thread(
         _parsed_sides, source, pair, production
     )
-    head = None if pair.working_tree else pair.head_sha
-    closed = await asyncio.to_thread(closed_paths, source, head, production)
+    closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
     graph = await _callers_graph(session, repo_id, list(production))
     return ApiInputs(
         graph,
@@ -458,8 +460,8 @@ class _Head:
 
     files: dict[str, Any]
     ids: frozenset[str]
-    #: ``(class name, member name)`` declared at head, in any of the change's files.
-    members: frozenset[tuple[str, str]]
+    #: ``{(class name, member name): symbol}`` declared at head, in any of the change's files.
+    members: dict[tuple[str, str], Any]
     #: ``{(file, class name): base names}`` as the head side declares them.
     bases: dict[tuple[str, str], list[str]]
     #: ``{class name: base names}`` across the head side, for the next hops.
@@ -471,7 +473,7 @@ class _Head:
 
 def _head_view(inputs: ApiInputs) -> _Head:
     base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
-    files, by_id, members, new = {}, {}, set(), defaultdict(set)
+    files, by_id, members, new = {}, {}, {}, defaultdict(set)
     bases: dict[tuple[str, str], list[str]] = defaultdict(list)
     by_name: dict[str, list[str]] = defaultdict(list)
     for pf in inputs.head_parsed:
@@ -480,14 +482,14 @@ def _head_view(inputs: ApiInputs) -> _Head:
         for s in pf.symbols or ():
             by_id[s.id] = s
             if s.parent_name:
-                members.add((s.parent_name, s.name))
+                members.setdefault((s.parent_name, s.name), s)
             if s.id not in base_ids:
                 new[_local(s.id)].add(path)
         for h in getattr(pf, "heritage", None) or ():
             base = _bare(h.parent_name)
             bases[(path, h.child_name)].append(base)
             by_name[h.child_name].append(base)
-    return _Head(files, frozenset(by_id), frozenset(members), bases, by_name, new, by_id)
+    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id)
 
 
 def _bare(name: str) -> str:
@@ -497,13 +499,17 @@ def _bare(name: str) -> str:
     return name.strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1]
 
 
-def _inherited(head: _Head, path: str, cls: str, name: str) -> bool:
-    """Whether a base of *cls* (in *path*, at head) declares *name*, a few hops up.
+def _inherited(head: _Head, path: str, cls: str, name: str) -> Any:
+    """The member *name* a base of *cls* (in *path*, at head) declares, a few
+    hops up; ``None`` when none does.
 
-    Ceiling: only bases the change's own head files declare are read; a base
+    Ceilings: only bases the change's own head files declare are read; a base
     the change did not touch is not looked up in the index (it may since have
     moved), so a method removed in favour of an untouched base's still reads
-    removed. Looking the base up at the change's head commit is the upgrade path.
+    removed. Looking the base up at the change's head commit is the upgrade
+    path. Bases pair by bare class name, so two same-named classes in the
+    change's files can stand in for each other; resolving the base through
+    the file's imports is the upgrade path.
     """
     seen, todo = set(), list(head.bases.get((path, cls), ()))
     while todo and len(seen) < 32:
@@ -511,16 +517,47 @@ def _inherited(head: _Head, path: str, cls: str, name: str) -> bool:
         if base in seen:
             continue
         seen.add(base)
-        if (base, name) in head.members:
-            return True
+        if (found := head.members.get((base, name))) is not None:
+            return found
         todo.extend(head.bases_by_name.get(base, ()))
-    return False
+    return None
+
+
+def _inherited_effect(c: Any, base: Any, found: Any) -> tuple[str, str | None] | None:
+    """``None`` when the inherited *found* serves every call the removed *base*
+    member took; else ``(uncertain, why)``."""
+    from repowise.core.analysis.change_contracts import _language
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+        classify_signature_change,
+    )
+
+    owner = getattr(found, "parent_name", None) or "a base class"
+    if getattr(found, "visibility", "public") != "public":
+        return UNCERTAIN, f"now inherited from {owner}, where it is not public"
+    old, new = getattr(base, "signature", "") or "", getattr(found, "signature", "") or ""
+    effect = classify_signature_change(old, new, _language(c.file), c.kind)
+    if effect.effect in (EFFECT_NONE, EFFECT_COMPATIBLE):
+        return None
+    return UNCERTAIN, f"now inherited from {owner}" + (
+        f"; {effect.reason}" if effect.reason else ""
+    )
+
+
+def _is_property(sym: Any) -> bool:
+    return any(
+        str(d).lstrip("@").split("(", 1)[0].rsplit(".", 1)[-1] in ("property", "cached_property")
+        for d in getattr(sym, "decorators", None) or ()
+    )
 
 
 def _assigned(head: _Head, path: str, cls: str, name: str, inputs: ApiInputs) -> bool:
     """Whether Python class *cls* still offers *name* as an attribute at head
-    (``name: T`` in the body, or ``self.name = ...``): a method or property
-    that became an attribute reads the same to a caller."""
+    (``name: T`` or ``name = ...`` at the class body's own indent, or
+    ``self.name = ...``): a property that became an attribute reads the same
+    to a caller (a plain method did not: its callers call it). A keyword
+    argument or a local in a method body, indented deeper, is no attribute."""
     import re
 
     text = inputs.head_text.get(path)
@@ -530,9 +567,12 @@ def _assigned(head: _Head, path: str, cls: str, name: str, inputs: ApiInputs) ->
     holder = next((s for s in symbols if s.name == cls and s.kind in _CONTAINERS), None)
     if holder is None:
         return False
-    body = "\n".join(text.splitlines()[holder.start_line - 1 : holder.end_line])
-    pattern = rf"(?m)^\s+{re.escape(name)}\s*[:=]|\bself\.{re.escape(name)}\s*[:=](?!=)"
-    return re.search(pattern, body) is not None
+    lines = text.splitlines()[holder.start_line : holder.end_line]
+    first = next((ln for ln in lines if ln.strip()), "")
+    indent = re.escape(first[: len(first) - len(first.lstrip())])
+    word, bind = re.escape(name), r"\s*(?::|=(?!=))"
+    pattern = rf"(?m)^{indent}{word}{bind}|\bself\.{word}{bind}"
+    return re.search(pattern, "\n".join(lines)) is not None
 
 
 def _still_bound(pf: Any, name: str) -> bool:
@@ -546,20 +586,35 @@ def _still_bound(pf: Any, name: str) -> bool:
         return True
     # A Python module-level import is an attribute of the module, so importing
     # the name from it still works; elsewhere only a re-export publishes it.
+    # A type-only import binds nothing at run time.
     python = pf.file_info.path.endswith(".py")
     return any(
         b.local_name == name
         for imp in getattr(pf, "imports", None) or ()
-        if (python and not getattr(imp, "deferred", False)) or getattr(imp, "is_reexport", False)
+        if not getattr(imp, "type_only", False)
+        and (
+            (python and not getattr(imp, "deferred", False))
+            or getattr(imp, "is_reexport", False)
+            or str(getattr(imp, "raw_statement", "")).lstrip().startswith("export")
+        )
         for b in getattr(imp, "bindings", None) or ()
     )
 
 
-def _re_exported(head: _Head, name: str, skip: str) -> bool:
-    """Whether a package face (``__init__.py``, ``index.ts`` ...) of the change
-    binds *name*: a move behind it keeps the package's public path."""
+def _re_exported(head: _Head, name: str, old: str, skip: str) -> bool:
+    """Whether a package face (``__init__.py``, ``index.ts`` ...) of the change,
+    in the moved symbol's own package or one above it, binds *name*: a move
+    behind it keeps the package's public path (``from pkg.old import x``
+    still breaks; the package's own path is the one its users import)."""
+
+    def folder(path: str) -> str:
+        return path.rsplit("/", 1)[0] if "/" in path else ""
+
+    home = folder(old)
     return any(
-        path.rsplit("/", 1)[-1] in _PACKAGE_FACES and _still_bound(pf, name)
+        path.rsplit("/", 1)[-1] in _PACKAGE_FACES
+        and (folder(path) == "" or home == folder(path) or home.startswith(folder(path) + "/"))
+        and _still_bound(pf, name)
         for path, pf in head.files.items()
         if path != skip
     )
@@ -584,17 +639,21 @@ def _removal(
     if parent:
         if (c.file, parent) in gone:  # the class row says it for its members
             return None
-        if _inherited(head, c.file, parent, c.name) or _assigned(
-            head, c.file, parent, c.name, inputs
-        ):
+        if (found := _inherited(head, c.file, parent, c.name)) is not None:
+            return _inherited_effect(c, base, found)
+        if _is_property(base) and _assigned(head, c.file, parent, c.name, inputs):
             return None
     elif _still_bound(head.files.get(c.file), c.name):  # an alias or re-export kept the name
         return None
     if c.file in inputs.closed:
-        return None  # nothing outside can import it; a removal has no callers left to count
+        # Nothing outside the repository can import it. Ceiling: an importer
+        # inside the repository the change left alone breaks the repository's
+        # own build, which its CI catches; the index (newer than the change)
+        # keeps no edge into a removed symbol to count such importers.
+        return None
     landed = sorted(p for p in head.new.get(_local(c.symbol_id), ()) if p != c.file)
     if landed:
-        if _re_exported(head, c.name, landed[0]):
+        if _re_exported(head, c.name, c.file, landed[0]):
             return None
         # The code lives on; only an import of the old path breaks.
         return UNCERTAIN, f"moved to {landed[0]}"
@@ -625,8 +684,8 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     callers, certainty}`` for each public symbol the change removed, or whose
     signature changed in a way not known to be safe.
 
-    Left out: a member a head-side base class still declares, a method that
-    became an attribute, a name an alias or re-export keeps, a member of a
+    Left out: a member a head-side base class still declares with a
+    signature every old call fits, a property that became an attribute, a name an alias or re-export keeps, a member of a
     class whose own row is listed, a move a package face re-exports, and
     anything in a path no outside consumer can import (:func:`closed_paths`).
     ``uncertain``: a move (only the old import path breaks), an ``unknown``
@@ -638,10 +697,14 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
 
     head = _head_view(inputs)
     base_by_id = {s.id: s for pf in inputs.base_parsed for s in pf.symbols or ()}
+    # Classes whose own removal row stands: their members fold into it.
     gone = {
         (c.file, c.name)
         for c in impact.changes
-        if c.change == CHANGE_REMOVED and c.kind in _CONTAINERS and c.symbol_id in inputs.public
+        if c.change == CHANGE_REMOVED
+        and c.kind in _CONTAINERS
+        and c.symbol_id in inputs.public
+        and _removal(c, head, inputs, set(), base_by_id.get(c.symbol_id)) is not None
     }
     rows = []
     for c in impact.changes:

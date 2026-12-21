@@ -274,7 +274,7 @@ def structure_targets(
 
 
 #: Bumped when the structure rules change; shapes kept under an older one are read again.
-SHAPE_VERSION = 2
+SHAPE_VERSION = 1
 
 
 def shape_dict(shape: Shape) -> dict[str, Any]:
