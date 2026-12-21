@@ -146,7 +146,9 @@ code's shape, with no model involved:
 - New links between components: import edges in the indexed graph through a
   file the change added, between two components, both ends production code.
   An edge into the new file counts only when its importer is part of the same
-  change. Imports a change added to a file it only edited are not read.
+  change. An import of an outside package (React, `asyncio`) is no link
+  between components. Imports a change added to a file it only edited are not
+  read.
 - Public API it removed, or whose signature it changed in a way not known to
   be safe for callers. Only production files count, by their `code_origin`;
   a test, example or tooling file never does. Not a removal: a member a base
@@ -227,13 +229,26 @@ Production code no component covers (a Go repository's root package, for
 example) is ranked as one more component, `(outside components)`, rather than
 dropped. At most 7 components lead, and never more than half of those the window
 touched (one when it touched one). Each comes with its changes, largest first. Then come the shape of
-the code over the window and a "Might break for you" list of the public API
-changes, each naming its change. A symbol an earlier change of the same window
-brought into being, then a later one removed or changed, reads `uncertain`
-("added inside this window"): a reader who was on the window's start never had
-it. The mark needs clear evidence (no earlier change of the window left unread
-or partly compared in that file, no earlier removal of the same symbol, no two
-changes sharing a merge time), and the row always stays in the list.
+the code over the window and a "Might break for you" list of removed or
+changed public declarations, each naming its change. A symbol the window's reader never had reads
+`uncertain` ("added inside this window"), and the row always stays in the list.
+Two kinds of evidence count. First, each measured row's own history: when
+a change on the main line is read, so is the main line's history of each
+measured symbol's file up to that change. The versions where a line naming the
+symbol was added or removed find the commit that last gained it (at most 20),
+and the versions before it are checked to lack it, with no wildcard import, no
+import, export or export alias of the name and, for a member, no bases on its
+class. A row reads born when that gain is one of the window's own changes and
+the file lacked the symbol in the version the window started on, whichever of
+the window's changes were read. A row with a history is decided by it: a gain
+before the window, or one where the symbol may have been reachable just before
+(a file the commit changed named it, or the version before fails the check),
+keeps it measured. A history that cannot be read cleanly says nothing. Second,
+for a row with no history (or whose gain inside the window no change of it
+names), an earlier read change of the window brought it into being, on clear
+evidence (no earlier change of the window left unread or partly compared in
+that file, no earlier removal of the same symbol, no two changes sharing a
+merge time).
 
 - Works with no model: the ranking, shape and breaking facts are measured.
 - With a model (the same switch, gate and spend rules as the summaries above),

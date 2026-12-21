@@ -23,6 +23,7 @@ Nothing here writes; :mod:`.collect` keeps the result on the checklist.
 
 from __future__ import annotations
 
+import re
 import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -78,6 +79,9 @@ class StructureFacts:
     #: Ids of public symbols the change added to a file that was already there
     #: (:func:`api_added`): a later removal in the same window breaks nobody.
     api_added: list[str] = field(default_factory=list)
+    #: ``{symbol_id: {"commit", "gained", "since"}}`` for measured API rows
+    #: (:func:`api_history`): when the main line last gained the symbol.
+    api_history: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 # -- files --------------------------------------------------------------------
@@ -206,14 +210,22 @@ async def link_rows(
 
     An edge into an added file counts only when its importer is in the change
     too: an importer the change did not touch was wired up by a later change.
+    An import of an outside package (an ``external:`` node) is no link between
+    the repository's components: the catalog would place it under whichever
+    component holds the root.
     """
+    from repowise.core.analysis.external_systems import EXTERNAL_NODE_PREFIX
     from repowise.core.persistence.crud import get_import_edges_touching
 
     if not added:
         return []
     importers = set(added) | set(changed)
     found = await get_import_edges_touching(session, repo_id, added)
-    edges = {(src, dst) for src, dst in found if src in importers}
+    edges = {
+        (src, dst)
+        for src, dst in found
+        if src in importers and not dst.startswith(EXTERNAL_NODE_PREFIX)
+    }
     if not edges:
         return []
     owner = await _component_of(session, repo_id, repo_root, {p for e in edges for p in e})
@@ -809,6 +821,237 @@ def _local(symbol_id: str) -> str:
     return symbol_id.split("::", 1)[-1]
 
 
+# -- when the main line gained a symbol ---------------------------------------------
+
+#: Measured rows per change whose history is read; the rest read not known.
+MAX_HISTORY_ROWS = 20
+
+#: Versions of a file parsed per row on each side of the last gain; past it
+#: the gain reads not known, or its absence before is known only that far.
+MAX_HISTORY_VERSIONS = 20
+
+#: A name ``git log -G`` can match as written (no regex metacharacters).
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def api_history(
+    root: str, pair: Any, landed: float, rows: Sequence[Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """``{symbol_id: {"commit", "gained", "since"}}`` for the change's measured
+    *rows*: the main-line commit that last gained the symbol at its path, up
+    to the change's base, when (epoch seconds), and since when the file was
+    checked to lack it before that (``0``: since the file began). A window
+    whose own changes include that commit, and which starts after
+    ``since``, began without the symbol: its removal or change breaks
+    nobody who was there at the start, whichever of the window's changes
+    were read. Blocking (git reads and parsing).
+
+    Read only for a change on HEAD's first-parent line whose head commit time
+    is the *landed* time it stores: one split out of a merge has a base on
+    another branch, whose history is not the main line's.
+
+    A row reads not known (left out, so it keeps its certainty) when the
+    versions where a line naming it changed (``git log -G``) are more than
+    :data:`MAX_HISTORY_VERSIONS` and all declare it, one does not parse
+    cleanly, the newest does not declare it, or git fails.
+
+    ``since`` is the gain's own time (absent from no time at all: the reader
+    may have had it) when the symbol may have been reachable just before the
+    gain: a file the gain changed named it before (a move, an import, a
+    whole-file rename), or the file's version before the gain does not
+    cleanly lack it (:func:`_lacks`). Older versions are checked the same
+    way, and the first that fails ends ``since`` there.
+
+    Ceilings: a symbol whose id changed without a line naming it (its class
+    renamed) reads not known; presence is by declaration, so a name made
+    public inside the window (a TypeScript ``export`` added) reads as
+    existing. Only the first :data:`MAX_HISTORY_ROWS` measured rows are read;
+    grouping a file's rows over one walk of its versions is the upgrade.
+    """
+    if not pair.base_sha or pair.working_tree:
+        return {}
+    head = _git_lines(root, ["log", "-1", "--format=%ct", pair.head_sha])
+    shallow = _git_lines(root, ["rev-parse", "--is-shallow-repository"])
+    if not head or int(head[0]) != int(landed) or shallow is None:
+        return {}
+    # And on HEAD's first-parent line: a change split out of a merge takes the
+    # merge's time, which its own commit can share to the second.
+    line = _git_lines(root, ["rev-list", "--first-parent", f"--since={int(landed) - 1}", "HEAD"])
+    if line is None or pair.head_sha not in line:
+        return {}
+    # A shallow clone's oldest commit has no parent but is no first commit.
+    walk = _Walk(root, pair.base_sha, shallow != ["false"])
+    back = {new: old for old, new in pair.rename_map().items()}
+    out: dict[str, dict[str, Any]] = {}
+    measured = [r for r in rows if r.get("certainty") == MEASURED and r.get("symbol_id")]
+    for row in measured[:MAX_HISTORY_ROWS]:
+        try:
+            found = walk.gain(back.get(row["path"], row["path"]), row)
+        except Exception:  # one unreadable history costs its own row only
+            found = None
+        if found:
+            out[row["symbol_id"]] = found
+    return out
+
+
+def _git(root: str, args: list[str]) -> Any:
+    from repowise.core.analysis.git_cli import run_git
+
+    return run_git(["-C", root, "--literal-pathspecs", *args])
+
+
+def _git_lines(root: str, args: list[str]) -> list[str] | None:
+    """A git call's output lines, or ``None`` when it failed."""
+    proc = _git(root, args)
+    return None if proc.returncode != 0 else [ln for ln in proc.stdout.splitlines() if ln]
+
+
+#: ``git log`` over the main line as it saw each commit (merges against their
+#: first parent; spelled out, so a git without the option fails: not known).
+_MAIN_LINE = ("log", "--first-parent", "--diff-merges=first-parent", "--no-patch")
+
+
+@dataclass(slots=True)
+class _Walk:
+    """One change's history reads, sharing each parsed version across rows."""
+
+    root: str
+    base_sha: str
+    shallow: bool
+    #: ``{(sha, path): parsed file}``; ``None`` absent there, ``False`` unparseable.
+    seen: dict[tuple[str, str], Any] = field(default_factory=dict)
+
+    def gain(self, path: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        """When the main line last gained *row*'s symbol at *path*, and since
+        when it was checked to lack it before; ``None`` when not known."""
+        name, local = row["symbol"], _local(row["symbol_id"])
+        gained = self._last_gain(path, name, local) if _PLAIN_NAME.fullmatch(name) else None
+        if gained is None:
+            return None
+        sha, at = gained
+        parents = _git_lines(self.root, ["rev-list", "--parents", "-n", "1", sha])
+        if parents is None:
+            return None
+        parent = (parents[0].split()[1:2] or [None])[0]
+        if parent is None:
+            # The first commit: nothing came before it, unless the clone is
+            # shallow and this is only where its history was cut.
+            return None if self.shallow else {"commit": sha, "gained": at, "since": 0}
+        since = self._lacked_since(path, parent, name, local)
+        if since is None or not self._made_there(parent, sha, name):
+            # Read, but the symbol may have been reachable before the gain:
+            # known to be absent from no time at all, which says "the reader
+            # may have had it" (and overrules a birth read any other way).
+            since = at
+        return {"commit": sha, "gained": at, "since": since}
+
+    def _last_gain(self, path: str, name: str, local: str) -> tuple[str, int] | None:
+        """The newest version of the run that declares the symbol up to the
+        base, read over every version where a line naming it was added or
+        removed: a declaration cannot come or go without one, so between
+        them its presence holds. ``None`` when that cannot be read cleanly."""
+        named = self._versions(path, self.base_sha, f"-G{name.replace('$', '[$]')}")
+        if not named:
+            return None
+        self._fetch(path, [sha for sha, _ in named])
+        gained = None
+        for sha, at in named:  # newest first
+            here = _declares(self._parsed(sha, path), local)
+            if here is None:
+                return None  # a version that did not parse cleanly says nothing
+            if not here:
+                # The base declares it: a newest version without it missed a step.
+                return gained
+            gained = (sha, at)
+        # Declared in every version read: the gain is older, unless that was all.
+        return gained if len(named) <= MAX_HISTORY_VERSIONS else None
+
+    def _versions(self, path: str, tip: str, *pick: str) -> list[tuple[str, int]] | None:
+        args = [*_MAIN_LINE, "--format=%H %ct", f"-n{MAX_HISTORY_VERSIONS + 1}", *pick, tip]
+        lines = _git_lines(self.root, [*args, "--", path])
+        return None if lines is None else [(s, int(t)) for s, t in (ln.split() for ln in lines)]
+
+    def _fetch(self, path: str, shas: Sequence[str]) -> None:
+        """Read and parse *path* at each of *shas* not read yet, in one git call."""
+        from repowise.core.analysis.change_health.sources import read_blobs
+
+        wanted = [(sha, path) for sha in shas if (sha, path) not in self.seen]
+        blobs = read_blobs(self.root, wanted) if wanted else {}
+        if blobs is None:
+            raise OSError("git could not read the file's versions")
+        for key in wanted:
+            raw = blobs.get(key)
+            parsed = _parse({path: raw}) if raw is not None else []
+            self.seen[key] = None if raw is None else (parsed[0] if parsed else False)
+
+    def _parsed(self, sha: str, path: str) -> Any:
+        self._fetch(path, [sha])
+        return self.seen[(sha, path)]
+
+    def _made_there(self, parent: str, sha: str, name: str) -> bool:
+        """Whether commit *sha* made the symbol rather than brought it in: none
+        of the files it changed named it at *parent* (a move from another
+        file, a name bound by import, a rename of the whole file). The name is
+        read as text, so a mention anywhere counts as having been there."""
+        diff = _git(self.root, ["diff", "--name-only", "-z", "--no-renames", parent, sha])
+        files = [f for f in diff.stdout.split("\0") if f] if diff.returncode == 0 else None
+        if files is None or len(files) > MAX_PARSED_FILES:
+            return False
+        grep = ["grep", "-q", "-w", "-F", "-e", name, parent, "--", *files]
+        return _git(self.root, grep).returncode == 1  # 0: named before; else git failed
+
+    def _lacked_since(self, path: str, parent: str, name: str, local: str) -> int | None:
+        """Since when the file was checked to lack the symbol, up to *parent*
+        (the gain's): ``0`` back to its first version, else the time of the
+        oldest version checked (it held from then on); ``None`` when the
+        version at *parent* fails. In a shallow clone the oldest version is
+        only where history was cut, so it never reads as the first."""
+        before = self._versions(path, parent)
+        if before is None or (not before and self.shallow):
+            return None
+        cls = local.split("::", 1)[0] if "::" in local else None
+        self._fetch(path, [sha for sha, _ in before[:MAX_HISTORY_VERSIONS]])
+        since: int | None = 0 if not before else None
+        for i, (sha, at) in enumerate(before[:MAX_HISTORY_VERSIONS]):  # newest first
+            if not _lacks(self._parsed(sha, path), name, local, cls):
+                break  # checked this far only
+            first = i == len(before) - 1 and not self.shallow
+            since = 0 if first else at
+        return since
+
+
+def _declares(pf: Any, local: str) -> bool | None:
+    """Whether a version of the file (``None``: not there) declares the
+    symbol; ``None`` when it did not parse cleanly."""
+    if pf is None:
+        return False
+    if pf is False or pf.parse_errors:
+        return None
+    return local in {_local(s.id) for s in pf.symbols or ()}
+
+
+def _lacks(pf: Any, name: str, local: str, cls: str | None) -> bool:
+    """Whether a version of the file (``None``: not there) cleanly lacks the
+    symbol and any other way to reach it: no wildcard import, no import,
+    export or export alias of the name, and for a member, no bases on its
+    class and no import of the class."""
+    if _declares(pf, local) is not False:
+        return False
+    return pf is None or not _reachable(pf, name, cls)
+
+
+def _reachable(pf: Any, name: str, cls: str | None) -> bool:
+    """Whether a version that does not declare the symbol could still reach
+    it: a wildcard import, an import of the name (or its class), an export or
+    export alias of a top-level name, or bases on a member's class."""
+    bound = {b.local_name for imp in pf.imports or () for b in imp.bindings or ()}
+    if "*" in bound or (cls or name) in bound:
+        return True
+    if cls is None:
+        return _still_bound(pf, name)
+    return any(h.child_name == cls for h in pf.heritage or ())
+
+
 __all__ = [
     "MAX_MANIFESTS",
     "MAX_PARSED_FILES",
@@ -816,6 +1059,7 @@ __all__ = [
     "ApiInputs",
     "StructureFacts",
     "api_added",
+    "api_history",
     "api_impact",
     "api_inputs",
     "api_rows",

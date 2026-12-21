@@ -463,7 +463,7 @@
       "structureOnMap": "On the map",
       "structureOnMapHint": "Opens the knowledge graph at a file this change touched in each component.",
       "structureNotRead": "{fact, select, api {Public API} links {Links between components} dependencies {Dependencies} files {Files} other {This fact}}: {reason}",
-      "structureNothing": "No file added, removed or renamed, no dependency change and no public API change.",
+      "structureNothing": "No file added, removed or renamed, no dependency change and no removed or changed public declaration.",
       "detailOutcomes": "Outcomes",
       "outcomesRevertedBy": "Reverted by",
       "outcomesNoLongerInForce": "no longer in force",
@@ -517,7 +517,7 @@
         "unresolved": "not known"
       },
       "evidenceLine": {
-        "structure": "{files, plural, =0 {No file added, removed or renamed} one {# file added, removed or renamed} other {# files added, removed or renamed}}{deps, plural, =0 {} one {; # new dependency} other {; # new dependencies}}{deps_removed, plural, =0 {} one {; # dependency dropped} other {; # dependencies dropped}}{links, plural, =0 {} one {; # new link between components} other {; # new links between components}}{api, plural, =0 {} one {; # public API change that may break callers} other {; # public API changes that may break callers}}",
+        "structure": "{files, plural, =0 {No file added, removed or renamed} one {# file added, removed or renamed} other {# files added, removed or renamed}}{deps, plural, =0 {} one {; # new dependency} other {; # new dependencies}}{deps_removed, plural, =0 {} one {; # dependency dropped} other {; # dependencies dropped}}{links, plural, =0 {} one {; # new link between components} other {; # new links between components}}{api, plural, =0 {} one {; # removed or changed declaration that may break callers} other {; # removed or changed declarations that may break callers}}",
         "unknown": "Not known: {reason}",
         "unknownBare": "Not known",
         "components_touched": "{count, plural, one {# component} other {# components}}: {names}{more, plural, =0 {} other { and # more}}",
@@ -2094,7 +2094,7 @@
       "litNote": "{count, plural, one {The component that changed most is lit} other {The # components that changed most are lit}}, everything else is faint.",
       "notOnMap": "(not on the map)",
       "sectionTitle": "Since you looked: {name}",
-      "breakCapped": "The briefing lists the first 20 public API changes across all components, so this list may be partial."
+      "breakCapped": "The briefing lists the first 20 possible breaks across all components, so this list may be partial."
     }
   },
   "architecture": {
@@ -2989,7 +2989,7 @@
       "onMap": "Show {name} on the knowledge graph",
       "moreChanges": "and {count, plural, one {# more change} other {# more changes}}",
       "mightBreakTitle": "Might break for you",
-      "mightBreakNone": "Nothing measured changes a public interface.",
+      "mightBreakNone": "Nothing measured removes or breaks a public declaration.",
       "moreBreaking": "and {count, plural, one {# more} other {# more}}",
       "shapeTitle": "Shape of the code",
       "shapeAdded": "{count, plural, one {# file added} other {# files added}}",
@@ -3014,13 +3014,13 @@
         "files_added": "{count, plural, one {# file added} other {# files added}}",
         "links": "{count, plural, one {# current connection of added files} other {# current connections of added files}}",
         "dependencies": "{count, plural, one {# dependency change} other {# dependency changes}}",
-        "breaking": "{count, plural, one {# public API change} other {# public API changes}}"
+        "breaking": "{count, plural, one {# removed or changed public declaration} other {# removed or changed public declarations}}"
       },
       "shortVersion": "The short version",
       "sectionThemes": "{count, plural, one {# theme} other {# themes}}",
       "sectionItems": "{count, plural, one {# item} other {# items}}",
       "gistMore": "(+{count} more)",
-      "breakMeasured": "{count, plural, one {# measured interface change.} other {# measured interface changes.}}",
+      "breakMeasured": "{count, plural, one {# public declaration measured as removed or changed.} other {# public declarations measured as removed or changed.}}",
       "breakSplit": "{measured} measured, {uncertain} not confirmed.",
       "coverageChecked": "Checked {checked} of {eligible} changes for interface breaks.",
       "noneFoundChecked": "None found in the {checked} checked.",
