@@ -276,6 +276,55 @@ export function emptyState(data: ActionsResponse): ActionsEmptyState {
   return { kind: "complete", checks };
 }
 
+/** The one quiet line for a view with no work, worded by what was checked. */
+function EmptyLine({
+  data,
+  id,
+  unavailableHint,
+  setupHref,
+  LinkComponent,
+  copy: c,
+}: {
+  data: ActionsResponse;
+  id?: string | undefined;
+  unavailableHint?: ReactNode | null;
+  setupHref?: string | undefined;
+  LinkComponent?: ElementType | undefined;
+  copy: NextActionsCopy;
+}) {
+  const empty = emptyState(data);
+  let line: ReactNode;
+  if (empty.kind === "partial") {
+    line = (
+      <>
+        {c.emptyPartial(empty.checks, empty.missing.join(", ").replace(/_/g, " "))}
+        {unavailableHint == null ? null : <> {unavailableHint}</>}
+      </>
+    );
+  } else if (empty.kind === "setup") {
+    line = (
+      <>
+        {c.emptySetup(empty.checks, empty.steps)}
+        {setupHref ? (
+          <>
+            {" "}
+            <SetupLink href={setupHref} LinkComponent={LinkComponent}>
+              {c.openSetup}
+            </SetupLink>
+          </>
+        ) : null}
+      </>
+    );
+  } else {
+    line = c.emptyComplete(empty.checks);
+  }
+  return (
+    <OverviewSection title={c.title} {...(id ? { id } : {})}>
+      <p className="m-0 text-sm text-[var(--color-text-secondary)]">{line}</p>
+    </OverviewSection>
+  );
+}
+
 function SetupLink({
   href,
   LinkComponent,
@@ -294,6 +343,23 @@ function SetupLink({
       {children} <span aria-hidden>→</span>
     </A>
   );
+}
+
+/**
+ * Landing on `#id` (an "All N" link from the workspace) puts focus on the
+ * section heading's toggle, so keyboard and screen-reader users start at the
+ * list. The compact (empty) form has no toggle, so its heading takes focus.
+ */
+function useLandOnAnchor(id: string | undefined) {
+  useEffect(() => {
+    if (!id || typeof window === "undefined" || window.location.hash !== `#${id}`) return;
+    const section = document.getElementById(id);
+    const heading = section?.querySelector<HTMLElement>("h2");
+    const toggle = heading?.querySelector<HTMLElement>("button");
+    if (heading && !toggle) heading.tabIndex = -1;
+    (toggle ?? heading)?.focus({ preventScroll: true });
+    section?.scrollIntoView?.({ block: "start" });
+  }, [id]);
 }
 
 export function NextActions({
@@ -328,18 +394,7 @@ export function NextActions({
     initialHorizon ?? (work("week") === 0 && work("quarter") > 0 ? "quarter" : "week");
   const [horizon, setHorizon] = useState<ActionHorizonKey>(initial);
   const [expanded, setExpanded] = useState(initialExpanded);
-  // Landing on `#id` (an "All N" link from the workspace) puts focus on the
-  // heading's toggle, so keyboard and screen-reader users start at the list.
-  useEffect(() => {
-    if (!id || typeof window === "undefined" || window.location.hash !== `#${id}`) return;
-    const section = document.getElementById(id);
-    // The folding heading's button; the compact (empty) form has no toggle, so its heading takes focus.
-    const heading = section?.querySelector<HTMLElement>("h2");
-    const toggle = heading?.querySelector<HTMLElement>("button");
-    if (heading && !toggle) heading.tabIndex = -1;
-    (toggle ?? heading)?.focus({ preventScroll: true });
-    section?.scrollIntoView?.({ block: "start" });
-  }, [id]);
+  useLandOnAnchor(id);
   // Optimistic: a row the person answered leaves at once and comes back if the
   // write fails. Kept by id with the action, so "answered everything" still
   // knows its time frame once a re-read drops the row.
@@ -353,28 +408,15 @@ export function NextActions({
   );
   if (!data) return null;
   if (emptyLine !== undefined && work("week") === 0 && work("quarter") === 0) {
-    const empty = emptyState(data);
     return (
-      <OverviewSection title={c.title} {...(id ? { id } : {})}>
-        <p className="m-0 text-sm text-[var(--color-text-secondary)]">
-          {empty.kind === "partial"
-            ? c.emptyPartial(empty.checks, empty.missing.join(", ").replace(/_/g, " "))
-            : empty.kind === "setup"
-              ? c.emptySetup(empty.checks, empty.steps)
-              : c.emptyComplete(empty.checks)}
-          {empty.kind === "partial" && unavailableHint !== null && unavailableHint !== undefined ? (
-            <> {unavailableHint}</>
-          ) : null}
-          {empty.kind === "setup" && setupHref ? (
-            <>
-              {" "}
-              <SetupLink href={setupHref} LinkComponent={LinkComponent}>
-                {c.openSetup}
-              </SetupLink>
-            </>
-          ) : null}
-        </p>
-      </OverviewSection>
+      <EmptyLine
+        data={data}
+        id={id}
+        unavailableHint={unavailableHint}
+        setupHref={setupHref}
+        LinkComponent={LinkComponent}
+        copy={c}
+      />
     );
   }
 
