@@ -721,7 +721,8 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
         return None
     shape = full["shape"]
     out: dict[str, Any] = {
-        "window": full["window"],
+        # "Rebuilt" is said only when true, so the default answer does not grow.
+        "window": {k: v for k, v in full["window"].items() if k != "history_rebuilt" or v},
         "themes": [
             {
                 "component": t["component"],
@@ -739,6 +740,9 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
                 f"{d['change']} {d['name']} ({d['ecosystem']})" for d in shape["dependencies"]
             ],
             "links": shape["links_total"],
+            # The counts are over the changes read for structure, not the window.
+            "read": shape["read"],
+            **{k: shape[k] for k in ("dependencies_unread", "links_unread") if shape[k]},
         },
         "coverage": _briefing_coverage(full["coverage"]),
     }

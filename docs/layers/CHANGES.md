@@ -240,10 +240,12 @@ changes sharing a merge time), and the row always stays in the list.
   the repository's model also writes the briefing as prose, at a `plain` or
   `technical` depth, over the stored summaries and the measured facts. It
   cites change ids, which every surface shows as the forge names them (`#12`,
-  `!12` on GitLab, `PR 12` on Azure DevOps). Its "Might break for you" section
-  must agree with the measured rows: it cites only changes with a measured
-  break and names every one, or it is written from the rows. A line saying how
-  many production changes were checked always follows it. A reply that is
+  `!12` on GitLab, `PR 12` on Azure DevOps). Its "Shape of the code" and
+  "Might break for you" sections are never the model's: both are written from
+  the measured facts and placed in the prose, so no wording can drop,
+  understate or contradict a measured break. "Might break for you" lists the
+  measured rows, then the possible ones as not confirmed, and a line saying
+  how many production changes were checked always follows it. A reply that is
   empty, cut off at the token limit or missing its sections is rejected, and
   the measured briefing stays. Spend is
   recorded under `change_briefing`; on the validation repositories one
@@ -251,7 +253,12 @@ changes sharing a merge time), and the row always stays in the list.
 - Shape facts cost a git read and a parse per change, so they are read for the
   window's 30 largest changes and every change that edits a dependency
   manifest, once each, and kept. A change's kept checklist supplies them
-  when it has one. A change whose structure cannot be read is counted in
+  when it has one. The shape's counts are over those changes only
+  (`shape.read` of them), and every surface says so: "In the 34 of 243 changes
+  read for structure: ...". Dependencies count as added or removed (a version
+  change is not counted), and a fact a read change could not measure (a
+  manifest that did not parse, links with no index) reads "not measured", never
+  zero (`shape.dependencies_unread`, `shape.links_unread`). A change whose structure cannot be read is counted in
   `coverage.structure_failed` and its facts are unknown. `coverage.api_checked`
   of `coverage.api_eligible` says how many production changes had their
   interfaces compared; when they differ, "nothing might break" means nothing
@@ -273,7 +280,10 @@ changes sharing a merge time), and the row always stays in the list.
   second as a change you saw, one indexed later or backdated, the PRs a release
   branch brought in. A change rebuilt by a re-index is not new. When the newest
   change you saw is gone (a force-push), the briefing says history was rewritten
-  (`window.history_reset`).
+  (`window.history_reset`). When the store was built afresh since (a new
+  database, a full re-index), your exact place is lost: the window is every
+  change merged since your last visit's date, and the briefing says so
+  (`window.history_rebuilt`).
 - A window's ranking reads kept structure only for its own 30 largest changes
   and manifest edits, so opening another window never changes it.
 - `window.until` is the merge time of the newest change the window holds,

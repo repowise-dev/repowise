@@ -339,8 +339,23 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText(/Still being prepared after two minutes/)).toBeTruthy();
-    expect(screen.getByText(/History was rewritten or re-indexed since your last visit/)).toBeTruthy();
+    expect(screen.getByText(/History was rewritten since your last visit/)).toBeTruthy();
     expect(screen.queryByText(/is writing a summary/)).toBeNull();
+  });
+
+  it("says a rebuilt index lost the reader's place, and scopes the shape to the changes read", async () => {
+    seen({
+      briefing: briefing({
+        window: { ...briefing().window, history_reset: true, history_rebuilt: true },
+        shape: { ...briefing().shape, read: 5, dependencies_unread: 1 },
+      }),
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/The index was rebuilt since your last visit/)).toBeTruthy();
+    expect(screen.queryByText(/History was rewritten/)).toBeNull();
+    expect(
+      screen.getByText("In the 5 of 12 changes read for structure: 2 files added, dependencies not measured"),
+    ).toBeTruthy();
   });
 
   it("notes quietly what is still being prepared", async () => {

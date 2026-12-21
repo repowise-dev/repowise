@@ -207,6 +207,7 @@ async def test_a_force_push_to_older_history_says_history_was_reset(store):
         after=out["window"]["cursor"],
     )
     assert nxt["window"]["history_reset"] is False
+    assert nxt["window"]["history_rebuilt"] is False
 
 
 @pytest.mark.asyncio
@@ -276,6 +277,9 @@ async def test_a_store_built_afresh_reads_as_reset_not_as_all_history(store, tmp
         after=seen["window"]["cursor"],
     )
     assert out["window"]["history_reset"] is True
+    # Said apart from a rewrite: the reader's exact place is lost, so the UI
+    # can say the window is by merge date, not "the changes stored since".
+    assert out["window"]["history_rebuilt"] is True
     # Counted from the reader's date, not every change in the new store.
     ids = await _window_ids(
         factory,

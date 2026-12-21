@@ -578,8 +578,10 @@ function BriefingBody({
 function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
   // History rewritten (a force-push) since the visit: the window is what is stored now.
-  const w = b.window as Briefing["window"] & { history_reset?: boolean; history_from?: string | null };
-  if (w.history_reset) notes.push(t("historyReset"));
+  const w = b.window as Briefing["window"] & { history_reset?: boolean; history_rebuilt?: boolean; history_from?: string | null };
+  // A rebuilt store lost the reader's place: the window is by merge date, so say so.
+  if (w.history_rebuilt) notes.push(t("historyRebuilt", { date: formatDate(w.since) }));
+  else if (w.history_reset) notes.push(t("historyReset"));
   // Indexed history starts inside the window: say what it really covers.
   if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
   if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
@@ -1130,6 +1132,9 @@ export function signalsText(signals: Record<string, number>, t: T): string {
 
 function shapeText(b: Briefing, t: T): string {
   const files = b.shape.files;
+  // The counts are over the changes read for structure; a server that says how many scopes them.
+  const read = (b.shape as Briefing["shape"] & { read?: number }).read;
+  const depsUnread = (b.shape as Briefing["shape"] & { dependencies_unread?: number }).dependencies_unread ?? 0;
   // The list stops at the first rows; a server that counts them all says how many.
   const listed = b.shape.dependencies.length;
   const total = (b.shape as Briefing["shape"] & { dependencies_total?: number }).dependencies_total;
@@ -1145,8 +1150,12 @@ function shapeText(b: Briefing, t: T): string {
           count: deps,
           shown: total === undefined && listed >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps),
         })
-      : null,
+      : depsUnread > 0
+        ? t("shapeDependenciesUnread")
+        : null,
     links > 0 ? t("shapeLinks", { count: links }) : null,
   ].filter((p): p is string => p != null);
-  return parts.length ? parts.join(", ") : t("shapeNone");
+  if (!parts.length) return t("shapeNone");
+  const scoped = read !== undefined && read < b.window.changes;
+  return (scoped ? `${t("shapeScope", { read, total: b.window.changes })} ` : "") + parts.join(", ");
 }
