@@ -219,7 +219,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 | `--docs` / `--no-docs` | This run only: `--docs` has the model regenerate changed pages, `--no-docs` equals `--index-only`. | `docs_mode` in `.repowise/state.json` (from `init`) |
 | `--index-only` | Skip model regeneration. Template pages still render. In a workspace, applies to every stale repo. | off |
 | `--defer-docs` | With `--index-only` or `--no-docs`, store the facts and mark affected docs stale without rendering or embedding. Single repo only (pass a path and `--no-workspace`). Not with `--docs` or `--full`. | off |
-| `--refresh-git` | Re-read Git history at the current tier and commit cap, even at an unchanged HEAD. Requires `--index-only --defer-docs`. Not with `--full`. | off |
+| `--refresh-git` | Re-read Git history at the current tier and commit cap, even at an unchanged HEAD. Use after `git fetch --unshallow` or `git fetch --deepen=<depth>`. Requires `--index-only --defer-docs`. Not with `--full`. | off |
 | `--working-tree` | Also index staged, unstaged and untracked work. `repowise watch` always does. | off |
 | `--full` | Leave nothing stale: catch a full index up, or upgrade a fast one. One repo at a time (`--repo <alias>` in a workspace). | off |
 | `--workspace` / `-w` | All stale workspace repos plus cross-repo analysis. Each repo keeps its own docs mode unless a flag overrides it. | auto-detect |
@@ -674,7 +674,7 @@ repowise risk --fail-above-percentile 95 --format github
 | `--ext` | Comma-separated suffixes (`.py`, `.ts,.tsx`). | all |
 | `--exclude` / `-x` | Gitignore-style pattern left out of the change and the baseline. Repeatable. A root `.riskignore` works too. | |
 | `--baseline` | Recent commits sampled for the percentile. `0` gives the model-score band only. | `200` |
-| `--target` / `-t` | History for these **files**, not a change (as `get_risk`). Repeatable. Needs `repowise init`. | |
+| `--target` / `-t` | History for these **files**, not a change (as `get_risk`). Repeatable. Needs `repowise init`. A shallow index sets `index.shallow` in JSON. | |
 | `--changed-file` | With `--target`: PR mode, leading with what may break, missing co-changes and tests, and what to run. | |
 | `--fail-above-percentile` | CI size gate (0-100). Exits `1` above this percentile of recent commits and `2` with no baseline. | off |
 | `--format` | `table`, `json`, `markdown`, `github` (`::error::` on gate failure, else `::notice::`, plus markdown to `$GITHUB_STEP_SUMMARY`). The last two are not for `--target`. | `table` |

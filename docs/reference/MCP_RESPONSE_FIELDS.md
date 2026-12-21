@@ -26,7 +26,7 @@ Routine responses carry a lean envelope. `get_overview` (called once per session
 | `cached` | Only when `true` | The response came from cache |
 | `stale_warning` | A file this response serves changed at HEAD or in the working tree since indexing | One fact, never a command, e.g. `Facts below describe <indexed sha>; a file this response serves differs at HEAD <sha>.` Run `repowise update` (`--working-tree` for uncommitted edits) |
 | `index_scope` | Recorded, and `status` not `complete` | How the index was built. The whole object comes with `get_overview(include=["scope"])`, or everywhere with `REPOWISE_MCP_INDEX_SCOPE=full` |
-| `shallow` | Git reported a shallow clone at index time | History-based counts can be lower bounds. The field is absent for full clones and when the index has no record of the clone depth. |
+| `shallow` | Git reported a shallow clone at index time | History-based counts can be lower bounds. The field is absent for full clones and when the index has no record of the clone depth. After `git fetch --unshallow`, run `repowise update --no-workspace --index-only --defer-docs --refresh-git`. A plain update with no file changes can leave both the old counts and this warning in place. |
 | `degraded` | A part of the server failed for this call | Reasons, e.g. `["embedder"]` or `["retrieval:vector"]` |
 | `embedder_warning` | Embedder fell back, or the semantic index could not open | Why |
 | `semantic_search` | Only when `false` | Retrieval is full-text only (keyless install or degraded embedder) |

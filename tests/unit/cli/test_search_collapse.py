@@ -940,6 +940,18 @@ def test_risk_target_reaches_get_risk(monkeypatch, repo):
     assert calls[0][1] == "get_risk"
 
 
+def test_risk_target_keeps_the_shallow_warning_in_json_and_text(monkeypatch, repo):
+    payload = {**RISK_PAYLOAD, "_meta": {"shallow": True, "timing_ms": 5}}
+    args = ["--target", "a.py"]
+    result = _invoke(monkeypatch, risk_command, [*args, "--format", "json"], repo, payload)
+    assert json.loads(result.output)["index"] == {"shallow": True}
+    text = _invoke(monkeypatch, risk_command, args, repo, payload).output
+    assert "shallow" in text
+    assert "--refresh-git" in text
+    for value in (False, None):
+        assert "index" not in project_risk({"_meta": {"shallow": value}})
+
+
 def test_risk_projection_keeps_the_card_and_drops_only_the_bulk():
     out = project_risk(RISK_PAYLOAD)
     card = out["targets"]["packages/core/src/repowise/core/pipeline/persist.py"]
