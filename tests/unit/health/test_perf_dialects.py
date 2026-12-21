@@ -332,6 +332,25 @@ _CSHARP_CASES = [
         [("lock_in_loop", "")],
         "a shared gate locked per element still fires",
     ),
+    (
+        "class A{async System.Threading.Tasks.Task DrainAsync("
+        "System.Threading.SemaphoreSlim done, CancellationToken token){"
+        "while(done.Wait(0)){ await System.Threading.Tasks.Task.Delay(1, token); }}}",
+        [],
+        "Wait(0) is a non-blocking poll, not a block",
+    ),
+    (
+        "class A{async System.Threading.Tasks.Task M("
+        "System.Threading.SemaphoreSlim done){ done.Wait(100); }}",
+        [("blocking_sync_in_async", ".Wait()")],
+        "Wait with a positive timeout still blocks",
+    ),
+    (
+        "class A{async System.Threading.Tasks.Task M("
+        "System.Threading.SemaphoreSlim done){ done.Wait(); }}",
+        [("blocking_sync_in_async", ".Wait()")],
+        "parameterless Wait still blocks",
+    ),
 ]
 
 

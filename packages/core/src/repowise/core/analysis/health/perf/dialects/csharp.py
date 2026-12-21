@@ -347,9 +347,23 @@ class CSharpPerfDialect(IterableSources):
             return False  # invocation / element access / this -> not a type path
         return False
 
+    def _is_wait_zero_poll(self, node: Node) -> bool:
+        """True for ``.Wait(0)``: a non-blocking poll, not a wait."""
+        parts = self.call_parts(node)
+        if parts is None:
+            return False
+        name, _obj, arg_nodes = parts
+        if name != "Wait" or len(arg_nodes) != 1:
+            return False
+        arg = arg_nodes[0]
+        while arg.type == "parenthesized_expression" and arg.named_children:
+            arg = arg.named_children[0]
+        return arg.type == "integer_literal" and (arg.text or b"").decode("utf-8", "replace") == "0"
+
     def task_already_complete(self, node: Node) -> bool:
         """True if the ``.Result`` / ``.Wait()`` / ``.GetAwaiter().GetResult()``
-        receiver is a local task already awaited earlier in the method.
+        receiver is a local task already awaited earlier in the method, or if
+        the call is a ``.Wait(0)`` poll, which returns at once.
 
         ``await Task.WhenAll(a, b); var x = a.Result;`` is the idiomatic way to
         read results after a fan-out: the task is complete, so nothing blocks.
@@ -360,6 +374,8 @@ class CSharpPerfDialect(IterableSources):
         enclosing block counts, so one inside an ``if`` / loop / ``try`` that
         may not run does not suppress the hit.
         """
+        if self._is_wait_zero_poll(node):
+            return True
         name = _task_receiver_name(node)
         if name is None:
             return False
