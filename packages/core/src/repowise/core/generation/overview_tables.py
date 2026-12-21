@@ -39,7 +39,44 @@ CAPABILITY_TABLE_HEADING = "## What it does"
 # terminator too. Without it a section that is last on the page runs to the end
 # and the replacement eats the footer — which is what happened the moment the
 # deterministic overview stopped rendering a path table below its packages.
-_SECTION_END = r"(?=^#{1,2}[ \t]|^---[ \t]*$|\Z)"
+_HEADING_LINE_RE = re.compile(r"^#{1,2}[ \t]")
+_RULE_LINE_RE = re.compile(r"^---[ \t]*$")
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def _fence_after(line: str, fence: str | None) -> str | None:
+    """The open fence after *line*: closes a matching fence, opens one outside."""
+    match = _FENCE_LINE_RE.match(line)
+    if match is None:
+        return fence
+    marker = match.group(1)
+    if fence is None:
+        return marker
+    if marker[0] == fence[0] and len(marker) >= len(fence):
+        return None
+    return fence
+
+
+def _section_span(content: str, heading: str) -> tuple[int, int] | None:
+    """``(start, end)`` of a ``## heading`` section, ignoring headings inside code fences."""
+    start_re = re.compile(r"^##[ \t]+" + re.escape(heading) + r"[ \t]*\n", re.MULTILINE)
+    match = start_re.search(content)
+    if match is None:
+        return None
+    pos = match.end()
+    fence: str | None = None
+    while pos < len(content):
+        end = content.find("\n", pos)
+        if end == -1:
+            end = len(content)
+        line = content[pos:end]
+        if fence is None and (_HEADING_LINE_RE.match(line) or _RULE_LINE_RE.match(line)):
+            return match.start(), pos
+        fence = _fence_after(line, fence)
+        if end == len(content):
+            break
+        pos = end + 1
+    return match.start(), len(content)
 
 
 def embed_section(content: str, heading: str, body: str | None) -> str:
@@ -51,17 +88,14 @@ def embed_section(content: str, heading: str, body: str | None) -> str:
     the section is removed: the reused page still carries what that run
     embedded, and the current facts have nothing to say there.
     """
-    pattern = re.compile(
-        r"^##[ \t]+" + re.escape(heading) + r"[ \t]*\n(?:.*?)" + _SECTION_END,
-        re.MULTILINE | re.DOTALL,
-    )
+    span = _section_span(content, heading)
     if not body:
-        return pattern.sub("", content, count=1)
+        if span is None:
+            return content
+        return content[: span[0]] + content[span[1] :]
     section = f"## {heading}\n\n{body}\n\n"
-    if pattern.search(content):
-        # Function replacement: table cells carry backslashes and backticks
-        # that re.sub would otherwise read as group references.
-        return pattern.sub(lambda _m: section, content, count=1)
+    if span is not None:
+        return content[: span[0]] + section + content[span[1] :]
     sep = "" if content.endswith("\n") else "\n"
     return f"{content}{sep}\n{section}"
 
