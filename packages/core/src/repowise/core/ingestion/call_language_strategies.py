@@ -40,7 +40,7 @@ from .resolvers.jvm_gradle import (
 )
 from .resolvers.perl import is_perl_pragma
 from .source_text import source_bytes
-from .symbol_identity import outer_scope
+from .symbol_identity import base_symbol_id, outer_scope
 from .type_names import bare_type_name, dotted_type_segments
 
 
@@ -423,6 +423,9 @@ class LanguageStrategiesMixin:
 
         # {Dart class id: the named constructors its body declares}
         self._dart_constructors: dict[str, frozenset[str]] = {}
+
+        # {C# file: (type or namespace block, names of the scopes around it) in source order}
+        self._csharp_type_nesting: dict[str, list[tuple[Symbol, tuple[str, ...]]]] = {}
 
         # JVM same-package resolution: the JvmWorkspaceIndex the build's warmup
         # made over these files, else one built here on first use.
@@ -1895,6 +1898,104 @@ class LanguageStrategiesMixin:
             if visible:
                 return len(visible) > 1
         return False
+
+    def _csharp_type_in_file_scope(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """``new Name(..)`` read against the types this file declares, as ``(handled, edge)``.
+
+        C# looks a bare type name up in the type around the site, then each
+        type and namespace block around that one. The scopes come from line
+        spans, not ids: a nested type's id keeps one parent segment, so the
+        30 ``DatabaseInitializer`` classes of one test file share a name and
+        their members one id. The first scope declaring *Name* answers, and
+        two types there refuse, as does one whose id a type in another scope
+        holds too (``A.B.C`` beside ``D.B.C``). With none, a *Name* only other
+        types nest is no bare name here: two or more are refused rather than
+        guessed, and a lone one is left to the tiers after this one, as a
+        nested type inherited from a base class may be. Ceiling: such an
+        inherited type is refused too when the file nests the name twice.
+        """
+        if call.receiver_name or call.scope_name:
+            return False, None
+        nesting = self._csharp_nesting(file_path)
+        name = call.target_name
+        if not any(t.name == name for t, _ in nesting):
+            return False, None
+        arity = self._constructed_arity(file_path, call)
+        named = [
+            (t, outer)
+            for t, outer in nesting
+            if t.name == name
+            and t.kind in _TYPE_KINDS
+            and (arity is None or (t.type_parameter_count or 0) == arity)
+        ]
+        if not named:
+            return False, None
+        # Outermost first; the partial fragments of one type spell one chain.
+        here = tuple(t.name for t, _ in nesting if t.start_line <= call.line <= t.end_line)
+        for depth in range(len(here), -1, -1):
+            visible = {t.id: t for t, outer in named if outer == here[:depth]}
+            if visible:
+                if len(visible) > 1:
+                    return True, None
+                (found,) = visible.values()
+                if any(t.id == found.id and outer != here[:depth] for t, outer in named):
+                    # Two levels deep, two types share an id and its one node.
+                    return True, None
+                return True, self._csharp_scoped_type_call(file_path, found, caller_id, call)
+        return (True, None) if len({t.id for t, _ in named}) > 1 else (False, None)
+
+    def _csharp_nesting(self, file_path: str) -> list[tuple[Symbol, tuple[str, ...]]]:
+        """Each type and namespace block of *file_path* in source order, with the names around it."""
+        found = self._csharp_type_nesting.get(file_path)
+        if found is not None:
+            return found
+        parsed = self._parsed_files.get(file_path)
+        scopes = sorted(
+            (
+                s
+                for s in (parsed.symbols if parsed else ())
+                if s.kind in _TYPE_KINDS or s.kind == "module"
+            ),
+            key=lambda s: (s.start_line, -s.end_line),
+        )
+        found = []
+        open_scopes: list[Symbol] = []
+        for symbol in scopes:
+            while open_scopes and open_scopes[-1].end_line < symbol.start_line:
+                open_scopes.pop()
+            found.append((symbol, tuple(t.name for t in open_scopes)))
+            open_scopes.append(symbol)
+        _store_capped(self._csharp_type_nesting, file_path, found, _BODY_TYPE_CACHE_ENTRIES)
+        return found
+
+    def _csharp_scoped_type_call(
+        self, file_path: str, type_symbol: Symbol, caller_id: str, call: CallSite
+    ) -> ResolvedCall | None:
+        """The type tier's edge to *type_symbol*: its constructor, else the type.
+
+        Constructors of two same-named types in one file can share their
+        ``Name::Name`` id, its graph node and its overload set. A constructor
+        whose set reaches outside *type_symbol*'s span is another type's too,
+        so there the edge stops at the type, whose id names its enclosing type.
+        """
+        hit = self._csharp_type_call(type_symbol.id, caller_id, call, "same_file", 0.95)
+        if hit is None or hit.callee_id == type_symbol.id:
+            return hit
+        if self._symbol_paths_by_id.get(hit.callee_id) != file_path:
+            return hit  # a partial fragment's constructor, in another file
+        parsed = self._parsed_files.get(file_path)
+        ctor_set = base_symbol_id(hit.callee_id)
+        if all(
+            type_symbol.start_line <= s.start_line <= type_symbol.end_line
+            for s in (parsed.symbols if parsed else ())
+            if base_symbol_id(s.id) == ctor_set
+        ):
+            return hit
+        if type_symbol.id == caller_id:
+            return None
+        return ResolvedCall(caller_id, type_symbol.id, 0.95, call.line, "same_file")
 
     def _constructed_arity(self, file_path: str, call: CallSite) -> int | None:
         """How many type arguments *call*'s line writes after ``new Name``, None for no ``new``.
