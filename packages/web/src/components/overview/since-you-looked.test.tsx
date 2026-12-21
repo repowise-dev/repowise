@@ -305,6 +305,13 @@ describe("SinceYouLooked", () => {
     expect(ask.getAttribute("href")).toBe(`/repos/r1/chat?q=${encodeURIComponent("What changed in Core in the last 7 days?")}`);
   });
 
+  it("offers no questions when no model can answer them", async () => {
+    seen({ briefing: briefing() });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} canAsk={false} />);
+    await screen.findByText("Since you looked");
+    expect(screen.queryByText("Ask about these 7 days:")).toBeNull();
+  });
+
   it("says so when polling ran out, and when history was rewritten", async () => {
     mocks.hook.mockReturnValue({
       briefing: {

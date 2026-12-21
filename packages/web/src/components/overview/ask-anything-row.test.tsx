@@ -43,5 +43,16 @@ describe("AskAnythingRow", () => {
     cleanup();
     render(<AskAnythingRow repoId="r1" suggestions={SUGGESTIONS} />);
     expect((screen.getByLabelText("Ask a question about this codebase") as HTMLInputElement).value).toBe("Where is auth?");
+    // Sending it spends the draft; a suggestion would not have.
+    fireEvent.click(screen.getByRole("button", { name: "Who knows a.py best?" }));
+    expect(window.localStorage.getItem("repowise:overview-ask:r1")).toBe("Where is auth?");
+    fireEvent.click(screen.getByRole("button", { name: /^Ask/ }));
+    expect(window.localStorage.getItem("repowise:overview-ask:r1")).toBeNull();
+  });
+
+  it("without a model and nothing typed, still goes to connect one", () => {
+    render(<AskAnythingRow repoId="r1" suggestions={SUGGESTIONS} canAsk={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connect a model" }));
+    expect(push).toHaveBeenCalledWith("/repos/r1/settings/models");
   });
 });

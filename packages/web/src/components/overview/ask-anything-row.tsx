@@ -59,7 +59,8 @@ export function AskAnythingRow({
   useEffect(() => {
     try {
       const kept = window.localStorage.getItem(draftKey);
-      if (kept) setQuestion(kept);
+      // Never over what the reader has already typed.
+      if (kept) setQuestion((current) => current || kept);
     } catch {
       /* blocked storage: nothing was kept */
     }
@@ -74,16 +75,17 @@ export function AskAnythingRow({
     }
   }
 
-  function ask(q: string) {
+  /** `typed`: the composer's own question, whose kept draft is spent once it is sent. */
+  function ask(q: string, typed = false) {
     const trimmed = q.trim();
-    if (!trimmed) return;
     if (!canAsk) {
-      // Keep the question and go connect a model; it is back here afterwards.
-      keep(trimmed);
+      // Go connect a model; a question written down is back here afterwards.
+      if (trimmed) keep(trimmed);
       router.push(providerSetupHref(repoId));
       return;
     }
-    keep("");
+    if (!trimmed) return;
+    if (typed) keep("");
     router.push(`/repos/${repoId}/chat?q=${encodeURIComponent(trimmed)}`);
   }
 
@@ -95,7 +97,7 @@ export function AskAnythingRow({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          ask(question);
+          ask(question, true);
         }}
         className="group relative flex items-center gap-2.5 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] py-2 pl-3.5 pr-2 transition-colors focus-within:border-[var(--color-border-hover)] focus-within:ring-2 focus-within:ring-[var(--color-focus-ring)]"
       >
@@ -121,7 +123,7 @@ export function AskAnythingRow({
           value={question}
           onChange={(e) => {
             setQuestion(e.target.value);
-            if (!canAsk) keep(e.target.value);
+            keep(e.target.value);
           }}
           placeholder={t(canAsk ? PLACEHOLDER_KEY : "ask.placeholderNoModel")}
           className="min-w-0 flex-1 bg-transparent text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:outline-none"
