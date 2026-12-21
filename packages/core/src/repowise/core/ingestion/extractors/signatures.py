@@ -7,6 +7,19 @@ from tree_sitter import Node
 from .helpers import node_text
 
 
+def _type_parameter_decl(def_node: Node, src: str) -> str:
+    """PEP 695 type parameters of a Python ``def`` or ``class``, brackets included.
+
+    The Python grammar keeps ``type_parameter`` as an unfielded child between the
+    name and the parameter list, so a signature built from the name alone drops
+    the type variables the body then uses.
+    """
+    for child in def_node.children:
+        if child.type == "type_parameter":
+            return node_text(child, src)
+    return ""
+
+
 def build_signature(
     node_type: str,
     name: str,
@@ -46,7 +59,8 @@ def build_signature(
             return f"{name}{params_text}{_ret(('type',))}"
         # Detect async via child "async" keyword (tree-sitter-python >= 0.23)
         prefix = "async " if any(c.type == "async" for c in def_node.children) else ""
-        return f"{prefix}def {name}{params_text}{_ret(('return_type',))}"
+        type_parameters = _type_parameter_decl(def_node, src)
+        return f"{prefix}def {name}{type_parameters}{params_text}{_ret(('return_type',))}"
     if node_type in ("function_item", "function_signature_item"):
         # Rust: return_type field. A bodiless ``function_signature_item`` carries
         # the same ``name`` / ``parameters`` / ``return_type`` fields, so it

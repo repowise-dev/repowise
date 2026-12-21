@@ -377,3 +377,29 @@ class TestPythonModuleConstants:
         assert next(s for s in syms if s.name == "_").kind == "variable"
         # Mixed-case still resolves to variable (only SCREAMING_CASE is const).
         assert next(s for s in syms if s.name == "Dunder").kind == "variable"
+
+
+PYTHON_GENERIC_SOURCE = b'''def first[T](items: list[T]) -> T:
+    return items[0]
+
+
+def plain(x: int) -> int:
+    return x
+
+
+'''
+
+class TestPythonTypeParameters:
+    """A PEP 695 type parameter list stays in the rendered signature."""
+
+    def _symbols(self, parser: ASTParser):
+        fi = _make_file_info("pkg/generic.py", "python")
+        return {s.name: s for s in parser.parse_file(fi, PYTHON_GENERIC_SOURCE).symbols}
+
+    def test_generic_function_declares_its_type_parameters(self, parser: ASTParser) -> None:
+        syms = self._symbols(parser)
+        assert syms["first"].signature == "def first[T](items: list[T]) -> T"
+
+    def test_plain_function_is_unchanged(self, parser: ASTParser) -> None:
+        syms = self._symbols(parser)
+        assert syms["plain"].signature == "def plain(x: int) -> int"
