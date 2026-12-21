@@ -6,10 +6,13 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from repowise.core.utc import as_utc
 
 from .category import classify_change
 from .reconstruct import ReconstructedChange, reconstruct_changes
@@ -108,7 +111,11 @@ def change_row(
 
 
 def _read_changes(
-    repo_path: Path, limit: int, since: str | None, taken: dict[str, str]
+    repo_path: Path,
+    limit: int,
+    since: str | None,
+    taken: dict[str, str],
+    since_at: datetime | None = None,
 ) -> list[ReconstructedChange] | None:
     from repowise.core.forges import detect_forge
     from repowise.core.git_repo import Repo
@@ -120,7 +127,12 @@ def _read_changes(
         if GitIndexer._partial_clone_filter(repo) is not None:
             return []
         return reconstruct_changes(
-            repo, detect_forge(repo_path), limit=limit, since_sha=since, taken=taken
+            repo,
+            detect_forge(repo_path),
+            limit=limit,
+            since_sha=since,
+            taken=taken,
+            since_at=since_at,
         )
     finally:
         with contextlib.suppress(Exception):
@@ -182,7 +194,7 @@ async def refresh_changes(
         get_change_first_stored,
         get_change_heads,
         get_commit_labels,
-        get_newest_change_head,
+        get_newest_change,
         link_unlinked_changes,
         upsert_changes,
     )
@@ -196,9 +208,12 @@ async def refresh_changes(
             if commit_limit is not None
             else load_repo_config(repo_path).get("commit_limit")
         )
-        since = None if rebuild else await get_newest_change_head(session, repo_id)
+        newest = None if rebuild else await get_newest_change(session, repo_id)
+        since, since_at = newest if newest else (None, None)
         taken = {} if since is None else await get_change_heads(session, repo_id)
-        changes = await asyncio.to_thread(_read_changes, repo_path, limit, since, taken)
+        changes = await asyncio.to_thread(
+            _read_changes, repo_path, limit, since, taken, as_utc(since_at)
+        )
         if changes is None:
             rebuild, since = True, None
             changes = await asyncio.to_thread(_read_changes, repo_path, limit, None, {})

@@ -290,6 +290,16 @@ async def test_a_store_built_afresh_reads_as_reset_not_as_all_history(store, tmp
 
 
 @pytest.mark.asyncio
+async def test_no_cursor_is_handed_out_while_an_index_runs(store, monkeypatch):
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    monkeypatch.setattr(br, "_index_running", lambda _root: True)
+    out = await br.briefing(factory, repo_id, r.root, br.Request(), wait=0)
+    assert out["window"]["cursor"] is None
+
+
+@pytest.mark.asyncio
 async def test_a_window_longer_than_the_indexed_history_says_where_history_starts(store):
     r, factory, repo_id = store
     r.commit("src/a.py", "feat: a (#1)", at=T0)
@@ -338,12 +348,45 @@ def test_an_update_from_a_change_split_out_of_a_merge_does_not_read_the_merge_ag
     r.commit("src/later.py", "feat: later (#8)", at=T0 + 60)
     # pr-6 shares the merge's time, so it can be the newest stored change an
     # update starts from; its head is off the main line.
+    landed = datetime.fromtimestamp(T0 + 50, tz=UTC)
     repo = Repo(r.root)
     try:
-        got = reconstruct_changes(repo, "github", limit=100, since_sha=pr6, taken={})
+        got = reconstruct_changes(
+            repo, "github", limit=100, since_sha=pr6, taken={}, since_at=landed
+        )
+        # Without the time it was stored at, the landing merge cannot be trusted.
+        assert reconstruct_changes(repo, "github", limit=100, since_sha=pr6, taken={}) is None
     finally:
         repo.close()
     assert [c.change_id for c in got] == ["pr-8"]
+
+
+def test_a_main_line_rewritten_around_a_split_out_change_rebuilds(tmp_path):
+    from repowise.core.git_repo import Repo
+
+    r = _Repo(tmp_path / "repo")
+    base = r.commit("README.md", "Initial commit", at=T0)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    pr5 = r.commit("src/fix.py", "fix: guard (#5)", at=T0 + 10)
+    r.git("checkout", "-q", "main", at=T0)
+    r.merge("release", "Merge branch 'release'", at=T0 + 50)
+    # Force-push: main rebuilt from base with other work, the release merged anew.
+    r.git("reset", "-q", "--hard", base, at=T0)
+    r.commit("src/other.py", "feat: other (#9)", at=T0 + 60)
+    r.merge("release", "Merge branch 'release'", at=T0 + 70)
+    repo = Repo(r.root)
+    try:
+        got = reconstruct_changes(
+            repo,
+            "github",
+            limit=100,
+            since_sha=pr5,
+            taken={},
+            since_at=datetime.fromtimestamp(T0 + 50, tz=UTC),
+        )
+    finally:
+        repo.close()
+    assert got is None  # the caller rebuilds, so pr-9 is not skipped
 
 
 def test_a_back_merged_branch_inside_a_release_merge_claims_only_its_own_commits(tmp_path):

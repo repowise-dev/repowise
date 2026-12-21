@@ -191,15 +191,16 @@ async def resolve_window(
             # UTC throughout: SQLite drops an offset, so 10:00+05:30 would read as 10:00 UTC.
             return Window(SINCE, start, **common)
         seen, seen_head = parse_cursor(after)
-        first = as_utc(await change_first_stored(session, repo_id, seen_head))
-        # Gone: history was rewritten. Stored after the cursor was taken: the
-        # store was built afresh (a new database, ``init --force``), and every
-        # change in it reads as new; the reader's place in it is lost either way.
+        first = as_utc(mark.first_stored)
         if first is not None and first > seen:
-            # A fresh store: every change in it is newer than the cursor, so
-            # count by merge time from the reader's date instead.
+            # Every change was stored after the cursor: the store was built
+            # afresh (a new database, ``init --force``), so by the cursor all
+            # of history is new. Count by merge time from the reader's date.
             return Window(SINCE, start, history_reset=True, **common)
-        return Window(SINCE, start, after=seen, history_reset=first is None, **common)
+        # The newest change the reader saw is gone: history was rewritten,
+        # and the changes stored since are the rewritten ones.
+        gone = await change_first_stored(session, repo_id, seen_head) is None
+        return Window(SINCE, start, after=seen, history_reset=gone, **common)
     if kind not in WINDOW_DAYS:
         raise ValueError(f"unknown window {kind!r}; one of {', '.join([*WINDOW_DAYS, SINCE])}")
     return Window(kind, newest - timedelta(days=WINDOW_DAYS[kind]), **common)
@@ -673,6 +674,10 @@ async def briefing(
     )
     out["prose"] = kept
     out["prose_status"] = _status(task, wanted, kept, facts, root)
+    if _index_running(root):
+        # An index rewrites the store as it goes: no cursor is handed out
+        # mid-run, so a reader's place never moves past what it has not written.
+        out["window"]["cursor"] = None
     return out
 
 

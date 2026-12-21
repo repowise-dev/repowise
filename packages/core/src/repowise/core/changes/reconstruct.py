@@ -317,6 +317,18 @@ def _landed_by(repo: Any, sha: str, head: str) -> str:
     return sha if first_parent == sha else oldest
 
 
+def _landed_at(repo: Any, sha: str, when: datetime | None) -> bool:
+    """Whether first-parent commit *sha* is the merge a split-out change stored
+    at *when* landed with (it takes the merge's time; see :meth:`_Builder._emit`)."""
+    if when is None:
+        return False
+    try:
+        stamp = int(repo.git.log("-1", "--format=%ct", sha).strip())
+    except Exception:
+        return False
+    return stamp == int(when.timestamp())
+
+
 def reconstruct_changes(
     repo: Any,
     forge: ForgeKind | str,
@@ -324,12 +336,16 @@ def reconstruct_changes(
     limit: int,
     since_sha: str | None = None,
     taken: Mapping[str, str] | None = None,
+    since_at: datetime | None = None,
 ) -> list[ReconstructedChange] | None:
     """Changes landed on HEAD's first-parent line, newest first.
 
     *limit* bounds the first-parent commits read. With *since_sha* only
     changes after it are read; ``None`` is returned when it is no longer an
     ancestor of HEAD (a rebase or branch switch), and the caller rebuilds.
+    *since_at* is that change's stored ``merged_at``: when *since_sha* is off
+    the main line (a change split out of a merge), the merge that lands it must
+    have that time, else the history was rewritten and ``None`` is returned.
     *taken* maps stored change ids to their head sha, so a repeated identity
     (a PR number cherry-picked twice) gets a distinct id while the change that
     holds it keeps its own across runs.
@@ -343,7 +359,12 @@ def reconstruct_changes(
             return []
         if not _is_ancestor(repo, since_sha, head):
             return None
-        since_sha = _landed_by(repo, since_sha, head)
+        landing = _landed_by(repo, since_sha, head)
+        if landing != since_sha and not _landed_at(repo, landing, since_at):
+            # Off the main line and brought in by a merge other than the one
+            # it was stored from: the main line was rewritten around it.
+            return None
+        since_sha = landing
         if since_sha == head:
             return []
     rev = f"{since_sha}..{head}" if since_sha else head

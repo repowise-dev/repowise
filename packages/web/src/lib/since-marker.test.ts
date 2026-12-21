@@ -64,6 +64,18 @@ describe("since marker", () => {
     expect(markerDate(null)).toBeNull();
   });
 
+  it("lets a 7 or 30 day window set the first cursor but never move a kept one", () => {
+    const first = "2026-12-21T10:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { kind: "7d", until: "2026-12-09T00:00:00+00:00", cursor: first });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(first);
+    // A later poll of the same 7 days, after an index stored a backdated change.
+    keepSeenMarker("r1", { kind: "7d", until: "2026-12-09T00:00:00+00:00", cursor: "2026-12-21T11:00:00+00:00~abcdef12" });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(first);
+    const next = "2026-12-21T11:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { kind: "since", until: "2026-12-09T00:00:00+00:00", cursor: next });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(next);
+  });
+
   it("orders cursors to the microsecond", () => {
     const newer = "2026-12-21T10:00:00.123900+00:00~abcdef12";
     keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: newer });

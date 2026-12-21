@@ -44,6 +44,8 @@ interface Marker {
 
 /** What a briefing's window offers to keep. */
 export interface SeenWindow {
+  /** The window's kind: only a `since` window moves a cursor once one is kept. */
+  kind?: string;
   until?: string | null;
   cursor?: string | null;
   /** The marker's history is gone: its cursor gives way to this one, older or not. */
@@ -125,7 +127,11 @@ export function keepSeenMarker(repoId: string, seen: SeenWindow | string | null 
   const until = win.until ?? null;
   if (parsed(until) == null) return;
   const cursor = win.cursor && cursorTime(win.cursor) != null ? win.cursor : null;
-  if (!movesOn(readMarker(readSeenMarker(repoId)), until as string, cursor, !!win.history_reset)) return;
+  const stored = readMarker(readSeenMarker(repoId));
+  // A 7 or 30 day window may set the first cursor, never move a kept one: a
+  // change indexed since, merged before the window's start, is not in it.
+  if (stored?.cursor && cursor && win.kind && win.kind !== "since") return;
+  if (!movesOn(stored, until as string, cursor, !!win.history_reset)) return;
   const value = cursor ? JSON.stringify({ at: until, cursor }) : (until as string);
   try {
     window.localStorage.setItem(key(repoId), value);

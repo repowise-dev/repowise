@@ -176,14 +176,23 @@ async def get_change_heads(session: AsyncSession, repository_id: str) -> dict[st
 
 async def get_newest_change_head(session: AsyncSession, repository_id: str) -> str | None:
     """Head sha of the most recently merged stored change."""
-    return (
+    newest = await get_newest_change(session, repository_id)
+    return newest[0] if newest else None
+
+
+async def get_newest_change(
+    session: AsyncSession, repository_id: str
+) -> tuple[str, datetime | None] | None:
+    """``(head sha, merged_at)`` of the most recently merged stored change."""
+    row = (
         await session.execute(
-            select(Change.head_sha)
+            select(Change.head_sha, Change.merged_at)
             .where(Change.repository_id == repository_id)
             .order_by(Change.merged_at.desc().nulls_last())
             .limit(1)
         )
-    ).scalar_one_or_none()
+    ).first()
+    return (row[0], row[1]) if row else None
 
 
 async def get_change_first_stored(session: AsyncSession, repository_id: str) -> dict[str, datetime]:
@@ -209,6 +218,9 @@ class StoreMark:
     #: Newest and oldest merge times.
     newest: datetime | None
     oldest: datetime | None
+    #: Oldest ``created_at``: a store whose every change is newer than a
+    #: reader's cursor was built afresh after it.
+    first_stored: datetime | None = None
 
 
 async def get_store_mark(session: AsyncSession, repository_id: str) -> StoreMark:
@@ -219,9 +231,11 @@ async def get_store_mark(session: AsyncSession, repository_id: str) -> StoreMark
     if stored is None:
         return StoreMark(None, None, None, None)
     upto = (Change.repository_id == repository_id, Change.created_at <= stored)
-    newest, oldest = (
+    newest, oldest, first_stored = (
         await session.execute(
-            select(func.max(Change.merged_at), func.min(Change.merged_at)).where(*upto)
+            select(
+                func.max(Change.merged_at), func.min(Change.merged_at), func.min(Change.created_at)
+            ).where(*upto)
         )
     ).one()
     head = (
@@ -232,7 +246,7 @@ async def get_store_mark(session: AsyncSession, repository_id: str) -> StoreMark
             .limit(1)
         )
     ).scalar_one_or_none()
-    return StoreMark(stored, head, newest, oldest)
+    return StoreMark(stored, head, newest, oldest, first_stored)
 
 
 async def change_first_stored(
