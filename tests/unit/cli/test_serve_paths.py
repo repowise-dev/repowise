@@ -175,6 +175,14 @@ def test_blank_key_saves_choice_only_and_merges_existing(embed_env, tmp_path) ->
     assert _saved_global(tmp_path) == {"other": 1, "embedder": "openrouter"}
 
 
+def test_saving_to_a_config_dir_that_is_a_file_is_not_fatal(monkeypatch, tmp_path) -> None:
+    not_a_dir = tmp_path / "config-dir"
+    not_a_dir.write_text("", encoding="utf-8")
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(not_a_dir))
+    _embedder._save_global_embedder("openai", "sk-x")
+    assert not_a_dir.is_file()
+
+
 def test_get_or_prompt_api_key_unknown_embedder_is_blank() -> None:
     assert serve_cmd._get_or_prompt_api_key("ollama") == ""
 

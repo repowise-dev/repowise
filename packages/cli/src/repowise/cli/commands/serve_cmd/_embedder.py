@@ -119,8 +119,8 @@ def _set_api_key_env(embedder: str, key: str) -> None:
 def _save_global_embedder(embedder: str, api_key: str) -> None:
     """Persist embedder choice to :func:`global_config_path`."""
     config_path = global_config_path()
-    config_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
         existing: dict = {}
         if config_path.exists():
             import yaml  # type: ignore[import-untyped]
