@@ -442,20 +442,16 @@ def _advisory(
 
     *records* are the document's records by id: the ones *rec* names as aliases
     lend their severity when *rec* has none. *max_severity* is OSV-Scanner's
-    group score, used when no vector or label parses.
+    group score, used when *rec* and its aliases have no score and *rec* has
+    no label (it outranks an alias's label).
     """
     if not isinstance(rec.get("id"), str) or not rec["id"]:
         return None
-    score, label = severity_from_osv(rec, _alias_records(rec, records or {}))
-    if score is None and label == "unknown" and isinstance(max_severity, (str, int, float)):
-        try:
-            score = float(max_severity)
-        except ValueError:
-            score = None
-        if score is not None and 0.0 < score <= 10.0:
-            label = label_for_score(score)
-        else:
-            score = None
+    try:
+        group = float(max_severity) if isinstance(max_severity, (str, int, float)) else None
+    except ValueError:
+        group = None
+    score, label = severity_from_osv(rec, _alias_records(rec, records or {}), group)
     ranges = tuple(r for e in entries for r in affected_ranges(e))
     return Advisory(
         rec["id"],

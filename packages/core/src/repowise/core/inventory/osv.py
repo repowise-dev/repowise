@@ -129,26 +129,32 @@ def cvss_base_score(sev_type: str, vector: str) -> float | None:
     return None
 
 
-def severity_from_osv(vuln: dict, aliases: Iterable[dict] = ()) -> tuple[float | None, str]:
+def severity_from_osv(
+    vuln: dict, aliases: Iterable[dict] = (), group_score: float | None = None
+) -> tuple[float | None, str]:
     """``(score, label)`` for an OSV record, from the best source it has.
 
     The record's own CVSS (CVSS_V4, CVSS_V3, CVSS_V2), then its own
     ``database_specific.severity`` label (GHSA's MODERATE becomes ``medium``).
-    Only when it has neither: the highest CVSS among *aliases*, the records its
-    ``aliases`` name that the caller holds (a Go vulndb record carries no
-    severity, its CVE alias usually does), then the highest of their labels.
-    The record's own label outranks an alias's score: GitHub rates a disputed
-    CVE below its NVD score. Else ``(None, "unknown")``. Aliases of aliases are
-    not followed.
+    Only when it has neither: the highest CVSS above 0.0 among *aliases*, the
+    records its ``aliases`` name that the caller holds (a Go vulndb record
+    carries no severity, its CVE alias usually does), then *group_score* (a
+    score given for the record's group, such as OSV-Scanner's
+    ``max_severity``), then the highest of the aliases' labels. The record's
+    own label outranks an alias's score: GitHub rates a disputed CVE below its
+    NVD score. Else ``(None, "unknown")``. Aliases of aliases are not followed.
     """
     if (own := _cvss(vuln)) is not None:
         return own
     if (label := _db_label(vuln)) != "unknown":
         return None, label
     others = [a for a in aliases if isinstance(a, dict)]
-    scored = [found for a in others if (found := _cvss(a)) is not None]
+    # A 0.0 score rates as unknown, so it must not hide a label or group score.
+    scored = [found for a in others if (found := _cvss(a)) is not None and found[0] > 0.0]
     if scored:
         return max(scored, key=lambda found: found[0])
+    if group_score is not None and 0.0 < group_score <= 10.0:
+        return group_score, label_for_score(group_score)
     return None, max((_db_label(a) for a in others), key=_LABEL_RANK.__getitem__, default="unknown")
 
 

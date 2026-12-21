@@ -231,6 +231,27 @@ def test_a_record_without_severity_takes_its_aliases():
     assert severity_from_osv(rec["GO-2026-5932"], ()) == (None, "unknown")
 
 
+def test_a_zero_alias_score_does_not_hide_a_label_or_group_score():
+    rec = _ALIAS_RECORDS
+    zero = {
+        "id": "CVE-2026-0000",
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"}],
+    }
+    labelled = rec["BIT-golang-2026-97044"]
+    assert severity_from_osv(rec["GO-2026-7051"], [zero, labelled]) == (None, "high")
+    assert severity_from_osv(rec["GO-2026-7051"], [zero], 9.8) == (9.8, "critical")
+
+
+def test_a_group_score_outranks_an_aliases_label_but_not_its_score():
+    rec = _ALIAS_RECORDS
+    labelled, scored = rec["BIT-golang-2026-97044"], rec["CVE-2026-116587"]
+    assert severity_from_osv(rec["GO-2026-7051"], [labelled], 9.8) == (9.8, "critical")
+    assert severity_from_osv(rec["GO-2026-7051"], [labelled, scored], 9.8) == (7.5, "high")
+    # The record's own label still outranks the group score; a bad group score is ignored.
+    assert severity_from_osv(rec["GHSA-78xj-cgh5-2h22"], [], 9.8) == (None, "low")
+    assert severity_from_osv(rec["GO-2026-7051"], [labelled], 0.0) == (None, "high")
+
+
 def test_a_records_own_label_outranks_an_aliases_score():
     rec = _ALIAS_RECORDS
     # GitHub rated this disputed CVE low; NVD's 9.8 does not override it.
@@ -431,6 +452,20 @@ def test_scanner_output_takes_full_records_and_group_scores():
     # One CVE, two records: the merge keeps one.
     (pkg,) = merge_mentions(doc.mentions)
     assert len(pkg.advisories) == 1
+
+
+def test_scanner_group_score_outranks_an_aliases_label():
+    entry = {
+        "package": {"name": "golang.org/x/net", "version": "v0.1.0", "ecosystem": "Go"},
+        "vulnerabilities": [
+            {"id": "GO-1", "aliases": ["BIT-1"]},
+            {"id": "BIT-1", "aliases": ["GO-1"], "database_specific": {"severity": "High"}},
+        ],
+        "groups": [{"ids": ["GO-1", "BIT-1"], "max_severity": "9.8"}],
+    }
+    (m,) = parse_document({"results": [{"packages": [entry]}]}).mentions
+    go = next(a for a in m.advisories if a.id == "GO-1")
+    assert (go.score, go.severity) == (9.8, "critical")
 
 
 def test_cyclonedx_dependency_graph_marks_direct_and_transitive():
