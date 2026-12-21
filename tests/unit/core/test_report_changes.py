@@ -54,6 +54,27 @@ def _change(cid: str, number: str, head: str, title: str, merged: datetime, cate
     }
 
 
+def test_the_checklist_line_names_attention_kinds() -> None:
+    from repowise.core.report.sections.changes import _checklist_line
+
+    items = [
+        {"kind": "reaching_tests", "status": "ok", "basis": "measured"},
+        {"kind": "health_delta", "status": "attention", "basis": "measured"},
+    ]
+    base = {
+        "kept": True,
+        "ok": 6,
+        "attention": 1,
+        "unknown": 4,
+        "generated_at": "2026-12-18T03:58:37+00:00",
+        "items": items,
+    }
+    assert "6 ok, 1 attention (health_delta), 4 unknown" in _checklist_line(base)
+    quiet = _checklist_line({**base, "attention": 0, "items": [items[0]]})
+    assert "0 attention," in quiet
+    assert "(" not in quiet
+
+
 async def _seed(root: Path) -> None:
     from repowise.core.persistence import (
         create_engine,
