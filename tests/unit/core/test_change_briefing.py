@@ -93,11 +93,16 @@ def test_prose_is_held_to_its_rules():
     # A line of the material cited as if it were a change is no reference.
     numbers = br.hold_prose(
         "## The short version\n- 243 changes across 15 components. [Numbers line]\n\n"
-        "## What is different now\n- a b c [Measured] [pr-7]",
+        "## What is different now\n- a b c [Numbers: 243 changes] [pr-7]\n"
+        "- See [Window](https://example.com/w), `list[numbers]` and the [measured] value"
+        " [Structural facts (measured)]",
         {"pr-7"},
     )
-    assert "[Numbers line]" not in numbers and "[Measured]" not in numbers
+    assert "[Numbers line]" not in numbers and "[Numbers:" not in numbers
+    assert "[Structural facts" not in numbers
     assert "- 243 changes across 15 components.\n" in numbers and "a b c [pr-7]" in numbers
+    # A link's text, code and an ordinary word in brackets are no material label.
+    assert "[Window](https://example.com/w), `list[numbers]` and the [measured] value" in numbers
     # A briefing always says what might break, even when the model left it out.
     assert br.NOTHING_BREAKS in _section(text, br.MIGHT_BREAK)
     # Left out by the model while measured facts exist: the facts are listed, never "nothing".
@@ -156,7 +161,7 @@ def test_the_measured_sections_are_never_the_models():
         assert held.index(br.SHAPE) < held.index(br.MIGHT_BREAK) < held.index("## Keep in mind")
         # Scoped to the changes read for structure, never a window total.
         assert "In the 2 of 9 changes read for structure: 2 new production files" in held
-        assert "no dependency added or removed (version changes are not counted)" in held
+        assert "no dependency added or removed (version changes and dependencies declared by path or workspace are not counted)" in held
         body = _section(held, br.MIGHT_BREAK)
         # Two removals in one change: both kept, the possible one said as not confirmed.
         assert "[pr-8]" in body and "not confirmed" in body
@@ -238,7 +243,7 @@ def test_the_shape_line_says_unmeasured_never_none():
     # Nothing found: still scoped, and version bumps still said as not counted.
     assert br.shape_line({"files": {}, "read": 2}, 5) == (
         "No structural change measured in the 2 of 5 changes read for structure"
-        " (dependency version changes are not counted)."
+        " (dependency version changes and dependencies declared by path or workspace are not counted)."
     )
 
 
@@ -592,7 +597,7 @@ def test_a_link_lands_in_its_importers_component_and_is_said_as_either_direction
     line = br.shape_line(shaped, 1)
     assert "2 current connections between components that involve the files added" in line
     assert "from the files added" not in line
-    assert "1 dependency added or removed (version changes are not counted)" in line
+    assert "1 dependency added or removed (version changes and dependencies declared by path or workspace are not counted)" in line
     assert "1 current connection between components that involves" in br.shape_line(
         {**shaped, "links_total": 1}, 1
     )

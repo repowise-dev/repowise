@@ -120,6 +120,10 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str
     drop the ones whose package manifest the change also touched, so the same
     dependency would count or not by which files sat in the change. Only a
     manifest naming itself (``pkg[extra]`` among its own extras) is dropped.
+    The parsers already skip the forms that are the repo's own code by
+    construction (npm ``workspace:``, Cargo and Gemfile ``path``, the Gemfile
+    ``gemspec`` line). Ceiling: a manifest whose own name is not read here
+    (a gemspec, ``composer.json``, Maven, Gradle) naming itself would count.
     """
     from repowise.core.ingestion.external_systems import extract_external_systems
     from repowise.core.ingestion.workspace_members import manifest_package_name
@@ -135,7 +139,7 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str
             target.write_bytes(raw)
             paths.append(target)
         records = extract_external_systems(root, paths, keep_first_party=True)
-        itself = {rel: _dist_name(manifest_package_name(root / rel) or "") for rel in blobs}
+        itself = {rel: manifest_package_name(root / rel) for rel in blobs}
     # Keyed by manifest too: in a monorepo each package's manifest is its own
     # declaration, and a dependency one package gains is new there.
     return {
@@ -146,13 +150,21 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str
             "dev": r.is_dev_dep,
         }
         for r in records
-        if _dist_name(r.package or r.name) != itself.get(r.declared_in)
+        if not _names_itself(r.ecosystem, r.package or r.name, itself.get(r.declared_in))
     }
 
 
-def _dist_name(name: str) -> str:
-    """*name* compared as package indexes compare it: ``Foo_bar`` is ``foo-bar``."""
-    return re.sub(r"[-_.]+", "-", name).lower()
+def _names_itself(ecosystem: str, name: str, own: str | None) -> bool:
+    """Whether *name* is the package its manifest declares (*own*): compared as
+    PyPI compares names for Python, exactly elsewhere (npm's ``foo.bar`` is
+    not ``foo-bar``)."""
+    from repowise.core.ingestion.external_systems import _dist_key
+
+    if not own:
+        return False
+    if ecosystem == "pypi":
+        return _dist_key(name) == _dist_key(own)
+    return name == own
 
 
 def dependency_rows(

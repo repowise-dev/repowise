@@ -3002,10 +3002,10 @@
       "shapeLinksUnreadIn": "connections involving the files added not measured in {count} of the {read} changes read",
       "shapeNotMeasuredIn": "(not measured in {count} of the {read} read)",
       "shapeScope": "In the {read} of {total} changes read for structure:",
-      "shapeNoneScoped": "No structural change measured in the {read} of {total} changes read for structure (dependency version changes are not counted).",
+      "shapeNoneScoped": "No structural change measured in the {read} of {total} changes read for structure (dependency version changes and dependencies declared by path or workspace are not counted).",
       "shapeNoneRead": "The structure of none of the {total} changes was read.",
-      "shapeLinks": "{count, plural, one {# current connection} other {# current connections}} between components that involve the files added",
-      "shapeNone": "No structural change measured (dependency version changes are not counted).",
+      "shapeLinks": "{count, plural, one {# current connection between components that involves the files added} other {# current connections between components that involve the files added}}",
+      "shapeNone": "No structural change measured (dependency version changes and dependencies declared by path or workspace are not counted).",
       "otherChanges": "{count, plural, one {# other change} other {# other changes}} outside these components",
       "signals": {
         "lines": "{count, plural, one {# production line} other {# production lines}}",

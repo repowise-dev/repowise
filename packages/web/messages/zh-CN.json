@@ -2815,10 +2815,10 @@
       "shapeLinksUnreadIn": "在读取的 {read} 个变更中有 {count} 个涉及新增文件的连接未测量",
       "shapeNotMeasuredIn": "（读取的 {read} 个中有 {count} 个未测量）",
       "shapeScope": "在读取了结构的 {read} / {total} 个变更中：",
-      "shapeNoneScoped": "在读取了结构的 {read} / {total} 个变更中未测量到结构变化（不计依赖版本变化）。",
+      "shapeNoneScoped": "在读取了结构的 {read} / {total} 个变更中未测量到结构变化（不计依赖版本变化，也不计按路径或工作区声明的依赖）。",
       "shapeNoneRead": "{total} 个变更的结构均未读取。",
       "shapeLinks": "当前涉及新增文件的 {count} 条组件间连接",
-      "shapeNone": "未测量到结构变化（不计依赖版本变化）。",
+      "shapeNone": "未测量到结构变化（不计依赖版本变化，也不计按路径或工作区声明的依赖）。",
       "otherChanges": "这些组件之外还有 {count} 个变更",
       "signals": {
         "lines": "{count} 行生产代码",

@@ -326,6 +326,34 @@ def test_a_dependency_on_the_repositorys_own_new_package_is_a_dependency_added()
     assert [(r["change"], r["name"]) for r in alone] == [("added", "app-grammars")]
 
 
+def test_a_sibling_package_counts_the_same_whichever_manifests_the_change_touched():
+    root = b'{"name": "root", "private": true, "workspaces": ["packages/*"]}'
+    core = b'{"name": "@org/core", "version": "1.0.0"}'
+    before = b'{"name": "@org/web", "dependencies": {"react": "^18"}}'
+    after = (
+        b'{"name": "@org/web", "dependencies": {"react": "^18", "@org/core": "^1.0.0",'
+        b' "@org/ui": "workspace:*"}}'
+    )
+    web = "packages/web/package.json"
+    sides = _Sides(
+        {"package.json": root, "packages/core/package.json": core, web: before},
+        {"package.json": root, "packages/core/package.json": core, web: after},
+    )
+    every = [_entry("package.json"), _entry("packages/core/package.json"), _entry(web)]
+    for entries in (every, every[2:]):
+        rows = st.dependency_rows(sides, "base", "head", entries)
+        # A ``workspace:`` dependency is the repo's own code by construction: never read.
+        assert [(r["change"], r["name"]) for r in rows] == [("added", "@org/core")]
+
+
+def test_only_a_manifest_naming_itself_is_dropped_by_its_ecosystems_rules():
+    assert st._names_itself("pypi", "App_Grammars", "app-grammars")
+    # npm names are not PyPI names: ``foo.bar`` depending on ``foo-bar`` is a dependency.
+    assert not st._names_itself("npm", "foo-bar", "foo.bar")
+    assert st._names_itself("npm", "foo.bar", "foo.bar")
+    assert not st._names_itself("cargo", "serde", None)
+
+
 def test_more_manifests_than_are_read_leave_the_dependencies_unknown():
     paths = [f"svc{i}/requirements.txt" for i in range(st.MAX_MANIFESTS + 1)]
     sides = _Sides({p: b"flask\n" for p in paths}, {p: b"flask\n" for p in paths})
@@ -333,6 +361,25 @@ def test_more_manifests_than_are_read_leave_the_dependencies_unknown():
         st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths])
     # At the cap, every manifest is read.
     assert st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths[:-1]]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_change_over_the_manifest_cap_reads_its_dependencies_as_not_measured():
+    from types import SimpleNamespace
+
+    from repowise.core.changes import collect
+
+    entries = [_entry(f"svc{i}/package.json") for i in range(st.MAX_MANIFESTS + 1)]
+    pair = SimpleNamespace(working_tree=False, head_sha="h", base_sha="b")
+    rows, reason = await collect._dependencies(".", pair, entries)
+    assert rows is None and reason == f"21 manifests, over the {st.MAX_MANIFESTS} read per change"
+    facts = st.StructureFacts(
+        dependencies=None, dependencies_reason=reason, manifests=[e.path for e in entries]
+    )
+    notes = [r for r in _structure(EvidenceInputs(structure=facts)).to_dict()["details"]
+             if r["kind"] == "note"]
+    # One note, the reason: no "read the first 20" beside it.
+    assert notes == [{"kind": "note", "fact": "dependencies", "reason": reason}]
 
 
 def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():

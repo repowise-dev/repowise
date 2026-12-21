@@ -687,10 +687,14 @@ def _structure_section(facts: WindowFacts) -> list[str]:
 
 
 _CITATION = re.compile(r"\[([A-Za-z]+-[0-9A-Za-z._-]+)\]")
-#: A line of the material cited as if it were a change ("[Numbers line]"): no
-#: reader can open it, so it is dropped with the space before it.
+#: A line or heading of the material cited as if it were a change ("[Numbers
+#: line]", "[Numbers: 243 changes]", "[Structural facts (measured)]"): no
+#: reader can open it, so it is dropped with the space before it. Only the
+#: material's own labels, with "line" or a colon after a line's, and never a
+#: link's text (``[Window](url)``): a bare ``[window]`` may be code.
 _MATERIAL_CITATION = re.compile(
-    r"[ \t]*\[(?:the )?(?:window|numbers|kinds|measured|structural facts)(?: line)?\]",
+    r"[ \t]*\[(?:(?:the )?(?:window|numbers|kinds|measured)"
+    r"(?: line(?:[:,][^\]\n]*)?|:[^\]\n]*)|structural facts(?: \(measured\))?)\](?!\()",
     re.IGNORECASE,
 )
 _HEADING = re.compile(r"^## ", re.MULTILINE)
@@ -788,6 +792,12 @@ def _cites(rows: Sequence[Mapping[str, Any]]) -> str:
     return " ".join(f"[{c}]" for c in dict.fromkeys(r["change_id"] for r in rows))
 
 
+#: What the dependency count leaves out: a version bump is no new identity, and
+#: the parsers skip a dependency on the repository's own folders by path or
+#: workspace (npm ``workspace:``, Cargo ``path``), which is no installed package.
+NOT_COUNTED = "version changes and dependencies declared by path or workspace are not counted"
+
+
 def _counted(
     n: int, unread: int, read: int, what: tuple[str, str], none: str, unmeasured: str
 ) -> str:
@@ -830,10 +840,10 @@ def _shape_parts(shape: Mapping[str, Any]) -> list[str]:
             deps_unread,
             read,
             (
-                "dependency added or removed (version changes are not counted)",
-                "dependencies added or removed (version changes are not counted)",
+                f"dependency added or removed ({NOT_COUNTED})",
+                f"dependencies added or removed ({NOT_COUNTED})",
             ),
-            "no dependency added or removed (version changes are not counted)",
+            f"no dependency added or removed ({NOT_COUNTED})",
             "dependencies not measured",
         ),
         _counted(
@@ -861,7 +871,7 @@ def shape_line(shape: Mapping[str, Any], changes: int | None = None) -> str:
     parts = _shape_parts(shape)
     if not parts:
         where = f" in {scope}" if scope else ""
-        return f"No structural change measured{where} (dependency version changes are not counted)."
+        return f"No structural change measured{where} (dependency {NOT_COUNTED})."
     return (f"In {scope}: " if scope else "") + ", ".join(parts) + "."
 
 
