@@ -363,9 +363,14 @@ def _render_split_line(kpis: dict) -> None:
     history = kpis.get("history_average")
     if structure is None or history is None:
         return
+    # A self-contained line: the headline states a score, so "that deduction"
+    # had nothing to refer to. Skip it entirely when nothing is deducted.
+    if round(structure, 2) == 0 and round(history, 2) == 0:
+        return
     console.print(
-        f"[dim]Of that deduction, [/dim]{structure:.2f}[dim] is code shape and [/dim]"
-        f"{history:.2f}[dim] is history. History answers to time, not to editing.[/dim]"
+        f"[dim]{structure + history:.2f} points off: [/dim]{structure:.2f}"
+        f"[dim] from code shape and [/dim]{history:.2f}"
+        f"[dim] is history. History answers to time, not to editing.[/dim]"
     )
 
 
