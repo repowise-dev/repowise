@@ -2284,6 +2284,21 @@ def test_browserify_prelude_is_generated() -> None:
         code_origin("lib/jekyll/commands/serve/livereload_assets/livereload.js", head)
         == "generated"
     )
+    # Modern browserify emits an anonymous outer IIFE wrapping the named loader.
+    modern = (
+        "(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){"
+        'var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);'
+        'if(u)return u(i,!0);var a=new Error("Cannot find module '"+i+"'");'
+        'throw a.code="MODULE_NOT_FOUND",a}var p=n[i]={exports:{}};\n'
+    )
+    assert code_origin("dist/bundle.js", modern) == "generated"
+    # Hand-written 3-arg IIFE catching MODULE_NOT_FOUND is still production code.
+    hand = (
+        "(function main(argv, env, cb) { function run(a, b) { "
+        "try { return require(a); } catch (e) { "
+        'if (e.code === "MODULE_NOT_FOUND") return cb(e); } } })\n'
+    )
+    assert code_origin("src/main.js", hand) == "production"
     # The prelude shape without the throw, or the throw without the prelude, is ours.
     assert code_origin("src/app.js", "(function f(a,b,c){function g(x,y){ return x; }\n") == "production"
     assert code_origin("src/app.js", 'throw f.code = "MODULE_NOT_FOUND";\n') == "production"
