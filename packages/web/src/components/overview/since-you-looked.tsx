@@ -1045,58 +1045,59 @@ export function BreakList({
   }
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-[var(--color-text-secondary)]">
-      {rows.map((row, i) => {
-        const ref = row.change_id
-          ? (row.ref ?? (briefing ? refFor(briefing, row.change_id) : null))
-          : null;
-        return (
-          <li key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} className="min-w-0 [overflow-wrap:anywhere]">
-            {row.change_id ? (
-              // The change page, at the row for this interface.
-              <Link
-                href={`${changeHref(repoId, row.change_id)}${row.symbol_id ? `#${encodeURIComponent(apiAnchor(row.symbol_id))}` : ""}`}
-                className="font-mono text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
-              >
-                {qualifiedName(row)}
-              </Link>
-            ) : (
-              <span className="font-mono text-[var(--color-text-primary)]">{qualifiedName(row)}</span>
-            )}{" "}
-            {t(
-              row.change === "removed"
-                ? "mightBreakRemovedFrom"
-                : row.certainty === "uncertain"
-                  ? "mightBreakSignatureIn"
-                  : "mightBreakChangedIn",
-            )}{" "}
-            {row.path ? (
-              <Link
-                href={pageHref(repoId, `file_page:${row.path}`)}
-                className="font-mono underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
-              >
-                {row.path}
-              </Link>
-            ) : null}
-            {row.reason ? `: ${row.reason}` : null}
-            {row.certainty === "uncertain" && (
-              <span
-                title={t("uncertainHint")}
-                className="ml-1.5 rounded border border-[var(--color-border-default)] px-1 text-[10px] text-[var(--color-text-tertiary)]"
-              >
-                {t("uncertain")}
-              </span>
-            )}
-            {row.change_id ? (
-              <>
-                {" "}
-                <ChangeRef repoId={repoId} id={row.change_id} label={ref} />
-              </>
-            ) : null}
-          </li>
-        );
-      })}
+      {rows.map((row, i) => (
+        <BreakItem key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} repoId={repoId} row={row} briefing={briefing} />
+      ))}
       {total > rows.length && <li className="text-[var(--color-text-tertiary)]">{t("moreBreaking", { count: total - rows.length })}</li>}
     </ul>
+  );
+}
+
+/** What happened to the interface: removed, changed incompatibly, or (not confirmed) its signature changed. */
+function breakVerb(row: BreakRow): "mightBreakRemovedFrom" | "mightBreakSignatureIn" | "mightBreakChangedIn" {
+  if (row.change === "removed") return "mightBreakRemovedFrom";
+  return row.certainty === "uncertain" ? "mightBreakSignatureIn" : "mightBreakChangedIn";
+}
+
+/** One interface row: its name to the change page at that row, the file's page, and the change's ref. */
+function BreakItem({ repoId, row, briefing }: { repoId: string; row: BreakRow; briefing: Briefing | undefined }) {
+  const t = useTranslations("overview.since");
+  const name = <span className="font-mono text-[var(--color-text-primary)]">{qualifiedName(row)}</span>;
+  const anchor = row.symbol_id ? `#${encodeURIComponent(apiAnchor(row.symbol_id))}` : "";
+  return (
+    <li className="min-w-0 [overflow-wrap:anywhere]">
+      {row.change_id ? (
+        <Link href={`${changeHref(repoId, row.change_id)}${anchor}`} className="hover:underline [&>span]:hover:text-[var(--color-accent-primary)]">
+          {name}
+        </Link>
+      ) : (
+        name
+      )}{" "}
+      {t(breakVerb(row))}{" "}
+      {row.path ? (
+        <Link
+          href={pageHref(repoId, `file_page:${row.path}`)}
+          className="font-mono underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+        >
+          {row.path}
+        </Link>
+      ) : null}
+      {row.reason ? `: ${row.reason}` : null}
+      {row.certainty === "uncertain" && (
+        <span
+          title={t("uncertainHint")}
+          className="ml-1.5 rounded border border-[var(--color-border-default)] px-1 text-[10px] text-[var(--color-text-tertiary)]"
+        >
+          {t("uncertain")}
+        </span>
+      )}
+      {row.change_id ? (
+        <>
+          {" "}
+          <ChangeRef repoId={repoId} id={row.change_id} label={row.ref ?? (briefing ? refFor(briefing, row.change_id) : null)} />
+        </>
+      ) : null}
+    </li>
   );
 }
 
