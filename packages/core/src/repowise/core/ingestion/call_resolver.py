@@ -2182,6 +2182,13 @@ class CallResolver(
         caller_id: str,
     ) -> tuple[bool, ResolvedCall | None]:
         """Tier 1, as ``(handled, edge)``: a handled None is a refusal."""
+        language = self._language_of(file_path)
+        if language == "csharp" and call.is_construction:
+            # The flat index and the one-parent method key are last-wins across
+            # same-named nested types, so a construction asks the line scopes.
+            decided = self._csharp_same_file_construction(file_path, call, caller_id)
+            if decided is not None:
+                return decided
         own = self._enclosing_class_method(file_path, call, caller_id)
         # Own scope answers recursion, where the site proves it is recursion.
         own_refused = own == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
@@ -2193,7 +2200,6 @@ class CallResolver(
         # Python, Go and Rust share the member rule but keep the flat table as
         # a fallback for names no top-level symbol claims (class-scoped
         # bindings live there alone).
-        language = self._language_of(file_path)
         if language == "rust":
             item = self._rust_block_call(file_path, call, caller_id)
             if item is not None:
