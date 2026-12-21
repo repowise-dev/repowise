@@ -44,6 +44,7 @@ from repowise.core.changes.ranking import (
     rank_components,
     window_facts,
 )
+from repowise.core.git_sha import is_full_sha
 from repowise.core.utc import as_utc
 
 logger = structlog.get_logger(__name__)
@@ -146,7 +147,7 @@ def parse_cursor(cursor: str) -> tuple[datetime, str]:
     """``(stored through, head sha)`` of a cursor :func:`format_cursor` wrote;
     ``ValueError`` on anything else."""
     stamp, sep, head = cursor.partition(_CURSOR_SEP)
-    if not sep or not re.fullmatch(r"[0-9a-f]{4,64}", head):
+    if not sep or not is_full_sha(head):
         raise ValueError(f"not a briefing cursor: {cursor!r}")
     moment = as_utc(datetime.fromisoformat(stamp))
     if moment is None:
