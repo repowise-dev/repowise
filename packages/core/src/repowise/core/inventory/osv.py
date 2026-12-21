@@ -346,18 +346,22 @@ def pick_fixed(
         pick = min(above)[1] if above else None
     else:
         pick = fixed[0] if len(fixed) == 1 else None
-    if ecosystem != "go" or not pick:
-        return pick
-    if package:
-        module = package not in _GO_DISTRIBUTION
-    else:
-        module = bool(installed and installed.startswith("v"))
-    bare = pick.removeprefix("v")
-    return "v" + bare if module else bare
+    return _go_spelling(pick, package, installed) if ecosystem == "go" and pick else pick
 
 
 #: OSV's Go packages for the Go distribution itself, versioned ``1.21.5``, not ``v1.21.5``.
 _GO_DISTRIBUTION = frozenset({"stdlib", "toolchain"})
+
+
+def _go_spelling(fix: str, package: str | None, installed: str | None) -> str:
+    """*fix* with the ``v`` a module version carries, or without it for the Go distribution."""
+    module = (
+        package not in _GO_DISTRIBUTION
+        if package
+        else bool(installed and installed.startswith("v"))
+    )
+    bare = fix.removeprefix("v")
+    return "v" + bare if module else bare
 
 
 # -- purl-keyed helpers over a whole record ---------------------------------
