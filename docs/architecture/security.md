@@ -127,9 +127,10 @@ summarises.
   README or a bare `fixtures/` folder keeps its severity, as it does in every
   other origin.
 - **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in
-  vendored, generated and data code. A keyword secret is also `low` in a JSON,
-  JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not code. A PEM
-  key in a JSON file keeps its severity: that is a service account's key file.
+  vendored and generated code. A keyword secret is also `low` in data code and
+  in a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not
+  code. A PEM key there keeps its severity: in a JSON file that is a service
+  account's key file.
 - **Scripts, tools, build files, benchmarks and migrations.** A non-secret
   finding there is `low`. A secret keeps its severity.
 - **Keys named as fakes.** A PEM key is `low` when the name it is assigned to says

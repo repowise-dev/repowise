@@ -105,10 +105,10 @@ _HEURISTIC_SECRET_KINDS = frozenset(
     {"hardcoded_password", "hardcoded_secret", "git_url_credentials", "private_key_pem"}
 )
 # Where a heuristic match is someone else's text, not a credential this repository
-# set: a data folder's content, a copied library, a generator's output.
-_FOREIGN_TEXT_ORIGINS = frozenset({"data", "vendored", "generated"})
-# Files of records or text a program reads, which code_origin has no origin for:
-# ``api_key = "..."`` in one is quoted data. Keyword matches only: a PEM key in a
+# set: a copied library, a generator's output.
+_FOREIGN_TEXT_ORIGINS = frozenset({"vendored", "generated"})
+# Files of records or text a program reads, and a data folder's content:
+# ``api_key = "..."`` there is quoted data. Keyword matches only: a PEM key in a
 # JSON file is a service account's key file. Config formats (YAML, TOML, .env)
 # and HTML, whose inline script ships, are not on the list.
 _DATA_FILE_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".txt")
@@ -122,8 +122,8 @@ def is_provider_key(kind: str) -> bool:
 def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str, file_path: str = "") -> bool:
     """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
 
-    Nor does data, a copied library or a generator's output carry a heuristic
-    secret of this repository's. Scripts, tools, build files and a data folder's
+    Nor does a copied library or a generator's output carry a heuristic secret
+    of this repository's, nor a data file a keyword secret. Scripts, tools, build files and a data folder's
     code carry no shipped sink, though a secret there still leaks. A provider key
     format is never ``low`` for its path (:func:`_is_med_for_path`).
     """
@@ -131,7 +131,10 @@ def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str, file_path: s
         return not is_provider_key(kind) and (
             is_low_sev_file
             or origin in _FOREIGN_TEXT_ORIGINS
-            or (kind in _KEYWORD_KINDS and file_path.lower().endswith(_DATA_FILE_EXTENSIONS))
+            or (
+                kind in _KEYWORD_KINDS
+                and (origin == "data" or file_path.lower().endswith(_DATA_FILE_EXTENSIONS))
+            )
         )
     return is_low_sev_file or origin in _NON_SHIPPING_ORIGINS
 

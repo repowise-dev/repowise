@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from repowise.core.analysis.security_scan import (
     SecurityScanner,
+    _is_low_for_path,
     _is_low_severity_path,
     _redaction,
     scan_source,
@@ -2183,6 +2184,11 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         line = 'REMOTE = "https://deploy:Xk9!mQ2vLp7z@github.com/acme/app.git"\n'
         assert self._found("web/lib.min.js", line) == [("git_url_credentials", "low")]
         assert self._found("seed/remotes.txt", line) == [("git_url_credentials", "high")]
+
+    def test_a_data_folder_lowers_a_keyword_secret_but_not_a_pem_key(self) -> None:
+        assert _is_low_for_path("hardcoded_secret", False, "data", "bank/p1/solution.py")
+        assert not _is_low_for_path("private_key_pem", False, "data", "bank/creds.json")
+        assert _is_low_for_path("private_key_pem", False, "vendored", "third_party/x/key.py")
 
     @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py"])
     def test_a_keyword_secret_in_config_or_markup_keeps_its_severity(self, path: str) -> None:
