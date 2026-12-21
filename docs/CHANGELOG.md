@@ -78,6 +78,7 @@ Thank you to everyone who built this release with us.
 - **Cmd/Ctrl+K finds document sections** (#7738). Search lists pages matched on their body text, and a document section opens its file page at the section heading.
 - **A repository's Markdown renders on its file page** (#7579). `.md` and `.markdown` files open rendered on the Documentation tab, with highlighted code, diagrams and working relative links.
 - **Doc drift and document graph edges read Markdown reference-style links** (`[label]: path`) (#7561).
+- **A Markdown file's page lists the indexed code it mentions** (#7735).
 
 #### Air-gapped and self-hosted installs
 
@@ -131,6 +132,10 @@ Thank you to everyone who built this release with us.
 - **Node workers and child processes in `perf profile`** (#7352). `perf profile -- node ...` profiles workers and child processes too, lines their samples up with the main thread, and charges the main thread only for its own work.
 - **Python modules link to the files they read by path** (#7350). `Path(__file__).parent`, `importlib.resources.files(...)` and `os.path.join(os.path.dirname(__file__), ...)` reads link the module to the template or data file it opens.
 
+#### Web UI
+
+- **Connected repositories can be listed in alphabetical order** (#7346), a display setting.
+
 ### Changed
 
 - **MCP replies name a range to read** (#7711). `get_answer` `next_actions`, continuation and withheld-body hints, `more_definitions`, skeleton folds, `get_health` next steps and the agent skills point at `path:start-end`, and `get_symbol` stays for explicit ids. A default `get_context` skeleton of a file with more than 20 symbols shows the top 20 signatures by PageRank and says how many it left out, and `include=["skeleton+"]` keeps every line outside function bodies.
@@ -143,6 +148,8 @@ Thank you to everyone who built this release with us.
 - **One age format** (#7686). Ages read relative under 30 days ("3d ago", "4w ago") and then as a short date ("Nov 23", or "Nov 23, 2025" outside the current year) on every surface. `@repowise-dev/ui` adds `formatShortDate`.
 - The Review page names its reach figures by what they count: "Files that import them" and "Files that import the changed files" (#7356).
 - `mcp_server.ports` exports `without_arguments` for hosts that run tools with no checkout (#7375).
+- A workspace call made through a setting that holds an address with a base path (`http://orders:8080/orders-api`) links to the route under that path (#7739).
+- A Node call on a `module.exports` settings member that reads `process.env.X` resolves through `X`, not the member name (#7731).
 - Internal: providers share one litellm import and one gateway URL lookup (#7469), one silo threshold constant (#6800), a cheaper thin-wrapper sink gate (#7566), and reusable ranking, naming and anchor seams in core (#7755).
 
 ### Fixed
@@ -163,6 +170,9 @@ Thank you to everyone who built this release with us.
 - A docs page's version history names its repository, so repository-limited sign-ins and workspace servers load it (#7602).
 - The Files index, its totals and a file page's co-change partners list only files the repository still tracks (#6501).
 - The dashboard says the API is unreachable when it cannot reach it (#7368).
+- `repowise changes brief` says how many changes' structure is not read yet or could not be read, as the web briefing does, so its counts no longer read as final while an index runs (#7768).
+- The changes report titles a plain `git merge` after the first commit it brings in, not "Merge branch" (#7655), and component snapshots and the new-hotspot event leave test files out (#7653).
+- File links and file tab switches keep the dashboard's Next.js base path (#7381).
 
 #### Decisions
 
@@ -180,6 +190,9 @@ Thank you to everyone who built this release with us.
 - Savings credit `get_answer`'s cited files up to 40,000 tokens per reply, and ranged Reads keep the files-not-opened credit (#7713).
 - `repowise mcp` refuses a partial install in one line naming the missing module and the reinstall command (#7683).
 - An MCP server on a configured database knows its repository's id, so an id-scoped credential can leave out `repo` (#7485), and a worktree's own index answers with its own repository (#7494).
+- A tool call without `repo` on a shared multi-repo MCP server answers about the caller's repo, taken from the URL's `?repo=` or the client's roots, instead of the workspace default (#6638).
+- An in-process MCP call with a numeric-string `limit` reads the number, and a non-numeric one falls back to the default and is named in the reply (#7720).
+- Markdown files with any Markdown extension (`.markdown`, `.mdx` and others) get searchable sections (#7702).
 
 #### CLI, update and server
 
@@ -199,6 +212,12 @@ Thank you to everyone who built this release with us.
 - The embedding truncation warning shows only for embedders that truncate (#7451), `config set` warns when Git Bash rewrote a path (#7414), an undecodable existing hook is reported cleanly (#7468), `distill` runs multi-token hook commands through Git Bash on Windows (#7557), and parser warnings such as `parser.symbol_bloat` show in the `init` log (#4497).
 - `save_repo_config` keeps the file's mode and the umask (#7382), and the providers plan route bounds its call count and reuses a finished count (#5664).
 - The GitHub App install link `repowise publish` prints for a private repo opens the repowise-dev app's install page (#7529).
+- A failed `repowise reindex` to a new embedding model keeps the working vectors and the old config, and switches only once the first batch commits (#7677).
+- `repowise update` refreshes package versions when only `gradle.properties` or `Directory.Build.props` changed (#7685).
+- `repowise events --since` and the events API honour a UTC offset in the cutoff, and an oversized relative window is a usage error (#7745).
+- A failed PyPI version check is cached for 15 minutes, so an offline server no longer waits on every version request (#7318).
+- Repo settings sent to the server accept only `exclude_patterns` and `wiki_style`, and server-owned keys can no longer be written from a request (#7353).
+- On the server, a failed repository delete keeps its search entries (#7623), regenerating pages no longer marks an out-of-date index current (#7621), a worker that starts late no longer runs a cancelled job (#7626), and a pipeline run that raises or is cancelled no longer leaks its checkpoint hooks and background task (#7680).
 
 #### Parsing and the graph
 
@@ -211,6 +230,9 @@ Thank you to everyone who built this release with us.
 - Razor `@onclick="Handler"` style bindings become call edges to the C# handler (#4190).
 - A nested `.gitignore` applies to everything below its directory (#7419), and Cargo dependencies declared under `[target.'cfg(...)'.dependencies]` are read (#7515).
 - Python client names inside other receivers read as what they are, not HTTP calls (#7363).
+- T-SQL scripts split on `GO` batches, so CREATE statements after the first batch become symbols (#7639), and Bazel BUILD files with a quote in a `#` comment no longer merge neighbouring targets (#7748).
+- A Java class that extends or implements a type written with its package (`x.q.Api`) links to that type, not a same-named class in its own package (#7754).
+- A TS/JS barrel's `export { x } from` clause wins over an `export *` of the same name, so calls resolve to the right file (#7727).
 
 #### Dead code
 
@@ -219,6 +241,7 @@ Thank you to everyone who built this release with us.
 - **Served scripts** (#7476, #7268, #7254). A script a page, server template or server loads by URL is never `safe_to_delete`. JSP, FreeMarker, ERB, Twig, Handlebars, `.ejs` and similar templates are read for the names they use, literal static mounts and `wwwroot/`, `WebContent/`, `_static/`, `staticresources/` and packaged JVM resources count as served roots, and files a shadcn-style registry lists by path are used.
 - **Not judged reads as not judged** (#7541). Production code in a language dead code does not judge (COBOL) reads as not judged on every surface: `repowise dead-code`, `report assessment`, `get_dead_code`, the HTTP summary, component rollups, chat and the web UI.
 - An `@/` import with no alias config resolves to the package's `src/`, the Vue CLI default (#7565), a Python `.pyi` stub reads as reachable (#7535), and a tool config whose plugin call takes no argument is read (#7491).
+- A Maven module that skips `maven-deploy-plugin` no longer counts as published, so its unused public code is reported at normal confidence (#7584). Files called only through C# 14 extension blocks are kept (#7678), and members of a TypeScript `declare module "pkg"` augmentation are no longer flagged as unused exports (#7673).
 
 #### Code origin, health and refactoring
 
@@ -229,12 +252,15 @@ Thank you to everyone who built this release with us.
 - An extracted COBOL paragraph lands after its `EXIT` paragraph (#7573), and a COBOL `GO TO` is flagged only when it leaves a performed paragraph's range (#7531).
 - Refactoring plan self-checks cover `.pyi`, `.mjs`, `.cjs`, `.mts`, `.cts` and every extension the language registry knows (#5793), and run Python tests from the package that owns them (#3568).
 - Coverage counts distinct coverable lines across several reports (#7516), and Fix first says when its verify command runs only some of the tests that reach a file, breaking equal-reach ties the same way every time (#7336).
+- Fix first steps tell same-named methods apart by their line (#7317).
 
 #### Reports
 
 - Repo, assessment and estate reports agree with themselves: test reach names the components under half reached, the hotspot headline matches its rows, derived components read as inferred, and health shows one figure (#7605).
 - Repo report performance items point at the call a loop repeats, in its own file and function (#7627), and `repowise report --prompt` gives each item its text and says how many of how many it lists (#7628).
 - A shared placeholder author email (`none@none`, a build box's `.local` address) keeps its authors apart by name, and `.mailmap` joins spellings, so owners and bus factor count people (#7652).
+- `repowise export --format html` writes real HTML pages and escapes titles and page content (#7644).
+- The repo report's "Do these first" no longer names empty files or 10/10 files (#7671), and `repowise report` and `repowise mark` read the primary repo when run at a workspace root (#7679).
 
 #### Tests, coverage and evidence
 
@@ -250,10 +276,11 @@ Thank you to everyone who built this release with us.
 - `packages where` gives a Java, Kotlin or Scala import its own line, and a build placeholder (`@project.version@`, `${x}`) in an imported advisory document counts as no version (#7470).
 - First-party packages match by registry and name (#7525), and `packages where`, advisories and the CycloneDX export answer to the registry package of an npm alias or a Cargo rename (#7358).
 - `doc-drift` treats agent and editor config paths such as `.github/copilot-instructions.md` as uncheckable (#3187).
+- A code fence opened on a list item's line is read as a fence, so doc drift no longer reports the anchors below it as broken and document sections keep those headings (#7772).
 
 ### Security
 
-- **A keyless server trusts only the socket peer** (#SEC-PR). A keyless `repowise serve` decides who is local from the socket peer, keeps its web UI on 127.0.0.1 when bound beyond loopback, answers only requests that name it by `localhost` or an IP address (server-rendered pages included), and its MCP HTTP transport serves this machine only, as the REST API does. See advisories GHSA-TBD.
+- **A keyless server trusts only the socket peer** (#7767). A keyless `repowise serve` decides who is local from the socket peer, keeps its web UI on 127.0.0.1 when bound beyond loopback, answers only requests that name it by `localhost` or an IP address (server-rendered pages included), and its MCP HTTP transport serves this machine only, as the REST API does. Thanks to @BrookeYangRui and @3099404236 for the reports. See advisories GHSA-TBD.
 - **Repository-scoped tokens stay within their repositories on a shared server** (#7478, #7484). The server checks a token limited with `repos` in `tokens.yaml` against the repository a route, MCP tool or chat turn opens, and pages the web UI renders on the server use the signed-in caller's credential. Servers holding one repository, local use without a key, and callers with the full API key work as before. See advisory GHSA-TBD.
 - **A repository's config points keyless providers elsewhere only once confirmed** (#7420). A non-loopback `<provider>.base_url` from a repo's `.repowise/config.yaml` is used once confirmed on the machine with `repowise config set <provider>.base_url <url>`, for keyless providers and embedders too. On the LLM side, a key loaded from the repo's own `.repowise/.env` counts as the repo's, as on the embedder side.
 
