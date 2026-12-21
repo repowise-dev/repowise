@@ -892,6 +892,8 @@ class TypeMention:
     name: str
     line: int
     kind: TypeMentionKind = "type"
+    #: The name of the type whose header holds the mention. Java only.
+    header_of: str | None = None
 
 
 @dataclass(frozen=True)
