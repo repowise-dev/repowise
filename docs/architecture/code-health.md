@@ -266,6 +266,12 @@ Notes:
   attributes or text is markup; a `{...}` expression is code. Its reason reads "N lines of
   code (M with blanks and comments)", with M in `details.span`. `complex_method` reports
   the judged CCN, plus the raw CCN when they differ.
+- **Boolean operators and CCN:** each `&&` / `||` / `and` / `or` adds a CCN point, except
+  one that is an element of a tuple, list, set, dict, array or object literal, or a call
+  argument (`sum((bold and 1 or 0, dim and 2 or 0))`): it picks a value, not a path.
+  Parentheses and enclosing operators are looked through. In a condition, a ternary, a
+  comprehension filter or an assignment it still counts, and cognitive complexity keeps
+  its flat +1 everywhere.
 - **`error_handling`** (advisory maintainability) flags empty or comment-only `catch` /
   `except: pass`, Python `except:` / `except Exception:`, Rust `.unwrap()` / `.expect()` /
   panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. An
