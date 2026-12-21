@@ -85,9 +85,9 @@ const windowOf = (h: ActionHorizonKey) => (h === "week" ? "this week" : "this qu
 export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   title: "Do next",
   timeFrame: "Time frame",
-  week: "Week",
+  week: "7 days",
   weekHint: "What each repository's 7 days of commits up to its last indexed commit changed",
-  quarter: "Quarter",
+  quarter: "90 days",
   quarterHint: "What the 90 days up to each repository's last indexed commit say is worth planning",
   statusWork: (total, repos, h) =>
     `${plural(total, "recommended action")} ${windowOf(h)} across ${plural(repos, "repository", "repositories")}.`,

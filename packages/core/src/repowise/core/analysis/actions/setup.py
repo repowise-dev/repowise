@@ -399,11 +399,13 @@ def onboarding_step_at(
     )
 
 
-#: The rung each onboarding stage stands on.
+#: The rung each onboarding stage stands on. Writing the docs with a model is
+#: an optional upgrade over the pages built from code, so it stands on the
+#: tuning rung and never holds the ladder open: a keyless index is set up.
 STAGE_RUNG = {
     "connect_agent": RUNGS["agent"],
     "build_docs": RUNGS["answers"],
-    "write_docs": RUNGS["answers"],
+    "write_docs": RUNGS["depth"],
 }
 
 

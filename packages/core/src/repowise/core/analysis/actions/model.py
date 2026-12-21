@@ -51,7 +51,6 @@ ActionRule = Literal[
     "sync_hook_missing",
     "docs_model_ready",
     "provider_missing",
-    "provider_none",
     "coverage_found",
     "coverage_missing",
     "coverage_stale",
@@ -64,6 +63,7 @@ ActionRule = Literal[
     "always_load_suggested",
     "distill_suggested",
     "decisions_unchecked",
+    "provider_none",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
 
@@ -98,7 +98,11 @@ RULE_RUNG: dict[str, int] = {
     "sync_hook_missing": RUNGS["map"],
     "docs_model_ready": RUNGS["answers"],
     "provider_missing": RUNGS["answers"],
-    "provider_none": RUNGS["answers"],
+    # Keyless is a complete setup: with no model set up at all, written
+    # answers are an optional upgrade on the tuning rung, never a step the
+    # ladder waits on. A provider set but unreachable (provider_missing) is a
+    # broken setup and stays on the answers rung.
+    "provider_none": RUNGS["depth"],
     "coverage_found": RUNGS["coverage"],
     "coverage_missing": RUNGS["coverage"],
     "coverage_stale": RUNGS["coverage"],

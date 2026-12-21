@@ -121,7 +121,9 @@ describe("WorkspaceNextActions", () => {
   it("starts a new time frame on its three rows, never leaving an open list without its toggle", () => {
     render(<WorkspaceNextActions data={data} {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "More, by repository" }));
-    fireEvent.click(screen.getByRole("radio", { name: /Quarter/ }));
+    // The time frames name their length: rolling windows, not calendar periods.
+    expect(screen.getByRole("radio", { name: /^7 days/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
     expect(screen.queryByRole("heading", { level: 3 })).toBeNull();
   });
 

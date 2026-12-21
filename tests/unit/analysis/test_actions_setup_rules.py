@@ -19,11 +19,14 @@ from repowise.core.analysis.actions.model import RULE_PAYOFF, RULE_RUNG, RULE_VI
 from repowise.core.analysis.actions.rules import setup as rules
 from repowise.core.analysis.actions.setup import (
     AGENT_CALLS_UNLOCK,
+    LADDER_RUNGS,
     NAMED_FILES,
     SETUP_STATE_ID,
+    STAGE_RUNG,
     SYNCED_COMMITS_UNLOCK,
     FoundFile,
     SetupFacts,
+    ladder_left,
 )
 from repowise.core.plugins.catalog import CatalogRow, Signal
 from repowise.core.plugins.catalog import entry as catalog_entry
@@ -182,7 +185,10 @@ def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
     assert [(w.label, w.value) for w in action.why] == [
         ("model found", "none (no key, local model or signed-in agent CLI)")
     ]
-    assert RULE_RUNG["provider_none"] == RUNGS["answers"]
+    # Keyless is a complete setup: the offer stands on the tuning rung, which
+    # the setup count does not read, so it never holds the ladder open.
+    assert RULE_RUNG["provider_none"] == RUNGS["depth"]
+    assert RUNGS["depth"] not in LADDER_RUNGS
     assert RULE_VIEW["provider_none"] == "repo.chat"
 
     assert "provider_none" not in _fired(FRESH)
@@ -830,7 +836,10 @@ def test_the_agent_rung_is_done_only_after_the_first_call() -> None:
             "It still needs REPOWISE_PLUGIN_FORGE_TOKEN, a secret only the person has",
         ),
         (
-            [{"key": "plugins.postgres.schema", "fix": "x"}, {"key": "REPOWISE_PLUGIN_POSTGRES_URL", "fix": "y"}],
+            [
+                {"key": "plugins.postgres.schema", "fix": "x"},
+                {"key": "REPOWISE_PLUGIN_POSTGRES_URL", "fix": "y"},
+            ],
             "It still needs plugins.postgres.schema. It also needs REPOWISE_PLUGIN_POSTGRES_URL, a secret",
         ),
     ],
@@ -850,6 +859,14 @@ def test_the_setup_count_is_rungs_with_a_row_and_the_agent_until_it_calls() -> N
     assert ladder_left({1, 5, 7}, agent_called=False) == [1, 2, 5]
     assert ladder_left({1, 5, 7}, agent_called=True) == [1, 5]
     assert ladder_left(set(), agent_called=True) == []
+
+
+def test_a_keyless_setup_leaves_no_step_on_the_ladder() -> None:
+    """No model at all, and the docs offer unpriced: both optional, so nothing is left."""
+    shown = {RULE_RUNG["provider_none"], STAGE_RUNG["write_docs"]}
+    assert ladder_left(shown, agent_called=True) == []
+    # A provider set but unreachable is a broken setup and still counts.
+    assert ladder_left({RULE_RUNG["provider_missing"]}, agent_called=True) == [RUNGS["answers"]]
 
 
 def _ranked_rung5(facts: SetupFacts, *stored: str) -> list[tuple[str, str | None]]:
