@@ -117,6 +117,7 @@ dependencies = [
     # CLI
     "click>=8.1,<9",
     "rich>=13,<14",
+    "markdown-it-py>=3,<5",
     "watchdog>=4,<5",
     # Server
     "fastapi>=0.115,<1",
