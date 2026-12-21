@@ -1756,7 +1756,7 @@ def is_low_value_document(path: str) -> bool:
     base = PurePosixPath(path.replace(os.sep, "/")).name.lower()
     if base.startswith("code_of_conduct"):
         return True
-    stem = base.rsplit(".", 1)[0] if "." in base else base
+    stem = base.split(".", 1)[0]
     return stem in _LOW_VALUE_DOCUMENT_STEMS
 
 

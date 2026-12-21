@@ -759,6 +759,8 @@ def test_is_low_value_document_matches_name_only():
         "CODE_OF_CONDUCT.md",
         "docs/CODE_OF_CONDUCT.en.md",
         "CHANGES.md",
+        "docs/CHANGELOG.en.md",
+        "CHANGELOG.zh-CN.md",
         "CHANGELOG",
         "docs/history.txt",
         "NEWS.rst",
