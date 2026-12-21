@@ -1511,7 +1511,7 @@ class TestVendorShapeEdges:
         assert [f["severity"] for f in found] == ["high"]
 
 
-def _jwt(role: str) -> str:
+def _jwt(role: str, iss: str = "supabase") -> str:
     """A Supabase-shaped JWT with *role* in its payload and a made-up signature."""
     import base64
     import json
@@ -1519,7 +1519,7 @@ def _jwt(role: str) -> str:
     def part(claims: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
 
-    payload = {"iss": "supabase", "ref": "qzxnrtvywmpklbhgacde", "role": role, "exp": 2000000000}
+    payload = {"iss": iss, "ref": "qzxnrtvywmpklbhgacde", "role": role, "exp": 2000000000}
     return f"{part({'alg': 'HS256', 'typ': 'JWT'})}.{part(payload)}.Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo"
 
 
@@ -1558,6 +1558,8 @@ class TestPublicClientKeys:
             # A reCAPTCHA secret key has the site key's shape: its name decides.
             ("src/captcha.ts", f'const RECAPTCHA_SECRET = "{_RECAPTCHA}";\n', "hardcoded_secret"),
             ("src/captcha.ts", f'const recaptchaServerApiKey = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'RECAPTCHASECRET = "{_RECAPTCHA}"\n', "hardcoded_secret"),
+            ("web/.env", f"NEXT_PUBLIC_RECAPTCHA_SECRET={_RECAPTCHA}\n", "public_env_secret"),
             ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("service_role")}";\n', "hardcoded_secret"),
             ("web/.env", "NEXT_PUBLIC_STRIPE_SECRET=sk_" + "live_" + _STRIPE_BODY + "\n", "stripe_key"),
         ],
@@ -1565,10 +1567,20 @@ class TestPublicClientKeys:
     def test_a_live_secret_stays_high(self, path: str, source: str, kind: str) -> None:
         assert self._found(path, source) == [(kind, "high")]
 
-    @pytest.mark.parametrize("role", ["authenticated", "service_role"])
-    def test_a_jwt_for_any_other_role_stays_high(self, role: str) -> None:
-        source = f'const API_TOKEN = "{_jwt(role)}";\n'
+    @pytest.mark.parametrize(
+        ("role", "iss"), [("authenticated", "supabase"), ("service_role", "supabase"), ("anon", "acme")]
+    )
+    def test_any_other_jwt_stays_high(self, role: str, iss: str) -> None:
+        source = f'const API_TOKEN = "{_jwt(role, iss)}";\n'
         assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_jwt_whose_payload_is_not_claims_stays_high(self) -> None:
+        import base64
+
+        nested = base64.urlsafe_b64encode(b'{"a":' + b"[" * 1400).rstrip(b"=").decode()
+        for payload in ("eyJ" + "_-_-_-_-", nested if nested.startswith("eyJ") else "eyJ" + nested):
+            source = f'const API_TOKEN = "eyJhbGciOiJIUzI1NiJ9.{payload}.Zq8RkT2mWx9pL4vN7bY3";\n'
+            assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
 
     def test_a_chrome_extension_manifest_key_is_not_a_secret(self) -> None:
         # The manifest's ``key`` is the extension's public key, read by Chrome to fix its id.

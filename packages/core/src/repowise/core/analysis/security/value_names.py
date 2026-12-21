@@ -72,13 +72,15 @@ _SECRET_NAME_SHAPES = (
 # publishable Stripe-style key, a public Mapbox token.
 _PUBLIC_CLIENT_KEY = re.compile(r"phc_\w{30,}|pk_(?:live|test)_\w+|pk\.eyJ[\w.-]+")
 # A reCAPTCHA key. The site key is in every page that shows the widget; the
-# secret key has the same shape, so a name that says secret, private or server
-# keeps it a secret.
+# secret key has the same shape, so only a name that says neither secret,
+# private nor server (anywhere in it: ``RECAPTCHASECRET``) makes it a site key.
 _RECAPTCHA_KEY = re.compile(r"6L[\w-]{38}")
-_SERVER_KEY_WORDS = frozenset({"secret", "private", "server"})
-# A JWT, its payload captured. Supabase's anon key is one whose ``role`` is
-# ``anon``: row-level security guards it and it ships in the browser.
-_JWT = re.compile(r"eyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]+")
+_SERVER_KEY_MARKS = ("secret", "priv", "server")
+# A JWT, its payload captured. Supabase's anon key is one Supabase issued
+# (``iss``, ``supabase-demo`` locally) whose ``role`` is ``anon``: row-level
+# security guards it and it ships in the browser. Its payload is well under
+# the cap; a longer one is not decoded.
+_JWT = re.compile(r"eyJ[\w-]+\.(eyJ[\w-]{1,2048})\.[\w-]+")
 # A Stripe test-mode secret or restricted key reaches test data only, never
 # live money or customers.
 _STRIPE_TEST_KEY = re.compile(r"[sr]k_test_[0-9A-Za-z]+")
@@ -251,41 +253,56 @@ def _may_name_something(kind: str, value: str, name: str) -> bool:
     return not _CREDENTIAL_WORDS.isdisjoint(words)
 
 
-def _jwt_role(value: str) -> object:
-    """The ``role`` claim of the JWT *value*, or ``None``."""
+_SUPABASE_ISSUERS = frozenset({"supabase", "supabase-demo"})
+
+
+def _is_supabase_anon_key(value: str) -> bool:
+    """Whether *value* is a JWT Supabase issued for the ``anon`` role."""
     match = _JWT.fullmatch(value)
     if match is None:
-        return None
+        return False
     payload = match.group(1)
     try:
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except ValueError:
-        return None
-    return claims.get("role") if isinstance(claims, dict) else None
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(claims, dict)
+        and claims.get("role") == "anon"
+        and claims.get("iss") in _SUPABASE_ISSUERS
+    )
 
 
 def is_public_client_value(value: str, name: str = "") -> bool:
     """Whether *value* is a key a vendor issues to ship in client code.
 
     *name* is what it is assigned to, which tells a reCAPTCHA site key from its
-    secret key.
+    secret key; without one the key is not taken for a site key.
     """
-    if _PUBLIC_CLIENT_KEY.fullmatch(value) or _jwt_role(value) == "anon":
+    if _PUBLIC_CLIENT_KEY.fullmatch(value) or _is_supabase_anon_key(value):
         return True
-    return bool(_RECAPTCHA_KEY.fullmatch(value)) and _SERVER_KEY_WORDS.isdisjoint(words_of(name))
+    lowered = name.lower()
+    return (
+        bool(_RECAPTCHA_KEY.fullmatch(value))
+        and bool(lowered)
+        and not any(mark in lowered for mark in _SERVER_KEY_MARKS)
+    )
 
 
 def secret_severity(kind: str, value: str, name: str, severity: str) -> str:
     """*severity*, or ``low`` for a secret that is listed but no leak to rotate.
 
-    A key a vendor issues for client code is listed the way a public Google key
-    is, and a Stripe test-mode key opens no live account. A keyword secret's
-    value may also be a name.
+    A keyword secret or public env value holding a key a vendor issues for
+    client code is listed the way a public Google key is, and a Stripe
+    test-mode key opens no live account. A keyword secret's value may also be
+    a name.
     """
-    if (
-        is_public_client_value(value, name)
-        or bool(_STRIPE_TEST_KEY.fullmatch(value))
-        or (kind in _KEYWORD_KINDS and _may_name_something(kind, value, name))
+    if kind == "stripe_key":
+        return "low" if _STRIPE_TEST_KEY.fullmatch(value) else severity
+    if (kind in _KEYWORD_KINDS or kind == "public_env_secret") and is_public_client_value(
+        value, name
     ):
+        return "low"
+    if kind in _KEYWORD_KINDS and _may_name_something(kind, value, name):
         return "low"
     return severity
