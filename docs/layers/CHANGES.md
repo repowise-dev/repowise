@@ -228,7 +228,12 @@ example) is ranked as one more component, `(outside components)`, rather than
 dropped. At most 7 components lead, and never more than half of those the window
 touched (one when it touched one). Each comes with its changes, largest first. Then come the shape of
 the code over the window and a "Might break for you" list of the public API
-changes, each naming its change.
+changes, each naming its change. A symbol an earlier change of the same window
+brought into being, then a later one removed or changed, reads `uncertain`
+("added inside this window"): a reader who was on the window's start never had
+it. The mark needs clear evidence (no earlier change of the window left unread
+or partly compared in that file, no earlier removal of the same symbol, no two
+changes sharing a merge time), and the row always stays in the list.
 
 - Works with no model: the ranking, shape and breaking facts are measured.
 - With a model (the same switch, gate and spend rules as the summaries above),
