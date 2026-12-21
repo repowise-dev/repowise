@@ -476,6 +476,48 @@ def test_an_unstaged_plan_reads_as_before() -> None:
     assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
 
 
+def _second_run() -> tuple[list, list]:
+    """``src/core.py`` with a second ``run`` at lines 70-95: the item's second
+    step lifts lines 75-80 out of that one, not the ``run`` at line 10."""
+    row = copy.deepcopy(REFACTORING[0])
+    row["details"]["steps"][1].update(line_start=70, line_end=95)
+    plans = copy.deepcopy(PLANS)
+    plans[1]["plan"]["span"] = {"start": 75, "end": 80}
+    return [row], plans
+
+
+def _refactor_item(refactoring: list, plans: list):
+    return next(i for i in _build(refactoring=refactoring, plans=plans).items
+                if i.kind == "refactor")
+
+
+def test_steps_on_same_named_methods_name_each_by_its_line() -> None:
+    # A file may hold several methods of one name (``apply`` in seven classes);
+    # the bare name made lines 75-80 read as part of the run at line 10.
+    core = _refactor_item(*_second_run())
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run (line 10) into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of run (line 70) into <name>(); name it for what the lines do",
+    ]
+
+
+def test_steps_whose_name_is_unique_read_as_before() -> None:
+    # Two lifts from the one run at line 10 share its name and its line.
+    core = next(i for i in _build().items if i.kind == "refactor")
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 40-41 of run into <name>(); name it for what the lines do",
+    ]
+    # Methods of different names need no line to tell them apart.
+    refactoring, plans = _second_run()
+    refactoring[0]["details"]["steps"][1]["target_symbol"] = "walk"
+    core = _refactor_item(refactoring, plans)
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of walk into <name>(); name it for what the lines do",
+    ]
+
+
 def _anchored_plans(anchors: dict, staged: bool = False) -> list:
     plans = _staged_plans() if staged else copy.deepcopy(PLANS)
     plans[0]["plan"]["anchors"] = anchors
