@@ -602,3 +602,19 @@ def test_a_change_names_the_public_symbols_it_brought_into_being():
     # `connect` was reachable from a.py already, through its import; `moving`
     # only moved; `Client.send` may override what `Base` gave it.
     assert st.api_added(inputs) == ["a.py::fresh", "c.py::Plain", "c.py::Plain::go", "new.py::made"]
+
+
+
+def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
+    base = {
+        "a.py": "from impl import Client\n",
+        "b.py": "class Base:\n    pass\n\n\nclass Server(Base):\n    pass\n",
+    }
+    head = {
+        "a.py": "class Client:\n    def send(self, m):\n        return m\n",
+        "b.py": "class Base:\n    pass\n\n\nclass Server:\n    def serve(self):\n        return 1\n",
+    }
+    _, inputs = _sides(base, head)
+    # `Client` was imported before and `Server` inherited before: their
+    # members may have been reachable already.
+    assert st.api_added(inputs) == []

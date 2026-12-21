@@ -187,58 +187,88 @@ def test_a_partly_compared_api_is_kept_as_partial():
     assert rk.production_shape(partial, {}).api_partial
 
 
-def test_a_symbol_born_inside_the_window_is_no_break_for_its_reader():
+def _window_change(cid: str, day: int, files: tuple[str, ...] = (), changed: int | None = None):
     from datetime import datetime
 
-    def row(sid: str, change: str = "removed") -> dict:
-        return {"kind": "api", "change": change, "path": sid.split("::")[0], "symbol_id": sid}
+    listed = json.dumps([{"path": p} for p in files])
+    return SimpleNamespace(
+        change_id=cid,
+        merged_at=datetime(2026, 1, day),
+        files_json=listed,
+        files_changed=len(files) if changed is None else changed,
+    )
 
-    def change(cid: str, day: int, files: tuple[str, ...] = ()):
-        listed = json.dumps([{"path": p} for p in files])
-        return SimpleNamespace(change_id=cid, merged_at=datetime(2026, 1, day), files_json=listed)
 
+def _api_row(sid: str, change: str = "removed") -> dict:
+    return {"kind": "api", "change": change, "path": sid.split("::")[0], "symbol_id": sid}
+
+
+def _sure(shapes: dict, rows: list) -> dict[str, list[tuple[str, str]]]:
+    marked = rk.mark_born(shapes, rows)
+    return {c: [(r["symbol_id"], rk.certainty_of(r)) for r in s.api] for c, s in marked.items()}
+
+
+def test_a_symbol_born_inside_the_window_is_no_measured_break_for_its_reader():
+    row = _api_row
     shapes = {
-        "pr-1": rk.Shape(api=[row("a.py::old")], api_added=["a.py::fresh", "m2m.py::Capped", "a.py::back"]),
+        "pr-1": rk.Shape(api=[row("a.py::old")], api_added=["a.py::fresh", "m2m.py::Capped"]),
         "pr-2": rk.Shape(api=[row("a.py::fresh"), row("m2m.py::Capped"), row("a.py::keep")]),
         "pr-5": rk.Shape(api=[], api_added=["b.py::later"]),
-        "pr-6": rk.Shape(api=[row("b.py::later", "signature")]),
+        "pr-6": rk.Shape(api=[{**row("b.py::later", "signature"), "effect": "breaking"}]),
         # Same second: no order between them, so pr-7's add proves nothing to pr-8.
         "pr-7": rk.Shape(api=[], api_added=["d.py::tie"]),
         "pr-8": rk.Shape(api=[row("d.py::tie")]),
-        "pr-9": rk.Shape(api=[row("a.py::back")]),
     }
     rows = [
-        change("pr-9", 9),
-        change("pr-8", 8),
-        change("pr-7", 8),
-        change("pr-6", 6),
-        change("pr-5", 5),
-        change("pr-4", 4, ("b.py",)),  # unread: it may have removed `later` first
-        change("pr-2", 2),
-        change("pr-1", 1),
+        _window_change("pr-8", 8),
+        _window_change("pr-7", 8),
+        _window_change("pr-6", 6),
+        _window_change("pr-5", 5),
+        _window_change("pr-4", 4, ("b.py",)),  # unread: it may have removed `later` first
+        _window_change("pr-2", 2),
+        _window_change("pr-1", 1),
     ]
-    kept = {c: [r["symbol_id"] for r in s.api] for c, s in rk.without_born(shapes, rows).items()}
-    assert kept["pr-1"] == ["a.py::old"]  # there before the window: a real removal
-    assert kept["pr-2"] == ["a.py::keep"]  # `fresh` and `Capped` were born in pr-1
-    assert kept["pr-6"] == ["b.py::later"]  # an unread change touched b.py first
-    assert kept["pr-8"] == ["d.py::tie"]
-    assert kept["pr-9"] == []  # `back` was born in pr-1 too
+    sure = _sure(shapes, rows)
+    assert sure["pr-1"] == [("a.py::old", "measured")]  # there before the window
+    assert sure["pr-2"] == [
+        ("a.py::fresh", "uncertain"),  # born in pr-1: still shown, never counted
+        ("m2m.py::Capped", "uncertain"),
+        ("a.py::keep", "measured"),
+    ]
+    assert sure["pr-6"] == [("b.py::later", "measured")]
+    assert sure["pr-8"] == [("d.py::tie", "measured")]
+    marked = rk.mark_born(shapes, rows)["pr-2"].api[0]
+    assert marked["reason"] == rk.BORN_REASON
 
 
-def test_a_symbol_removed_then_restored_inside_the_window_still_breaks():
-    from datetime import datetime
-
-    def change(cid: str, day: int):
-        return SimpleNamespace(change_id=cid, merged_at=datetime(2026, 1, day), files_json="[]")
-
-    gone = {"kind": "api", "change": "removed", "path": "a.py", "symbol_id": "a.py::f"}
+def test_a_birth_needs_a_full_read_of_what_came_before():
+    row = _api_row
+    gone = row("a.py::f")
     shapes = {
         "pr-1": rk.Shape(api=[gone]),
-        "pr-2": rk.Shape(api=[], api_added=["a.py::f"]),
+        "pr-2": rk.Shape(api=[], api_added=["a.py::f"]),  # restored after pr-1 removed it
         "pr-3": rk.Shape(api=[{**gone, "change": "signature", "effect": "breaking"}]),
+        "pr-4": rk.Shape(api=[], api_partial=True),  # partly compared: z.py unknown
+        "pr-5": rk.Shape(api=[], api_added=["z.py::g"]),
+        "pr-6": rk.Shape(api=[row("z.py::g")]),
     }
-    rows = [change("pr-3", 3), change("pr-2", 2), change("pr-1", 1)]
-    kept = rk.without_born(shapes, rows)
-    assert len(kept["pr-1"].api) == 1 and len(kept["pr-3"].api) == 1
+    rows = [
+        _window_change("pr-6", 6),
+        _window_change("pr-5", 5),
+        _window_change("pr-4", 4, ("z.py",)),
+        _window_change("pr-3", 3),
+        _window_change("pr-2", 2),
+        _window_change("pr-1", 1),
+    ]
+    sure = _sure(shapes, rows)
+    assert sure["pr-3"] == [("a.py::f", "measured")]
+    assert sure["pr-6"] == [("z.py::g", "measured")]
+    # A change whose file list was cut short leaves no add trusted after it.
+    shapes = {
+        "pr-2": rk.Shape(api=[], api_added=["c.py::h"]),
+        "pr-3": rk.Shape(api=[row("c.py::h")]),
+    }
+    rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1, ("x.py",), 5000)]
+    assert _sure(shapes, rows)["pr-3"] == [("c.py::h", "measured")]
     # An old stored shape without the field reads as adding nothing.
     assert rk.shape_of({"api": []}).api_added == []

@@ -764,8 +764,9 @@ def api_added(inputs: ApiInputs) -> list[str]:
     * a name the change's base side declared in any of its files (a move:
       the code already existed, only its home changed);
     * a top-level name its file already bound by an import;
-    * a member of a class that existed before and declares bases (the member
-      may have been inherited already: an override is no new API).
+    * a member of a class that existed before and declared bases on either
+      side (it may have been inherited already: an override is no new API),
+      or whose name the file bound by import before (a class brought in).
     """
     head_public = public_ids(inputs.head_parsed)
     base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
@@ -774,16 +775,26 @@ def api_added(inputs: ApiInputs) -> list[str]:
     out = []
     for pf in inputs.head_parsed:
         path = pf.file_info.path
-        inherits = {h.child_name for h in getattr(pf, "heritage", None) or ()}
+        before = base_files.get(path)
+        inherits = {
+            h.child_name for side in (pf, before) for h in getattr(side, "heritage", None) or ()
+        }
         classes = {s.name: s.id for s in pf.symbols or () if s.kind in _CONTAINERS}
         for sym in pf.symbols or ():
             local = _local(sym.id)
             if sym.id not in head_public or sym.id in base_ids or local in base_locals:
                 continue
             parent = sym.parent_name
-            if parent is None and _still_bound(base_files.get(path), sym.name):
+            if parent is None and _still_bound(before, sym.name):
                 continue
-            if parent in inherits and classes.get(parent) in base_ids:
+            if parent and (
+                (parent in inherits and classes.get(parent) in base_ids)
+                or any(
+                    b.local_name == parent
+                    for imp in getattr(before, "imports", None) or ()
+                    for b in getattr(imp, "bindings", None) or ()
+                )
+            ):
                 continue
             out.append(sym.id)
     return sorted(out)
