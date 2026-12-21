@@ -289,11 +289,14 @@ class JvmWorkspaceIndex:
         """Return the package FQN for a file, or None."""
         return self.file_to_package.get(file_path)
 
-    def same_package_files(self, file_path: str) -> tuple[str, ...]:
-        """Return all sibling files in the same package (excluding the file itself)."""
+    def same_package_files(self, file_path: str, among: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """Return all sibling files in the same package (excluding the file itself).
+
+        A file of no package gets the files of *among* in its directory."""
         pkg_fqn = self.file_to_package.get(file_path)
         if not pkg_fqn:
-            return ()
+            here = PurePosixPath(file_path).parent
+            return tuple(f for f in among if f != file_path and PurePosixPath(f).parent == here)
         pkg = self.packages.get(pkg_fqn)
         if not pkg:
             return ()
