@@ -191,9 +191,9 @@ walk, the flow reports which origins it declined.
 
 | Answer key | Scope | Result |
 |---|---|---|
-| Compiler (Go RTA call graph, `tsc`) | Go and TypeScript, 7 cells over 5 repositories, 37,853 compiler edges | Precision 0.976 to 0.995 |
-| javac | Java, 7 repositories (3 held out) | Precision 0.898 to 1.000 |
-| Compiler index | C on git, held out from all tuning | Precision 0.974 at 0.920 recall |
+| Compiler (Go RTA call graph, `tsc`) | Go and TypeScript, 7 cells over 5 repositories, 37,853 compiler edges | Precision 0.979 to 0.997 |
+| javac | Java, 7 repositories (3 held out) | Precision 0.901 to 1.000 |
+| Compiler index | C on git, held out from all tuning | Precision 0.975 at 0.921 recall |
 
 In all seven Go and TypeScript cells, no tool in the five-tool comparison that
 finds as much of the call graph gets more of it right. Two tools post higher
@@ -225,7 +225,7 @@ and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compil
   precision is too low to recommend deletions.
 - Recall is lower than the leading tool in four of seven compiler-graded cells.
 - The graph keeps one node per overload set, so on Java and C# a call can land
-  on the wrong overload. C# reads 0.885 to 0.978 against the compiler.
+  on the wrong overload. C# reads 0.887 to 0.978 against the compiler.
 - Precision is published for eleven languages. Go, TypeScript, Dart, Python, C,
   C++, Java, Kotlin, C# and Rust are graded against a compiler or analyser;
   Apex against 90 hand-graded rows, with recall against a census of literal

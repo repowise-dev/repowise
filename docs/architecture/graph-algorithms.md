@@ -107,16 +107,16 @@ though someone had written it.
 
 - **Against a compiler, Go and TypeScript.** Seven cells over five
   repositories, 37,853 compiler edges from the Go team's RTA call graph and
-  `tsc`'s own resolution, compared across five tools. Precision is 0.976 to
-  0.995. No tool that finds as much of the call graph gets more of it right in
+  `tsc`'s own resolution, compared across five tools. Precision is 0.979 to
+  0.997. No tool that finds as much of the call graph gets more of it right in
   any cell; two tools post higher precision in some cells by drawing much
   smaller graphs. Recall leads in three of the seven cells. Most misses are
   dynamic dispatch, which no tool in the comparison resolves without emitting
   several wrong edges for each right one.
-- **Against compiler indexes for more languages.** Java reads 0.898 to
+- **Against compiler indexes for more languages.** Java reads 0.901 to
   1.000 precision against javac across seven repositories. C on git,
-  a repository held out from all tuning, reads 0.974 precision at
-  0.920 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
+  a repository held out from all tuning, reads 0.975 precision at
+  0.921 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
   static analyser) are in the same table.
 
 Unused methods are not reported for any language because method-level precision
