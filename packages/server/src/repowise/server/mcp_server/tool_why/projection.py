@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from repowise.core.analysis.decisions.lifecycle import RULE_DRIFTED, rule_drift_reason, status_rank
@@ -13,17 +14,27 @@ from repowise.server.mcp_server._budget import (
 from repowise.server.mcp_server._helpers import (
     _decision_body,
 )
+from repowise.server.mcp_server._why_relevance import question_terms, topic_names_subject
 from repowise.server.mcp_server.tool_why.caps import _MAX_AFFECTED_FILES
 
 
-def _authority_of(decision_id: str, accepted: set[str]) -> str:
-    """``"accepted"`` when an acceptance binds this record, else ``"candidate"``.
+def _authority_of(decision_id: str, authority: Mapping[str, str]) -> str:
+    """``accepted`` while an acceptance binds, ``withdrawn`` once it no longer does, else ``candidate``.
 
-    Membership of the acceptance set, never ``status`` (see
-    :func:`~repowise.core.persistence.crud.authority.decision_currencies`).
-    Stamped on every emitted row so a ruling reads apart from a guess.
+    Read from the acceptance log (``loading.authority_by_id``), never ``status``
+    (see :func:`~repowise.core.persistence.crud.authority.decision_currencies`).
+    Stamped on every emitted row so a ruling reads apart from a guess, and a
+    retired ruling apart from one nobody signed.
     """
-    return "accepted" if decision_id in accepted else "candidate"
+    return authority.get(decision_id, "candidate")
+
+
+def successor(decision: Any) -> dict:
+    """``superseded_by`` naming what replaced *decision*, on a retired record; else nothing.
+
+    Set only where true, so every other row is served in the same bytes.
+    """
+    return {"superseded_by": decision.superseded_by} if getattr(decision, "superseded_by", None) else {}
 
 
 def rule_changed(decision: object) -> dict:
@@ -49,14 +60,14 @@ def _governing_decision_entry(
     affected_files: list,
     lineage: list[dict],
     collector: OmissionCollector | None = None,
-    accepted: set[str] | None = None,
+    authority: Mapping[str, str] | None = None,
 ) -> dict:
     """Serialize a decision that governs a path, including its lineage chain."""
     entry = {
         "id": d.id,
         "title": d.title,
         "status": d.status,
-        "authority": _authority_of(d.id, accepted or set()),
+        "authority": _authority_of(d.id, authority or {}),
         "context": d.context,
         "decision": _decision_body(d),
         "rationale": d.rationale,
@@ -68,6 +79,7 @@ def _governing_decision_entry(
         "staleness_score": d.staleness_score,
         "lineage": lineage if len(lineage) > 1 else [],
         **rule_changed(d),
+        **successor(d),
     }
     _cap_affected_files(entry, d.id, affected_files, collector)
     return entry
@@ -95,7 +107,7 @@ def _merge_decisions(
     keyword_matches: list[tuple[Any, list[str]]],
     lineage_by_id: dict[str, list[dict]],
     collector: OmissionCollector | None = None,
-    accepted: set[str] | None = None,
+    authority: Mapping[str, str] | None = None,
 ) -> list[dict]:
     """Project collapsed keyword hits, best-first.
 
@@ -114,7 +126,7 @@ def _merge_decisions(
             "id": d.id,
             "title": d.title,
             "status": d.status,
-            "authority": _authority_of(d.id, accepted or set()),
+            "authority": _authority_of(d.id, authority or {}),
             "decision": _decision_body(d),
             "rationale": d.rationale,
             "context": d.context,
@@ -125,12 +137,49 @@ def _merge_decisions(
             "confidence": d.confidence,
             "lineage": lineage_by_id.get(d.id, []),
             **rule_changed(d),
+            **successor(d),
         }
         _cap_affected_files(entry, d.id, affected_files, collector)
         if folded:
             entry["restates"] = folded
         merged_decisions.append(entry)
     return merged_decisions
+
+
+#: What a row keeps when it only names the question's words in passing.
+_TITLE_ROW_KEYS = frozenset(
+    {"repo", "id", "title", "status", "authority", "source", "confidence", "restates", "superseded_by"}
+)
+
+
+def names_the_subject(record: Any, terms: list[str]) -> bool:
+    """Whether *record*'s title or tags carry one of the question's *terms*.
+
+    A record that cleared the floor on words its body names in passing (a
+    dead-code rule that mentions SQLite and PostgreSQL) is not why the store
+    uses SQLite. :func:`topic_names_subject` judges it over the plain values.
+    """
+    return topic_names_subject(record.title, json.loads(record.tags_json), terms)
+
+
+def title_only_off_topic(
+    rows: list[dict], query: str, all_decisions: list, keep: Collection[str] = ()
+) -> None:
+    """Serve by title alone each row that does not name the question's subject, in place.
+
+    See :func:`names_the_subject`. The row stays listed, under its id, but
+    without its decision text it does not read as the answer
+    (``basis._answers``), so a question nothing on record answers is not
+    stamped as ruled. Ids in *keep* are served whole.
+    """
+    terms = question_terms(query)
+    by_id = {d.id: d for d in all_decisions}
+    for row in rows:
+        record = by_id.get(row["id"])
+        if record is None or row["id"] in keep or names_the_subject(record, terms):
+            continue
+        for key in [k for k in row if k not in _TITLE_ROW_KEYS]:
+            del row[key]
 
 
 #: A quoted rule or background claim. Enough for the ruling; the rest is one id call away.

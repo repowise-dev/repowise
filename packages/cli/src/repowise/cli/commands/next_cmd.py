@@ -433,6 +433,45 @@ def _members_with_steps(ws_root: Path, target: Any) -> list[str] | str:
     return "No repository of this workspace is indexed yet. Run 'repowise init' first."
 
 
+async def _dismiss_seed(root: Path, dismissed: bool) -> bool:
+    """Record the declined offer to seed decisions, or (*dismissed* false)
+    take it back; ``False`` with no index to write."""
+    from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
+
+    async with repo_index_session(root) as opened:
+        if opened is None:
+            return False
+        session, repo_id = opened
+        await dismiss_decisions_seed(session, repo_id, dismissed=dismissed)
+        await session.commit()
+    return True
+
+
+def _answer_seed(root: Path, *, dismissed: bool, fmt: str) -> None:
+    """``--dismiss decisions`` and ``--undismiss decisions``: the agent files
+    carry the offer, so they are re-rendered now, not at the next update."""
+    from repowise.cli.editor_setup import refresh_agent_files
+
+    done = run_async(_dismiss_seed(root, dismissed))
+    if done:
+        refresh_agent_files(root, notice_console(fmt))
+    if fmt == "json":
+        payload = (
+            {"decisions_seed": {"dismissed": dismissed}} if done else {"status": "unavailable"}
+        )
+        emit_json({"repo": str(root), **payload})
+    elif not done:
+        console.print("[yellow]No readable index here. Run 'repowise init'.[/yellow]")
+    elif dismissed:
+        console.print(
+            "Agents will stop offering to seed decisions here. "
+            "[bold]repowise decision discover[/bold] still works when you want it. "
+            "To undo: [bold]repowise next --undismiss decisions[/bold]."
+        )
+    else:
+        console.print("Agents will offer to seed decisions here again while none is in force.")
+
+
 def _answer_pass(root: Path, *, dismissed: bool, fmt: str) -> None:
     """``--dismiss setup`` and ``--undismiss setup``: record or take back the declined pass."""
     done = run_async(_dismiss_setup(root, dismissed))
@@ -479,16 +518,19 @@ def _answer_pass(root: Path, *, dismissed: bool, fmt: str) -> None:
 @click.option(
     "--dismiss",
     "dismiss",
-    type=click.Choice(["setup"]),
+    type=click.Choice(["setup", "decisions"]),
     default=None,
-    help="Stop offering the setup pass here. The steps stay in this list.",
+    help=(
+        "Stop offering a pass here: setup (the steps stay in this list) or "
+        "decisions (agents stop offering to seed decisions)."
+    ),
 )
 @click.option(
     "--undismiss",
     "undismiss",
-    type=click.Choice(["setup"]),
+    type=click.Choice(["setup", "decisions"]),
     default=None,
-    help="Offer the setup pass here again after --dismiss setup.",
+    help="Offer that pass here again after --dismiss.",
 )
 @format_option(help="Output format. json prints the whole stored view.")
 @json_option(help="Alias for --format json.")
@@ -518,6 +560,9 @@ def next_command(
     root = target.narrow(notice_console(fmt), command="next").resolve()
     if dismiss == "setup" or undismiss == "setup":
         _answer_pass(root, dismissed=dismiss == "setup", fmt=fmt)
+        return
+    if dismiss == "decisions" or undismiss == "decisions":
+        _answer_seed(root, dismissed=dismiss == "decisions", fmt=fmt)
         return
     # The list keeps every rung's first step; the JSON view stays the stored one.
     view = load_view(root, keep_setup=fmt != "json")

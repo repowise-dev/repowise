@@ -1,12 +1,15 @@
 """Locate pointers on a get_answer reply, so placing a cited detail needs no Read.
 
-Quoted code in the answer gets the line range it came from, functions the
-answer names without serving their bodies get the get_symbol call that reads
-them (``next_actions``; on an answer with a flow path the first call adds
-``depth=2``), and code names the reply writes without a line get where they
-are defined (``anchors``), so placing one needs no Grep. Applied at projection
-time, so cached replies get them too. Best-effort: a failure leaves the reply
-as it was.
+Quoted code in the answer gets the line range it came from; functions the
+answer names without serving their bodies get the range that reads them
+(``next_actions``: ``read path:start-end (name)``, checked against the live
+file; a helper that cannot be located there keeps a get_symbol call, and on an
+answer with a flow path the entry comes first); and code names the reply
+writes without a line get where they are defined (``anchors``), so placing
+one needs no Grep. A helper already in ``anchors`` is not repeated in
+``next_actions``. Agents read a range they are handed with their own file
+tools. Applied at projection time, so cached replies get them too.
+Best-effort: a failure leaves the reply as it was.
 """
 
 from __future__ import annotations
@@ -69,6 +72,8 @@ _ROW_COLUMNS = (
 _PLACED_RE = re.compile(r"\s*[(\[]?\s*`?[\w./-]+:\d+")
 
 Reader = Callable[[str], "list[str] | None"]
+#: A row's live ``(start, end)`` lines, or None when they cannot be confirmed.
+Locator = Callable[[Any], "tuple[int, int] | None"]
 
 
 def _block_span(code: str | None, source: list[str]) -> tuple[int, int] | None:
@@ -274,6 +279,7 @@ def anchor_names(
     files: set[str],
     located: set[str],
     read: Reader,
+    locate: Locator | None = None,
 ) -> dict[str, str]:
     """``{written name: "path:start-end"}`` for each name with exactly one definition.
 
@@ -284,6 +290,11 @@ def anchor_names(
     names than the one function of that name elsewhere. A name the
     reply already places, or whose line the live file does not confirm, is
     left out: a wrong line costs a Read, a missing one costs a Grep.
+
+    *locate* places a picked row; by default its line is confirmed in the live
+    file through *read*. A caller without a checkout passes its own (such as
+    the stored bounds, :func:`_indexed_span`). *rows* carry ``name``,
+    ``parent_name``, ``file_path``, ``start_line``, ``end_line`` and ``kind``.
     """
     by_name: dict[str, list] = {}
     for row in rows:
@@ -299,7 +310,7 @@ def anchor_names(
         if pick is None:
             continue
         tried += 1
-        span = _verified_span(pick, read, parses)
+        span = locate(pick) if locate else _verified_span(pick, read, parses)
         where = f"{pick.file_path}:{span[0]}-{span[1]}" if span else None
         if where and where not in anchors.values():
             anchors[written] = where
@@ -315,12 +326,20 @@ def _pick(rows: list, qualifier: str | None, mentioned: set[str]) -> Any | None:
     return rows[0] if len(rows) == 1 else None
 
 
-def helper_calls(answer: str, rows: list, served: set[tuple[str, str]]) -> list[str]:
-    """get_symbol calls for functions *answer* names whose bodies were not served.
+def _indexed_span(row: Any) -> tuple[int, int] | None:
+    start, end = getattr(row, "start_line", None), getattr(row, "end_line", None)
+    return (start, end) if start and end else None
 
-    *rows* are the indexed functions and methods of the files the answer rests
-    on; a name with several definitions there needs a qualifier, or a parent
-    the answer also names, to be picked.
+
+def helper_calls(
+    answer: str, rows: list, served: set[tuple[str, str]], locate: Locator = _indexed_span
+) -> list[str]:
+    """Where to read the functions *answer* names whose bodies were not served.
+
+    ``read path:start-end (name)`` for a row *locate* places, else the
+    get_symbol call that finds it. *rows* are the indexed functions and
+    methods of the files the answer rests on; a name with several definitions
+    there needs a qualifier, or a parent the answer also names, to be picked.
     """
     by_name: dict[str, list] = {}
     for row in rows:
@@ -332,7 +351,12 @@ def helper_calls(answer: str, rows: list, served: set[tuple[str, str]]) -> list[
         row = _pick(by_name.get(name, []), qualifier, mentioned)
         if row is None or (row.file_path, row.name) in served:
             continue
-        call = f"get_symbol('{row.symbol_id}')"
+        span = locate(row)
+        call = (
+            f"read {row.file_path}:{span[0]}-{span[1]} ({row.name})"
+            if span
+            else f"get_symbol('{row.symbol_id}')"
+        )
         if call not in calls:
             calls.append(call)
         if len(calls) >= _MAX_HELPER_CALLS:
@@ -340,18 +364,26 @@ def helper_calls(answer: str, rows: list, served: set[tuple[str, str]]) -> list[
     return calls
 
 
-def chain_first(calls: list[str], question: str = "") -> list[str]:
-    """*calls* led by the chain's entry, which also reads its callees (``depth=2``).
+def _call_name(call: str) -> str:
+    """The helper a ``read ... (name)`` or ``get_symbol('...::name')`` step reads."""
+    if call.startswith("read "):
+        return call.rsplit("(", 1)[-1].rstrip(")")
+    return re.split(r"::|'", call)[-2]
 
-    For an answer that walks a call chain: one call returns the chain, where
-    one call per helper costs a round trip each. The entry is the first helper
-    the question names (``client.get``), else the first the answer names.
+
+def chain_first(calls: list[str], question: str = "") -> list[str]:
+    """*calls* led by the chain's entry: the first helper the question names, else the first.
+
+    A get_symbol entry (a helper with no live range) also reads its callees
+    (``depth=2``): one call returns the chain, where one per helper costs a
+    round trip each.
     """
     if not calls:
         return calls
     asked = set(re.findall(r"[A-Za-z_$#][\w$#]*", question))
-    entry = next((c for c in calls if re.split(r"::|'", c)[-2] in asked), calls[0])
-    return [f"{entry[:-1]}, depth=2)", *(c for c in calls if c != entry)]
+    entry = next((c for c in calls if _call_name(c) in asked), calls[0])
+    lead = f"{entry[:-1]}, depth=2)" if entry.startswith("get_symbol(") else entry
+    return [lead, *(c for c in calls if c != entry)]
 
 
 def _answer_files(payload: dict[str, Any]) -> list[str]:
@@ -369,6 +401,20 @@ def _served(payload: dict[str, Any]) -> set[tuple[str, str]]:
         for b in payload.get("symbol_bodies") or []
         if isinstance(b, dict) and not b.get("truncated") and "continuation" not in b
     }
+
+
+def _live_locator(read: Reader) -> Locator:
+    """A :data:`Locator` that checks a row's stored bounds against the live file."""
+    from repowise.server.mcp_server._verify import check_symbol_bounds
+
+    def locate(row: Any) -> tuple[int, int] | None:
+        lines = read(row.file_path)
+        if not lines:
+            return None
+        check = check_symbol_bounds(row, "\n".join(lines))
+        return None if check.approximate else (check.start_line, check.end_line)
+
+    return locate
 
 
 def _file_reader(root: Any) -> Reader:
@@ -407,8 +453,8 @@ async def _named_rows(ctx: Any, names: set[str]) -> list:
 
 async def _lookups(
     payload: dict[str, Any], repo: str | None, files: list[str], named: list[Named], wanted: set
-) -> tuple[list, dict[str, str]]:
-    """Anchor the answer's quoted code in place; return the named rows and the anchors."""
+) -> tuple[list, dict[str, str], Reader]:
+    """Anchor the answer's quoted code in place; return the named rows, the anchors and the reader."""
     from repowise.server.mcp_server._helpers import _resolve_repo_context
 
     ctx = await _resolve_repo_context(repo)
@@ -416,13 +462,13 @@ async def _lookups(
     if files and "```" in payload["answer"]:
         payload["answer"] = anchor_code_blocks(payload["answer"], files, read)
     if not wanted:
-        return [], {}
+        return [], {}, read
     rows = await _named_rows(ctx, wanted)
     # Off the event loop: a moved symbol is re-parsed to verify its line.
     anchors = await asyncio.to_thread(
         anchor_names, named, rows, _reply_files(payload), _located(payload), read
     )
-    return rows, anchors
+    return rows, anchors, read
 
 
 async def attach_pointers(
@@ -440,14 +486,19 @@ async def attach_pointers(
     if not wanted and not (files and "```" in answer):
         return
     try:
-        rows, anchors = await _lookups(payload, repo, files, named, wanted)
+        rows, anchors, read = await _lookups(payload, repo, files, named, wanted)
+        in_files = [
+            r for r in rows if r.file_path in files and r.kind in _CALLABLE_KINDS and r.name in helpers
+        ]
+        # Off the loop: a drifted row's bounds check re-parses its file.
+        calls = await asyncio.to_thread(
+            helper_calls, answer, in_files, _served(payload), _live_locator(read)
+        )
     except Exception:  # pointers are a convenience; never fail the answer over one
         _log.debug("get_answer: locate pointers skipped", exc_info=True)
         return
-    in_files = [
-        r for r in rows if r.file_path in files and r.kind in _CALLABLE_KINDS and r.name in helpers
-    ]
-    if calls := helper_calls(answer, in_files, _served(payload)):
+    placed = set(anchors.values())
+    if calls := [c for c in calls if not c.startswith("read ") or c.split()[1] not in placed]:
         payload["next_actions"] = chain_first(calls, question) if chain else calls
     if anchors:
         payload["anchors"] = anchors

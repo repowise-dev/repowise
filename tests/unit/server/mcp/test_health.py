@@ -2838,10 +2838,7 @@ async def test_requested_empty_plans_explain_real_pipeline_state(setup_mcp, heal
         "no_supported_structured_transformation",
         "refactoring_detector_disabled_or_failed",
     ]
-    assert status["next_action"] == {
-        "tool": "get_symbol",
-        "arguments": {"symbol_id": "src/auth/service.py:10-80"},
-    }
+    assert status["next_action"] == {"read": "src/auth/service.py:10-80"}
 
 
 @pytest.mark.asyncio

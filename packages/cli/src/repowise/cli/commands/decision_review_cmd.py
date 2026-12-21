@@ -153,7 +153,8 @@ def migrate_command(path: str | None, apply_: bool, limit: int, fmt: str) -> Non
     is_flag=True,
     default=False,
     help="Only the records the discovery pass checks (open, not an agreement, not waiting "
-    "for an agent's commit to land, naming a production file), busiest first.",
+    "for an agent's commit to land, naming a production file), best evidence first, then "
+    "busiest.",
 )
 @format_option()
 def candidates_command(
@@ -267,12 +268,12 @@ def candidates_command(
 )
 @format_option()
 def discover_command(path: str | None, agreements: bool, review_all: bool, fmt: str) -> None:
-    """Print a prompt for your agent: check the background records on the busiest files.
+    """Print a prompt for your agent: check the background records with the best evidence.
 
     The agent puts the real ones in force, signed as itself with evidence, and
-    dismisses the rest. With no background records it records the decisions
-    behind the busiest files instead. The dashboard's copy button copies the
-    same text.
+    dismisses the rest. While few decisions are in force it then records the
+    rules no record covers, and with no background records it does only that.
+    The dashboard's copy button copies the same text.
     """
     from repowise.cli.commands.decision_cmd import _resolve_decision_repo
 
@@ -352,8 +353,8 @@ def merge_command(
 ) -> None:
     """Fold a candidate into an existing decision instead of accepting a duplicate.
 
-    INTO_ID must already be an accepted decision: merging into a candidate is
-    refused. Accept the target first with ``repowise decision confirm
+    INTO_ID must be a decision in force: merging into a candidate, or into a
+    dismissed or superseded decision, is refused. Accept the target first with ``repowise decision confirm
     INTO_ID``, or merge the other way. ``--agent`` signs the merge as that
     agent, like ``decision confirm``.
     """
@@ -933,11 +934,12 @@ def _render_status(report: dict) -> None:
     counts = Table(title="\nRecords", show_header=False, box=None, pad_edge=False, show_edge=False)
     counts.add_column("Metric", style="cyan")
     counts.add_column("Value", justify="right")
-    counts.add_row("In force", str(lanes["governing"]))
+    # In force is the three rows under it, so the split adds up to the total.
+    counts.add_row("In force", str(lanes["in_force"]))
+    counts.add_row("  Active", str(lanes["active"]))
+    counts.add_row("  Needs review", str(lanes["needs_review"]))
+    counts.add_row("  Uncheckable", str(lanes["uncheckable"]))
     counts.add_row("Pinned", str(report["recent"]["pinned"]))
-    counts.add_row("Active", str(lanes["active"]))
-    counts.add_row("Needs review", str(lanes["needs_review"]))
-    counts.add_row("Uncheckable", str(lanes["uncheckable"]))
     counts.add_row("History", str(lanes["history"]))
     counts.add_row("Background", str(lanes["candidates"]))
     counts.add_row("Total", str(lanes["total"]))

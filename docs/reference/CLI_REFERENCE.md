@@ -266,7 +266,7 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 | `--unwritten` | Pages still on a stub ("finish writing the wiki"). | on, non-interactive |
 | `--all` | Every page. Rewrites written prose. | off |
 | `--stale` | Pages whose code changed since written. | off |
-| `--path <glob>` | Pages under a prefix or glob. Repeatable. | |
+| `--path <glob>` | Pages under a prefix or glob, matched like `.gitignore`: `*` stays within one directory (`src/*.py` skips `src/a/b.py`), `**` crosses directories, a name without a slash also matches deeper down (`/src` pins it to the root). Repeatable. | |
 | `--page <id>` | One page id. Repeatable. Structural ids error. | |
 | `--cascade none\|dependents\|full` | What happens to pages that summarize the rewritten ones: `none` marks them stale, `dependents` also regenerates the overview and layer pages, `full` regenerates all. Priced in the estimate. | `dependents` |
 | `--provider` / `--model` / `--reasoning` | LLM overrides. | |
@@ -532,6 +532,8 @@ repowise next --horizon quarter --all
 | `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root it covers each indexed member with steps left (`--repo` for one). | |
 | `--dismiss setup` | Stop offering the setup pass here. The steps stay in this list. | |
 | `--undismiss setup` | Offer the setup pass again. | |
+| `--dismiss decisions` | Stop agents offering to seed decisions here: drops that line from `CLAUDE.md` / `AGENTS.md` at once. `repowise decision discover` still works. | |
+| `--undismiss decisions` | Offer it again while no decision is in force. | |
 | `--format` | `table` or `json` (the whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
@@ -910,7 +912,7 @@ repowise decision add                   # interactive
 repowise decision add --title T --decision D  # no prompts, lands as background
 repowise decision add --agent SLUG --decision D --rationale R --affects PATH  # an agent's own record
 repowise decision candidates            # the background records; these govern nothing
-repowise decision discover              # a prompt for your agent: check the background records on the busiest files
+repowise decision discover              # a prompt for your agent: check the background records with the best evidence
 repowise decision discover --agreements # a prompt that moves working agreements into CLAUDE.md
 repowise decision confirm ID...         # put in force
 repowise decision reaffirm ID...        # renew an accepted decision after re-reading it
@@ -1889,7 +1891,7 @@ repowise workspace scan --yes
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--yes` / `-y` | Add all without prompting. | off |
-| `--exclude` | Skip paths matching this glob, relative to the workspace root (e.g. `'test-repos/*'`). Repeatable. | |
+| `--exclude` | Skip paths matching this glob, matched like `.gitignore`: `*` stays within one directory, `**` crosses directories, and a slash at the start or in the middle (e.g. `'/legacy'`, `'test-repos/*'`) ties the pattern to the workspace root. A trailing slash only means "directory": `legacy` and `legacy/` both match at any depth. **Changed:** before, `--exclude legacy` skipped only the top-level `legacy`; it now also skips nested repos of that name such as `svc/legacy`. Write `/legacy` to keep the old, top-level-only scope. Repeatable. | |
 | `--verbose`, `-v` | Debug logs. | off |
 
 ### `repowise workspace update`
@@ -2103,7 +2105,7 @@ repowise mcp --tools "+get_dependency_path,-get_dead_code"
 |------|--------------|---------|
 | `--transport` | `stdio` (editors), `streamable-http` (HTTP clients), or `sse` (legacy). | `stdio` |
 | `--port` | HTTP/SSE port. | `7338` |
-| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns that every tool is unauthenticated and network-accessible. | `REPOWISE_HOST`, else `127.0.0.1` |
+| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns, and requests from other machines are refused with `403`. | `REPOWISE_HOST`, else `127.0.0.1` |
 | `--tools` | A profile (`core`, `lean`, `standard`, `all`) optionally followed by `+name`/`-name`. `+`/`-` alone adjust the client's default, and a comma list is an allowlist. Overrides config. | `mcp.tools`, else `standard` on Claude Code and `core` on other clients |
 | `--all` | Every tool, including opt-in and workspace. | off |
 | `--no-workspace` | Nested repo ignores the enclosing workspace's default. | auto-detect |

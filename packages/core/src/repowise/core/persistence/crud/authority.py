@@ -419,10 +419,17 @@ async def count_decisions_by_lane(
 
     ``candidates`` plus the four currencies (``active``, ``needs_review``,
     ``uncheckable``, ``history``) partition the repository, so the five sum to
-    ``total`` and no record is counted twice. ``governing`` is the roll-up of
-    the two currencies that still bind, reported alongside rather than as a
-    peer lane: a tab row of overlapping datasets is a tab row a reader cannot
-    add up.
+    ``total`` and no record is counted twice. Two roll-ups are reported
+    alongside rather than as peer lanes, since a tab row of overlapping
+    datasets is a tab row a reader cannot add up: ``governing`` is the two
+    currencies that still bind at a path, and ``in_force`` is every accepted
+    record outside history (``active`` + ``needs_review`` + ``uncheckable``).
+
+    ``in_force`` is the one count of decisions in force: the MCP server
+    banner, ``get_why``'s dashboard and seed hint, ``decision status`` and the
+    web lede all quote it, so one store never reads as several different
+    totals. ``accepted_decision_ids(governing_only=True)`` is the same set by
+    id, for a surface that needs the records (the generated agent file).
 
     Loads the id, scope and staleness of every record rather than grouping in
     SQL: two of the currencies are derived from the record's scope and
@@ -459,6 +466,7 @@ async def count_decisions_by_lane(
         "uncheckable": 0,
         "history": 0,
         "governing": 0,
+        "in_force": 0,
         "total": len(rows),
     }
     for did, *cols in rows:
@@ -470,6 +478,8 @@ async def count_decisions_by_lane(
         counts["history" if currency in HISTORY_CURRENCIES else currency] += 1
         if is_governing(currency):
             counts["governing"] += 1
+        if currency not in HISTORY_CURRENCIES:
+            counts["in_force"] += 1
     return counts
 
 
@@ -1031,8 +1041,9 @@ async def merge_candidate(
 ) -> DecisionAcceptance:
     """Fold *candidate* into an existing decision instead of accepting it twice.
 
-    The target must already be a decision: merging into a candidate would create
-    authority out of two things that have none. The candidate's evidence stays
+    The target must be a decision in force: merging into a candidate would create
+    authority out of two things that have none, and merging into a withdrawn
+    one would restore it. The candidate's evidence stays
     on its own row and its id becomes an alias of the target.
     """
     target = await session.get(DecisionRecord, into_id)
@@ -1040,10 +1051,19 @@ async def merge_candidate(
         raise ValueError(f"Unknown merge target {into_id!r}.")
     if target.id == candidate.id:
         raise ValueError("A candidate cannot be merged into itself.")
-    if not await is_accepted(session, target.id):
+    target_acceptance = await latest_acceptance(session, target.id)
+    if target_acceptance is None:
         raise ValueError(
             f"Merge target {into_id[:8]} is a candidate, not a decision. Accept it first "
             f"with `repowise decision confirm {into_id[:8]}`, or merge the other way."
+        )
+    if not is_governing(target_acceptance.currency):
+        # Folding in writes an acceptance onto the target, which would put a
+        # retired decision back in force without anyone accepting it again.
+        raise ValueError(
+            f"Merge target {into_id[:8]} is {target_acceptance.currency}, not in force. "
+            "Merge into the decision in force instead, or accept this one again "
+            f"with `repowise decision confirm {into_id[:8]}`."
         )
     if await is_accepted(session, candidate.id):
         raise ValueError(

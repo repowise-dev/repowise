@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from repowise.core.ingestion.cobol import code_view
-from repowise.core.ingestion.cobol.cics import CicsTarget, program_transfers
+from repowise.core.ingestion.cobol.cics import CicsTarget, call_transfers, program_transfers
 from repowise.core.ingestion.cobol.facts import cobol_imports
 
 
@@ -61,9 +61,7 @@ def test_a_variable_assigned_from_another_variable_is_dynamic() -> None:
         "           EXEC CICS XCTL PROGRAM(CDEMO-TO-PROGRAM) END-EXEC.",
     )
 
-    assert _transfers(source) == [
-        CicsTarget("XCTL", 10, ("COSGN00C",), dynamic="CDEMO-TO-PROGRAM")
-    ]
+    assert _transfers(source) == [CicsTarget("XCTL", 10, ("COSGN00C",), dynamic="CDEMO-TO-PROGRAM")]
     dynamic = [i.module_path for i in cobol_imports(source) if i.module_path.startswith("dyn")]
     assert dynamic == ["dynamic:CDEMO-TO-PROGRAM"]
 
@@ -114,3 +112,45 @@ def test_each_when_arm_transfers_to_the_program_it_moves() -> None:
     )
 
     assert [t.targets for t in _transfers(source)] == [("COCRDSLC",), ("COCRDUPC",)]
+
+
+def test_call_after_copy_keeps_its_line_and_dynamic_imports_keep_their_kind() -> None:
+    source = _program(
+        "       COPY LONG-MEMBER-NAME.\n       01 WS-PGM PIC X(8).",
+        "           ACCEPT WS-PGM\n"
+        "           EXEC CICS LINK PROGRAM(WS-PGM) END-EXEC\n"
+        "           CALL WS-PGM.",
+    )
+    assert call_transfers(code_view(source)) == [CicsTarget("CALL", 11, (), "WS-PGM")]
+    assert {entry.module_path for entry in cobol_imports(source)} == {
+        "LONG-MEMBER-NAME",
+        "dynamic:WS-PGM",
+        "call-dynamic:WS-PGM",
+    }
+
+
+def test_call_after_period_terminated_if_keeps_the_earlier_possible_target() -> None:
+    source = _program(
+        "       01 WS-PGM PIC X(8).",
+        "           MOVE 'PGMA' TO WS-PGM.\n"
+        "       P-DISPATCH.\n"
+        "           IF WS-SWITCH = 'Y'\n"
+        "               MOVE 'PGMB' TO WS-PGM.\n"
+        "           CALL WS-PGM.",
+    )
+    assert call_transfers(code_view(source)) == [CicsTarget("CALL", 12, ("PGMA", "PGMB"))]
+
+
+def test_call_uses_the_move_in_its_when_arm() -> None:
+    source = _program(
+        "       01 WS-PGM PIC X(8).",
+        "           MOVE 'PGMA' TO WS-PGM\n"
+        "           EVALUATE TRUE\n"
+        "             WHEN WS-VIEW\n"
+        "               CALL WS-PGM\n"
+        "             WHEN WS-EDIT\n"
+        "               MOVE 'PGMB' TO WS-PGM\n"
+        "               CALL WS-PGM\n"
+        "           END-EVALUATE.",
+    )
+    assert [call.targets for call in call_transfers(code_view(source))] == [("PGMA",), ("PGMB",)]

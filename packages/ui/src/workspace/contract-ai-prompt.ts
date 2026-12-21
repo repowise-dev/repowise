@@ -37,7 +37,7 @@ const PREAMBLE_PARTS: PreambleParts = {
   source: "The contract evidence below was extracted statically by repowise.",
   open: "the files it names in every repository involved",
   mcpTail:
-    "Pull what repowise already computed before re-reading by hand: `search_codebase` to find a route, table or symbol by name, `get_context([...])` for a file's skeleton, `get_symbol` for one body, `get_risk([...])` before editing, `get_why(...)` for the decision behind the current shape, and `get_blast_radius` for which services a change reaches.",
+    "Pull what repowise already computed before re-reading by hand: `search_codebase` to find a route, table or symbol by name, `get_context([...])` for a file's skeleton, a ranged read of the path:start-end it lists for one body, `get_risk([...])` before editing, `get_why(...)` for the decision behind the current shape, and `get_blast_radius` for which services a change reaches.",
 };
 
 function where(repo: string, file: string, line?: number | null): string {

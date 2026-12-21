@@ -182,17 +182,59 @@ def _normalize(signature: str, lang: str | None) -> str:
     return _GO_EMPTY_INTERFACE.sub("any", text) if lang == "go" else text
 
 
-def _top_level(text: str, lang: str | None) -> list[bool] | None:
+def _top_level_mask(text: str, lang: str | None) -> list[bool] | None:
     """Per character, whether it sits outside every bracket and string.
 
-    ``None`` when brackets or quotes do not balance. ``<`` opens a generic only
-    right after a name (``Map<``), never in Python, and never as ``<<``/``<=``/``<-``,
-    so shifts and comparisons in a default value stay operators.
+    ``None`` when brackets or quotes do not balance. ``<-`` is Go's channel
+    arrow. Elsewhere it is first read as a generic with a negative argument
+    (``Ranged<-10, 10>``). A ``<-`` generic that does not close (``a<-1`` in a
+    default) is read again as a comparison, one at a time, so the generics
+    around it keep their reading. CEILING: a ``a<-1`` default followed later
+    by a ``>`` (``x = a<-1, y = b > 0``) balances as a generic and hides the
+    comma, the same way ``x = a<b, y = c>d`` always has. Telling them apart
+    needs types.
+    """
+    operators: set[int] = set()
+    while True:
+        top, unclosed = _top_level(text, lang, operators)
+        if top is not None or unclosed is None:
+            return top
+        operators.add(unclosed)
+
+
+def _opens_generic(text: str, i: int, lang: str | None, operators: set[int]) -> bool:
+    """Whether the ``<`` at ``i`` opens a generic, not a shift or comparison."""
+    prev = text[i - 1] if i else ""
+    after = text[i + 1 : i + 2]
+    return (
+        lang != "python"
+        and (prev.isalnum() or prev in "_.$")
+        and after not in ("<", "=")
+        and not (after == "-" and (lang == "go" or i in operators))
+    )
+
+
+def _top_level(
+    text: str, lang: str | None, operators: set[int]
+) -> tuple[list[bool] | None, int | None]:
+    """One reading of ``_top_level_mask``. ``<`` opens a generic only right after a
+    name (``Map<``), never in Python, and never as ``<<``/``<=``, so shifts and
+    comparisons in a default value stay operators. ``operators`` holds the ``<-``
+    positions already read as comparisons.
+
+    On a failed reading, also returns the position of the ``<-`` generic that
+    did not close, when that is what failed, so the caller can retry it alone.
     """
     top = [False] * len(text)
-    stack: list[str] = []
+    stack: list[tuple[str, int]] = []
     quotes = _quotes(lang)
     quote: str | None = None
+
+    def unclosed_arrow() -> int | None:
+        if stack and stack[-1][0] == "<" and text[stack[-1][1] + 1 : stack[-1][1] + 2] == "-":
+            return stack[-1][1]
+        return None
+
     i = 0
     while i < len(text):
         ch = text[i]
@@ -206,29 +248,27 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
         elif ch in quotes:
             quote = ch
         elif ch in "([{":
-            stack.append(ch)
-        elif (
-            ch == "<"
-            and lang != "python"
-            and (prev.isalnum() or prev in "_.$")
-            # ``<-`` is Go's channel arrow (``chan<- int``), never a generic.
-            and text[i + 1 : i + 2] not in ("<", "=", "-")
-        ):
-            stack.append("<")
-        elif ch == ">" and stack and stack[-1] == "<" and prev not in ("=", "-"):
+            stack.append((ch, i))
+        elif ch == "<" and _opens_generic(text, i, lang, operators):
+            stack.append(("<", i))
+        elif ch == ">" and stack and stack[-1][0] == "<" and prev not in ("=", "-"):
             stack.pop()
         elif ch in _PAIRS:
-            if not stack or stack[-1] != _PAIRS[ch]:
-                return None
+            if not stack or stack[-1][0] != _PAIRS[ch]:
+                return None, unclosed_arrow()
             stack.pop()
         else:
             top[i] = not stack
         i += 1
-    return None if stack or quote is not None else top
+    if quote is not None:
+        return None, None
+    if stack:
+        return None, unclosed_arrow()
+    return top, None
 
 
 def _split(text: str, lang: str | None, seps: str = ",") -> list[str] | None:
-    top = _top_level(text, lang)
+    top = _top_level_mask(text, lang)
     if top is None:
         return None
     parts: list[str] = []
@@ -251,7 +291,7 @@ def _split(text: str, lang: str | None, seps: str = ",") -> list[str] | None:
 
 
 def _find_top(text: str, lang: str | None, needle: str) -> int | None:
-    top = _top_level(text, lang)
+    top = _top_level_mask(text, lang)
     if top is None:
         return None
     for i, ch in enumerate(text):

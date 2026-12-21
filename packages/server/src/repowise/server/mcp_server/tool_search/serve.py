@@ -58,7 +58,7 @@ _UNSERVED_ROW_KEYS: dict[str | None, tuple[str, ...]] = {
 }
 
 # A unique exact hit's body served inline, when the whole body is this short.
-# get_symbol on that hit is the usual next call; a longer body keeps it.
+# Reading that hit's range is the usual next step; a longer body keeps it.
 _UNIQUE_BODY_LINES = 20
 
 
@@ -384,7 +384,7 @@ def _grep_hint_for(
         shown = ", ".join(repr(t) for t in idents[:3])
         return (
             f"Query names identifier(s) {shown} but nothing matched. Search "
-            'the identifier alone with mode="symbol", then pipe the hit '
-            "into get_symbol for its body. " + EXHAUSTIVE_SWEEP_HINT
+            'the identifier alone with mode="symbol", then read the hit at '
+            "its path:start-end. " + EXHAUSTIVE_SWEEP_HINT
         )
     return None

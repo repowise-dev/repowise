@@ -438,6 +438,11 @@ def _write_repo_state(
     state["last_sync_commit"] = new_head
     if result.pending_repair is None:
         state.pop("pending_repair", None)
+        # A clean run read every file the extractor set moved; a repair-bound
+        # one keeps the old stamp so the next update re-covers them.
+        from ...ingestion.extractor_claims import stamp_extractor_claims
+
+        stamp_extractor_claims(state)
     else:
         state["pending_repair"] = result.pending_repair
     if result.kg_state:

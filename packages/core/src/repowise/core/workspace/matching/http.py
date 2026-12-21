@@ -4,16 +4,26 @@ The exact pass is shared by every contract type. HTTP adds two because its
 consumers routinely name a path without the prefix the provider serves it
 under: a base placeholder that was stripped (``${API_BASE}/users``), or a mount
 or version segment one side carries and the other does not (``/api/v1``).
+
+Ceilings of the base path put in front of a call: a client that joins it with no
+slash (``orders/{id}``) or by ``new URL(path, base)`` requests another path; a
+gateway or proxy that rewrites the path is not seen; where no file gives the value,
+the target's base path is a guess, wrong where the value has no path or another one.
+Where the value's path is put in front and the target's routes are read without it
+(a Spring context path set in a profile file or by ``SERVER_SERVLET_CONTEXT_PATH``,
+a proxy that strips the prefix), the call meets no route and links to the service
+only, where the path the code writes would meet the route.
 """
 
 from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import ContractLink, normalize_contract_id
-from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS
+from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS, normalize_http_path
 from repowise.core.workspace.origins import (
     ORIGIN_CONFIDENCE,
     ContractOrigin,
@@ -29,6 +39,7 @@ from repowise.core.workspace.service_names import (
     ServiceNameMap,
 )
 
+from .base_paths import DECLARED_PATH, put_base_path
 from .common import find_matching_keys, internal, prefer_target_repo, spans_repos
 
 if TYPE_CHECKING:
@@ -149,6 +160,7 @@ def _resolve_consumer_target(
       leading label is a repo alias (``backend.svc.cluster.local``), is internal;
     - a host or internal-DNS label the service-name map places, and a base
       token it knows as an address key (``CATALOGUE_URL``), resolve to that repo;
+    - a ``service_bases`` token entry carries the path of the map's entry for its repo;
     - localhost and bare unknown hostnames (a compose service nothing maps)
       return ``(None, False, None)`` so path matching still applies;
     - any other *public* dotted host is third-party (``is_external=True``).
@@ -176,10 +188,15 @@ def _resolve_consumer_target(
         return None, True, None  # public dotted host, unmapped → third-party
     token = meta.get("base_token")
     if token:
+        mapped = names.lookup(token, ENV)
         if token.lower() in service_bases:
             repo = service_bases[token.lower()]
-            return repo, False, ServiceName(token.lower(), ENV, repo, VIA_SERVICE_BASES, "")
-        mapped = names.lookup(token, ENV)
+            path = None  # no file places the key at *repo*: a base path may be guessed
+            if mapped is not None and mapped.repo == repo:
+                path = mapped.value_path or ""
+            elif repo in names.ambiguous.get((ENV, token.lower()), ()):
+                path = ""
+            return repo, False, ServiceName(token.lower(), ENV, repo, VIA_SERVICE_BASES, "", path)
         if mapped is not None:
             return mapped.repo, False, mapped
     return None, False, None
@@ -207,17 +224,25 @@ def annotate_consumer_targets(
     that ``meta`` when it is reused, and if ``gamma`` has since left the
     workspace the resolution no longer fires — so without the clear, the stale
     target survives and the contract claims to call a repo that is not in the
-    workspace any more.
+    workspace any more. A call's base path is computed again, from the path its
+    code writes, for the same reason.
     """
     names = names or ServiceNameMap()
     repo_aliases = {c.repo for c in contracts} | names.repos
     sb = {k.lower(): v for k, v in (service_bases or {}).items()}
+    bases: dict[str, set[str]] = defaultdict(set)
+    for b in names.base_paths:
+        bases[b.repo].add(normalize_http_path(b.path))
+    tails = _route_tails(contracts, bases)
     for c in contracts:
         if c.role != "consumer" or c.contract_type != "http":
             continue
         for key in _TARGET_KEYS:
             c.meta.pop(key, None)
         target, external, via = _resolve_consumer_target(c, repo_aliases, sb, names)
+        base = _call_base_path(c, via, bases, tails)
+        if base or DECLARED_PATH in c.meta:
+            put_base_path(c, base)
         if not external and names.routes:
             target, via = _apply_gateway_route(c, target, via, names)
         if external:
@@ -331,6 +356,53 @@ def _served_routes(keys: set[_Route], by_length: dict[int, list[_Route]]) -> tup
             calls += 1
             reached.update(hits)
     return calls, len(reached)
+
+
+@dataclass(slots=True)
+class _Tails:
+    children: defaultdict[str, _Tails] = field(default_factory=lambda: defaultdict(_Tails))
+    ends: set[tuple[str, str]] = field(default_factory=set)  # (base path, method)
+
+
+def _call_base_path(
+    consumer: Contract, via: ServiceName | None, bases: dict[str, set[str]], tails: dict[str, _Tails]
+) -> str:
+    if via is None or via.kind != ENV:
+        return ""
+    if via.value_path is None and via.source == VIA_SERVICE_BASES and via.repo in bases:
+        # No file gives the value: the base path of the target is the guess.
+        return _served_base_path(consumer, bases[via.repo], tails.get(via.repo))
+    return via.value_path or ""
+
+
+def _served_base_path(consumer: Contract, bases: set[str], tails: _Tails | None) -> str:
+    method, path = consumer.meta["method"], consumer.meta.get(DECLARED_PATH, consumer.meta["path"])
+    nodes = [tails] if tails else []
+    for s in _segments(path):
+        steps = (s,) if s == _PARAM else (s, _PARAM)
+        nodes = [n.children[t] for n in nodes for t in steps if t in n.children]
+    under = {b for n in nodes for b, m in n.ends if _methods_compatible(method, m)}
+    if any(path == b or path.startswith(b + "/") for b in bases):
+        return ""
+    return under.pop() if len(under) == 1 else ""
+
+
+def _route_tails(contracts: list[Contract], bases: dict[str, set[str]]) -> dict[str, _Tails]:
+    tails: dict[str, _Tails] = defaultdict(_Tails)
+    for p in contracts:
+        split = _split_http_id(normalize_contract_id(p.contract_id)) if p.repo in bases else None
+        if p.role != "provider" or split is None:
+            continue
+        route = _segments(split[1])
+        for b in ("", *bases[p.repo]):
+            head = _segments(b)
+            if route[: len(head)] != head or not _names_a_resource(route[len(head) :]):
+                continue
+            node = tails[p.repo]
+            for s in route[len(head) :]:
+                node = node.children[s]
+            node.ends.add((b, split[0]))
+    return tails
 
 
 def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
@@ -493,10 +565,14 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
     own repo (a script probing the server it ships beside) when nothing in the
     call points elsewhere (:func:`aims_elsewhere`): every service answers
     ``/health``, so an unplaced base says nothing about which one. Any other
-    path is accepted.
+    path is accepted. A path is judged as the code writes it and as a gateway
+    forwards it.
     """
     split = _split_http_id(normalize_contract_id(consumer.contract_id))
-    if split is None or not _is_generic_path(consumer.meta.get("route_path", split[1]).lower()):
+    if split is None:
+        return True
+    paths = (consumer.meta.get("route_path", split[1]), consumer.meta.get(DECLARED_PATH))
+    if not any(p and _is_generic_path(p.lower()) for p in paths):
         return True
     if aims_elsewhere(consumer):
         return False

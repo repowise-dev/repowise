@@ -63,6 +63,7 @@
       "repositories": "代码仓库",
       "files": "文件",
       "pages": "页面",
+      "documentSection": "文档章节",
       "askGroup": "提问",
       "askWithQuery": "问 repowise：“{query}”",
       "askEmpty": "问 repowise…",

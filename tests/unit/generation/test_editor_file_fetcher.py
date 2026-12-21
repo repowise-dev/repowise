@@ -468,6 +468,41 @@ async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(session
     assert data.decisions == []
 
 
+async def test_a_window_of_excluded_records_does_not_hide_one_in_force(
+    session, repo, tmp_path, monkeypatch
+):
+    """"None in force" turns on the seed offer, so the flag reads past the window."""
+    import repowise.core.exclusion as exclusion
+
+    monkeypatch.setattr(
+        exclusion, "decision_is_excluded", lambda rec, _spec: rec.title.startswith("vendored")
+    )
+    for i in range(fetcher_mod._MAX_PINNED_DECISIONS * 3):
+        await _add_decision(session, repo.id, f"vendored {i}")
+    real = await _add_decision(session, repo.id, "Real rule")
+    real.staleness_score = 0.9  # ordered after every excluded record
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert data.decisions_in_force is True
+    assert data.decisions == []
+
+
+async def test_a_declined_seed_offer_is_read_only_while_none_is_in_force(session, repo, tmp_path):
+    from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
+
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is False
+    await dismiss_decisions_seed(session, repo.id)
+    await session.commit()
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is True
+
+    # With a decision in force there is no offer to decline, so nothing is read.
+    await _add_decision(session, repo.id, "Use JWT")
+    await session.commit()
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is False
+
+
 async def test_fetch_active_decisions_only(session, repo, tmp_path, pin_everything):
     await _add_decision(session, repo.id, "Use JWT", status="active")
     await _add_decision(session, repo.id, "Old choice", status="deprecated")
@@ -594,6 +629,84 @@ async def test_an_accepted_agreement_stays_out_of_the_generated_block(
     titles = [d.title for d in data.decisions]
     assert "Keep the store local" in titles
     assert "Never use em dashes" not in titles
+
+
+async def test_an_agreement_alone_is_in_force_but_not_listed(session, repo, tmp_path):
+    """In force is the count every surface quotes, agreements included."""
+    from repowise.core.persistence.crud.authority import (
+        accept_decision,
+        accepted_decision_ids,
+        count_decisions_by_lane,
+    )
+
+    agreement = DecisionRecord(
+        repository_id=repo.id,
+        title="Never use em dashes",
+        status="active",
+        kind=AGREEMENT_KIND,
+        rationale="they read as machine-written",
+        decision="never use em dashes in any output",
+        source="session",
+        affected_files_json="[]",
+        evidence_file="agreement",
+        staleness_score=0.0,
+    )
+    session.add(agreement)
+    await session.flush()
+    await accept_decision(session, agreement, accepter="tester")
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert data.decisions_in_force is True
+    assert data.decisions == []
+    in_force = (await count_decisions_by_lane(session, repo.id))["in_force"]
+    ids = await accepted_decision_ids(session, repo.id, governing_only=True)
+    assert in_force == len(ids) == 1
+
+
+async def test_agreements_never_crowd_a_named_decision_out_of_the_window(
+    session, repo, tmp_path, pin_everything
+):
+    from repowise.core.persistence.crud.authority import accept_decision
+
+    records = [
+        DecisionRecord(
+            repository_id=repo.id,
+            title=f"Agreement {i}",
+            status="active",
+            kind=AGREEMENT_KIND,
+            decision=f"agreement {i}",
+            rationale="the team agreed",
+            source="session",
+            affected_files_json="[]",
+            evidence_file=f"agreement-{i}",
+            staleness_score=0.0,
+        )
+        for i in range(fetcher_mod._MAX_PINNED_DECISIONS * 3)
+    ]
+    records.append(
+        DecisionRecord(
+            repository_id=repo.id,
+            title="Keep the store local",
+            status="active",
+            decision="the store is a local SQLite file",
+            rationale="no network on the hook path",
+            source="cli",
+            affected_files_json='["src/store.py"]',
+            evidence_file="control",
+            staleness_score=0.4,  # ordered after every agreement by staleness alone
+        )
+    )
+    session.add_all(records)
+    await session.flush()
+    for rec in records:
+        await accept_decision(session, rec, accepter="tester")
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert [d.title for d in data.decisions] == ["Keep the store local"]
 
 
 async def test_fetch_avg_confidence(session, repo, tmp_path):

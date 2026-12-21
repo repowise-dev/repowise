@@ -1,4 +1,8 @@
-"""get_answer locate pointers: line ranges on quoted code, get_symbol calls for named helpers."""
+"""get_answer locate pointers: line ranges on quoted code and on named helpers.
+
+A helper with a range is a ``read path:start-end (name)`` step; one without (the
+``_row`` fixtures below carry no lines) keeps its get_symbol call.
+"""
 
 from __future__ import annotations
 
@@ -67,9 +71,40 @@ def test_block_not_in_the_source_leaves_the_answer_unchanged():
     )
 
 
-def _row(name, parent, path="httpx/_client.py"):
+def _row(name, parent, path="httpx/_client.py", lines=(None, None)):
     sid = f"{path}::{parent}::{name}" if parent else f"{path}::{name}"
-    return SimpleNamespace(name=name, parent_name=parent, file_path=path, symbol_id=sid)
+    return SimpleNamespace(
+        name=name,
+        parent_name=parent,
+        file_path=path,
+        symbol_id=sid,
+        start_line=lines[0],
+        end_line=lines[1],
+    )
+
+
+def test_a_located_helper_is_a_range_to_read():
+    rows = [_row("send", "Client", lines=(120, 168)), _row("close", "Client", lines=(200, 210))]
+    answer = "`Client.send` hands off to `Client.close`."
+    assert helper_calls(answer, rows, served=set()) == [
+        "read httpx/_client.py:120-168 (send)",
+        "read httpx/_client.py:200-210 (close)",
+    ]
+
+
+def test_a_helper_the_live_file_cannot_place_keeps_its_lookup():
+    rows = [_row("send", "Client", lines=(120, 168))]
+    calls = helper_calls("`Client.send` runs.", rows, served=set(), locate=lambda _row: None)
+    assert calls == ["get_symbol('httpx/_client.py::Client::send')"]
+
+
+def test_the_live_locator_reads_the_verified_bounds(tmp_path):
+    from repowise.server.mcp_server.tool_answer.pointers import _live_locator
+
+    src = ["import os", "", "def handle_request(a):", "    return a", ""]
+    row = _row("handle_request", None, path="m.py", lines=(3, 4))
+    assert _live_locator(_reader({"m.py": src}))(row) == (3, 4)
+    assert _live_locator(_reader({}))(row) is None
 
 
 def test_helper_calls_pick_the_class_the_answer_names_and_skip_served_bodies():
@@ -136,6 +171,14 @@ def test_a_call_chain_answer_reads_the_first_helper_with_its_callees():
         "get_symbol('command.go::Command::execute')",
     ]
     assert chain_first([]) == []
+
+
+def test_a_read_entry_leads_the_chain_without_a_depth():
+    calls = ["read src/hono-base.ts:10-40 (#handleError)", "read src/hono-base.ts:50-90 (fetch)"]
+    assert chain_first(calls, "What happens inside `app.fetch(request)`?") == [
+        "read src/hono-base.ts:50-90 (fetch)",
+        "read src/hono-base.ts:10-40 (#handleError)",
+    ]
 
 
 def test_the_chain_entry_is_the_helper_the_question_names():
@@ -326,3 +369,21 @@ async def test_a_fenced_block_with_no_code_names_still_gets_its_line_range(monke
     payload = {"answer": answer, "citations": ["src/compose.ts"]}
     await attach_pointers(payload, None)
     assert "(src/compose.ts:7-10)" in payload["answer"]
+
+
+def test_anchor_names_places_by_a_given_locator_without_reading_files():
+    from repowise.server.mcp_server.tool_answer.pointers import _indexed_span
+
+    rows = [_sym("a.py", "load_config", 4, 5)]
+
+    def no_read(path):
+        raise AssertionError("a locator stands in for the live file")
+
+    out = anchor_names(
+        _unplaced("It calls `load_config`."), rows, {"a.py"}, set(), no_read, _indexed_span
+    )
+    assert out == {"load_config": "a.py:4-5"}
+    assert (
+        anchor_names(_unplaced("`load_config`"), rows, {"a.py"}, set(), no_read, lambda r: None)
+        == {}
+    )

@@ -94,6 +94,7 @@ async def test_analysis_writes_then_decision_chain_in_pinned_order(monkeypatch):
         "apply_revert_supersession",
         "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
     ]
     assert [a[2] for a, _k in rec.args_of("purge_proposed_decisions_by_source")] == list(
@@ -116,6 +117,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
             "apply_revert_supersession",
             "apply_adr_presence",
             "apply_head_artifact_check",
+            "apply_retention",
             "refresh_governance_findings",
         }
     )
@@ -139,6 +141,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         "apply_revert_supersession",
         "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
     ]
 

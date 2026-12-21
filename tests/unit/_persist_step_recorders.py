@@ -168,6 +168,7 @@ def install_decision_chain(rec: StepRecorder) -> None:
     import repowise.core.analysis.decisions.reverts as reverts
     import repowise.core.persistence.decision_id_migration as decision_id_migration
     import repowise.core.persistence.decision_migration as decision_migration
+    import repowise.core.persistence.decision_retention as decision_retention
     import repowise.core.pipeline.persist as persist
     from repowise.core.persistence import crud
 
@@ -194,6 +195,7 @@ def install_decision_chain(rec: StepRecorder) -> None:
     rec.patch(reverts, "apply_revert_supersession")
     rec.patch(adr_presence, "apply_adr_presence")
     rec.patch(head_artifacts, "apply_head_artifact_check")
+    rec.patch(decision_retention, "apply_retention")
     rec.patch(persist, "refresh_governance_findings")
 
 

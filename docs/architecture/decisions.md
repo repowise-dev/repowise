@@ -16,7 +16,8 @@ of the defaults each mode gives the finer switches (`agent_acceptance`,
 `upkeep_prompt`, `stop_prompt`); a key stated in the config wins over its row, and
 `to_config_block` writes only keys that differ from the mode's row. Derived
 gates read the mode, not the stored keys: `captures` (mode `full` and
-`enabled`) gates every machine source, update mining and landing acceptance;
+`enabled`) gates every machine source, update mining and landing acceptance
+(which also waits while `agent_acceptance` is off or `require_approval` is on);
 `delivers` (mode not `off`) gates every hook line, the MCP decision surfaces
 and the generated agent-file block; `sends` (`sync` and `captures`) gates
 `push`. Read surfaces call `policy_store.layer_mode(path)`, which reads an
@@ -250,6 +251,33 @@ differ from `/decisions/counts`.
 review rows, staging queues and `decision_extraction` cost rows, so spend is
 all-time and a queue a store predates is reported absent.
 
+## Background retention
+
+`persistence/decision_retention.apply_retention` is the last pass of
+`apply_decision_lifecycle`, so it runs after the decision upsert on `init` and
+on a full `update`, in a savepoint, with no model call. It acts only on
+`proposed` records from `pr`, `commit`, `git_archaeology`, `comment` and
+`session` that are not accepted, have an `open` review row, are not flagged
+`needs_split`, are not held for an agent, hold no evidence from any other
+source, and that no `superseded_by` link or graph edge points at.
+
+- Restatements: the write path's `RewordingIndex` (same lane, shared commit,
+  same decision text or title) runs over the store in keeper order, for
+  records the rule below would retire; such a record is never a keeper. A match
+  against another eligible record folds through `apply_dedupe`; a match
+  against a record in force, retired or reviewed dismisses the restatement,
+  since folding would change that record. A shared commit alone is not a
+  match: one PR body states several decisions.
+- Empty records: dismissed when the body holds nothing past the title
+  (`record_completeness` counts the decision field alone) and the decision is
+  blank, or one line holding no word, number or negation the title lacks,
+  after any conventional-commit prefix (`perf(scope): `).
+
+Dismissals are signed `repowise`, kind `rule`, with the reason on the review
+row, and are the tombstone re-extraction honours. A record this pass retired
+keeps no restatement out, so a fuller re-mine of the same claim is not
+dismissed for restating it.
+
 ## Coming into force on merge
 
 `merge_accept.accept_landed_decisions` runs on `update`. For each record an
@@ -305,6 +333,12 @@ staleness.
 
 `generation/editor_files/fetcher.py` gives `CLAUDE.md` and `AGENTS.md` one
 pointer line to `get_why` when any decision is in force, plus up to five
-pinned decisions by title (pinned first in the query window). Mode `off`
+pinned decisions by title (pinned first in the query window). While no
+decision is in force, mode `full` writes one line asking the agent to offer
+the user a `repowise decision discover` pass once setup is finished; the next
+regeneration after the first decision comes into force drops it, and so does
+a declined offer (`repowise next --dismiss decisions`, stored in
+`action_states` under `decisions_seed` and read by
+`setup_facts.decisions_seed_declined`). Mode `off`
 drops the block; any mode but `full` drops the line that tells the agent how
-to record a decision.
+to record a decision, and the offer.

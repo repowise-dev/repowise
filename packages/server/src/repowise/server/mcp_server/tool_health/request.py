@@ -12,6 +12,7 @@ from repowise.core.analysis.health.refactoring.serving import (
     DEFAULT_VIEW as _REFACTORING_VIEW_DEFAULT,
 )
 from repowise.core.analysis.health.scoring import ALL_DIMENSIONS
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 
 # ``include`` names that land under a different response key, so ``only`` can
 # use the same name. ``signals`` has no top-level key (it merges into
@@ -93,7 +94,7 @@ class HealthRequest:
     only: list[str] | None
     repo: str | None
     #: ``None`` when the caller passed none; resolved to :data:`DEFAULT_LIMIT`.
-    limit: int | None
+    limit: int | str | None
     cursor: int
     refactoring_view: str
     refactoring_type: str | None
@@ -120,9 +121,12 @@ class HealthRequest:
     withheld_types: frozenset[str] = field(init=False)
     #: The caller passed ``limit``: a response grows past a default only when asked.
     limit_explicit: bool = field(init=False)
+    #: A ``limit`` string that spelled no number, so the default applied.
+    unread_limit: str | None = field(init=False)
     include_unverified: bool = field(init=False)
 
     def __post_init__(self) -> None:
+        self.limit, self.unread_limit = numeric_argument(self.limit, None)
         self.limit_explicit = self.limit is not None
         # ``0`` means totals and no rows, as on the REST coverage route.
         self.limit = max(DEFAULT_LIMIT if self.limit is None else self.limit, 0)

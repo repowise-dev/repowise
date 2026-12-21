@@ -703,6 +703,14 @@ async def _recompute_full_tier_health(
                 )
                 if health_report.findings:
                     await save_health_findings(session, repo_id, health_report.findings)
+                from repowise.core.pipeline.persist import persist_skipped_generated_placeholders
+
+                await persist_skipped_generated_placeholders(
+                    session,
+                    repo_id,
+                    repo_path=repo_path,
+                    analyzed_commit=get_head_commit(repo_path),
+                )
                 kpis = health_report.kpis or {}
                 with contextlib.suppress(Exception):  # snapshot is best-effort
                     fields = snapshot_fields(
@@ -899,7 +907,8 @@ def upgrade_to_full(
             save_config_partial(repo_path, embedder=embedder_name, embedding_model=None)
 
         _stamp_upgrade_inputs(repo_path, state, head=head)
-        save_state(repo_path, state, full_index=True)
+        # The graph is rehydrated, not re-read: an extractor change stays owed.
+        save_state(repo_path, state, full_index=True, read_every_file=False)
 
         _report_upgrade(time.monotonic() - start, generated_pages, outcome, keyless=keyless)
     finally:
