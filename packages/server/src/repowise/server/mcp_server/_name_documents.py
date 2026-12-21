@@ -33,7 +33,12 @@ from sqlalchemy import func, select
 from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
-from repowise.server.mcp_server._graph_files import graph_file_paths, per_index
+from repowise.server.mcp_server._graph_files import (
+    _store_soon,
+    _stored_path,
+    graph_file_paths,
+    per_index,
+)
 from repowise.server.mcp_server._helpers import _get_exclude_spec, _get_repo, is_excluded
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._origin_rank import file_origins
@@ -181,7 +186,9 @@ def rank_name_documents(
 
 async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
     # Read before ``per_index`` takes its lock, since that lock is not reentrant.
-    key = index_state_key(await _get_repo(session))
+    repository = await _get_repo(session)
+    key = index_state_key(repository)
+    stored_at = _stored_path(repository, repo_id, "name_documents")
     paths = [p for p in await graph_file_paths(session, repo_id) if not _SYNTHETIC.match(p)]
 
     async def build() -> _NameDocIndex:
@@ -206,11 +213,19 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
             task = asyncio.ensure_future(asyncio.to_thread(build_name_index, paths, rows))
             running = _BUILDS[repo_id] = (key, task)
             entry = running
-            # A build that fails with nobody waiting is dropped too, so the
-            # next question builds again rather than taking over the error.
-            task.add_done_callback(
-                lambda t: t.cancelled() or t.exception() is None or _drop_build(repo_id, entry)
-            )
+
+            def _on_done(t: asyncio.Future[_NameDocIndex]) -> None:
+                if t.cancelled() or t.exception() is not None:
+                    # A build that fails with nobody waiting is dropped so the
+                    # next question builds again rather than taking the error.
+                    _drop_build(repo_id, entry)
+                    return
+                if stored_at is not None and _BUILDS.get(repo_id) is entry:
+                    # The caller timed out before per_index could persist it;
+                    # seal the finished build now so the next process loads it.
+                    _store_soon(stored_at, repo_id, "name_documents", key, t.result())
+
+            task.add_done_callback(_on_done)
         try:
             value = await asyncio.shield(running[1])
         except asyncio.CancelledError:

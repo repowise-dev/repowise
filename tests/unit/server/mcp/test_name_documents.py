@@ -246,3 +246,77 @@ async def test_hybrid_retrieve_fuses_the_leg(setup_mcp, session):
     row = next(h for h in hits if h["page_id"] == f"file:{_TARGET}")
     assert "names" in row["_sources"]
     assert _answer_pipeline.retrieval_legs().get("names") == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(ctx, repo_id, monkeypatch):
+    import asyncio
+    import time
+
+    from repowise.server.mcp_server import _graph_files, _name_documents
+
+    # Point _stored_path at tmp_path so the test exercises sealing without needing
+    # a full .repowise/ index directory on disk.
+    sealed_path = ctx.path + "/name_documents.cache"
+    monkeypatch.setattr(
+        _name_documents, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
+    )
+    monkeypatch.setattr(
+        _graph_files, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
+    )
+    _name_documents._BUILDS.clear()
+    _graph_files.reset_cache()
+
+    real = _name_documents.build_name_index
+
+    def slow(paths, rows):
+        time.sleep(0.25)
+        return real(paths, rows)
+
+    monkeypatch.setattr(_name_documents, "build_name_index", slow)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(name_document_pages(ctx, _QUESTION, max_files=8), timeout=0.05)
+
+    # Wait for the shielded build and its background seal write to finish.
+    await asyncio.sleep(0.45)
+    if _graph_files._PENDING_STORES:
+        await asyncio.gather(*list(_graph_files._PENDING_STORES))
+
+    assert _graph_files.Path(sealed_path).exists()
+
+
+@pytest.mark.asyncio
+async def test_cache_and_stamp_skips_cache_when_a_leg_timed_out(monkeypatch):
+    from repowise.server.mcp_server.tool_answer import answer
+
+    writes = []
+
+    async def fake_write(*args, **kwargs):
+        writes.append(1)
+
+    async def fake_episode(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(answer, "_write_answer_cache", fake_write)
+    monkeypatch.setattr(answer, "_attach_episode", fake_episode)
+    monkeypatch.setattr(answer, "_retrieval_legs", lambda: {"names": "timeout"})
+
+    ask = SimpleNamespace(
+        ctx=SimpleNamespace(path="."),
+        question=_QUESTION,
+        repository=SimpleNamespace(name="demo"),
+        repo_id="r1",
+        t0=0.0,
+    )
+    payload: dict = {}
+    await answer._cache_and_stamp(
+        payload,
+        ask,
+        write_cache=True,
+        qhash="q1",
+        provider=None,
+        confidence="low",
+        targets=[],
+    )
+    assert writes == []
+    assert payload["_meta"]["retrieval_degraded"] == ["names"]
