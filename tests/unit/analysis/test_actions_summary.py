@@ -40,10 +40,18 @@ def test_a_clear_week_points_at_the_quarter() -> None:
     out = summarize({"week": _h(improve_signal=1), "quarter": _h(plan=1)}, ANCHOR, 1)
     assert out["week"] == (
         "Nothing needs you in the 7 days to Sep 28, the last indexed commit. "
-        "1 thing in the 90 days to Sep 28 is worth planning. 1 setup step to finish."
+        "1 thing is worth planning over 90 days. 1 setup step to finish."
     )
     assert out["quarter"] == (
         "1 thing worth doing in the 90 days to Sep 28, the last indexed commit · 1 setup step."
+    )
+
+
+def test_a_clear_week_counts_the_quarter_in_the_plural() -> None:
+    out = summarize({"week": _h(), "quarter": _h(plan=3)}, ANCHOR)
+    assert out["week"] == (
+        "Nothing needs you in the 7 days to Sep 28, the last indexed commit. "
+        "3 things are worth planning over 90 days."
     )
 
 

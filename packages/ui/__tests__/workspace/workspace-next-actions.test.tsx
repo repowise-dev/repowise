@@ -97,7 +97,7 @@ describe("WorkspaceNextActions", () => {
     // Says how the three were picked, and counts with units.
     expect(screen.getByText(/^Cross-repository work first/)).toBeInTheDocument();
     expect(
-      screen.getByText("5 recommended actions from the last 7 days of commits across 2 repositories."),
+      screen.getByText("5 recommended actions in the 7-day time frame across 2 repositories."),
     ).toBeInTheDocument();
   });
 
@@ -160,7 +160,7 @@ describe("WorkspaceNextActions", () => {
         {...props}
       />,
     );
-    expect(screen.getByText("Nothing stands out in the last 90 days of commits across 2 repositories.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing stands out in the 90-day time frame across 2 repositories.")).toBeInTheDocument();
     expect(screen.getByText(/why nothing came up/)).toBeInTheDocument();
   });
 
@@ -172,7 +172,7 @@ describe("WorkspaceNextActions", () => {
       />,
     );
     expect(
-      screen.getByText("Nothing stands out in the last 90 days of commits in the 1 repository checked. 1 not checked."),
+      screen.getByText("Nothing stands out in the 90-day time frame in the 1 repository checked. 1 not checked."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/why nothing came up/)).toBeNull();
     expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();

@@ -357,7 +357,7 @@ describe("the status sentence", () => {
     fireEvent.click(screen.getByRole("radio", { name: /^7 days/ }));
     expect(
       screen.getByText(
-        "Nothing needs you in the 7 days to Sep 28, the last indexed commit. 1 thing in the 90 days to Sep 28 is worth planning.",
+        "Nothing needs you in the 7 days to Sep 28, the last indexed commit. 1 thing is worth planning over 90 days.",
       ),
     ).toBeInTheDocument();
   });

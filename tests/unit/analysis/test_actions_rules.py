@@ -380,7 +380,8 @@ def test_a_folder_names_its_first_step() -> None:
         "Stabilise `pkg/cli/update/`: first, no test reaches `pkg/cli/update/a0.py` "
         "in the code graph: confirm it is tested before its next change"
     )
-    assert "10 of the 25 bug-fix commits" in a.impact
+    # The window ends at the last indexed commit, not today.
+    assert f"10 of the 25 bug-fix commits in the 90 days to {ANCHOR:%b} {ANCHOR.day} (" in a.impact
 
 
 def test_a_folder_with_no_first_step_is_left_out_and_counted() -> None:

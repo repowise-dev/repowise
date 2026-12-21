@@ -59,7 +59,7 @@ def _sentence(
         if other == 0:
             return f"Nothing stands out {window}.{setup}"
         if name == "week":
-            tail = f"{quarter} {'is' if other == 1 else 'are'} worth planning"
+            tail = f"{'is' if other == 1 else 'are'} worth planning over 90 days"
         else:
             tail = f"came up {week}"
         return f"Nothing needs you {window}. {plural(other, 'thing')} {tail}.{setup}"

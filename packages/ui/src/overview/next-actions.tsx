@@ -249,7 +249,7 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
     if (other === 0) return `Nothing stands out ${window}.${setup}`;
     const tail =
       horizon === "week"
-        ? `${quarter} ${other === 1 ? "is" : "are"} worth planning`
+        ? `${other === 1 ? "is" : "are"} worth planning over 90 days`
         : `came up ${week}`;
     return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.${setup}`;
   }

@@ -80,9 +80,10 @@ export interface WorkspaceNextActionsCopy {
   notIncluded: (list: string) => string;
 }
 
-// Named as the tabs read. Each repository's window ends at its own last indexed
-// commit, so the line counts back over commits, not from today.
-const windowOf = (h: ActionHorizonKey) => `the last ${h === "week" ? 7 : 90} days of commits`;
+// Named as the tabs read. The line names the time frame, not where the work came
+// from: a live secret or a cross-repository change is listed in both, and each
+// repository's window ends at its own last indexed commit.
+const windowOf = (h: ActionHorizonKey) => `the ${h === "week" ? 7 : 90}-day time frame`;
 
 export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   title: "Do next",
@@ -92,7 +93,7 @@ export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   quarter: "90 days",
   quarterHint: "What the 90 days up to each repository's last indexed commit say is worth planning",
   statusWork: (total, repos, h) =>
-    `${plural(total, "recommended action")} from ${windowOf(h)} across ${plural(repos, "repository", "repositories")}.`,
+    `${plural(total, "recommended action")} in ${windowOf(h)} across ${plural(repos, "repository", "repositories")}.`,
   statusClear: (checked, h) =>
     `Nothing stands out in ${windowOf(h)} across ${plural(checked, "repository", "repositories")}.`,
   statusPartial: (checked, notChecked, h) =>

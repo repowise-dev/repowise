@@ -148,7 +148,7 @@ def test_falls_back_to_the_quarter_when_the_week_holds_no_work(canned, tmp_path:
     out = _run(str(tmp_path), "--horizon", "week").output
     assert out.startswith("Finish setup first")
     assert "\nNothing needs you in the 7 days to Sep 28" in out
-    assert "1 thing in the 90 days to Sep 28 is worth planning." in out
+    assert "1 thing is worth planning over 90 days." in out
     assert "Delete 9 unused symbols" not in out
 
 
@@ -225,7 +225,7 @@ def test_status_carries_a_next_block_and_json_counts() -> None:
     )
 
     lines = status_cmd._next_actions_lines(view)
-    assert lines[0].endswith("1 thing in the 90 days to Sep 28 is worth planning. 1 setup step to finish.")
+    assert lines[0].endswith("1 thing is worth planning over 90 days. 1 setup step to finish.")
     assert "src/big.py" in lines[1]
     assert status_cmd._next_actions_lines(None) == []
 
