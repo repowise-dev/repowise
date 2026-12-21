@@ -107,6 +107,14 @@ export const SECTION_LABEL: Record<DecisionSection, string> = {
  * tab row, because a section whose name is a noun still owes the reader a
  * sentence about why its rows are in it.
  */
+/** The empty title per section, read as a sentence ("Nothing in force", not "Nothing in in force"). */
+const LANE_EMPTY_TITLE: Record<DecisionSection, string> = {
+  in_force: "Nothing in force",
+  recent: "Nothing recent",
+  candidates: "Nothing in the background",
+  history: "No history yet",
+};
+
 const LANE_DESCRIPTION: Record<DecisionSection, string> = {
   in_force:
     "Decisions in force. An agent editing a file one of these names is told about it. Pinned ones come first: a person holds them as law, and an agent asks before replacing one.",
@@ -539,7 +547,7 @@ function SectionEmpty({
   return (
     <EmptyState
       tone={filtered ? "filtered" : "neutral"}
-      title={`Nothing in ${SECTION_LABEL[lane].toLowerCase()}`}
+      title={LANE_EMPTY_TITLE[lane]}
       description={
         filtered
           ? `No ${decisionSourceLabel(source)} record is in this section. The section itself may not be empty; clear the source filter to see it.`
