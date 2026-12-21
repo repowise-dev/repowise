@@ -691,3 +691,114 @@ def test_section_embedding_skips_the_delete_only_vector_store():
     assert not step.when(ctx)
     ctx.vector_store_delete_only = False
     assert step.when(ctx)
+
+
+_ASCIIDOC = (
+    "= Billing\n\nThis guide describes how the billing system processes payments.\n\n"
+    "== Refunds\n\nRefund eligibility is checked before each reimbursement is issued.\n"
+)
+
+
+@pytest.mark.parametrize("suffix", ["adoc", "ASCIIDOC"])
+def test_asciidoc_headings_keep_trails_and_lines(suffix):
+    path = f"docs/billing.{suffix}"
+    sections = split_document_into_sections(path, _ASCIIDOC + "\n# A comment\n")
+    assert [section.section_id for section in sections] == [f"{path}#billing", f"{path}#refunds"]
+    assert sections[1].heading_trail == ["Billing", "Refunds"]
+    assert sections[1].start_line == 5
+    assert "# A comment" in sections[1].content
+
+
+@pytest.mark.parametrize(
+    ("lead", "delimiter"),
+    [("", "----"), ("[source,python]\n", "----"), (".Example\n", "----"), ("", "....")],
+)
+def test_asciidoc_listing_ignores_heading_shaped_lines(lead, delimiter):
+    doc = _ASCIIDOC + (
+        f"\n{lead}{delimiter}\n== Not a heading\n"
+        f"This example text is long enough to make a separate section.\n{delimiter}\n\n"
+        "== Returns\n\nThis section follows the listing and must still be indexed.\n"
+    )
+    assert [section.slug for section in split_document_into_sections("billing.adoc", doc)] == [
+        "billing",
+        "refunds",
+        "returns",
+    ]
+
+
+def test_asciidoc_empty_long_heading_merges_into_parent():
+    doc = _ASCIIDOC + "\n=== A long subsection title with no body of its own\n"
+    sections = split_document_into_sections("billing.adoc", doc)
+    assert [section.slug for section in sections] == ["billing", "refunds"]
+    assert "A long subsection title" in sections[1].content
+
+
+def test_asciidoc_underlined_manpage_title_keeps_following_sections():
+    doc = (
+        "NAME\n----\nThis describes the purpose of the command and its arguments.\n\n"
+        "== Options\n\nThe verbose option prints extra diagnostic output to the console.\n"
+    )
+    assert [section.slug for section in split_document_into_sections("tool.adoc", doc)] == [
+        "overview",
+        "options",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("preceding", "slugs"),
+    [
+        ("== Install", ["billing", "refunds", "install", "returns"]),
+        ("== X", ["billing", "refunds", "x", "returns"]),
+        ("A paragraph introducing the example.", ["billing", "refunds", "returns"]),
+    ],
+)
+def test_asciidoc_listing_can_immediately_follow_text(preceding, slugs):
+    doc = _ASCIIDOC + (
+        f"{preceding}\n----\n== Example\nThis line belongs to the listing body.\n----\n\n"
+        "== Returns\n\nThis section follows the listing and must still be indexed.\n"
+    )
+    sections = split_document_into_sections("billing.adoc", doc)
+    assert [section.slug for section in sections] == slugs
+    assert "== Example" in sections[-2].content
+
+
+def test_markdown_horizontal_rule_does_not_start_listing():
+    doc = (
+        "# Guide\n\nThis guide has enough text to form a section of its own.\n\n----\n\n"
+        "## Install\n\nInstallation instructions remain a separate searchable section.\n"
+    )
+    assert [section.slug for section in split_document_into_sections("README.md", doc)] == [
+        "guide",
+        "install",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_asciidoc_sync_indexes_own_sections_for_full_text_search(tmp_path):
+    engine, sf = await _section_db(tmp_path)
+    path = "docs/billing.adoc"
+    vendor_path = "vendor/lib/README.adoc"
+    _write(tmp_path, path, _ASCIIDOC)
+    _write(tmp_path, vendor_path, _ASCIIDOC)
+    try:
+        async with get_session(sf) as session:
+            written, obsolete = await sync_document_sections_sql(
+                session, "repo-1", tmp_path, _parsed(path, vendor_path)
+            )
+        assert obsolete == []
+        assert {row.id for row in written} == {
+            f"document_section:{path}#billing",
+            f"document_section:{path}#refunds",
+        }
+        fts = FullTextSearch(engine)
+        await fts.ensure_index()
+        await fts.index_many(
+            [
+                (row.id, row.title, row.content, row.summary, row.target_path, row.digest)
+                for row in written
+            ]
+        )
+        hits = await fts.search("reimbursement", repository_id="repo-1")
+        assert [hit.page_id for hit in hits] == [f"document_section:{path}#refunds"]
+    finally:
+        await engine.dispose()

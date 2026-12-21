@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.document_extractors import is_extracted_document, source_fingerprint
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.source_reader import read_source
 from repowise.core.persistence.models import Page
 
@@ -25,6 +26,9 @@ _log = logging.getLogger("repowise.core.ingestion.document_sections")
 _MAX_SECTION_CHARS = 3000
 _TINY_SECTION_CHARS = 40
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+)?$")
+_ASCIIDOC_HEADING_RE = re.compile(r"^(={1,6})\s+(.+)$")
+_ASCIIDOC_LISTING_RE = re.compile(r"(?:-{4,}|\.{4,})")
+_ASCIIDOC_SUFFIXES = REGISTRY.get("asciidoc").extensions
 _FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 # Text nobody here wrote: sectioning it would let a copied library's README or
 # a generated reference outrank the repository's own docs.
@@ -91,14 +95,48 @@ def _check_fence(stripped: str, fence: str) -> str:
     return m.group(1)
 
 
-def _parse_raw_sections(lines: list[str]) -> list[dict[str, Any]]:
+def _is_asciidoc(path: Path | str) -> bool:
+    return Path(path).suffix.lower() in _ASCIIDOC_SUFFIXES
+
+
+def _listing_after(line: str, previous: str, listing: str) -> str:
+    if listing:
+        return "" if line == listing else listing
+    if not _ASCIIDOC_LISTING_RE.fullmatch(line):
+        return ""
+    underlined_title = (
+        line.startswith("-")
+        and len(line) == len(previous)
+        and not previous.startswith(("[", ".", "="))
+    )
+    return "" if underlined_title else line
+
+
+def _heading_lines(
+    lines: list[str], *, asciidoc: bool
+) -> Iterator[tuple[str, re.Match[str] | None]]:
+    heading = _ASCIIDOC_HEADING_RE if asciidoc else _HEADING_RE
+    fence = listing = previous = ""
+    for line in lines:
+        stripped = line.strip()
+        new_listing = _listing_after(stripped, previous, listing) if asciidoc and not fence else ""
+        previous = stripped
+        if listing or new_listing:
+            listing = new_listing
+            yield line, None
+            continue
+        new_fence = _check_fence(stripped, fence)
+        yield line, None if fence or new_fence else heading.match(line)
+        fence = new_fence
+
+
+def _parse_raw_sections(lines: list[str], *, asciidoc: bool) -> list[dict[str, Any]]:
     raw_sections: list[dict[str, Any]] = []
     current_heading: str | None = None
     current_level = 0
     current_lines: list[str] = []
     start_line = 1
     heading_stack: list[tuple[int, str]] = []
-    fence = ""
 
     def flush(end_line: int) -> None:
         if current_heading is not None or current_lines:
@@ -115,14 +153,7 @@ def _parse_raw_sections(lines: list[str]) -> list[dict[str, Any]]:
                 }
             )
 
-    for i, line in enumerate(lines, 1):
-        stripped = line.strip()
-        new_fence = _check_fence(stripped, fence)
-        if fence or new_fence:
-            fence = new_fence
-            current_lines.append(line)
-            continue
-        m = _HEADING_RE.match(line)
+    for i, (line, m) in enumerate(_heading_lines(lines, asciidoc=asciidoc), 1):
         if m:
             flush(i - 1)
             level = len(m.group(1))
@@ -149,14 +180,10 @@ def _can_merge_into_parent(
 ) -> dict[str, Any] | None:
     if sec["level"] <= 1 or not merged:
         return None
-    has_subsections = (
-        idx + 1 < len(raw_sections)
-        and raw_sections[idx + 1]["level"] > sec["level"]
-    )
+    has_subsections = idx + 1 < len(raw_sections) and raw_sections[idx + 1]["level"] > sec["level"]
     if has_subsections:
         return None
-    lines = sec["lines"]
-    substantive = "\n".join(lines[1:] if lines and _HEADING_RE.match(lines[0]) else lines).strip()
+    substantive = "\n".join(sec["lines"][1:]).strip()
     if len(substantive) >= _TINY_SECTION_CHARS:
         return None
     return next((prev for prev in reversed(merged) if prev["level"] < sec["level"]), None)
@@ -325,24 +352,18 @@ def split_document_into_sections(
     *,
     is_extracted: bool = False,
 ) -> list[DocumentSection]:
-    """Split a Markdown document into heading-based sections.
-
-    Size bounds:
-    - Long sections over :data:`_MAX_SECTION_CHARS` are split on paragraph breaks.
-    - Tiny leaf sections under :data:`_TINY_SECTION_CHARS` are merged into their parent.
-    - Markdown files retain start/end lines; extracted files have no source lines.
-    """
     lines = markdown.splitlines()
     if not lines:
         return []
 
-    raw_sections = _parse_raw_sections(lines)
+    raw_sections = _parse_raw_sections(lines, asciidoc=not is_extracted and _is_asciidoc(file_path))
     merged = _merge_tiny_sections(raw_sections)
     return _build_document_sections(file_path, merged, is_extracted=is_extracted)
 
 
 def is_document_file(path: Path | str, file_info: Any | None = None) -> bool:
-    """Whether *path* is an extracted document or a plain Markdown file."""
+    if _is_asciidoc(path):
+        return True
     p_str = str(path).lower()
     if p_str.endswith(".md"):
         return True
