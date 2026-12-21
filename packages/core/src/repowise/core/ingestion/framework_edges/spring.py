@@ -513,27 +513,42 @@ def _symbol(parsed: Any, name: str | None, kind: str, line: int) -> Any:
     return found if found is not None and starts.count(found.start_line) == 1 else None
 
 
-def _bind(
-    graph: nx.DiGraph,
+def _ends(
     parsed_files: dict[str, Any],
     path: str,
     point: spring_beans.Point,
     bean_path: str,
     bean: spring_beans.Declaration,
-) -> int:
+) -> tuple[Any, Any] | None:
     source = _symbol(parsed_files[path], point.cls, "class", point.line)
     # A constructor's parameter binds from the constructor, so a call of it reaches the bean method.
     if point.constructor is not None and source is not None:
         source = _symbol(parsed_files[path], point.cls, "method", point.constructor)
     target = _symbol(parsed_files[bean_path], bean.method, "method", bean.line)
-    if source is None or target is None:
-        return 0
-    return add_symbol_edge(graph, source.id, target.id, hint_source="spring_bean")
+    return None if source is None or target is None else (source, target)
 
 
 def _add_bean_method_edges(
     graph: nx.DiGraph, parsed_files: dict[str, Any], ctx: ResolverContext
 ) -> int:
+    call_resolver = getattr(ctx, "_call_resolver", None)
+    # Only the graph build gives the resolver.
+    if call_resolver is None:
+        return 0
+
+    def java_type(path: str, scope: Any, written: str) -> str | None:
+        if found := call_resolver()._java_class_named(path, scope.id, written):
+            return found[1]
+        bound = call_resolver()._java_external_type(path, scope.id, written)
+        return bound and bound.fqn
+
+    def same_type(
+        path: str, point: spring_beans.Point, bean_path: str, bean: spring_beans.Declaration
+    ) -> bool:
+        ends = _ends(parsed_files, path, point, bean_path, bean)
+        mine = ends and java_type(path, ends[0], point.type)
+        return mine is not None and mine == java_type(bean_path, ends[1], bean.type)
+
     texts = {
         path: source_text(path, parsed, ctx.source_map or {})
         for path, parsed in parsed_files.items()
@@ -545,7 +560,9 @@ def _add_bean_method_edges(
     def cached(path: str, text: str) -> Any:
         return scans.lookup("spring_beans", parsed_files[path], lambda: spring_beans.read(text))
 
-    return sum(_bind(graph, parsed_files, *b) for b in spring_beans.bindings(texts, tests, cached))
+    found = spring_beans.bindings(texts, same_type, tests, cached)
+    ends = filter(None, (_ends(parsed_files, *binding) for binding in found))
+    return sum(add_symbol_edge(graph, s.id, t.id, hint_source="spring_bean") for s, t in ends)
 
 
 class _SpringHandler:

@@ -16,9 +16,10 @@ Ceilings, by what the code looks like:
 - A point whose type has type arguments, is an array, a collection, an ``Optional`` or a provider,
   or that carries an annotation other than ``@Autowired``, ``@Inject``, ``@Qualifier``,
   ``@Named``, ``@Lazy`` and ``@NonNull``, gets no bean. Neither does a ``@Bean`` method with an
-  element other than ``name``, ``value``, ``initMethod`` and ``destroyMethod``. A field whose
-  array is written after its name, ``Client client[]``, is read as one of the element type: the
-  bean given is the one the array Spring injects holds.
+  element other than ``name``, ``value``, ``initMethod`` and ``destroyMethod``, and a ``@Bean``
+  method whose type has type arguments may be the bean of no point. A field whose array is
+  written after its name, ``Client client[]``, is read as one of the element type: the bean given
+  is the one the array Spring injects holds.
 - Where a configuration overrides a ``@Bean`` method without ``@Bean``, the method given is the one
   that carries ``@Bean``, not the override Spring calls.
 - A bean that no Java declaration of the repository shows may carry the same label, and win over
@@ -223,7 +224,7 @@ def _bean(method: Any, bean: Any, src: str, inner_of: _Holders) -> Declaration:
         method.start_point[0] + 1,
         name,
         # An array of beans is no candidate for a point of one bean.
-        "" if _is_java_array(typ, "java") else bare_type_name(typ),
+        "" if _is_java_array(typ, "java") else typ,
         elements == len(given),
         inner_of,
     )
@@ -263,9 +264,7 @@ def _points(
         found = None if open_ else _qualifiers(annotations, src)
         # Spring injects only a bean that carries every value, so the one carrier of any value is the only candidate.
         line, qualifier = decl.start_point[0] + 1, found[0] if found else None
-        return Point(
-            cls, frozenset(notes), line, bare_type_name(typ), qualifier, constructor, inner_of
-        )
+        return Point(cls, frozenset(notes), line, typ, qualifier, constructor, inner_of)
 
     points = [
         point(f.annotations, f.type_text)
@@ -377,7 +376,7 @@ def _injected(
     if not point.qualifier or not registered or len(carriers) != 1:
         return None
     path, bean, own = carriers[0]
-    found = bean.builds and _hosted(bean.inner_of, own) and bean.type == point.type
+    found = bean.builds and _hosted(bean.inner_of, own) and bean.type
     # Spring compares @Qualifier and @Named apart, so a bean with both may match a point by either.
     return (path, bean) if found and not bean.notes >= QUALIFIERS else None
 
@@ -431,13 +430,16 @@ def _carriers(
 
 def bindings(
     texts: Mapping[str, str],
+    same_type: Callable[[str, Point, str, Declaration], bool],
     tests: Container[str] = (),
     read_file: Callable[[str, str], Any] = lambda _, text: read(text),
 ) -> list[tuple[str, Point, str, Declaration]]:
     """The ``@Bean`` method Spring injects at each point of a repository: ``(path, point, path, bean)``.
 
-    *texts* are its Java and Kotlin files by path, *tests* the paths of its test files, *read_file*
-    reads a file as :func:`read` does, such as from a cache.
+    *texts* are its Java and Kotlin files by path. *same_type* tells whether the type of a point
+    and the type of its bean method, as written, are one: ``(path, point, path, bean)``. *tests*
+    are the paths of its test files, *read_file* reads a file as :func:`read` does, such as from a
+    cache.
     """
     if any(_REGISTRARS.search(text) for text in texts.values()):
         return []
@@ -458,6 +460,6 @@ def bindings(
                 if test or not t
             ]
             chosen = _injected(point, own[path][0], candidates)
-            if chosen is not None:
+            if chosen is not None and same_type(path, point, *chosen):
                 bound.append((path, point, *chosen))
     return bound

@@ -253,6 +253,8 @@ class GraphBuilder(
         state["_centrality_subgraph_cache"] = None
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
+        # The call resolver a build keeps for its framework edges is a closure.
+        state["_call_resolver"] = None
         return state
 
     def __setstate__(self, state: dict) -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
+from functools import cache
 from typing import Any
 
 import structlog
@@ -705,27 +706,34 @@ class ResolveMixin:
         package index and *dotnet_index* the .NET project index, on the same
         terms.
         """
+        from ..call_resolver import CallResolver
+
+        @cache
+        def call_resolver() -> CallResolver:
+            return CallResolver(
+                self._parsed_files,
+                import_targets,
+                repo_path=str(self._repo_path) if self._repo_path else None,
+                import_maps=self._shared_import_maps(),
+                heritage_parents=self._heritage_parents(),
+                partial_fragments=self._partial_fragments,
+                csharp_project_usings=self._csharp_project_usings,
+                dotnet_index=dotnet_index,
+                cpp_index=cpp_index,
+                rails_index=rails_index,
+                jvm_index=jvm_index,
+                source_map=self._source_map,
+            )
+
+        # The framework edges of this build read it. A build that resolves no file makes it only if
+        # one asks: the snapshot may lack an edge that needs it.
+        self._call_resolver = call_resolver
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
             self._skip_call_resolution(scope, registrations)
             return
 
-        from ..call_resolver import CallResolver
-
-        resolver = CallResolver(
-            self._parsed_files,
-            import_targets,
-            repo_path=str(self._repo_path) if self._repo_path else None,
-            import_maps=self._shared_import_maps(),
-            heritage_parents=self._heritage_parents(),
-            partial_fragments=self._partial_fragments,
-            csharp_project_usings=self._csharp_project_usings,
-            dotnet_index=dotnet_index,
-            cpp_index=cpp_index,
-            rails_index=rails_index,
-            jvm_index=jvm_index,
-            source_map=self._source_map,
-        )
+        resolver = call_resolver()
 
         # Record which C/C++ declarations were paired with a definition. The
         # dead-code pass suppresses a declaration only when one was found: a

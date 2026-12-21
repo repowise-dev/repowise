@@ -972,6 +972,29 @@ def test_registration_edge_survives_a_registrar_body_patch(tmp_path: Path) -> No
     _assert_equals_full(tree, patched, tmp_path / "registrars-oracle")
 
 
+def test_a_patch_that_re_resolves_no_file_writes_the_spring_bean_edge_its_snapshot_lacks(
+    tmp_path: Path,
+) -> None:
+    tree = tmp_path / "beans"
+    head = "import org.springframework.context.annotation.*;\n"
+    _write(
+        tree,
+        {
+            "Config.java": head
+            + '@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
+            "Use.java": head
+            + '@Component class Use {\n  Use(@Qualifier("a") Client client) {}\n}\n',
+        },
+    )
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    seed["edges"] = [edge for edge in seed["edges"] if edge[2].get("hint_source") != "spring_bean"]
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.scope == ()
+    _assert_equals_full(tree, patched, tmp_path / "beans-oracle")
+
+
 # Documentation is the one kind of file a patch may add, remove or edit outside
 # PATCHABLE_LANGUAGES: it gives the graph only its own file node. Every case
 # below, accepted or refused, must leave the same graph as a full rebuild.

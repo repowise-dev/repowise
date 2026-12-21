@@ -356,6 +356,9 @@ class EdgesMixin:
         # by project read it instead of walking the tree for every .csproj again.
         if getattr(self, "dotnet_index", None) is not None:
             ctx._dotnet_index = self.dotnet_index
+        # The call resolver of build(), for a handler that asks which type a written name means.
+        ctx._call_resolver = getattr(self, "_call_resolver", None)
+        self._call_resolver = None
         count = add_framework_edges(self._graph, self._parsed_files, ctx, tech_stack)
         ctx.framework_scans.save()
         if count:
