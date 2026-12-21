@@ -752,33 +752,33 @@ def measured_breaks(rows: Sequence[Mapping[str, Any]], depth: str) -> str:
     measured breaks, then the possible ones the comparison could not confirm."""
     sure = [r for r in rows if certainty(r) == MEASURED]
     unsure = [r for r in rows if certainty(r) != MEASURED]
-    out = []
     if not sure:
-        out.append(NOTHING_BREAKS)
+        out = [NOTHING_BREAKS]
     elif depth == "plain":
         n = len(sure)
-        out.append(
+        out = [
             f"{n} public {'declaration was' if n == 1 else 'declarations were'} removed"
             f" or changed so that code calling {'it' if n == 1 else 'them'} directly may stop"
             f" working {_cites(sure)}. Anyone who builds on this code should check before upgrading."
-        )
+        ]
     else:
-        lines = [f"- {_fact_text(r)} [{r['change_id']}]" for r in sure[:FACT_ROWS]]
-        if len(sure) > FACT_ROWS:
-            lines.append(f"- and {len(sure) - FACT_ROWS} more")
-        out.append("\n".join(lines))
+        out = [_row_list(sure, FACT_ROWS, "more")]
     if unsure and depth == "plain":
         n = len(unsure)
         out.append(
-            f"{n} more possible {'change' if n == 1 else 'changes'}, not confirmed"
-            f" {_cites(unsure)}."
+            f"{n} more possible {'change' if n == 1 else 'changes'}, not confirmed {_cites(unsure)}."
         )
     elif unsure:
-        lines = [f"- {_fact_text(r)} [{r['change_id']}]" for r in unsure[:UNCERTAIN_LISTED]]
-        if len(unsure) > UNCERTAIN_LISTED:
-            lines.append(f"- and {len(unsure) - UNCERTAIN_LISTED} more not confirmed")
-        out.append("\n".join(lines))
+        out.append(_row_list(unsure, UNCERTAIN_LISTED, "more not confirmed"))
     return "\n\n".join(out)
+
+
+def _row_list(rows: Sequence[Mapping[str, Any]], cap: int, rest: str) -> str:
+    """*rows* as cited bullets, the first *cap* of them, then how many more."""
+    lines = [f"- {_fact_text(r)} [{r['change_id']}]" for r in rows[:cap]]
+    if len(rows) > cap:
+        lines.append(f"- and {len(rows) - cap} {rest}")
+    return "\n".join(lines)
 
 
 def _cites(rows: Sequence[Mapping[str, Any]]) -> str:
@@ -794,32 +794,36 @@ def _counted(n: int, unread: int, read: int, what: str, none: str, unmeasured: s
     return text + (f" (not measured in {unread} of the {read} read)" if unread else "")
 
 
-def shape_line(shape: Mapping[str, Any], changes: int | None = None) -> str:
-    """The "Shape of the code" in one measured line. Its counts are over the
-    changes read for structure, so when those are fewer than the window's
-    *changes* the line says how many, never a total for the whole window."""
-    files = shape.get("files") or {}
+def _shape_scope(shape: Mapping[str, Any], changes: int | None) -> str:
+    """``"the 34 of 243 changes read for structure"`` when fewer than the
+    window's *changes* were read, else ``""``."""
     read = shape.get("read")
-    scoped = read is not None and changes is not None and read < changes
-    if scoped and not read:
-        return f"The structure of none of the {changes} changes was read."
+    if read is None or changes is None or read >= changes:
+        return ""
+    return f"the {read} of {changes} changes read for structure"
+
+
+def _shape_parts(shape: Mapping[str, Any]) -> list[str]:
+    """Each measured fact of *shape* in words; empty when none was found or
+    left unmeasured."""
+    files = shape.get("files") or {}
     deps = shape.get("dependencies_total", len(shape.get("dependencies") or []))
     links = shape.get("links_total", 0)
     deps_unread = shape.get("dependencies_unread", 0)
     links_unread = shape.get("links_unread", 0)
-    scope = f"the {read} of {changes} changes read for structure" if scoped else ""
     if not any(files.get(k) for k in ("added", "removed", "renamed")) and not (
         deps or links or deps_unread or links_unread
     ):
-        where = f" in {scope}" if scope else ""
-        return f"No structural change measured{where} (dependency version changes are not counted)."
-    parts = [
-        f"{files.get('added', 0):,} new production file{'' if files.get('added') == 1 else 's'}",
+        return []
+    read = shape.get("read") or 0
+    added = files.get("added", 0)
+    return [
+        f"{added:,} new production file{'' if added == 1 else 's'}",
         *(f"{files[k]:,} {k}" for k in ("removed", "renamed") if files.get(k)),
         _counted(
             deps,
             deps_unread,
-            read or 0,
+            read,
             "dependencies added or removed (version changes are not counted)",
             "no dependency added or removed (version changes are not counted)",
             "dependencies not measured",
@@ -827,12 +831,25 @@ def shape_line(shape: Mapping[str, Any], changes: int | None = None) -> str:
         _counted(
             links,
             links_unread,
-            read or 0,
+            read,
             "current connections from the files added to other parts of the code",
             "no current connection from the files added to other parts of the code",
             "connections of the files added not measured",
         ),
     ]
+
+
+def shape_line(shape: Mapping[str, Any], changes: int | None = None) -> str:
+    """The "Shape of the code" in one measured line. Its counts are over the
+    changes read for structure, so when those are fewer than the window's
+    *changes* the line says how many, never a total for the whole window."""
+    scope = _shape_scope(shape, changes)
+    if scope and not shape.get("read"):
+        return f"The structure of none of the {changes} changes was read."
+    parts = _shape_parts(shape)
+    if not parts:
+        where = f" in {scope}" if scope else ""
+        return f"No structural change measured{where} (dependency version changes are not counted)."
     return (f"In {scope}: " if scope else "") + ", ".join(parts) + "."
 
 
