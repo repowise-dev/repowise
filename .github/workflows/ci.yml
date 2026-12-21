@@ -158,6 +158,7 @@ jobs:
           uv run --with "psycopg[binary]>=3.1,<4" pytest plugins/repowise-postgres -v --tb=short
           uv run pytest plugins/repowise-linear -v --tb=short
           uv run pytest plugins/repowise-sentry -v --tb=short
+          uv run --with "pypdf>=7,<8" --with "python-docx>=1.2,<2" pytest plugins/repowise-documents -v --tb=short
 
       # One worker per core. loadfile keeps each module on one worker, so a
       # module-scoped fixture (an indexed sample repo, say) is built once, not

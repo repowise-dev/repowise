@@ -80,6 +80,7 @@ def test_available_lists_suggested_plugins_first_with_their_reason(repo) -> None
         "opentelemetry",
         "linear",
         "forge",
+        "documents",
     ]
     first = available[0]
     assert set(first) == {
@@ -217,7 +218,7 @@ def test_an_unknown_id_is_refused_with_the_catalog(repo) -> None:
     code, out = _add("jira", "--format", "json")
     assert code == 1
     assert out["error"] == "unknown_plugin"
-    assert out["known"] == ["sentry", "opentelemetry", "postgres", "linear", "forge"]
+    assert out["known"] == ["sentry", "opentelemetry", "postgres", "linear", "forge", "documents"]
 
 
 def test_a_built_in_source_installs_nothing_and_says_its_steps(repo) -> None:
@@ -273,7 +274,7 @@ def test_a_store_that_cannot_be_read_still_lists_the_catalog(repo, monkeypatch) 
     monkeypatch.setattr(plugins_cmd, "_signals_here", broken)
     out = CliRunner().invoke(plugins_cmd.plugins_command, ["--format", "json"])
     assert out.exit_code == 0
-    assert [a["signal"] for a in json.loads(out.output)["available"]] == [None] * 5
+    assert [a["signal"] for a in json.loads(out.output)["available"]] == [None] * 6
 
 
 def test_a_uv_tool_install_with_no_receipt_line_still_says_how_to_keep_it(
