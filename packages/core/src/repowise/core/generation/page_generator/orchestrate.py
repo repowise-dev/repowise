@@ -794,6 +794,9 @@ class _GenerationRun:
                                 self.on_embed(len(embed_items), True)
                         except Exception as e:
                             self.gen.embed_failed_pages += len(embed_items)
+                            self.gen.embed_error_type = (
+                                getattr(self.gen, "embed_error_type", None) or type(e).__name__
+                            )
                             log.warning(
                                 "rag.embed_batch_failed",
                                 level=level,

@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.analysis.public_api import forwards
+
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
 # Members no call site spells: constructors run through the class name. A
@@ -72,6 +74,7 @@ def _name_facts(parsed: Any) -> set[tuple]:
                 imp.module_path,
                 tuple(imp.imported_names),
                 tuple((b.local_name, b.exported_name) for b in imp.bindings),
+                forwards(imp, parsed),
             )
         )
     return facts

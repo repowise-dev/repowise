@@ -13,7 +13,7 @@ from repowise.core.persistence.crud.repository import keep_analysis_ran
 
 
 def test_a_go_main_indented_is_still_a_main():
-    text = "package main\n\n  func main() {}\n"
+    text = "package main\n\n  func main() { run() }\n"
     assert declared_program_start("go", "main.go", text, whole=True, named=True)
 
 

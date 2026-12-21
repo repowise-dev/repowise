@@ -439,6 +439,14 @@ class _Builder:
             commit.subject, commit.body, commit.sha, commit.is_merge, self.forge, commit.changelist
         )
 
+    def _title(self, head: _Commit, kind: str, value: str, commits: list[str]) -> str:
+        title = _shown_title(head, kind, value)
+        if kind == KIND_MERGE and commits and title.startswith(_BOILERPLATE_MERGE):
+            # A plain ``git merge`` leaves only git's own subject. The oldest
+            # commit on the branch names the work, as its author opened it.
+            return self.graph[commits[-1]].subject.strip() or title
+        return title
+
     def _emit(
         self,
         head: _Commit,
@@ -464,7 +472,7 @@ class _Builder:
             shape = SHAPE_SQUASH
         else:
             shape = SHAPE_COMMIT
-        title = _shown_title(head, kind, value)
+        title = self._title(head, kind, value, commits)
         self.out.append(
             ReconstructedChange(
                 change_id=change_id,

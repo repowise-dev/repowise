@@ -71,7 +71,12 @@ def rows_gate(rows: Iterable[CallShape]) -> tuple[str, ...]:
 
 def runs_on(dialect: ContractDialect, ctx: ScanContext) -> bool:
     """Whether *dialect* reads *ctx*'s file: its extension, then its gate."""
-    return ctx.suffix in dialect.extensions and ctx.has_any(dialect.requires)
+    if ctx.suffix not in dialect.extensions:
+        return False
+    gate = getattr(dialect, "file_gate", None)
+    if gate is not None:
+        return gate(ctx)
+    return ctx.has_any(dialect.requires)
 
 
 def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contract]:
@@ -199,6 +204,8 @@ class DialectExtractor:
         exclude: Callable[[str], bool] | None = None,
         files: Sequence[SourceFile] | None = None,
         stats: dict[str, int] | None = None,
+        *,
+        sql_dialect: str | None = None,
     ) -> list[Contract]:
         """Scan *repo_path* (or the already-walked *files*) for contracts.
 
@@ -213,7 +220,9 @@ class DialectExtractor:
         for rel_path, suffix, content in select_files(
             repo_path, self.source_extensions(), exclude, files
         ):
-            ctx = ScanContext(repo_alias, rel_path, suffix, content)
+            ctx = ScanContext(
+                repo_alias, rel_path, suffix, content, repo_root=repo_path, sql_dialect=sql_dialect
+            )
             found: list[Contract] = []
             for dialect in self.dialects:
                 repo_pass = passes.get(id(dialect))

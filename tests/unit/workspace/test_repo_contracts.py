@@ -105,6 +105,13 @@ def test_a_second_run_with_nothing_changed_reuses_the_file_untouched(mono: Path)
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+def test_dialect_config_change_invalidates_single_repo(mono: Path) -> None:
+    assert _run(mono).contracts > 0
+    assert not _run(mono).extracted
+    (mono / ".repowise" / "config.yaml").write_text("sql_dialect: tsql\n")
+    assert _run(mono).extracted
+
+
 def test_a_commit_that_touches_no_contract_file_reuses_and_restamps_head(
     mono: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

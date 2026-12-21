@@ -140,8 +140,8 @@ export function WorkspaceNextActions({
           label="Time frame"
           value={horizon}
           options={[
-            { value: "week", label: "This week", hint: "What each repository's last 7 days of commits changed" },
-            { value: "quarter", label: "This quarter", hint: "What 90 days say is worth planning" },
+            { value: "week", label: "Week", hint: "What each repository's 7 days of commits up to its last indexed commit changed" },
+            { value: "quarter", label: "Quarter", hint: "What the 90 days up to each repository's last indexed commit say is worth planning" },
           ]}
           onChange={setHorizon}
         />

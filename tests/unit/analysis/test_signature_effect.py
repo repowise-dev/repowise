@@ -313,3 +313,123 @@ def test_apex_parameter_and_bound_names():
     sig = "findByName(String name, List<Id> ids) -> List<Account>"
     assert parameter_names(sig, "apex") == (None, ["name", "ids"])
     assert bound_names(sig, "apex") == {"name", "ids"}
+
+
+def test_go_any_is_the_empty_interface():
+    same = _effect(
+        "func (b *ByteSize) UnmarshalYAML(unmarshal func(interface{}) error) error",
+        "func (b *ByteSize) UnmarshalYAML(unmarshal func(any) error) error",
+        "go",
+    )
+    assert same.effect == EFFECT_NONE
+    assert _effect("func F(x interface {})", "func F(x int)", "go").effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Naming or unnaming a result keeps the function type.
+        (
+            "func (h *Hydrator) Restore(ctx context.Context, infos []*ltx.FileInfo) -> error",
+            "func (h *Hydrator) Restore(ctx context.Context, infos []*ltx.FileInfo) -> (retErr error)",
+        ),
+        (
+            "func (r *Replica) restore(ctx context.Context, opt RestoreOptions) -> (err error)",
+            "func (r *Replica) restore(ctx context.Context, opt RestoreOptions) -> error",
+        ),
+        ("function F() -> (n int, err error)", "function F() -> (int, error)"),
+        ("function F() -> (a, b int)", "function F() -> (x int, y int)"),
+        ("function F() -> (error)", "function F() -> error"),
+        ("function F() -> (ch chan int, err error)", "function F() -> (chan int, error)"),
+        ("function F() -> (ch chan<- int, err error)", "function F() -> (chan<- int, error)"),
+    ],
+)
+def test_go_result_names_are_not_contract(before, after):
+    assert _effect(before, after, "go").effect == EFFECT_NONE
+
+
+def test_go_result_types_still_count_once_names_are_dropped():
+    changed = _effect(
+        "function F() -> (n int, err error)", "function F() -> (n int64, err error)", "go"
+    )
+    assert changed.effect == EFFECT_BREAKING
+    assert "`(int, error)` to `(int64, error)`" in changed.reason
+    added = _effect("function F() -> (err error)", "function F() -> (n int, err error)", "go")
+    assert added.effect == EFFECT_BREAKING
+    unnamed = _effect(
+        "function F() -> (chan int, error)", "function F() -> (chan string, error)", "go"
+    )
+    assert unnamed.effect == EFFECT_BREAKING
+    generic = _effect("function F() -> (Foo [int])", "function F() -> (Bar [int])", "go")
+    assert generic.effect != EFFECT_NONE
+    send = _effect("function F() -> (c chan<- int)", "function F() -> (c chan<- string)", "go")
+    assert send.effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("fn f(x: RangedI8<-10, 10>)", "fn f(x: RangedI8<-10, 5>)", "rust"),
+        ("function f(x: Range<-1, 1>)", "function f(x: Range<-1, 2>)", "typescript"),
+    ],
+)
+def test_a_generic_with_a_negative_first_argument_stays_one_parameter(before, after, lang):
+    # Only Go reads ``<-`` as the channel arrow.
+    effect = _effect(before, after, lang)
+    assert effect.effect == EFFECT_BREAKING
+    assert effect.reason.startswith("changed the type of `x`")
+
+
+def test_a_negative_comparison_in_a_default_still_parses():
+    # ``a<-1`` does not balance as a generic, so it reads as a comparison.
+    with_comparison = _effect("function f(x = a<-1, y)", "function f(x = a<-1, z)", "typescript")
+    plain = _effect("function f(x = a, y)", "function f(x = a, z)", "typescript")
+    assert with_comparison == plain
+    assert with_comparison.reason == "renamed `y` to `z`, which callers never name"
+
+
+def test_a_negative_comparison_leaves_an_earlier_negative_generic_whole():
+    # Only the ``<-`` that does not close is read again as a comparison.
+    before = "function f(x: Range<-1, 1>, y = a<-1)"
+    effect = _effect(before, "function f(x: Range<-1, 2>, y = a<-1)", "typescript")
+    assert effect.effect == EFFECT_BREAKING
+    assert effect.reason.startswith("changed the type of `x`")
+    renamed = _effect(before, "function f(x: Range<-1, 1>, z = a<-1)", "typescript")
+    assert renamed.reason == "renamed `y` to `z`, which callers never name"
+
+
+def test_go_parameter_renames_are_compatible():
+    renamed = _effect("function F(a, b int)", "function F(x int, y int)", "go")
+    assert renamed.effect == EFFECT_COMPATIBLE
+    unnamed = _effect(
+        "func (s *S) F(ctx context.Context)", "func (s *S) F(_ context.Context)", "go"
+    )
+    assert unnamed.effect == EFFECT_COMPATIBLE
+    send = _effect("function F(out chan<- int)", "function F(sink chan<- int)", "go")
+    assert send.effect == EFFECT_COMPATIBLE
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang", "effect"),
+    [
+        # Positional parameters are never passed by name in Ruby or Dart.
+        ("def f(a, b = 1)", "def f(x, b = 1)", "ruby", EFFECT_COMPATIBLE),
+        ("void f(int a)", "void f(int x)", "dart", EFFECT_COMPATIBLE),
+        # A Ruby keyword and a Dart named group still bind by name.
+        ("def f(a, key:)", "def f(a, other:)", "ruby", EFFECT_BREAKING),
+        (
+            "void f(int a, {required int b})",
+            "void f(int a, {required int c})",
+            "dart",
+            EFFECT_BREAKING,
+        ),
+        # Where callers can name arguments, a rename still breaks them.
+        ("def f(a, b)", "def f(a, c)", "python", EFFECT_BREAKING),
+        ("fun f(a: Int)", "fun f(b: Int)", "kotlin", EFFECT_BREAKING),
+        ("func f(a: Int)", "func f(b: Int)", "swift", EFFECT_BREAKING),
+        ("void F(int a)", "void F(int b)", "csharp", EFFECT_BREAKING),
+        ("function f($a)", "function f($b)", "php", EFFECT_BREAKING),
+    ],
+)
+def test_parameter_renames_follow_whether_callers_can_name_them(before, after, lang, effect):
+    assert _effect(before, after, lang).effect == effect

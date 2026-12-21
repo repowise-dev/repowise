@@ -14,6 +14,7 @@ from repowise.server.mcp_server._helpers import (
     attach_ignored_arguments,
     resolve_enum_argument,
 )
+from repowise.server.mcp_server._workspace_routing import reference_repo
 from repowise.server.mcp_server.tool_why.basis import _stamp_answer_basis
 from repowise.server.mcp_server.tool_why.dashboard import _why_health_dashboard
 from repowise.server.mcp_server.tool_why.loading import _named_file
@@ -21,6 +22,7 @@ from repowise.server.mcp_server.tool_why.path_mode import _why_path, _why_target
 from repowise.server.mcp_server.tool_why.projection import lean_response
 from repowise.server.mcp_server.tool_why.reference import _why_reference
 from repowise.server.mcp_server.tool_why.search import _why_search
+from repowise.server.mcp_server.tool_why.seed import seed_and_note
 from repowise.server.mcp_server.tool_why.workspace import _why_workspace_search
 
 
@@ -71,6 +73,7 @@ async def get_why(
     if await _layer_off(repo):
         return dict(_OFF)
     result = await _dispatch(query, targets, repo, id, reference, history)
+    await seed_and_note(result, repo)
     attach_ignored_arguments(result, ignored)
     return result
 
@@ -178,5 +181,5 @@ def _reference_coordinates(
         and _is_workspace_mode()
         and isinstance(reference.get("repository"), str)
     ):
-        repo = reference["repository"]
+        repo = reference_repo(reference)
     return decision_id, repo

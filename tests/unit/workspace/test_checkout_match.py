@@ -153,3 +153,26 @@ def test_head_in_a_revspec_means_the_callers_commit(given: str, expected: str) -
     from repowise.server.mcp_server._checkout import _HEAD
 
     assert _HEAD.sub("S", given) == expected
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions a non-root user obeys"
+)
+def test_an_unreadable_directory_is_no_checkout(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    (locked / "sub").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        assert find_checkout(locked / "sub") is None
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_symlink_loop_is_no_checkout(tmp_path: Path) -> None:
+    try:
+        (tmp_path / "a").symlink_to(tmp_path / "b")
+        (tmp_path / "b").symlink_to(tmp_path / "a")
+    except OSError:
+        pytest.skip("symlinks not permitted")
+    assert find_checkout(tmp_path / "a" / "x") is None
+    assert match_checkout(tmp_path / "a" / "x", tmp_path) is None

@@ -145,6 +145,37 @@ def test_a_failing_source_says_why_and_what_to_run(
     assert unsynced_sources(root) == ("synctest",)
 
 
+@pytest.mark.parametrize(
+    ("fail", "reason"),
+    [("unavailable", "source_unavailable"), ("refused", "source_refused")],
+)
+def test_a_named_source_that_did_not_store_exits_with_its_reason(
+    installed, root, monkeypatch, fail, reason
+) -> None:
+    """The exit carried no reason, so telemetry could not say why half the runs failed."""
+    from repowise.cli.platform import telemetry
+
+    runs: list[dict] = []
+    monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: runs.append(kw))
+    _configure(root, monkeypatch)
+    installed.fail = fail
+
+    assert _sync(root, "--source", "synctest")[0] == 1
+    assert runs[-1]["extra"]["failure_reason"] == reason
+
+
+def test_a_named_source_missing_a_setting_exits_with_its_reason(
+    installed, root, monkeypatch
+) -> None:
+    from repowise.cli.platform import telemetry
+
+    runs: list[dict] = []
+    monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: runs.append(kw))
+
+    assert _sync(root, "--source", "synctest")[0] == 1
+    assert runs[-1]["extra"]["failure_reason"] == "source_not_configured"
+
+
 def test_a_failure_message_never_quotes_a_secret(installed, root, monkeypatch) -> None:
     _configure(root, monkeypatch)
     installed.fail = "leaky"
@@ -235,11 +266,11 @@ def test_update_syncs_a_configured_source(installed, root, monkeypatch, capsys) 
 
 
 def test_a_stored_evidence_run_refreshes_the_agent_files(installed, root, monkeypatch) -> None:
-    from repowise.cli.commands import evidence_cmd
+    from repowise.cli import editor_setup
 
     refreshed: list[Path] = []
     monkeypatch.setattr(
-        evidence_cmd, "_refresh_agent_files", lambda path, _n: refreshed.append(path)
+        editor_setup, "refresh_agent_files", lambda path, _n: refreshed.append(path)
     )
 
     assert _sync(root)[0] == 0  # not configured: nothing stored, nothing refreshed

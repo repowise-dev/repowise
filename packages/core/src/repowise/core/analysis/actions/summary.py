@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from .rules._text import plural
+from .rules._text import plural, week_to
 from .setup import LADDER_RUNGS
 
 
@@ -48,9 +48,9 @@ def _sentence(
 ) -> str:
     # The window is named because "this week" is the repository's last week of
     # commits, which is not always the calendar's.
+    week = week_to(anchor)
     if name == "week":
-        until = f"{anchor:%b} {anchor.day}" if anchor else None
-        window = f"in the week to {until}, the last indexed commit" if until else "this week"
+        window = f"{week}, the last indexed commit" if anchor else "this week"
     else:
         window = "this quarter"
     total = work(horizons[name])
@@ -63,7 +63,7 @@ def _sentence(
         if name == "week":
             tail = f"{'is' if other == 1 else 'are'} worth planning this quarter"
         else:
-            tail = "came up this week"
+            tail = f"came up {week if anchor else 'this week'}"
         return f"Nothing needs you {window}. {plural(other, 'thing')} {tail}.{setup}"
     now = int(horizons[name].get("by_tier", {}).get("act_now", 0))
     now_part = f", {now} of them now" if now else ""

@@ -12,7 +12,7 @@ import { commandPaletteShortcutIsClaimed } from "@repowise-dev/ui/lib/command-pa
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { getFilesIndex } from "@/lib/api/files";
 import { repoNavItems } from "@/components/layout/nav-items";
-import { pageHref } from "@/lib/utils/page-href";
+import { isDocumentSectionId, pageHref } from "@/lib/utils/page-href";
 import type { RepoResponse, WorkspaceResponse } from "@/lib/api/types";
 
 interface CommandPaletteProps {
@@ -277,22 +277,35 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
               {results.map((r) => (
                 <Command.Item
                   key={r.page_id}
-                  value={`page-${r.title}`}
+                  // The server already matched these, often on body text the
+                  // title lacks. Leading with the query keeps cmdk's own filter
+                  // from hiding them and scores every hit alike, so the
+                  // server's order stands; the page id keeps values unique.
+                  value={`${query} page ${r.page_id}`}
                   onSelect={() => {
                     // Prefer the active repo for context; fall back to the
-                    // first one. File pages open their canonical entity page,
-                    // everything else opens inside the docs SPA.
+                    // first one. File pages and document sections open their
+                    // file page, everything else opens inside the docs SPA.
                     const repoId = activeRepo?.id ?? repos[0]?.id ?? "";
                     navigate(pageHref(repoId, r.page_id));
                   }}
                   className="flex flex-col items-start rounded-md px-3 py-2 text-sm cursor-pointer hover:bg-[var(--color-bg-elevated)] data-[selected=true]:bg-[var(--color-bg-elevated)]"
                 >
                   <span className="text-[var(--color-text-primary)] font-medium">{r.title}</span>
-                  <FilePath
-                    path={r.target_path}
-                    mode="middle-ellipsis"
-                    className="text-[var(--color-text-tertiary)]"
-                  />
+                  {isDocumentSectionId(r.page_id) ? (
+                    <span className="flex max-w-full items-center gap-2 text-[var(--color-text-tertiary)]">
+                      <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.12em]">
+                        {t("documentSection")}
+                      </span>
+                      <FilePath path={r.target_path} mode="middle-ellipsis" />
+                    </span>
+                  ) : (
+                    <FilePath
+                      path={r.target_path}
+                      mode="middle-ellipsis"
+                      className="text-[var(--color-text-tertiary)]"
+                    />
+                  )}
                 </Command.Item>
               ))}
             </Command.Group>

@@ -30,6 +30,7 @@ Routine responses carry a lean envelope. `get_overview` (called once per session
 | `embedder_warning` | Embedder fell back, or the semantic index could not open | Why |
 | `semantic_search` | Only when `false` | Retrieval is full-text only (keyless install or degraded embedder) |
 | `newer_release` | Once per server process | A newer repowise is published. Restart the server after upgrading |
+| `default_repo_note` | A call without `repo` on a shared HTTP server with 2+ repos fell back to the default, or the client's roots spanned several repos | Which repo answered, why, and how to pick one (`repo=` or the URL's `?repo=`). See [Workspace mode](../agent/MCP_TOOLS.md#workspace-mode) |
 | `server_stale` | Every response, once repowise's code changed on disk after the server started | The server mixes old and new code until it restarts |
 | `keyless_note` | Keyless `get_answer`, `get_overview` until a model writes the prose, the first natural-language `search_codebase` with rows on an index with no embedder | How to add answers and docs: set a provider key, run `repowise generate` (`repowise update --full` on an Index only repo), restart the MCP server. On search, that rows are keyword matches only |
 | `omitted` | Content was cut | `refs`, `tokens`, `restore`. See [Truncation and recovery](#truncation-and-recovery) |
@@ -104,7 +105,7 @@ A value outside a closed vocabulary is dropped, so the response is the one you w
 | `get_dead_code` | `kind`, `tier`, `min_confidence` | Top-level list |
 | `get_context`, `get_risk`, `get_change_risk`, `get_overview` | `include` | Top-level list |
 | `search_codebase` | `kind`, `mode`, `pattern` when `query` is also given, `limit` over 20 | Top-level list |
-| `get_answer` | `include` | `_meta.ignored_arguments` list |
+| `get_answer` | `include`, `identifiers` (past 12 names or over 100 characters: `{"argument": "identifiers", "dropped": N, "takes": "..."}`) | `_meta.ignored_arguments` list |
 | `get_health` | `refactoring_*`, `performance_*`, `scope`, `counts` | Top-level map, e.g. `{"counts": "code-shape"}` |
 
 An entry may add `requires` (`get_risk` `tests` and `blast` need `changed_files`), `superseded_by` or `clamped_to`. An unknown `search_codebase` `mode` runs as `auto`. A misspelled `get_health` `only` key lands in `unknown_only_keys`, and a value meant for the other control (`scope="code_shape"`) adds `ignored_arguments_hint`.
@@ -144,7 +145,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `answer`, `citations` | The answer, with file and symbol citations. A quoted code block carries its file's line range |
 | `confidence` | `high`, `medium` or `low`: the one trust signal. Cite `high` directly |
 | `retrieval_quality` | With `include=["diagnostics"]`: `high`, `partial` or `weak`, rating retrieval alone |
-| `symbol_bodies` | Live bodies of symbols the answer names. Read before calling `get_symbol` |
+| `symbol_bodies` | Live bodies of symbols the answer names. A cut body's `continuation` is the `path:start-end` still to read |
 | `retrieval` | Evidence rows (one excerpt or summary each, plus key symbols). Shrinks as confidence rises |
 | `candidate_files` | Ranked paths not already in `citations`: up to 3 at `high`, else 5. Navigation, not evidence |
 | `candidates` | With `include=["evidence"]`: the top 5 files as `{path, lines?, defines?}` |
@@ -158,7 +159,8 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `errors` | When the question asks about production failures (what crashes in production, why a route returns 500, what a function raises) and a stored production error group matches every subject it names: up to 3 `groups` shaped as in [errors](#errors), most users first, their `runs`, and `more` naming `get_health(include=["errors"])`. `note` says how to set the release when a group placed no frame |
 | `submodules_note` | When the question names a git submodule the index skipped: one line naming up to 3 with their URLs |
 | `note`, `next_action_hint` | How the answer was built. On weak retrieval, which `best_guesses` row to start from |
-| `next_actions` | Up to 3 `get_symbol('<id>')` calls for functions the answer names without serving their bodies. With a `flow_path`, the first is `get_symbol('<id>', depth=2)` |
+| `next_actions` | Up to 3 `read <path>:<start>-<end> (<name>)` steps for functions the answer names without serving their bodies, the range checked against the live file. A function the live file cannot place gets `get_symbol('<id>')` instead. With a `flow_path`, the function the question names comes first. A function already in `anchors` is not repeated |
+| `anchors` | Code names the reply writes (in `answer`, `code_rationale` or `best_guesses`) without a line: up to 12 as `{name: "path:start-end"}`, each checked against the live file. A name gets one only when it has exactly one definition in the reply's files, or, written as a call, qualified or capitalised, exactly one production definition in the repo |
 | `call_path`, `call_path_from` | Keyless, when the question asks how a call travels and names a symbol: up to 12 hops as `caller file:call line -> callee file:definition line`, shipped code only. Naming both ends ("how does X reach Y") gives the shortest route, and `call_path_from` says whether one was found |
 
 Notes:
@@ -237,7 +239,7 @@ Lists outside Python, TypeScript and JavaScript are never complete. In a set ove
 
 ### changes
 
-`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist.
+`recent_changes`: the newest five Change Records touching the file, each `{id, ref, title, merged_at, category, provenance}`, with `recent_changes_total` when more exist. A change with a model-written summary carries `headline` in place of `title` when the headline, key included, takes no more bytes than the title, so a row has one of the two and never grows.
 
 - On a symbol target the rows are the changes that edited its lines (`changes_scope: "symbol"`), or the file's changes with `changes_scope: "file"` and `changes_scope_reason` (`no_line_range`, `no_indexed_commit`, `git_history_unavailable`) when git cannot walk them.
 - `ref` is the forge number (`#123`, `!12`). `provenance` label is `agent`, `human_attested` or `unknown`, absent below 30% coverage.
@@ -274,7 +276,9 @@ Components come from [`.repowise/components.yaml`](CONFIG.md#repowisecomponentsy
 
 ### Change targets
 
-`change:<id>` (`pr-123` or a commit sha the change landed): `type: "change"`, `id`, `ref`, `title`, `merged_at`, `category`, `shape` (`merge`, `squash`, `commit`), `head_sha`, `commit_count`, `files_changed`, `lines_added`, `lines_deleted`, `files` (first 25, then `files_total`), `linked_issues` (from commit messages or an [issue source](PLUGINS_REFERENCE.md#writing-an-issue-source)), `provenance`.
+`change:<id>` (`pr-123` or a commit sha the change landed): `type: "change"`, `id`, `ref`, `title` (or `headline`, as in [changes](#changes)), `merged_at`, `category`, `shape` (`merge`, `squash`, `commit`), `head_sha`, `commit_count`, `files_changed`, `lines_added`, `lines_deleted`, `files` (first 25, then `files_total`), `linked_issues` (from commit messages or an [issue source](PLUGINS_REFERENCE.md#writing-an-issue-source)), `provenance`.
+
+`include=["full_doc"]` adds `summary`, the whole model-written summary (`headline`, `before_after`, `mechanism`, `architecture`, `watch`), when the change has one.
 
 `provenance` is `{label, agent_commits, human_attested_commits, unknown_commits, coverage}`, or `{"unavailable": "attribution_off"}` / `{"unavailable": "not_recorded"}`. An unknown id returns `error` naming the id forms. An ambiguous short sha returns `error` with ids as `candidates`.
 
@@ -284,7 +288,7 @@ Components come from [`.repowise/components.yaml`](CONFIG.md#repowisecomponentsy
 
 ### Skeleton
 
-Every signature, the imports, and the bodies of the top symbols. Elisions carry 1-indexed line ranges, and `fold_hint` gives the `get_symbol('<path>:<start>-<end>')` call that reads one. A file with no symbol bounds is served whole (`mode: "raw"`). A long Markdown or reST document is served as its headings (`mode: "outline"`).
+The imports, the signatures of the top 20 symbols by PageRank, and the bodies of the most central ones. Elisions carry 1-indexed line ranges, and `fold_hint` names the `<path>:<start>-<end>` that reads one. A file with more than 20 symbols shows signatures only and adds `more`, the count left in the elided ranges; `include=["skeleton+"]` keeps every line outside function bodies. A file with no symbol bounds is served whole (`mode: "raw"`). A long Markdown or reST document is served as its headings (`mode: "outline"`).
 
 ### doc_drift
 
@@ -340,11 +344,13 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | Symbol | `type: "symbol"`, `symbol_id`, `name`, `kind`, `path`, `start_line`, `end_line`, `signature`, and `source` on a unique exact hit |
 | File | `type: "file"`, `page_id`, `path`, `title`, `score`. An indexed file with no page has no `page_id` or `title` |
 | Concept | `page_type`, `path` if the page names a file, `symbol_id` on a symbol page, `relevance_score`, `snippet`, `sources` |
+| Document section | A concept row with `page_type: "document_section"`, `path` (the document), `section_id` (`path#section`) and `heading_trail` |
 
 - **Rows:** `path` is the openable repo-relative file (there is no `file` key). `symbols` lists other matches in the file as `name:line`. `matched_lines` gives up to 3 live lines on the first three page rows. `sources` is `fts`, `vector`, `symbol` or a mix.
 - **`source`** on a symbol row is the live body of a uniquely named symbol of at most 20 lines. It sets `_meta.complete`, so no `get_symbol` call is needed.
-- **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. `in` names the symbol a row sits in. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
+- **`lines`** for one to three exact symbols is their `get_context` [references](#references), else a live token scan. A quoted token (`"cls"`) matches as a string in any quote style, or as a whole word when no string holds it. `in` names the symbol a row sits in. `hint` gives the regex query that lists every line when the set is not complete. Cut rows are counted in `lines_omitted` and pages dropped beside a definition in `pages_omitted`. A multi-word query caps `lines` at 15.
 - Outside `mode="symbol"`, `limit` counts distinct files. Non-test symbols rank first unless `kind="test"`.
+- **Document sections** are the heading sections of Markdown files and extracted documents (PDF, Office), written at index time with no model call. When code rows are present, a section never ranks above the first three code rows and at most two are served. `kind="doc"` lifts both limits.
 
 ---
 
@@ -508,16 +514,20 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | Field | Meaning |
 |-------|---------|
 | `decisions` | Accepted in a recorded event. Treat as constraints |
-| `candidates` | Inferred, never accepted: hints, not rules (`candidates_note`). Max 3 |
+| `candidates` | Inferred, never accepted, still open: hints, not rules (`candidates_note`). A dismissed, merged or retired candidate is not served on a path. Max 3 |
 | `history` | Accepted, then withdrawn. Max 2 |
 | `answer_basis` | Strongest lane: `decision`, `episode`, `rationale`, `archaeology`, `documentation`, `candidate`. Only `decision` rules |
-| `authority` | Per row: `accepted` or `candidate` |
+| `authority` | Per row, in every mode and with `repo="all"`: `accepted` (in force), `withdrawn` (accepted, since retired) or `candidate` |
+| `superseded_by` | Only on a replaced record: the id of the record that replaced it, served just before it in search |
 | `currency` | Accepted rows: `active`, `needs_review` (files moved, still binds), `uncheckable`, `superseded`, `dismissed`. Candidates: `review_state: "open"` |
+| `rule_changed` | Only on an accepted row whose rule no longer matches the code: what went away, or which names it states no code or test file holds. Replaces `still_true` on that row |
 | `alignment` | Path mode: `governing_count`, `active_count`, `deprecated_count`, `uncheckable_count`, `candidate_count`, and `score` |
 | `git_archaeology` | No decision governs the path. `git_log` keeps its 5 newest rows |
 | `provenance`, `evidence_refs` | Evidence refs. Matching ids mean shared evidence, not corroboration |
 | `linked_issues` | Per decision row, up to 3 linked tracker issues (`key`, `type`, `status`, `title`, `url`), then `linked_issues_total`. Display only |
+| `seed` | Once per MCP session, while no decision is in force in the repository: an agent note to offer the user `repowise decision discover`. Not under `decisions.mode: read_only`, not while setup is unfinished, not with `repo="all"` |
 
+- **A search row whose title and tags share no word with the question** is served by title alone: it names the question's words only in passing, so it is not the answer and does not make `answer_basis` `decision`.
 - **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...])` call for the full history.
 - Read the lane, not `status`. Only `repowise decision confirm` or a committed ADR marked accepted accepts a decision.
 - `candidates` and `history` shed first under budget, so an absent lane may mean a tight budget.
@@ -545,7 +555,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 
 Opt-in blocks, computed only when named: `outline` (page tree), `tour` (`guided_tour`, `reading_order`), `decisions` (`key_decisions`), `graph` (`community_summary`), `ownership` (`knowledge_map`), `components`, `changes`, `actions`, `tools` (`tool_surface`), `scope` (whole `_meta.index_scope`).
 
-**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person.
+**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person. `briefing` is what changed in the 7 days to the newest change, components ranked against each other: `window` (`kind`, `since`, `until`, `changes`, `production_changes`, `components_touched`), `themes` (up to 5: `component`, `root`, `signals`, `changes` as `{id, title}`, the title being the summary headline when there is one), `might_break` (up to 8 public API rows: `change_id`, `component`, `path`, `symbol`, `change`, `reason`; `might_break_total` when there are more), `shape` (`files` counts, `dependencies`, `links` count), `prose_status`, and `prose` (markdown, technical depth) once the model wrote it. `structure_pending` counts changes still being read when the 20-second wait ran out.
 
 ---
 
@@ -572,9 +582,11 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 
 | Field | Meaning |
 |-------|---------|
-| `lead` | The queue's first item, with `next_call` |
-| `items` | Up to 5: `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
-| `items_total`, `cursor` | Eligible items, and the page start |
+| `lead` | The queue's first due item, with `next_call`; `null` when nothing is due |
+| `items` | Up to 5 due items (`now`, `next`): `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
+| `items_total`, `cursor` | Items in the list paged (due items, or the backlog), and the page start |
+| `backlog_call` | The call that lists the backlog (`later` and `investigate` items), on a page the due items do not fill. Never mixed into `items` |
+| `list` | `backlog` on a page of the backlog (`include=["backlog"]`) |
 | `counts` | The funnel. See below |
 | `tier` | `now` (safe to start), `next` (needs judgment), `later` |
 | `kind` | `refactor` (one file's composed refactoring), `perf_fix` (one intervention and its sinks), `finding` (code-shape, no plan) |
@@ -582,7 +594,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `by_improves`, `detail_call` | Rollup. Call that opens the lead |
 | `order` | The sort key in one line. `gain` is not the key |
 
-- **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25.
+- **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25. Add `include=["backlog"]` to page the backlog instead.
 - **Due items:** a `now`/`next` lead carries `first_step` (`action`, `line`, `file`) and `verify` (`command`, or `prerequisite` when no test reaches it). `get_health(fix_id=...)` returns one in full.
 - **`counts`:** `inventory`, `in_scope`, `eligible`, `due`, `shown`, `excluded` (by reason: `gated_off`, `unreachable`, `history_only`), `gated` (always 0). Lists named in `only` carry the same object as `top_findings_counts`, `performance_opportunities_counts`, `refactoring_plans_counts`.
 - Always production code, whatever `scope`. `limit` never changes the lead.
@@ -632,6 +644,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `untested_complexity` | Functions by CRAP: `crap`, `ccn`, `coverage_basis`, and `coverage_pct` (measured) or `coverage_tier` (`direct`, `reached`, `none`, with `include=["unverified"]`) |
 | `doc_drift` | `findings` (document, line, wrong `target`, `reason`, `kind`, `confidence`, `suggestion`), `findings_total`, `documents`, `basis`. Evidence to check, not a proven defect |
 | `errors` | Stored production error groups. See [errors](#errors) |
+| `backlog` | `fix_first` pages its backlog (`later`, `investigate`) in place of its due queue, labelled `list: "backlog"` |
 | `semantics` | `_meta.health_semantics`: legend for deficit points and percentiles |
 | `what_if` | Up to 10 worst files (or targets) with `ceiling` (score with no structure deduction), `target_out_of_reach`, `fix_all_structure` gains, top 3 `findings` and `top_fixes`, each with `points` and `gain` |
 | `unverified`, `recipe` | Provisional and gated findings. `plan.recipe` with `plan_id` |
@@ -699,14 +712,15 @@ Counts of different windows are listed side by side, never summed. No message, u
 
 | Field | Meaning |
 |-------|---------|
-| `headline` | What is shown, of how many match, and how many were withheld |
-| `coverage` | When the tiers list every match: the languages judged, and what no pass judges |
+| `headline` | What is shown, of how many match, how many were withheld, and the production languages no pass judges with their file counts |
+| `coverage` | When the tiers list every match: the languages judged, what no pass judges, and the languages not judged at all |
 | `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id` |
 | `finding` | With `finding_id`: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days`, `last_meaningful_change`, and `ran` when stored runtime evidence saw the code run |
 | `summary` | Totals over open findings in production code: `filtered_findings`, `filters`, `scope` |
 | `summary.outside_production` | Open findings outside production code, counted by `code_origin`, not listed |
 | `summary.withheld_types` | Provisional types. Ask with `kind=` to see them, marked unverified |
 | `summary.gated` | Gated-language findings per language. `include_unverified=true` shows them |
+| `summary.not_judged` | Production files per language no pass judges (`dead_code_exempt`, such as COBOL), when there are any. Their zero is no clean bill |
 | `summary.call_resolution_basis` | Resolved call edges and guessed share per language where the share is 0.1 or more |
 | `by_directory`, `by_owner` | Rollups with `group_by` |
 | `limit_note` | A `limit` over 25 was clamped |

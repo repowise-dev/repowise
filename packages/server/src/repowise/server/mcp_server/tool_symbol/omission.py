@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 
 _log = logging.getLogger("repowise.mcp.symbol")
@@ -49,7 +50,8 @@ def _resolve_omission_ref(
     for alias, root in other_roots:
         candidates.append((alias, default_store_path(root)))
     home_store = default_store_path(Path.home())
-    if home_store not in {path for _alias, path in candidates}:
+    # The user-level store holds output of every repo on this machine.
+    if _state.caller_visibility() is None and home_store not in {p for _alias, p in candidates}:
         candidates.append((None, home_store))
 
     record: dict | None = None

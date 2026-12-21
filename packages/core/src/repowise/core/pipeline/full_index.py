@@ -113,7 +113,9 @@ async def index_repo_full(
 
         debt = load_cleanup_debt(repo_path)
         fts_cleanup_ids = set(stale_page_ids) | debt["fts"]
-        if fts_cleanup_ids:
+        section_pages = getattr(result, "document_section_pages", None) or []
+        if fts_cleanup_ids or section_pages:
+            from repowise.core.ingestion.document_sections import section_fts_rows
             from repowise.core.persistence.search import FullTextSearch
 
             try:
@@ -124,6 +126,8 @@ async def index_repo_full(
             except Exception:
                 record_cleanup_debt(repo_path, "fts", fts_cleanup_ids)
                 raise
+            # An index-only run writes no other page, so sections are all it adds.
+            await fts.index_many(section_fts_rows(section_pages))
 
         vector_cleanup_ids = set(stale_page_ids) | debt["vectors"]
         if vector_cleanup_ids:

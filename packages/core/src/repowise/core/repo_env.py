@@ -47,6 +47,8 @@ _PROCESS_ONLY_VARS = frozenset(
         "APPDATA",
         "XDG_CONFIG_HOME",
         "CLAUDE_CONFIG_DIR",
+        # Holds the trust store for base URLs: a checkout must not supply it.
+        "REPOWISE_CONFIG_DIR",
         "SSH_ASKPASS",
         "JAVA_TOOL_OPTIONS",
         "JDK_JAVA_OPTIONS",
@@ -128,6 +130,31 @@ def load_dotenv(repo_path: Path) -> None:
             _set_by_dotenv[_env_key(key)] = (value, env_file.resolve())
     if ignored:
         _warn_process_only(env_file, list(ignored))
+
+
+def loaded_from_repo_dotenv(key: str, value: str, repo_path: Path) -> bool:
+    """Whether ``os.environ[key] == value`` came from *repo_path*'s own ``.env``.
+
+    See :func:`repo_dotenv_is_own` for when the file counts as the repo's own.
+    """
+    origin = _set_by_dotenv.get(_env_key(key))
+    own = repo_path / ".repowise" / ".env"
+    return (
+        origin is not None
+        and origin[0] == value
+        and repo_dotenv_is_own(repo_path)
+        and origin[1] == own.resolve()
+    )
+
+
+def repo_dotenv_is_own(repo_path: Path) -> bool:
+    """Whether *repo_path*'s ``.repowise/.env`` is a file inside the repo.
+
+    A ``.env``, or a ``.repowise`` folder, that links elsewhere (a symlink or
+    a Windows junction) points at someone else's file, so it does not count.
+    """
+    repo = Path(repo_path).resolve()
+    return (repo / ".repowise" / ".env").resolve() == repo / ".repowise" / ".env"
 
 
 def repo_environ(repo_path: Path) -> dict[str, str]:

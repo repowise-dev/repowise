@@ -179,6 +179,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
     "get_answer": ResponseBudgetContract(
         "blocks",
         (
+            # First: pointers to definitions are worth less than the evidence.
+            "anchors",
             "episodes",
             "flow_path",
             "retrieval[]",
@@ -282,6 +284,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "target_context",
             "alignment",
             "answer_basis",
+            # Once a session: shedding it would spend the offer unseen.
+            "seed",
         ),
     ),
     "get_overview": ResponseBudgetContract(
@@ -805,9 +809,16 @@ async def resolve_response_budget_repo_root(
             from repowise.server.mcp_server import _state
 
             return getattr(_state, "_workspace_root", None) or _state.served_path()
+        from repowise.server.mcp_server import _checkout
         from repowise.server.mcp_server._helpers import _resolve_repo_context
 
-        return (await _resolve_repo_context(repo)).path
+        # Its own call slot: this lookup must not stamp served_checkout or the
+        # default-repo note on a response the tool may answer about another repo.
+        token = _checkout.open_call()
+        try:
+            return (await _resolve_repo_context(repo)).path
+        finally:
+            _checkout.close_call(token)
     except Exception:
         from repowise.server.mcp_server import _state
 

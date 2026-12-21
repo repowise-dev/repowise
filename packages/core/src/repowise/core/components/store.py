@@ -14,6 +14,7 @@ from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
     ResolvedComponents,
+    derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
     derive_from_services,
@@ -94,7 +95,10 @@ async def load_repo_components(
     rows = [r for r in rows if not (is_excluded and is_excluded(r[0]))]
     files = [r[0] for r in rows]
 
-    derived = derive_from_services(services)
+    repo_name = Path(repo_root).resolve().name
+    derived = derive_from_services(services) or await _build_unit_components(
+        session, repository_id, files, repo_name
+    )
     if not derived:
         modules = (
             await session.execute(
@@ -108,11 +112,23 @@ async def load_repo_components(
         derived = derive_from_modules((m[0], m[1]) for m in modules) or derive_from_directories(
             files
         )
-        derived = repo_wide_when_flat(derived, files, Path(repo_root).resolve().name)
+        derived = repo_wide_when_flat(derived, files, repo_name)
     return RepoComponents(
         catalog=catalog,
         resolved=resolve_components(catalog.components, derived, files),
         test_files={r[0] for r in rows if r[1]},
+    )
+
+
+async def _build_unit_components(
+    session: Any, repository_id: str, files: list[str], repo_name: str
+) -> list[Component]:
+    """Components for the repo's stored build units (:func:`derive_from_build_units`)."""
+    from repowise.core.persistence.crud.build_units import load_build_units
+
+    index = await load_build_units(session, repository_id)
+    return derive_from_build_units(
+        ((u.name, u.root) for u in index.units.values()), files, repo_name
     )
 
 

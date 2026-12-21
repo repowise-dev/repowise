@@ -41,7 +41,7 @@ from repowise.core.providers.embedding.registry import install_spec
 from repowise.core.registry.instructions import server_instructions
 from repowise.core.repo_config import has_repo_index, is_user_config_dir
 from repowise.server import __version__
-from repowise.server.mcp_server import _code_drift, _state
+from repowise.server.mcp_server import _caller_repo, _code_drift, _state
 from repowise.server.mcp_server._checkout import close_own_index_contexts
 from repowise.server.mcp_server._transport import (
     CLIENT_CLOSED,
@@ -123,6 +123,10 @@ _EMBEDDER_REMEDIATION: dict[str, str] = {
         "runs from"
     ),
     "openrouter": "set OPENROUTER_API_KEY in the MCP server's environment (and `pip install openai`)",
+    "litellm": (
+        "set LITELLM_EMBEDDING_MODEL and the cloud's credentials (AWS_*, AZURE_API_*) in the "
+        f"MCP server's environment (and `pip install {install_spec('litellm')}`)"
+    ),
 }
 
 
@@ -773,6 +777,27 @@ class _RepowiseMCP(FastMCP):
 
         return gate(super().sse_app(mount_path), self.settings.sse_path)
 
+    async def run_sse_async(self, mount_path: str | None = None) -> None:  # type: ignore[override]
+        await self._serve_http(self.sse_app(mount_path))
+
+    async def run_streamable_http_async(self) -> None:  # type: ignore[override]
+        await self._serve_http(self.streamable_http_app())
+
+    async def _serve_http(self, app: Any) -> None:
+        """The SDK's uvicorn run, with proxy headers off: the keyless gate
+        decides from the socket peer (``deps.client_is_local``), and uvicorn's
+        default rewrites a loopback peer from ``X-Forwarded-For``."""
+        import uvicorn
+
+        config = uvicorn.Config(
+            app,
+            host=self.settings.host,
+            port=self.settings.port,
+            log_level=self.settings.log_level.lower(),
+            proxy_headers=False,
+        )
+        await uvicorn.Server(config).serve()
+
     def _request_principal(self) -> Any:
         try:
             request = self._mcp_server.request_context.request
@@ -816,6 +841,7 @@ class _RepowiseMCP(FastMCP):
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
         from repowise.server.mcp_server import _argument_shapes, _warmup
+        from repowise.server.mcp_server._enrichment import reload_if_changed
 
         _warmup.call_started()
         tool = self._tool_manager.get_tool(name)
@@ -825,19 +851,47 @@ class _RepowiseMCP(FastMCP):
             )
         else:
             _argument_shapes.clear()  # no earlier call's unknown keys on this one
+        # Before the access check, which reads the members the data names.
+        await reload_if_changed(_state._cross_repo_enricher, _state._registry)
         principal = self._request_principal()
+        if principal is not None and _state._registry is not None:
+            # Repo checks read ids synchronously; a shared store's are read
+            # here. Unreadable, an id stays unknown and its check refuses.
+            try:
+                await _state._registry.ensure_repo_ids()
+            except (OSError, OperationalError):
+                _log.warning("repowise MCP: could not read repository ids", exc_info=True)
+        binding = None
+        if "repo" in arguments and not arguments["repo"]:
+            # An empty repo is a call without one, here as in the auth check.
+            arguments = {k: v for k, v in arguments.items() if k != "repo"}
+        if _state._registry is not None:
+            with contextlib.suppress(LookupError):  # no request in flight
+                binding = await _caller_repo.caller_binding(
+                    self._mcp_server.request_context, _state._registry, _readable(principal)
+                )
+            if arguments.get("repo") and binding is not None:
+                # A named repo (or "all") answers itself and is auth-checked itself:
+                # the binding only says which repo is this session's default
+                # (default_repo, is_default), with no worktree and no note.
+                binding = _caller_repo.Binding(binding.alias)
+        # Bound before the auth check, so a repo-less call is checked against the repo it reads.
+        tokens = _caller_repo.bind(binding)
+        try:
+            return await self._authorized_call(principal, name, arguments, tool)
+        finally:
+            _caller_repo.unbind(tokens)
+            _argument_shapes.clear()
+
+    async def _authorized_call(
+        self, principal: Any, name: str, arguments: dict[str, Any], tool: Any
+    ):
+        from repowise.server.mcp_server import _argument_shapes
+
         if principal is not None:
             from mcp.server.fastmcp.exceptions import ToolError
 
             from repowise.server.mcp_server._http_auth import call_denial
-
-            if _state._registry is not None:
-                # Repo checks read ids synchronously; a shared store's are read
-                # here. Unreadable, an id stays unknown and its check refuses.
-                try:
-                    await _state._registry.ensure_repo_ids()
-                except (OSError, OperationalError):
-                    _log.warning("repowise MCP: could not read repository ids", exc_info=True)
 
             denial = call_denial(principal, name, arguments)
             if denial is not None:
@@ -859,13 +913,29 @@ class _RepowiseMCP(FastMCP):
             return await super().call_tool(name, arguments)
         finally:
             current_principal.reset(reset)
-            _argument_shapes.clear()
+
+
+def _readable(principal: Any) -> Callable[[str], bool] | None:
+    """Whether a repo-checked *principal* may read an alias, else None (no check).
+
+    The caller's binding applies it whatever the tool, so even list_repos, which
+    skips the repo check, cannot tell which repos a refused ?repo= or root names.
+    """
+    from repowise.server.auth import authorize_repo, checks_repo_access
+
+    if principal is None or not checks_repo_access(principal):
+        return None
+    registry = _state._registry
+    return lambda alias: authorize_repo(principal, (registry.repo_id(alias), alias))
 
 
 mcp = _RepowiseMCP(
     "repowise",
     instructions=server_instructions(None),
     lifespan=_lifespan,
+)
+mcp._mcp_server.notification_handlers[mcp_types.RootsListChangedNotification] = (
+    _caller_repo.roots_changed
 )
 
 #: The instructions one session's client reads, by its agent slug. Set with
@@ -1245,8 +1315,8 @@ def _warn_on_open_bind(transport: str, host: str) -> None:
     if host in ("0.0.0.0", "::") and not os.environ.get("REPOWISE_API_KEY"):
         _log.warning(
             "SECURITY WARNING: MCP server (%s) is binding to %s without "
-            "REPOWISE_API_KEY. All tools are unauthenticated and "
-            "network-accessible. Set REPOWISE_API_KEY or bind to 127.0.0.1.",
+            "REPOWISE_API_KEY: requests from other machines will be refused. "
+            "Set REPOWISE_API_KEY to allow them, or bind to 127.0.0.1.",
             transport,
             host,
         )

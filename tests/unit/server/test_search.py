@@ -79,3 +79,37 @@ async def test_fulltext_search(client: AsyncClient, app) -> None:
 async def test_search_requires_query(client: AsyncClient) -> None:
     resp = await client.get("/api/search", params={"query": ""})
     assert resp.status_code == 422  # Validation error: min_length=1
+
+
+@pytest.mark.asyncio
+async def test_fulltext_search_returns_document_section_rows(client: AsyncClient, app) -> None:
+    """A document section comes back with its heading trail as the title."""
+    repo = await create_test_repo(client)
+    async with get_session(app.state.session_factory) as session:
+        await crud.upsert_page(
+            session,
+            page_id="document_section:docs/billing.md#refunds",
+            repository_id=repo["id"],
+            page_type="document_section",
+            title="Billing > Refunds",
+            content="Refunds are issued to the original card within ten business days.",
+            target_path="docs/billing.md",
+            source_hash="abc123",
+            model_name="markdown",
+            provider_name="template",
+        )
+    await app.state.fts.index(
+        "document_section:docs/billing.md#refunds",
+        "Billing > Refunds",
+        "Refunds are issued to the original card within ten business days.",
+        summary="Refunds are issued to the original card.",
+        target_path="docs/billing.md",
+    )
+
+    resp = await client.get("/api/search", params={"query": "refunds", "search_type": "fulltext"})
+    assert resp.status_code == 200
+    rows = [r for r in resp.json() if r["page_id"] == "document_section:docs/billing.md#refunds"]
+    assert len(rows) == 1
+    assert rows[0]["title"] == "Billing > Refunds"
+    assert rows[0]["page_type"] == "document_section"
+    assert rows[0]["target_path"] == "docs/billing.md"

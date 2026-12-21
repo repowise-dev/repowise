@@ -89,10 +89,12 @@ async def load_baseline(
     session: Any, repository_id: str, repo_root: Path | None
 ) -> FirstLookReport | None:
     """The stored report: the checkout's file, else the index row."""
+    from .context import repository_scope
     from .store import load_report, read_report_file
 
-    stored = read_report_file(repo_root) if repo_root is not None else None
-    return stored or await load_report(session, repository_id)
+    name = await repository_scope(session, repository_id, repo_root)
+    stored = read_report_file(repo_root, name) if repo_root is not None else None
+    return stored or await load_report(session, repository_id, repository=name)
 
 
 def _with_items(current: FirstLookReport, carried: list[Item]) -> FirstLookReport:
@@ -214,6 +216,33 @@ def _finish(
     return dataclasses.replace(report, stamp=stamp, prose=_prose(report, baseline))
 
 
+# Sections that list findings in every origin (``sections/security.py``,
+# ``sections/docs.py``); the rest list production code only.
+_EVERY_ORIGIN = frozenset({"security", "docs"})
+
+
+async def _left_production(session: Any, repository_id: str, items: list[Item]) -> set[str]:
+    """Ids of *items* the baseline listed for production files of which the index
+    now reads one as another origin (a copied library, a test). Their sections
+    list production code only, so such an item is left out, neither carried nor
+    resolved."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.code_origin import origins_of
+
+    from .context import PRODUCTION
+
+    listed = [
+        i
+        for i in items
+        if i.origin == PRODUCTION and i.locations and i.section not in _EVERY_ORIGIN
+    ]
+    if not listed:
+        return set()
+    paths = list({loc.path for i in listed for loc in i.locations})
+    origins = origins_of(paths, await stored_origins(session, repository_id, paths))
+    return {i.id for i in listed if any(origins[loc.path] != PRODUCTION for loc in i.locations)}
+
+
 async def build_living(
     session: Any,
     repository_id: str,
@@ -245,6 +274,8 @@ async def build_living(
     # A section the host never stored has no items now; its baseline items are left out.
     skipped = unavailable or {}
     dropped = [i for i in baseline.items() if i.id not in now_ids and i.section not in skipped]
+    left = await _left_production(session, repository_id, dropped)
+    dropped = [i for i in dropped if i.id not in left]
     # A section the index cannot read now keeps the baseline's items as they were.
     statuses = await item_statuses(
         session,

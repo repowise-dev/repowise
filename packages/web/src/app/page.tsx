@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
+import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { LayoutGrid } from "lucide-react";
 import type { RepoSummaryRow } from "@repowise-dev/types/repos";
 import { PageShell } from "@repowise-dev/ui/shared";
@@ -12,6 +13,8 @@ import { OverviewSection, RepoRows, type RepoRow } from "@repowise-dev/ui/overvi
 // server page for a component that has no state.
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
+import { orderRepositories } from "@/lib/repo-order";
+import { getRepoOrder } from "@/lib/repo-order.server";
 import { getReposSummary } from "@/lib/api/repos";
 import { listJobs } from "@/lib/api/jobs";
 import { getWorkspace } from "@/lib/api/workspace";
@@ -53,6 +56,7 @@ const JOB_WINDOW = 10;
 export default async function DashboardPage() {
   const t = await getTranslations("dashboard");
   const ta = await getTranslations("attention");
+  const ts = await getTranslations("shell");
   // One wave. The shape this replaces fetched the repo list, then a stats call
   // per repo, then a git-summary call per repo, in two sequential rounds.
   const [summary, jobs, ws] = await Promise.allSettled([
@@ -61,13 +65,23 @@ export default async function DashboardPage() {
     getWorkspace({ cache: "no-store" }),
   ]);
 
-  const repos = summary.status === "fulfilled" ? summary.value.repos : [];
   const jobList = jobs.status === "fulfilled" ? jobs.value : [];
   const workspace = ws.status === "fulfilled" ? ws.value : null;
 
   if (workspace?.is_workspace) redirect("/workspace");
-  if (repos.length === 1) redirect(`/repos/${repos[0].id}/overview`);
 
+  // Keep a failed API call distinct from an empty account so an unreachable
+  // backend does not render the first-run "add your first repo" invitation.
+  if (summary.status === "rejected") {
+    return (
+      <PageShell title={t("title")} icon={<LayoutGrid />} description={t("description")}>
+        <ApiError title={ts("cantReachApiTitle")} message={ts("cantReachApiBody")} />
+      </PageShell>
+    );
+  }
+
+  const repos = summary.value.repos;
+  if (repos.length === 1) redirect(`/repos/${repos[0].id}/overview`);
   if (repos.length === 0) {
     return (
       <PageShell
@@ -171,7 +185,12 @@ export default async function DashboardPage() {
         description={t("repositoriesDescription")}
       >
         <RepoRows
-          repos={repos.slice().sort(byAttention).map(toRow)}
+          repos={orderRepositories(
+            repos.slice().sort(byAttention).map(toRow),
+            await getRepoOrder(),
+            (repo) => repo.name,
+            await getLocale(),
+          )}
           LinkComponent={Link}
           actionsFor={(repo) => <DeleteRepoButton repoId={repo.id} repoName={repo.name} />}
         />

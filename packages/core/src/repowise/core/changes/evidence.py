@@ -15,6 +15,15 @@ cannot reach different verdicts from the same facts. Gathering those facts is
 Detail rows a policy reads have fixed keys (the local change policy in
 ``repowise.core.policy`` evaluates them):
 
+* ``structure``: one row per fact, keyed by ``kind``: ``file`` ``{status, path,
+  from}`` (``added``, ``removed`` or ``renamed``), ``dependency`` ``{change, name,
+  ecosystem, manifest, dev}``, ``link`` ``{from, to, from_component,
+  to_component}`` (an import between two components through a file the change
+  added), ``api`` ``{change, path, symbol, symbol_id, effect, reason, callers}``
+  (a public symbol removed, or its signature changed in a way not known to be
+  safe), and ``note`` ``{fact, reason}`` saying why a fact was not read or
+  where its list was cut short.
+  The value counts every row, so a capped list still reports the totals;
 * ``components_touched``: ``{name, source, owner, criticality, tags, files,
   bus_factor}``; ``owner`` is a team name or ``None``, ``bus_factor`` an int
   when measured, else ``None``; then one ``{outside: true, source, files}`` row
@@ -45,8 +54,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from repowise.core.analysis.change_review import ChangeReviewBundle
+    from repowise.core.changes.structure import StructureFacts
 
-#: Bumped when a field is renamed or removed or changes meaning; adding one does not.
+#: Bumped when a field is renamed or removed or changes meaning; adding one does
+#: not. A checklist kept before ``structure`` was added has no such item until a
+#: refresh; every reader takes a missing kind as not gathered.
 EVIDENCE_SCHEMA_VERSION = 1
 
 Status = Literal["ok", "attention", "unknown"]
@@ -54,6 +66,7 @@ Basis = Literal["measured", "inferred", "declared", "unresolved"]
 
 #: Every item a record carries, in this order.
 KINDS: tuple[str, ...] = (
+    "structure",
     "components_touched",
     "owners",
     "suggested_reviewers",
@@ -200,6 +213,8 @@ class EvidenceInputs:
     #: file_fix_rate_unknown: reason | None}`` for a merged change
     #: (:mod:`.outcomes`), or ``{as_of, days, unknown: reason}``.
     outcomes: Mapping[str, Any] | Unavailable | None = None
+    #: What the change did to the code's shape (:mod:`.structure`).
+    structure: StructureFacts | Unavailable | None = None
 
 
 def _now() -> str:
@@ -233,6 +248,7 @@ def build_change_evidence(
     paths = [e.path for e in bundle.manifest]
     code = list(inputs.code_paths) if inputs.code_paths is not None else paths
     items = [
+        _structure(inputs),
         _components(inputs),
         _owners(inputs, code),
         _reviewers(inputs),
@@ -255,6 +271,68 @@ def build_change_evidence(
 
 
 # -- items -------------------------------------------------------------------
+
+
+def _structure(inputs: EvidenceInputs) -> EvidenceItem:
+    from repowise.core.changes.structure import MAX_ROWS
+
+    kind, label = "structure", "Shape of the change"
+    source = "git, dependency manifests, graph, signature diff"
+    if reason := _missing(inputs.structure):
+        return _unknown(kind, label, reason, source)
+    facts: StructureFacts = inputs.structure  # type: ignore[assignment]
+    details: list[dict[str, Any]] = []
+    for rows in (facts.files, facts.dependencies or [], facts.links or [], facts.api or []):
+        details += rows[:MAX_ROWS]
+    return EvidenceItem(
+        kind,
+        label,
+        # Only what may break for someone asks for a look; the rest describes.
+        # Public API not compared, wholly or for some files, leaves it partly known.
+        "attention" if facts.api else ("unknown" if facts.api_reason else "ok"),
+        "measured",
+        _structure_value(facts),
+        details + _structure_notes(facts),
+        source,
+    )
+
+
+def _structure_value(facts: StructureFacts) -> dict[str, Any]:
+    """Counts over every row, so a capped list still reports the totals."""
+    deps = facts.dependencies
+    return {
+        "files": {s: sum(r["status"] == s for r in facts.files) for s in ("added", "removed", "renamed")},
+        "manifests": list(facts.manifests),
+        "dependencies": None
+        if deps is None
+        else {c: sum(r["change"] == c for r in deps) for c in ("added", "removed")},
+        "links": None if facts.links is None else len(facts.links),
+        "api": None if facts.api is None else len(facts.api),
+    }
+
+
+def _structure_notes(facts: StructureFacts) -> list[dict[str, Any]]:
+    """Why a fact was not read, and where a list was cut short."""
+    from repowise.core.changes.structure import MAX_MANIFESTS, MAX_ROWS
+
+    notes = [
+        ("dependencies", facts.dependencies_reason),
+        ("links", facts.links_reason),
+        ("api", facts.api_reason),
+    ]
+    if len(facts.manifests) > MAX_MANIFESTS:
+        notes.append(
+            ("dependencies", f"read the first {MAX_MANIFESTS} of {len(facts.manifests)} manifests")
+        )
+    for fact, rows in (
+        ("files", facts.files),
+        ("dependencies", facts.dependencies),
+        ("links", facts.links),
+        ("api", facts.api),
+    ):
+        if rows and len(rows) > MAX_ROWS:
+            notes.append((fact, f"listing the first {MAX_ROWS} of {len(rows)}"))
+    return [{"kind": "note", "fact": f, "reason": r} for f, r in notes if r]
 
 
 def _components(inputs: EvidenceInputs) -> EvidenceItem:
@@ -666,6 +744,20 @@ def _risk_line(kind: str, value: Any, rows: list[Mapping[str, Any]]) -> _Line:
     return "risk_score_before", {**params, **sample}
 
 
+def _structure_line(kind: str, value: Any, rows: list[Mapping[str, Any]]) -> _Line:
+    files, deps = value.get("files") or {}, value.get("dependencies") or {}
+    moved = {k: int(files.get(k) or 0) for k in ("added", "removed", "renamed")}
+    # A fact that could not be read counts 0 here: the line says nothing of it.
+    return kind, {
+        **moved,
+        "files": sum(moved.values()),
+        "deps": int(deps.get("added") or 0),
+        "deps_removed": int(deps.get("removed") or 0),
+        "links": int(value.get("links") or 0),
+        "api": int(value.get("api") or 0),
+    }
+
+
 def _outcomes_line(kind: str, value: Any, rows: list[Mapping[str, Any]]) -> _Line:
     params = {"reverts": value.get("reverts", 0), "references": value.get("fix_references", 0)}
     if value.get("files") is None:
@@ -676,6 +768,7 @@ def _outcomes_line(kind: str, value: Any, rows: list[Mapping[str, Any]]) -> _Lin
 
 #: Each kind's line from its value and rows; ``None`` reads as unknown.
 _LINES: dict[str, Any] = {
+    "structure": _structure_line,
     "components_touched": _components_line,
     "suggested_reviewers": _named_list,
     "owners": _owners_line,
@@ -745,6 +838,25 @@ def _contracts_text(key: str, p: Mapping[str, Any]) -> str:
     return f"{touched}; {broke}"
 
 
+def _structure_text(key: str, p: Mapping[str, Any]) -> str:
+    moved = [f"{p[k]} {k}" for k in ("added", "removed", "renamed") if p.get(k)]
+    total = sum(p.get(k) or 0 for k in ("added", "removed", "renamed"))
+    parts = [
+        f"{'File' if total == 1 else 'Files'}: {', '.join(moved)}"
+        if moved
+        else "No file added, removed or renamed"
+    ]
+    if p.get("deps"):
+        parts.append(_n(p["deps"], "new dependency", "new dependencies"))
+    if p.get("deps_removed"):
+        parts.append(_n(p["deps_removed"], "dependency", "dependencies") + " dropped")
+    if p.get("links"):
+        parts.append(_n(p["links"], "new link") + " between components")
+    if p.get("api"):
+        parts.append(_n(p["api"], "public API change") + " that may break callers")
+    return "; ".join(parts)
+
+
 def _health_text(key: str, p: Mapping[str, Any]) -> str:
     text = f"Findings: {p['introduced']} introduced, {p['worsened']} worsened, {p['resolved']} resolved"
     return text + (" (partial comparison)" if key == "health_delta_partial" else "")
@@ -765,6 +877,7 @@ def _outcomes_text(key: str, p: Mapping[str, Any]) -> str:
 #: Each line key in plain English, the CLI's wording of the web's catalog.
 _TEXT: dict[str, Any] = {
     "unknown": lambda k, p: f"Not known: {p['reason']}" if p["reason"] else "Not known",
+    "structure": _structure_text,
     "components_touched": lambda k, p: f"{_n(p['count'], 'component')}: {_listed(p)}",
     "components_outside": lambda k, p: f"Outside every component ({_n(p['files'], 'changed file')})",
     "suggested_reviewers": lambda k, p: _listed(p),

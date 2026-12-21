@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands.events_cmd import events_command
@@ -86,6 +87,18 @@ def test_no_events_says_whether_runs_could_be_compared(tmp_path):
     assert got.exit_code == 0, got.output
     # No snapshot is stored, so no events is not a quiet history.
     assert "No events yet: 0 component snapshot(s) stored" in got.output
+
+
+@pytest.mark.parametrize(
+    "since",
+    ["1000000000d", "100000000h", "9" * 5000 + "d"],
+    ids=["timedelta-overflow", "date-underflow", "integer-conversion-limit"],
+)
+def test_since_outside_datetime_range_is_a_usage_error(tmp_path, since):
+    result = CliRunner().invoke(events_command, ["--path", str(tmp_path), "--since", since])
+
+    assert result.exit_code == 2
+    assert "Invalid value for --since" in result.output
 
 
 def test_a_workspace_root_reads_one_named_repo(tmp_path, monkeypatch):

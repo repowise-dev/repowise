@@ -24,6 +24,7 @@ import structlog
 
 from repowise.core.fs_walk import glob_via
 from repowise.core.ingestion.source_text import decode_source
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -157,6 +158,28 @@ _JAVA_LANG_TYPES = frozenset({
     "Override", "Deprecated", "SuppressWarnings", "FunctionalInterface", "SafeVarargs",
 })
 
+# Every public top-level type of ``java.lang`` from Java 8 to 21, which a Java
+# file names without an import. ``_JAVA_LANG_TYPES`` above is the subset the
+# graph's same-package pass skips; widening that one would move edges.
+JAVA_LANG_IMPLICIT_TYPES = _JAVA_LANG_TYPES | frozenset({
+    "Appendable", "CharSequence", "Readable", "ClassLoader", "ClassValue", "Compiler",
+    "InheritableThreadLocal", "Module", "ModuleLayer", "Package", "ProcessHandle",
+    "RuntimePermission", "SecurityManager", "StackTraceElement", "StackWalker",
+    "StrictMath", "ThreadGroup", "ThreadLocal",
+    "ArrayIndexOutOfBoundsException", "ArrayStoreException",
+    "EnumConstantNotPresentException", "IllegalAccessException", "IllegalCallerException",
+    "IllegalMonitorStateException", "IllegalThreadStateException", "InstantiationException",
+    "LayerInstantiationException", "MatchException", "NegativeArraySizeException",
+    "NoSuchFieldException", "NoSuchMethodException", "NumberFormatException",
+    "ReflectiveOperationException", "TypeNotPresentException", "WrongThreadException",
+    "AbstractMethodError", "AssertionError", "BootstrapMethodError", "ClassCircularityError",
+    "ClassFormatError", "ExceptionInInitializerError", "IllegalAccessError",
+    "IncompatibleClassChangeError", "InstantiationError", "InternalError", "LinkageError",
+    "NoClassDefFoundError", "NoSuchFieldError", "NoSuchMethodError", "OutOfMemoryError",
+    "StackOverflowError", "ThreadDeath", "UnknownError", "UnsatisfiedLinkError",
+    "UnsupportedClassVersionError", "VerifyError", "VirtualMachineError",
+})
+
 
 @dataclass(frozen=True)
 class JvmPackage:
@@ -227,6 +250,13 @@ class JvmWorkspaceIndex:
             if files:
                 return files
         return ()
+
+    def type_id_in_package(self, package: str, *path: str) -> str:
+        """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
+        unless one file declares its top-level type. Ceiling: a type or a ``package``
+        line in a comment or a text block reads as a declaration."""
+        files = self.files_for_fqn(f"{package}.{path[0]}")
+        return make_symbol_id(files[0], *path) if len(files) == 1 else ""
 
     def file_in_package_by_stem(self, pkg_fqn: str, name: str) -> str | None:
         """Match a simple name against the files of one package only.
