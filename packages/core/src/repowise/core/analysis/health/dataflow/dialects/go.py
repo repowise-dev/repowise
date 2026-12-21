@@ -45,6 +45,9 @@ _SHORT_VAR = "short_var_declaration"
 _VAR_DECL_KINDS = frozenset({"var_declaration", "const_declaration"})
 # A grouped ``var ( ... )`` holds its specs in a list; a grouped ``const`` does not.
 _VAR_SPEC_LIST = "var_spec_list"
+_TYPE_DECL = "type_declaration"
+_TYPE_SPEC_KINDS = frozenset({"type_spec", "type_alias"})
+_TYPE_IDENT = "type_identifier"
 _INC_DEC_KINDS = frozenset({"inc_statement", "dec_statement"})
 _EXPRESSION_LIST = "expression_list"
 _RANGE_CLAUSE = "range_clause"
@@ -179,6 +182,15 @@ class GoDefUseDialect(BaseDefUseDialect):
                 for one in grouped:
                     self._var_spec(one, defs, uses)
             return
+        if t == _TYPE_DECL:  # ``type T struct { ... }`` / ``type T = U``
+            for spec in node.named_children:
+                if spec.type not in _TYPE_SPEC_KINDS:
+                    continue
+                name = spec.child_by_field_name("name")
+                if name is not None and name.type == _TYPE_IDENT and name.text != b"_":
+                    defs.append(replace(self._occ(name), imports=True))
+                self._process(spec.child_by_field_name("type"), defs, uses)
+            return
         if t in _INC_DEC_KINDS:  # ``x++`` / ``x--`` -- read-modify-write
             for child in node.named_children:
                 self._targets(child, defs, uses)
@@ -205,7 +217,7 @@ class GoDefUseDialect(BaseDefUseDialect):
         if t in self.member_access_kinds:
             self.collect_reads(node, uses)  # receiver is a read; field name is not
             return
-        if t in self.identifier_kinds:
+        if t in self.identifier_kinds or t == _TYPE_IDENT:
             uses.append(self._occ(node))
             return
         if self._is_scope_boundary(node):
@@ -238,6 +250,7 @@ class GoDefUseDialect(BaseDefUseDialect):
             if child.type in self.identifier_kinds and child.text != b"_":
                 defs.append(self._occ(child))
         self._declare(defs, start, spec)
+        self._process(spec.child_by_field_name("type"), defs, uses)
         self._process(spec.child_by_field_name("value"), defs, uses)
 
     # -- write-target extraction ----------------------------------------------
