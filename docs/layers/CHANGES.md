@@ -142,7 +142,12 @@ code's shape, with no model involved:
 - Files it added, removed or renamed.
 - Dependencies it declared or dropped, per manifest. Each touched dependency manifest
   (`pyproject.toml`, `package.json`, `go.mod`, `pom.xml`, `Cargo.toml` and the
-  rest the index reads) is parsed at both sides of the change.
+  rest the index reads) is parsed at both sides of the change. A dependency on
+  one of the repository's own packages counts too (a workspace member a
+  manifest now requires is still something to install); only a package
+  naming itself, as in its own extras, does not. The forms that are the
+  repository's own code by construction (npm `workspace:`, Cargo and Gemfile
+  `path`) are never read as dependencies.
 - New links between components: import edges in the indexed graph through a
   file the change added, between two components, both ends production code.
   An edge into the new file counts only when its importer is part of the same
@@ -169,11 +174,13 @@ Only a public API change makes the item ask for attention; the rest describes.
 When the API could not be compared (no index, more than 200 production code
 files, or a file that could not be read or parses on one side only), the item
 reads unknown and says why. A dependency manifest that could not be read, or a
-JSON or TOML one that does not parse, leaves the dependencies unknown. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
+JSON or TOML one that does not parse, leaves the dependencies unknown, and so
+do more than 20 touched manifests (reading only some would say the rest
+changed nothing). A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
 [change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
 
 Every fact is read from the change's own files: up to 200 production code files
-and 20 manifests per side. A list longer than 50 rows says where it was cut. On
+and 20 manifests per change. A list longer than 50 rows says where it was cut. On
 the five repositories it was validated on (Python, Go, JavaScript, Java and
 this one), the facts took a median of 0.2 to 0.9 seconds per change, on top of
 the checklist's own build.
@@ -218,8 +225,9 @@ components, so one huge change cannot drown the rest:
 
 - production lines changed in it (files whose code origin is production; tests,
   docs, examples and generated files never count);
-- what changed in its shape: production files added, new links to other
-  components, dependencies declared or dropped;
+- what changed in its shape: production files added, links between
+  components with an added file at either end (each end counts),
+  dependencies declared or dropped;
 - public API removed or changed in a breaking way, counting `measured` rows
   only (an `uncertain` one never lifts a component);
 - changes whose summary says something a user would notice, when summaries
@@ -271,9 +279,12 @@ merge time).
   when it has one. The shape's counts are over those changes only
   (`shape.read` of them), and every surface says so: "In the 34 of 243 changes
   read for structure: ...". Dependencies count as added or removed (a version
-  change is not counted), and a fact a read change could not measure (a
-  manifest that did not parse, links with no index) reads "not measured", never
-  zero (`shape.dependencies_unread`, `shape.links_unread`). A change whose structure cannot be read is counted in
+  change is not counted, nor a reference to a folder in the repository by path or workspace, such as npm `workspace:` or a Cargo `path`), and a fact a read change could not measure (a
+  manifest that did not parse, more than 20 manifests, links with no index)
+  reads "not measured", never zero (`shape.dependencies_unread`,
+  `shape.links_unread`). Links are the current connections between
+  components that involve an added file, at either end: an edited file that
+  now imports a new one counts. Each link row's `component` is its importer's. A change whose structure cannot be read is counted in
   `coverage.structure_failed` and its facts are unknown. `coverage.api_checked`
   of `coverage.api_eligible` says how many production changes had their
   interfaces compared; when they differ, "nothing might break" means nothing

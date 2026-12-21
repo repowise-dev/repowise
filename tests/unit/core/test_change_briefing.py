@@ -90,6 +90,22 @@ def test_prose_is_held_to_its_rules():
     )
     assert "—" not in text
     assert "[pr-7]" in text and "[pr-99]" not in text
+    # A line of the material cited as if it were a change is no reference.
+    numbers = br.hold_prose(
+        "## The short version\n- 243 changes across 15 components. [Numbers line]\n\n"
+        "## What is different now\n- a b c [Numbers: 243 changes] [pr-7]\n"
+        "- See [Window](https://example.com/w), `list[numbers]`, `items[numbers: n]` and the [measured] value"
+        " [Structural facts (measured)]",
+        {"pr-7"},
+    )
+    assert "[Numbers line]" not in numbers and "[Numbers:" not in numbers
+    assert "[Structural facts" not in numbers
+    assert "- 243 changes across 15 components.\n" in numbers and "a b c [pr-7]" in numbers
+    # A link's text, code and an ordinary word in brackets are no material label.
+    assert (
+        "[Window](https://example.com/w), `list[numbers]`, `items[numbers: n]` and the [measured] value"
+        in numbers
+    )
     # A briefing always says what might break, even when the model left it out.
     assert br.NOTHING_BREAKS in _section(text, br.MIGHT_BREAK)
     # Left out by the model while measured facts exist: the facts are listed, never "nothing".
@@ -148,7 +164,10 @@ def test_the_measured_sections_are_never_the_models():
         assert held.index(br.SHAPE) < held.index(br.MIGHT_BREAK) < held.index("## Keep in mind")
         # Scoped to the changes read for structure, never a window total.
         assert "In the 2 of 9 changes read for structure: 2 new production files" in held
-        assert "no dependency added or removed (version changes are not counted)" in held
+        assert (
+            "no dependency added or removed (version changes and references to folders in this repository are not counted)"
+            in held
+        )
         body = _section(held, br.MIGHT_BREAK)
         # Two removals in one change: both kept, the possible one said as not confirmed.
         assert "[pr-8]" in body and "not confirmed" in body
@@ -217,7 +236,7 @@ def test_the_shape_line_says_unmeasured_never_none():
     line = br.shape_line({**shape, "dependencies_unread": 3, "links_unread": 3}, 10)
     assert (
         "dependencies not measured" in line
-        and "connections of the files added not measured" in line
+        and "connections involving the files added not measured" in line
     )
     assert "0 dependenc" not in line and "no dependency" not in line
     line = br.shape_line({**shape, "dependencies_unread": 1}, 3)
@@ -230,7 +249,7 @@ def test_the_shape_line_says_unmeasured_never_none():
     # Nothing found: still scoped, and version bumps still said as not counted.
     assert br.shape_line({"files": {}, "read": 2}, 5) == (
         "No structural change measured in the 2 of 5 changes read for structure"
-        " (dependency version changes are not counted)."
+        " (dependency version changes and references to folders in this repository are not counted)."
     )
 
 
@@ -556,6 +575,62 @@ async def test_prose_under_an_older_prompt_is_dropped_when_a_new_one_is_kept(see
     async with get_session(factory) as session:
         versions = (await session.scalars(select(ChangeBriefing.prompt_version))).all()
     assert versions == [br.PROMPT_VERSION]
+
+
+def test_a_link_lands_in_its_importers_component_and_is_said_as_either_direction():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, Shape, WindowFacts
+
+    when = datetime(2026, 3, 10, tzinfo=UTC)
+    links = [
+        # An edited file of the CLI importing a file the change added to core.
+        {
+            "kind": "link",
+            "from": "cli/cmd.py",
+            "to": "core/new.py",
+            "from_component": "cli",
+            "to_component": "core",
+        },
+        # The added file importing another component; its importer left the catalog.
+        {
+            "kind": "link",
+            "from": "core/new.py",
+            "to": "web/api.py",
+            "from_component": "core-old",
+            "to_component": "web",
+        },
+    ]
+    dep = {
+        "kind": "dependency",
+        "change": "added",
+        "name": "app-grammars",
+        "ecosystem": "pypi",
+        "manifest": "pyproject.toml",
+        "dev": False,
+    }
+    shape = Shape(
+        files=[{"kind": "file", "status": "added", "path": "core/new.py"}],
+        dependencies=[dep],
+        links=links,
+        api=[],
+    )
+    changes = [ChangeFacts("pr-1", "t", when, {"core": 40}, shape=shape)]
+    component_of = {"cli/cmd.py": "cli", "web/api.py": "web"}
+    facts = WindowFacts(
+        [SimpleNamespace(change_id="pr-1")], changes, component_of, {}, {}, Coverage(1, 1, 0)
+    )
+    shaped = br._shape(facts)
+    # Never "(outside components)" for a link whose ends are placed.
+    assert [r["component"] for r in shaped["links"]] == ["cli", "core-old"]
+    line = br.shape_line(shaped, 1)
+    assert "2 current connections between components that involve the files added" in line
+    assert "from the files added" not in line
+    assert (
+        "1 dependency added or removed (version changes and references to folders in this repository are not counted)"
+        in line
+    )
+    assert "1 current connection between components that involves" in br.shape_line(
+        {**shaped, "links_total": 1}, 1
+    )
 
 
 def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
