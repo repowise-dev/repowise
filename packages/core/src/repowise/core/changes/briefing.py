@@ -1060,7 +1060,11 @@ async def prose_from(provider: Any, built: WindowBriefing) -> str | None:
     call at a time: give concurrent calls their own).
 
     No model is called for a build whose structure is still pending (the
-    prose would say nothing breaks) or made under another prompt version."""
+    prose would say nothing breaks) or made under another prompt version.
+    Whether to spend at all is the caller's gate, not this function's: the
+    request path checks the repo's setting, a running index or summary run and
+    a failed call's wait (:func:`_may_write`) first; a caller without the
+    checkout those read applies its own."""
     if (
         built.briefing["coverage"].get("structure_pending")
         or built.prompt_version != PROMPT_VERSION
