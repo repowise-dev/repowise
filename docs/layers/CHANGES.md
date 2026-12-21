@@ -146,15 +146,25 @@ code's shape, with no model involved:
   change. Imports a change added to a file it only edited are not read.
 - Public API it removed, or whose signature it changed in a way not known to
   be safe for callers. Only production files count, by their `code_origin`;
-  a test, example or tooling file never does. A symbol that reappears under
-  the same qualified name in another of the change's files moved and is left
-  out. A changed signature names how many production callers outside the
-  change it has in the index.
+  a test, example or tooling file never does. Not a removal: a member a base
+  class still declares (at the change's head) with a signature every old call
+  fits, a property that became an attribute, a name an alias, import or
+  export still binds, and each member of a removed class (the class's own row
+  says it). Code no outside consumer could import has no public API: files
+  under a `package.json` marked `"private": true` and Go `internal/` packages
+  (a changed signature there with production callers outside the change still
+  shows). Each row says its `certainty`: `measured`, or `uncertain` for a
+  symbol that moved to another file (only the old import path breaks), a
+  signature whose effect is unknown, a framework-registered handler (a route
+  or a CLI command, whose contract is the route, not the Python signature)
+  and an inherited member with a narrower signature. A changed signature names
+  how many production callers outside the change it has in the index.
 
 Only a public API change makes the item ask for attention; the rest describes.
 When the API could not be compared (no index, more than 200 production code
-files, or a file that parses on one side only), the item reads unknown and says
-why. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
+files, or a file that could not be read or parses on one side only), the item
+reads unknown and says why. A dependency manifest that could not be read, or a
+JSON or TOML one that does not parse, leaves the dependencies unknown. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
 [change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
 
 Every fact is read from the change's own files: up to 200 production code files
@@ -205,7 +215,8 @@ components, so one huge change cannot drown the rest:
   docs, examples and generated files never count);
 - what changed in its shape: production files added, new links to other
   components, dependencies declared or dropped;
-- public API removed or changed in a way not known to be safe;
+- public API removed or changed in a breaking way, counting `measured` rows
+  only (an `uncertain` one never lifts a component);
 - changes whose summary says something a user would notice, when summaries
   exist.
 
