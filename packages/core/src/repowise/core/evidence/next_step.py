@@ -2120,6 +2120,8 @@ class _Ctx:
 
 
 def _pct(share: float) -> str:
+    if 0 < share < 0.01:
+        return "<1%"
     return f"{round(share * 100)}%"
 
 
