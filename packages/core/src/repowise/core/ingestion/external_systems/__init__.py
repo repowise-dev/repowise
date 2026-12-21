@@ -8,6 +8,8 @@ Each ecosystem-specific parser lives in its own submodule
 :mod:`.maven`, :mod:`.gradle`, :mod:`.vcpkg`, :mod:`.conan`, :mod:`.gem`,
 :mod:`.composer`, ...) and
 exposes ``filenames``, ``ecosystem``, and ``parse(manifest_path, repo_root)``.
+A parser that also takes versions from files that are not manifests names them
+in an optional ``version_inputs``.
 
 The extractor walks the repo (or accepts a pre-computed list of manifest
 paths from the traverser) and dispatches to the matching parser. Parsers
@@ -43,6 +45,7 @@ from .base import ExternalSystemRecord, ManifestParser
 __all__ = [
     "ExternalSystemRecord",
     "ManifestParser",
+    "affects_packages",
     "extract_external_systems",
     "is_manifest_path",
     "manifest_ecosystem",
@@ -57,6 +60,10 @@ _PARSERS: tuple[ModuleType, ...] = (
 _FILENAME_PARSERS: dict[str, ModuleType] = {
     fname: parser for parser in _PARSERS for fname in parser.filenames
 }
+
+_VERSION_INPUTS: frozenset[str] = frozenset(
+    fname for parser in _PARSERS for fname in getattr(parser, "version_inputs", ())
+)
 
 
 # Filename patterns that match by predicate (pypi requirements*.txt, nuget
@@ -85,11 +92,15 @@ def _parser_for(path: Path) -> ModuleType | None:
 def is_manifest_path(path: Path | str) -> bool:
     """True if ``path``'s filename is a recognised dependency manifest.
 
-    Reuses the exact parser dispatch extraction uses, so the update path's
-    "did a manifest change?" gate can never drift from the set of files the
-    extractor actually parses. Only the basename matters.
+    Reuses the exact parser dispatch extraction uses, so it can never drift
+    from the set of files the extractor actually parses. Only the basename
+    matters. A parser's ``version_inputs`` are not manifests.
     """
     return _parser_for(Path(path)) is not None
+
+
+def affects_packages(path: Path | str) -> bool:
+    return is_manifest_path(path) or Path(path).name in _VERSION_INPUTS
 
 
 def manifests_in(directory: Path, ecosystem: str) -> list[Path]:
