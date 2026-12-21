@@ -102,7 +102,7 @@ def test_a_view_without_a_summary_is_worded_by_core(canned, tmp_path: Path) -> N
     canned(view)
 
     out = _run(str(tmp_path)).output
-    assert out.startswith("1 thing worth doing in the week to Sep 28, the last indexed commit, 1 of them now.")
+    assert out.startswith("1 thing worth doing in the 7 days to Sep 28, the last indexed commit, 1 of them now.")
     assert status_cmd._next_actions_lines(view)[0].endswith("1 of them now.")
 
 
@@ -120,7 +120,7 @@ def test_groups_by_tier_under_the_status_sentence(canned, tmp_path: Path) -> Non
     assert out.startswith("Finish setup first\n  - Add a test coverage report\n")
     assert out.count("Add a test coverage report") == 1
     assert "Improve what Repowise" not in out
-    sentence = "2 things worth doing in the week to Sep 28, the last indexed commit"
+    sentence = "2 things worth doing in the 7 days to Sep 28, the last indexed commit"
     assert out.index("Add a test coverage report") < out.index(sentence)
     assert "1 of them now" in out
     assert out.index(sentence) < out.index("Now") < out.index("Worth planning")
@@ -141,14 +141,14 @@ def test_falls_back_to_the_quarter_when_the_week_holds_no_work(canned, tmp_path:
     )
 
     out = _run(str(tmp_path)).output
-    assert out.startswith("1 thing worth doing this quarter.")
+    assert out.startswith("1 thing worth doing in the 90 days to Sep 28, the last indexed commit.")
     assert "Delete 9 unused symbols" in out
 
     # Asking for the week by name keeps it, and the sentence points at the quarter.
     out = _run(str(tmp_path), "--horizon", "week").output
     assert out.startswith("Finish setup first")
-    assert "\nNothing needs you in the week to Sep 28" in out
-    assert "1 thing is worth planning this quarter." in out
+    assert "\nNothing needs you in the 7 days to Sep 28" in out
+    assert "1 thing is worth planning over 90 days." in out
     assert "Delete 9 unused symbols" not in out
 
 
@@ -225,7 +225,7 @@ def test_status_carries_a_next_block_and_json_counts() -> None:
     )
 
     lines = status_cmd._next_actions_lines(view)
-    assert lines[0].endswith("1 thing is worth planning this quarter. 1 setup step to finish.")
+    assert lines[0].endswith("1 thing is worth planning over 90 days. 1 setup step to finish.")
     assert "src/big.py" in lines[1]
     assert status_cmd._next_actions_lines(None) == []
 
