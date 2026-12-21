@@ -2925,7 +2925,7 @@
       "shapeRemoved": "{count, plural, one {# file removed} other {# files removed}}",
       "shapeRenamed": "{count, plural, one {# file renamed} other {# files renamed}}",
       "shapeDependencies": "{count, plural, one {{shown} dependency change} other {{shown} dependency changes}}",
-      "shapeLinks": "{count, plural, one {# new link between components} other {# new links between components}}",
+      "shapeLinks": "{count, plural, one {# current connection} other {# current connections}} of the files added in this window",
       "shapeNone": "No structural change measured.",
       "otherChanges": "{count, plural, one {# other change} other {# other changes}} outside these components",
       "signals": {
@@ -2933,7 +2933,7 @@
         "changes": "{count, plural, one {# change} other {# changes}}",
         "visible": "{count} user-facing",
         "files_added": "{count, plural, one {# file added} other {# files added}}",
-        "links": "{count, plural, one {# new link} other {# new links}}",
+        "links": "{count, plural, one {# current connection of added files} other {# current connections of added files}}",
         "dependencies": "{count, plural, one {# dependency change} other {# dependency changes}}",
         "breaking": "{count, plural, one {# public API change} other {# public API changes}}"
       },

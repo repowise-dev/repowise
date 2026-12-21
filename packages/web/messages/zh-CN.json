@@ -2738,7 +2738,7 @@
       "shapeRemoved": "删除 {count} 个文件",
       "shapeRenamed": "重命名 {count} 个文件",
       "shapeDependencies": "{shown} 项依赖变更",
-      "shapeLinks": "组件之间新增 {count} 条链接",
+      "shapeLinks": "本时间范围内新增文件当前的 {count} 条连接",
       "shapeNone": "未测量到结构变化。",
       "otherChanges": "这些组件之外还有 {count} 个变更",
       "signals": {
@@ -2746,7 +2746,7 @@
         "changes": "{count} 个变更",
         "visible": "{count} 个面向用户",
         "files_added": "新增 {count} 个文件",
-        "links": "新增 {count} 条链接",
+        "links": "新增文件当前的 {count} 条连接",
         "dependencies": "{count} 项依赖变更",
         "breaking": "{count} 项公共 API 变更"
       },
