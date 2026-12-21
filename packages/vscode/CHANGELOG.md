@@ -7,6 +7,33 @@ is the minimum server version it checks against.
 This file starts at 0.7.0. Earlier releases are described in the repository's
 release history.
 
+## 0.19.0
+
+The panels pick up what repowise 0.65 shows in the browser. The Architecture
+map lays out in a worker and draws small repositories, diagrams hold their
+place while they render, and the Refactoring board counts what the rest of
+repowise counts.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved, and repowise
+0.65.0 fills every view in this release.
+
+### Panels
+
+- The Architecture map runs its hierarchical layout in a worker and holds still
+  while it loads, draws every file of a small repository with no dependency
+  edge, and keeps drawing when an update lands during a refresh (#7371, #7691,
+  #7749).
+- Docs: Mermaid diagrams hold their drawn size while they render, have Copy
+  Mermaid and Download SVG, and the Docs view has exactly one h1 (#7707, #7341).
+- The Refactoring board names a function the walk could not name by where it
+  starts, and its counts match the queue (#7709, #7669).
+- The Review panel names its reach figures by what they count, "Files that
+  import them" (#7356).
+- Dead code reads "not judged" for a language it does not judge, never 0
+  findings (#7541).
+- Ages past 30 days read as a short date ("Nov 23"), and agent prompts point at
+  the line range to read (#7686, #7711).
+
 ## 0.18.0
 
 The panels pick up what repowise 0.64 shows in the browser. The Review panel
