@@ -546,12 +546,15 @@ describe("emptyState", () => {
 
   it("never reads as clean when no check ran", () => {
     const data = { ...response([], []), rules: [] };
-    expect(emptyState(data)).toEqual({ kind: "unchecked" });
+    expect(emptyState(data)).toEqual({ kind: "unchecked", missing: [] });
     const notApplicable = {
       ...response([], []),
       rules: [{ rule: "knowledge_loss", status: "not_applicable", reason: "", emitted: 0 }],
     } as ActionsResponse;
-    expect(emptyState(notApplicable)).toEqual({ kind: "unchecked" });
+    expect(emptyState(notApplicable)).toEqual({ kind: "unchecked", missing: [] });
+    // Unavailable checks and none that ran: still not a clean result, and not "the 0 checks that ran".
+    const noneRan = { ...data, unavailable: { git_history: "no git" } };
+    expect(emptyState(noneRan)).toEqual({ kind: "unchecked", missing: ["git_history"] });
     render(<NextActions data={data} hrefFor={() => null} emptyLine="" />);
     expect(screen.getByText("Repowise has not run its checks over this index yet.")).toBeInTheDocument();
     expect(screen.queryByText(/No priority fixes/)).toBeNull();

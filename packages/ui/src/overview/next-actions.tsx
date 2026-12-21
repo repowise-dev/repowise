@@ -266,7 +266,7 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
  * are open, else `complete`.
  */
 export type ActionsEmptyState =
-  | { kind: "unchecked" }
+  | { kind: "unchecked"; missing: string[] }
   | { kind: "complete"; checks: number; answered: number }
   | { kind: "partial"; checks: number; missing: string[] }
   | { kind: "setup"; checks: number; steps: number };
@@ -280,9 +280,9 @@ export function emptyState(data: ActionsResponse): ActionsEmptyState {
       ...data.rules.filter((r) => r.status === "unavailable").map((r) => r.rule),
     ]),
   ];
-  if (missing.length > 0) return { kind: "partial", checks, missing };
   // No check ran at all: an empty list then says nothing about the code.
-  if (checks === 0) return { kind: "unchecked" };
+  if (checks === 0) return { kind: "unchecked", missing };
+  if (missing.length > 0) return { kind: "partial", checks, missing };
   // The server's setup count when it read the setup facts, as the tab and sentence count.
   const steps = data.setup?.open ?? Math.max(setupIn(data.horizons.week), setupIn(data.horizons.quarter));
   if (steps > 0) return { kind: "setup", checks, steps };
@@ -331,7 +331,12 @@ function EmptyLine({
       </>
     );
   } else if (empty.kind === "unchecked") {
-    line = c.emptyUnchecked;
+    line = (
+      <>
+        {c.emptyUnchecked}
+        {empty.missing.length > 0 ? ` ${c.notChecked(empty.missing.join(", ").replace(/_/g, " "))}` : null}
+      </>
+    );
   } else {
     line = empty.answered
       ? `${c.emptyComplete(empty.checks)} ${c.answered(empty.answered)}`
