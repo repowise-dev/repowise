@@ -1979,6 +1979,23 @@ class LanguageStrategiesMixin:
                 return len(visible) > 1
         return False
 
+    def _csharp_same_file_construction(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None] | None:
+        """The same-file tier's ``(handled, edge)`` for a C# ``new Name``, None for the flat table."""
+        verdict, hit = self._csharp_type_in_file_scope(file_path, call, caller_id)
+        if verdict == "flat":
+            return None
+        if verdict == "elsewhere":
+            # Only the namespace and ``using`` tier: it reads top-level types,
+            # where a later name tier would take one of this file's nested ones.
+            # It keys a file's types by name, so it cannot pick between this
+            # file's own declarations of the name either.
+            hit = self._resolve_csharp_constructed_type(file_path, call, caller_id)
+            if hit is not None and self._symbol_paths_by_id.get(hit.callee_id) == file_path:
+                hit = None
+        return True, hit
+
     def _csharp_type_in_file_scope(
         self, file_path: str, call: CallSite, caller_id: str
     ) -> tuple[str, ResolvedCall | None]:

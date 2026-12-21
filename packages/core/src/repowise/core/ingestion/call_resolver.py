@@ -2186,18 +2186,9 @@ class CallResolver(
         if language == "csharp" and call.is_construction:
             # The flat index and the one-parent method key are last-wins across
             # same-named nested types, so a construction asks the line scopes.
-            verdict, hit = self._csharp_type_in_file_scope(file_path, call, caller_id)
-            if verdict == "handled":
-                return True, hit
-            if verdict == "elsewhere":
-                # Only the namespace and ``using`` tier: it reads top-level types,
-                # where a later name tier would take one of this file's nested ones.
-                # It keys a file's types by name, so it cannot pick between this
-                # file's own declarations of the name either.
-                hit = self._resolve_csharp_constructed_type(file_path, call, caller_id)
-                if hit is not None and self._symbol_paths_by_id.get(hit.callee_id) == file_path:
-                    hit = None
-                return True, hit
+            decided = self._csharp_same_file_construction(file_path, call, caller_id)
+            if decided is not None:
+                return decided
         own = self._enclosing_class_method(file_path, call, caller_id)
         # Own scope answers recursion, where the site proves it is recursion.
         own_refused = own == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
