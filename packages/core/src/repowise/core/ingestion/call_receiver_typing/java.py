@@ -217,8 +217,7 @@ class JavaTypeVisibility:
     def _package_type(self, package: str, name: str, from_file: str) -> str | None:
         """The top-level type *name* of the Java package *package* that *from_file* may use."""
         index = self._get_jvm_index()
-        files = index.files_for_fqn(f"{package}.{name}") if index is not None else ()
-        type_id = make_symbol_id(files[0], name) if len(files) == 1 else ""
+        type_id = index.type_id_in_package(package, name) if index is not None else ""
         return type_id if self._accessible_type(type_id, from_file) else None
 
     def _enclosing_member_type(self, file_path: str, scope_id: str, name: str) -> str | None:
