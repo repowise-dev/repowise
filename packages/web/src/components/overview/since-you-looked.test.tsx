@@ -243,12 +243,12 @@ describe("SinceYouLooked", () => {
     seen({
       briefing: {
         ...briefing({ might_break: [], might_break_total: 0 }),
-        coverage: { changes: 12, structure_read: 3, structure_pending: 0, structure_failed: 0, summaries: 4, api_checked: 3, api_eligible: 8, complete: false },
+        coverage: { changes: 12, structure_read: 3, structure_pending: 0, structure_failed: 0, summaries: 4, api_checked: 3, api_eligible: 8, api_partial: 1, complete: false },
       } as ChangeBriefingResponse,
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText("None found in the 3 checked.")).toBeTruthy();
-    expect(screen.getByText("Checked 3 of 8 changes for interface breaks.")).toBeTruthy();
+    expect(screen.getByText("Checked 3 of 8 changes for interface breaks, 1 of them only in part.")).toBeTruthy();
     expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
     // The summary line does not claim "no breaks" either.
     expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();

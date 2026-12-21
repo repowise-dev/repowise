@@ -20,7 +20,7 @@
  * seven-day line alone.
  */
 
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { useQueryState } from "nuqs";
 import { useTranslations } from "next-intl";
@@ -76,12 +76,15 @@ export function SinceYouLooked({
   repoId,
   weekLine,
   week,
+  canAsk = true,
 }: {
   repoId: string;
   /** The seven-day line, shown only when there is no briefing to show. */
   weekLine: ReactNode;
   /** Its figures: the health score folds into the briefing's numbers line, so the page has one "what changed" block. */
   week?: WeekChange | undefined;
+  /** False when no model can answer: the questions about the window are not offered. */
+  canAsk?: boolean;
 }) {
   // undefined until read: storage exists only in the browser.
   const [marker, setMarker] = useState<string | null | undefined>(undefined);
@@ -129,6 +132,7 @@ export function SinceYouLooked({
         marker={marker}
         failed={!!error && !briefing}
         week={week}
+        canAsk={canAsk}
         stalled={stalled}
         onKind={(k) => {
           setKind(k);
@@ -152,6 +156,7 @@ export function BriefingPanel({
   failed = false,
   stalled = false,
   week,
+  canAsk = true,
   onKind,
   onDepth,
 }: {
@@ -165,6 +170,7 @@ export function BriefingPanel({
   /** Polling ran out while the server still reported work in progress. */
   stalled?: boolean;
   week?: WeekChange | undefined;
+  canAsk?: boolean;
   onKind: (kind: BriefingWindowKind) => void;
   onDepth: (depth: BriefingDepth) => void;
 }) {
@@ -221,7 +227,9 @@ export function BriefingPanel({
       </span>
       {shown ? (
         <div aria-busy={stale || undefined} inert={stale || undefined} className={stale ? "opacity-50" : undefined}>
-          <BriefingBody repoId={repoId} briefing={shown} marker={marker} depth={shownDepth} stalled={stalled && !stale} />
+          <CanAsk.Provider value={canAsk}>
+            <BriefingBody repoId={repoId} briefing={shown} marker={marker} depth={shownDepth} stalled={stalled && !stale} />
+          </CanAsk.Provider>
         </div>
       ) : (
         <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{t(failed ? "failed" : "loading")}</p>
@@ -246,7 +254,13 @@ type Facts = {
   refs?: Record<string, string>;
   might_break_measured?: number;
 };
-type Coverage = Briefing["coverage"] & { api_checked?: number; api_eligible?: number; complete?: boolean };
+type Coverage = Briefing["coverage"] & {
+  api_checked?: number;
+  api_eligible?: number;
+  /** Checked changes with a file parsed on one side only, so compared in part. */
+  api_partial?: number;
+  complete?: boolean;
+};
 
 /** The window in numbers first: changes, components, possible breaks, then the dates. */
 export function windowSummary(b: Briefing, marker: string | null, t: T): string {
@@ -293,16 +307,27 @@ function signedDelta(delta: number): string {
  * null from a server that does not say (reading a change's structure is not
  * the same as comparing its interface, so it is not counted as checked).
  */
-export function apiCoverage(b: Briefing): { checked: number; eligible: number; complete: boolean } | null {
+export function apiCoverage(
+  b: Briefing,
+): { checked: number; eligible: number; partial: number; complete: boolean } | null {
   const c = b.coverage as Coverage;
   if (c.api_checked === undefined || c.api_eligible === undefined) return null;
-  return { checked: c.api_checked, eligible: c.api_eligible, complete: c.complete ?? c.api_checked >= c.api_eligible };
+  const partial = c.api_partial ?? 0;
+  return {
+    checked: c.api_checked,
+    eligible: c.api_eligible,
+    partial,
+    complete: c.complete ?? (c.api_checked >= c.api_eligible && partial === 0),
+  };
 }
 
 /** "Checked N of M changes for interface breaks.", or empty when the server does not say. */
 export function coverageLine(b: Briefing, t: T): string {
   const cov = apiCoverage(b);
-  return cov ? t("coverageChecked", { checked: cov.checked, eligible: cov.eligible }) : "";
+  if (!cov) return "";
+  return cov.partial > 0
+    ? t("coverageCheckedPartial", { checked: cov.checked, eligible: cov.eligible, partial: cov.partial })
+    : t("coverageChecked", { checked: cov.checked, eligible: cov.eligible });
 }
 
 /** What an empty might-break list may honestly say: "nothing" only when every change was checked. */
@@ -906,6 +931,9 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
   );
 }
 
+/** Whether a model can answer: set by the panel, read by the questions about the window. */
+const CanAsk = createContext(true);
+
 /**
  * Two questions about this window, each opening chat. Only for the seven-day
  * window: the chat agent reads the same seven-day briefing through
@@ -915,7 +943,8 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
  */
 function AskThisWindow({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
   const t = useTranslations("overview.since");
-  if (briefing.window.kind !== "7d" || briefing.window.changes === 0) return null;
+  const canAsk = useContext(CanAsk);
+  if (!canAsk || briefing.window.kind !== "7d" || briefing.window.changes === 0) return null;
   const top = briefing.themes[0];
   const questions = [
     top ? t("askComponent", { name: componentName(top) }) : null,
@@ -1074,14 +1103,22 @@ export function signalsText(signals: Record<string, number>, t: T): string {
 
 function shapeText(b: Briefing, t: T): string {
   const files = b.shape.files;
-  const deps = b.shape.dependencies.length;
+  // The list stops at the first rows; a server that counts them all says how many.
+  const listed = b.shape.dependencies.length;
+  const total = (b.shape as Briefing["shape"] & { dependencies_total?: number }).dependencies_total;
+  const deps = total ?? listed;
   const links = b.shape.links_total ?? b.shape.links.length;
   const parts = [
     (files.added ?? 0) > 0 ? t("shapeAdded", { count: files.added ?? 0 }) : null,
     (files.removed ?? 0) > 0 ? t("shapeRemoved", { count: files.removed ?? 0 }) : null,
     (files.renamed ?? 0) > 0 ? t("shapeRenamed", { count: files.renamed ?? 0 }) : null,
     // The list is capped, so a full one reads as "20+", never an exact count.
-    deps > 0 ? t("shapeDependencies", { count: deps, shown: deps >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps) }) : null,
+    deps > 0
+      ? t("shapeDependencies", {
+          count: deps,
+          shown: total === undefined && listed >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps),
+        })
+      : null,
     links > 0 ? t("shapeLinks", { count: links }) : null,
   ].filter((p): p is string => p != null);
   return parts.length ? parts.join(", ") : t("shapeNone");

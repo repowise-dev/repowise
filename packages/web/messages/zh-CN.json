@@ -2473,7 +2473,23 @@
       "hotspotOwners": "谁最熟悉 {path}？它为什么改动这么频繁？",
       "worstFile": "{path} 为什么是得分最低的文件？",
       "decision": "我们为什么决定「{title}」？",
-      "trend": "自上次索引以来，代码健康度有什么变化？"
+      "trend": "自上次索引以来，代码健康度有什么变化？",
+      "hotspotOwnersLabel": "谁最了解 {name}？",
+      "worstFileLabel": "为什么 {name} 得分最低？",
+      "decisionLabel": "最近的决策是为什么？",
+      "trendLabel": "健康度如何变化？",
+      "tourLabel": "我应该从哪里开始？",
+      "riskyLabel": "哪里改动风险最大？",
+      "unusedLabel": "哪些代码不再使用？",
+      "placeholderNoModel": "写下问题；连接模型期间会为你保留",
+      "connectModel": "连接模型",
+      "more": "更多",
+      "withoutModel": "无需模型：",
+      "explore": {
+        "docs": "阅读文档",
+        "graph": "打开知识图谱",
+        "hotspots": "查看热点"
+      }
     },
     "identity": {
       "lines": "{lines} 行代码",
@@ -2767,7 +2783,8 @@
       "healthScore": "健康度 {score}",
       "healthSteady": "健康度 {score}，持平",
       "healthMove": "健康度 {score}（本周 {delta}）",
-      "healthScoringChanged": "健康度 {score}（本周评分方式有变化）"
+      "healthScoringChanged": "健康度 {score}（本周评分方式有变化）",
+      "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。"
     }
   },
   "risk": {

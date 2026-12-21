@@ -2660,7 +2660,23 @@
       "hotspotOwners": "Who knows {path} best, and why does it change so often?",
       "worstFile": "What makes {path} the lowest-scoring file?",
       "decision": "Why did we decide \"{title}\"?",
-      "trend": "How has code health moved since the previous index?"
+      "trend": "How has code health moved since the previous index?",
+      "hotspotOwnersLabel": "Who knows {name} best?",
+      "worstFileLabel": "Why does {name} score lowest?",
+      "decisionLabel": "Why the latest decision?",
+      "trendLabel": "How has health moved?",
+      "tourLabel": "Where should I start?",
+      "riskyLabel": "What is riskiest to change?",
+      "unusedLabel": "What is no longer used?",
+      "placeholderNoModel": "Write a question; it is kept while you connect a model",
+      "connectModel": "Connect a model",
+      "more": "More",
+      "withoutModel": "Without a model:",
+      "explore": {
+        "docs": "Read the docs",
+        "graph": "Open the knowledge graph",
+        "hotspots": "See the hotspots"
+      }
     },
     "identity": {
       "lines": "{lines} lines of code",
@@ -2954,7 +2970,8 @@
       "healthScore": "Health {score}",
       "healthSteady": "Health {score}, steady",
       "healthMove": "Health {score} ({delta} this week)",
-      "healthScoringChanged": "Health {score} (scoring changed this week)"
+      "healthScoringChanged": "Health {score} (scoring changed this week)",
+      "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part."
     }
   },
   "risk": {
