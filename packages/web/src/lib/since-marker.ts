@@ -128,9 +128,11 @@ export function keepSeenMarker(repoId: string, seen: SeenWindow | string | null 
   if (parsed(until) == null) return;
   const cursor = win.cursor && cursorTime(win.cursor) != null ? win.cursor : null;
   const stored = readMarker(readSeenMarker(repoId));
-  // A 7 or 30 day window may set the first cursor, never move a kept one: a
-  // change indexed since, merged before the window's start, is not in it.
-  if (stored?.cursor && cursor && win.kind && win.kind !== "since") return;
+  // Only a first visit's 7 or 30 day window may set a cursor. Once there is a
+  // marker, a change indexed since it but merged before the window's start is
+  // in no window shown, so only a `since` window moves it (a time-only marker
+  // stays one until then).
+  if (stored && cursor && win.kind && win.kind !== "since") return;
   if (!movesOn(stored, until as string, cursor, !!win.history_reset)) return;
   const value = cursor ? JSON.stringify({ at: until, cursor }) : (until as string);
   try {

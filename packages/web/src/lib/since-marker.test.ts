@@ -76,6 +76,15 @@ describe("since marker", () => {
     expect(afterParam(readSeenMarker("r1")!)).toBe(next);
   });
 
+  it("keeps a time-only marker time-only until a since window renders", () => {
+    keepSeenMarker("r1", "2026-12-08T00:00:00+00:00");
+    const cursor = "2026-12-21T10:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { kind: "30d", until: "2026-12-09T00:00:00+00:00", cursor });
+    expect(afterParam(readSeenMarker("r1")!)).toBeUndefined();
+    keepSeenMarker("r1", { kind: "since", until: "2026-12-09T00:00:00+00:00", cursor });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(cursor);
+  });
+
   it("orders cursors to the microsecond", () => {
     const newer = "2026-12-21T10:00:00.123900+00:00~abcdef12";
     keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: newer });
