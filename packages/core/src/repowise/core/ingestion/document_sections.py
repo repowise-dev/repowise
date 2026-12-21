@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.code_origin import code_origin
+from repowise.core.code_origin import code_origin, is_conduct_or_changelog_name
 from repowise.core.ingestion.document_extractors import is_extracted_document, source_fingerprint
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.markdown_fence import fence_after
@@ -28,7 +28,9 @@ _MAX_SECTION_CHARS = 3000
 _TINY_SECTION_CHARS = 40
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+)?$")
 # Text nobody here wrote: sectioning it would let a copied library's README or
-# a generated reference outrank the repository's own docs.
+# a generated reference outrank the repository's own docs. A conduct file or a
+# changelog is the repository's own prose, but its headings are policy clauses
+# and release notes: the shared name rule in code_origin skips them the same way.
 _SKIPPED_ORIGINS = frozenset({"vendored", "generated", "build"})
 
 
@@ -558,7 +560,11 @@ async def _sync_candidate(
     if item is None or not (root / rel_path).is_file():
         return [], []
     raw_bytes, fp = item
-    if code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS:
+    name = rel_path.rsplit("/", 1)[-1]
+    skipped = code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS or (
+        is_conduct_or_changelog_name(name)
+    )
+    if skipped:
         stale = [op.id for op in old_pages]
         await _delete_section_rows(session, stale)
         return [], stale

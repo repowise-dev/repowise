@@ -60,6 +60,7 @@ __all__ = [
     "is_benchmark_function",
     "is_benchmark_path",
     "is_build_file",
+    "is_conduct_or_changelog_name",
     "is_generated_header",
     "is_migration_path",
     "is_vendored_or_generated_path",
@@ -1189,6 +1190,23 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # shipped code (an example registry, a runner) as a sample.
 _EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
+
+# Repository meta documents whose headings are policy or release notes, not
+# the repository's own documentation. Sectioning them would let a conduct
+# clause or a changelog entry outrank real docs in search and answers, so the
+# document-section ingestion skips them by this one shared rule. The name
+# decides, case-insensitively, at any depth and with any extension.
+_CONDUCT_OR_CHANGELOG_NAME_RE = re.compile(
+    r"^(?:code_of_conduct[^/]*|changes|changelog|history|news)(?:\.[^/]+)?$"
+)
+
+
+def is_conduct_or_changelog_name(name: str) -> bool:
+    """Whether *name* (a file's base name) marks repository policy or release
+    notes: ``CODE_OF_CONDUCT*``, or ``CHANGES``/``CHANGELOG``/``HISTORY``/
+    ``NEWS`` with any extension, case-insensitive. ``CONTRIBUTING``,
+    ``SECURITY`` and READMEs are repository prose and never match."""
+    return _CONDUCT_OR_CHANGELOG_NAME_RE.match(name.lower()) is not None
 
 
 def _is_example_dir(segment: str) -> bool:
