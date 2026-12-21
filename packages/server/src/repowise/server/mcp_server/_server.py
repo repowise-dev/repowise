@@ -817,30 +817,49 @@ class _RepowiseMCP(FastMCP):
         info = getattr(getattr(session, "client_params", None), "clientInfo", None)
         return resolve_client_identity(getattr(info, "name", None))
 
+    def _listing(self, principal: Any) -> Callable[[str], bool]:
+        """Whether this request's session lists a tool: its client's profile
+        (:func:`session_tool_names`), then *principal*'s tool scope.
+
+        One test for ``tools/list`` and for the tools a response may name
+        (``_tool_selection.tool_listed``). The profile resolves on first use.
+        """
+        from repowise.server.mcp_server._tool_selection import session_tool_names
+
+        client = self._client_slug()
+        resolved: list[frozenset[str] | None] = []
+        authorizer = None
+        if principal is not None:
+            from repowise.server.auth import get_authorizer
+
+            authorizer = get_authorizer()
+
+        def listed(name: str) -> bool:
+            if client is not None:
+                if not resolved:
+                    resolved.append(session_tool_names(client))
+                if resolved[0] is not None and name not in resolved[0]:
+                    return False
+            if principal is None:
+                return True
+            from repowise.server.mcp_server._http_auth import tool_allowed
+
+            return tool_allowed(principal, name, authorizer)
+
+        return listed
+
     async def list_tools(self):  # type: ignore[override]
         from repowise.server.mcp_server._tool_selection import (
             mark_always_loaded,
-            session_tool_names,
             single_repo_schemas,
         )
 
         tools = single_repo_schemas(mark_always_loaded(await super().list_tools()))
-        client = self._client_slug()
-        if client is not None:
-            names = session_tool_names(client)
-            if names is not None:
-                tools = [t for t in tools if t.name in names]
-        principal = self._request_principal()
-        if principal is None:
-            return tools
-        from repowise.server.auth import get_authorizer
-        from repowise.server.mcp_server._http_auth import tool_allowed
-
-        authorizer = get_authorizer()
-        return [t for t in tools if tool_allowed(principal, t.name, authorizer)]
+        listed = self._listing(self._request_principal())
+        return [t for t in tools if listed(t.name)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.server.mcp_server import _argument_shapes, _warmup
+        from repowise.server.mcp_server import _argument_shapes, _tool_selection, _warmup
         from repowise.server.mcp_server._enrichment import reload_if_changed
 
         _warmup.call_started()
@@ -877,9 +896,12 @@ class _RepowiseMCP(FastMCP):
                 binding = _caller_repo.Binding(binding.alias)
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
         tokens = _caller_repo.bind(binding)
+        # Hints in the response name only tools this session is listed (tool_listed).
+        listing = _tool_selection.call_listing.set(self._listing(principal))
         try:
             return await self._authorized_call(principal, name, arguments, tool)
         finally:
+            _tool_selection.call_listing.reset(listing)
             _caller_repo.unbind(tokens)
             _argument_shapes.clear()
 

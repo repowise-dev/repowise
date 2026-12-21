@@ -90,11 +90,16 @@ def _shape_store_unavailable(exc: Exception) -> dict[str, Any]:
 
 def _shape_unknown_repo(exc: Exception) -> dict[str, Any]:
     """Success-shaped response for an unknown repo alias/path/id."""
+    from repowise.server.mcp_server._tool_selection import tool_listed
+
+    omit = "the 'repo' argument to use the default repository."
     return {
         "error": str(exc),
+        # A single-repo server never lists list_repos.
         "remedy": (
-            "Call list_repos to see the valid repo aliases, or omit the "
-            "'repo' argument to use the default repository."
+            f"Call list_repos to see the valid repo aliases, or omit {omit}"
+            if tool_listed("list_repos")
+            else f"Omit {omit}"
         ),
     }
 
