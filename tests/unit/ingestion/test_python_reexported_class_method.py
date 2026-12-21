@@ -116,3 +116,122 @@ def test_a_local_named_like_the_class_shadows_the_import(tmp_path: Path) -> None
     )
     edge = calls.get(("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword"))
     assert edge is None or edge[0] != "receiver_import"
+
+
+def _pkg_calls(repo: Path, files: dict[str, str]) -> dict[tuple[str, str], tuple[str, float]]:
+    base = {
+        "pyproject.toml": "[project]\nname = 'pkg'\n",
+        "pkg/__init__.py": "",
+        "pkg/util/__init__.py": "from .messaging import warn\n",
+        "pkg/util/messaging.py": "def warn(msg):\n    return msg\n",
+        "pkg/script.py": (
+            "class ScriptDirectory:\n"
+            "    @classmethod\n"
+            "    def from_config(cls, config):\n"
+            "        return cls()\n\n"
+            "    @classmethod\n"
+            "    def maybe_from_config(cls, config):\n"
+            "        if not config:\n"
+            "            return None\n"
+            "        return cls()\n\n"
+            "    @classmethod\n"
+            "    def shadowed_cls(cls, config):\n"
+            "        cls = config\n"
+            "        return cls()\n\n"
+            "    def run_env(self):\n"
+            "        return 1\n"
+        ),
+    }
+    for name, text in {**base, **files}.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=repo)
+    for fi in FileTraverser(repo).traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    return {
+        (u, v): (d.get("resolution_origin"), d.get("confidence"))
+        for u, v, d in builder.build().edges(data=True)
+        if d.get("edge_type") == "calls"
+    }
+
+
+def test_dotted_and_quoted_dotted_annotations_type_parameter(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {
+            "pkg/ops.py": (
+                "from pkg import script\n"
+                "import pkg.script\n\n"
+                "def use_imported(s: script.ScriptDirectory):\n"
+                "    s.run_env()\n\n"
+                "def use_quoted(s: 'pkg.script.ScriptDirectory'):\n"
+                "    s.run_env()\n"
+            )
+        },
+    )
+    assert calls[("pkg/ops.py::use_imported", "pkg/script.py::ScriptDirectory::run_env")] == (
+        "receiver_typed_import",
+        0.88,
+    )
+    assert calls[("pkg/ops.py::use_quoted", "pkg/script.py::ScriptDirectory::run_env")] == (
+        "receiver_typed_import",
+        0.88,
+    )
+
+
+def test_unimported_dotted_annotation_stays_untyped(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {"pkg/ops.py": ("def use_unknown(s: missing.ScriptDirectory):\n    s.run_env()\n")},
+    )
+    assert ("pkg/ops.py::use_unknown", "pkg/script.py::ScriptDirectory::run_env") not in calls
+
+
+def test_from_import_module_follows_init_reexport(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {"pkg/ops.py": ("from . import util\n\ndef run():\n    util.warn('hi')\n")},
+    )
+    assert calls[("pkg/ops.py::run", "pkg/util/messaging.py::warn")] == (
+        "module_alias",
+        0.88,
+    )
+
+
+def test_classmethod_returning_only_cls_types_result(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {
+            "pkg/command.py": (
+                "from pkg.script import ScriptDirectory\n\n"
+                "def current(config):\n"
+                "    s = ScriptDirectory.from_config(config)\n"
+                "    s.run_env()\n"
+            )
+        },
+    )
+    assert calls[("pkg/command.py::current", "pkg/script.py::ScriptDirectory::run_env")] == (
+        "receiver_typed_import",
+        0.88,
+    )
+
+
+def test_classmethod_mixed_returns_and_shadowed_cls_stay_untyped(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {
+            "pkg/command.py": (
+                "from pkg.script import ScriptDirectory\n\n"
+                "def mixed(config):\n"
+                "    s = ScriptDirectory.maybe_from_config(config)\n"
+                "    s.run_env()\n\n"
+                "def shadowed(config):\n"
+                "    s = ScriptDirectory.shadowed_cls(config)\n"
+                "    s.run_env()\n"
+            )
+        },
+    )
+    assert ("pkg/command.py::mixed", "pkg/script.py::ScriptDirectory::run_env") not in calls
+    assert ("pkg/command.py::shadowed", "pkg/script.py::ScriptDirectory::run_env") not in calls

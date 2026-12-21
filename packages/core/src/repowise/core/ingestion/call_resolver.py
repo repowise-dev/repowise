@@ -2931,7 +2931,16 @@ class CallResolver(
         handled, hit = self._python_imported_name_call(file_path, call, caller_id)
         if not handled:
             published = self._published_by(name_file, receiver_name, call.target_name)
-            hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+            if published is not None:
+                hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+            elif self._language_of(file_path) == "python":
+                binding = (
+                    local[0]
+                    if local is not None
+                    else self._import_bindings.get(file_path, {}).get(receiver_name)
+                )
+                if binding is not None and self._module_bound(binding) == name_file:
+                    hit = self._module_alias_call(file_path, name_file, call, caller_id)
         return _guessed(hit) if guessed else hit
 
     def _python_imported_name_call(

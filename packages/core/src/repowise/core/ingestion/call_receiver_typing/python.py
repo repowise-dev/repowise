@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..decorator_names import is_property_accessor, is_property_getter
+from ..decorator_names import decorator_base, is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
 from ..models import NamedBinding, Symbol
 from ..return_types import declared_return_type
@@ -20,6 +20,7 @@ _YIELD = re.compile(r"\byield\b")
 # A name or dotted name, alone on the rest of the line but for a comment; its
 # first segment is the local name an import binds.
 _NAME_RETURNED = re.compile(r"\s*(([A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*)\s*(?:#.*)?")
+_CLS_RETURNED = re.compile(r"\s*cls\s*\(")
 _IMPORT_LINE = re.compile(r"^\s*(?:from\s+[\w.]+\s+)?import\s")
 # A statement no path runs past: a return or raise, alone or after a ``with``
 # header on its line.
@@ -60,6 +61,22 @@ def _ends_in_return(lines: list[str], body: list[int], start_line: int) -> bool:
     return indent(last) == min(map(indent, statements)) and _ENDS.match(last) is not None
 
 
+def _has_trailing_alternative(expr: str) -> bool:
+    """Whether *expr* (starting with ``cls(``) continues past its closing ``)``."""
+    start = expr.find("(")
+    if start < 0:
+        return True
+    depth = 0
+    for idx, ch in enumerate(expr[start:], start):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return bool(expr[idx + 1 :].strip())
+    return False
+
+
 class PythonReturnTypes:
     """Python return typing: the annotation's class, else a returned module object."""
 
@@ -72,9 +89,59 @@ class PythonReturnTypes:
         """
         if is_property_accessor(symbol.decorators) or (symbol.is_async and not awaited):
             return None
-        return self._python_returned_class(symbol, path) or self._python_returned_module(
-            symbol, path
+        return (
+            self._python_returned_class(symbol, path)
+            or self._python_classmethod_class(symbol, path)
+            or self._python_returned_module(symbol, path)
         )
+
+    def _python_classmethod_class(self, symbol: Symbol, path: str) -> str | None:
+        """The class id of *symbol* when it is a ``@classmethod`` returning only ``cls(...)``."""
+        if symbol.parent_name is None or not any(
+            decorator_base(d) == "classmethod" for d in symbol.decorators
+        ):
+            return None
+        if not self._is_python_cls_receiver(path, "cls", symbol.id):
+            return None
+        lines = self._lines_of(path)
+        body = self._own_body_lines(symbol, path)
+        parsed = self._parsed_files.get(path)
+        if parsed is not None and any(
+            s.name == "cls"
+            and (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
+            and symbol.start_line < s.start_line <= symbol.end_line
+            for s in parsed.symbols
+        ):
+            return None
+        returns = 0
+        for n in body:
+            text = lines[n - 1] if n <= len(lines) else ""
+            if _YIELD.search(text):
+                return None
+            ret = _RETURN.match(text)
+            if ret is None:
+                continue
+            expr = ret.group(1).split("#", 1)[0].strip()
+            if _CLS_RETURNED.match(expr) is None or _has_trailing_alternative(expr):
+                return None
+            returns += 1
+        if returns == 0 or not _ends_in_return(lines, body, symbol.start_line):
+            return None
+        return self._caller_class_id(symbol.id)
+
+    def _python_qualified_class(
+        self, file_path: str, type_name: str
+    ) -> tuple[str, str, str] | None:
+        """``(file, class id, "import")`` for a Python dotted type ``mod.Class``."""
+        qualifier, dot, cls_name = type_name.rpartition(".")
+        if not dot or not cls_name.isidentifier():
+            return None
+        mod_file = self._module_named(file_path, (), qualifier, qualifier.partition(".")[0])
+        if mod_file is None:
+            return None
+        declaring = self._barrel_origins.get(mod_file, {}).get(cls_name) or mod_file
+        class_id = self._only_type_in(declaring, cls_name)
+        return None if class_id is None else (declaring, class_id, "import")
 
     def _python_returned_class(self, symbol: Symbol, path: str) -> str | None:
         """The class id *symbol*'s return annotation names, read in *path*.

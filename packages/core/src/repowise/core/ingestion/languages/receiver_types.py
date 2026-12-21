@@ -106,9 +106,9 @@ _NEWLINE = re.compile(r"\n")
 
 # Python annotates after the name: ``x: T``. The closer keeps the pattern off
 # prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T.
-_PY_TYPE = r"[A-Z]\w*(?:\.\w+)*"
+_PY_TYPE = r"""(?P<quote>["']?)(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|[A-Z]\w*)(?P=quote)"""
 _PY_ANNOTATED = re.compile(
-    rf"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=(?P<closer>[=,)\]\n]))"
+    rf"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*{_PY_TYPE}\s*(?=(?P<closer>[=,)\]\n]))"
 )
 
 # ``x = T(...)``. Bare-named: ``x = Foo.bar(...)`` is a call on a class, not a
@@ -121,7 +121,7 @@ _PY_CONSTRUCTED = re.compile(r"(?m)^[ \t]*(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-
 # enclosing class wherever it sits, never of the body that makes it. A chain
 # is refused as ``_KT_CONSTRUCTED`` refuses one.
 _PY_SELF_ANNOTATED = re.compile(
-    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=[=\n])"
+    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*{_PY_TYPE}\s*(?=[=\n])"
 )
 _PY_SELF_CONSTRUCTED = re.compile(
     r"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*"
@@ -1469,8 +1469,10 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             raw = match.group("type")
             if not _reads_type(match, cleaned, named_traits):
                 continue
-            if pattern is _GO_FIELD and "." in raw:
-                # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
+            if (
+                pattern is _GO_FIELD or pattern in (_PY_ANNOTATED, _PY_SELF_ANNOTATED)
+            ) and "." in raw:
+                # ``pkg.T`` kept whole: its bare ``T`` may be another package/module's type.
                 type_name, unwrapped = raw, False
             else:
                 if raw not in resolved:
