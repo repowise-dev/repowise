@@ -104,6 +104,14 @@ def test_the_split_line_names_the_deduction_and_is_skipped_at_zero() -> None:
     assert "0.02 from code shape" in out
     assert "0.03 from history" in out
 
+    rounded = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", rounded):
+        _render_split_line({"structure_average": 0.014, "history_average": 0.014})
+    out = re.sub(r"\s+", " ", rounded.file.getvalue())
+    assert "0.02 points off" in out
+    assert "0.01 from code shape" in out
+    assert "0.01 from history" in out
+
 
 def test_the_trend_says_the_controls_do_not_reach_it() -> None:
     """The trend reads calibrated snapshots, so a flag on it would be a lie."""

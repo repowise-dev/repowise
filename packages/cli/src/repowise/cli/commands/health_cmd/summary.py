@@ -363,12 +363,14 @@ def _render_split_line(kpis: dict) -> None:
     history = kpis.get("history_average")
     if structure is None or history is None:
         return
-    if f"{structure:.2f}" == "0.00" and f"{history:.2f}" == "0.00":
+    rounded_structure = round(structure, 2)
+    rounded_history = round(history, 2)
+    if rounded_structure == 0 and rounded_history == 0:
         return
-    total = structure + history
+    total = round(rounded_structure + rounded_history, 2)
     console.print(
-        f"[dim]{total:.2f} points off: [/dim]{structure:.2f}[dim] from code shape, [/dim]"
-        f"{history:.2f}[dim] from history. History answers to time, not to editing.[/dim]"
+        f"[dim]{total:.2f} points off: [/dim]{rounded_structure:.2f}[dim] from code shape, [/dim]"
+        f"{rounded_history:.2f}[dim] from history. History answers to time, not to editing.[/dim]"
     )
 
 
