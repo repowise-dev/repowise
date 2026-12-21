@@ -1118,13 +1118,14 @@ async def _structure(
         return st.StructureFacts(**facts, links_reason=NO_INDEX, api_reason=NO_INDEX)
     added = [r["path"] for r in files if r["status"] == "added"]
     links = await _guard(_production_links(session, repo_id, root, added, manifest))
-    api_rows, api_reason = _api_facts(api)
+    api_rows, api_reason, added_api = _api_facts(api)
     return st.StructureFacts(
         **facts,
         links=None if isinstance(links, Unavailable) else links,
         links_reason=links.reason if isinstance(links, Unavailable) else None,
         api=api_rows,
         api_reason=api_reason,
+        api_added=added_api,
     )
 
 
@@ -1143,8 +1144,9 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
     return rows, None
 
 
-def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """The public API rows from the parsed sides, or ``None`` and why they were not compared."""
+def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None, list[str]]:
+    """The public API rows from the parsed sides, or ``None`` and why they were
+    not compared; then the public symbols the change added."""
     from repowise.core.changes import structure as st
 
     if isinstance(api, st.ApiInputs):
@@ -1156,8 +1158,9 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             if api.unparsed
             else None
         )
-        return st.api_rows(st.api_impact(api), api), missed
-    return None, api.reason if isinstance(api, Unavailable) else "not compared"
+        impact = st.api_impact(api)
+        return st.api_rows(impact, api), missed, st.api_added(api)
+    return None, api.reason if isinstance(api, Unavailable) else "not compared", []
 
 
 __all__ = [

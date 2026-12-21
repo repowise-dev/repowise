@@ -75,6 +75,9 @@ class StructureFacts:
     links_reason: str | None = None
     api: list[dict[str, Any]] | None = None
     api_reason: str | None = None
+    #: Ids of public symbols the change added to a file that was already there
+    #: (:func:`api_added`): a later removal in the same window breaks nobody.
+    api_added: list[str] = field(default_factory=list)
 
 
 # -- files --------------------------------------------------------------------
@@ -753,6 +756,54 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     return rows
 
 
+def api_added(inputs: ApiInputs) -> list[str]:
+    """Ids of the public symbols the change brought into being: declared at
+    head, in a file it created or one already there, and nowhere on its base
+    side. Left out, so a later break of them still shows:
+
+    * a name the change's base side declared in any of its files (a move:
+      the code already existed, only its home changed);
+    * a top-level name its file already bound by an import;
+    * a member of a class that existed before and declared bases on either
+      side (it may have been inherited already: an override is no new API),
+      or whose name the file bound by import before (a class brought in).
+    """
+    head_public = public_ids(inputs.head_parsed)
+    base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
+    base_locals = {_local(i) for i in base_ids}
+    base_files = {pf.file_info.path: pf for pf in inputs.base_parsed}
+    out = []
+    for pf in inputs.head_parsed:
+        before = base_files.get(pf.file_info.path)
+        held = _held_before(pf, before, base_ids)
+        out += [
+            sym.id
+            for sym in pf.symbols or ()
+            if sym.id in head_public
+            and sym.id not in base_ids
+            and _local(sym.id) not in base_locals
+            and (sym.parent_name or "") not in held
+            and not (sym.parent_name is None and _still_bound(before, sym.name))
+        ]
+    return sorted(out)
+
+
+def _held_before(pf: Any, before: Any, base_ids: set[str]) -> set[str]:
+    """Classes of *pf* whose members may have been reachable before the change:
+    one that existed and declared bases on either side (a member may have
+    been inherited), or whose name *before* bound by import."""
+    inherits = {
+        h.child_name for side in (pf, before) for h in getattr(side, "heritage", None) or ()
+    }
+    imported = {
+        b.local_name
+        for imp in getattr(before, "imports", None) or ()
+        for b in getattr(imp, "bindings", None) or ()
+    }
+    existing = {s.name for s in pf.symbols or () if s.kind in _CONTAINERS and s.id in base_ids}
+    return (inherits & existing) | imported
+
+
 def _local(symbol_id: str) -> str:
     """A symbol id without its file: ``Class::method``."""
     return symbol_id.split("::", 1)[-1]
@@ -764,6 +815,7 @@ __all__ = [
     "MAX_ROWS",
     "ApiInputs",
     "StructureFacts",
+    "api_added",
     "api_impact",
     "api_inputs",
     "api_rows",

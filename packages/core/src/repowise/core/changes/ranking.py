@@ -33,14 +33,14 @@ import asyncio
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
 
-from repowise.core.changes.structure import MEASURED, certainty_of
+from repowise.core.changes.structure import MEASURED, UNCERTAIN, certainty_of
 
 logger = structlog.get_logger(__name__)
 
@@ -77,6 +77,9 @@ class Shape:
     #: The API was compared, but some production files on neither side
     #: (one side unreadable or unparsed): its rows are not the whole answer.
     api_partial: bool = False
+    #: Ids of public symbols the change brought into being; ``None`` for a
+    #: shape kept before this was recorded (not known: nothing reads as born).
+    api_added: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +262,7 @@ def shape_from_facts(facts: Any) -> Shape:
         facts.links,
         facts.api,
         api_partial=facts.api is not None and bool(facts.api_reason),
+        api_added=list(facts.api_added),
     )
 
 
@@ -294,6 +298,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "api": shape.api,
         "failed": shape.failed,
         "api_partial": shape.api_partial,
+        "api_added": shape.api_added,
     }
 
 
@@ -305,6 +310,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         data.get("api"),
         bool(data.get("failed")),
         bool(data.get("api_partial")),
+        data.get("api_added"),
     )
 
 
@@ -410,7 +416,7 @@ async def window_facts(
     # between two reads of 30d leaves 30d's ranking as it was.
     targets = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, {})
     chosen = {r.change_id for r in targets}
-    shapes = {c: s for c, s in shapes.items() if c in chosen}
+    shapes = mark_born({c: s for c, s in shapes.items() if c in chosen}, rows)
     pending = [r for r in targets if r.change_id not in shapes]
     changes = [
         ChangeFacts(
@@ -437,13 +443,117 @@ async def window_facts(
     return WindowFacts(rows, changes, component_of, components, summaries, coverage, pending)
 
 
+#: The reason a might-break row gains when its symbol was born inside the window.
+BORN_REASON = "added inside this window"
+
+
+def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Shape]:
+    """*shapes* with each API row of a symbol born inside the window marked
+    ``uncertain``: an earlier change of the window brought it into being
+    (``api_added``), then a later one removed or changed it. A reader who was
+    on the window's start never had it, so it is no measured break for them.
+    The row stays: birth is read from the window's changes, not from the
+    main line at the window's start, so it is never strong enough to hide
+    a row. *rows* are the window's changes, newest first.
+
+    A birth counts only on clear evidence:
+
+    * a symbol an earlier read change of the window already removed or changed
+      existed before, and a later re-add is no birth;
+    * an add in a file an earlier change touched without a full read (not
+      read, failed, partly compared) is not trusted: it may have removed it;
+      and after such a change whose stored file list was cut short, no add
+      is (a read change compares its files from git, not from that list);
+    * changes that share a merge time (split out of one merge, or landed in
+      the same second) have no order between them, so their adds count for
+      neither each other nor later changes.
+
+    Ceilings: only read changes say what they added, so a symbol an unread
+    change added stays measured. Births are not checked against the main line
+    at the window's start (a staged move behind a forwarding import, a path
+    renamed away and re-created, a change split out of a merge alone); that
+    check, at shape time, is the upgrade path, and the reason it is a mark.
+    """
+    from collections import Counter
+
+    times = Counter(r.merged_at for r in rows)
+    births = _Births()
+    out = dict(shapes)
+    for row in reversed(rows):
+        shape = out.get(row.change_id)
+        if not _fully_read(shape):
+            births.distrust(row)
+        if shape is None or shape.api is None:
+            continue
+        out[row.change_id] = births.mark(shape)
+        if times[row.merged_at] == 1 and _fully_read(shape):
+            births.learn(shape)
+    return out
+
+
+def _fully_read(shape: Shape | None) -> bool:
+    return (
+        shape is not None and not shape.failed and shape.api is not None and not shape.api_partial
+    )
+
+
+@dataclass(slots=True)
+class _Births:
+    """What :func:`mark_born` knows so far, walking the window oldest first."""
+
+    born: set[str] = field(default_factory=set)
+    #: Symbols an earlier change removed or changed: they were there before,
+    #: and so were the members of a class among them (its row stands for them).
+    existed: set[str] = field(default_factory=set)
+    #: Files an earlier change touched without a full read.
+    unread: set[str] = field(default_factory=set)
+    #: An earlier change's file list was cut short: no add is trusted after it.
+    blind: bool = False
+
+    def distrust(self, row: Any) -> None:
+        files = stored_files(row)
+        self.unread.update(f["path"] for f in files)
+        self.blind = self.blind or int(getattr(row, "files_changed", 0) or 0) > len(files)
+
+    def mark(self, shape: Shape) -> Shape:
+        api = shape.api or []
+        self.existed.update(r.get("symbol_id") for r in api)
+        if not any(r.get("symbol_id") in self.born for r in api):
+            return shape
+        return replace(
+            shape, api=[_born_row(r) if r.get("symbol_id") in self.born else r for r in api]
+        )
+
+    def _existed(self, sid: str) -> bool:
+        parts = sid.split("::")
+        return any("::".join(parts[:n]) in self.existed for n in range(2, len(parts) + 1))
+
+    def learn(self, shape: Shape) -> None:
+        if self.blind:
+            return
+        self.born.update(
+            sid
+            for sid in shape.api_added or ()
+            if not self._existed(sid) and sid.split("::", 1)[0] not in self.unread
+        )
+
+
+def _born_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    why = row.get("reason")
+    return {
+        **row,
+        "certainty": UNCERTAIN,
+        "reason": f"{BORN_REASON}; {why}" if why else BORN_REASON,
+    }
+
+
 def production_shape(shape: Shape | None, origins: Mapping[str, str]) -> Shape | None:
     """*shape* with only production files: a test or doc a change added is no
     new part of the code. Links and API rows are production already."""
     if shape is None:
         return None
     files = [r for r in shape.files if origins.get(r["path"]) == "production"]
-    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed, shape.api_partial)
+    return replace(shape, files=files)
 
 
 def _shape_paths(shape: Shape) -> Iterable[str]:
@@ -468,6 +578,7 @@ __all__ = [
     "fill_shapes",
     "highlight_count",
     "is_visible",
+    "mark_born",
     "production_lines",
     "rank_components",
     "window_facts",

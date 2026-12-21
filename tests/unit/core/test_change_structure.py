@@ -578,3 +578,43 @@ def test_a_new_same_named_function_with_another_contract_is_no_move():
     base = {"old_client.py": "def connect(url):\n    return url\n", "server.py": "X = 1\n"}
     head = {"server.py": "X = 1\n\n\ndef connect(host, port):\n    return host\n"}
     assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_change_names_the_public_symbols_it_brought_into_being():
+    base = {
+        "a.py": "from impl import connect\n\n\ndef keep():\n    return 1\n",
+        "old.py": "def moving(url):\n    return url\n",
+        "c.py": "class Base:\n    pass\n\n\nclass Client(Base):\n    pass\n",
+    }
+    head = {
+        "a.py": (
+            "def keep():\n    return 1\n\n\ndef fresh():\n    return 2\n\n\n"
+            "def _hidden():\n    return 3\n\n\ndef connect(url):\n    return url\n"
+        ),
+        "new.py": "def made():\n    return 4\n\n\ndef moving(url):\n    return url\n",
+        "old.py": "from new import moving\n",
+        "c.py": (
+            "class Base:\n    pass\n\n\nclass Client(Base):\n    def send(self):\n        return 1\n\n\n"
+            "class Plain:\n    def go(self):\n        return 1\n"
+        ),
+    }
+    _, inputs = _sides(base, head)
+    # `connect` was reachable from a.py already, through its import; `moving`
+    # only moved; `Client.send` may override what `Base` gave it.
+    assert st.api_added(inputs) == ["a.py::fresh", "c.py::Plain", "c.py::Plain::go", "new.py::made"]
+
+
+
+def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
+    base = {
+        "a.py": "from impl import Client\n",
+        "b.py": "class Base:\n    pass\n\n\nclass Server(Base):\n    pass\n",
+    }
+    head = {
+        "a.py": "class Client:\n    def send(self, m):\n        return m\n",
+        "b.py": "class Base:\n    pass\n\n\nclass Server:\n    def serve(self):\n        return 1\n",
+    }
+    _, inputs = _sides(base, head)
+    # `Client` was imported before and `Server` inherited before: their
+    # members may have been reachable already.
+    assert st.api_added(inputs) == []
