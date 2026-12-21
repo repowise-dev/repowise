@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeBriefingResponse } from "@/lib/api/changes";
 import { ApiClientError } from "@/lib/api/client";
@@ -190,6 +190,36 @@ describe("SinceYouLooked", () => {
     rerender(<SinceYouLooked repoId="r2" weekLine={WEEK} />);
     await waitFor(() => expect(screen.queryByText("Since you looked")).toBeNull());
     expect(screen.getByText("Last 7 days line")).toBeTruthy();
+  });
+
+  it("explains a disabled window in a floating tooltip, never a line that moves the controls", async () => {
+    seen({ briefing: briefing() });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    const since = await screen.findByRole("radio", { name: /^Since last visit/ });
+    act(() => since.focus());
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("Opens on your next visit");
+    // The reason used to render as a paragraph under the control, which widened
+    // the header and moved the option away from the pointer: the shake.
+    // A tap has no hover: clicking the disabled option shows the reason too.
+    act(() => since.blur());
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    fireEvent.click(since);
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Opens on your next visit");
+    const reason = /Opens on your next visit/;
+    expect(Array.from(document.querySelectorAll("p")).some((p) => reason.test(p.textContent ?? ""))).toBe(false);
+  });
+
+  it("keeps the last briefing on screen, dimmed, while another window loads", async () => {
+    seen({ briefing: briefing() });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByRole("link", { name: "Files now parse twice as fast" });
+    // The hook still holds the seven-day answer: thirty days is loading.
+    fireEvent.click(screen.getByRole("radio", { name: /^30 days/ }));
+    await waitFor(() => expect(mocks.hook).toHaveBeenLastCalledWith("r1", "30d", "plain", null));
+    const kept = screen.getByRole("link", { name: "Files now parse twice as fast" });
+    expect(kept.closest("[aria-busy='true']")).toBeTruthy();
+    expect(screen.getByText("Reading what changed…")).toBeTruthy();
   });
 
   it("shows the seven-day line alone when the repository has no changes indexed", async () => {

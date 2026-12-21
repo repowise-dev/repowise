@@ -137,8 +137,14 @@ export function BriefingPanel({
   onDepth: (depth: BriefingDepth) => void;
 }) {
   const t = useTranslations("overview.since");
-  // A briefing for another window is still on screen while the new one loads.
   const current = briefing && briefing.window.kind === kind ? briefing : undefined;
+  // While another window or depth loads, the last briefing stays on screen,
+  // dimmed, so the section keeps its height instead of collapsing to one line
+  // and springing back.
+  const [last, setLast] = useState<Briefing | undefined>(undefined);
+  if (current && current !== last) setLast(current);
+  const shown = current ?? (failed ? undefined : last);
+  const stale = !current && !!shown;
   const modelOff = current?.prose_status === "off";
   // Technical picked before the answer said there is no model reads as Plain.
   const shownDepth = modelOff ? "plain" : depth;
@@ -168,11 +174,13 @@ export function BriefingPanel({
   return (
     <OverviewSection
       title={t("title")}
-      description={current ? windowSummary(current, marker, t) : undefined}
+      description={current ? windowSummary(current, marker, t) : stale ? t("loading") : undefined}
       action={controls}
     >
-      {current ? (
-        <BriefingBody repoId={repoId} briefing={current} marker={marker} />
+      {shown ? (
+        <div aria-busy={stale || undefined} className={stale ? "pointer-events-none opacity-50" : undefined}>
+          <BriefingBody repoId={repoId} briefing={shown} marker={marker} />
+        </div>
       ) : (
         <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{t(failed ? "failed" : "loading")}</p>
       )}
