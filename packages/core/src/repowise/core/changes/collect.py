@@ -1159,7 +1159,7 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None, list[
             else None
         )
         impact = st.api_impact(api)
-        return st.api_rows(impact, api), missed, st.api_added(impact, api)
+        return st.api_rows(impact, api), missed, st.api_added(api)
     return None, api.reason if isinstance(api, Unavailable) else "not compared", []
 
 

@@ -444,33 +444,47 @@ async def window_facts(
 
 def without_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Shape]:
     """*shapes* without the API rows of symbols born inside the window: one an
-    earlier change of the window added (to a file, or with the file it
-    created), then removed or changed. A reader who was on the window's start
-    never had it, so it breaks nothing for them. *rows* are the window's
-    changes, newest first.
+    earlier change of the window brought into being (``api_added``), then
+    removed or changed. A reader who was on the window's start never had it,
+    so it breaks nothing for them. *rows* are the window's changes, newest first.
 
-    Ceiling: only the window's read changes say what they added; a symbol a
-    change outside that set added keeps its later row. A file moved and
-    rewritten past git's rename threshold reads as added, though its moving
-    change already shows the move.
+    A birth counts only on clear evidence, so a real break never hides:
+
+    * a symbol an earlier read change of the window already removed or changed
+      existed before, and a later re-add is no birth;
+    * an add in a file an earlier unread change touched (not read, failed or
+      outside the read set) is not trusted: that change may have removed it;
+    * changes that share a merge time (split out of one merge, or landed in
+      the same second) have no order between them, so their adds count for
+      neither each other nor later changes.
+
+    Ceilings: only read changes say what they added, so a symbol an unread
+    change added keeps its later row. A change split out of a merge that
+    lands alone is read against its branch parent, not the main line.
     """
-    added_ids: set[str] = set()
-    added_files: set[str] = set()
+    from collections import Counter
+
+    times = Counter(r.merged_at for r in rows)
+    born: set[str] = set()
+    existed: set[str] = set()
+    unread: set[str] = set()
     out = dict(shapes)
     for row in reversed(rows):
         shape = out.get(row.change_id)
-        if shape is None:
+        if shape is None or shape.failed or shape.api is None:
+            unread.update(f["path"] for f in stored_files(row))
             continue
-        if shape.api and (added_ids or added_files):
-            kept = [
-                r
-                for r in shape.api
-                if r.get("symbol_id") not in added_ids and r.get("path") not in added_files
-            ]
+        existed.update(r.get("symbol_id") for r in shape.api)
+        if born:
+            kept = [r for r in shape.api if r.get("symbol_id") not in born]
             if len(kept) != len(shape.api):
-                out[row.change_id] = shape = replace(shape, api=kept)
-        added_ids.update(shape.api_added)
-        added_files.update(f["path"] for f in shape.files if f.get("status") == "added")
+                out[row.change_id] = replace(shape, api=kept)
+        if times[row.merged_at] == 1:
+            born.update(
+                sid
+                for sid in shape.api_added
+                if sid not in existed and sid.split("::", 1)[0] not in unread
+            )
     return out
 
 

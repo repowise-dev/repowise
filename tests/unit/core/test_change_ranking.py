@@ -188,29 +188,57 @@ def test_a_partly_compared_api_is_kept_as_partial():
 
 
 def test_a_symbol_born_inside_the_window_is_no_break_for_its_reader():
-    def row(path: str, sid: str) -> dict:
-        return {"kind": "api", "change": "removed", "path": path, "symbol_id": sid}
+    from datetime import datetime
+
+    def row(sid: str, change: str = "removed") -> dict:
+        return {"kind": "api", "change": change, "path": sid.split("::")[0], "symbol_id": sid}
+
+    def change(cid: str, day: int, files: tuple[str, ...] = ()):
+        listed = json.dumps([{"path": p} for p in files])
+        return SimpleNamespace(change_id=cid, merged_at=datetime(2026, 1, day), files_json=listed)
 
     shapes = {
-        "pr-1": rk.Shape(
-            files=[{"kind": "file", "status": "added", "path": "m2m.py"}],
-            api=[row("a.py", "a.py::old")],  # there before the window: a real removal
-            api_added=["a.py::fresh"],
-        ),
-        "pr-2": rk.Shape(
-            api=[
-                row("a.py", "a.py::fresh"),  # added by pr-1
-                row("m2m.py", "m2m.py::Capped"),  # in a file pr-1 created
-                row("a.py", "a.py::keep"),  # there before the window
-            ]
-        ),
-        "pr-3": rk.Shape(api=[row("b.py", "b.py::later")], api_added=["b.py::later"]),
+        "pr-1": rk.Shape(api=[row("a.py::old")], api_added=["a.py::fresh", "m2m.py::Capped", "a.py::back"]),
+        "pr-2": rk.Shape(api=[row("a.py::fresh"), row("m2m.py::Capped"), row("a.py::keep")]),
+        "pr-5": rk.Shape(api=[], api_added=["b.py::later"]),
+        "pr-6": rk.Shape(api=[row("b.py::later", "signature")]),
+        # Same second: no order between them, so pr-7's add proves nothing to pr-8.
+        "pr-7": rk.Shape(api=[], api_added=["d.py::tie"]),
+        "pr-8": rk.Shape(api=[row("d.py::tie")]),
+        "pr-9": rk.Shape(api=[row("a.py::back")]),
     }
-    # Newest first, as the window lists them; pr-3 adds `later` after its removal row.
-    rows = [SimpleNamespace(change_id=c) for c in ("pr-3", "pr-2", "pr-1")]
+    rows = [
+        change("pr-9", 9),
+        change("pr-8", 8),
+        change("pr-7", 8),
+        change("pr-6", 6),
+        change("pr-5", 5),
+        change("pr-4", 4, ("b.py",)),  # unread: it may have removed `later` first
+        change("pr-2", 2),
+        change("pr-1", 1),
+    ]
+    kept = {c: [r["symbol_id"] for r in s.api] for c, s in rk.without_born(shapes, rows).items()}
+    assert kept["pr-1"] == ["a.py::old"]  # there before the window: a real removal
+    assert kept["pr-2"] == ["a.py::keep"]  # `fresh` and `Capped` were born in pr-1
+    assert kept["pr-6"] == ["b.py::later"]  # an unread change touched b.py first
+    assert kept["pr-8"] == ["d.py::tie"]
+    assert kept["pr-9"] == []  # `back` was born in pr-1 too
+
+
+def test_a_symbol_removed_then_restored_inside_the_window_still_breaks():
+    from datetime import datetime
+
+    def change(cid: str, day: int):
+        return SimpleNamespace(change_id=cid, merged_at=datetime(2026, 1, day), files_json="[]")
+
+    gone = {"kind": "api", "change": "removed", "path": "a.py", "symbol_id": "a.py::f"}
+    shapes = {
+        "pr-1": rk.Shape(api=[gone]),
+        "pr-2": rk.Shape(api=[], api_added=["a.py::f"]),
+        "pr-3": rk.Shape(api=[{**gone, "change": "signature", "effect": "breaking"}]),
+    }
+    rows = [change("pr-3", 3), change("pr-2", 2), change("pr-1", 1)]
     kept = rk.without_born(shapes, rows)
-    assert [r["symbol_id"] for r in kept["pr-1"].api] == ["a.py::old"]
-    assert [r["symbol_id"] for r in kept["pr-2"].api] == ["a.py::keep"]
-    assert [r["symbol_id"] for r in kept["pr-3"].api] == ["b.py::later"]
-    # A kept shape carries what it added, so the next read window filters the same way.
-    assert rk.shape_of(rk.shape_dict(shapes["pr-1"])).api_added == ["a.py::fresh"]
+    assert len(kept["pr-1"].api) == 1 and len(kept["pr-3"].api) == 1
+    # An old stored shape without the field reads as adding nothing.
+    assert rk.shape_of({"api": []}).api_added == []

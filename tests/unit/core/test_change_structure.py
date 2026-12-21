@@ -580,15 +580,25 @@ def test_a_new_same_named_function_with_another_contract_is_no_move():
     assert _api(base, head) == [("connect", "removed", "measured", None)]
 
 
-def test_a_change_names_the_public_symbols_it_added_to_a_file_already_there():
-    base = {"a.py": "from impl import connect\n\n\ndef keep():\n    return 1\n"}
+def test_a_change_names_the_public_symbols_it_brought_into_being():
+    base = {
+        "a.py": "from impl import connect\n\n\ndef keep():\n    return 1\n",
+        "old.py": "def moving(url):\n    return url\n",
+        "c.py": "class Base:\n    pass\n\n\nclass Client(Base):\n    pass\n",
+    }
     head = {
         "a.py": (
             "def keep():\n    return 1\n\n\ndef fresh():\n    return 2\n\n\n"
             "def _hidden():\n    return 3\n\n\ndef connect(url):\n    return url\n"
         ),
-        "new.py": "def made():\n    return 4\n",  # a new file: its files row says so
+        "new.py": "def made():\n    return 4\n\n\ndef moving(url):\n    return url\n",
+        "old.py": "from new import moving\n",
+        "c.py": (
+            "class Base:\n    pass\n\n\nclass Client(Base):\n    def send(self):\n        return 1\n\n\n"
+            "class Plain:\n    def go(self):\n        return 1\n"
+        ),
     }
-    impact, inputs = _sides(base, head)
-    # `connect` was reachable from a.py already, through its import.
-    assert st.api_added(impact, inputs) == ["a.py::fresh"]
+    _, inputs = _sides(base, head)
+    # `connect` was reachable from a.py already, through its import; `moving`
+    # only moved; `Client.send` may override what `Base` gave it.
+    assert st.api_added(inputs) == ["a.py::fresh", "c.py::Plain", "c.py::Plain::go", "new.py::made"]

@@ -756,21 +756,37 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     return rows
 
 
-def api_added(impact: Any, inputs: ApiInputs) -> list[str]:
-    """Ids of the public symbols the change added to a file it did not create
-    (a file it created is in its files fact already). A name the file already
-    bound before, by an import, was reachable there already and is left out."""
-    from repowise.core.analysis.change_contracts import CHANGE_ADDED
+def api_added(inputs: ApiInputs) -> list[str]:
+    """Ids of the public symbols the change brought into being: declared at
+    head, in a file it created or one already there, and nowhere on its base
+    side. Left out, so a later break of them still shows:
 
+    * a name the change's base side declared in any of its files (a move:
+      the code already existed, only its home changed);
+    * a top-level name its file already bound by an import;
+    * a member of a class that existed before and declares bases (the member
+      may have been inherited already: an override is no new API).
+    """
     head_public = public_ids(inputs.head_parsed)
+    base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
+    base_locals = {_local(i) for i in base_ids}
     base_files = {pf.file_info.path: pf for pf in inputs.base_parsed}
-    return sorted(
-        c.symbol_id
-        for c in impact.changes
-        if c.change == CHANGE_ADDED
-        and c.symbol_id in head_public
-        and not ("::" not in _local(c.symbol_id) and _still_bound(base_files.get(c.file), c.name))
-    )
+    out = []
+    for pf in inputs.head_parsed:
+        path = pf.file_info.path
+        inherits = {h.child_name for h in getattr(pf, "heritage", None) or ()}
+        classes = {s.name: s.id for s in pf.symbols or () if s.kind in _CONTAINERS}
+        for sym in pf.symbols or ():
+            local = _local(sym.id)
+            if sym.id not in head_public or sym.id in base_ids or local in base_locals:
+                continue
+            parent = sym.parent_name
+            if parent is None and _still_bound(base_files.get(path), sym.name):
+                continue
+            if parent in inherits and classes.get(parent) in base_ids:
+                continue
+            out.append(sym.id)
+    return sorted(out)
 
 
 def _local(symbol_id: str) -> str:
