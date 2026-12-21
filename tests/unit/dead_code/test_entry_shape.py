@@ -83,6 +83,7 @@ def test_commonjs_named_exports_are_not_default_only():
         "lib/a.js": "module.exports = {\n  a: 1,\n}\n",
         "lib/b.js": "exports.b = 1\n",
         "lib/c.js": "module.exports = run\nmodule.exports.extra = 2\n",
+        "lib/d.js": "export default run\nmodule.exports.api.run = run\n",
     }
     out = _clamp(files, {p: {"x"} for p in ("lib/a.js",)})
     assert all(f.confidence == 1.0 for f in out.values())
