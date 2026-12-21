@@ -2463,6 +2463,7 @@ class TestTaggedTemplateSql:
             # A ``)`` closing a condition, not a call.
             "if (ready) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
             "for (const a of f(b)) `UPDATE t SET a = ${a}`;\n",
+            "for await (const id of ids) `SELECT * FROM t WHERE id = ${id}`;\n",
         ],
     )
     def test_an_untagged_template_is_still_reported(self, source: str) -> None:
