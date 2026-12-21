@@ -1133,8 +1133,14 @@ export function signalsText(signals: Record<string, number>, t: T): string {
 function shapeText(b: Briefing, t: T): string {
   const files = b.shape.files;
   // The counts are over the changes read for structure; a server that says how many scopes them.
-  const read = (b.shape as Briefing["shape"] & { read?: number }).read;
-  const depsUnread = (b.shape as Briefing["shape"] & { dependencies_unread?: number }).dependencies_unread ?? 0;
+  const scope = b.shape as Briefing["shape"] & { read?: number; dependencies_unread?: number; links_unread?: number };
+  const read = scope.read;
+  // A fact a read change could not measure is "not measured", never none (as the server's line says it).
+  const unread = (count: number, measured: string | null, all: string, some: string): string | null => {
+    if (!count) return measured;
+    if (measured) return `${measured} ${t("shapeNotMeasuredIn", { count, read: read ?? count })}`;
+    return read === undefined || count >= read ? t(all) : t(some, { count, read });
+  };
   // The list stops at the first rows; a server that counts them all says how many.
   const listed = b.shape.dependencies.length;
   const total = (b.shape as Briefing["shape"] & { dependencies_total?: number }).dependencies_total;
@@ -1145,17 +1151,23 @@ function shapeText(b: Briefing, t: T): string {
     (files.removed ?? 0) > 0 ? t("shapeRemoved", { count: files.removed ?? 0 }) : null,
     (files.renamed ?? 0) > 0 ? t("shapeRenamed", { count: files.renamed ?? 0 }) : null,
     // The list is capped, so a full one reads as "20+", never an exact count.
-    deps > 0
-      ? t("shapeDependencies", {
-          count: deps,
-          shown: total === undefined && listed >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps),
-        })
-      : depsUnread > 0
-        ? t("shapeDependenciesUnread")
+    unread(
+      scope.dependencies_unread ?? 0,
+      deps > 0
+        ? t("shapeDependencies", {
+            count: deps,
+            shown: total === undefined && listed >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps),
+          })
         : null,
-    links > 0 ? t("shapeLinks", { count: links }) : null,
+      "shapeDependenciesUnread",
+      "shapeDependenciesUnreadIn",
+    ),
+    unread(scope.links_unread ?? 0, links > 0 ? t("shapeLinks", { count: links }) : null, "shapeLinksUnread", "shapeLinksUnreadIn"),
   ].filter((p): p is string => p != null);
-  if (!parts.length) return t("shapeNone");
   const scoped = read !== undefined && read < b.window.changes;
+  if (!parts.length) {
+    if (scoped && read === 0) return t("shapeNoneRead", { total: b.window.changes });
+    return scoped ? t("shapeNoneScoped", { read, total: b.window.changes }) : t("shapeNone");
+  }
   return (scoped ? `${t("shapeScope", { read, total: b.window.changes })} ` : "") + parts.join(", ");
 }

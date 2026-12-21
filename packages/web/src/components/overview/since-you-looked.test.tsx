@@ -347,14 +347,16 @@ describe("SinceYouLooked", () => {
     seen({
       briefing: briefing({
         window: { ...briefing().window, history_reset: true, history_rebuilt: true },
-        shape: { ...briefing().shape, read: 5, dependencies_unread: 1 },
+        shape: { ...briefing().shape, read: 5, dependencies_unread: 5, links_unread: 2 },
       }),
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText(/The index was rebuilt since your last visit/)).toBeTruthy();
     expect(screen.queryByText(/History was rewritten/)).toBeNull();
     expect(
-      screen.getByText("In the 5 of 12 changes read for structure: 2 files added, dependencies not measured"),
+      screen.getByText(
+        "In the 5 of 12 changes read for structure: 2 files added, dependencies not measured, connections of the files added not measured in 2 of the 5 changes read",
+      ),
     ).toBeTruthy();
   });
 

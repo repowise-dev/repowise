@@ -424,7 +424,7 @@ def test_brief_prints_themes_shape_and_what_might_break():
     assert "     pr-7  Downloads resume" in lines  # plain reads the headline
     assert "     pr-7  get in api/routes.py removed" in lines
     assert "     Dependencies: added httpx" in lines
-    assert any(line.startswith("Shape: 1 new production files") for line in lines)
+    assert any(line.startswith("Shape: 1 new production file,") for line in lines)
     out["depth"], out["might_break"] = "technical", []
     lines = brief_lines(out)
     assert "     pr-7  feat: ranges" in lines
@@ -470,6 +470,10 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
         "other_changes": 0,
     }
     assert "     #7  Api.get in api/routes.py: possible change, not confirmed" in brief_lines(out)
+    # A rebuilt store is said apart from rewritten history, and a capped list says what is left.
+    rebuilt = {**out, "window": {**out["window"], "kind": "since", "history_reset": True, "history_rebuilt": True}}
+    assert any(line.startswith("The index was rebuilt") for line in brief_lines(rebuilt))
+    assert "     and 4 more" in brief_lines({**out, "might_break_total": 5})
     # A removal the comparison could not confirm is possible too, with its reason.
     moved = {**out["might_break"][0], "change": "removed", "reason": "moved to api/v2.py"}
     assert (

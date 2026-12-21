@@ -63,7 +63,7 @@ def break_lines(rows: list[dict], href: Href | None = None) -> list[str]:
         if r.get("certainty") == UNCERTAIN:
             what = f": {'possible removal' if removed else 'possible change'}, not confirmed"
         else:
-            what = " removed" if removed else " changed"
+            what = " removed" if removed else " changed incompatibly"
         why = f" ({r['reason']})" if r.get("reason") else ""
         name = r.get("qualified") or r.get("symbol")
         path = _link(str(r.get("path")), "file", r, href)
@@ -100,8 +100,18 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     lines = [
         f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
         f" code, {w['components_touched']} component(s).",
-        *theme_lines(out["themes"], out["depth"] == "plain", href),
     ]
+    # The reader's place: lost to a rebuilt store, or moved by rewritten history.
+    if w.get("history_rebuilt"):
+        lines.append(
+            "The index was rebuilt since the last visit, so the exact place is lost:"
+            f" this is every change merged since {w['since'][:10]}."
+        )
+    elif w.get("history_reset"):
+        lines.append(
+            "History was rewritten since the last visit: this is the changes stored since."
+        )
+    lines += theme_lines(out["themes"], out["depth"] == "plain", href)
     shape = out["shape"]
     # Scoped to the changes read for structure, as the web and the prose say it.
     lines.append(f"Shape: {shape_line(shape, w['changes'])}")
@@ -109,6 +119,8 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
         deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"])
         lines.append(f"     Dependencies: {deps}")
     lines += break_lines(out["might_break"], href)
+    if (more := out.get("might_break_total", 0) - len(out["might_break"])) > 0:
+        lines.append(f"     and {more} more")
     if "api_eligible" in (out.get("coverage") or {}):
         lines.append(f"     {coverage_line(out['coverage'])}")
     if out["other_changes"]:

@@ -156,6 +156,25 @@ def test_the_measured_sections_are_never_the_models():
             assert "2 public declarations were removed" in body
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## What might break",
+        "## Breaking changes",
+        "## Shape of the changes",
+        "## Structural changes",
+    ],
+)
+def test_a_measured_section_under_another_heading_is_still_dropped(heading):
+    reply = (
+        "## What is different now\n- a b c\n\n## The short version\n- x\n\n"
+        f"{heading}\n\nNothing here breaks anyone [pr-7].\n\n## Keep in mind\n- y"
+    )
+    held = br.hold_prose(reply, {"pr-7"}, [_REMOVED], cov=_COV, shape={"files": {}})
+    assert "Nothing here breaks anyone" not in held and heading not in held
+    assert "Client.connect" in _section(held, br.MIGHT_BREAK)
+
+
 def test_the_shape_line_says_unmeasured_never_none():
     shape = {"files": {"added": 1}, "dependencies_total": 0, "links_total": 0, "read": 3}
     line = br.shape_line({**shape, "dependencies_unread": 3, "links_unread": 3}, 10)
@@ -165,11 +184,16 @@ def test_the_shape_line_says_unmeasured_never_none():
     )
     assert "0 dependenc" not in line and "no dependency" not in line
     line = br.shape_line({**shape, "dependencies_unread": 1}, 3)
-    assert line.startswith("1 new production files")  # all read: no scope
-    assert "(not measured in 1 of the changes)" in line
+    assert line.startswith("1 new production file,")  # all read: no scope
+    assert "(not measured in 1 of the 3 read)" in line
     assert (
         br.shape_line({"files": {}, "read": 0}, 5)
         == "The structure of none of the 5 changes was read."
+    )
+    # Nothing found: still scoped, and version bumps still said as not counted.
+    assert br.shape_line({"files": {}, "read": 2}, 5) == (
+        "No structural change measured in the 2 of 5 changes read for structure"
+        " (dependency version changes are not counted)."
     )
 
 
@@ -331,8 +355,13 @@ async def test_prose_is_written_once_per_window_and_depth(seeded, monkeypatch):
     assert br.MIGHT_BREAK in got["prose"]
     system, material = provider.calls[0]
     assert "engineer" in system
+    assert "[pr-7]" in material
+    # The model is not handed the break rows: its prose cannot restate or deny them,
+    # and the section written from them is in the prose all the same.
+    assert "public declaration" not in material
     assert (
-        "[pr-7]" in material and "public declaration a in src/a.py changed incompatibly" in material
+        "public declaration a in src/a.py changed incompatibly: added the required `y` [pr-7]"
+        in got["prose"]
     )
     assert provider.operations == [br.OPERATION]
     again = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=0)
@@ -564,7 +593,7 @@ def test_held_prose_closes_the_remaining_gaps():
     }
     tech = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.SHAPE}\n\nA new auth layer [pr-7]."
     held = br.hold_prose(tech, {"pr-7"}, shape=shape)
-    assert "auth layer" not in held and "1 new production files, 2 removed" in held
+    assert "auth layer" not in held and "1 new production file, 2 removed" in held
     assert "Added: `src/auth.py` [pr-7]." in held
 
 
@@ -636,6 +665,17 @@ def test_a_partly_compared_change_leaves_coverage_incomplete():
     cov = br.coverage(facts)
     assert (cov["api_checked"], cov["api_partial"], cov["complete"]) == (1, 1, False)
     assert "some files could not be compared" in br.coverage_line(cov)
+    # Kept prose is keyed by it: a window compared in full later is a new briefing.
+    from repowise.core.changes.ranking import Shape
+
+    def key(partial: bool) -> str:
+        row = SimpleNamespace(change_id="pr-1", category="fix", forge_ref="#1", files_json="[]")
+        change = ChangeFacts(
+            "pr-1", "t", when, {"core": 5}, shape=Shape(api=[], api_partial=partial)
+        )
+        return br.window_key(WindowFacts([row], [change], {}, {}, {}, Coverage(1, 1, 0)), "plain")
+
+    assert key(True) != key(False)
 
 
 def test_a_summary_run_just_spawned_counts_as_running(tmp_path, monkeypatch):
