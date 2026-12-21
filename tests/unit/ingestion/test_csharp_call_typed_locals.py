@@ -181,6 +181,10 @@ public class Config {
     public Config(System.Action<ICfg> callback) { }
     public void Sink(Action<ICfg> a) { }
     public void Two(Action<ICfg, Item> pair) { }
+    public void Seen(
+        Action<ICfg> a,
+        System.Collections.Generic.Dictionary<string, Item> seen
+    ) { }
 }
 public class Tie {
     public void Over(Action<ICfg> a) { }
@@ -295,6 +299,15 @@ def test_a_custom_delegate_parameter_stays_untyped(tmp_path: Path) -> None:
     """``Handler``'s arguments are not in the signature, so the literal reads untyped."""
     body = '        Take(h => h.AddMap("x"));\n'
     assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]
+
+
+def test_a_generic_type_arguments_commas_do_not_count_as_arguments(tmp_path: Path) -> None:
+    """A later ``Dictionary<string, Item>`` argument's commas are the type's."""
+    body = (
+        '        Seen(cfg => cfg.AddMap("a"),\n'
+        "            new System.Collections.Generic.Dictionary<string, Item>());\n"
+    )
+    assert (4, ADD, "receiver_typed_import") in _lambda_edges(tmp_path, body)
 
 
 def test_an_arity_mismatch_leaves_the_lambda_parameter_untyped(tmp_path: Path) -> None:

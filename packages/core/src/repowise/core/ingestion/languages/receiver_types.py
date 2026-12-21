@@ -2593,6 +2593,8 @@ class CSharpLambda(NamedTuple):
 
 
 _CSHARP_IDENT = re.compile(r"[A-Za-z_]\w*")
+_CS_TYPE_ARGS_SHAPE = r"[\w.\[\],\s<>]*"
+_CSHARP_TYPE_ARGS = re.compile(rf"<{_CS_TYPE_ARGS_SHAPE}>")
 
 
 def _csharp_string_opener_at(chars: list[str], index: int) -> int | None:
@@ -2863,8 +2865,9 @@ def _csharp_argument_index(cleaned: str, opened: int, head_begin: int) -> tuple[
     """``(argument position, argument count)`` of the literal starting at *head_begin*.
 
     The position counts the top-level commas before the literal, skipping an
-    earlier lambda argument whole; the count the commas of the whole list.
-    None where the brackets never balance.
+    earlier lambda argument whole; the count the commas of the whole list,
+    with a generic argument list's own commas read as inside it. None where
+    the brackets never balance.
     """
     index = opened + 1
     depth = 0
@@ -2872,6 +2875,16 @@ def _csharp_argument_index(cleaned: str, opened: int, head_begin: int) -> tuple[
     commas = 0
     while index < len(cleaned):
         char = cleaned[index]
+        if char == "<":
+            # ``Dictionary<string, Item>``: the commas are the type's, not the
+            # call's. A ``<`` that opens no such list (a comparison) stays a
+            # plain character, and its commas then separate real arguments.
+            end = _CSHARP_TYPE_ARGS.match(cleaned, index)
+            if end is not None:
+                index = end.end()
+                continue
+            index += 1
+            continue
         if char in "([{":
             depth += 1
         elif char in ")]}":
