@@ -85,7 +85,7 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
   // visit's marker, does the reader count as having seen it.
   useEffect(() => {
     if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
-      keepSeenMarker(repoId, briefing.window.until);
+      keepSeenMarker(repoId, briefing.window);
     }
   }, [repoId, briefing, marker]);
 

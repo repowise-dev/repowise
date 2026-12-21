@@ -1,0 +1,395 @@
+"""Briefing windows over real git histories: "since last visit" by change
+identity, rewritten history, release branches, merge shapes, time zones and
+stable ranking across windows."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from repowise.core import attribution
+from repowise.core.changes import briefing as br
+from repowise.core.changes.reconstruct import reconstruct_changes
+from repowise.core.changes.store import refresh_changes
+
+#: 2026-03-10 12:00:00 UTC.
+T0 = 1_773_144_000
+
+
+class _Repo:
+    """A git repo whose every commit has an exact committer time and offset."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Ann")
+        self.git("config", "user.email", "ann@example.com")
+        self.git("config", "commit.gpgsign", "false")
+
+    def git(self, *args: str, at: int = T0, tz: str = "+0000") -> str:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_DATE": f"{at} {tz}",
+            "GIT_COMMITTER_DATE": f"{at} {tz}",
+        }
+        return subprocess.run(
+            ["git", *args], cwd=self.root, env=env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(self, path: str, message: str, *, at: int, tz: str = "+0000") -> str:
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"def f_{abs(hash((path, at))) % 10_000}():\n    return {at}\n", "utf-8")
+        self.git("add", path, at=at, tz=tz)
+        self.git("commit", "-q", "-m", message, at=at, tz=tz)
+        return self.git("rev-parse", "HEAD")
+
+    def merge(self, branch: str, message: str, *, at: int) -> str:
+        self.git("merge", "-q", "--no-ff", branch, "-m", message, at=at)
+        return self.git("rev-parse", "HEAD")
+
+
+@pytest.fixture(autouse=True)
+def _quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(attribution, "user_config_path", lambda: tmp_path / "home" / "c.yaml")
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+
+
+@pytest.fixture
+async def store(tmp_path: Path):
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import get_session
+
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit", at=T0 - 60 * 86_400)
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = create_session_factory(engine)
+    async with get_session(factory) as session:
+        repo_id = (await upsert_repository(session, name="repo", local_path=str(r.root))).id
+    yield r, factory, repo_id
+    await engine.dispose()
+
+
+async def _index(factory, repo_id: str, r: _Repo, *, rebuild: bool = False) -> None:
+    from repowise.core.persistence.database import get_session
+
+    async with get_session(factory) as session:
+        await refresh_changes(session, repo_id, r.root, rebuild=rebuild)
+
+
+async def _brief(factory, repo_id: str, r: _Repo, **req) -> dict:
+    out = await br.briefing(factory, repo_id, r.root, br.Request(**req), wait=None)
+    assert out is not None
+    return out
+
+
+async def _window_ids(factory, repo_id: str, r: _Repo, **req) -> list[str]:
+    from repowise.core.persistence.database import get_session
+
+    request = br.Request(**req)
+    async with get_session(factory) as session:
+        window = await br.resolve_window(
+            session, repo_id, request.window, request.since, request.after
+        )
+        rows = await br.window_rows(session, repo_id, window)
+    return [row.change_id for row in rows]
+
+
+async def _next_visit(factory, repo_id: str, r: _Repo, last: dict) -> list[str]:
+    """The change ids a reader who saw *last* gets on their next visit."""
+    w = last["window"]
+    return await _window_ids(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(w["until"]),
+        after=w["cursor"],
+    )
+
+
+# -- since last visit, by identity ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_change_merged_in_the_same_second_and_indexed_later_shows_next_visit(store):
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)
+    assert seen["window"]["cursor"] and seen["window"]["history_reset"] is False
+    r.commit("src/b.py", "feat: b (#2)", at=T0)  # same second as #1
+    await _index(factory, repo_id, r)
+    assert await _next_visit(factory, repo_id, r, seen) == ["pr-2"]
+    # The old timestamp rule (one second after the marker) would have lost it.
+    old = await _window_ids(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(seen["window"]["until"]) + timedelta(seconds=1),
+    )
+    assert old == []
+
+
+@pytest.mark.asyncio
+async def test_a_backdated_change_indexed_after_the_visit_still_shows(store):
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)
+    r.commit("src/b.py", "feat: b (#2)", at=T0 - 3_600)  # committer clock an hour behind
+    await _index(factory, repo_id, r)
+    assert await _next_visit(factory, repo_id, r, seen) == ["pr-2"]
+
+
+@pytest.mark.asyncio
+async def test_nothing_new_reads_as_nothing_new_even_after_a_full_rebuild(store):
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)
+    await _index(factory, repo_id, r, rebuild=True)  # `repowise init` again
+    assert await _next_visit(factory, repo_id, r, seen) == []
+    again = await _brief(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(seen["window"]["until"]),
+        after=seen["window"]["cursor"],
+    )
+    assert again["window"]["changes"] == 0 and again["window"]["history_reset"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_force_push_to_older_history_says_history_was_reset(store):
+    r, factory, repo_id = store
+    base = r.commit("src/a.py", "feat: a (#1)", at=T0)
+    r.commit("src/b.py", "feat: b (#2)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)
+    r.git("reset", "-q", "--hard", base)
+    await _index(factory, repo_id, r)  # off history: the store rebuilds
+    out = await _brief(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(seen["window"]["until"]),
+        after=seen["window"]["cursor"],
+    )
+    assert out["window"]["history_reset"] is True
+    assert out["window"]["changes"] == 0
+    # The new cursor is a fresh baseline: the next visit is not reset again.
+    nxt = await _brief(
+        factory,
+        repo_id,
+        r,
+        window="since",
+        since=datetime.fromisoformat(out["window"]["until"]),
+        after=out["window"]["cursor"],
+    )
+    assert nxt["window"]["history_reset"] is False
+
+
+@pytest.mark.asyncio
+async def test_rewritten_history_shows_the_rewritten_changes(store):
+    r, factory, repo_id = store
+    base = r.commit("src/a.py", "feat: a (#1)", at=T0)
+    r.commit("src/b.py", "feat: b (#2)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)
+    r.git("reset", "-q", "--hard", base)
+    r.commit("src/b.py", "feat: b, reworked (#3)", at=T0 + 30)
+    await _index(factory, repo_id, r)
+    assert await _next_visit(factory, repo_id, r, seen) == ["pr-3"]
+
+
+@pytest.mark.asyncio
+async def test_a_release_branch_merged_after_the_visit_brings_its_prs_into_the_new_window(store):
+    r, factory, repo_id = store
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    r.commit("src/fix.py", "fix: guard (#5)", at=T0)  # squash on the release branch
+    r.git("checkout", "-q", "-b", "feature", at=T0)
+    r.commit("src/feat.py", "feat: x", at=T0 + 60)
+    r.git("checkout", "-q", "release", at=T0)
+    r.merge("feature", "Merge pull request #6 from me/feature\n\nfeat: x", at=T0 + 120)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 3_600)
+    await _index(factory, repo_id, r, rebuild=True)
+    seen = await _brief(factory, repo_id, r)  # the visit, before the release lands
+    merge = r.merge("release", "Merge branch 'release'", at=T0 + 7_200)
+    await _index(factory, repo_id, r)
+    assert sorted(await _next_visit(factory, repo_id, r, seen)) == ["pr-5", "pr-6"]
+    # Both landed on main with the merge, not when they landed on the branch.
+    out = await _brief(factory, repo_id, r)
+    landed = {c["id"]: c["merged_at"] for t in out["themes"] for c in t["changes"]}
+    when = datetime.fromtimestamp(T0 + 7_200, tz=UTC).isoformat()
+    assert landed.get("pr-5") == when and landed.get("pr-6") == when
+    assert merge  # the bookkeeping merge itself is dropped: nothing left to it
+
+
+# -- merge shapes ------------------------------------------------------------------------
+
+
+def _reconstructed(r: _Repo):
+    from repowise.core.git_repo import Repo
+
+    repo = Repo(r.root)
+    try:
+        return reconstruct_changes(repo, "github", limit=100)
+    finally:
+        repo.close()
+
+
+def test_named_squash_and_unnamed_merges_group_as_documented(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit", at=T0)
+    # A named merge: one change, its branch commits inside.
+    r.git("checkout", "-q", "-b", "named", at=T0)
+    r.commit("src/n1.py", "n1", at=T0 + 10)
+    r.commit("src/n2.py", "n2", at=T0 + 20)
+    r.git("checkout", "-q", "main", at=T0)
+    r.merge("named", "Merge pull request #10 from me/named\n\nfeat: named", at=T0 + 30)
+    # A squash: one change.
+    r.commit("src/s.py", "feat: squashed (#11)", at=T0 + 40)
+    # An unnamed merge carrying a squash and a loose commit: the squash comes
+    # out on its own, the merge keeps the loose commit.
+    r.git("checkout", "-q", "-b", "side", at=T0)
+    r.commit("src/carried.py", "fix: carried (#12)", at=T0 + 50)
+    r.commit("src/loose.py", "wip loose", at=T0 + 60)
+    r.git("checkout", "-q", "main", at=T0)
+    merge = r.merge("side", "Merge branch 'side'", at=T0 + 70)
+    got = {c.change_id: c for c in _reconstructed(r)}
+    assert len(got["pr-10"].commit_shas) == 2 and got["pr-10"].shape == "merge"
+    assert got["pr-11"].shape == "squash"
+    assert got["pr-12"].commit_shas and {p for p, _, _ in got["pr-12"].files} == {"src/carried.py"}
+    rest = got[f"merge-{merge}"]
+    assert {p for p, _, _ in rest.files} == {"src/loose.py"}
+    # The carried change landed with the merge.
+    assert got["pr-12"].merged_at == got[f"merge-{merge}"].merged_at
+    # No commit is counted twice.
+    shas = [s for c in got.values() for s in c.commit_shas]
+    assert len(shas) == len(set(shas))
+
+
+def test_a_residual_merge_reads_structure_only_for_its_own_files():
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.change_health.sources import FileChange, RevisionPair
+    from repowise.core.changes.collect import _own_paths
+
+    pair = RevisionPair(
+        "m^",
+        "m",
+        "b" * 40,
+        "m" * 40,
+        False,
+        [
+            FileChange("src/carried.py", None, "added"),
+            FileChange("src/loose.py", None, "added"),
+        ],
+    )
+    files = '[{"path": "src/loose.py", "added": 1, "deleted": 0}]'
+    residual = SimpleNamespace(identity_kind="merge", files_json=files, files_changed=1)
+    assert [c.head_path for c in _own_paths(pair, residual).changes] == ["src/loose.py"]
+    # A named change, or a capped file list, reads the whole diff.
+    named = SimpleNamespace(identity_kind="pr", files_json=files, files_changed=1)
+    assert len(_own_paths(pair, named).changes) == 2
+    capped = SimpleNamespace(identity_kind="merge", files_json=files, files_changed=1_500)
+    assert len(_own_paths(pair, capped).changes) == 2
+
+
+# -- time zones -------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_equivalent_instants_select_the_same_changes(store):
+    r, factory, repo_id = store
+    # Committed in four zones; the US one across the 2026-03-08 DST change.
+    r.commit("src/a.py", "feat: a (#1)", at=T0 - 3 * 86_400, tz="-0800")  # PST
+    r.commit("src/b.py", "feat: b (#2)", at=T0 - 86_400, tz="-0700")  # PDT
+    r.commit("src/c.py", "feat: c (#3)", at=T0, tz="+0530")
+    r.commit("src/d.py", "feat: d (#4)", at=T0 + 60, tz="+0000")
+    await _index(factory, repo_id, r, rebuild=True)
+    instant = datetime.fromtimestamp(T0 - 2 * 86_400, tz=UTC)
+    from datetime import timezone
+
+    zones = [UTC, timezone(timedelta(hours=5, minutes=30)), timezone(timedelta(hours=-7))]
+    picked = [
+        sorted(await _window_ids(factory, repo_id, r, window="since", since=instant.astimezone(z)))
+        for z in zones
+    ]
+    assert picked == [["pr-2", "pr-3", "pr-4"]] * 3
+
+
+# -- window endpoints --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_until_is_the_newest_change_in_the_window_and_inclusive(store):
+    from repowise.core.persistence.crud import ChangeFilter, list_changes
+    from repowise.core.persistence.database import get_session
+
+    r, factory, repo_id = store
+    r.commit("src/a.py", "feat: a (#1)", at=T0)
+    r.commit("src/b.py", "feat: b (#2)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    until = datetime.fromisoformat(out["window"]["until"])
+    assert until == datetime.fromtimestamp(T0 + 60, tz=UTC)
+    # Replaying the shown window through the list filter keeps its newest change.
+    async with get_session(factory) as session:
+        rows, _ = await list_changes(
+            session,
+            repo_id,
+            ChangeFilter(since=datetime.fromisoformat(out["window"]["since"]), through=until),
+            limit=None,
+        )
+    assert len(rows) == out["window"]["changes"] == 2
+
+
+def test_a_cursor_is_checked():
+    with pytest.raises(ValueError):
+        br.Request(window="since", since=datetime.now(UTC), after="garbage")
+    with pytest.raises(ValueError):
+        br.Request(window="7d", after=br.format_cursor(datetime.now(UTC), "abcd1234"))
+    at = datetime(2026, 3, 10, 12, 0, 0, 123456, tzinfo=UTC)
+    assert br.parse_cursor(br.format_cursor(at, "abcd1234")) == (at, "abcd1234")
+
+
+# -- ranking stable across windows -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_opening_another_window_leaves_a_windows_ranking_as_it_was(store, monkeypatch):
+    from repowise.core.changes import ranking
+
+    r, factory, repo_id = store
+    monkeypatch.setattr(ranking, "STRUCTURE_CHANGES", 1)
+    big = "\n".join(f"def f{i}():\n    return {i}\n" for i in range(40))
+    (r.root / "src").mkdir(exist_ok=True)
+    (r.root / "src" / "big.py").write_text(big, "utf-8")
+    r.git("add", ".", at=T0 - 20 * 86_400)
+    r.git("commit", "-q", "-m", "feat: big (#1)", at=T0 - 20 * 86_400)
+    r.commit("src/small.py", "feat: small (#2)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    first = await _brief(factory, repo_id, r, window="30d")
+    # 7d holds only the small change, so it reads (and keeps) its shape.
+    await _brief(factory, repo_id, r, window="7d")
+    again = await _brief(factory, repo_id, r, window="30d")
+    assert again["coverage"] == first["coverage"]
+    assert again["ranked"] == first["ranked"]
+    assert again["shape"] == first["shape"]

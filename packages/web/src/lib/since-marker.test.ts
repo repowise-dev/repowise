@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  afterParam,
   defaultWindow,
   keepSeenMarker,
   readSeenMarker,
@@ -41,8 +42,57 @@ describe("since marker", () => {
     expect(readSeenMarker("r1")).toBeNull();
   });
 
-  it("asks for changes after the marker: the server's start is inclusive", () => {
-    expect(sinceParam("2026-12-09T06:59:15+00:00")).toBe("2026-12-09T06:59:16.000Z");
+  it("asks from a time-only marker inclusive, so a change in the same second never drops out", () => {
+    expect(sinceParam("2026-12-09T06:59:15+00:00")).toBe("2026-12-09T06:59:15.000Z");
+    expect(afterParam("2026-12-09T06:59:15+00:00")).toBeUndefined();
+  });
+
+  it("keeps the briefing's cursor and asks by it", () => {
+    const cursor = "2026-12-21T10:00:00.123456+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T06:59:15+00:00", cursor });
+    const marker = readSeenMarker("r1")!;
+    expect(sinceParam(marker)).toBe("2026-12-09T06:59:15.000Z");
+    expect(afterParam(marker)).toBe(cursor);
+    expect(defaultWindow(marker)).toBe("since");
+    expect(windowCoversVisit(marker, { kind: "30d", since: "2026-12-01T00:00:00+00:00" })).toBe(true);
+  });
+
+  it("upgrades a time-only marker to a cursor, and never back", () => {
+    keepSeenMarker("r1", "2026-12-09T06:59:15+00:00");
+    const cursor = "2026-12-21T10:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T06:59:15+00:00", cursor });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(cursor);
+    keepSeenMarker("r1", "2026-12-30T00:00:00+00:00");
+    expect(afterParam(readSeenMarker("r1")!)).toBe(cursor);
+  });
+
+  it("moves a cursor forward only, and to a rewritten history at the same store time", () => {
+    const newer = "2026-12-21T10:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor: newer });
+    // A stale tab rendering an older briefing late.
+    keepSeenMarker("r1", { until: "2026-12-10T00:00:00+00:00", cursor: "2026-12-20T00:00:00+00:00~abcdef12" });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(newer);
+    // A force-push to older history: same store time, another newest head, an earlier until.
+    const reset = "2026-12-21T10:00:00+00:00~0123abcd";
+    keepSeenMarker("r1", { until: "2026-12-01T00:00:00+00:00", cursor: reset });
+    expect(afterParam(readSeenMarker("r1")!)).toBe(reset);
+    expect(sinceParam(readSeenMarker("r1")!)).toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("holds a cursor marker for the visit too", () => {
+    const cursor = "2026-12-21T10:00:00+00:00~abcdef12";
+    keepSeenMarker("r1", { until: "2026-12-09T00:00:00+00:00", cursor });
+    const visit = readVisitMarker("r1");
+    expect(visit && afterParam(visit)).toBe(cursor);
+    keepSeenMarker("r1", { until: "2026-12-10T00:00:00+00:00", cursor: "2026-12-22T00:00:00+00:00~abcdef12" });
+    expect(readVisitMarker("r1")).toBe(visit);
+  });
+
+  it("reads a broken JSON marker as none", () => {
+    window.localStorage.setItem(`${SEEN_CHANGES_PREFIX}r1`, "{not json");
+    expect(readSeenMarker("r1")).toBeNull();
+    window.localStorage.setItem(`${SEEN_CHANGES_PREFIX}r1`, JSON.stringify({ at: "nope", cursor: "x" }));
+    expect(readSeenMarker("r1")).toBeNull();
   });
 
   it("holds the marker a visit started from, so coming back does not empty the window", () => {

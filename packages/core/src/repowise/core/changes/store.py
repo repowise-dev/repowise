@@ -168,7 +168,9 @@ async def refresh_changes(
     The window is *commit_limit* first-parent commits, the limit the run's own
     commit walk used, so it matches the commit table; without one, the repo's
     configured ``commit_limit``. An update reads only changes after the newest stored one and
-    rebuilds when that one is no longer on HEAD's history. Provenance is read
+    rebuilds when that one is no longer on HEAD's history. A rebuilt change
+    keeps its ``created_at`` (when it was first stored), so only changes new
+    to the store read as new since a reader's last visit. Provenance is read
     from the stored commit labels, so it runs after those are written, and is
     left out while attribution is off. Returns how many rows were written;
     failures are logged and leave the table as it was.
@@ -177,6 +179,7 @@ async def refresh_changes(
     from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
     from repowise.core.persistence.crud import (
         delete_changes,
+        get_change_first_stored,
         get_change_heads,
         get_commit_labels,
         get_newest_change_head,
@@ -221,6 +224,12 @@ async def refresh_changes(
             for c in changes
         ]
         if rebuild:
+            # The same change rebuilt is not new to a reader: it keeps the
+            # time it was first stored, which "since last visit" counts from.
+            first = await get_change_first_stored(session, repo_id)
+            for row in rows:
+                if (at := first.get(row["head_sha"])) is not None:
+                    row["created_at"] = at
             await delete_changes(session, repo_id)
         if rows:
             await upsert_changes(session, repo_id, rows)

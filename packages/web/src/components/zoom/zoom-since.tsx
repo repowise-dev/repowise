@@ -71,7 +71,7 @@ function loadFailed(error: unknown, briefing: ChangeBriefingResponse | undefined
 function useKeepMarker(repoId: string, marker: string | null | undefined, briefing: ChangeBriefingResponse | undefined) {
   useEffect(() => {
     if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
-      keepSeenMarker(repoId, briefing.window.until);
+      keepSeenMarker(repoId, briefing.window);
     }
   }, [repoId, marker, briefing]);
 }

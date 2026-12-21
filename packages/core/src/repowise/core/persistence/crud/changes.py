@@ -186,11 +186,53 @@ async def get_newest_change_head(session: AsyncSession, repository_id: str) -> s
     ).scalar_one_or_none()
 
 
+async def get_change_first_stored(session: AsyncSession, repository_id: str) -> dict[str, datetime]:
+    """``head_sha -> created_at`` for every stored change: when that exact
+    change first entered the store. A rebuild carries it over, so a change is
+    new to a reader once, when it is first stored, however often it is rebuilt."""
+    rows = await session.execute(
+        select(Change.head_sha, Change.created_at).where(Change.repository_id == repository_id)
+    )
+    return {sha: at for sha, at in rows.tuples().all() if at is not None}
+
+
+async def get_store_mark(
+    session: AsyncSession, repository_id: str
+) -> tuple[datetime | None, str | None]:
+    """``(newest created_at, newest merged change's head sha)``: how far the
+    store has got, which a reader's "since last visit" cursor records."""
+    stored = await session.scalar(
+        select(func.max(Change.created_at)).where(Change.repository_id == repository_id)
+    )
+    head = (
+        await session.execute(
+            select(Change.head_sha)
+            .where(Change.repository_id == repository_id)
+            .order_by(Change.merged_at.desc().nulls_last(), Change.change_id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return stored, head
+
+
+async def change_head_stored(session: AsyncSession, repository_id: str, head_sha: str) -> bool:
+    """Whether a change with *head_sha* is still stored (not rewritten away)."""
+    found = await session.scalar(
+        select(Change.id)
+        .where(Change.repository_id == repository_id, Change.head_sha == head_sha)
+        .limit(1)
+    )
+    return found is not None
+
+
 @dataclass(frozen=True)
 class ChangeFilter:
     """Which stored changes a list reads; every field narrows, ``None`` does not.
 
-    *since* is inclusive and *until* exclusive, on ``merged_at``. *attention*
+    *since* is inclusive and *until* exclusive, on ``merged_at``; *through* is
+    an inclusive end on it. *stored_after* (exclusive) and *stored_through*
+    (inclusive) bound ``created_at``, when the change was first stored: "new
+    to this reader" rather than "merged after this date". *attention*
     keeps changes whose kept checklist may flag attention (a prefilter; the
     caller confirms on the parsed evidence). *change_ids* keeps only those; it
     binds one parameter per id, so it is for short explicit lists.
@@ -209,6 +251,9 @@ class ChangeFilter:
     q: str | None = None
     since: datetime | None = None
     until: datetime | None = None
+    through: datetime | None = None
+    stored_after: datetime | None = None
+    stored_through: datetime | None = None
     attention: bool = False
     change_ids: Sequence[str] | None = None
     author: str | None = None
@@ -294,6 +339,12 @@ def _filters(repository_id: str, where: ChangeFilter) -> list[Any]:
         clauses.append(Change.merged_at >= where.since)
     if where.until is not None:
         clauses.append(Change.merged_at < where.until)
+    if where.through is not None:
+        clauses.append(Change.merged_at <= where.through)
+    if where.stored_after is not None:
+        clauses.append(Change.created_at > where.stored_after)
+    if where.stored_through is not None:
+        clauses.append(Change.created_at <= where.stored_through)
     if where.category:
         clauses.append(Change.category == where.category)
     if where.shape:

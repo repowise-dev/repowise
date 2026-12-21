@@ -387,7 +387,13 @@ async def window_facts(
     component_of, known = await components_of(session, repo_id, repo_root, sorted(paths))
     summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
     lines = {r.change_id: production_lines(files[r.change_id], origins, component_of) for r in rows}
-    pending = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, shapes)
+    # The window's own target set decides whose structure counts, never what
+    # an earlier, wider or narrower window happened to read: opening 7d
+    # between two reads of 30d leaves 30d's ranking as it was.
+    targets = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, {})
+    chosen = {r.change_id for r in targets}
+    shapes = {c: s for c, s in shapes.items() if c in chosen}
+    pending = [r for r in targets if r.change_id not in shapes]
     changes = [
         ChangeFacts(
             change_id=r.change_id,

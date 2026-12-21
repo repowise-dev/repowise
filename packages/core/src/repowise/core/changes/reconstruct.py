@@ -10,7 +10,9 @@ A merge that names no change of its own (``Merge branch 'main' of …``, a
 release branch brought back) often carries changes that do: squash commits
 and PR merges made on the other side. Those come out as their own changes, and
 the merge keeps only the commits nothing else claims; a merge left with none
-is bookkeeping and is dropped.
+is bookkeeping and is dropped. Every change's ``merged_at`` is when it reached
+the main line: a change split out of a merge takes the merge's time, not the
+time it landed on the branch the merge brought in.
 
 Identity, first that applies: the Perforce changelist a git-p4 or p4-fusion
 mirror wrote into the message (:mod:`repowise.core.changelist`), the PR or MR
@@ -339,6 +341,10 @@ def reconstruct_changes(
     return builder.out
 
 
+def _moment(ts: int) -> datetime | None:
+    return datetime.fromtimestamp(ts, tz=UTC) if ts > 0 else None
+
+
 class _Builder:
     def __init__(
         self,
@@ -368,6 +374,18 @@ class _Builder:
             found.append(sha)
             stack.extend(self.graph[sha].parents)
         return found
+
+    def _reach(self, start: str, within: set[str]) -> set[str]:
+        """Commits of *within* reachable from *start*, *start* included."""
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            sha = stack.pop()
+            if sha in seen or sha not in within:
+                continue
+            seen.add(sha)
+            stack.extend(self.graph[sha].parents)
+        return seen
 
     def _own(self, shas: list[str]) -> list[str]:
         own = [s for s in shas if not self.graph[s].is_merge]
@@ -422,7 +440,11 @@ class _Builder:
                 continue
             self.claimed.add(sha)
             node = self.graph[sha]
-            inner = self._members(node.parents[1:], pool) if node.is_merge else []
+            inner = []
+            if node.is_merge:
+                # ``M^1..M^2``: what was already on the branch it merged into
+                # (a squash landed there before, say) is not this merge's.
+                inner = self._members(node.parents[1:], pool - self._reach(node.parents[0], pool))
             groups.append((node, inner))
         rest = self._own([s for s in members if s not in self.claimed])
         self.claimed.update(pool)
@@ -430,7 +452,10 @@ class _Builder:
         for node, inner in groups:
             k, v, r = self._identity(node)
             commits = self._own(inner) if node.is_merge else [node.sha]
-            self._emit(node, k, v, r, commits, stats.get(node.sha, []))
+            # Landed on the main line when the outer merge did: a PR merged into
+            # a release branch in November that reaches main in December belongs
+            # to December's window, not to a window the reader already saw.
+            self._emit(node, k, v, r, commits, stats.get(node.sha, []), landed=merge.ts)
         if rest:
             self._emit(merge, kind, value, ref, rest, _merged_files(*(stats.get(s, []) for s in rest)))
 
@@ -455,7 +480,11 @@ class _Builder:
         ref: str | None,
         commits: list[str],
         files: list[tuple[str, int, int]],
+        *,
+        landed: int | None = None,
     ) -> None:
+        """Record one change; *landed* is when it reached the main line, when
+        that was a later first-parent commit than *head* (a split merge)."""
         change_id = f"{_ID_PREFIX[kind]}-{value}"
         if self.ids.get(change_id, head.sha) != head.sha:
             change_id = f"{change_id}-{head.sha[:12]}"
@@ -482,7 +511,7 @@ class _Builder:
                 forge=str(ForgeKind(self.forge)),
                 forge_ref=ref,
                 title=title,
-                merged_at=datetime.fromtimestamp(head.ts, tz=UTC) if head.ts > 0 else None,
+                merged_at=_moment(head.ts if landed is None else landed),
                 head_sha=head.sha,
                 author_name=author_name,
                 author_email=author_email,

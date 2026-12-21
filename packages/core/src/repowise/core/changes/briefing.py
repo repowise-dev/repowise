@@ -102,20 +102,67 @@ class Window:
     kind: str
     since: datetime
     until: datetime | None = None
-    #: The newest change's merge time a ``7d``/``30d`` window counts back from.
+    #: The newest change's merge time a ``7d``/``30d`` window counts back from,
+    #: and the inclusive end of every window (a change merged meanwhile waits
+    #: for the next read).
     anchor: datetime | None = None
+    #: A ``since`` window from a reader's cursor: changes first stored after this.
+    after: datetime | None = None
+    #: The store as this window read it: newest ``created_at``, newest change's head.
+    stored: datetime | None = None
+    head: str | None = None
+    #: The newest change the reader saw is no longer stored: history was rewritten.
+    history_reset: bool = False
+
+    @property
+    def cursor(self) -> str | None:
+        """What a reader keeps to ask for "since last visit" next time."""
+        return format_cursor(self.stored, self.head)
+
+
+#: ``<created_at ISO>~<head sha>``; opaque to readers, see :func:`parse_cursor`.
+_CURSOR_SEP = "~"
+
+
+def format_cursor(stored: datetime | None, head: str | None) -> str | None:
+    stored = as_utc(stored)
+    if stored is None or not head:
+        return None
+    return f"{stored.isoformat()}{_CURSOR_SEP}{head}"
+
+
+def parse_cursor(cursor: str) -> tuple[datetime, str]:
+    """``(stored through, head sha)`` of a cursor :func:`format_cursor` wrote;
+    ``ValueError`` on anything else."""
+    stamp, sep, head = cursor.partition(_CURSOR_SEP)
+    if not sep or not re.fullmatch(r"[0-9a-f]{4,64}", head):
+        raise ValueError(f"not a briefing cursor: {cursor!r}")
+    moment = as_utc(datetime.fromisoformat(stamp))
+    if moment is None:
+        raise ValueError(f"not a briefing cursor: {cursor!r}")
+    return moment, head
 
 
 async def resolve_window(
-    session: Any, repo_id: str, kind: str, since: datetime | None = None
+    session: Any,
+    repo_id: str,
+    kind: str,
+    since: datetime | None = None,
+    after: str | None = None,
 ) -> Window | None:
     """The window *kind* names; ``None`` when the repository has no changes.
 
     ``7d`` and ``30d`` count back from the newest merged change, so an idle
     repository still shows its last stretch of work; ``since`` starts at *since*.
+    With *after* (a cursor from an earlier briefing) a ``since`` window holds
+    the changes first stored after it instead, whatever their merge time: a
+    change merged in the same second as one the reader saw, indexed later,
+    backdated, or brought in by a release branch merged since. *since* is then
+    only the date the reader is told.
     """
     from sqlalchemy import func, select
 
+    from repowise.core.persistence.crud import change_head_stored, get_store_mark
     from repowise.core.persistence.models import Change
 
     newest = as_utc(
@@ -125,24 +172,38 @@ async def resolve_window(
     )
     if newest is None:
         return None
+    stored, head = await get_store_mark(session, repo_id)
+    mark = {"anchor": newest, "stored": as_utc(stored), "head": head}
     start = as_utc(since)
     if kind == SINCE:
         if start is None:
             raise ValueError("a 'since' window needs a start")
-        # UTC throughout: SQLite drops an offset, so 10:00+05:30 would read as 10:00 UTC.
-        return Window(SINCE, start, anchor=newest)
+        if after is None:
+            # UTC throughout: SQLite drops an offset, so 10:00+05:30 would read as 10:00 UTC.
+            return Window(SINCE, start, **mark)
+        seen, seen_head = parse_cursor(after)
+        reset = not await change_head_stored(session, repo_id, seen_head)
+        return Window(SINCE, start, after=seen, history_reset=reset, **mark)
     if kind not in WINDOW_DAYS:
         raise ValueError(f"unknown window {kind!r}; one of {', '.join([*WINDOW_DAYS, SINCE])}")
-    return Window(kind, newest - timedelta(days=WINDOW_DAYS[kind]), anchor=newest)
+    return Window(kind, newest - timedelta(days=WINDOW_DAYS[kind]), **mark)
 
 
 async def window_rows(session: Any, repo_id: str, window: Window) -> list[Any]:
-    """The window's stored changes, newest merged first."""
+    """The window's stored changes, newest merged first, as the store stood
+    when the window was resolved."""
     from repowise.core.persistence.crud import ChangeFilter, list_changes
 
-    rows, _ = await list_changes(
-        session, repo_id, ChangeFilter(since=window.since, until=window.until), limit=None
-    )
+    if window.after is not None:
+        where = ChangeFilter(stored_after=window.after, stored_through=window.stored)
+    else:
+        where = ChangeFilter(
+            since=window.since,
+            until=window.until,
+            through=window.anchor,
+            stored_through=window.stored,
+        )
+    rows, _ = await list_changes(session, repo_id, where, limit=None)
     return rows
 
 
@@ -230,11 +291,15 @@ def build_briefing(
     in_themes = {cid for rc in themes for cid in rc.changes}
     breaking = _fact_rows(facts, "api")
     production = sum(1 for c in facts.changes if any(v > 0 for v in c.lines.values()))
+    # Inclusive: the newest change the window holds (rows are newest first).
+    newest = facts.rows[0].merged_at if facts.rows else None
     return {
         "window": {
             "kind": window.kind,
             "since": _iso(window.since),
-            "until": _iso(window.until or window.anchor),
+            "until": _iso(newest or window.until or window.anchor),
+            "cursor": window.cursor,
+            "history_reset": window.history_reset,
             "changes": len(facts.rows),
             "production_changes": production,
             "components_touched": len(ranked),
@@ -385,10 +450,16 @@ class Request:
     window: str = "7d"
     since: datetime | None = None
     depth: str = "plain"
+    #: A ``since`` window's cursor (``window.cursor`` of an earlier briefing).
+    after: str | None = None
 
     def __post_init__(self) -> None:
         if self.depth not in DEPTHS:
             raise ValueError(f"unknown depth {self.depth!r}; one of {', '.join(DEPTHS)}")
+        if self.after is not None:
+            if self.window != SINCE:
+                raise ValueError("a cursor needs a 'since' window")
+            parse_cursor(self.after)
 
 
 #: What a briefing task ends with: ``(window key, prose)``, or ``None``.
@@ -414,7 +485,7 @@ async def _read(
     from repowise.core.persistence.database import get_session
 
     async with get_session(factory) as session:
-        window = await resolve_window(session, repo_id, req.window, req.since)
+        window = await resolve_window(session, repo_id, req.window, req.since, req.after)
         if window is None:
             return None, None, None, None
         rows = await window_rows(session, repo_id, window)
@@ -500,7 +571,7 @@ RETRY_SECONDS = 600.0
 
 
 def _key(repo_id: str, req: Request) -> tuple[str, str, str, str]:
-    return (repo_id, req.window, _iso(req.since) or "", req.depth)
+    return (repo_id, req.window, f"{_iso(req.since) or ''}|{req.after or ''}", req.depth)
 
 
 def _finished(key: tuple[str, str, str, str], task: asyncio.Task[_Done]) -> None:
@@ -621,7 +692,9 @@ __all__ = [
     "briefing",
     "build_briefing",
     "clean_prose",
+    "format_cursor",
     "material",
+    "parse_cursor",
     "resolve_window",
     "window_key",
 ]

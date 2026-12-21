@@ -2,8 +2,15 @@
  * Where a reader last looked at a repository's changes, kept in this browser.
  *
  * The local app has no accounts, so the "since you looked" marker lives in
- * localStorage, one per repository: the merge time of the newest change the
- * briefing has shown. "Since last visit" then means changes merged after it.
+ * localStorage, one per repository. It is the briefing's `window.cursor`
+ * (how far the change store had got, by identity) with `window.until` (the
+ * newest change shown, for display), stored as JSON. "Since last visit" then
+ * asks for the changes stored after the cursor, whatever their merge time:
+ * one merged in the same second as a change already seen, one indexed later
+ * or backdated, a release branch's PRs merged since. If history was rewritten
+ * the server says so (`window.history_reset`). A marker from before cursors
+ * (a bare ISO time) still works: it asks for changes merged at or after it,
+ * and the next briefing shown replaces it with a cursor.
  * A browser with no marker starts on the last seven days.
  *
  * The marker moves only forward and only after a briefing has rendered, so a
@@ -29,11 +36,42 @@ function parsed(iso: string | null | undefined): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** The stored marker (an ISO time), or null on a first visit or unreadable storage. */
+/** A stored marker read back: `at` always, `cursor` once a server sent one. */
+interface Marker {
+  at: string;
+  cursor: string | null;
+}
+
+/** What a briefing's window offers to keep. */
+export interface SeenWindow {
+  until?: string | null;
+  cursor?: string | null;
+}
+
+function readMarker(value: string | null | undefined): Marker | null {
+  if (!value) return null;
+  if (value.startsWith("{")) {
+    try {
+      const m = JSON.parse(value) as Partial<Marker>;
+      if (typeof m.at !== "string" || parsed(m.at) == null) return null;
+      return { at: m.at, cursor: typeof m.cursor === "string" && m.cursor ? m.cursor : null };
+    } catch {
+      return null;
+    }
+  }
+  return parsed(value) == null ? null : { at: value, cursor: null };
+}
+
+/** Where a cursor's store time sits, to keep the marker moving forward only. */
+function cursorTime(cursor: string | null): number | null {
+  return cursor ? parsed(cursor.split("~")[0]) : null;
+}
+
+/** The stored marker (opaque; pass it back to the helpers here), or null on a first visit or unreadable storage. */
 export function readSeenMarker(repoId: string): string | null {
   try {
     const value = window.localStorage.getItem(key(repoId));
-    return parsed(value) == null ? null : value;
+    return readMarker(value) == null ? null : value;
   } catch {
     return null;
   }
@@ -50,7 +88,7 @@ export function readVisitMarker(repoId: string): string | null {
   const visitKey = `${VISIT_PREFIX}${repoId}`;
   try {
     const kept = window.sessionStorage.getItem(visitKey);
-    if (kept !== null) return parsed(kept) == null ? null : kept;
+    if (kept !== null) return readMarker(kept) == null ? null : kept;
   } catch {
     return readSeenMarker(repoId);
   }
@@ -63,14 +101,33 @@ export function readVisitMarker(repoId: string): string | null {
   return marker;
 }
 
-/** Store `until` as seen, unless the stored marker is already at or past it. */
-export function keepSeenMarker(repoId: string, until: string | null | undefined): void {
-  const next = parsed(until);
-  if (next == null) return;
-  const stored = parsed(readSeenMarker(repoId));
-  if (stored != null && stored >= next) return;
+/**
+ * Keep what a rendered briefing's window showed as seen. Pass the window
+ * (`until` and `cursor`); a bare `until` still works and keeps a time-only
+ * marker. A marker never moves back: not to an older cursor (a stale tab
+ * rendering late), and a time-only one not to an earlier time. A cursor
+ * always replaces a time-only marker, and an equal cursor time with another
+ * head is a rewritten history, which moves it.
+ */
+export function keepSeenMarker(repoId: string, seen: SeenWindow | string | null | undefined): void {
+  const win: SeenWindow = typeof seen === "string" || seen == null ? { until: seen } : seen;
+  const until = win.until ?? null;
+  if (parsed(until) == null) return;
+  const cursor = win.cursor && cursorTime(win.cursor) != null ? win.cursor : null;
+  const stored = readMarker(readSeenMarker(repoId));
+  if (stored) {
+    if (cursor) {
+      const was = cursorTime(stored.cursor);
+      if (stored.cursor === cursor) return;
+      if (was != null && was > (cursorTime(cursor) as number)) return;
+    } else {
+      if (stored.cursor) return; // a time alone says less than the cursor kept
+      if ((parsed(stored.at) as number) >= (parsed(until) as number)) return;
+    }
+  }
+  const value = cursor ? JSON.stringify({ at: until, cursor }) : (until as string);
   try {
-    window.localStorage.setItem(key(repoId), until as string);
+    window.localStorage.setItem(key(repoId), value);
   } catch {
     /* blocked site data: the next visit starts from seven days again */
   }
@@ -88,7 +145,7 @@ export function windowCoversVisit(
 ): boolean {
   if (!visitMarker || window.kind === "since") return true;
   const start = parsed(window.since);
-  const marker = parsed(visitMarker);
+  const marker = parsed(readMarker(visitMarker)?.at);
   return start != null && marker != null && start <= marker;
 }
 
@@ -98,10 +155,17 @@ export function defaultWindow(marker: string | null): BriefingWindowKind {
 }
 
 /**
- * The `since` to ask for: one second after the marker. The server's window
- * includes its start, and merge times are whole seconds (git's resolution),
- * so this leaves out exactly the change the reader already saw.
+ * The `since` to ask for: the marker's time. With a cursor (`afterParam`) the
+ * server picks the changes by the cursor and `since` is only the date shown.
+ * A time-only marker asks from that time inclusive: the change already seen
+ * may show again once, but a change merged in the same second never drops out.
  */
 export function sinceParam(marker: string): string {
-  return new Date((parsed(marker) ?? 0) + 1000).toISOString();
+  const m = readMarker(marker);
+  return new Date(parsed(m?.at) ?? 0).toISOString();
+}
+
+/** The cursor to send as `after`, or undefined for a time-only marker. */
+export function afterParam(marker: string): string | undefined {
+  return readMarker(marker)?.cursor ?? undefined;
 }

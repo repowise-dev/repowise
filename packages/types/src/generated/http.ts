@@ -553,11 +553,17 @@ export interface BriefingTheme {
   more_changes?: number;
 }
 
-/** ``7d`` | ``30d`` | ``since``; ``until`` is the newest change a fixed window counts back from. */
+/**
+ * ``7d`` | ``30d`` | ``since``; ``until`` is the merge time of the newest
+ * change the window holds (inclusive), or of the repository's newest change
+ * when the window is empty.
+ */
 export interface BriefingWindow {
   kind: string;
   since?: string | null;
   until?: string | null;
+  cursor?: string | null;
+  history_reset?: boolean;
   changes: number;
   production_changes: number;
   components_touched: number;
