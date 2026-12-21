@@ -75,7 +75,7 @@ def test_list_item_fences_of_every_marker_and_character(opener: str, closer: str
 
 def test_inline_triple_backticks_do_not_open_a_fence():
     """A backtick opener's info string holds no backtick, so this is inline code."""
-    text = "Run ```make``` first.\nThen `src/b.py`.\n"
+    text = "```make``` first.\nThen `src/b.py`.\n"
     assert _targets(text, DriftKind.PATH) == ["src/b.py"]
 
 
