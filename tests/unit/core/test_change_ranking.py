@@ -174,3 +174,14 @@ def test_only_a_measured_break_lifts_a_component():
     old = rk.Shape(api=[{"kind": "api", "change": "removed", "path": "api/routes.py"}])
     kept = {r.name: r for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=old)], owner)}
     assert kept["api"].signals["breaking"] == 1
+
+
+def test_a_partly_compared_api_is_kept_as_partial():
+    from repowise.core.changes.structure import StructureFacts
+
+    partial = rk.shape_from_facts(StructureFacts(api=[], api_reason="1 production file(s) could not be parsed"))
+    assert partial.api_partial and rk.shape_of(rk.shape_dict(partial)).api_partial
+    assert not rk.shape_from_facts(StructureFacts(api=[])).api_partial
+    # Not compared at all is unknown, not partial.
+    assert not rk.shape_from_facts(StructureFacts(api=None, api_reason="no index")).api_partial
+    assert rk.production_shape(partial, {}).api_partial

@@ -74,6 +74,9 @@ class Shape:
     api: list[dict[str, Any]] | None = None
     #: The read failed: every fact is unknown, and it is not read again.
     failed: bool = False
+    #: The API was compared, but some production files on neither side
+    #: (one side unreadable or unparsed): its rows are not the whole answer.
+    api_partial: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,7 +253,13 @@ def is_visible(summary: Mapping[str, Any] | None) -> bool | None:
 
 def shape_from_facts(facts: Any) -> Shape:
     """A :class:`~.structure.StructureFacts` as the ranking reads it."""
-    return Shape(list(facts.files), facts.dependencies, facts.links, facts.api)
+    return Shape(
+        list(facts.files),
+        facts.dependencies,
+        facts.links,
+        facts.api,
+        api_partial=facts.api is not None and bool(facts.api_reason),
+    )
 
 
 def structure_targets(
@@ -284,6 +293,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "links": shape.links,
         "api": shape.api,
         "failed": shape.failed,
+        "api_partial": shape.api_partial,
     }
 
 
@@ -294,6 +304,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         data.get("links"),
         data.get("api"),
         bool(data.get("failed")),
+        bool(data.get("api_partial")),
     )
 
 
@@ -426,7 +437,7 @@ def production_shape(shape: Shape | None, origins: Mapping[str, str]) -> Shape |
     if shape is None:
         return None
     files = [r for r in shape.files if origins.get(r["path"]) == "production"]
-    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed)
+    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed, shape.api_partial)
 
 
 def _shape_paths(shape: Shape) -> Iterable[str]:
