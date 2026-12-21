@@ -364,7 +364,7 @@ def _render_split_line(kpis: dict) -> None:
     if structure is None or history is None:
         return
     deduction = structure + history
-    if deduction <= 0:
+    if round(deduction, 2) <= 0:
         return
     console.print(
         f"[dim]Deduction of {deduction:.2f} points: [/dim]{structure:.2f}"
