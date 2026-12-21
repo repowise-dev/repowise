@@ -369,3 +369,21 @@ async def test_a_fenced_block_with_no_code_names_still_gets_its_line_range(monke
     payload = {"answer": answer, "citations": ["src/compose.ts"]}
     await attach_pointers(payload, None)
     assert "(src/compose.ts:7-10)" in payload["answer"]
+
+
+def test_anchor_names_places_by_a_given_locator_without_reading_files():
+    from repowise.server.mcp_server.tool_answer.pointers import _indexed_span
+
+    rows = [_sym("a.py", "load_config", 4, 5)]
+
+    def no_read(path):
+        raise AssertionError("a locator stands in for the live file")
+
+    out = anchor_names(
+        _unplaced("It calls `load_config`."), rows, {"a.py"}, set(), no_read, _indexed_span
+    )
+    assert out == {"load_config": "a.py:4-5"}
+    assert (
+        anchor_names(_unplaced("`load_config`"), rows, {"a.py"}, set(), no_read, lambda r: None)
+        == {}
+    )
