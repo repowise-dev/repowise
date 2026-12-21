@@ -824,19 +824,12 @@ _POM_PARENT_RE = re.compile(r"<parent>(.*?)</parent>", re.DOTALL)
 _POM_ARTIFACT_RE = re.compile(r"<artifactId>\s*([^<\s]+)\s*</artifactId>")
 _POM_PACKAGING_RE = re.compile(r"<packaging>\s*([^<\s]+)\s*</packaging>")
 #: A pom that deploys an artifact: a repository to deploy to, or a plugin a
-#: release to a public repository signs or uploads with.
-_MAVEN_DEPLOYS = (
-    "<distributionManagement>",
-    "central-publishing-maven-plugin",
-    "nexus-staging-maven-plugin",
-    "maven-gpg-plugin",
-)
+#: release to a public repository signs with.
+_MAVEN_DEPLOYS = ("<distributionManagement>", "maven-gpg-plugin")
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
 _MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
-#: The Maven model is loaded only where the pom of a module names one of these.
-_MAVEN_DEPLOY_SETTINGS = ("maven-deploy-plugin", "maven.deploy.skip")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
@@ -896,11 +889,18 @@ class _Build:
     #: Publishes through a convention plugin, which covers this module only:
     #: unlike a parent pom or ``subprojects`` block, it reaches no module below.
     publishes_itself: bool = False
-    #: Names one of ``_MAVEN_DEPLOY_SETTINGS``, so the Maven model says what skips.
+    #: Names the deploy plugin or its skip property, so the Maven model says what skips.
     names_deploy: bool = False
 
 
 def _pom(text: str) -> _Build:
+    # Deferred: the ingestion package imports analysis modules at load time.
+    from repowise.core.ingestion.external_systems.maven_model import (
+        DEPLOY_PLUGIN,
+        DEPLOY_SKIP_PROPERTY,
+        UPLOAD_PLUGINS,
+    )
+
     text = _POM_COMMENT_RE.sub("", text)
     parent = _POM_PARENT_RE.search(text)
     parent_artifact = _POM_ARTIFACT_RE.search(parent.group(1)) if parent else None
@@ -913,7 +913,7 @@ def _pom(text: str) -> _Build:
     )
     return _Build(
         name=artifact.group(1) if artifact else None,
-        deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
+        deploys=release_parent or any(m in own for m in (*_MAVEN_DEPLOYS, *UPLOAD_PLUGINS)),
         app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
         or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
@@ -921,7 +921,7 @@ def _pom(text: str) -> _Build:
             packaging != "pom"
             and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
         ),
-        names_deploy=any(s in own for s in _MAVEN_DEPLOY_SETTINGS),
+        names_deploy=DEPLOY_PLUGIN in own or DEPLOY_SKIP_PROPERTY in own,
     )
 
 

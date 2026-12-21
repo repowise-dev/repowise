@@ -7,10 +7,9 @@ the dependency management of the dependent is not applied to what is handed
 on, and a coordinate that two repositories build is fetched from neither. Where
 one coordinate is declared twice, two types that Maven stores in one file
 (``ejb`` and ``jar``, ``test-jar`` and the classifier ``tests``) count as two
-declarations, and of two at one depth the parent pom's comes first, where Maven
-puts the module's own first. In a repo with no root pom, a pom in test or
-example material is no project, also one that is a build of its own, such as
-``integration-tests/pom.xml``.
+declarations, and of two at one depth the one the Maven model lists first
+decides. In a repo with no root pom, a pom in test or example material is no
+project.
 """
 
 from __future__ import annotations

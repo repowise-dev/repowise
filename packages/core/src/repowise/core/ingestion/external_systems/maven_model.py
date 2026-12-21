@@ -53,9 +53,10 @@ _FRAMEWORK_BOMS = (
     ),
 )
 
-_DEPLOY_PLUGIN = "maven-deploy-plugin"
+DEPLOY_PLUGIN = "maven-deploy-plugin"
+DEPLOY_SKIP_PROPERTY = "maven.deploy.skip"
 # Plugins that upload a module in place of maven-deploy-plugin, which such a build often skips.
-_UPLOAD_PLUGINS = frozenset({"central-publishing-maven-plugin", "nexus-staging-maven-plugin"})
+UPLOAD_PLUGINS = frozenset({"central-publishing-maven-plugin", "nexus-staging-maven-plugin"})
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class MavenProject:
     packaging: str
     manifest: str
     modules: tuple[str, ...]
+    #: The parent's dependencies first, where Maven's effective POM puts the module's own first.
     dependencies: tuple[MavenDependency, ...]
     #: The Java language level the effective POM declares (``java``), or None.
     java: DeclaredVersion | None = None
@@ -307,9 +309,9 @@ def _deploy_skip(root: ET.Element) -> _DeploySkip:
     deploy = _DeploySkip()
     for holder, plugin in _build_plugins(root):
         artifact = _find_text(plugin, "artifactId")
-        if artifact in _UPLOAD_PLUGINS:
+        if artifact in UPLOAD_PLUGINS:
             deploy.is_open = True
-        elif artifact == _DEPLOY_PLUGIN:
+        elif artifact == DEPLOY_PLUGIN:
             configuration = _find(plugin, "configuration")
             value = _find_text(configuration, "skip") if configuration is not None else ""
             inherited = _find(plugin, "inherited")
@@ -322,7 +324,7 @@ def _deploy_skip(root: ET.Element) -> _DeploySkip:
     deploy.open_properties.update(_strip_ns(p.tag) for p in empty)
     for profile in _children(root, "profiles"):
         artifacts = {_find_text(plugin, "artifactId") for _, plugin in _build_plugins(profile)}
-        deploy.is_open |= not artifacts.isdisjoint({_DEPLOY_PLUGIN, *_UPLOAD_PLUGINS})
+        deploy.is_open |= not artifacts.isdisjoint({DEPLOY_PLUGIN, *UPLOAD_PLUGINS})
         deploy.open_properties.update(_strip_ns(p.tag) for p in _children(profile, "properties"))
     return deploy
 
@@ -345,7 +347,7 @@ def _skips_deploy(deploy: _DeploySkip, raw_properties: dict[str, str]) -> bool:
         return False
     # Maven adds pluginManagement after inheritance, so a parent's plugins win over it.
     configured = (deploy.values.get(holder, ("",))[0] for holder in ("plugins", "pluginManagement"))
-    value = next(filter(None, configured), "${maven.deploy.skip}")
+    value = next(filter(None, configured), "${" + DEPLOY_SKIP_PROPERTY + "}")
     settled = {k: v for k, v in raw_properties.items() if k not in deploy.open_properties}
     return _resolve(value, settled).lower() == "true"
 
