@@ -30,6 +30,7 @@ Routine responses carry a lean envelope. `get_overview` (called once per session
 | `embedder_warning` | Embedder fell back, or the semantic index could not open | Why |
 | `semantic_search` | Only when `false` | Retrieval is full-text only (keyless install or degraded embedder) |
 | `newer_release` | Once per server process | A newer repowise is published. Restart the server after upgrading |
+| `default_repo_note` | A call without `repo` on a shared HTTP server with 2+ repos fell back to the default, or the client's roots spanned several repos | Which repo answered, why, and how to pick one (`repo=` or the URL's `?repo=`). See [Workspace mode](../agent/MCP_TOOLS.md#workspace-mode) |
 | `server_stale` | Every response, once repowise's code changed on disk after the server started | The server mixes old and new code until it restarts |
 | `keyless_note` | Keyless `get_answer`, `get_overview` until a model writes the prose, the first natural-language `search_codebase` with rows on an index with no embedder | How to add answers and docs: set a provider key, run `repowise generate` (`repowise update --full` on an Index only repo), restart the MCP server. On search, that rows are keyword matches only |
 | `omitted` | Content was cut | `refs`, `tokens`, `restore`. See [Truncation and recovery](#truncation-and-recovery) |

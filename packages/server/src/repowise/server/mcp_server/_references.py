@@ -16,10 +16,26 @@ from repowise.core.references import (
     path_identity,
     reference,
     repository_identity,
-    source_reference,
     stable_entity_id,
     symbol_identity,
 )
+from repowise.core.references import source_reference as _source_reference
+from repowise.server.mcp_server import _checkout
+
+
+def source_reference(repository: str, path: str, **fields: Any) -> dict[str, Any]:
+    """:func:`repowise.core.references.source_reference`, marked with the worktree it was read in.
+
+    ``checkout`` is set only when the call is served for another git worktree
+    of the repository. A follow-up by reference goes back to that worktree
+    only for a marked reference (``reference_repo``); one built from the
+    repository's own checkout stays there.
+    """
+    result = _source_reference(repository, path, **fields)
+    caller = _checkout.current()
+    if caller is not None:
+        result["checkout"] = str(caller.caller)
+    return result
 
 
 def refactoring_plan_id(suggestion: Any, repository: str) -> str:

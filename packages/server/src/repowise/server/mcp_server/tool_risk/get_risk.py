@@ -50,8 +50,10 @@ from repowise.server.mcp_server._why_pointer import attach_why_pointer
 from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
+    note_unnamed_default,
     one_repo_refusal,
     rekey_targets,
+    repo_arg,
     route_targets,
     settle_missing,
     single_repo,
@@ -611,10 +613,11 @@ async def get_risk(
         alias = single_repo(routes)
         if alias is None:
             return {**one_repo_refusal("get_risk", routes), "_meta": _build_meta()}
+        note_unnamed_default(routes)
         local = {r.target: r.local for r in routes}
         routed = await get_risk(
             [local[t] for t in targets] if targets else None,
-            repo=alias,
+            repo=repo_arg(alias),
             changed_files=[local[t] for t in changed_files] if changed_files else None,
             include=include,
             since=since,
