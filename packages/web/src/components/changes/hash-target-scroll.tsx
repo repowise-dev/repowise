@@ -16,7 +16,10 @@ export function HashTargetScroll() {
     } catch {
       /* a malformed escape: look the fragment up as written */
     }
-    if (id) document.getElementById(id)?.scrollIntoView?.({ block: "center" });
+    const el = id ? document.getElementById(id) : null;
+    el?.scrollIntoView?.({ block: "center" });
+    // Keyboard and screen reader land on the row too (it carries tabIndex -1).
+    el?.focus?.({ preventScroll: true });
   }, []);
   return null;
 }

@@ -2698,7 +2698,7 @@
       "depthNeedsModel": "需要配置模型：基于测量的简报在两种深度下内容相同",
       "loading": "正在读取变更…",
       "failed": "无法加载此时间范围。请重新选择，或选择其他范围。",
-      "summary": "{changes} 个变更 · {components} 个组件 · {breaks, plural, =0 {没有可能的破坏} other {# 处可能的破坏}} · {range}",
+      "summary": "{changes} 个变更 · {components} 个组件 · {breaks} · {range}",
       "rangeSince": "自你看到的最新变更（{date}）以来",
       "rangeDays": "截至 {date} 的 {days} 天",
       "nothingSince": "自你看到的最新变更（合并于 {date}）以来没有合并任何变更。",
@@ -2750,10 +2750,17 @@
       "sectionsNav": "简报章节",
       "closeBriefing": "关闭简报",
       "stalled": "两分钟后仍在准备中。请重新加载页面再查看。",
-      "historyReset": "自你上次访问以来历史已被改写，因此这里显示此后存储的变更。",
+      "historyReset": "自你上次访问以来历史已被改写或重新索引，因此这里显示此后存储的变更。",
       "askLabel": "询问这 7 天：",
       "askComponent": "{name} 在过去 7 天里有哪些变化？",
-      "askBreaks": "过去 7 天的变更中，哪些可能破坏使用此仓库的代码？"
+      "askBreaks": "过去 7 天的变更中，哪些可能破坏使用此仓库的代码？",
+      "breakCount": "{count} 处可能的接口变化。",
+      "summaryBreaks": "{count} 处可能的破坏",
+      "summaryNoBreaks": "没有接口破坏",
+      "summaryNoneFound": "在已检查的变更中未发现破坏",
+      "noneFound": "在已检查的变更中未发现。",
+      "mightBreakSignatureIn": "签名发生变化，位于",
+      "historyFrom": "历史从 {date} 开始索引，因此此时间范围从那里开始。"
     }
   },
   "risk": {

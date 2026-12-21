@@ -11,7 +11,7 @@ import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
 const mocks = vi.hoisted(() => ({ hook: vi.fn() }));
 vi.mock("@/lib/hooks/use-change-briefing", () => ({ useChangeBriefing: mocks.hook }));
 
-import { linkCitations, shortChangeId, SinceYouLooked } from "./since-you-looked";
+import { briefingSections, linkCitations, shortChangeId, SinceYouLooked } from "./since-you-looked";
 
 const UNTIL = "2026-12-09T06:59:15+00:00";
 
@@ -48,7 +48,7 @@ function briefing(over: Partial<ChangeBriefingResponse> = {}): ChangeBriefingRes
     shape: { files: { added: 2, removed: 0, renamed: 0 }, files_added: [], dependencies: [], links: [], links_total: 0 },
     other_changes: 8,
     ranked: [{ component: "core", root: "src/core", score: 0.9, highlight: true }],
-    coverage: { changes: 12, structure_read: 12, structure_pending: 0, structure_failed: 0, summaries: 4 },
+    coverage: { changes: 12, structure_read: 12, structure_pending: 0, structure_failed: 0, summaries: 4, api_checked: 12, api_eligible: 12, complete: true } as ChangeBriefingResponse["coverage"],
     prose: null,
     prose_status: "off",
     ...over,
@@ -137,6 +137,7 @@ describe("SinceYouLooked", () => {
           ].join("\n"),
         }),
         refs: { "pr-12": "#12" },
+        might_break_measured: 1,
       } as ChangeBriefingResponse,
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
@@ -189,8 +190,41 @@ describe("SinceYouLooked", () => {
     await screen.findByRole("link", { name: "#12" });
     expect(screen.queryByRole("link", { name: /99/ })).toBeNull();
     expect(screen.queryByText("pr-99")).toBeNull();
+    // Nor a guess at the forge's syntax, which would read as verified.
+    expect(screen.queryByText("#99")).toBeNull();
     expect(screen.getByText(/See the docs/)).toBeTruthy();
     expect(screen.queryByRole("link", { name: "the docs" })).toBeNull();
+  });
+
+  it("survives a malformed escape in a model-written change link", async () => {
+    seen({
+      briefing: {
+        ...briefing({ prose_status: "ready", prose: "## The short version\n\n- Odd [x](/repos/r1/changes/%E0%A4%A)." }),
+        refs: {},
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/Odd/)).toBeTruthy();
+  });
+
+  it("closes the full briefing when the window changes", async () => {
+    seen({
+      briefing: {
+        ...briefing({ prose_status: "ready", prose: "## The short version\n\n- Faster [pr-12]." }),
+        refs: { "pr-12": "#12" },
+      } as ChangeBriefingResponse,
+    });
+    const updates: string[] = [];
+    rtlRender(<SinceYouLooked repoId="r1" weekLine={WEEK} />, {
+      wrapper: ({ children }) => (
+        <NuqsTestingAdapter searchParams="?briefing=full" onUrlUpdate={(e) => updates.push(e.queryString)}>
+          {children}
+        </NuqsTestingAdapter>
+      ),
+    });
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getAllByRole("radio", { name: /^30 days/, hidden: true })[0]!);
+    await waitFor(() => expect(updates.at(-1)).toBe(""));
   });
 
   it("never says nothing breaks when not every change was checked", async () => {
@@ -204,6 +238,20 @@ describe("SinceYouLooked", () => {
     expect(await screen.findByText("None found in the 3 checked.")).toBeTruthy();
     expect(screen.getByText("Checked 3 of 8 changes for interface breaks.")).toBeTruthy();
     expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
+    // The summary line does not claim "no breaks" either.
+    expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();
+  });
+
+  it("claims no coverage a server did not report", async () => {
+    seen({
+      briefing: {
+        ...briefing({ might_break: [], might_break_total: 0 }),
+        coverage: { changes: 12, structure_read: 12, structure_pending: 0, structure_failed: 0, summaries: 4 },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText("None found in the changes checked.")).toBeTruthy();
+    expect(screen.queryByText(/^Checked \d+ of/)).toBeNull();
   });
 
   it("names a method with its class and marks a row the comparison could not confirm", async () => {
@@ -222,6 +270,9 @@ describe("SinceYouLooked", () => {
     expect(send.getAttribute("href")).toBe(`/repos/r1/changes/pr-12#${encodeURIComponent("api:src/core/a.py::Client::send")}`);
     expect(screen.getByRole("link", { name: "Store.get" })).toBeTruthy();
     expect(screen.getAllByText("not confirmed")).toHaveLength(1);
+    // A signature change the comparison could not confirm is not called incompatible.
+    expect(screen.getByText(/signature changed in/)).toBeTruthy();
+    expect(screen.queryByText(/changed incompatibly/)).toBeNull();
   });
 
   it("offers two questions about the seven days, each opening chat", async () => {
@@ -244,7 +295,7 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText(/Still being prepared after two minutes/)).toBeTruthy();
-    expect(screen.getByText(/History was rewritten since your last visit/)).toBeTruthy();
+    expect(screen.getByText(/History was rewritten or re-indexed since your last visit/)).toBeTruthy();
     expect(screen.queryByText(/is writing a summary/)).toBeNull();
   });
 
@@ -359,6 +410,20 @@ describe("SinceYouLooked", () => {
     expect(screen.getByText("Last 7 days line")).toBeTruthy();
     expect(screen.queryByText("Since you looked")).toBeNull();
     expect(window.localStorage.getItem(`${SEEN_CHANGES_PREFIX}r1`)).toBeNull();
+  });
+});
+
+describe("briefing sections", () => {
+  it("cut at level-two headings, outside code fences, with an anchor of their own each", () => {
+    const sections = briefingSections(
+      ["Lead line.", "## Notes", "a", "```", "## not a heading", "```", "## Notes", "b"].join("\n"),
+    );
+    expect(sections.map((s) => [s.title, s.slug])).toEqual([
+      [null, "top"],
+      ["Notes", "notes"],
+      ["Notes", "notes-2"],
+    ]);
+    expect(sections[1]?.body).toContain("## not a heading");
   });
 });
 

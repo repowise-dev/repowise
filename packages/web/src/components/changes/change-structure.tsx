@@ -53,7 +53,8 @@ async function MayBreak({ rows }: { rows: Row[] }) {
           key={`${i}-${String(r.symbol_id)}`}
           // The briefing's might-break rows link here at this row.
           id={typeof r.symbol_id === "string" ? apiAnchor(r.symbol_id) : undefined}
-          className="scroll-mt-24 rounded target:bg-[var(--color-bg-elevated)] target:outline target:outline-1 target:outline-[var(--color-border-hover)]"
+          tabIndex={-1}
+          className="scroll-mt-24 rounded focus:outline-none target:bg-[var(--color-bg-elevated)] target:outline target:outline-1 target:outline-[var(--color-border-hover)]"
         >
           <span className={`${MONO} text-[var(--color-text-primary)]`}>{String(r.symbol_id)}</span>{" "}
           {r.change === "removed" ? t("structureRemoved") : t("structureSignature")}

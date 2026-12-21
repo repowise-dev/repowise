@@ -2885,7 +2885,7 @@
       "depthNeedsModel": "Needs a configured model: the measured briefing reads the same at either depth",
       "loading": "Reading what changed…",
       "failed": "Could not load this window. Pick it again, or another one.",
-      "summary": "{changes, plural, one {# change} other {# changes}} · {components, plural, one {# component} other {# components}} · {breaks, plural, =0 {no possible breaks} one {# possible break} other {# possible breaks}} · {range}",
+      "summary": "{changes, plural, one {# change} other {# changes}} · {components, plural, one {# component} other {# components}} · {breaks} · {range}",
       "rangeSince": "since the newest change you saw ({date})",
       "rangeDays": "{days} days up to {date}",
       "nothingSince": "Nothing merged since the newest change you saw ({date}).",
@@ -2937,10 +2937,17 @@
       "sectionsNav": "Briefing sections",
       "closeBriefing": "Close the briefing",
       "stalled": "Still being prepared after two minutes. Reload the page to check again.",
-      "historyReset": "History was rewritten since your last visit, so this shows the changes stored since then.",
+      "historyReset": "History was rewritten or re-indexed since your last visit, so this shows the changes stored since then.",
       "askLabel": "Ask about these 7 days:",
       "askComponent": "What changed in {name} in the last 7 days?",
-      "askBreaks": "What from the last 7 days might break code that uses this repository?"
+      "askBreaks": "What from the last 7 days might break code that uses this repository?",
+      "breakCount": "{count, plural, one {# possible interface change.} other {# possible interface changes.}}",
+      "summaryBreaks": "{count, plural, one {# possible break} other {# possible breaks}}",
+      "summaryNoBreaks": "no interface breaks",
+      "summaryNoneFound": "no breaks found in the changes checked",
+      "noneFound": "None found in the changes checked.",
+      "mightBreakSignatureIn": "signature changed in",
+      "historyFrom": "History is indexed from {date}, so this window starts there."
     }
   },
   "risk": {

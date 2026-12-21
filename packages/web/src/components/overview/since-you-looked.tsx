@@ -76,6 +76,8 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
   const [marker, setMarker] = useState<string | null | undefined>(undefined);
   const [kind, setKind] = useState<BriefingWindowKind>("7d");
   const [depth, setDepth] = useState<BriefingDepth>("plain");
+  // The open full-briefing section belongs to the window and depth it was read in.
+  const [, setBriefingParam] = useQueryState("briefing");
   useEffect(() => {
     const stored = readVisitMarker(repoId);
     setMarker(stored);
@@ -117,8 +119,14 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
         marker={marker}
         failed={!!error && !briefing}
         stalled={stalled}
-        onKind={setKind}
-        onDepth={setDepth}
+        onKind={(k) => {
+          setKind(k);
+          void setBriefingParam(null);
+        }}
+        onDepth={(d) => {
+          setDepth(d);
+          void setBriefingParam(null);
+        }}
       />
     </>
   );
@@ -189,7 +197,7 @@ export function BriefingPanel({
       action={controls}
     >
       {shown ? (
-        <div aria-busy={stale || undefined} className={stale ? "pointer-events-none opacity-50" : undefined}>
+        <div aria-busy={stale || undefined} inert={stale || undefined} className={stale ? "opacity-50" : undefined}>
           <BriefingBody repoId={repoId} briefing={shown} marker={marker} depth={shownDepth} stalled={stalled && !stale} />
         </div>
       ) : (
@@ -228,29 +236,40 @@ export function windowSummary(b: Briefing, marker: string | null, t: T): string 
   return t("summary", {
     changes: w.changes,
     components: w.components_touched,
-    breaks: b.might_break_total ?? b.might_break.length,
+    breaks: breaksText(b, t),
     range,
   });
 }
 
-/** How many changes the interface comparison read, of the ones it could. Older servers: structure read of all. */
-export function apiCoverage(b: Briefing): { checked: number; eligible: number; complete: boolean } {
+/**
+ * How many changes the interface comparison read, of the ones it could, or
+ * null from a server that does not say (reading a change's structure is not
+ * the same as comparing its interface, so it is not counted as checked).
+ */
+export function apiCoverage(b: Briefing): { checked: number; eligible: number; complete: boolean } | null {
   const c = b.coverage as Coverage;
-  const checked = c.api_checked ?? c.structure_read;
-  const eligible = c.api_eligible ?? c.changes;
-  return { checked, eligible, complete: c.complete ?? checked >= eligible };
+  if (c.api_checked === undefined || c.api_eligible === undefined) return null;
+  return { checked: c.api_checked, eligible: c.api_eligible, complete: c.complete ?? c.api_checked >= c.api_eligible };
 }
 
-/** "Checked N of M changes for interface breaks." */
+/** "Checked N of M changes for interface breaks.", or empty when the server does not say. */
 export function coverageLine(b: Briefing, t: T): string {
-  const { checked, eligible } = apiCoverage(b);
-  return t("coverageChecked", { checked, eligible });
+  const cov = apiCoverage(b);
+  return cov ? t("coverageChecked", { checked: cov.checked, eligible: cov.eligible }) : "";
 }
 
 /** What an empty might-break list may honestly say: "nothing" only when every change was checked. */
 export function noBreaksText(b: Briefing, t: T): string {
-  const { checked, complete } = apiCoverage(b);
-  return complete ? t("mightBreakNone") : t("noneFoundChecked", { checked });
+  const cov = apiCoverage(b);
+  if (!cov) return t("noneFound");
+  return cov.complete ? t("mightBreakNone") : t("noneFoundChecked", { checked: cov.checked });
+}
+
+/** The summary's break count: never "none" unless every change was checked. */
+function breaksText(b: Briefing, t: T): string {
+  const total = b.might_break_total ?? b.might_break.length;
+  if (total > 0) return t("summaryBreaks", { count: total });
+  return apiCoverage(b)?.complete ? t("summaryNoBreaks") : t("summaryNoneFound");
 }
 
 /** A cited change as the reader's forge writes it: the stored ref, else null (shown unlinked). */
@@ -270,9 +289,13 @@ export function citationFallback(id: string): string {
 const REF_CLASS =
   "font-mono text-[0.78em] text-[var(--color-text-tertiary)] no-underline transition-colors hover:text-[var(--color-accent-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
-/** One change reference: quiet grey mono, orange only on hover. An id the server gave no ref stays unlinked. */
+/**
+ * One change reference: quiet grey mono, orange only on hover. An id the
+ * server gave no ref for is left out: the server maps every change it can
+ * stand behind, so a guess at the forge's syntax would read as verified.
+ */
 function ChangeRef({ repoId, id, label }: { repoId: string; id: string; label: string | null }) {
-  if (!label) return <span className="font-mono text-[0.78em] text-[var(--color-text-tertiary)]">{citationFallback(id)}</span>;
+  if (!label) return null;
   return (
     <Link href={changeHref(repoId, id)} title={id} className={REF_CLASS}>
       {label}
@@ -281,35 +304,39 @@ function ChangeRef({ repoId, id, label }: { repoId: string; id: string; label: s
 }
 
 /**
- * Links in the model's prose. A cited change becomes its quiet forge ref; any
- * other in-app link stays in this tab; a link the model wrote to anywhere else
- * renders as its text only, since the prose is generated from repository text.
+ * Links in the model's prose. A cited change becomes its quiet forge ref, to
+ * the change's page in this app. Every other link renders as its text only:
+ * the prose is generated from repository text, so a link in it is not ours.
  */
 function useBriefingLinks(repoId: string, b: Briefing): MarkdownLinkRenderer {
   return useMemo<MarkdownLinkRenderer>(
     () =>
       function briefingLink(href, children) {
-      const cited = /^\/repos\/[^/]+\/changes\/([^/?#]+)$/.exec(href);
-      if (cited) {
-        const id = decodeURIComponent(cited[1] ?? "");
+      const prefix = `/repos/${repoId}/changes/`;
+      const rest = href.startsWith(prefix) ? href.slice(prefix.length) : "";
+      if (rest && !/[/?#]/.test(rest)) {
+        let id = rest;
+        try {
+          id = decodeURIComponent(id);
+        } catch {
+          /* a malformed escape in model-written text: keep the id as written */
+        }
         return <ChangeRef repoId={repoId} id={id} label={refFor(b, id)} />;
       }
-      if (href.startsWith(`/repos/${repoId}/`)) {
-        return (
-          <Link href={href} className="text-[var(--color-text-primary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:decoration-current">
-            {children}
-          </Link>
-        );
-      }
+      // Anything else the model wrote (another page, a chat question, a site) is its words only.
       return <>{children}</>;
     },
     [repoId, b],
   );
 }
 
+type SectionKind = "short" | "different" | "shape" | "break" | "keep" | "other";
+
 export interface BriefingSection {
   /** The heading as written, or null for text before the first heading. */
   title: string | null;
+  /** Which of the prompt's fixed sections this is; set once, so a translated title keeps its role. */
+  kind: SectionKind;
   /** URL value for `?briefing=`: the heading in kebab case. */
   slug: string;
   body: string;
@@ -322,14 +349,23 @@ function slugOf(title: string): string {
 /** The prose cut at its `## ` headings, in order. Prose with no headings is one untitled section. */
 export function briefingSections(prose: string): BriefingSection[] {
   const sections: BriefingSection[] = [];
+  const used = new Set<string>();
   let title: string | null = null;
   let lines: string[] = [];
+  let fenced = false;
   const flush = () => {
     const body = lines.join("\n").trim();
-    if (title !== null || body) sections.push({ title, slug: title ? slugOf(title) : "top", body });
+    if (title === null && !body) return;
+    // Two headings that read alike still get their own anchor.
+    const base = title ? slugOf(title) : "top";
+    let slug = base;
+    for (let n = 2; used.has(slug); n++) slug = `${base}-${n}`;
+    used.add(slug);
+    sections.push({ title, slug, body, kind: sectionKind(title) });
   };
   for (const line of prose.split("\n")) {
-    const m = /^##\s+(.+?)\s*$/.exec(line);
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const m = fenced ? null : /^##\s+(.+?)\s*$/.exec(line);
     if (m) {
       flush();
       title = m[1] ?? "";
@@ -341,7 +377,7 @@ export function briefingSections(prose: string): BriefingSection[] {
 }
 
 /** Which of the prompt's fixed sections this is, by its heading. */
-function sectionKind(title: string | null): "short" | "different" | "shape" | "break" | "keep" | "other" {
+function sectionKind(title: string | null): SectionKind {
   const h = (title ?? "").toLowerCase();
   if (h.startsWith("the short version")) return "short";
   if (h.startsWith("what is different")) return "different";
@@ -379,7 +415,7 @@ function firstSentence(body: string): string {
 
 /** One index row: a count and a one-line gist. The might-break and shape rows read the facts, never the prose. */
 function sectionRow(section: BriefingSection, b: Briefing, t: T): { count: string; gist: string } {
-  const kind = sectionKind(section.title);
+  const kind = section.kind;
   if (kind === "break") return breakRow(b, t);
   if (kind === "shape") return { count: "", gist: shapeText(b, t) };
   if (kind === "different") {
@@ -402,12 +438,15 @@ function sectionRow(section: BriefingSection, b: Briefing, t: T): { count: strin
 function breakRow(b: Briefing, t: T): { count: string; gist: string } {
   const total = b.might_break_total ?? b.might_break.length;
   const measured = (b as Briefing & Facts).might_break_measured;
-  if (total === 0) return { count: "0", gist: `${noBreaksText(b, t)} ${coverageLine(b, t)}` };
+  if (total === 0) return { count: "0", gist: `${noBreaksText(b, t)} ${coverageLine(b, t)}`.trim() };
+  // Older servers do not say which rows are confirmed: count them without the word "measured".
   const counts =
-    measured !== undefined && measured < total
-      ? t("breakSplit", { measured, uncertain: total - measured })
-      : t("breakMeasured", { count: total });
-  return { count: String(total), gist: `${counts} ${coverageLine(b, t)}` };
+    measured === undefined
+      ? t("breakCount", { count: total })
+      : measured < total
+        ? t("breakSplit", { measured, uncertain: total - measured })
+        : t("breakMeasured", { count: total });
+  return { count: String(total), gist: `${counts} ${coverageLine(b, t)}`.trim() };
 }
 
 function BriefingBody({
@@ -453,7 +492,10 @@ function BriefingBody({
 function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
   // History rewritten (a force-push) since the visit: the window is what is stored now.
-  if ((b.window as Briefing["window"] & { history_reset?: boolean }).history_reset) notes.push(t("historyReset"));
+  const w = b.window as Briefing["window"] & { history_reset?: boolean; history_from?: string | null };
+  if (w.history_reset) notes.push(t("historyReset"));
+  // Indexed history starts inside the window: say what it really covers.
+  if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
   if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
   if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
   if (b.prose_status === "writing" && !stalled) notes.push(t("proseWriting"));
@@ -486,7 +528,8 @@ function Written({
   depth: BriefingDepth;
 }) {
   const t = useTranslations("overview.since");
-  const [open, setOpen] = useQueryState("briefing");
+  const [param, setOpen] = useQueryState("briefing");
+  const open = param || null;
   // The control that opened the sheet, so closing it puts focus back there.
   const opener = useRef<HTMLElement | null>(null);
   const openAt = (slug: string) => (e: MouseEvent<HTMLElement>) => {
@@ -560,9 +603,9 @@ function Written({
 
 /** The sections with a might-break section always present: the facts show even if the prose left it out. */
 function withBreakSection(sections: BriefingSection[], title: string): BriefingSection[] {
-  if (sections.some((s) => sectionKind(s.title) === "break")) return sections;
-  const at = sections.findIndex((s) => sectionKind(s.title) === "keep");
-  const added = { title, slug: slugOf(title), body: "" };
+  if (sections.some((s) => s.kind === "break")) return sections;
+  const at = sections.findIndex((s) => s.kind === "keep");
+  const added: BriefingSection = { title, slug: "might-break-for-you", body: "", kind: "break" };
   return at < 0 ? [...sections, added] : [...sections.slice(0, at), added, ...sections.slice(at)];
 }
 
@@ -602,9 +645,12 @@ function BriefingSheet({
     if (!isOpen) return;
     // The sheet mounts in a portal: wait a frame for it, then bring the section into view.
     const frame = requestAnimationFrame(() => {
-      const el = open && open !== TOP ? body.current?.querySelector(`[id="briefing-${open}"]`) : null;
-      if (el) el.scrollIntoView?.({ block: "start" });
-      else body.current?.scrollTo?.({ top: 0 });
+      const el = open && open !== TOP ? document.getElementById(`briefing-${open}`) : null;
+      if (el && body.current?.contains(el)) {
+        el.scrollIntoView?.({ block: "start" });
+        // Keyboard and screen reader land where the eye does.
+        el.querySelector<HTMLElement>("h3")?.focus({ preventScroll: true });
+      } else body.current?.scrollTo?.({ top: 0 });
     });
     return () => cancelAnimationFrame(frame);
   }, [isOpen, open]);
@@ -634,7 +680,7 @@ function BriefingSheet({
                 key={s.slug}
                 type="button"
                 onClick={() => onSection(s.slug)}
-                aria-current={open === s.slug ? "true" : undefined}
+                aria-current={open === s.slug ? "location" : undefined}
                 className={`text-xs hover:text-[var(--color-text-primary)] focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
                   open === s.slug ? "font-semibold text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]"
                 }`}
@@ -648,7 +694,7 @@ function BriefingSheet({
           <div className="flex max-w-[70ch] flex-col gap-8">
             {sections.map((s) => (
               <section key={s.slug} id={`briefing-${s.slug}`} className="flex scroll-mt-4 flex-col gap-2">
-                <h3 className="m-0 text-lg font-semibold text-[var(--color-text-primary)]">{s.title ?? t("shortVersion")}</h3>
+                <h3 tabIndex={-1} className="m-0 text-lg font-semibold text-[var(--color-text-primary)] focus:outline-none">{s.title ?? t("shortVersion")}</h3>
                 <SheetSection repoId={repoId} briefing={briefing} section={s} depth={depth} renderLink={renderLink} />
               </section>
             ))}
@@ -676,7 +722,7 @@ function SheetSection({
   renderLink: MarkdownLinkRenderer;
 }) {
   const t = useTranslations("overview.since");
-  const kind = sectionKind(section.title);
+  const kind = section.kind;
   const prose = section.body ? <Markdown content={section.body} density="reading" fill renderLink={renderLink} untrusted /> : null;
   if (kind === "shape") {
     return (
@@ -703,7 +749,7 @@ function SheetSection({
           list
         )}
         {/* The server appends the coverage line to the prose; say it here when there is none. */}
-        {!prose && <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{coverageLine(briefing, t)}</p>}
+        {!prose && coverageLine(briefing, t) && <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{coverageLine(briefing, t)}</p>}
       </>
     );
   }
@@ -799,7 +845,7 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
           total={briefing.might_break_total ?? briefing.might_break.length}
           briefing={briefing}
         />
-        <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{coverageLine(briefing, t)}</p>
+        {coverageLine(briefing, t) && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{coverageLine(briefing, t)}</p>}
       </div>
       <div className="flex flex-col gap-1">
         <p className={MICRO}>{t("shapeTitle")}</p>
@@ -862,8 +908,8 @@ export function ThemeChanges({ repoId, theme }: { repoId: string; theme: Briefin
           <li key={ch.id} className="min-w-0 truncate">
             <Link href={changeHref(repoId, ch.id)} className="hover:text-[var(--color-text-primary)] hover:underline">
               {ch.headline || displayTitle(ch.title)}
+              {ref ? <span className="ml-1.5 font-mono text-[0.78em] text-[var(--color-text-tertiary)]">{ref}</span> : null}
             </Link>
-            {ref ? <span className="ml-1.5 font-mono text-[0.78em] text-[var(--color-text-tertiary)]">{ref}</span> : null}
           </li>
         );
       })}
@@ -901,6 +947,8 @@ export function BreakList({
   const t = useTranslations("overview.since");
   const rows = raw as readonly BreakRow[];
   if (rows.length === 0) {
+    // A capped list can hold no rows while the total says there are some: never call that "nothing".
+    if (total > 0) return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("breakCount", { count: total })}</p>;
     return (
       <p className="m-0 text-xs text-[var(--color-text-secondary)]">{briefing ? noBreaksText(briefing, t) : t("mightBreakNone")}</p>
     );
@@ -924,7 +972,13 @@ export function BreakList({
             ) : (
               <span className="font-mono text-[var(--color-text-primary)]">{qualifiedName(row)}</span>
             )}{" "}
-            {t(row.change === "removed" ? "mightBreakRemovedFrom" : "mightBreakChangedIn")}{" "}
+            {t(
+              row.change === "removed"
+                ? "mightBreakRemovedFrom"
+                : row.certainty === "uncertain"
+                  ? "mightBreakSignatureIn"
+                  : "mightBreakChangedIn",
+            )}{" "}
             {row.path ? (
               <Link
                 href={pageHref(repoId, `file_page:${row.path}`)}

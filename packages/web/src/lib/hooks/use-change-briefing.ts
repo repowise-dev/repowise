@@ -71,14 +71,15 @@ export function useChangeBriefing(
   );
   // Polling stops after the limit; the page must then say so rather than keep
   // showing "writing" with nothing asking again.
-  const [expiredKey, setExpiredKey] = useState<string | null>(null);
+  // Keyed by when polling started too: coming back to a window starts it afresh.
+  const [expired, setExpired] = useState<{ key: string; at: number } | null>(null);
   const pending = briefingPending(data);
   useEffect(() => {
     if (!key || !pending) return;
-    const left = BRIEFING_POLL_LIMIT_MS - (Date.now() - started.current.at);
-    const timer = setTimeout(() => setExpiredKey(key), Math.max(left, 0));
+    const at = started.current.at;
+    const timer = setTimeout(() => setExpired({ key, at }), Math.max(BRIEFING_POLL_LIMIT_MS - (Date.now() - at), 0));
     return () => clearTimeout(timer);
   }, [key, pending]);
-  const stalled = pending && expiredKey === key;
+  const stalled = pending && expired?.key === key && expired.at === started.current.at;
   return { briefing: data, error, notFound: isNotFound(error), isLoading, stalled };
 }
