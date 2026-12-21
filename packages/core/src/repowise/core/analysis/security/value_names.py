@@ -72,8 +72,9 @@ _SECRET_NAME_SHAPES = (
 # publishable Stripe-style key, a public Mapbox token.
 _PUBLIC_CLIENT_KEY = re.compile(r"phc_\w{30,}|pk_(?:live|test)_\w+|pk\.eyJ[\w.-]+")
 # A reCAPTCHA key. The site key is in every page that shows the widget; the
-# secret key has the same shape, so only a name that says neither secret,
-# private nor server (anywhere in it: ``RECAPTCHASECRET``) makes it a site key.
+# secret key has the same shape, so only a name that says captcha and neither
+# secret, private nor server (anywhere in it: ``RECAPTCHASECRET``) makes it a
+# site key.
 _RECAPTCHA_KEY = re.compile(r"6L[\w-]{38}")
 _SERVER_KEY_MARKS = ("secret", "priv", "server")
 # A JWT, its payload captured. Supabase's anon key is one Supabase issued
@@ -269,7 +270,8 @@ def _is_supabase_anon_key(value: str) -> bool:
     return (
         isinstance(claims, dict)
         and claims.get("role") == "anon"
-        and claims.get("iss") in _SUPABASE_ISSUERS
+        and isinstance(claims.get("iss"), str)
+        and claims["iss"] in _SUPABASE_ISSUERS
     )
 
 
@@ -277,14 +279,14 @@ def is_public_client_value(value: str, name: str = "") -> bool:
     """Whether *value* is a key a vendor issues to ship in client code.
 
     *name* is what it is assigned to, which tells a reCAPTCHA site key from its
-    secret key; without one the key is not taken for a site key.
+    secret key: only one that says captcha, and not secret, takes it for a site key.
     """
     if _PUBLIC_CLIENT_KEY.fullmatch(value) or _is_supabase_anon_key(value):
         return True
     lowered = name.lower()
     return (
         bool(_RECAPTCHA_KEY.fullmatch(value))
-        and bool(lowered)
+        and "captcha" in lowered
         and not any(mark in lowered for mark in _SERVER_KEY_MARKS)
     )
 

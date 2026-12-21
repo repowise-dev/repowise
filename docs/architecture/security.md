@@ -147,8 +147,8 @@ summarises.
   `low`: a PostHog project key (`phc_`), a publishable Stripe key (`pk_live_`,
   `pk_test_`), a Mapbox public token (`pk.eyJ`), a Supabase anon key (a JWT
   Supabase issued whose `role` claim is `anon`) and a reCAPTCHA site key (`6L`
-  plus 38 characters) assigned to a name with no `secret`, `priv` or `server` in
-  it, since the secret key has the same shape. A Stripe test-mode key
+  plus 38 characters) assigned to a name that says `captcha` and has no
+  `secret`, `priv` or `server` in it, since the secret key has the same shape. A Stripe test-mode key
   (`sk_test_`, `rk_test_`) is `low` too: it opens test data only. A Chrome extension manifest's `"key"`
   is the extension's public key and never fires.
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a

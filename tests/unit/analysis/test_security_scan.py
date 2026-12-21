@@ -1511,7 +1511,7 @@ class TestVendorShapeEdges:
         assert [f["severity"] for f in found] == ["high"]
 
 
-def _jwt(role: str, iss: str = "supabase") -> str:
+def _jwt(role: str, iss: object = "supabase") -> str:
     """A Supabase-shaped JWT with *role* in its payload and a made-up signature."""
     import base64
     import json
@@ -1559,6 +1559,8 @@ class TestPublicClientKeys:
             ("src/captcha.ts", f'const RECAPTCHA_SECRET = "{_RECAPTCHA}";\n', "hardcoded_secret"),
             ("src/captcha.ts", f'const recaptchaServerApiKey = "{_RECAPTCHA}";\n', "hardcoded_secret"),
             ("src/captcha.ts", f'RECAPTCHASECRET = "{_RECAPTCHA}"\n', "hardcoded_secret"),
+            # The shape alone is no reCAPTCHA key: the name must say captcha.
+            ("src/db.ts", f'const DB_PASSWORD = "{_RECAPTCHA}";\n', "hardcoded_password"),
             ("web/.env", f"NEXT_PUBLIC_RECAPTCHA_SECRET={_RECAPTCHA}\n", "public_env_secret"),
             ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("service_role")}";\n', "hardcoded_secret"),
             ("web/.env", "NEXT_PUBLIC_STRIPE_SECRET=sk_" + "live_" + _STRIPE_BODY + "\n", "stripe_key"),
@@ -1581,6 +1583,10 @@ class TestPublicClientKeys:
         for payload in ("eyJ" + "_-_-_-_-", nested if nested.startswith("eyJ") else "eyJ" + nested):
             source = f'const API_TOKEN = "eyJhbGciOiJIUzI1NiJ9.{payload}.Zq8RkT2mWx9pL4vN7bY3";\n'
             assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_an_anon_jwt_with_an_odd_issuer_claim_stays_high(self) -> None:
+        source = f'const API_TOKEN = "{_jwt("anon", ["supabase"])}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
 
     def test_a_chrome_extension_manifest_key_is_not_a_secret(self) -> None:
         # The manifest's ``key`` is the extension's public key, read by Chrome to fix its id.
