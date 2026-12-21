@@ -30,10 +30,10 @@ Java, C#, COBOL and Apex code reads sharper. Dead code knows what JVM, .NET and 
 
 In the 10 days since 0.64.1:
 
-- **247 pull requests** merged, from **54 contributors**, **28 of them first-time contributors**
-- **1,258 files** changed, **+89,701 / -6,407** lines
-- **172 fixes, 57 features, 2 performance changes**, 3 refactors and 4 documentation changes
-- **430 test files** touched, **93** of them new
+- **248 pull requests** merged, from **54 contributors**, **28 of them first-time contributors**
+- **1,260 files** changed, **+89,897 / -6,421** lines
+- **172 fixes, 57 features, 2 performance changes**, 4 refactors and 4 documentation changes
+- **431 test files** touched, **93** of them new
 - **85 issues** closed
 
 Thank you to everyone who built this release with us.
@@ -66,6 +66,7 @@ Thank you to everyone who built this release with us.
 
 - **`get_answer` places every code name it writes** (#7703). Replies carry `anchors`: each name the reply writes without a line maps to `path:start-end`, checked against the live file, when the name has exactly one definition.
 - **`get_answer` ranks a file by all the names it defines** (#7714). A retrieval leg scores one document per production file (path words, symbol names, signatures, docstring heads), so a file whose names together fit the question ranks even when no single name spells it.
+- **`get_answer` takes `identifiers`** (#7732). Up to 12 names the agent believes are involved (functions, classes, modules, config keys) rank files as a retrieval leg of their own, beside the question's, never added to the question text. Bare strings, blanks, repeats and over-long names are handled without an error, and dropped names are counted in `_meta.ignored_arguments`.
 - **A newer release reaches you at Claude Code session start** (#7687). A one-line message with the upgrade command, at most once a day per release, read from the release check the CLI already cached with no network call. `repowise next` in a terminal prints the same line.
 - Telemetry: a `get_answer` call graded `synthesis_failed` carries `synthesis_failure` (`timeout`, `key_rejected`, `rate_limited`, `error`, `empty`) (#7692).
 
@@ -142,7 +143,7 @@ Thank you to everyone who built this release with us.
 - **One age format** (#7686). Ages read relative under 30 days ("3d ago", "4w ago") and then as a short date ("Nov 23", or "Nov 23, 2025" outside the current year) on every surface. `@repowise-dev/ui` adds `formatShortDate`.
 - The Review page names its reach figures by what they count: "Files that import them" and "Files that import the changed files" (#7356).
 - `mcp_server.ports` exports `without_arguments` for hosts that run tools with no checkout (#7375).
-- Internal: providers share one litellm import and one gateway URL lookup (#7469), one silo threshold constant (#6800), and a cheaper thin-wrapper sink gate (#7566).
+- Internal: providers share one litellm import and one gateway URL lookup (#7469), one silo threshold constant (#6800), a cheaper thin-wrapper sink gate (#7566), and reusable ranking, naming and anchor seams in core (#7755).
 
 ### Fixed
 
