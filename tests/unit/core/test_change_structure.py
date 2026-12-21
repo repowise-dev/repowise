@@ -572,3 +572,9 @@ def test_a_side_that_parses_with_errors_or_a_lost_deleted_blob_reads_unknown():
     )
     got_base, got_head, unparsed, _ = st._parsed_sides(_Source(), pair, ["a.py", "gone.py"])
     assert (got_base, got_head, unparsed) == ([], [], ["a.py", "gone.py"])
+
+
+def test_a_new_same_named_function_with_another_contract_is_no_move():
+    base = {"old_client.py": "def connect(url):\n    return url\n", "server.py": "X = 1\n"}
+    head = {"server.py": "X = 1\n\n\ndef connect(host, port):\n    return host\n"}
+    assert _api(base, head) == [("connect", "removed", "measured", None)]

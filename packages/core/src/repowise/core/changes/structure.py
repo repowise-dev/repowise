@@ -651,13 +651,35 @@ def _removal(
         # own build, which its CI catches; the index (newer than the change)
         # keeps no edge into a removed symbol to count such importers.
         return None
-    landed = sorted(p for p in head.new.get(_local(c.symbol_id), ()) if p != c.file)
+    landed = sorted(
+        p
+        for p in head.new.get(_local(c.symbol_id), ())
+        if p != c.file and _same_contract(c, base, head.by_id.get(f"{p}::{_local(c.symbol_id)}"))
+    )
     if landed:
         if _re_exported(head, c.name, c.file, landed[0]):
             return None
         # The code lives on; only an import of the old path breaks.
         return UNCERTAIN, f"moved to {landed[0]}"
     return MEASURED, None
+
+
+def _same_contract(c: Any, base: Any, new: Any) -> bool:
+    """Whether *new*, a symbol of the same qualified name another file gained,
+    is the removed one moved: same kind, and every old call still fits. An
+    unrelated function that happens to share the name is no move."""
+    from repowise.core.analysis.change_contracts import _language
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+        classify_signature_change,
+    )
+
+    if new is None or base is None or new.kind != getattr(base, "kind", c.kind):
+        return False
+    old_sig, new_sig = getattr(base, "signature", "") or "", new.signature or ""
+    effect = classify_signature_change(old_sig, new_sig, _language(c.file), c.kind)
+    return effect.effect in (EFFECT_NONE, EFFECT_COMPATIBLE)
 
 
 def _signature(c: Any, head: _Head, inputs: ApiInputs) -> str | None:
