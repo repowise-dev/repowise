@@ -572,6 +572,88 @@ def section_fts_rows(pages: Sequence[SectionRow]) -> list[tuple[str, str, str, s
     return [(p.id, p.title, p.content, p.summary, p.target_path, p.digest) for p in pages]
 
 
+_SECTION_COLUMNS = (
+    Page.id,
+    Page.page_type,
+    Page.title,
+    Page.content,
+    Page.summary,
+    Page.target_path,
+    Page.digest,
+)
+
+
+def _section_row(row: Any) -> SectionRow:
+    return SectionRow(row[0], row[1], row[2], row[3] or "", row[4] or "", row[5], row[6] or "")
+
+
+async def _fresh_sections(session: AsyncSession, repo_id: str) -> list[SectionRow]:
+    res = await session.execute(
+        select(*_SECTION_COLUMNS).where(
+            Page.repository_id == repo_id,
+            Page.page_type == "document_section",
+            Page.freshness_status == "fresh",
+        )
+    )
+    return [_section_row(row) for row in res.all()]
+
+
+async def _sections_missing_fts(session: AsyncSession, repo_id: str) -> list[SectionRow]:
+    """Fresh sections with no ``page_fts`` row (SQLite; PostgreSQL indexes via GIN)."""
+    if session.bind is None or session.bind.dialect.name != "sqlite":
+        return []
+    from sqlalchemy import text
+
+    exists = await session.scalar(
+        text("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'page_fts'")
+    )
+    if not exists:
+        return await _fresh_sections(session, repo_id)
+    res = await session.execute(
+        select(*_SECTION_COLUMNS).where(
+            Page.repository_id == repo_id,
+            Page.page_type == "document_section",
+            Page.freshness_status == "fresh",
+            text(
+                "NOT EXISTS (SELECT 1 FROM page_fts WHERE page_fts.page_id = wiki_pages.id)"
+            ),
+        )
+    )
+    return [_section_row(row) for row in res.all()]
+
+
+async def repair_section_indexes(
+    engine: Any, repo_id: str, vector_store: Any | None = None
+) -> tuple[int, int]:
+    """Re-index fresh sections a failed FTS or embedding step left unsearchable.
+
+    The section rows commit with a fresh ``source_hash``, so the sync skips
+    the document on every later run and never returns its sections as new;
+    without this pass one transient failure (a locked database, an embedder
+    rate limit) keeps the document out of search until the file changes.
+    Only sections actually missing from a store are written, so sections
+    that already have vectors are never re-embedded. Returns
+    ``(fts_repaired, vectors_repaired)``.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from repowise.core.persistence.search import FullTextSearch
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+        missing_fts = await _sections_missing_fts(session, repo_id)
+        fresh = await _fresh_sections(session, repo_id) if vector_store is not None else []
+    if missing_fts:
+        fts = FullTextSearch(engine)
+        await fts.ensure_index()
+        await fts.index_many(section_fts_rows(missing_fts))
+    missing_vectors: list[SectionRow] = []
+    if vector_store is not None and fresh:
+        present = await vector_store.existing_page_ids({p.id for p in fresh})
+        missing_vectors = [p for p in fresh if p.id not in present]
+        await embed_section_pages(vector_store, missing_vectors)
+    return len(missing_fts), len(missing_vectors)
+
+
 async def embed_section_pages(store: Any, pages: Sequence[SectionRow]) -> None:
     """Embed section pages into *store*; a no-op without a store or pages."""
     if store is None or not pages:

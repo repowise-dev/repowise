@@ -745,20 +745,30 @@ def _needs_vector_store(ctx: IncrementalPersist) -> bool:
 
 
 async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
-    from repowise.core.ingestion.document_sections import section_fts_rows
+    from repowise.core.ingestion.document_sections import repair_section_indexes, section_fts_rows
     from repowise.core.persistence.search import FullTextSearch
 
     fts = FullTextSearch(ctx.engine)
     with timed(ctx.timings, "persist.fts"):
         await fts.ensure_index()
         await fts.index_many(section_fts_rows(ctx.new_doc_pages))
+        # A failed index on an earlier run is never retried by the sync (the
+        # rows already carry a fresh source_hash), so repair whatever fresh
+        # sections still have no FTS row.
+        await repair_section_indexes(ctx.engine, ctx.repo_id)
 
 
 async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
-    from repowise.core.ingestion.document_sections import embed_section_pages
+    from repowise.core.ingestion.document_sections import (
+        embed_section_pages,
+        repair_section_indexes,
+    )
 
     with timed(ctx.timings, "persist.vectors"):
         await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
+        # Same debt as the FTS step: embed fresh sections an earlier failed
+        # embedding left without a vector, never ones that already have one.
+        await repair_section_indexes(ctx.engine, ctx.repo_id, vector_store=ctx.vector_store)
 
 
 def _record_debt(kind: str) -> Callable[[IncrementalPersist], None]:
@@ -788,10 +798,11 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         on_error=_record_debt("fts"),
         reraise=lambda ctx: ctx.retry_prune,
     ),
+    # Not gated on new pages: the step also repairs sections an earlier
+    # failed index left without an FTS row, which no later sync re-returns.
     Step(
         "Document sections full-text index",
         index_doc_sections_fts,
-        when=lambda ctx: bool(ctx.new_doc_pages),
     ),
     Step(
         "Tombstone vector-store open",
@@ -818,11 +829,8 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         "Document sections vector embedding",
         embed_doc_sections_vector,
         # Never into the delete-only store: its mock embedder writes noise vectors.
-        when=lambda ctx: (
-            bool(ctx.new_doc_pages)
-            and ctx.vector_store is not None
-            and not ctx.vector_store_delete_only
-        ),
+        # Not gated on new pages either: it repairs missing section vectors.
+        when=lambda ctx: ctx.vector_store is not None and not ctx.vector_store_delete_only,
     ),
 )
 

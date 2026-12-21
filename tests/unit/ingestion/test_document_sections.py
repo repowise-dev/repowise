@@ -708,3 +708,105 @@ def test_section_embedding_skips_the_delete_only_vector_store():
     assert not step.when(ctx)
     ctx.vector_store_delete_only = False
     assert step.when(ctx)
+
+
+async def _seed_sections(tmp_path, repo_id="repo-repair"):
+    """Sync one document's sections and commit, without indexing them."""
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sf = create_session_factory(engine)
+    async with get_session(sf) as session:
+        session.add(Repository(id=repo_id, name="repair-repo", local_path=str(tmp_path)))
+        await session.commit()
+    doc_file = tmp_path / "docs" / "ops.md"
+    doc_file.parent.mkdir(parents=True, exist_ok=True)
+    doc_file.write_text(
+        "# Operations\n\nHow the service is run day to day.\n\n"
+        "## Rollback\n\nRollback restores the previous release within minutes.\n",
+        encoding="utf-8",
+    )
+
+    class FakeFileInfo:
+        path = "docs/ops.md"
+        extractor_name = None
+        extractor_version = None
+
+    class FakeParsedFile:
+        file_info = FakeFileInfo()
+        symbols = ()
+
+    async with get_session(sf) as session:
+        new_pages, _ = await sync_document_sections_sql(
+            session,
+            repo_id,
+            tmp_path,
+            {"docs/ops.md": FakeParsedFile()},
+            {"docs/ops.md": doc_file.read_bytes()},
+        )
+        await session.commit()
+    assert len(new_pages) >= 2
+    return engine, sf, new_pages
+
+
+async def test_failed_section_fts_index_is_repaired_by_a_later_run(tmp_path):
+    from repowise.core.ingestion.document_sections import repair_section_indexes
+
+    engine, _sf, pages = await _seed_sections(tmp_path)
+    fts = FullTextSearch(engine)
+    await fts.ensure_index()
+    # The failed run: rows committed, index_many raised, nothing indexed.
+    assert await fts.list_indexed_ids() == set()
+
+    repaired_fts, repaired_vectors = await repair_section_indexes(engine, "repo-repair")
+    assert repaired_fts == len(pages)
+    assert repaired_vectors == 0
+    hits = await fts.search("Rollback", limit=5)
+    assert any("Rollback" in h.title for h in hits)
+
+    # A second run finds nothing left to repair.
+    assert await repair_section_indexes(engine, "repo-repair") == (0, 0)
+    await engine.dispose()
+
+
+async def test_section_vector_repair_embeds_only_missing_sections(tmp_path):
+    from repowise.core.ingestion.document_sections import repair_section_indexes
+
+    engine, _sf, pages = await _seed_sections(tmp_path)
+
+    class FakeStore:
+        def __init__(self, present):
+            self.present = set(present)
+            self.embedded = []
+
+        async def existing_page_ids(self, page_ids):
+            return set(page_ids) & self.present
+
+        async def embed_batch(self, items):
+            self.embedded.extend(item[0] for item in items)
+
+    store = FakeStore(present={pages[0].id})
+    _fts_count, repaired_vectors = await repair_section_indexes(
+        engine, "repo-repair", vector_store=store
+    )
+    assert repaired_vectors == len(pages) - 1
+    assert pages[0].id not in store.embedded
+    assert set(store.embedded) == {p.id for p in pages[1:]}
+    await engine.dispose()
+
+
+async def test_tombstoned_sections_are_not_repaired(tmp_path):
+    from sqlalchemy import update as sa_update
+
+    from repowise.core.ingestion.document_sections import repair_section_indexes
+
+    engine, sf, _pages = await _seed_sections(tmp_path)
+    async with get_session(sf) as session:
+        await session.execute(
+            sa_update(Page)
+            .where(Page.page_type == "document_section")
+            .values(freshness_status="tombstone")
+        )
+        await session.commit()
+    assert await repair_section_indexes(engine, "repo-repair") == (0, 0)
+    await engine.dispose()

@@ -1396,6 +1396,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         return
     try:
         _recover_decision_vectors(repo_path)
+        _repair_doc_section_indexes(opts, run)
         if opts.defer_docs and run.renderer_changed:
             from .stale_targets import defer_renderer_pages
 
@@ -1519,6 +1520,50 @@ def _tombstone_missing_stale_pages(run: UpdateRun) -> None:
     ]
     if absent:
         console.print(f"Stale pages for deleted files: [cyan]{len(absent)}[/cyan]")
+
+
+def _repair_doc_section_indexes(opts: UpdateOptions, run: UpdateRun) -> None:
+    """Repair document sections a failed FTS/embedding step left unsearchable.
+
+    This "already up to date" path is the run after such a failure: nothing
+    changed, so no persist runs and the sync never re-returns the sections.
+    Best-effort like the rest of the heal: a failure here leaves the debt
+    for the next update instead of turning a clean no-op into an error.
+    """
+    try:
+        run_async(_repair_doc_section_indexes_async(opts, run))
+    except Exception as exc:
+        log.debug("doc_section_index_repair_skipped", error=str(exc))
+        console.print(
+            f"[yellow]Document section index repair skipped ({exc}); "
+            "the next update will retry.[/yellow]"
+        )
+
+
+async def _repair_doc_section_indexes_async(opts: UpdateOptions, run: UpdateRun) -> None:
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.ingestion.document_sections import repair_section_indexes
+
+    from .incremental import _build_update_vector_store
+
+    async with repo_index_session(run.repo_path) as opened:
+        if opened is None:
+            return
+        session, repository_id = opened
+        engine = session.bind
+    store = _build_update_vector_store(run.repo_path, run.cfg)
+    try:
+        fts_repaired, vectors_repaired = await repair_section_indexes(
+            engine, repository_id, vector_store=store
+        )
+    finally:
+        if store is not None and hasattr(store, "close"):
+            await store.close()
+    if fts_repaired or vectors_repaired:
+        console.print(
+            f"Repaired document section indexes: [cyan]{fts_repaired}[/cyan] "
+            f"full-text, [cyan]{vectors_repaired}[/cyan] vector."
+        )
 
 
 def _recover_decision_vectors(repo_path: Path) -> None:
