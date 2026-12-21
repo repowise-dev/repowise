@@ -5062,7 +5062,7 @@ export interface RepoCreate {
   local_path: string;
   url?: string;
   default_branch?: string;
-  settings?: Record<string, unknown> | null;
+  settings?: RepoSettings | null;
   index?: boolean;
 }
 
@@ -5092,6 +5092,14 @@ export interface RepoResponse {
   git_tier?: string | null;
   index_scope?: Record<string, unknown> | null;
   initial_job_id?: string | null;
+}
+
+export interface RepoSettings {
+  exclude_patterns?: unknown;
+  wiki_style?: unknown;
+  analysis_ran_at?: unknown;
+  unindexed_submodules?: unknown;
+  tech_stack?: unknown;
 }
 
 export interface RepoStatsResponse {
@@ -5137,7 +5145,7 @@ export interface RepoUpdate {
   name?: string | null;
   url?: string | null;
   default_branch?: string | null;
-  settings?: Record<string, unknown> | null;
+  settings?: RepoSettings | null;
 }
 
 export interface ReposSummaryResponse {
