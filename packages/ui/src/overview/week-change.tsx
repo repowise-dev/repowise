@@ -28,6 +28,10 @@ export interface WeekChange {
   findings: { better: number; worse: number } | null;
   /** The window's biggest single cleanup, as the Commits page names it. */
   win: { sha: string; subject: string; resolved: number } | null;
+  /** The health scoring changed inside the window (the trend's analyzer
+   *  version differs at its two ends), so the score moves are not shown as
+   *  moves: `health` and `hotspots` then carry the score with a null delta. */
+  scoringChanged: boolean;
 }
 
 /** The start of the window: today's UTC midnight less the window, as the Commits page's "week" counts it. */
@@ -65,13 +69,31 @@ export function weekChange(
     .at(-1);
   const read = period ? readPeriodHealth(period) : null;
   const top = wins?.findings_resolved.top_commits?.[0];
+  // Ceiling: a scoring change that did not bump the analyzer version (which
+  // files count as hotspots, say) still reads as a move here.
+  const newest = summary.health.history
+    .filter((p) => p.taken_at != null)
+    .sort((a, b) => Date.parse(a.taken_at ?? "") - Date.parse(b.taken_at ?? ""))
+    .at(-1);
+  const scoringChanged =
+    before?.analyzer_version != null &&
+    newest?.analyzer_version != null &&
+    before.analyzer_version !== newest.analyzer_version;
+  const scoreOnly = (now: number | null | undefined): ScoreMove | null => (now == null ? null : { now, delta: null });
   return {
     until: now,
     firstWeek: before == null,
-    health: before ? move(summary.health.average_health, before.average_health) : null,
+    scoringChanged,
+    health: before
+      ? scoringChanged
+        ? scoreOnly(summary.health.average_health)
+        : move(summary.health.average_health, before.average_health)
+      : null,
     hotspots:
       before && summary.stats.hotspot_count > 0
-        ? move(summary.health.hotspot_health, before.hotspot_health)
+        ? scoringChanged
+          ? scoreOnly(summary.health.hotspot_health)
+          : move(summary.health.hotspot_health, before.hotspot_health)
         : null,
     findings:
       read && read.tone !== "catchingUp" && read.analysed > 0
@@ -98,10 +120,15 @@ export interface WeekChangeCopy {
   /** `delta` is signed ("+0.2", "−0.1"), or null when the score held. */
   health: (score: string, delta: string | null) => string;
   hotspots: (score: string, delta: string | null) => string;
+  /** The score alone, when the scoring changed inside the window. */
+  healthScore: (score: string) => string;
+  hotspotsScore: (score: string) => string;
   /** Resolved or improved first, then added or worsened. */
   findings: (better: number, worse: number) => string;
   /** The biggest single cleanup, as the Commits page words it. */
   win: (subject: string, resolved: number) => string;
+  /** The scoring changed inside the window, so no move is shown. */
+  scoringChanged: string;
   /** Nothing moved in the window. */
   nothing: string;
   /** No trend point a week back and nothing else to report. */
@@ -116,10 +143,13 @@ export const WEEK_CHANGE_COPY: WeekChangeCopy = {
   labelTo: (day) => `7 days to ${day}`,
   health: (score, delta) => `Health ${score} ${delta ? `(${delta})` : "(no change)"}`,
   hotspots: (score, delta) => `hotspots ${score} ${delta ? `(${delta})` : "(no change)"}`,
+  healthScore: (score) => `Health ${score}`,
+  hotspotsScore: (score) => `hotspots ${score}`,
   findings: (better, worse) =>
     `${formatNumber(better)} ${better === 1 ? "finding" : "findings"} resolved or improved, ${formatNumber(worse)} added or worsened`,
   win: (subject, resolved) =>
     `Biggest single cleanup: ${subject}, ${formatNumber(resolved)} ${resolved === 1 ? "finding" : "findings"} resolved.`,
+  scoringChanged: "scoring changed this week",
   nothing: "Nothing changed this week.",
   firstWeek: "First week: changes show from next week.",
   nothingThen: "Nothing changed that week.",
@@ -169,12 +199,16 @@ export function WeekChangeLine({
   const A = LinkComponent ?? "a";
   const score = (m: ScoreMove) => [formatScore(m.now), m.delta == null ? null : signed(m.delta)] as const;
   const parts: string[] = [];
-  if (change.health) parts.push(c.health(...score(change.health)));
+  // Across a scoring change the scores are shown alone: neither a move nor "no change".
+  const health = (m: ScoreMove) => (change.scoringChanged ? c.healthScore(formatScore(m.now)) : c.health(...score(m)));
+  const hotspots = (m: ScoreMove) => (change.scoringChanged ? c.hotspotsScore(formatScore(m.now)) : c.hotspots(...score(m)));
+  if (change.health) parts.push(health(change.health));
   if (change.findings) parts.push(c.findings(change.findings.better, change.findings.worse));
-  if (change.hotspots) parts.push(c.hotspots(...score(change.hotspots)));
+  if (change.hotspots) parts.push(hotspots(change.hotspots));
+  if (change.scoringChanged && parts.length) parts.push(c.scoringChanged);
   const { win } = change;
   const ended = weekEndedBefore(change.until, today);
-  const quiet = weekMoved(change)
+  const quiet = weekMoved(change) || change.scoringChanged
     ? null
     : change.firstWeek
       ? ended ? c.firstThen : c.firstWeek

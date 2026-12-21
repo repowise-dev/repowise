@@ -2683,7 +2683,10 @@
       "hotspotsSteady": "热点 {score}（无变化）",
       "firstWeek": "第一周：从下周开始显示变化。",
       "findings": "{better, number} 个发现已解决或改善，新增或恶化 {worse, number} 个",
-      "nothing": "本周没有变化。"
+      "nothing": "本周没有变化。",
+      "healthScore": "健康度 {score}",
+      "hotspotsScore": "热点 {score}",
+      "scoringChanged": "本周评分方式有变化"
     },
     "since": {
       "title": "自你上次查看以来",
@@ -2760,7 +2763,11 @@
       "summaryNoneFound": "在已检查的变更中未发现破坏",
       "noneFound": "在已检查的变更中未发现。",
       "mightBreakSignatureIn": "签名发生变化，位于",
-      "historyFrom": "历史从 {date} 开始索引，因此此时间范围从那里开始。"
+      "historyFrom": "历史从 {date} 开始索引，因此此时间范围从那里开始。",
+      "healthScore": "健康度 {score}",
+      "healthSteady": "健康度 {score}，持平",
+      "healthMove": "健康度 {score}（本周 {delta}）",
+      "healthScoringChanged": "健康度 {score}（本周评分方式有变化）"
     }
   },
   "risk": {

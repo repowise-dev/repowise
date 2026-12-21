@@ -276,15 +276,30 @@ describe("the last 7 days", () => {
       },
     }) as unknown as OverviewSummaryResponse;
 
-  it("leads with the health move, resolved before added, and names the week's biggest cleanup", () => {
+  it("leads with the health move, resolved before added, and leaves the week's biggest cleanup to the Commits page", () => {
     const s = withHistory([["2026-11-20T10:00:00Z", 7.74, 6.76], ["2026-11-30T10:00:00Z", 8.0, 6.7]]);
     render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={period} weekWins={wins} />);
     expect(
       screen.getByText(/Health 8\.0 \(\+0\.3\) · 5 findings resolved or improved, 2 added or worsened · hotspots 6.6 \(−0\.1\)/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Biggest single cleanup: Drop the legacy parser, 4 findings resolved." }),
-    ).toHaveAttribute("href", "/r/commits?commit=abc123");
+    expect(screen.queryByText(/Biggest single cleanup/)).toBeNull();
+  });
+
+  it("shows the scores alone, not as moves, when the scoring changed inside the week", () => {
+    const s = {
+      ...summary(),
+      health: {
+        ...summary().health,
+        history: [
+          { taken_at: "2026-11-20T10:00:00Z", average_health: 7.74, hotspot_health: 6.76, analyzer_version: 48 },
+          { taken_at: "2026-11-30T10:00:00Z", average_health: 8.0, hotspot_health: 5.4, analyzer_version: 49 },
+        ],
+      },
+    } as unknown as OverviewSummaryResponse;
+    const quiet = { ...period, findings_resolved: 0, findings_introduced: 0 } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={quiet} />);
+    expect(screen.getByText(/Health 8\.0 · .* · hotspots 6\.6 · scoring changed this week/)).toBeInTheDocument();
+    expect(screen.queryByText(/\(−|\(\+|no change/)).toBeNull();
   });
 
   it("says nothing changed when no score, finding or cleanup moved", () => {

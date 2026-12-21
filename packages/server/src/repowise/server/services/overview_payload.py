@@ -255,6 +255,8 @@ def snapshot_history(snapshot: Any) -> list[dict]:
             "taken_at": s.taken_at.isoformat() if s.taken_at else None,
             "average_health": round(s.average_health, 2),
             "hotspot_health": (round(s.hotspot_health, 2) if s.hotspot_health is not None else None),
+            # Which scoring wrote the point, so a move across a scoring change is not read as news.
+            "analyzer_version": s.analyzer_version,
         }
         for s in latest_per_day(snapshot.recent)[-HEALTH_HISTORY_POINTS:]
     ]

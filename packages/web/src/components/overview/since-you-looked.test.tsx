@@ -82,8 +82,8 @@ describe("SinceYouLooked", () => {
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
 
     expect(await screen.findByText("Since you looked")).toBeTruthy();
-    // A first visit keeps the seven-day line and opens on seven days.
-    expect(screen.getByText("Last 7 days line")).toBeTruthy();
+    // One block: the briefing takes the seven-day line's place, on a first visit too.
+    expect(screen.queryByText("Last 7 days line")).toBeNull();
     expect(mocks.hook).toHaveBeenLastCalledWith("r1", "7d", "plain", null);
     // Numbers first: changes, components, possible breaks, then the dates.
     expect(screen.getByText(/^12 changes · 3 components · 1 possible break · 7 days up to/)).toBeTruthy();
@@ -108,6 +108,15 @@ describe("SinceYouLooked", () => {
     expect(screen.queryByText(/model/i, { selector: "p" })).toBeNull();
     expect(screen.getByRole("radio", { name: /^Technical/ }).getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByRole("radio", { name: /^Since last visit/ }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("folds the week's health score into the numbers line, alone across a scoring change", async () => {
+    seen({ briefing: briefing() });
+    const week = { until: new Date(), firstWeek: false, health: { now: 8.04, delta: 0.3 }, hotspots: null, findings: null, win: null, scoringChanged: false };
+    const { rerender } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} week={week} />);
+    expect(await screen.findByText(/^Health 8\.0 \(\+0\.3 this week\) · 12 changes/)).toBeTruthy();
+    rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, health: { now: 8.04, delta: null }, scoringChanged: true }} />);
+    expect(await screen.findByText(/^Health 8\.0 \(scoring changed this week\) · 12 changes/)).toBeTruthy();
   });
 
   it("says plainly when nothing measured breaks", async () => {

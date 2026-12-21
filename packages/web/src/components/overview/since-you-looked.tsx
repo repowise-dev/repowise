@@ -27,7 +27,8 @@ import { useTranslations } from "next-intl";
 import { Markdown, type MarkdownLinkRenderer } from "@repowise-dev/ui/shared/markdown";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@repowise-dev/ui/ui/sheet";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
-import { OverviewSection } from "@repowise-dev/ui/overview";
+import { OverviewSection, type WeekChange } from "@repowise-dev/ui/overview";
+import { formatScore } from "@repowise-dev/types/health";
 import { formatDate, formatNumber } from "@repowise-dev/ui/lib/format";
 import type {
   BriefingDepth,
@@ -71,7 +72,17 @@ export function linkCitations(prose: string, repoId: string): string {
   );
 }
 
-export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine: ReactNode }) {
+export function SinceYouLooked({
+  repoId,
+  weekLine,
+  week,
+}: {
+  repoId: string;
+  /** The seven-day line, shown only when there is no briefing to show. */
+  weekLine: ReactNode;
+  /** Its figures: the health score folds into the briefing's numbers line, so the page has one "what changed" block. */
+  week?: WeekChange | undefined;
+}) {
   // undefined until read: storage exists only in the browser.
   const [marker, setMarker] = useState<string | null | undefined>(undefined);
   const [kind, setKind] = useState<BriefingWindowKind>("7d");
@@ -110,7 +121,6 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
   if (marker === undefined || notFound || (error && !briefing && shownFor !== repoId)) return <>{weekLine}</>;
   return (
     <>
-      {marker ? null : weekLine}
       <BriefingPanel
         repoId={repoId}
         briefing={briefing}
@@ -118,6 +128,7 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
         depth={depth}
         marker={marker}
         failed={!!error && !briefing}
+        week={week}
         stalled={stalled}
         onKind={(k) => {
           setKind(k);
@@ -140,6 +151,7 @@ export function BriefingPanel({
   marker,
   failed = false,
   stalled = false,
+  week,
   onKind,
   onDepth,
 }: {
@@ -152,6 +164,7 @@ export function BriefingPanel({
   failed?: boolean;
   /** Polling ran out while the server still reported work in progress. */
   stalled?: boolean;
+  week?: WeekChange | undefined;
   onKind: (kind: BriefingWindowKind) => void;
   onDepth: (depth: BriefingDepth) => void;
 }) {
@@ -193,7 +206,13 @@ export function BriefingPanel({
   return (
     <OverviewSection
       title={t("title")}
-      description={current ? windowSummary(current, marker, t) : stale ? t("loading") : undefined}
+      description={
+        current
+          ? [healthText(week, current, t), windowSummary(current, marker, t)].filter(Boolean).join(" · ")
+          : stale
+            ? t("loading")
+            : undefined
+      }
       action={controls}
     >
       {shown ? (
@@ -239,6 +258,25 @@ export function windowSummary(b: Briefing, marker: string | null, t: T): string 
     breaks: breaksText(b, t),
     range,
   });
+}
+
+/**
+ * The health score for the numbers line. Its move is the seven-day trend, so
+ * it is told only beside the seven-day window, and never across a change of
+ * scoring, when the score is shown alone.
+ */
+function healthText(week: WeekChange | undefined, b: Briefing, t: T): string {
+  const h = week?.health;
+  if (!week || !h) return "";
+  const score = formatScore(h.now);
+  if (week.scoringChanged) return t("healthScoringChanged", { score });
+  if (b.window.kind !== "7d") return t("healthScore", { score });
+  return h.delta == null ? t("healthSteady", { score }) : t("healthMove", { score, delta: signedDelta(h.delta) });
+}
+
+/** "+0.2" or "−0.1", with a true minus sign. */
+function signedDelta(delta: number): string {
+  return `${delta > 0 ? "+" : "−"}${Math.abs(delta).toFixed(1)}`;
 }
 
 /**

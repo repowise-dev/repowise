@@ -79,6 +79,9 @@ export interface OverviewHealthHistoryPoint {
   average_health: number;
   /** Null on a snapshot whose repo had no scored hotspot file. */
   hotspot_health: number | null;
+  /** The health analyzer version that wrote the point; null when not recorded,
+   *  absent from an older server. */
+  analyzer_version?: number | null;
 }
 
 export interface OverviewHealth {

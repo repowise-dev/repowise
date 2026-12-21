@@ -2870,7 +2870,10 @@
       "hotspotsSteady": "hotspots {score} (no change)",
       "firstWeek": "First week: changes show from next week.",
       "findings": "{better, plural, one {# finding} other {# findings}} resolved or improved, {worse, number} added or worsened",
-      "nothing": "Nothing changed this week."
+      "nothing": "Nothing changed this week.",
+      "healthScore": "Health {score}",
+      "hotspotsScore": "hotspots {score}",
+      "scoringChanged": "scoring changed this week"
     },
     "since": {
       "title": "Since you looked",
@@ -2947,7 +2950,11 @@
       "summaryNoneFound": "no breaks found in the changes checked",
       "noneFound": "None found in the changes checked.",
       "mightBreakSignatureIn": "signature changed in",
-      "historyFrom": "History is indexed from {date}, so this window starts there."
+      "historyFrom": "History is indexed from {date}, so this window starts there.",
+      "healthScore": "Health {score}",
+      "healthSteady": "Health {score}, steady",
+      "healthMove": "Health {score} ({delta} this week)",
+      "healthScoringChanged": "Health {score} (scoring changed this week)"
     }
   },
   "risk": {
