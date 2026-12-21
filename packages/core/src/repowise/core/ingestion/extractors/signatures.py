@@ -92,7 +92,7 @@ def build_signature(
             returns += node_text(child, src)
         return f"{name} -> {returns}" if returns else name
     if node_type in ("class_definition", "class_declaration", "abstract_class_declaration"):
-        base = f"class {name}"
+        base = f"class {name}{_type_parameter_decl(def_node, src)}"
         if params_text:
             base += params_text
         return base

@@ -387,6 +387,11 @@ def plain(x: int) -> int:
     return x
 
 
+class Box[T]:
+    def get(self) -> T:
+        return self.value
+
+
 '''
 
 class TestPythonTypeParameters:
@@ -399,6 +404,10 @@ class TestPythonTypeParameters:
     def test_generic_function_declares_its_type_parameters(self, parser: ASTParser) -> None:
         syms = self._symbols(parser)
         assert syms["first"].signature == "def first[T](items: list[T]) -> T"
+
+    def test_generic_class_declares_its_type_parameters(self, parser: ASTParser) -> None:
+        syms = self._symbols(parser)
+        assert syms["Box"].signature == "class Box[T]"
 
     def test_plain_function_is_unchanged(self, parser: ASTParser) -> None:
         syms = self._symbols(parser)
