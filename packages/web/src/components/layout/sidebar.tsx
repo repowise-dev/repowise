@@ -15,8 +15,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import {
-  GLOBAL_NAV,
-  WORKSPACE_NAV,
+  WORKSPACE_GROUP_NAV,
+  globalNav,
   repoNavGroups,
   isSidebarItemActive,
   type NavItem,
@@ -83,7 +83,7 @@ export function Sidebar({
   }, [derivedActiveRepoId]);
   const [collapsed, toggleCollapsed] = useSidebarCollapsed();
   // Read here, not only in the Setup row: its page decides which row is marked.
-  const setup = useSetupEntry(repos, derivedActiveRepoId);
+  const setup = useSetupEntry(repos, derivedActiveRepoId, isWorkspace);
 
   // Workspace group: collapsed unless the user is on a workspace route, so
   // the (more used) per-repo navigation leads. Tracks route changes in both
@@ -157,7 +157,7 @@ export function Sidebar({
           {/* Global nav, at the size of a repo's own rows: these are
               shortcuts, not headings over the repositories below. */}
           <nav className="space-y-0.5">
-            {GLOBAL_NAV.map((item) => (
+            {globalNav(isWorkspace).map((item) => (
               <SidebarNavItem
                 key={item.href}
                 item={item}
@@ -206,10 +206,9 @@ export function Sidebar({
                   )}
                   id="sidebar-workspace-nav"
                 >
-                  {(isIconOnly && !isWorkspaceRoute
-                    ? WORKSPACE_NAV.slice(0, 1)
-                    : WORKSPACE_NAV
-                  ).map((item) => (
+                  {/* Collapsed off a workspace page, the rail keeps only the
+                      home row above; the group's own pages show on its routes. */}
+                  {(isIconOnly && !isWorkspaceRoute ? [] : WORKSPACE_GROUP_NAV).map((item) => (
                     <SidebarNavItem
                       key={item.href}
                       item={item}
@@ -535,7 +534,7 @@ function RowGlyph({ children }: { children: React.ReactNode }) {
  * indexed repo active, and carries that repo's progress.
  */
 function SidebarSetupItem({
-  setup: { href, progress },
+  setup: { href, labelKey, progress },
   pathname,
   iconOnly,
 }: {
@@ -546,7 +545,7 @@ function SidebarSetupItem({
   const text = useSetupProgressText(progress);
   return (
     <SidebarNavItem
-      item={{ label: "Setup", labelKey: "setup", href, icon: ListChecks }}
+      item={{ label: "Setup", labelKey, href, icon: ListChecks }}
       isActive={pathname === href}
       size="sm"
       iconOnly={iconOnly}

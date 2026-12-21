@@ -2,17 +2,18 @@ import { Suspense, type ReactNode } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Layers } from "lucide-react";
-import type { WorkspaceRepoEntry } from "@repowise-dev/api-client/types";
+import type {
+  WorkspaceCoChangeEntry,
+  WorkspaceRepoEntry,
+} from "@repowise-dev/api-client/types";
 import type { JobResponse } from "@/lib/api/types";
 import { PageShell } from "@repowise-dev/ui/shared";
-import { PageLede, LedeLink } from "@repowise-dev/ui/shared/page-lede";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import {
   OverviewSection,
   SectionLink,
   RepoRows,
   type RepoRow,
-  type RepoRowsCopy,
 } from "@repowise-dev/ui/overview";
 // Direct path, not the `ui/stats` barrel: that barrel re-exports two
 // "use client" modules, which would drag a hydration boundary into this
@@ -33,6 +34,7 @@ import { getWorkspaceActions } from "@/lib/api/actions";
 import { listJobs } from "@/lib/api/jobs";
 import { ApiClientError } from "@/lib/api/client";
 import { SectionLoadError } from "@/components/shared/section-load-error";
+import { repoRowsCopy } from "@/components/repos/repo-rows-copy";
 import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
 import { byAttention, latestJobByRepo, rowAction, statusOf, toRow } from "./repo-state";
 import { IndexingProgress } from "./indexing-progress";
@@ -56,7 +58,7 @@ type Translator = (key: string, values?: Record<string, string | number>) => str
 
 /** Co-change rows shown inline. The full list has its own page, and this
  *  figure is never reported as a total, so the cap cannot be read as one. */
-const COCHANGE_PREVIEW = 8;
+const COCHANGE_PREVIEW = 5;
 
 /** Recent jobs read for the rows' indexing and failed states. Newest first
  *  across every member, so the latest job per repository is in it unless
@@ -92,6 +94,7 @@ const notServed = (r: PromiseSettledResult<unknown>) =>
  */
 export default async function WorkspaceDashboardPage() {
   const t = await getTranslations("views.workspace");
+  const tr = await getTranslations("repoRows");
   // One wave, both on the server. The graph section that used to sit here was
   // a client component fetching after mount, which waterfalled a second
   // per-repo sqlite sweep in behind the paint.
@@ -153,9 +156,10 @@ export default async function WorkspaceDashboardPage() {
     .map((r) => toRow(r, jobs));
   // Named from the attention order, so a tie never follows the display sort.
   const lowest = lowestRepoHealth(byNeed);
+  const order = await getRepoOrder();
   const rows = orderRepositories(
     byNeed,
-    await getRepoOrder(),
+    order,
     (repo) => repo.name,
     await getLocale(),
   );
@@ -188,15 +192,21 @@ export default async function WorkspaceDashboardPage() {
     members: indexed.map((r) => r.alias),
   };
 
-  // Files and symbols are not here: the lede sentence above already says
-  // both, and the ribbon is for the signals that cut across repositories.
+  // Every figure names its unit, and the two contract figures say which is
+  // which: matched links here, contracts per type under Connections.
+  const lowestStat = lowestHealthStat(lowest, {
+    label: t("ribbon.lowestHealth"),
+    sub: (low) =>
+      t("ribbon.lowestHealthSub", { name: low.name, healthy: low.healthy, scored: low.scored }),
+    none: t("ribbon.lowestHealthNone"),
+  });
   const ribbon: RibbonStat[] = [
-    lowestHealthStat(lowest, {
-      label: t("ribbon.lowestHealth"),
-      sub: (low) =>
-        t("ribbon.lowestHealthSub", { name: low.name, healthy: low.healthy, scored: low.scored }),
-      none: t("ribbon.lowestHealthNone"),
-    }),
+    { ...lowestStat, value: lowest ? t("ribbon.outOfTen", { value: lowestStat.value }) : lowestStat.value },
+    {
+      label: t("ribbon.hotspots"),
+      value: formatNumber(totals.hotspots),
+      sub: t("ribbon.hotspotsSub", { count: indexed.length }),
+    },
     {
       label: t("ribbon.docFreshness"),
       value: docFreshness === null ? "—" : `${docFreshness}%`,
@@ -209,81 +219,63 @@ export default async function WorkspaceDashboardPage() {
             }),
     },
     {
-      label: t("ribbon.hotspots"),
-      value: formatNumber(totals.hotspots),
-      sub: t("ribbon.hotspotsSub"),
-    },
-    {
       label: t("ribbon.contractLinks"),
       value: contracts ? formatNumber(contracts.total_links) : "—",
       // No href: a linked ribbon cell drops its `sub`, and the sentence under
       // the figure is worth more than a second route to the section below,
       // which already carries its own link.
-      sub: contracts ? t("ribbon.contractLinksSub") : t("ribbon.contractLinksNone"),
+      sub: contracts
+        ? t("ribbon.contractLinksSub", { contracts: formatNumber(contracts.total_contracts) })
+        : t("ribbon.contractLinksNone"),
     },
   ];
 
+  const attention = attentionSentence(t, byNeed, repos);
+  const unregistered = unregisteredNote(t, repos, crossRepo);
+  const hasContracts = contracts != null && contracts.total_contracts > 0;
+  const hasCoChanges = pairs.length > 0;
+
   return (
     <PageShell
-      title={workspace.workspace_name ?? "Workspace"}
+      title={workspace.workspace_name ?? t("title")}
       icon={<Layers />}
-      description={t("description")}
-      actions={<SyncButton variant="primary" label={t("syncWorkspace")} />}
+      description={statusLine(t, repos.length, totals.files, byNeed)}
+      actions={
+        <>
+          <Link
+            href="/workspace/system-map"
+            className="whitespace-nowrap rounded px-1 text-xs font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          >
+            {t("seeSystemMap")} <span aria-hidden>→</span>
+          </Link>
+          <SyncButton variant="primary" label={t("syncWorkspace")} />
+        </>
+      }
     >
       {/* Reads the URL (`?tour=1`), so it sits behind its own boundary. */}
       <Suspense fallback={null}>
         <WorkspaceWelcomeMoment facts={welcome} />
       </Suspense>
       <WorkspaceOverviewSections
-        lede={
-          <PageLede
-            label={t("ledeLabel")}
-            value={String(repos.length)}
-            unit={t("ledeUnit")}
-            layout="beside"
-            action={
-              <LedeLink href="/workspace/system-map" LinkComponent={Link}>
-                {t("seeSystemMap")}
-              </LedeLink>
-            }
-          >
-            <p>
-              {t("ledeSentence", {
-                files: formatNumber(totals.files),
-                symbols: formatNumber(totals.symbols),
-                pages:
-                  totals.pages > 0
-                    ? t("ledePagesWith", { pages: formatNumber(totals.pages) })
-                    : "",
-              })}{" "}
-              {workspace.workspace_root &&
-                t.rich("ledeRootedAt", {
-                  root: (chunks) => (
-                    <span className="font-mono text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-                      {chunks}
-                    </span>
-                  ),
-                  path: workspace.workspace_root,
-                })}
-            </p>
-            <p>{attentionSentence(t, byNeed, repos)}</p>
-            {unregisteredNote(t, repos, crossRepo)}
-          </PageLede>
+        attention={
+          (attention || unregistered) && (
+            <div
+              className="flex max-w-[80ch] flex-col gap-1 text-sm text-[var(--color-text-secondary)] [text-wrap:pretty]"
+            >
+              {attention && (
+                <p className="flex items-baseline gap-2">
+                  <span
+                    aria-hidden
+                    className="h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full bg-[var(--color-warning)]"
+                  />
+                  <span>{attention}</span>
+                </p>
+              )}
+              {unregistered}
+            </div>
+          )
         }
         ribbon={<StatRibbon stats={ribbon} LinkComponent={Link} />}
-        repositories={
-          <OverviewSection
-            title={t("reposTitle")}
-            description={t("reposDescription")}
-          >
-            <RepoRows
-              repos={rows}
-              LinkComponent={Link}
-              copy={rowsCopy(t)}
-              actionsFor={(repo) => rowActions(t, repo, jobs, repos)}
-            />
-          </OverviewSection>
-        }
         nextActions={
           actions ? (
             <WorkspaceNextActionsPanel data={actions} />
@@ -299,73 +291,190 @@ export default async function WorkspaceDashboardPage() {
             )
           )
         }
-        contracts={
-          contracts && contracts.total_contracts > 0 && (
-            <OverviewSection
-              title={t("contractsTitle")}
-              description={t("contractsDescription")}
-              action={
-                <SectionLink href="/workspace/contracts" LinkComponent={Link}>
-                  {t("viewAllContracts")}
-                </SectionLink>
-              }
-            >
-              <ContractTypeCounts byType={contracts.by_type} />
-            </OverviewSection>
+        repositories={
+          <OverviewSection
+            title={t("reposTitle")}
+            description={order === "alphabetical" ? t("reposDescriptionByName") : t("reposDescription")}
+          >
+            <RepoRows
+              repos={rows}
+              LinkComponent={Link}
+              copy={{ ...repoRowsCopy(tr), lineMissing: t("lineMissingWorkspace") }}
+              actionsFor={(repo) => rowActions(t, repo, jobs, repos)}
+            />
+          </OverviewSection>
+        }
+        connections={
+          (hasContracts || hasCoChanges || coChangesFailed) && (
+            <ConnectionsSection
+              t={t}
+              contracts={hasContracts ? contracts : null}
+              pairs={pairs}
+              totalPairs={coChanges?.total ?? pairs.length}
+              failed={coChangesFailed}
+            />
           )
         }
-        coChanges={
-          coChangesFailed ? (
-            <OverviewSection title={t("coChangesTitle")}>
-              <SectionLoadError
-                title={t("coChangesLoadFailedTitle")}
-                message={t("coChangesLoadFailed")}
-                retryLabel={t("retry")}
-              />
-            </OverviewSection>
-          ) : (
-            coChanges && coChanges.co_changes.length > 0 && (
-            <OverviewSection
-              title={t("coChangesTitle")}
-              description={t("coChangesDescription")}
-              action={
-                <SectionLink href="/workspace/co-changes" LinkComponent={Link}>
-                  {t("viewAllCoChanges")}
-                </SectionLink>
-              }
-            >
-              <CoChangeTable coChanges={coChanges.co_changes} compact />
-            </OverviewSection>
-            )
-          )
+        details={
+          <DetailsSection
+            t={t}
+            symbols={totals.symbols}
+            pages={totals.pages}
+            root={workspace.workspace_root}
+          />
         }
       />
     </PageShell>
   );
 }
 
-/** The rows' words in the active locale. */
-function rowsCopy(t: Translator): Partial<RepoRowsCopy> {
-  return {
-    health: t("row.health"),
-    noHealth: t("row.noHealth"),
-    files: (count) => t("row.files", { count }),
-    docsFresh: (pct, pages) => t("row.docsFresh", { pct, pages }),
-    hotspots: (count) => t("row.hotspots", { count }),
-    unusedExports: (count) => t("row.unusedExports", { count }),
-    synced: (time) => t("row.synced", { time }),
-    syncedAt: (time, commit) => t("row.syncedAt", { time, commit }),
-    markMissing: t("row.markMissing"),
-    markNeedsIndex: t("row.markNeedsIndex"),
-    markIndexing: t("row.markIndexing"),
-    markFailed: t("row.markFailed"),
-    markBehind: t("row.markBehind"),
-    lineNeedsIndex: t("row.lineNeedsIndex"),
-    lineMissing: t("row.lineMissing"),
-    lineIndexing: t("row.lineIndexing"),
-    lineFailed: (reason) =>
-      reason ? t("row.lineFailedReason", { reason }) : t("row.lineFailed"),
-  };
+/** Contracts and co-changes under one heading, each saying what it counts. */
+function ConnectionsSection({
+  t,
+  contracts,
+  pairs,
+  totalPairs,
+  failed,
+}: {
+  t: Translator;
+  contracts: { total_contracts: number; total_links: number; by_type: Record<string, number> } | null;
+  pairs: WorkspaceCoChangeEntry[];
+  totalPairs: number;
+  failed: boolean;
+}) {
+  const hasCoChanges = pairs.length > 0;
+  return (
+    <OverviewSection
+      title={t("connectionsTitle")}
+      description={t("connectionsDescription")}
+    >
+      {contracts && (
+        <div className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <h3 className="text-sm font-medium text-[var(--color-text-primary)]">
+              {t("contractsTitle")}
+            </h3>
+            <SectionLink href="/workspace/contracts" LinkComponent={Link}>
+              {t("viewAllContracts")}
+            </SectionLink>
+          </div>
+          <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
+            {t("contractsDescription", {
+              contracts: contracts.total_contracts,
+              links: contracts.total_links,
+            })}
+          </p>
+          <ContractTypeCounts byType={contracts.by_type} />
+        </div>
+      )}
+      {failed ? (
+        <SectionLoadError
+          title={t("coChangesLoadFailedTitle")}
+          message={t("coChangesLoadFailed")}
+          retryLabel={t("retry")}
+        />
+      ) : (
+        hasCoChanges && (
+          <div className={contracts ? "mt-4 flex flex-col gap-2.5" : "flex flex-col gap-2.5"}>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <h3 className="text-sm font-medium text-[var(--color-text-primary)]">
+                {t("coChangesTitle")}
+              </h3>
+              <SectionLink href="/workspace/co-changes" LinkComponent={Link}>
+                {t("viewAllCoChanges")}
+              </SectionLink>
+            </div>
+            <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
+              {pairs.length < totalPairs
+                ? t("coChangesDescription", {
+                    shown: pairs.length,
+                    total: formatNumber(totalPairs),
+                  })
+                : t("coChangesDescriptionAll")}
+            </p>
+            <CoChangeTable coChanges={pairs} compact />
+          </div>
+        )
+      )}
+    </OverviewSection>
+  );
+}
+
+/** Index totals, the root path behind a click, and workspace setup. */
+function DetailsSection({
+  t,
+  symbols,
+  pages,
+  root,
+}: {
+  t: Translator;
+  symbols: number;
+  pages: number;
+  root: string | null;
+}) {
+  return (
+    <OverviewSection title={t("detailsTitle")}>
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
+        <dt className="text-[var(--color-text-tertiary)]">{t("detailsSymbols")}</dt>
+        <dd className="m-0 tabular-nums text-[var(--color-text-primary)]">
+          {formatNumber(symbols)}
+        </dd>
+        <dt className="text-[var(--color-text-tertiary)]">{t("detailsPages")}</dt>
+        <dd className="m-0 tabular-nums text-[var(--color-text-primary)]">
+          {formatNumber(pages)}
+        </dd>
+        {root && (
+          <>
+            <dt className="text-[var(--color-text-tertiary)]">{t("detailsRoot")}</dt>
+            <dd className="m-0 min-w-0">
+              {/* Behind a deliberate click: the absolute path carries the
+                  local account name, which a screenshot should not. */}
+              <details>
+                <summary className="w-fit cursor-pointer rounded text-xs text-[var(--color-accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
+                  {t("detailsShowRoot")}
+                </summary>
+                <p className="mt-1 font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+                  {root}
+                </p>
+              </details>
+            </dd>
+          </>
+        )}
+        <dt className="text-[var(--color-text-tertiary)]">{t("detailsSetup")}</dt>
+        <dd className="m-0">
+          <SectionLink href="/workspace/setup" LinkComponent={Link}>
+            {t("detailsSetupLink")}
+          </SectionLink>
+        </dd>
+      </dl>
+    </OverviewSection>
+  );
+}
+
+/**
+ * The status line under the workspace name: size, then how current the
+ * indexes are. "Current" is said only when every index was compared with its
+ * checkout and matched.
+ */
+function statusLine(t: Translator, repos: number, files: number, rows: RepoRow[]): string {
+  const indexed = rows.filter((r) => r.status === "indexed" && !r.activity).length;
+  const behind = rows.filter((r) => r.status === "indexed" && r.indexBehind === true).length;
+  const allCurrent =
+    indexed === repos && rows.every((r) => r.indexBehind === false);
+  const state =
+    indexed === repos
+      ? allCurrent
+        ? t("status.allCurrent", { count: repos })
+        : behind > 0
+          ? t("status.behind", { count: behind })
+          : t("status.allIndexed", { count: repos })
+      : t("status.someIndexed", { indexed, repos });
+  return [
+    t("status.scope"),
+    t("status.repos", { count: repos }),
+    t("status.files", { files }),
+    state,
+  ].join(" · ");
 }
 
 /** One row's action: the verb its state calls for, never a sync on a repository that is not there. */
@@ -392,15 +501,14 @@ function rowActions(
 }
 
 /**
- * One sentence naming what needs doing, or confirming nothing does. "Nothing"
- * is said only of what was checked: an index whose checkout could not be
- * compared is left out of the claim rather than counted as current.
+ * One sentence naming what needs doing, or null when nothing does: a healthy
+ * workspace has no attention line at all.
  */
 function attentionSentence(
   t: Translator,
   rows: RepoRow[],
   repos: WorkspaceRepoEntry[],
-): string {
+): string | null {
   const names = (list: RepoRow[]) =>
     list.length <= 3
       ? list.map((r) => r.name).join(", ")
@@ -429,13 +537,10 @@ function attentionSentence(
   say("attention.docsSkipped", rows.filter((r) => docsSkipped.has(r.id)));
 
   // An index that could not be compared is never counted as current, and
-  // it is said whatever else the sentence says.
+  // it is said beside anything else worth saying. Alone it is not a reason to
+  // interrupt: the status line already stops short of "current".
+  if (parts.length === 0) return null;
   const unknown = indexed.filter((r) => r.indexBehind == null).length;
-  if (parts.length === 0) {
-    return unknown === 0
-      ? t("attention.none")
-      : t("attention.noneUnknown", { count: unknown });
-  }
   const sentence = t("attention.suffix", { parts: parts.join("; ") });
   return unknown === 0 ? sentence : `${sentence} ${t("attention.unknown", { count: unknown })}`;
 }

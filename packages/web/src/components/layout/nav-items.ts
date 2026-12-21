@@ -79,6 +79,36 @@ export const WORKSPACE_NAV: NavItem[] = [
   { label: "Setup", labelKey: "setup", href: "/workspace/setup", icon: ListChecks },
 ];
 
+/**
+ * The home entry in workspace mode. "/" redirects to the workspace overview
+ * there, so a separate Dashboard row named a second destination that was the
+ * same page; the overview takes the home row, and the workspace group below
+ * does not repeat it.
+ */
+export const WORKSPACE_HOME: NavItem = {
+  label: "Workspace overview",
+  labelKey: "workspaceOverview",
+  href: "/workspace",
+  icon: Layers,
+  exact: true,
+};
+
+/** The global rows: Dashboard standalone, the workspace overview in workspace mode. */
+export function globalNav(isWorkspace: boolean): NavItem[] {
+  return isWorkspace
+    ? GLOBAL_NAV.map((item) => (item.labelKey === "dashboard" ? WORKSPACE_HOME : item))
+    : GLOBAL_NAV;
+}
+
+/**
+ * The workspace group's own rows. The overview is the home row above it, and
+ * workspace setup is the one Setup entry (see `useSetupEntry`), so neither
+ * repeats here. `WORKSPACE_NAV` keeps both, for view ids.
+ */
+export const WORKSPACE_GROUP_NAV: NavItem[] = WORKSPACE_NAV.filter(
+  (item) => item.labelKey !== "overview" && item.labelKey !== "setup",
+);
+
 export function repoNavGroups(repoId: string): NavGroup[] {
   const base = `/repos/${repoId}`;
   return [

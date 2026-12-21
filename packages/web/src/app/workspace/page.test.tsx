@@ -113,11 +113,39 @@ describe("the workspace page", () => {
     render(await WorkspaceDashboardPage());
     expect(screen.getByText(/1 index is behind its checkout \(a\)/)).toBeTruthy();
     expect(screen.getByText("Index behind HEAD")).toBeTruthy();
+    expect(screen.getByText(/· 1 index behind its checkout$/)).toBeTruthy();
     cleanup();
 
+    // Not compared: indexed, but never called current, and no alarm either.
     mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [repo("a")] });
     render(await WorkspaceDashboardPage());
-    expect(screen.getByText(/1 index was not compared with its checkout/)).toBeTruthy();
+    expect(screen.getByText("Workspace · 1 repository · 1 file · all indexed")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
+
+    mocks.getWorkspace.mockResolvedValue({
+      workspace_name: "estate",
+      repos: [{ ...repo("a"), index_behind: false }],
+    });
+    render(await WorkspaceDashboardPage());
+    expect(screen.getByText(/· all indexed and current$/)).toBeTruthy();
+  });
+
+  it("opens in triage order: status, figures, Do next, repositories, connections, details", async () => {
+    mocks.getWorkspace.mockResolvedValue({
+      workspace_name: "estate",
+      workspace_root: "/home/me/estate",
+      repos: [repo("a")],
+      contract_summary: { total_contracts: 4, total_links: 2, by_type: { http: 4 } },
+    });
+    mocks.getWorkspaceCoChanges.mockResolvedValue({ co_changes: [], total: 0, total_mined: 0 });
+    const { container } = render(await WorkspaceDashboardPage());
+    const headings = [...container.querySelectorAll("h2")].map((h) => h.textContent);
+    expect(headings).toEqual(["Repositories", "Connections", "Workspace details"]);
+    // The root path is there, behind a deliberate click.
+    expect(container.querySelector("details summary")?.textContent).toBe(
+      "Show the workspace root path",
+    );
   });
 
   it("shows a failed index with its reason", async () => {

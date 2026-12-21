@@ -60,7 +60,7 @@ describe("RepoRows", () => {
     render(<RepoRows repos={[row({ health: null })]} />);
 
     expect(screen.queryByText("0.0")).toBeNull();
-    expect(screen.getByText("—")).toBeTruthy();
+    expect(screen.getByTitle(/No health snapshot yet/).textContent).toBe("—");
   });
 
   it("reads the score on the five canonical bands", () => {
@@ -157,12 +157,54 @@ describe("RepoRows", () => {
     expect(screen.queryByText(/0 files/)).toBeNull();
   });
 
-  it("names the commit an index was built from beside its sync time", () => {
+  it("names the commit an index was built from under its sync time", () => {
     render(
       <RepoRows repos={[row({ updatedAt: "2026-12-01T00:00:00Z", indexedCommit: "abc1234" })]} />,
     );
 
-    expect(screen.getByText(/at abc1234/)).toBeTruthy();
+    expect(screen.getByText("abc1234")).toBeTruthy();
+  });
+
+  it("aligns comparable figures in labelled columns", () => {
+    const { container } = render(
+      <RepoRows repos={[row(), row({ id: "r2", name: "api", hotspotCount: 12 })]} />,
+    );
+
+    // One label row for the eye, and each cell named for a screen reader.
+    const header = container.querySelector("[aria-hidden]")!;
+    expect(header.textContent).toContain("Hotspot files");
+    expect(header.textContent).toContain("Docs fresh");
+    expect(screen.getAllByText("Hotspot files:", { exact: false })).toHaveLength(2);
+    expect(screen.getByText("364")).toBeTruthy();
+    expect(screen.getByText("12")).toBeTruthy();
+  });
+
+  it("shows the checkout path only where it says more than the name", () => {
+    render(
+      <RepoRows
+        repos={[
+          row({ id: "a", name: "backend", localPath: "backend" }),
+          row({ id: "b", name: "repowise", localPath: "." }),
+          row({ id: "c", name: "api", localPath: "services/api" }),
+        ]}
+      />,
+    );
+    expect(screen.queryByText("backend", { selector: "p" })).toBeNull();
+    expect(screen.queryByText(".")).toBeNull();
+    expect(screen.getByText("services/api")).toBeTruthy();
+    expect(screen.getByText("backend").getAttribute("title")).toBe("backend");
+  });
+
+  it("keeps the action column on a row with no action, so its figures stay aligned", () => {
+    const { container } = render(
+      <RepoRows
+        repos={[row({ id: "a" }), row({ id: "b", name: "quiet" })]}
+        actionsFor={(r) => (r.id === "a" ? <button type="button">Sync</button> : null)}
+      />,
+    );
+    const columns = container.querySelectorAll("li > div > div:last-child");
+    expect(columns).toHaveLength(2);
+    expect(columns[1]!.className).toContain("@4xl:flex");
   });
 
   it("takes its words from the host", () => {
