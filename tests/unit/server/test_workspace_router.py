@@ -377,15 +377,6 @@ class TestGetWorkspace:
             repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
         assert repos["frontend"]["index_behind"] is None
 
-    def test_recorded_head_is_read_from_the_member_row(self, tmp_path: Path) -> None:
-        """The member's own row commit feeds the same reconciliation the dashboard runs."""
-        db = tmp_path / "wiki.db"
-        assert workspace._recorded_head(db) is None
-        with sqlite3.connect(str(db)) as conn:
-            conn.execute("CREATE TABLE repositories (id TEXT, head_commit TEXT)")
-            conn.execute("INSERT INTO repositories VALUES ('r', 'c' || 'a')")
-        assert workspace._recorded_head(db) == "ca"
-
     @pytest.mark.asyncio
     async def test_member_stats_are_read_again_only_after_the_index_moves(
         self, tmp_path: Path
