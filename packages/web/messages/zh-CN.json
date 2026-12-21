@@ -451,7 +451,7 @@
       "structureDependencies": "依赖",
       "structureDependency": "{change, select, added {新增} other {移除}}",
       "structureDev": "开发",
-      "structureLinks": "组件之间的新链接",
+      "structureLinks": "此变更新增文件当前的连接",
       "structureImports": "导入",
       "structureOnMap": "在图中查看",
       "structureOnMapHint": "在知识图中打开每个组件里本次变更触及的一个文件。",
@@ -576,7 +576,8 @@
       "findingMoved": "从另一个文件移到此处",
       "findingCallEdge": "经由它修改的调用到达",
       "findingUnexplained": "它的差异无法解释",
-      "promptActionFile": "复制 {file} 的提示词"
+      "promptActionFile": "复制 {file} 的提示词",
+      "structureSignatureUncertain": "签名可能有变化（未确认）"
     },
     "architecture": {
       "tabs": {

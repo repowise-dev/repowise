@@ -451,7 +451,7 @@
       "structureDependencies": "Dependencies",
       "structureDependency": "{change, select, added {added} other {dropped}}",
       "structureDev": "dev",
-      "structureLinks": "New links between components",
+      "structureLinks": "Current connections of the files this change added",
       "structureImports": "imports",
       "structureOnMap": "On the map",
       "structureOnMapHint": "Opens the knowledge graph at a file this change touched in each component.",
@@ -576,7 +576,8 @@
       "findingMoved": "moved here from another file",
       "findingCallEdge": "reached through a call it edited",
       "findingUnexplained": "not explained by its diff",
-      "promptActionFile": "Copy prompt for {file}"
+      "promptActionFile": "Copy prompt for {file}",
+      "structureSignatureUncertain": "signature possibly changed (not confirmed)"
     },
     "architecture": {
       "tabs": {

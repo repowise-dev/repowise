@@ -42,6 +42,16 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 
+/**
+ * The row's certainty: the server's, else the rule for rows stored before it
+ * was written (a removal or a breaking signature is measured; any other
+ * signature change is not confirmed).
+ */
+export function rowCertainty(r: Row): "measured" | "uncertain" {
+  if (r.certainty === "measured" || r.certainty === "uncertain") return r.certainty;
+  return r.change === "removed" || r.effect === "breaking" ? "measured" : "uncertain";
+}
+
 /** Public symbols the change removed or changed in a way not known to be safe. */
 async function MayBreak({ rows }: { rows: Row[] }) {
   if (rows.length === 0) return null;
@@ -57,7 +67,11 @@ async function MayBreak({ rows }: { rows: Row[] }) {
           className="scroll-mt-24 rounded focus:outline-none target:bg-[var(--color-bg-elevated)] target:outline target:outline-1 target:outline-[var(--color-border-hover)]"
         >
           <span className={`${MONO} text-[var(--color-text-primary)]`}>{String(r.symbol_id)}</span>{" "}
-          {r.change === "removed" ? t("structureRemoved") : t("structureSignature")}
+          {r.change === "removed"
+            ? t("structureRemoved")
+            : rowCertainty(r) === "uncertain"
+              ? t("structureSignatureUncertain")
+              : t("structureSignature")}
           {typeof r.reason === "string" && r.reason ? `: ${r.reason}` : ""}
           {typeof r.callers === "number" && (
             <span className="text-[var(--color-text-tertiary)]"> · {t("structureCallers", { count: r.callers })}</span>
