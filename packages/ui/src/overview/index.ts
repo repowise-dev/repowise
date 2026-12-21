@@ -13,8 +13,8 @@
 export { OverviewSection, SectionLink } from "./section";
 export type { OverviewSectionProps } from "./section";
 
-export { RepoIdentityHeader } from "./repo-identity-header";
-export type { RepoIdentityHeaderProps, RepoIdentityMeta } from "./repo-identity-header";
+export { indexFreshness, RepoIdentityHeader } from "./repo-identity-header";
+export type { IndexFreshness, RepoIdentityHeaderProps, RepoIdentityMeta } from "./repo-identity-header";
 
 export { RepoAvatar, githubOwnerFromRemote } from "./repo-avatar";
 export { remoteWebUrl } from "../lib/github";

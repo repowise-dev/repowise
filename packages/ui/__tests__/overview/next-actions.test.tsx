@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ActionsResponse, NextAction } from "@repowise-dev/types/actions";
 
-import { NextActions, groupByTier } from "../../src/overview/next-actions.js";
+import { NextActions, emptyState, groupByTier } from "../../src/overview/next-actions.js";
 import { actionHref } from "../../src/overview/action-href.js";
 
 function action(overrides: Partial<NextAction> = {}): NextAction {
@@ -158,18 +158,60 @@ describe("NextActions", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(4);
   });
 
-  it("says so in one line when no time frame holds work, setup steps aside", () => {
+  it("says so in one line when no time frame holds work, naming the open setup steps", () => {
     const setupOnly = action({ id: "s1", tier: "improve_signal", horizons: ["week", "quarter"] });
     render(
       <NextActions
         data={response([setupOnly], [setupOnly])}
         hrefFor={() => null}
-        emptyLine="Nothing to do this week."
+        emptyLine=""
+        setupHref="/repos/r/settings/setup"
       />,
     );
-    expect(screen.getByText("Nothing to do this week.")).toBeInTheDocument();
+    expect(
+      screen.getByText(/No priority fixes in the 1 check that ran\. 1 setup step would let Repowise check more\./),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open setup/ })).toHaveAttribute("href", "/repos/r/settings/setup");
     expect(screen.queryByRole("listitem")).toBeNull();
     expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("claims a clean result only when every check ran", () => {
+    render(<NextActions data={response([], [])} hrefFor={() => null} emptyLine="" />);
+    expect(screen.getByText("No priority fixes found. Repowise ran 1 check over this index.")).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing to do/)).toBeNull();
+  });
+
+  it("names the checks that did not run instead of reading as clean", () => {
+    const data = { ...response([], []), unavailable: { git_history: "no git metadata" } };
+    render(
+      <NextActions data={data} hrefFor={() => null} emptyLine="" unavailableHint="Run repowise update." />,
+    );
+    expect(
+      screen.getByText(/No priority fixes in the 1 check that ran\. Not checked: git history\. Run repowise update\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No priority fixes found/)).toBeNull();
+  });
+
+  it("opens on a deep link's time frame with every row listed, under its anchor", () => {
+    const many = ["a", "b", "c", "d"].map((id) => action({ id, horizons: ["week", "quarter"], tier: "plan" }));
+    window.location.hash = "#do-next";
+    const { container } = render(
+      <NextActions
+        data={response(many, many)}
+        hrefFor={() => null}
+        preview={3}
+        initialHorizon="quarter"
+        initialExpanded
+        id="do-next"
+      />,
+    );
+    expect(screen.getByRole("radio", { name: /^Quarter/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(container.querySelector("section#do-next")).not.toBeNull();
+    // Landing on the anchor puts focus on the heading's toggle.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Do next" }));
+    window.location.hash = "";
   });
 
   it("renders nothing for a server that predates actions", () => {
@@ -178,38 +220,33 @@ describe("NextActions", () => {
   });
 
   it("renders open but foldable by default, with the time frame under the summary", () => {
-    const { container } = render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
-    expect(container.querySelector("details")?.hasAttribute("open")).toBe(true);
-    expect(screen.getByRole("heading", { name: "Do next" })).toBeInTheDocument();
+    render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
+    // The heading holds the toggle, never sits inside a <summary>.
+    const heading = screen.getByRole("heading", { level: 2, name: "Do next" });
+    expect(within(heading).getByRole("button", { name: "Do next" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("radio", { name: /^Quarter/ })).toBeInTheDocument();
     expect(screen.queryByText(/suggested/)).toBeNull();
   });
 
   it("folds behind its heading with a count when defaultOpen is false", () => {
     const now = action({ id: "act_now", tier: "act_now", horizons: ["week"], title: "Clean up `b.ts`" });
-    const { container } = render(
+    render(
       <NextActions
         data={response([now], [action(), action({ id: "act_2" })])}
         hrefFor={() => null}
         defaultOpen={false}
       />,
     );
-    const details = container.querySelector("details");
-    expect(details).not.toBeNull();
-    expect(details).not.toHaveAttribute("open");
     // The count is the default time frame's, the same one its chip shows.
-    expect(within(details!.querySelector("summary")!).getByRole("heading", { name: "Do next · 1" })).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "Do next · 1" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("radio", { name: /^Quarter/ })).toBeNull();
 
-    details!.open = true;
-    fireEvent.click(within(details!).getByRole("radio", { name: /^Quarter/ }));
-    expect(within(details!).getByRole("radio", { name: /^Quarter/ })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(screen.getByRole("heading", { name: "Do next · 2" })).toBeInTheDocument();
-    // React only writes `open` when the prop changes, so a rerender keeps a
-    // section the user opened open.
-    expect(details!.open).toBe(true);
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("radio", { name: /^Quarter/ }));
+    expect(screen.getByRole("radio", { name: /^Quarter/ })).toHaveAttribute("aria-checked", "true");
+    // The title follows the time frame, and the section the user opened stays open.
+    expect(screen.getByRole("button", { name: "Do next · 2" })).toHaveAttribute("aria-expanded", "true");
   });
 });
 
@@ -309,6 +346,7 @@ describe("the status sentence", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Do next · 1 · 2 setup steps" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Do next · 1 · 2 setup steps" }));
     expect(within(container).getByRole("radio", { name: /^Week/ })).toHaveTextContent("1 + 2");
   });
 
@@ -490,5 +528,23 @@ describe("groupByTier", () => {
       ["plan", ["p1"]],
       ["someday", ["x1"]],
     ]);
+  });
+});
+
+describe("emptyState", () => {
+  it("is partial whenever a check could not run, even with setup steps open", () => {
+    const step = action({ id: "s", tier: "improve_signal", horizons: ["week"] });
+    const data = { ...response([step], []), unavailable: { coverage: "no report" } };
+    expect(emptyState(data)).toEqual({ kind: "partial", checks: 1, missing: ["coverage"] });
+  });
+
+  it("counts setup steps from the server's setup facts when it read them", () => {
+    const step = action({ id: "s", tier: "improve_signal", horizons: ["week"] });
+    const data = { ...response([step], []), setup: { open: 3, offer: null, dismissed: false } } as ActionsResponse;
+    expect(emptyState(data)).toEqual({ kind: "setup", checks: 1, steps: 3 });
+  });
+
+  it("is complete when every check ran and nothing is open", () => {
+    expect(emptyState(response([], []))).toEqual({ kind: "complete", checks: 1 });
   });
 });

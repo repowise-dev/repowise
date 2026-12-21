@@ -6,7 +6,9 @@
     "default_branch": "main",
     "head_commit": null,
     "updated_at": "2026-09-02T12:00:00",
-    "remote_url": "https://github.com/example/test-repo"
+    "remote_url": "https://github.com/example/test-repo",
+    "live_head": null,
+    "index_behind": null
   },
   "stats": {
     "file_count": 4,

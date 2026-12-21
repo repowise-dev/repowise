@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useMemo, useState, type ElementType, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
 import { BellOff, Check, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -58,10 +58,25 @@ export interface NextActionsProps {
   preview?: number;
   /**
    * When set, a view with no work in either time frame renders only the title
-   * and this one quiet line, instead of the time frames and an empty list.
-   * Setup steps do not count as work: the host's setup card offers them.
+   * and one quiet line, instead of the time frames and an empty list. The
+   * line says how much was checked, from `copy`: every check ran
+   * (`emptyComplete`), some could not run (`emptyPartial`, naming them), or
+   * only setup steps are open (`emptySetup`, linking `setupHref`). A clean
+   * result is never claimed for checks that did not run. The string itself is
+   * no longer shown: "nothing to do" is only true when every check ran.
    */
   emptyLine?: string | undefined;
+  /** The host's Setup page, linked from the setup-only empty line. */
+  setupHref?: string | undefined;
+  /**
+   * The time frame to open on, and whether to list every row, for a deep link
+   * that promised "all N" of a time frame (`?horizon=quarter&actions=all`).
+   * Defaults to the week unless only the quarter has work, previewed.
+   */
+  initialHorizon?: ActionHorizonKey | undefined;
+  initialExpanded?: boolean | undefined;
+  /** Anchor for deep links (`#do-next`). Landing on it focuses the heading. */
+  id?: string | undefined;
   LinkComponent?: ElementType | undefined;
   /** The list's own words. English by default; the actions' text is the server's. */
   copy?: Partial<NextActionsCopy> | undefined;
@@ -85,6 +100,13 @@ export interface NextActionsCopy {
   /** `checks` is the comma-joined list of checks that did not run. */
   notChecked: (checks: string) => string;
   emptyChecks: (count: number) => string;
+  /** No work in either time frame, and every check ran. */
+  emptyComplete: (checks: number) => string;
+  /** No work in the checks that ran; `missing` names the ones that did not. */
+  emptyPartial: (checks: number, missing: string) => string;
+  /** No work, with setup steps open that would widen what is checked. */
+  emptySetup: (checks: number, steps: number) => string;
+  openSetup: string;
   undo: string;
   undoFailed: string;
   saveFailed: string;
@@ -124,6 +146,12 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   notChecked: (checks) => `Not checked: ${checks}.`,
   emptyChecks: (count) =>
     `Repowise ran ${plural(count, "check")} over this index and none of them produced work for this time frame.`,
+  emptyComplete: (checks) => `No priority fixes found. Repowise ran ${plural(checks, "check")} over this index.`,
+  emptyPartial: (checks, missing) =>
+    `No priority fixes in the ${plural(checks, "check")} that ran. Not checked: ${missing}.`,
+  emptySetup: (checks, steps) =>
+    `No priority fixes in the ${plural(checks, "check")} that ran. ${plural(steps, "setup step")} would let Repowise check more.`,
+  openSetup: "Open setup",
   undo: "Undo",
   undoFailed: "Could not undo",
   saveFailed: "Could not save that; the action is back in the list",
@@ -228,6 +256,46 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
   return `${plural(work, "thing")} worth doing ${window}${now ? `, ${now} of them now` : ""}${setup}.`;
 }
 
+/**
+ * What an empty view may honestly say. `partial` when a check could not run
+ * (it wins: a clean result over missing checks is a statement about the tool,
+ * not the code), `setup` when only setup steps are open, else `complete`.
+ */
+export type ActionsEmptyState =
+  | { kind: "complete"; checks: number }
+  | { kind: "partial"; checks: number; missing: string[] }
+  | { kind: "setup"; checks: number; steps: number };
+
+export function emptyState(data: ActionsResponse): ActionsEmptyState {
+  const checks = data.rules.filter((r) => r.status === "evaluated").length;
+  const missing = Object.keys(data.unavailable);
+  if (missing.length > 0) return { kind: "partial", checks, missing };
+  // The server's setup count when it read the setup facts, as the tab and sentence count.
+  const steps = data.setup?.open ?? Math.max(setupIn(data.horizons.week), setupIn(data.horizons.quarter));
+  if (steps > 0) return { kind: "setup", checks, steps };
+  return { kind: "complete", checks };
+}
+
+function SetupLink({
+  href,
+  LinkComponent,
+  children,
+}: {
+  href: string;
+  LinkComponent?: ElementType | undefined;
+  children: ReactNode;
+}) {
+  const A = LinkComponent ?? "a";
+  return (
+    <A
+      href={href}
+      className="rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+    >
+      {children} <span aria-hidden>→</span>
+    </A>
+  );
+}
+
 export function NextActions({
   data,
   hrefFor,
@@ -239,6 +307,10 @@ export function NextActions({
   defaultOpen = true,
   preview = PREVIEW,
   emptyLine,
+  setupHref,
+  initialHorizon,
+  initialExpanded = false,
+  id,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -252,9 +324,22 @@ export function NextActions({
   // A tab's figure is the work, then "+ N" setup steps, so it matches the list under it.
   const tabCount = (key: ActionHorizonKey) =>
     setup(key) ? `${work(key)} + ${setup(key)}` : String(work(key));
-  const initial: ActionHorizonKey = work("week") === 0 && work("quarter") > 0 ? "quarter" : "week";
+  const initial: ActionHorizonKey =
+    initialHorizon ?? (work("week") === 0 && work("quarter") > 0 ? "quarter" : "week");
   const [horizon, setHorizon] = useState<ActionHorizonKey>(initial);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initialExpanded);
+  // Landing on `#id` (an "All N" link from the workspace) puts focus on the
+  // heading's toggle, so keyboard and screen-reader users start at the list.
+  useEffect(() => {
+    if (!id || typeof window === "undefined" || window.location.hash !== `#${id}`) return;
+    const section = document.getElementById(id);
+    // The folding heading's button; the compact (empty) form has no toggle, so its heading takes focus.
+    const heading = section?.querySelector<HTMLElement>("h2");
+    const toggle = heading?.querySelector<HTMLElement>("button");
+    if (heading && !toggle) heading.tabIndex = -1;
+    (toggle ?? heading)?.focus({ preventScroll: true });
+    section?.scrollIntoView?.({ block: "start" });
+  }, [id]);
   // Optimistic: a row the person answered leaves at once and comes back if the
   // write fails. Kept by id with the action, so "answered everything" still
   // knows its time frame once a re-read drops the row.
@@ -267,10 +352,28 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
-  if (emptyLine && work("week") === 0 && work("quarter") === 0) {
+  if (emptyLine !== undefined && work("week") === 0 && work("quarter") === 0) {
+    const empty = emptyState(data);
     return (
-      <OverviewSection title={c.title}>
-        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
+      <OverviewSection title={c.title} {...(id ? { id } : {})}>
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">
+          {empty.kind === "partial"
+            ? c.emptyPartial(empty.checks, empty.missing.join(", ").replace(/_/g, " "))
+            : empty.kind === "setup"
+              ? c.emptySetup(empty.checks, empty.steps)
+              : c.emptyComplete(empty.checks)}
+          {empty.kind === "partial" && unavailableHint !== null && unavailableHint !== undefined ? (
+            <> {unavailableHint}</>
+          ) : null}
+          {empty.kind === "setup" && setupHref ? (
+            <>
+              {" "}
+              <SetupLink href={setupHref} LinkComponent={LinkComponent}>
+                {c.openSetup}
+              </SetupLink>
+            </>
+          ) : null}
+        </p>
       </OverviewSection>
     );
   }
@@ -332,6 +435,7 @@ export function NextActions({
       // filters; folded, the title carries the count.
       collapsible
       defaultOpen={defaultOpen}
+      {...(id ? { id } : {})}
     >
       {timeFrame}
       {shown.length === 0 && [...answered.values()].some((a) => a.horizons.includes(horizon)) ? (

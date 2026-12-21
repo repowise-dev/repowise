@@ -32,6 +32,11 @@ export interface OverviewRepoMeta {
    *  only to resolve a repo avatar, so a null (no remote, or a host we do not
    *  recognise) simply falls back to initials. */
   remote_url?: string | null;
+  /** The checkout's HEAD, short. Absent where there is no checkout (hosted). */
+  live_head?: string | null;
+  /** Whether the index is behind the checkout's HEAD. `null` (or absent)
+   *  when the comparison could not run, so "current" and "unknown" differ. */
+  index_behind?: boolean | null;
 }
 
 export interface OverviewStatDeltas {
