@@ -593,6 +593,10 @@ async def test_a_workspace_read_the_cut_changes_builds_live_and_stores_nothing(
     await _read_view(file_factory, rid, alias="member")
     assert await _actions_key(file_factory) is None
 
+    # Outside a workspace there is no cut to apply, so the miss still stores.
+    await _read_view(file_factory, rid)
+    assert await _actions_key(file_factory) == actions_loader._KEY
+
 
 async def test_a_claim_left_behind_is_a_miss_the_next_read_replaces(file_factory) -> None:
     from repowise.core.persistence import read_snapshots

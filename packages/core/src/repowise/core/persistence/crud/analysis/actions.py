@@ -810,21 +810,23 @@ async def _ranked_view(
     setup: SetupFacts | None,
     keep_setup: bool = False,
 ) -> dict[str, Any]:
-    if await _stored_dead_overstated(session, repo_id, lookup, alias):
-        # The stored build would count a finding that does not read safe as
-        # served: build live with the cut, and store nothing.
-        return _view(await _ruled(session, repo_id, lookup, alias), states, when, setup, keep_setup)
-    view = _stored_view(
-        await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY), states, when, setup, keep_setup
-    )
-    if view is None:
-        # Without the cut, as index and update store it: the check above is
-        # what makes it fit a workspace read, so a workspace read stores it
-        # too rather than rebuilding it on every read until the next update.
+    stored = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
+    cut = lookup is not None or alias is not None
+    if stored is None and not (
+        cut and await _stored_dead_overstated(session, repo_id, lookup, alias)
+    ):
+        # Stored without the cut, as index and update store it. A workspace
+        # read stores it too, rather than rebuilding it on every read until the
+        # next update: the check that serves a stored row applies the cut.
         ruled = await build_and_store(
             session, repo_id, SNAPSHOT_KIND, _KEY, lambda s: _ruled(s, repo_id)
         )
-        view = _view(ruled, states, when, setup, keep_setup)
+        return _view(ruled, states, when, setup, keep_setup)
+    if stored is not None and await _stored_dead_overstated(session, repo_id, lookup, alias):
+        stored = None
+    view = _stored_view(stored, states, when, setup, keep_setup)
+    if view is None:
+        view = _view(await _ruled(session, repo_id, lookup, alias), states, when, setup, keep_setup)
     return view
 
 
