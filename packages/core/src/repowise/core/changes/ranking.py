@@ -476,31 +476,60 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
     from collections import Counter
 
     times = Counter(r.merged_at for r in rows)
-    born: set[str] = set()
-    existed: set[str] = set()
-    unread: set[str] = set()
-    blind = False
+    births = _Births()
     out = dict(shapes)
     for row in reversed(rows):
         shape = out.get(row.change_id)
-        files = stored_files(row)
-        if shape is None or shape.failed or shape.api is None or shape.api_partial:
-            unread.update(f["path"] for f in files)
-            blind = blind or int(getattr(row, "files_changed", 0) or 0) > len(files)
-            if shape is None or shape.api is None:
-                continue
-        existed.update(r.get("symbol_id") for r in shape.api)
-        if born and any(r.get("symbol_id") in born for r in shape.api):
-            out[row.change_id] = replace(
-                shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in shape.api]
-            )
-        if times[row.merged_at] == 1 and not blind and not shape.api_partial:
-            born.update(
-                sid
-                for sid in shape.api_added or ()
-                if sid not in existed and sid.split("::", 1)[0] not in unread
-            )
+        if not _fully_read(shape):
+            births.distrust(row)
+        if shape is None or shape.api is None:
+            continue
+        out[row.change_id] = births.mark(shape)
+        if times[row.merged_at] == 1 and _fully_read(shape):
+            births.learn(shape)
     return out
+
+
+def _fully_read(shape: Shape | None) -> bool:
+    return (
+        shape is not None and not shape.failed and shape.api is not None and not shape.api_partial
+    )
+
+
+@dataclass(slots=True)
+class _Births:
+    """What :func:`mark_born` knows so far, walking the window oldest first."""
+
+    born: set[str] = field(default_factory=set)
+    #: Symbols an earlier change removed or changed: they were there before.
+    existed: set[str] = field(default_factory=set)
+    #: Files an earlier change touched without a full read.
+    unread: set[str] = field(default_factory=set)
+    #: An earlier change's file list was cut short: no add is trusted after it.
+    blind: bool = False
+
+    def distrust(self, row: Any) -> None:
+        files = stored_files(row)
+        self.unread.update(f["path"] for f in files)
+        self.blind = self.blind or int(getattr(row, "files_changed", 0) or 0) > len(files)
+
+    def mark(self, shape: Shape) -> Shape:
+        api = shape.api or []
+        self.existed.update(r.get("symbol_id") for r in api)
+        if not any(r.get("symbol_id") in self.born for r in api):
+            return shape
+        return replace(
+            shape, api=[_born_row(r) if r.get("symbol_id") in self.born else r for r in api]
+        )
+
+    def learn(self, shape: Shape) -> None:
+        if self.blind:
+            return
+        self.born.update(
+            sid
+            for sid in shape.api_added or ()
+            if sid not in self.existed and sid.split("::", 1)[0] not in self.unread
+        )
 
 
 def _born_row(row: Mapping[str, Any]) -> dict[str, Any]:

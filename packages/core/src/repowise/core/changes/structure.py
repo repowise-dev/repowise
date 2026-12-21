@@ -774,30 +774,34 @@ def api_added(inputs: ApiInputs) -> list[str]:
     base_files = {pf.file_info.path: pf for pf in inputs.base_parsed}
     out = []
     for pf in inputs.head_parsed:
-        path = pf.file_info.path
-        before = base_files.get(path)
-        inherits = {
-            h.child_name for side in (pf, before) for h in getattr(side, "heritage", None) or ()
-        }
-        classes = {s.name: s.id for s in pf.symbols or () if s.kind in _CONTAINERS}
-        for sym in pf.symbols or ():
-            local = _local(sym.id)
-            if sym.id not in head_public or sym.id in base_ids or local in base_locals:
-                continue
-            parent = sym.parent_name
-            if parent is None and _still_bound(before, sym.name):
-                continue
-            if parent and (
-                (parent in inherits and classes.get(parent) in base_ids)
-                or any(
-                    b.local_name == parent
-                    for imp in getattr(before, "imports", None) or ()
-                    for b in getattr(imp, "bindings", None) or ()
-                )
-            ):
-                continue
-            out.append(sym.id)
+        before = base_files.get(pf.file_info.path)
+        held = _held_before(pf, before, base_ids)
+        out += [
+            sym.id
+            for sym in pf.symbols or ()
+            if sym.id in head_public
+            and sym.id not in base_ids
+            and _local(sym.id) not in base_locals
+            and (sym.parent_name or "") not in held
+            and not (sym.parent_name is None and _still_bound(before, sym.name))
+        ]
     return sorted(out)
+
+
+def _held_before(pf: Any, before: Any, base_ids: set[str]) -> set[str]:
+    """Classes of *pf* whose members may have been reachable before the change:
+    one that existed and declared bases on either side (a member may have
+    been inherited), or whose name *before* bound by import."""
+    inherits = {
+        h.child_name for side in (pf, before) for h in getattr(side, "heritage", None) or ()
+    }
+    imported = {
+        b.local_name
+        for imp in getattr(before, "imports", None) or ()
+        for b in getattr(imp, "bindings", None) or ()
+    }
+    existing = {s.name for s in pf.symbols or () if s.kind in _CONTAINERS and s.id in base_ids}
+    return (inherits & existing) | imported
 
 
 def _local(symbol_id: str) -> str:
