@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.document_extractors import is_extracted_document, source_fingerprint
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.source_reader import read_source
 from repowise.core.persistence.models import Page
 
@@ -344,7 +345,7 @@ def split_document_into_sections(
 def is_document_file(path: Path | str, file_info: Any | None = None) -> bool:
     """Whether *path* is an extracted document or a plain Markdown file."""
     p_str = str(path).lower()
-    if p_str.endswith(".md"):
+    if p_str.endswith(tuple(REGISTRY.get("markdown").extensions)):
         return True
     if file_info is not None and getattr(file_info, "extractor_name", None) is not None:
         return True
