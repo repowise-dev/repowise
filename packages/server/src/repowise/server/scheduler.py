@@ -47,6 +47,50 @@ def external_indexer() -> bool:
         return True
 
 
+def _factory_bind(factory: Any):
+    return getattr(factory, "kw", {}).get("bind")
+
+
+def _safe_db_url(bind: Any) -> str | None:
+    """The engine URL for logs, with any password hidden."""
+    if bind is None:
+        return None
+    url = getattr(bind, "url", None)
+    if url is None:
+        return None
+    if hasattr(url, "render_as_string"):
+        return url.render_as_string(hide_password=True)
+    return str(url)
+
+
+def _wiki_db_checkout(factory: Any) -> str | None:
+    """The repo checkout a per-repo ``wiki.db`` factory serves, if the URL names one."""
+    database = getattr(getattr(_factory_bind(factory), "url", None), "database", None)
+    if not database:
+        return None
+    path = Path(database)
+    if path.name == "wiki.db" and path.parent.name == ".repowise":
+        return str(path.parent.parent)
+    return None
+
+
+def _paths_owned_by_factory(app_state: Any, factory: Any) -> set[str]:
+    """Checkouts whose canonical store is *factory*, without opening that database.
+
+    ``workspace_sessions`` is repo_id → factory and ``workspace_path_to_repo_id``
+    is local_path → repo_id; a sqlite ``…/.repowise/wiki.db`` URL names the
+    checkout even when the path map was never filled (API-registered repos).
+    """
+    sessions = getattr(app_state, "workspace_sessions", None) or {}
+    owned_ids = {rid for rid, candidate in sessions.items() if candidate is factory}
+    path_to_id = getattr(app_state, "workspace_path_to_repo_id", None) or {}
+    paths = {path for path, rid in path_to_id.items() if rid in owned_ids}
+    checkout = _wiki_db_checkout(factory)
+    if checkout:
+        paths.add(checkout)
+    return paths
+
+
 def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
     """Read the persisted baseline and current HEAD for one repository.
 
@@ -182,7 +226,12 @@ def setup_scheduler(
         # A repo registered through the API also has a mirror row in the
         # primary database, read last: poll each checkout once, on its own db.
         polled: set[str] = set()
-        for factory in repo_session_factories(app_state, session_factory):
+        factories = repo_session_factories(app_state, session_factory)
+        owned_by_workspace: set[str] = set()
+        for factory in factories:
+            if factory is not session_factory:
+                owned_by_workspace.update(_paths_owned_by_factory(app_state, factory))
+        for factory in factories:
             try:
                 async with get_session(factory) as session:
                     result = await session.execute(select(Repository))
@@ -190,6 +239,10 @@ def setup_scheduler(
 
                     for repo in repos:
                         if not repo.local_path or repo.local_path in polled:
+                            continue
+                        # A workspace wiki.db owns this checkout; do not enqueue
+                        # into the primary registry when that file is unreadable.
+                        if factory is session_factory and repo.local_path in owned_by_workspace:
                             continue
                         polled.add(repo.local_path)
 
@@ -254,10 +307,11 @@ def setup_scheduler(
                             task.add_done_callback(bg_tasks.discard)
             except Exception:
                 # One unreadable database must not stop polling the rest.
-                bind = getattr(factory, "kw", {}).get("bind")
+                # Mark its checkouts polled so a primary mirror cannot pick them up.
+                polled.update(_paths_owned_by_factory(app_state, factory))
                 logger.exception(
                     "polling_fallback_failed",
-                    extra={"db": str(bind.url) if bind is not None else None},
+                    extra={"db": _safe_db_url(_factory_bind(factory))},
                 )
 
     scheduler.add_job(
