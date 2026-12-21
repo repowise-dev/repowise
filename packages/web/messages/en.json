@@ -1182,7 +1182,8 @@
         "indexing": "{count, plural, one {# repository is} other {# repositories are}} indexing ({names})",
         "failed": "the last index failed for {count, plural, one {# repository} other {# repositories}} ({names})",
         "behind": "{count, plural, one {# index is} other {# indexes are}} behind {count, plural, one {its checkout} other {their checkouts}} ({names})",
-        "noneUnknown": "Every registered repository is indexed and present on disk. {count, plural, one {# index was} other {# indexes were}} not compared with {count, plural, one {its checkout} other {their checkouts}}."
+        "noneUnknown": "Every registered repository is indexed and present on disk. {count, plural, one {# index was} other {# indexes were}} not compared with {count, plural, one {its checkout} other {their checkouts}}.",
+        "unknown": "{count, plural, one {# index was} other {# indexes were}} not compared with {count, plural, one {its checkout} other {their checkouts}}."
       },
       "ribbon": {
         "lowestHealth": "Lowest health",

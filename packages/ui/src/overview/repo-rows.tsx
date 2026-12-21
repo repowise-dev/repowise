@@ -77,7 +77,7 @@ export const REPO_ROWS_COPY: RepoRowsCopy = {
   markBehind: "Index behind HEAD",
   lineNeedsIndex: "Not indexed yet. Index it to see this repository\u2019s figures.",
   lineMissing:
-    "Nothing at this path. Restore the checkout there, or remove it from the workspace.",
+    "Nothing at this path. Restore the checkout there, or remove the repository.",
   lineIndexing: "First index running. Its figures appear when it finishes.",
   lineFailed: (reason) => (reason ? `The last index failed: ${reason}` : "The last index failed."),
 };
@@ -146,9 +146,9 @@ function Mark({ color, label }: { color: string; label: string }) {
 
 /** The figures line: every number carries the noun it counts. */
 function figuresFor(repo: RepoRow, copy: RepoRowsCopy): string[] {
-  // An index still being built has no figures worth quoting: zeros would read
-  // as an empty repository.
-  if (repo.status !== "indexed" || (repo.activity?.kind === "indexing" && repo.fileCount === 0)) {
+  // A first index still running, or one that failed, has no figures worth
+  // quoting: zeros would read as an empty repository.
+  if (repo.status !== "indexed" || (repo.activity && repo.fileCount === 0)) {
     return [];
   }
   const parts = [copy.files(formatNumber(repo.fileCount))];

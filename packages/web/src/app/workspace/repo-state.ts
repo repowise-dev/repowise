@@ -16,14 +16,29 @@ export function statusOf(repo: WorkspaceRepoEntry): MemberStatus {
   return repo.status ?? (repo.repo_id ? "indexed" : "needs_index");
 }
 
+/** Job modes that write documentation or run one analysis, not an index. */
+const NOT_AN_INDEX = new Set(["generate", "single_page"]);
+
 /**
- * Each repository's latest job, keyed by repository id. `jobs` arrives newest
- * first (the API sorts it), so the first job seen per repository wins.
+ * Whether a job (re)builds the index: a first index, a sync (no mode), a full
+ * resync, or a CLI run. Doc generation, one page, and a dead-code pass also
+ * run as jobs, and a failed one says nothing about the index.
+ */
+export function isIndexJob(job: JobResponse): boolean {
+  const config = (job.config ?? {}) as { mode?: unknown; source?: unknown };
+  if (typeof config.mode === "string" && NOT_AN_INDEX.has(config.mode)) return false;
+  return config.source !== "dead_code_analyze";
+}
+
+/**
+ * Each repository's latest index job, keyed by repository id. `jobs` arrives
+ * newest first (the API sorts it), so the first index job seen per repository
+ * wins.
  */
 export function latestJobByRepo(jobs: readonly JobResponse[]): Map<string, JobResponse> {
   const out = new Map<string, JobResponse>();
   for (const job of jobs) {
-    if (!out.has(job.repository_id)) out.set(job.repository_id, job);
+    if (isIndexJob(job) && !out.has(job.repository_id)) out.set(job.repository_id, job);
   }
   return out;
 }

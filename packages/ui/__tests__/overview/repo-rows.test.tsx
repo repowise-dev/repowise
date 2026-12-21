@@ -116,7 +116,7 @@ describe("RepoRows", () => {
     render(<RepoRows repos={[row({ status: "missing_dir", href: null, health: null })]} />);
 
     expect(screen.getByText("Directory unavailable")).toBeTruthy();
-    expect(screen.getByText(/Restore the checkout there, or remove it/)).toBeTruthy();
+    expect(screen.getByText(/Restore the checkout there, or remove the repository/)).toBeTruthy();
     expect(screen.queryByText(/Index it/)).toBeNull();
   });
 
@@ -144,6 +144,17 @@ describe("RepoRows", () => {
     expect(screen.getByText(/3,600 files/)).toBeTruthy();
     // One marker per row: the failure outranks the stale index.
     expect(screen.queryByText("Index behind HEAD")).toBeNull();
+  });
+
+  it("quotes no zeros for a first index that failed", () => {
+    render(
+      <RepoRows
+        repos={[row({ fileCount: 0, health: null, activity: { kind: "failed", reason: null } })]}
+      />,
+    );
+
+    expect(screen.getByText("The last index failed.")).toBeTruthy();
+    expect(screen.queryByText(/0 files/)).toBeNull();
   });
 
   it("names the commit an index was built from beside its sync time", () => {

@@ -32,10 +32,10 @@ import { getWorkspace, getWorkspaceCoChanges } from "@/lib/api/workspace";
 import { getWorkspaceActions } from "@/lib/api/actions";
 import { listJobs } from "@/lib/api/jobs";
 import { ApiClientError } from "@/lib/api/client";
-import { LiveJobProgress } from "@/components/jobs/live-job-progress";
 import { SectionLoadError } from "@/components/shared/section-load-error";
 import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
 import { byAttention, latestJobByRepo, rowAction, statusOf, toRow } from "./repo-state";
+import { IndexingProgress } from "./indexing-progress";
 import { getLocale, getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
 import { workspaceDocFreshness } from "./doc-freshness";
@@ -61,7 +61,7 @@ const COCHANGE_PREVIEW = 8;
 /** Recent jobs read for the rows' indexing and failed states. Newest first
  *  across every member, so the latest job per repository is in it unless
  *  this many ran since; then that repository just reads as idle. */
-const JOB_WINDOW = 50;
+const JOB_WINDOW = 100;
 
 /** A request a server too old to serve it answers 404 to. Not a failure: the
  *  section it feeds is simply not offered. */
@@ -166,7 +166,14 @@ export default async function WorkspaceDashboardPage() {
   const topPair = pairs.length
     ? pairs.reduce((best, c) => (c.frequency > best.frequency ? c : best))
     : null;
-  const indexed = repos.filter((r) => statusOf(r) === "indexed");
+  // A member whose first index is still running is not indexed yet, for the
+  // tour as for the rows.
+  const firstIndexRunning = new Set(
+    byNeed.filter((r) => r.activity?.kind === "indexing" && r.fileCount === 0).map((r) => r.id),
+  );
+  const indexed = repos.filter(
+    (r) => statusOf(r) === "indexed" && !firstIndexRunning.has(r.alias),
+  );
   const welcome: WorkspaceWelcomeFacts = {
     name: workspace.workspace_name ?? null,
     repoCount: indexed.length,
@@ -373,15 +380,7 @@ function rowActions(
   if (verb === "progress") {
     const repoId = repos.find((r) => r.alias === row.id)?.repo_id;
     const job = repoId ? jobs.get(repoId) : undefined;
-    return job ? (
-      <span className="pt-1 text-xs">
-        <LiveJobProgress
-          jobId={job.id}
-          initialCompleted={job.completed_pages}
-          initialTotal={job.total_pages}
-        />
-      </span>
-    ) : null;
+    return job ? <IndexingProgress job={job} /> : null;
   }
   const label = {
     indexNow: t("indexNow"),
@@ -429,13 +428,16 @@ function attentionSentence(
   const docsSkipped = new Set(repos.filter((r) => r.docs_skip_reason).map((r) => r.alias));
   say("attention.docsSkipped", rows.filter((r) => docsSkipped.has(r.id)));
 
+  // An index that could not be compared is never counted as current, and
+  // it is said whatever else the sentence says.
+  const unknown = indexed.filter((r) => r.indexBehind == null).length;
   if (parts.length === 0) {
-    const unknown = indexed.filter((r) => r.indexBehind == null).length;
     return unknown === 0
       ? t("attention.none")
       : t("attention.noneUnknown", { count: unknown });
   }
-  return t("attention.suffix", { parts: parts.join("; ") });
+  const sentence = t("attention.suffix", { parts: parts.join("; ") });
+  return unknown === 0 ? sentence : `${sentence} ${t("attention.unknown", { count: unknown })}`;
 }
 
 /**

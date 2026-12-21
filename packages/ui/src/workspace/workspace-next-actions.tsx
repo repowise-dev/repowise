@@ -293,7 +293,7 @@ export function WorkspaceNextActions({
           );
         })}
 
-        {total === 0 && checked > 0 && (
+        {total === 0 && checked > 0 && unavailable.length === 0 && (
           <p className="text-sm text-[var(--color-text-secondary)]">{c.clearNote}</p>
         )}
 

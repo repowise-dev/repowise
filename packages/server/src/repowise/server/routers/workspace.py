@@ -116,6 +116,19 @@ def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
     return dict(stats)
 
 
+def _recorded_head(db: Path) -> str | None:
+    """The commit the member's ``repositories`` row records, as the dashboard
+    passes it, so both reconcile it with ``state.json`` the same way."""
+    if not db.is_file():
+        return None
+    try:
+        with sqlite3.connect(str(db)) as conn:
+            row = conn.execute("SELECT head_commit FROM repositories LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return None
+    return str(row[0]) if row and row[0] else None
+
+
 def _member_freshness(
     ws_config, ws_root: Path, stats: dict[str, dict]
 ) -> dict[str, tuple[str | None, str | None, bool | None]]:
@@ -127,8 +140,9 @@ def _member_freshness(
     for r in ws_config.repos:
         if stats.get(r.alias, {}).get("status", "indexed") != "indexed":
             continue
+        repo = (ws_root / r.path).resolve()
         try:
-            out[r.alias] = index_freshness(str((ws_root / r.path).resolve()))
+            out[r.alias] = index_freshness(str(repo), _recorded_head(repo_db_path(repo)))
         except OSError:
             # Unknown, not current: the row then carries no marker either way.
             continue

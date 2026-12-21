@@ -996,7 +996,8 @@
         "indexing": "{count} 个仓库正在索引（{names}）",
         "failed": "{count} 个仓库的上一次索引失败（{names}）",
         "behind": "{count} 个索引落后于其检出（{names}）",
-        "noneUnknown": "所有已登记的仓库都已索引，并且都存在于磁盘上。有 {count} 个索引未能与其检出比较。"
+        "noneUnknown": "所有已登记的仓库都已索引，并且都存在于磁盘上。有 {count} 个索引未能与其检出比较。",
+        "unknown": "有 {count} 个索引未能与其检出比较。"
       },
       "ribbon": {
         "lowestHealth": "最低健康度",

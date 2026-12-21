@@ -20,7 +20,7 @@ vi.mock("@/lib/api/workspace", () => ({
 }));
 vi.mock("@/lib/api/actions", () => ({ getWorkspaceActions: mocks.getWorkspaceActions }));
 vi.mock("@/lib/api/jobs", () => ({ listJobs: mocks.listJobs }));
-vi.mock("@/components/jobs/live-job-progress", () => ({ LiveJobProgress: () => null }));
+vi.mock("./indexing-progress", () => ({ IndexingProgress: () => null }));
 vi.mock("@/components/shared/section-load-error", () => ({
   SectionLoadError: ({ title }: { title: string }) => <p role="alert">{title}</p>,
 }));

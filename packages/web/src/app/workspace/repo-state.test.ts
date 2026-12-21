@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceRepoEntry } from "@repowise-dev/api-client/types";
 import type { JobResponse } from "@/lib/api/types";
-import { activityOf, byAttention, latestJobByRepo, rowAction, toRow } from "./repo-state";
+import {
+  activityOf,
+  byAttention,
+  isIndexJob,
+  latestJobByRepo,
+  rowAction,
+  toRow,
+} from "./repo-state";
 import { doNextHref } from "./do-next-href";
 
 function entry(alias: string, over: Partial<WorkspaceRepoEntry> = {}): WorkspaceRepoEntry {
@@ -79,6 +86,21 @@ describe("a workspace row", () => {
     );
     expect(activityOf(job("d", "completed"))).toBeNull();
     expect(activityOf(undefined)).toBeNull();
+  });
+
+  it("reads only index jobs: a failed doc or dead-code run says nothing about the index", () => {
+    const docs = job("a", "failed", { config: { mode: "generate" } });
+    const page = job("a", "running", { config: { mode: "single_page" } });
+    const deadCode = job("a", "failed", {
+      config: { mode: "index_only", source: "dead_code_analyze" },
+    });
+    expect([docs, page, deadCode].map(isIndexJob)).toEqual([false, false, false]);
+    for (const config of [{}, { mode: "sync" }, { mode: "initial_index" }, { mode: "full_resync" }]) {
+      expect(isIndexJob(job("a", "failed", { config }))).toBe(true);
+    }
+    // A later doc-generation failure does not hide the index job before it.
+    const jobs = latestJobByRepo([docs, deadCode, job("a", "completed")]);
+    expect(toRow(entry("a"), jobs).activity).toBeNull();
   });
 
   it("carries the verb its state calls for", () => {
