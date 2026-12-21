@@ -2761,7 +2761,10 @@
     },
     "body": {
       "exploreTitle": "Explore this codebase",
-      "exploreMore": "Also"
+      "exploreMore": "Also",
+      "hotspotsTitle": "Where the risk concentrates",
+      "hotspotsDescription": "Ranked by prior bug fixes and change frequency, mined from full git history rather than from the code alone.",
+      "hotspotsAll": "All {count, number} hotspots"
     },
     "changeLine": {
       "files": "{count, plural, one {file} other {files}}",
@@ -2828,8 +2831,8 @@
     "attention": {
       "title": "Needs attention",
       "description": "Each area of work, led by the worst thing in it.",
-      "inventoryTitle": "Everything we found",
-      "inventoryDescription": "Every detector's open count by area. The actions above are the part worth doing.",
+      "inventoryTitle": "All findings by area",
+      "inventoryDescription": "Every detector's open count, by area. Do next picks the part worth doing, and Code Health ranks the health fixes.",
       "scopeAreas": "{count, plural, one {# area} other {# areas}}",
       "scopeOpen": "{count, number} open",
       "empty": "Nothing needs attention right now.",
@@ -2854,15 +2857,16 @@
       "refactoringUnit": "open opportunities",
       "decisionsUnit": "to review",
       "ownershipUnit": "sole-owned files",
-      "ownershipDetail": "One author, no second reader"
+      "ownershipDetail": "One author, no second reader",
+      "fixFirstLink": "View ranked health fixes"
     },
     "next": {
       "title": "Do next",
       "titleCount": "Do next: the full list · {count, number}{setup, plural, =0 {} one { · # setup step} other { · # setup steps}}",
       "timeFrame": "Time frame",
-      "week": "Week",
+      "week": "7 days",
       "weekHint": "What the 7 days of commits up to the last indexed commit changed",
-      "quarter": "Quarter",
+      "quarter": "90 days",
       "quarterHint": "What the 90 days up to the last indexed commit say is worth planning",
       "tier": {
         "act_now": "Now",
@@ -2923,27 +2927,27 @@
       "label": "Where the codebase stands",
       "health": "Code health",
       "healthUnit": "/ 10",
-      "healthEmpty": "Scores land with the first health run.",
-      "proofLift": "Predicts bugs: {lift}× the {pct}% baseline",
-      "proofHits": "{hits, number} of the {k, number} lowest-scoring files needed a bug fix",
-      "healthReport": "Full health report",
-      "openReport": "Open report",
-      "hotspots": "Hotspots",
+      "healthEmpty": "Health has not been calculated yet.",
+      "proofLift": "In past history, the lowest-scoring files needed bug fixes {lift}× as often as the {pct}% baseline",
+      "proofHits": "In past history, {hits, number} of the {k, number} lowest-scoring files needed a bug fix",
+      "healthReport": "Explore code health",
+      "openReport": "View repository report",
+      "hotspots": "Hotspot health",
       "hotspotsCaption": "average of the {count, number} {count, plural, one {file} other {files}} changed and fixed most",
-      "security": "Security",
+      "security": "Security findings",
       "securityCaption": "{high, plural, =0 {in your code, not tests · none high} other {in your code, not tests · # high}}",
-      "tests": "Tests",
-      "testsCaption": "of lines covered",
+      "tests": "Line coverage",
+      "testsCaption": "from the latest coverage report",
       "testsNone": "No coverage report yet",
-      "ownership": "Ownership",
-      "ownershipCaption": "of {total, number} files {files, plural, one {has} other {have}} a single author",
-      "docs": "Documentation",
-      "docsCaption": "{pages, plural, one {page} other {pages}}",
-      "docsIndexOnly": "pages, all built from the index",
-      "docsProse": "pages, {prose, number} with model-written prose",
-      "addCoverage": "add one",
-      "writeRest": "write the rest",
-      "writeDocs": "write them with a model"
+      "ownership": "Single-author files",
+      "ownershipCaption": "of {total, number} files",
+      "docs": "Documentation pages",
+      "docsCaption": "in the wiki",
+      "docsIndexOnly": "all built from the index",
+      "docsProse": "{prose, number} with model-written prose",
+      "addCoverage": "Add coverage report",
+      "writeRest": "Generate remaining documentation",
+      "writeDocs": "Generate documentation with a model"
     },
     "week": {
       "label": "Last 7 days",
@@ -3039,6 +3043,15 @@
       "healthMove": "Health {score} ({delta} this week)",
       "healthScoringChanged": "Health {score} (scoring changed this week)",
       "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part."
+    },
+    "currentChange": {
+      "uncommitted": "{files, plural, one {# uncommitted file} other {# uncommitted files}}",
+      "uncommittedUnknown": "Uncommitted changes",
+      "workingTree": "Working tree",
+      "currentBranch": "Current branch",
+      "files": "{count, plural, one {# file} other {# files}}",
+      "review": "Review changes",
+      "reviewLabel": "Review changes: {name}"
     }
   },
   "risk": {

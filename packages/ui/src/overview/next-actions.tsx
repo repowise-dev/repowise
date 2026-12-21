@@ -135,9 +135,9 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   timeFrame: "Time frame",
   // Not "This week": the window ends at the last indexed commit, which on a
   // quiet repository is weeks back. The summary under the title names its day.
-  week: "Week",
+  week: "7 days",
   weekHint: "What the 7 days of commits up to the last indexed commit changed",
-  quarter: "Quarter",
+  quarter: "90 days",
   quarterHint: "What the 90 days up to the last indexed commit say is worth planning",
   tier: (tier) => ACTION_TIER_LABELS[tier] ?? tier,
   allAnswered: "You have answered everything listed here. Answers are kept until the facts change.",
@@ -665,12 +665,14 @@ export function ActionRow({
       aria-label={c.openRow(plainTitle)}
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      className={`${CLICKABLE_ROW_CLS} group group/row flex items-center gap-3 px-1 py-2.5 sm:gap-4 ${
+      // On a phone the controls take a second line under the title, so a
+      // long path never competes with buttons for the same 390px.
+      className={`${CLICKABLE_ROW_CLS} group group/row flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-2.5 sm:flex-nowrap sm:gap-4 ${
         selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
       }`}
       {...clickableRowProps(onOpen)}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-full sm:basis-0">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
           {action.tier === "act_now" && (
             <SeverityMark
@@ -694,15 +696,10 @@ export function ActionRow({
           {renderActionTitle(action.impact)}
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-2">
         <span className="text-xs text-[var(--color-text-tertiary)]">
-          <span className="hidden sm:inline">{c.effort(action.effort)}</span>
-          {action.confidence === "medium" && (
-            <>
-              <span className="hidden sm:inline">, </span>
-              <span>{c.worthCheck}</span>
-            </>
-          )}
+          {c.effort(action.effort)}
+          {action.confidence === "medium" && <>, {c.worthCheck}</>}
         </span>
         {onPrompt && <RowPromptAction subject={plainTitle} onClick={onPrompt} />}
         <RowOverflow label={c.moreFor(plainTitle)} items={items} />
