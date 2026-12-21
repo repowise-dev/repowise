@@ -43,7 +43,22 @@ def signature_parameters(signature: str) -> list[str] | None:
     trailing comma (Kotlin, Swift, Dart, TypeScript) closes no parameter.
     """
     operator = signature.find("operator()")
-    start = signature.find("(", 0 if operator < 0 else operator + len("operator()"))
+    search_from = 0 if operator < 0 else operator + len("operator()")
+    start = signature.find("(", search_from)
+    # A PEP 695 type parameter list sits before the parameter list and can hold
+    # a parenthesized constraint tuple (``def first[T: (int, str)](items)``), so
+    # the first ``(`` may belong to it. Skip the brackets, then look again.
+    bracket = signature.find("[", search_from)
+    if 0 <= bracket < start:
+        depth = 0
+        for index in range(bracket, len(signature)):
+            if signature[index] == "[":
+                depth += 1
+            elif signature[index] == "]":
+                depth -= 1
+                if depth == 0:
+                    start = signature.find("(", index)
+                    break
     if start < 0:
         return None
     pieces: list[str] = []

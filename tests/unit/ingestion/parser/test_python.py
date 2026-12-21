@@ -409,6 +409,12 @@ class TestPythonTypeParameters:
         syms = self._symbols(parser)
         assert syms["Box"].signature == "class Box[T]"
 
+    def test_a_constrained_type_parameter_keeps_the_parameter_list(self, parser: ASTParser) -> None:
+        fi = _make_file_info("pkg/constrained.py", "python")
+        source = b"def first[T: (int, str)](items: list[T]) -> T:\n    return items[0]\n"
+        symbols = {s.name: s for s in parser.parse_file(fi, source).symbols}
+        assert symbols["first"].signature == "def first[T: (int, str)](items: list[T]) -> T"
+
     def test_plain_function_is_unchanged(self, parser: ASTParser) -> None:
         syms = self._symbols(parser)
         assert syms["plain"].signature == "def plain(x: int) -> int"

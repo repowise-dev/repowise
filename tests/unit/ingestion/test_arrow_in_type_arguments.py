@@ -26,3 +26,9 @@ def test_type_arguments_that_hold_a_function_type_are_removed_whole() -> None:
     # the arrow of a function type outside type arguments stays
     assert strip_type_arguments("(A) -> B") == "(A) -> B"
     assert strip_type_arguments("List<(A) -> B> -> C") == "List -> C"
+
+
+def test_a_parenthesized_constraint_in_a_type_parameter_list_is_not_a_parameter_list() -> None:
+    # PEP 695 allows a constrained type variable, and the constraint is a tuple.
+    assert signature_parameters("def first[T: (int, str)](items: list[T]) -> T") == ["items: list[T]"]
+    assert signature_parameters("class Box[T: (int, str)]") is None
