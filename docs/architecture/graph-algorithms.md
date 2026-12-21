@@ -109,7 +109,7 @@ though someone had written it.
   repositories, 37,853 compiler edges from the Go team's RTA call graph and
   `tsc`'s own resolution, compared across five tools. Precision is 0.979 to
   0.997. No tool that finds as much of the call graph gets more of it right in
-  any cell; two tools post higher precision in some cells by drawing much
+  any cell. Two tools post higher precision in some cells by drawing much
   smaller graphs. Recall leads in three of the seven cells. Most misses are
   dynamic dispatch, which no tool in the comparison resolves without emitting
   several wrong edges for each right one.

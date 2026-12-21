@@ -439,8 +439,9 @@ because by then we have also built the git-history layer, the wiki, the decision
 the health pass. With model-written prose on, it is **135x**.
 
 <sub>Competitors measured at CodeGraph 1.5.0, Graphify 0.9.31, Serena 1.6.2.dev0 and
-code-review-graph 2.3.7 in August 2026. Repowise compiler-graded figures are from main
-on 2026-10-03; the other Repowise rows are from `081a59fa`, August 2026.</sub>
+code-review-graph 2.3.7 in August 2026. Repowise compiler-graded figures are repowise 0.65
+(December 2026) on zod and hono and October 2026 main on the Go cells. The other
+Repowise rows are from `081a59fa`, August 2026.</sub>
 
 ### Against CodeScene, as a code health tool
 
