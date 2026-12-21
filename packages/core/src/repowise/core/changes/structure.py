@@ -75,6 +75,9 @@ class StructureFacts:
     links_reason: str | None = None
     api: list[dict[str, Any]] | None = None
     api_reason: str | None = None
+    #: Ids of public symbols the change added to a file that was already there
+    #: (:func:`api_added`): a later removal in the same window breaks nobody.
+    api_added: list[str] = field(default_factory=list)
 
 
 # -- files --------------------------------------------------------------------
@@ -753,6 +756,23 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     return rows
 
 
+def api_added(impact: Any, inputs: ApiInputs) -> list[str]:
+    """Ids of the public symbols the change added to a file it did not create
+    (a file it created is in its files fact already). A name the file already
+    bound before, by an import, was reachable there already and is left out."""
+    from repowise.core.analysis.change_contracts import CHANGE_ADDED
+
+    head_public = public_ids(inputs.head_parsed)
+    base_files = {pf.file_info.path: pf for pf in inputs.base_parsed}
+    return sorted(
+        c.symbol_id
+        for c in impact.changes
+        if c.change == CHANGE_ADDED
+        and c.symbol_id in head_public
+        and not ("::" not in _local(c.symbol_id) and _still_bound(base_files.get(c.file), c.name))
+    )
+
+
 def _local(symbol_id: str) -> str:
     """A symbol id without its file: ``Class::method``."""
     return symbol_id.split("::", 1)[-1]
@@ -764,6 +784,7 @@ __all__ = [
     "MAX_ROWS",
     "ApiInputs",
     "StructureFacts",
+    "api_added",
     "api_impact",
     "api_inputs",
     "api_rows",

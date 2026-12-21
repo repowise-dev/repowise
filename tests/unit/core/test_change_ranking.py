@@ -185,3 +185,32 @@ def test_a_partly_compared_api_is_kept_as_partial():
     # Not compared at all is unknown, not partial.
     assert not rk.shape_from_facts(StructureFacts(api=None, api_reason="no index")).api_partial
     assert rk.production_shape(partial, {}).api_partial
+
+
+def test_a_symbol_born_inside_the_window_is_no_break_for_its_reader():
+    def row(path: str, sid: str) -> dict:
+        return {"kind": "api", "change": "removed", "path": path, "symbol_id": sid}
+
+    shapes = {
+        "pr-1": rk.Shape(
+            files=[{"kind": "file", "status": "added", "path": "m2m.py"}],
+            api=[row("a.py", "a.py::old")],  # there before the window: a real removal
+            api_added=["a.py::fresh"],
+        ),
+        "pr-2": rk.Shape(
+            api=[
+                row("a.py", "a.py::fresh"),  # added by pr-1
+                row("m2m.py", "m2m.py::Capped"),  # in a file pr-1 created
+                row("a.py", "a.py::keep"),  # there before the window
+            ]
+        ),
+        "pr-3": rk.Shape(api=[row("b.py", "b.py::later")], api_added=["b.py::later"]),
+    }
+    # Newest first, as the window lists them; pr-3 adds `later` after its removal row.
+    rows = [SimpleNamespace(change_id=c) for c in ("pr-3", "pr-2", "pr-1")]
+    kept = rk.without_born(shapes, rows)
+    assert [r["symbol_id"] for r in kept["pr-1"].api] == ["a.py::old"]
+    assert [r["symbol_id"] for r in kept["pr-2"].api] == ["a.py::keep"]
+    assert [r["symbol_id"] for r in kept["pr-3"].api] == ["b.py::later"]
+    # A kept shape carries what it added, so the next read window filters the same way.
+    assert rk.shape_of(rk.shape_dict(shapes["pr-1"])).api_added == ["a.py::fresh"]

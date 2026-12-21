@@ -33,7 +33,7 @@ import asyncio
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -77,6 +77,8 @@ class Shape:
     #: The API was compared, but some production files on neither side
     #: (one side unreadable or unparsed): its rows are not the whole answer.
     api_partial: bool = False
+    #: Ids of public symbols the change added to a file already there.
+    api_added: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +261,7 @@ def shape_from_facts(facts: Any) -> Shape:
         facts.links,
         facts.api,
         api_partial=facts.api is not None and bool(facts.api_reason),
+        api_added=list(facts.api_added),
     )
 
 
@@ -283,7 +286,7 @@ def structure_targets(
 
 
 #: Bumped when the structure rules change; shapes kept under an older one are read again.
-SHAPE_VERSION = 2
+SHAPE_VERSION = 3
 
 
 def shape_dict(shape: Shape) -> dict[str, Any]:
@@ -294,6 +297,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "api": shape.api,
         "failed": shape.failed,
         "api_partial": shape.api_partial,
+        "api_added": shape.api_added,
     }
 
 
@@ -305,6 +309,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         data.get("api"),
         bool(data.get("failed")),
         bool(data.get("api_partial")),
+        list(data.get("api_added") or []),
     )
 
 
@@ -410,7 +415,7 @@ async def window_facts(
     # between two reads of 30d leaves 30d's ranking as it was.
     targets = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, {})
     chosen = {r.change_id for r in targets}
-    shapes = {c: s for c, s in shapes.items() if c in chosen}
+    shapes = without_born({c: s for c, s in shapes.items() if c in chosen}, rows)
     pending = [r for r in targets if r.change_id not in shapes]
     changes = [
         ChangeFacts(
@@ -437,13 +442,45 @@ async def window_facts(
     return WindowFacts(rows, changes, component_of, components, summaries, coverage, pending)
 
 
+def without_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Shape]:
+    """*shapes* without the API rows of symbols born inside the window: one an
+    earlier change of the window added (to a file, or with the file it
+    created), then removed or changed. A reader who was on the window's start
+    never had it, so it breaks nothing for them. *rows* are the window's
+    changes, newest first.
+
+    Ceiling: only the window's read changes say what they added; a symbol a
+    change outside that set added keeps its later row. A file moved and
+    rewritten past git's rename threshold reads as added, though its moving
+    change already shows the move.
+    """
+    added_ids: set[str] = set()
+    added_files: set[str] = set()
+    out = dict(shapes)
+    for row in reversed(rows):
+        shape = out.get(row.change_id)
+        if shape is None:
+            continue
+        if shape.api and (added_ids or added_files):
+            kept = [
+                r
+                for r in shape.api
+                if r.get("symbol_id") not in added_ids and r.get("path") not in added_files
+            ]
+            if len(kept) != len(shape.api):
+                out[row.change_id] = shape = replace(shape, api=kept)
+        added_ids.update(shape.api_added)
+        added_files.update(f["path"] for f in shape.files if f.get("status") == "added")
+    return out
+
+
 def production_shape(shape: Shape | None, origins: Mapping[str, str]) -> Shape | None:
     """*shape* with only production files: a test or doc a change added is no
     new part of the code. Links and API rows are production already."""
     if shape is None:
         return None
     files = [r for r in shape.files if origins.get(r["path"]) == "production"]
-    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed, shape.api_partial)
+    return replace(shape, files=files)
 
 
 def _shape_paths(shape: Shape) -> Iterable[str]:
@@ -471,4 +508,5 @@ __all__ = [
     "production_lines",
     "rank_components",
     "window_facts",
+    "without_born",
 ]

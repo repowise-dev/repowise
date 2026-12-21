@@ -578,3 +578,17 @@ def test_a_new_same_named_function_with_another_contract_is_no_move():
     base = {"old_client.py": "def connect(url):\n    return url\n", "server.py": "X = 1\n"}
     head = {"server.py": "X = 1\n\n\ndef connect(host, port):\n    return host\n"}
     assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_change_names_the_public_symbols_it_added_to_a_file_already_there():
+    base = {"a.py": "from impl import connect\n\n\ndef keep():\n    return 1\n"}
+    head = {
+        "a.py": (
+            "def keep():\n    return 1\n\n\ndef fresh():\n    return 2\n\n\n"
+            "def _hidden():\n    return 3\n\n\ndef connect(url):\n    return url\n"
+        ),
+        "new.py": "def made():\n    return 4\n",  # a new file: its files row says so
+    }
+    impact, inputs = _sides(base, head)
+    # `connect` was reachable from a.py already, through its import.
+    assert st.api_added(impact, inputs) == ["a.py::fresh"]
