@@ -358,7 +358,16 @@ class CSharpPerfDialect(IterableSources):
         arg = arg_nodes[0]
         while arg.type == "parenthesized_expression" and arg.named_children:
             arg = arg.named_children[0]
-        return arg.type == "integer_literal" and (arg.text or b"").decode("utf-8", "replace") == "0"
+        if arg.type != "integer_literal":
+            return False
+        raw = (arg.text or b"").decode("utf-8", "replace").replace("_", "").rstrip("uUlL")
+        if not raw:
+            return False
+        base = 16 if raw.startswith(("0x", "0X")) else 2 if raw.startswith(("0b", "0B")) else 10
+        try:
+            return int(raw, base) == 0
+        except ValueError:
+            return False
 
     def task_already_complete(self, node: Node) -> bool:
         """True if the ``.Result`` / ``.Wait()`` / ``.GetAwaiter().GetResult()``
