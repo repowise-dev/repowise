@@ -63,8 +63,7 @@ def _edges(tmp_path: Path, body: str) -> set[tuple[int, str, str]]:
         parsed[rel] = parser.parse_file(info, text.encode())
     resolver = CallResolver(parsed, {"C.cs": {"Lib.cs"}}, repo_path=str(tmp_path))
     return {
-        (r.line, r.callee_id, r.origin)
-        for r in resolver.resolve_file("C.cs", parsed["C.cs"].calls)
+        (r.line, r.callee_id, r.origin) for r in resolver.resolve_file("C.cs", parsed["C.cs"].calls)
     }
 
 
@@ -171,3 +170,176 @@ def test_csharp_configure_await_types_local(tmp_path: Path) -> None:
     assert ("Acme/Orders.cs::Use::Configured", "Acme/Orders.cs::Order::Cancel") in calls
     assert ("Acme/Orders.cs::Use::Plain", "Acme/Orders.cs::Order::Ship") in calls
 
+
+LAMBDA_LIB = """namespace Acme;
+public class Item {
+    public Item(int n) { }
+    public void Use() { }
+}
+public interface ICfg { void AddMap(string name); }
+public class Config {
+    public Config(System.Action<ICfg> callback) { }
+    public void Sink(Action<ICfg> a) { }
+    public void Two(Action<ICfg, Item> pair) { }
+}
+public class Tie {
+    public void Over(Action<ICfg> a) { }
+    public void Over(Action<Item> i) { }
+}
+public class Outer {
+    public Outer(Action<Inner> i) { }
+}
+public class Inner {
+    public Inner(Action<ICfg> c) { }
+    public void Hold2(Action<ICfg> c) { }
+    public void Touch() { }
+}
+public class Generic {
+    public void Create<T>(Action<T> cb) { }
+}
+public delegate void Handler(ICfg c);
+public class Custom {
+    public void Take(Handler h) { }
+}
+"""
+
+ADD = "Lib.cs::ICfg::AddMap"
+
+
+def _lambda_edges(tmp_path: Path, body: str) -> set[tuple[int, str, str]]:
+    """``{(line, callee id, origin)}`` for the calls a ``Run`` method with *body* makes."""
+    files = {
+        "Lib.cs": LAMBDA_LIB,
+        "C.cs": (
+            f"namespace Acme;\npublic class C {{\n    public void Run() {{\n{body}    }}\n}}\n"
+        ),
+    }
+    parser = ASTParser()
+    parsed = {}
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+        info = FileInfo(
+            path=rel,
+            abs_path=str(tmp_path / rel),
+            language="csharp",
+            size_bytes=len(text),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        parsed[rel] = parser.parse_file(info, text.encode())
+    resolver = CallResolver(parsed, {"C.cs": {"Lib.cs"}}, repo_path=str(tmp_path))
+    return {
+        (r.line, r.callee_id, r.origin) for r in resolver.resolve_file("C.cs", parsed["C.cs"].calls)
+    }
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        # The issue's fixture: a construction hands the literal over.
+        'var c = new Config(cfg => { cfg.AddMap("a"); });',
+        # A method call hands it over just the same.
+        'Sink(cfg => cfg.AddMap("b"));',
+        # A parenthesized parameter list is one more way to spell it.
+        'Sink((cfg) => cfg.AddMap("c"));',
+        # A later argument position, with ``Func``'s return left alone.
+        "Two((other, item) => item.Use());",
+    ],
+)
+def test_a_lambda_argument_takes_the_delegate_parameter_type(tmp_path: Path, call: str) -> None:
+    """``new C(cfg => cfg.M())``'s ``cfg`` answers as ``C``'s delegate names it."""
+    body = f"        {call}\n"
+    callee = "Lib.cs::Item::Use" if "item.Use" in call else ADD
+    assert (4, callee, "receiver_typed_import") in _lambda_edges(tmp_path, body)
+
+
+def test_a_multi_parameter_delegate_types_each_lambda_parameter(tmp_path: Path) -> None:
+    """``Action<ICfg, Item>`` hands its first argument to the first parameter."""
+    body = '        Two((cfg, item) => { cfg.AddMap("a"); item.Use(); });\n'
+    edges = _lambda_edges(tmp_path, body)
+    assert (4, ADD, "receiver_typed_import") in edges
+    assert (4, "Lib.cs::Item::Use", "receiver_typed_import") in edges
+
+
+def test_a_nested_lambda_takes_each_delegate_parameter(tmp_path: Path) -> None:
+    """The outer literal's parameter is typed, and so is the inner literal's."""
+    body = (
+        "        var o = new Outer(a => {\n"
+        "            a.Touch();\n"
+        '            var n = new Inner(b => { b.AddMap("n"); });\n'
+        "        });\n"
+    )
+    edges = _lambda_edges(tmp_path, body)
+    assert (5, "Lib.cs::Inner::Touch", "receiver_typed_import") in edges
+    assert (6, ADD, "receiver_typed_import") in edges
+
+
+def test_an_overload_tie_leaves_the_lambda_parameter_untyped(tmp_path: Path) -> None:
+    """Two one-argument overloads of the name disagree, so nothing is typed."""
+    body = '        Over(a => a.AddMap("x"));\n'
+    edges = _lambda_edges(tmp_path, body)
+    assert not [e for e in edges if e[1] in (ADD, "Lib.cs::Item::Use")]
+
+
+def test_a_generic_delegate_parameter_stays_untyped(tmp_path: Path) -> None:
+    """``Create<T>(Action<T> cb)``'s ``T`` is a type parameter, not the ``Item`` class."""
+    body = "        Create(i => i.Use());\n"
+    assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == "Lib.cs::Item::Use"]
+
+
+def test_a_custom_delegate_parameter_stays_untyped(tmp_path: Path) -> None:
+    """``Handler``'s arguments are not in the signature, so the literal reads untyped."""
+    body = '        Take(h => h.AddMap("x"));\n'
+    assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]
+
+
+def test_an_arity_mismatch_leaves_the_lambda_parameter_untyped(tmp_path: Path) -> None:
+    """A one-parameter literal cannot take a two-argument delegate."""
+    body = '        Two(c => c.AddMap("a"));\n'
+    assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]
+
+
+def test_a_lambda_parameter_shadowing_a_field_keeps_the_delegate_type(tmp_path: Path) -> None:
+    """A literal's parameter hides the field of the same name, as Dart's does."""
+    files = {
+        "Lib.cs": LAMBDA_LIB,
+        "C.cs": (
+            "namespace Acme;\npublic class C {\n"
+            "    private readonly Item cfg;\n"
+            '    public void Run() { var c = new Config(cfg => { cfg.AddMap("a"); }); }\n'
+            "}\n"
+        ),
+    }
+    parser = ASTParser()
+    parsed = {}
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+        info = FileInfo(
+            path=rel,
+            abs_path=str(tmp_path / rel),
+            language="csharp",
+            size_bytes=len(text),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        parsed[rel] = parser.parse_file(info, text.encode())
+    resolver = CallResolver(parsed, {"C.cs": {"Lib.cs"}}, repo_path=str(tmp_path))
+    edges = {
+        (r.line, r.callee_id, r.origin) for r in resolver.resolve_file("C.cs", parsed["C.cs"].calls)
+    }
+    assert (4, ADD, "receiver_typed_import") in edges
+
+
+def test_a_qualified_callee_leaves_the_lambda_parameter_untyped(tmp_path: Path) -> None:
+    """``mapper.Map(cfg => ..)``'s callee is qualified, so it is not read."""
+    body = '        var c = Tie.Over(cfg => cfg.AddMap("x"));\n'
+    # A qualified callee is refused on purpose; only the construction edge stays.
+    assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]

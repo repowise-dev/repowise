@@ -875,9 +875,7 @@ _PASCAL_INVOKABLE = (
         r"(?<![\w.])property\s+(?P<name>[a-z_]\w*)\s*:\s*(?:\w+\.)*"
         r"(?:tnotifyevent|tthreadmethod|tproc(?:edure)?|tfunc)\b(?!\.)"
     ),
-    re.compile(
-        r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"
-    ),
+    re.compile(r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"),
 )
 _INVOKABLE_SHAPES = {
     "kotlin": _KT_INVOKABLE,
@@ -1334,7 +1332,9 @@ def _in_type_body(cleaned: str, type_header: re.Pattern[str]) -> Callable[[int],
 
 
 # Only complete, single-line strings mask parentheses; unmatched regex quotes do not.
-_TS_PARENTHESIS = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|[()]''')
+_TS_PARENTHESIS = re.compile(
+    r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|[()]"""
+)
 _TS_TYPE_HEADER = re.compile(
     r"(?:\binterface\s+[A-Za-z_$][\w$]*|\btype\s+[A-Za-z_$][\w$]*[^=]*=|(?:<|\bas)\s*$)"
 )
@@ -1372,7 +1372,7 @@ def _inside_ts_type(cleaned: str) -> Callable[[int], bool]:
         index = bisect_left(paren_offsets, offset) - 1
         parentheses = paren_depths[index] if index >= 0 else 0
         if char == "{":
-            segment = cleaned[segment_start : offset]
+            segment = cleaned[segment_start:offset]
             annotation = _TS_ANNOTATION_HEADER.search(segment)
             # Only a parameter separator can make a line-start name an annotation.
             is_type = bool(_TS_TYPE_HEADER.search(segment)) or (
@@ -1521,9 +1521,7 @@ def _reads_type(match: re.Match[str], cleaned: str, named_traits: dict[str, bool
         if trait not in named_traits:
             named_traits[trait] = _rust_file_names_trait(cleaned, trait)
         return named_traits[trait]
-    return not (
-        match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type"))
-    )
+    return not (match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type")))
 
 
 def _rust_file_names_trait(cleaned: str, trait: str) -> bool:
@@ -2030,8 +2028,7 @@ def scan_destructurings(text: str, language: str) -> tuple[Destructuring, ...]:
         Destructuring(
             bisect_right(starts, match.start()),
             tuple(
-                None if name == "_" else name
-                for name in re.split(r"\s*,\s*", match.group("names"))
+                None if name == "_" else name for name in re.split(r"\s*,\s*", match.group("names"))
             ),
             match.group("source"),
         )
@@ -2569,4 +2566,365 @@ def callbacks_binding(
         c
         for c in covering
         if not any(o is not c and c.begin < o.begin and o.finish <= c.finish for o in covering)
+    )
+
+
+class CSharpLambda(NamedTuple):
+    """One lambda handed to a call, and where it lives.
+
+    ``params`` are the literal's parameter names. ``callee`` is the call's
+    bare name, which ``constructed`` marks as a ``new``-headed construction;
+    ``index`` is the argument position the literal sits in and ``count`` how
+    many arguments the call takes, which together pick the one overload.
+    ``start`` and ``end`` are the lines the literal covers, ``begin`` and
+    ``finish`` its offsets, which tell a literal nested in another from one
+    beside it on the same line.
+    """
+
+    start: int
+    end: int
+    begin: int
+    finish: int
+    params: tuple[str, ...]
+    callee: str
+    index: int
+    count: int
+    constructed: bool
+
+
+_CSHARP_IDENT = re.compile(r"[A-Za-z_]\w*")
+
+
+def _csharp_string_opener_at(chars: list[str], index: int) -> int | None:
+    """The offset of the ``"`` a ``@``/``$`` run at *index* opens, or None."""
+    at = index
+    while at < len(chars) and chars[at] in "@$" and at - index < 2:
+        at += 1
+    return at if at < len(chars) and chars[at] == '"' else None
+
+
+def _blank_csharp_literals(text: str) -> str:
+    """*text* with its string and char literals blanked, newlines kept.
+
+    Verbatim (``@".."``) and interpolated (``$".."``) strings count too; the
+    quotes stay, the contents do not, so an ``=>`` inside one never reads as
+    a lambda. An unterminated literal ends at the line.
+    """
+    chars = list(text)
+    index = 0
+    while index < len(chars):
+        char = chars[index]
+        quote = None
+        if char in "\"'":
+            quote = char
+        elif char in "@$" and _csharp_string_opener_at(chars, index) is not None:
+            quote = '"'
+        if quote is None:
+            index += 1
+            continue
+        verbatim = "@" in text[max(index - 1, 0) : index + 2]
+        index = _blank_quoted(chars, index + (1 if char == quote else 0), quote, verbatim)
+    return "".join(chars)
+
+
+def _blank_quoted(chars: list[str], quote_at: int, quote: str, verbatim: bool) -> int:
+    """The offset just past the literal opening at *quote_at*, contents blanked."""
+    index = quote_at + 1
+    while index < len(chars):
+        char = chars[index]
+        if char == "\n":
+            return index
+        if char == quote:
+            if verbatim and index + 1 < len(chars) and chars[index + 1] == quote:
+                chars[index] = " "
+                chars[index + 1] = " "
+                index += 2
+                continue
+            return index + 1
+        if char == "\\" and not verbatim:
+            chars[index] = " "
+            if index + 1 < len(chars):
+                chars[index + 1] = " "
+            index += 2
+            continue
+        if char != "\n":
+            chars[index] = " "
+        index += 1
+    return index
+
+
+def _skip_back_ws(cleaned: str, index: int) -> int:
+    """The largest offset ≤ *index* whose character is not whitespace, or -1."""
+    while index >= 0 and cleaned[index].isspace():
+        index -= 1
+    return index
+
+
+def _match_paren_back(cleaned: str, close: int) -> int | None:
+    """The offset of the ``(`` that the ``)`` at *close* closes, or None."""
+    depth = 0
+    index = close
+    while index >= 0:
+        char = cleaned[index]
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            depth -= 1
+            if depth == 0:
+                return index
+        index -= 1
+    return None
+
+
+def _csharp_identifier_back(cleaned: str, end: int) -> tuple[str, int]:
+    """``(identifier ending at end, its start offset)`` read backwards."""
+    index = end
+    while index >= 0 and (cleaned[index].isalnum() or cleaned[index] == "_"):
+        index -= 1
+    return cleaned[index + 1 : end + 1], index
+
+
+def _split_csharp_list(inner: str) -> list[str] | None:
+    """*inner* split on its top-level commas, or None when brackets never balance.
+
+    Angle brackets count, which is right for a type list and harmless for a
+    lambda's own parameter list, where none can appear.
+    """
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(inner):
+        if char in "(<[":
+            depth += 1
+        elif char in ")>]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == "," and depth == 0:
+            parts.append(inner[start:index])
+            start = index + 1
+    if depth != 0:
+        return None
+    parts.append(inner[start:])
+    return parts
+
+
+def _csharp_lambda_head(cleaned: str, arrow: int) -> tuple[tuple[str, ...], int, bool] | None:
+    """``(parameter names, offset of the first, parenthesized?)`` for the literal with *arrow*.
+
+    None where the parameters are not bare identifiers: a typed or modified
+    list (``(ICfg cfg) =>``, ``(ref int n) =>``) declares names the signature
+    already types, so the literal reads as untyped rather than guessed at.
+    """
+    index = _skip_back_ws(cleaned, arrow - 1)
+    if index < 0:
+        return None
+    if cleaned[index] == ")":
+        opened = _match_paren_back(cleaned, index)
+        if opened is None:
+            return None
+        parts = _split_csharp_list(cleaned[opened + 1 : index])
+        if parts is None:
+            return None
+        names = tuple(part.strip() for part in parts)
+        if not names or not all(_CSHARP_IDENT.fullmatch(name) for name in names):
+            return None
+        return names, opened + 1, True
+    name, start = _csharp_identifier_back(cleaned, index)
+    if not _CSHARP_IDENT.fullmatch(name):
+        return None
+    return (name,), start + 1, False
+
+
+def _match_bracket_back(cleaned: str, close: int) -> int | None:
+    """The offset of the bracket that the one at *close* closes, or None."""
+    closers = ")]}"
+    openers = "([{"
+    depth = 0
+    index = close
+    while index >= 0:
+        char = cleaned[index]
+        if char in closers:
+            depth += 1
+        elif char in openers:
+            depth -= 1
+            if depth == 0:
+                if closers[openers.index(char)] != cleaned[close]:
+                    return None
+                return index
+        index -= 1
+    return None
+
+
+def _csharp_lambda_call(
+    cleaned: str, head_begin: int, parenthesized: bool
+) -> tuple[str, bool, int] | None:
+    """``(callee name, construction, offset of the argument list's ``(``)``.
+
+    The literal may sit at any argument position, so the walk back to the
+    opening parenthesis steps over separators, brackets closed within an
+    earlier argument and a whole earlier lambda; a parenthesized parameter
+    list contributes its own parenthesis first, which *parenthesized* tells
+    the walk to step over. None where what precedes the literal is an
+    expression the walk cannot read whole: a callee qualified
+    (``mapper.Map(cfg => ..)``) or generic (``Foo<int>(..)``), an operator
+    inside an earlier argument, or an assignment (``var f = cfg => ..``) all
+    leave the callee unread.
+    """
+    index = _skip_back_ws(cleaned, head_begin - 1)
+    if parenthesized:
+        if index < 0 or cleaned[index] != "(":
+            return None
+        index -= 1
+    opened = None
+    while index >= 0:
+        index = _skip_back_ws(cleaned, index)
+        if index < 0:
+            return None
+        char = cleaned[index]
+        if char == "(":
+            opened = index
+            break
+        if char in ")]}":
+            start = _match_bracket_back(cleaned, index)
+            if start is None:
+                return None
+            index = start - 1
+            continue
+        if char == "," or char == ".":
+            index -= 1
+            continue
+        if char == ">" and cleaned.startswith("=>", index - 1):
+            head = _csharp_lambda_head(cleaned, index - 1)
+            finish = _csharp_lambda_finish(cleaned, index - 1) if head is not None else None
+            # The earlier literal must lie wholly before this one's parameters:
+            # in ``x => y => ..`` the inner ``y`` literal lives in ``x``'s body,
+            # so it is no argument of the call that opened around ``x``.
+            if head is None or finish is None or finish > head_begin:
+                return None
+            index = head[1] - 1
+            continue
+        if char.isalnum() or char == "_":
+            _, start = _csharp_identifier_back(cleaned, index)
+            index = start
+            continue
+        return None
+    if opened is None:
+        return None
+    index = _skip_back_ws(cleaned, opened - 1)
+    if index < 0:
+        return None
+    callee, callee_end = _csharp_identifier_back(cleaned, index)
+    if not _CSHARP_IDENT.fullmatch(callee):
+        return None
+    before = _skip_back_ws(cleaned, callee_end)
+    if before >= 0 and cleaned[before] == ".":
+        return None
+    constructed = False
+    if before >= 0:
+        token, _ = _csharp_identifier_back(cleaned, before)
+        if token == "new":
+            constructed = True
+    return callee, constructed, opened
+
+
+def _csharp_lambda_finish(cleaned: str, arrow: int) -> int | None:
+    """The offset just past the literal whose ``=>`` sits at *arrow*, or None."""
+    index = arrow + 2
+    while index < len(cleaned) and cleaned[index].isspace():
+        index += 1
+    block = index < len(cleaned) and cleaned[index] == "{"
+    return _callback_end(cleaned, index + 1 if block else index, block)
+
+
+def _csharp_argument_index(cleaned: str, opened: int, head_begin: int) -> tuple[int, int] | None:
+    """``(argument position, argument count)`` of the literal starting at *head_begin*.
+
+    The position counts the top-level commas before the literal, skipping an
+    earlier lambda argument whole; the count the commas of the whole list.
+    None where the brackets never balance.
+    """
+    index = opened + 1
+    depth = 0
+    position = 0
+    commas = 0
+    while index < len(cleaned):
+        char = cleaned[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if depth == 0:
+                if char != ")":
+                    return None
+                return position, commas + 1
+            depth -= 1
+        elif depth == 0 and char == ",":
+            commas += 1
+            if index < head_begin:
+                position = commas
+        elif depth == 0 and char == "=" and cleaned.startswith("=>", index):
+            finish = _csharp_lambda_finish(cleaned, index)
+            if finish is None:
+                return None
+            index = finish
+            continue
+        index += 1
+    return None
+
+
+def scan_csharp_lambdas(text: str) -> tuple[CSharpLambda, ...]:
+    """Every lambda argument of a bare or ``new`` call *text* holds, in source order."""
+    cleaned = _blank_csharp_literals(_without_comments(text, "csharp"))
+    starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
+    found: list[CSharpLambda] = []
+    arrow = cleaned.find("=>")
+    while arrow != -1:
+        head = _csharp_lambda_head(cleaned, arrow)
+        tail = _csharp_lambda_call(cleaned, head[1], head[2]) if head is not None else None
+        if head is not None and tail is not None:
+            placed = _csharp_argument_index(cleaned, tail[2], head[1])
+            finish = _csharp_lambda_finish(cleaned, arrow)
+            if placed is not None and finish is not None:
+                begin = head[1]
+                found.append(
+                    CSharpLambda(
+                        bisect_right(starts, begin),
+                        bisect_right(starts, max(finish - 1, begin)),
+                        begin,
+                        finish,
+                        head[0],
+                        tail[0],
+                        placed[0],
+                        placed[1],
+                        tail[1],
+                    )
+                )
+        arrow = cleaned.find("=>", arrow + 2)
+    return tuple(found)
+
+
+def csharp_lambdas_in_span(
+    lambdas: tuple[CSharpLambda, ...], start_line: int, end_line: int
+) -> tuple[CSharpLambda, ...]:
+    """The lambdas whose parameters sit inside one function body, in source order."""
+    return tuple(one for one in lambdas if start_line <= one.start <= end_line)
+
+
+def csharp_lambdas_binding(
+    lambdas: Iterable[CSharpLambda], name: str, line: int
+) -> tuple[CSharpLambda, ...]:
+    """The innermost lambdas that bind *name* on *line*.
+
+    A literal nested in another covers the same lines, so the outer one is
+    dropped. Two literals side by side on one line cannot be told apart by
+    line alone, so both stay and the caller must agree between them.
+    """
+    covering = [one for one in lambdas if name in one.params and one.start <= line <= one.end]
+    return tuple(
+        one
+        for one in covering
+        if not any(
+            other is not one and one.begin < other.begin and other.finish <= one.finish
+            for other in covering
+        )
     )

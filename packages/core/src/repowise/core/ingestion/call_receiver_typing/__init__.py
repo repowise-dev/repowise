@@ -23,6 +23,7 @@ from ..languages.receiver_types import (
     RECEIVER_TYPE_LANGUAGES,
     STRING_LITERAL_TYPE,
     CallAssignment,
+    CSharpLambda,
     DartCallback,
     Declaration,
     Destructuring,
@@ -84,7 +85,12 @@ from ._shared import (  # noqa: F401
     _is_module_level_function,
     _store_capped,
 )
-from .callbacks import CallbackParameterTypes, _TypedCallback
+from .callbacks import (
+    CallbackParameterTypes,
+    CSharpLambdaParameterTypes,
+    _TypedCallback,
+    _TypedLambda,
+)
 from .cpp import CppFieldOwners, _CppFacts
 from .csharp import CSharpTypeVisibility
 from .framework import FrameworkReceiverTypes
@@ -422,6 +428,7 @@ class ReceiverTypingMixin(
     RustReturnTypes,
     RangeVariableTypes,
     CallbackParameterTypes,
+    CSharpLambdaParameterTypes,
     FrameworkReceiverTypes,
     CppFieldOwners,
 ):
@@ -450,6 +457,9 @@ class ReceiverTypingMixin(
         # Dart callbacks per file, and per body once typed from their receivers.
         self._callback_scans: dict[str, tuple[DartCallback, ...]] = {}
         self._callback_types: dict[tuple[str, str], tuple[_TypedCallback, ...]] = {}
+        # C# lambda arguments per file, and per body once typed from their callees.
+        self._csharp_lambda_scans: dict[str, tuple[CSharpLambda, ...]] = {}
+        self._csharp_lambda_types: dict[tuple[str, str], tuple[_TypedLambda, ...]] = {}
         # {file: {class_id: {field: container spelling}}}
         self._container_fields: dict[str, dict[str, dict[str, str | None]]] = {}
         self._module_types: dict[str, dict[str, str | None]] = {}
@@ -907,9 +917,11 @@ class ReceiverTypingMixin(
         """The receiver's declared type, the scope that declared it, and the file to read it in.
 
         A Dart closure parameter answers first, from the ``Iterable`` call that
-        hands it the literal, but only on a *line* inside that literal: it is
-        no local of the body at large. One whose type is unread still hides
-        the locals and fields it shadows.
+        hands it the literal, and so does a C# lambda parameter, from the
+        delegate parameter of the call that takes the literal — each only on
+        a *line* inside that literal: it is no local of the body at large.
+        One whose type is unread still hides the locals and fields it
+        shadows.
 
         A local shadows a field, so the body answers first and its answer
         stands — including when that answer is "declared twice, no usable
@@ -929,6 +941,12 @@ class ReceiverTypingMixin(
             )
             if bound:
                 return closure_type, "body", file_path
+        if line is not None and language == "csharp":
+            bound, lambda_type = self._csharp_lambda_parameter(
+                file_path, caller_id, receiver_name, line
+            )
+            if bound:
+                return lambda_type, "body", file_path
         caller_id, body_types = self._typing_scope(file_path, caller_id, language, receiver_name)
         # A builtin type answers only when nothing else does, so a local
         # ``String data`` leaves ``this.data.m()``, which reaches here as
