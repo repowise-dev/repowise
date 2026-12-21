@@ -2578,7 +2578,10 @@
     },
     "body": {
       "exploreTitle": "探索代码库",
-      "exploreMore": "更多："
+      "exploreMore": "更多：",
+      "hotspotsTitle": "风险集中之处",
+      "hotspotsDescription": "按以往的缺陷修复和改动频率排序，数据来自完整的 git 历史，而不仅是代码本身。",
+      "hotspotsAll": "全部 {count, number} 个热点"
     },
     "changeLine": {
       "files": "个文件",
@@ -2645,8 +2648,8 @@
     "attention": {
       "title": "需要关注",
       "description": "按工作领域分组，每组先列出最严重的一项。",
-      "inventoryTitle": "全部发现",
-      "inventoryDescription": "各检测器按领域统计的未解决数量。真正值得做的是上面的行动项。",
+      "inventoryTitle": "按领域列出的全部发现",
+      "inventoryDescription": "各检测器按领域统计的未解决数量。“下一步”挑出值得做的部分，代码健康度页面对健康修复进行排序。",
       "scopeAreas": "{count, number} 个领域",
       "scopeOpen": "{count, number} 项未解决",
       "empty": "目前没有需要关注的事项。",
@@ -2671,15 +2674,16 @@
       "refactoringUnit": "条待处理的重构机会",
       "decisionsUnit": "条待审阅",
       "ownershipUnit": "个单一作者文件",
-      "ownershipDetail": "只有一位作者，没有第二个人熟悉"
+      "ownershipDetail": "只有一位作者，没有第二个人熟悉",
+      "fixFirstLink": "查看排序后的健康修复"
     },
     "next": {
       "title": "下一步",
       "titleCount": "下一步：完整列表 · {count, number}{setup, plural, =0 {} other { · # 个设置步骤}}",
       "timeFrame": "时间范围",
-      "week": "一周",
+      "week": "7 天",
       "weekHint": "截至最后一次索引提交的 7 天提交带来了哪些变化",
-      "quarter": "一季度",
+      "quarter": "90 天",
       "quarterHint": "截至最后一次索引提交的 90 天里值得规划的事项",
       "tier": {
         "act_now": "立即处理",
@@ -2740,27 +2744,27 @@
       "label": "代码库现状",
       "health": "代码健康度",
       "healthUnit": "/ 10",
-      "healthEmpty": "首次健康分析完成后显示评分。",
-      "proofLift": "预测缺陷：基线 {pct}% 的 {lift} 倍",
-      "proofHits": "得分最低的 {k, number} 个文件中有 {hits, number} 个后来需要修复缺陷",
-      "healthReport": "完整健康报告",
-      "openReport": "打开报告",
-      "hotspots": "热点",
+      "healthEmpty": "尚未计算健康度。",
+      "proofLift": "历史数据中，得分最低的文件需要修复缺陷的频率是 {pct}% 基线的 {lift} 倍",
+      "proofHits": "历史数据中，得分最低的 {k, number} 个文件中有 {hits, number} 个需要修复缺陷",
+      "healthReport": "查看代码健康度",
+      "openReport": "查看仓库报告",
+      "hotspots": "热点健康度",
       "hotspotsCaption": "改动和修复最多的 {count, number} 个文件的平均分",
-      "security": "安全",
+      "security": "安全问题",
       "securityCaption": "{high, plural, =0 {位于你的代码中（不含测试）· 无高危} other {位于你的代码中（不含测试）· # 个高危}}",
-      "tests": "测试",
-      "testsCaption": "的代码行被覆盖",
+      "tests": "行覆盖率",
+      "testsCaption": "来自最新的覆盖率报告",
       "testsNone": "尚无覆盖率报告",
-      "ownership": "归属",
-      "ownershipCaption": "（共 {total, number} 个文件）只有一位作者",
-      "docs": "文档",
-      "docsCaption": "页",
-      "docsIndexOnly": "页，全部由索引生成",
-      "docsProse": "页，其中 {prose, number} 页有模型撰写的内容",
-      "addCoverage": "添加一份",
-      "writeRest": "撰写其余页面",
-      "writeDocs": "用模型撰写"
+      "ownership": "单一作者文件",
+      "ownershipCaption": "共 {total, number} 个文件",
+      "docs": "文档页",
+      "docsCaption": "在 wiki 中",
+      "docsIndexOnly": "全部由索引生成",
+      "docsProse": "其中 {prose, number} 页有模型撰写的内容",
+      "addCoverage": "添加覆盖率报告",
+      "writeRest": "生成其余文档",
+      "writeDocs": "用模型生成文档"
     },
     "week": {
       "label": "最近 7 天",
@@ -2856,6 +2860,15 @@
       "healthMove": "健康度 {score}（本周 {delta}）",
       "healthScoringChanged": "健康度 {score}（本周评分方式有变化）",
       "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。"
+    },
+    "currentChange": {
+      "uncommitted": "{files, number} 个未提交的文件",
+      "uncommittedUnknown": "未提交的更改",
+      "workingTree": "工作区",
+      "currentBranch": "当前分支",
+      "files": "{count, number} 个文件",
+      "review": "审查更改",
+      "reviewLabel": "审查更改：{name}"
     }
   },
   "risk": {

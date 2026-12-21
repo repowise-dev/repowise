@@ -3,54 +3,70 @@ import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 
 /**
- * Skeleton mirroring the Overview layout — identity header, change line,
- * health lede beside its reads column, ask box, explore cards, then sections.
+ * Skeleton in the Overview's reading order: identity header, the current
+ * change row, the snapshot (score beside its figures), "Do next" with its
+ * time frames and three rows, then the briefing and the ask box.
  *
  * Shapes and widths track the real page deliberately: a skeleton that does not
  * match causes a visible reflow the moment content lands, which reads as
- * slower than showing nothing. (The owl stays reserved for brand moments.)
+ * slower than showing nothing. The current-change row keeps its place so the
+ * snapshot does not jump when it arrives. (The owl stays reserved for brand
+ * moments.)
  */
 export default async function OverviewLoading() {
   const t = await getTranslations("loading");
   return (
     <SkeletonRegion label={t("overview")}>
-    <PageFrame>
-      {/* Identity header: mark, title, description, meta row */}
-      <div className="flex gap-4">
-        <Skeleton className="h-10 w-10 rounded-xl" />
-        <div className="flex-1 space-y-2">
-          <Skeleton className="h-7 w-56" />
-          <Skeleton className="h-4 w-96 max-w-full" />
-          <Skeleton className="h-3 w-72 max-w-full" />
+      <PageFrame>
+        {/* Identity header: mark, name, meta row, sync */}
+        <div className="flex gap-4">
+          <Skeleton className="hidden h-10 w-10 rounded-xl sm:block" />
+          <div className="flex-1 space-y-2.5">
+            <Skeleton className="h-7 w-48" />
+            <Skeleton className="h-3 w-[32rem] max-w-full" />
+          </div>
+          <Skeleton className="h-8 w-20" />
         </div>
-        <Skeleton className="h-8 w-24" />
-      </div>
 
-      <Skeleton className="h-10 w-full" />
+        {/* Current change */}
+        <Skeleton className="h-10 w-full rounded-lg" />
 
-      {/* Health lede beside the reads column */}
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-12">
+        {/* Snapshot: the score beside its figures */}
+        <div className="grid grid-cols-1 gap-8 border-t border-[var(--color-border-default)] pt-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12">
+          <div className="space-y-2.5">
+            <Skeleton className="h-3 w-24" />
+            <Skeleton className="h-12 w-32" />
+            <Skeleton className="h-3 w-16" />
+            <Skeleton className="h-3 w-full max-w-[40ch]" />
+          </div>
+          <div className="grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="space-y-2 border-t border-[var(--color-border-default)] pt-3">
+                <Skeleton className="h-2.5 w-20" />
+                <Skeleton className="h-5 w-14" />
+                <Skeleton className="h-3 w-full" />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Do next: title, sentence, time frames, three rows */}
         <div className="space-y-3">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="h-12 w-40" />
-          <Skeleton className="h-4 w-full max-w-[54ch]" />
-          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-5 w-24" />
+          <Skeleton className="h-3 w-80 max-w-full" />
+          <Skeleton className="h-7 w-48" />
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-14 w-full" />
+          ))}
         </div>
-        <div className="space-y-4">
-          <Skeleton className="h-16" />
+
+        {/* Since you looked, then the ask box */}
+        <div className="space-y-3">
+          <Skeleton className="h-5 w-32" />
+          <Skeleton className="h-16 w-full" />
         </div>
-      </div>
-
-      {/* Ask box, then the explore cards */}
-      <Skeleton className="h-10 w-full" />
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <Skeleton key={i} className="h-24" />
-        ))}
-      </div>
-
-      <Skeleton className="h-12" />
-    </PageFrame>
+        <Skeleton className="h-10 w-full" />
+      </PageFrame>
     </SkeletonRegion>
   );
 }

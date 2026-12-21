@@ -35,6 +35,9 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
   return {
     exploreTitle: t("body.exploreTitle"),
     exploreMore: t("body.exploreMore"),
+    hotspotsTitle: t("body.hotspotsTitle"),
+    hotspotsDescription: t("body.hotspotsDescription"),
+    hotspotsAll: (count) => t("body.hotspotsAll", { count }),
     snapshot: {
       label: t("snapshot.label"),
       health: t("snapshot.health"),
@@ -138,6 +141,7 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       description: t("attention.description"),
       inventoryTitle: t("attention.inventoryTitle"),
       inventoryDescription: t("attention.inventoryDescription"),
+      fixFirstLink: t("attention.fixFirstLink"),
       scopeAreas: (count) => t("attention.scopeAreas", { count }),
       scopeOpen: (count) => t("attention.scopeOpen", { count }),
       areas: {

@@ -135,7 +135,7 @@ describe("OverviewBody", () => {
     expect(screen.getByRole("link", { name: /Decisions/ })).toHaveAttribute("href", "/r/decisions");
   });
 
-  it("orders the snapshot, the week, the setup step, ask, Do next, wins, publish, the inventory, then Explore", () => {
+  it("orders the current change, the setup step, the snapshot, Do next, wins, the week, ask, the inventory, Explore, then optional setup", () => {
     const { container } = render(
       <OverviewBody
         summary={{
@@ -147,25 +147,27 @@ describe("OverviewBody", () => {
         now={NOW}
         slots={{
           startHere: <p>START HERE</p>,
+          currentChange: <p>CURRENT CHANGE</p>,
           ask: <p>ASK</p>,
           actions: <p>DO NEXT</p>,
           wins: <p>WINS</p>,
           nextStep: <p>NEXT STEP</p>,
-          beforeExplore: <p>PUBLISH</p>,
+          trailing: <p>PUBLISH</p>,
         }}
       />,
     );
     const text = container.textContent ?? "";
     const order = [
-      "Code health",
-      "Last 7 days",
+      "CURRENT CHANGE",
       "NEXT STEP",
-      "ASK",
+      "Code health",
       "DO NEXT",
       "WINS",
-      "PUBLISH",
-      "Everything we found",
+      "Last 7 days",
+      "ASK",
+      "All findings by area",
       "Explore this codebase",
+      "PUBLISH",
     ].map((s) => text.indexOf(s));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -193,19 +195,35 @@ describe("OverviewBody", () => {
     const s = within(screen.getByRole("region", { name: "Where the codebase stands" }));
     expect(s.getByText("8.0")).toBeInTheDocument();
     expect(s.getByText("Good")).toBeInTheDocument();
-    expect(s.getByText("Predicts bugs: 3.2× the 17% baseline")).toBeInTheDocument();
-    expect(s.getByRole("link", { name: /Full health report/ })).toHaveAttribute("href", "/r/code-health");
-    expect(s.getByRole("link", { name: /Open report/ })).toHaveAttribute("href", "/r/report");
-    expect(s.getByRole("link", { name: /^Hotspots/ })).toHaveTextContent("6.6");
-    expect(s.getByRole("link", { name: /^Security/ })).toHaveAttribute("href", "/r/security");
-    expect(s.getByText("in your code, not tests · 1 high")).toBeInTheDocument();
-    expect(s.getByRole("link", { name: /^Tests/ })).toHaveTextContent("81.3%");
-    expect(s.getByText("of 6,328 files have a single author")).toBeInTheDocument();
-    expect(s.getByText("pages, 200 with model-written prose")).toBeInTheDocument();
+    expect(
+      s.getByText("In past history, the lowest-scoring files needed bug fixes 3.2× as often as the 17% baseline"),
+    ).toBeInTheDocument();
+    // Two doors with named destinations, not two "report" links.
+    expect(s.getByRole("link", { name: /Explore code health/ })).toHaveAttribute("href", "/r/code-health");
+    expect(s.getByRole("link", { name: /View repository report/ })).toHaveAttribute("href", "/r/report");
+    // Units in the labels, and each whole figure (caption included) is the link.
+    expect(s.getByRole("link", { name: /^Hotspot health/ })).toHaveTextContent("6.6/ 10");
+    expect(s.getByRole("link", { name: /^Security findings/ })).toHaveAttribute("href", "/r/security");
+    expect(s.getByRole("link", { name: /^Security findings/ })).toHaveTextContent("in your code, not tests · 1 high");
+    expect(s.getByRole("link", { name: /^Line coverage/ })).toHaveTextContent("81.3%");
+    expect(s.getByRole("link", { name: /^Single-author files/ })).toHaveTextContent("of 6,328 files");
+    expect(s.getByRole("link", { name: /^Documentation pages/ })).toHaveTextContent("200 with model-written prose");
     // Explore keeps the doors the snapshot does not open.
     expect(screen.queryByRole("link", { name: /Code health map/ })).toBeNull();
     expect(screen.getByRole("link", { name: /^Decisions/ })).toHaveTextContent("7 in force, 1 to review");
     expect(screen.getByRole("link", { name: /^Refactoring/ })).toHaveTextContent("9 open opportunities");
+    // The sidebar already lists every page, so Explore keeps no line of further doors.
+    expect(screen.queryByText("Also")).toBeNull();
+  });
+
+  it("keeps an Explore door when the snapshot figure that would open it is absent", () => {
+    const noOwnership = {
+      ...summary(),
+      explore: { decisions: null, refactoring: null, ownership: null, security: null, coverage: null },
+    } as unknown as OverviewSummaryResponse;
+    render(<OverviewBody summary={noOwnership} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.queryByRole("link", { name: /^Single-author files/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Ownership/ })).toHaveAttribute("href", "/r/owners");
   });
 
   it("puts optional steps on the figure they would fill, as a quiet link", () => {
@@ -236,10 +254,13 @@ describe("OverviewBody", () => {
       stats: { ...summary().stats, doc_prose_page_count: 0 },
     } as unknown as OverviewSummaryResponse;
     render(<OverviewBody summary={keyless} routes={{ base: "/r" }} now={NOW} />);
-    expect(screen.getByText("pages, all built from the index")).toBeInTheDocument();
-    expect(screen.queryByText(/Predicts bugs/)).toBeNull();
-    // A server without the explore counts cannot say whether a report exists.
-    expect(screen.queryByRole("link", { name: /^Tests/ })).toBeNull();
+    expect(screen.getByText("all built from the index")).toBeInTheDocument();
+    expect(screen.queryByText(/In past history/)).toBeNull();
+    // A server without the explore counts cannot say whether a report exists,
+    // so the snapshot has no coverage figure and Explore keeps the Tests door.
+    const snapshot = within(screen.getByRole("region", { name: "Where the codebase stands" }));
+    expect(snapshot.queryByRole("link", { name: /^Line coverage/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveAttribute("href", "/r/tests");
   });
 });
 

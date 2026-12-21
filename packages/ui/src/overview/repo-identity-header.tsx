@@ -19,7 +19,8 @@ export function indexFreshness(repo: Pick<OverviewRepoMeta, "index_behind">): In
 export interface RepoIdentityMeta {
   /** Short label, e.g. "main", "ab13c4e", "419.6K lines". */
   label: string;
-  /** Renders an accent dot before the label — used for the primary language. */
+  /** Renders a neutral dot before the label, for the primary language. Neutral
+   *  ink: interaction colour is not spent on metadata. */
   dot?: boolean;
   /** Native tooltip, e.g. the absolute timestamp behind "synced 1 day ago". */
   title?: string;
@@ -108,7 +109,7 @@ export function RepoIdentityHeader({
                     {m.dot && (
                       <span
                         aria-hidden
-                        className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--color-accent-fill)]"
+                        className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--color-text-tertiary)]"
                       />
                     )}
                     {m.label}

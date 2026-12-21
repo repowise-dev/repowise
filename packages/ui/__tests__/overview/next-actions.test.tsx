@@ -79,7 +79,7 @@ describe("NextActions", () => {
     render(<NextActions data={response([], [action()])} hrefFor={() => "/x"} />);
     const row = screen.getByRole("listitem", { name: /Open Raise test coverage/ });
     expect(within(row).getByText("src/a.py").tagName).toBe("CODE");
-    expect(screen.getByRole("radio", { name: /^Quarter/ })).toHaveAttribute(
+    expect(screen.getByRole("radio", { name: /^90 days/ })).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -91,7 +91,7 @@ describe("NextActions", () => {
     const now = action({ id: "act_now", tier: "act_now", severity: "critical", horizons: ["week"], title: "Clean up `b.ts`" });
     render(<NextActions data={response([now], [action()])} hrefFor={() => null} />);
     expect(screen.getByText("Now")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: /^Quarter/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
     expect(screen.getByText("Worth planning")).toBeInTheDocument();
     expect(screen.queryByText("Now")).not.toBeInTheDocument();
   });
@@ -121,7 +121,7 @@ describe("NextActions", () => {
     const { rerender } = render(
       <NextActions data={before} hrefFor={() => null} onSetState={onSetState} />,
     );
-    const chip = () => screen.getByRole("radio", { name: /^Quarter/ });
+    const chip = () => screen.getByRole("radio", { name: /^90 days/ });
     expect(chip()).toHaveTextContent("1");
     fireEvent.click(screen.getByRole("button", { name: /More for Raise test coverage/ }));
     fireEvent.click(await screen.findByText("Dismiss"));
@@ -136,7 +136,7 @@ describe("NextActions", () => {
     expect(screen.queryByText(/none of them produced work/)).toBeNull();
     expect(chip()).toHaveTextContent("0");
     // The other time frame held nothing to answer, so it reads as empty.
-    fireEvent.click(screen.getByRole("radio", { name: /^Week/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^7 days/ }));
     expect(screen.getByText(/none of them produced work/)).toBeInTheDocument();
   });
 
@@ -206,7 +206,7 @@ describe("NextActions", () => {
         id="do-next"
       />,
     );
-    expect(screen.getByRole("radio", { name: /^Quarter/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: /^90 days/ })).toHaveAttribute("aria-checked", "true");
     expect(screen.getAllByRole("listitem")).toHaveLength(4);
     expect(container.querySelector("section#do-next")).not.toBeNull();
     // Landing on the anchor puts focus on the heading's toggle.
@@ -224,7 +224,7 @@ describe("NextActions", () => {
     // The heading holds the toggle, never sits inside a <summary>.
     const heading = screen.getByRole("heading", { level: 2, name: "Do next" });
     expect(within(heading).getByRole("button", { name: "Do next" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("radio", { name: /^Quarter/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /^90 days/ })).toBeInTheDocument();
     expect(screen.queryByText(/suggested/)).toBeNull();
   });
 
@@ -240,11 +240,11 @@ describe("NextActions", () => {
     // The count is the default time frame's, the same one its chip shows.
     const toggle = screen.getByRole("button", { name: "Do next · 1" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("radio", { name: /^Quarter/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^90 days/ })).toBeNull();
 
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("radio", { name: /^Quarter/ }));
-    expect(screen.getByRole("radio", { name: /^Quarter/ })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
+    expect(screen.getByRole("radio", { name: /^90 days/ })).toHaveAttribute("aria-checked", "true");
     // The title follows the time frame, and the section the user opened stays open.
     expect(screen.getByRole("button", { name: "Do next · 2" })).toHaveAttribute("aria-expanded", "true");
   });
@@ -307,7 +307,7 @@ describe("the status sentence", () => {
     };
     render(<NextActions data={data} hrefFor={() => null} />);
     expect(screen.getByText("Core wording, quarter.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: /^Week/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^7 days/ }));
     expect(screen.getByText("Core wording, week.")).toBeInTheDocument();
   });
 
@@ -317,7 +317,7 @@ describe("the status sentence", () => {
     expect(
       screen.getByText("1 thing worth doing in the week to Sep 28, the last indexed commit, 1 of them now."),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: /^Quarter/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
     expect(screen.getByText("1 thing worth doing this quarter.")).toBeInTheDocument();
   });
 
@@ -347,12 +347,12 @@ describe("the status sentence", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Do next · 1 · 2 setup steps" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Do next · 1 · 2 setup steps" }));
-    expect(within(container).getByRole("radio", { name: /^Week/ })).toHaveTextContent("1 + 2");
+    expect(within(container).getByRole("radio", { name: /^7 days/ })).toHaveTextContent("1 + 2");
   });
 
   it("points to the other time frame when the open one is clear and no summary is sent", () => {
     render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
-    fireEvent.click(screen.getByRole("radio", { name: /^Week/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^7 days/ }));
     expect(
       screen.getByText(
         "Nothing needs you in the week to Sep 28, the last indexed commit. 1 thing is worth planning this quarter.",

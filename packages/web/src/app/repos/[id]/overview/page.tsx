@@ -252,20 +252,18 @@ export default async function OverviewPage({ params, searchParams }: Props) {
             />
           </>
         ),
-        // The ask box sits above the work list, with the "Your change" line after it.
-        ask: (
-          <>
-            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />
-            <ReviewNudgeHost repoId={id} />
-          </>
-        ),
+        // The change in progress leads, right under the identity.
+        currentChange: <ReviewNudgeHost repoId={id} />,
+        // Asking comes after "Do next" and the briefing, once the reader has met something to ask about.
+        ask: <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />,
         // A returning reader gets what changed since their last visit in
         // place of the seven-day line; a first visit keeps the line too.
         change: (weekLine, weekData) => <SinceYouLooked repoId={id} weekLine={weekLine} week={weekData} />,
         nextStep: (
           <NextStepHost repoId={id} />
         ),
-        beforeExplore: <PublishOverviewSection repoId={id} />,
+        // Optional, so last: outside the working sequence.
+        trailing: <PublishOverviewSection repoId={id} />,
         // A server that predates actions returns 404; the page then keeps the
         // attention areas in their old place rather than showing an empty list.
         actions:

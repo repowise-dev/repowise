@@ -42,6 +42,20 @@ describe("ReviewNudge", () => {
     render(<ReviewNudge data={branch("feat/x")} href={(c) => `/review?change=${c}`} />);
     expect(screen.getByRole("link", { name: "Review feat/x" })).toBeInTheDocument();
     expect(screen.getByText("· 2 files")).toBeInTheDocument();
+    expect(screen.getByText("· Current branch")).toBeInTheDocument();
+  });
+
+  it("leads uncommitted work with its file count, as the working tree, never as someone's change", () => {
+    const tree: ChangeCandidatesResponse = {
+      working_tree_supported: true,
+      default_id: "working-tree",
+      changes: [{ ...branch("x").changes[0]!, id: "working-tree", kind: "working_tree", label: "Working tree", files_changed: 5 }],
+    };
+    render(<ReviewNudge data={tree} href={(c) => `/review?change=${c}`} />);
+    expect(screen.getByText("5 uncommitted files")).toBeInTheDocument();
+    expect(screen.getByText("· Working tree")).toBeInTheDocument();
+    expect(screen.queryByText(/Your change/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Review 5 uncommitted files" })).toHaveAttribute("href", "/review?change=wip");
   });
 
   it("renders nothing with no change in progress", () => {

@@ -6,20 +6,31 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PageTransition } from "./page-transition";
 
 const navigation = vi.hoisted(() => ({ pathname: "/repos/r1/chat" }));
+const motionPref = vi.hoisted(() => ({ reduced: false }));
+const lastMotion = vi.hoisted(() => ({ props: {} as Record<string, unknown> }));
 
 vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname }));
 vi.mock("framer-motion", () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useReducedMotion: () => motionPref.reduced,
   motion: {
-    div: ({ children, initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props }: React.HTMLAttributes<HTMLDivElement> & { initial?: unknown; animate?: unknown; exit?: unknown; transition?: unknown }) => (
-      <div data-testid="transition" {...props}>{children}</div>
-    ),
+    div: ({ children, initial, animate: _animate, exit, transition, ...props }: React.HTMLAttributes<HTMLDivElement> & { initial?: unknown; animate?: unknown; exit?: unknown; transition?: unknown }) => {
+      lastMotion.props = { initial, exit, transition };
+      return <div data-testid="transition" {...props}>{children}</div>;
+    },
   },
 }));
 
 afterEach(cleanup);
 
 describe("PageTransition", () => {
+  it("moves nothing when the reader asks for reduced motion", () => {
+    motionPref.reduced = true;
+    render(<PageTransition>Page</PageTransition>);
+    expect(lastMotion.props).toEqual({ initial: false, exit: { opacity: 1 }, transition: { duration: 0 } });
+    motionPref.reduced = false;
+  });
+
   it("locks the chat workspace to the available viewport", () => {
     render(<PageTransition>Chat</PageTransition>);
     expect(screen.getByTestId("transition").className).toContain("min-h-0");
