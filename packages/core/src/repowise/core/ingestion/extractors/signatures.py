@@ -19,9 +19,9 @@ def build_signature(
     """Build a human-readable signature string."""
 
     # Helper: try multiple field names for "return type", fall back gracefully.
-    def _ret(fields: tuple[str, ...]) -> str:
+    def _ret(fields: tuple[str, ...], node: Node | None = None) -> str:
         for f in fields:
-            n = def_node.child_by_field_name(f)
+            n = (node or def_node).child_by_field_name(f)
             if n is not None:
                 text = node_text(n, src)
                 # TypeScript/JavaScript's return_type is a type_annotation
@@ -151,14 +151,18 @@ def build_signature(
         if len(first_line) > 160:
             first_line = first_line[:157] + "..."
         return first_line
-    if node_type in ("lexical_declaration", "assignment_expression"):
-        # Arrow function assigned to const/let, or a function assigned to a
-        # property (``obj.f = (a) => ...``).
+    if node_type in ("lexical_declaration", "assignment_expression", "public_field_definition"):
+        # Arrow function assigned to const/let, a function assigned to a
+        # property (``obj.f = (a) => ...``), or a TS class field holding one.
         # params_text is either "(a, b)" (formal_parameters) or a bare
         # identifier "x" (unparenthesized single-param arrow: x => ...).
+        from ..parser_helpers import _bound_function_value  # parser_helpers imports this package
+
         if params_text and not params_text.startswith("("):
-            return f"{name}({params_text})"
-        return f"{name}{params_text}"
+            params_text = f"({params_text})"
+        # The return type is on the function value, not on the binding.
+        value = _bound_function_value(def_node, name, src)
+        return f"{name}{params_text}{_ret(('return_type',), value) if value else ''}"
     # Fallback
     return f"{name}{params_text}"
 

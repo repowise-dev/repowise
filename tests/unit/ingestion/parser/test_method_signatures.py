@@ -76,3 +76,35 @@ def test_kotlin_extension_signature_keeps_its_receiver(
         if symbol.name == name and symbol.written_receiver == receiver
     )
     assert function.signature == expected
+
+
+_TS_BOUND_FUNCTIONS = b"""export const load = async (id: number): Promise<User> => fetchUser(id);
+const label = (u: User): string => u.name;
+const echo = x => x;
+const untyped = (a: number) => a;
+api.save = (id: string): Promise<boolean> => db.save(id);
+class Store {
+  static create = (n: number): Store => new Store();
+  handler = x => x;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("load", "load(id: number) -> Promise<User>"),
+        ("label", "label(u: User) -> string"),
+        ("echo", "echo(x)"),
+        ("untyped", "untyped(a: number)"),
+        ("save", "save(id: string) -> Promise<boolean>"),
+        ("create", "create(n: number) -> Store"),
+        ("handler", "handler(x)"),
+    ],
+)
+def test_ts_bound_function_signature_keeps_its_return_type(
+    parser: ASTParser, name: str, expected: str
+) -> None:
+    result = parser.parse_file(_make_file_info("store.ts", "typescript"), _TS_BOUND_FUNCTIONS)
+    function = next(symbol for symbol in result.symbols if symbol.name == name)
+    assert function.signature == expected
