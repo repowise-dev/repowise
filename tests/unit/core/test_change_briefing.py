@@ -182,12 +182,15 @@ def test_a_measured_topic_under_a_heading_inside_a_section_is_dropped(heading):
     reply = (
         "## What is different now\n\n### Search\n- finds sections [pr-7]\n\n"
         f"{heading}\n- nothing breaks [pr-7]\n\n### Access\n- tokens checked\n\n"
+        "### Circuit breakers and breakpoints\n- retries back off\n\n"
         "## The short version\n- x"
     )
     held = br.hold_prose(reply, {"pr-7"}, [_REMOVED])
     assert "nothing breaks" not in held and heading not in held
     # Theme subheadings and what follows the dropped block stay.
     assert "### Search\n- finds sections [pr-7]" in held and "### Access\n- tokens checked" in held
+    # A theme whose words only contain "break" is no break section.
+    assert "### Circuit breakers and breakpoints\n- retries back off" in held
 
 
 def test_the_prose_key_moves_with_what_its_measured_sections_say():

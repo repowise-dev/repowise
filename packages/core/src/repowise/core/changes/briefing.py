@@ -918,7 +918,10 @@ def hold_prose(
 #: A heading inside a kept section: a theme (``### Search``) stays, a new
 #: top-level one (``# ...``) or one on what the facts write does not.
 _SUBHEADING = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
-_MEASURED_TOPIC = re.compile(r"break|compatib|shape of", re.IGNORECASE)
+# Whole words: "### Circuit breakers" or "### Breakpoints" is a theme, not a break.
+_MEASURED_TOPIC = re.compile(
+    r"\b(break|breaks|breaking|compatib\w*|incompatib\w*)\b|\bshape of the code\b", re.IGNORECASE
+)
 
 
 def _without_measured_topics(section: str) -> str:
