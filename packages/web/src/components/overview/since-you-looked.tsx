@@ -215,6 +215,10 @@ export function BriefingPanel({
       }
       action={controls}
     >
+      {/* Announced to assistive technology while a window or depth loads. */}
+      <span role="status" className="sr-only">
+        {stale ? t("loading") : ""}
+      </span>
       {shown ? (
         <div aria-busy={stale || undefined} inert={stale || undefined} className={stale ? "opacity-50" : undefined}>
           <BriefingBody repoId={repoId} briefing={shown} marker={marker} depth={shownDepth} stalled={stalled && !stale} />
@@ -270,9 +274,14 @@ function healthText(week: WeekChange | undefined, b: Briefing, t: T): string {
   if (!week || !h) return "";
   const score = formatScore(h.now);
   if (week.scoringChanged) return t("healthScoringChanged", { score });
-  if (b.window.kind !== "7d") return t("healthScore", { score });
+  // The move is the seven days to today; the briefing's seven days end at the
+  // newest change. On a quiet repository those differ: the score alone then.
+  const ends = b.window.until ? Math.abs(Date.parse(b.window.until) - week.until.getTime()) : Infinity;
+  if (b.window.kind !== "7d" || !(ends <= DAY_MS)) return t("healthScore", { score });
   return h.delta == null ? t("healthSteady", { score }) : t("healthMove", { score, delta: signedDelta(h.delta) });
 }
+
+const DAY_MS = 86_400_000;
 
 /** "+0.2" or "−0.1", with a true minus sign. */
 function signedDelta(delta: number): string {
@@ -310,18 +319,9 @@ function breaksText(b: Briefing, t: T): string {
   return apiCoverage(b)?.complete ? t("summaryNoBreaks") : t("summaryNoneFound");
 }
 
-/** A cited change as the reader's forge writes it: the stored ref, else null (shown unlinked). */
+/** A cited change as the reader's forge writes it: the server's stored ref, or null (then not shown). */
 function refFor(b: Briefing, id: string): string | null {
-  const refs = (b as Briefing & Facts).refs;
-  // Older servers send no map: read the id the way the forge would, so `pr-12` never shows.
-  if (!refs) return citationFallback(id);
-  return refs[id] ?? null;
-}
-
-/** `#12` for a pull request id, a short sha otherwise. Only for servers that send no `refs`. */
-export function citationFallback(id: string): string {
-  const pr = /^pr-(\d+)$/.exec(id);
-  return pr ? `#${pr[1]}` : shortChangeId(id);
+  return (b as Briefing & Facts).refs?.[id] ?? null;
 }
 
 const REF_CLASS =
@@ -570,6 +570,8 @@ function Written({
   const open = param || null;
   // The control that opened the sheet, so closing it puts focus back there.
   const opener = useRef<HTMLElement | null>(null);
+  // Where focus goes on close when the sheet was opened by a link, not a control here.
+  const readMore = useRef<HTMLButtonElement | null>(null);
   const openAt = (slug: string) => (e: MouseEvent<HTMLElement>) => {
     opener.current = e.currentTarget;
     void setOpen(slug);
@@ -615,6 +617,7 @@ function Written({
         </ul>
       )}
       <button
+        ref={readMore}
         type="button"
         onClick={openAt(TOP)}
         aria-haspopup="dialog"
@@ -628,6 +631,7 @@ function Written({
         onClose={() => void setOpen(null)}
         onSection={(slug) => void setOpen(slug)}
         opener={opener}
+        fallbackFocus={readMore}
         repoId={repoId}
         briefing={briefing}
         sections={sections}
@@ -664,11 +668,13 @@ function BriefingSheet({
   depth,
   renderLink,
   opener,
+  fallbackFocus,
 }: {
   open: string | null;
   onClose: () => void;
   onSection: (slug: string) => void;
   opener: RefObject<HTMLElement | null>;
+  fallbackFocus: RefObject<HTMLElement | null>;
   repoId: string;
   briefing: Briefing;
   sections: BriefingSection[];
@@ -700,10 +706,11 @@ function BriefingSheet({
         aria-describedby={undefined}
         className="w-full max-w-full sm:w-[40rem]"
         onCloseAutoFocus={(e) => {
-          // Opened from a row: back to that row. Opened from a link: the page's default.
-          if (opener.current?.isConnected) {
+          // Opened from a row: back to that row. Opened from a link: the "read the full briefing" control.
+          const target = opener.current?.isConnected ? opener.current : fallbackFocus.current;
+          if (target?.isConnected) {
             e.preventDefault();
-            opener.current.focus();
+            target.focus();
           }
         }}
       >
@@ -958,6 +965,16 @@ export function ThemeChanges({ repoId, theme }: { repoId: string; theme: Briefin
   );
 }
 
+/**
+ * A row's certainty: the server's, else the contract's rule for rows stored
+ * before it was written (a removal or a breaking signature is measured; any
+ * other signature change is not confirmed).
+ */
+function certaintyOf(row: BreakRow & { effect?: string | null }): "measured" | "uncertain" {
+  if (row.certainty) return row.certainty;
+  return row.change === "removed" || row.effect === "breaking" ? "measured" : "uncertain";
+}
+
 /** `Class.method` for a row: the server's `qualified`, else the local part of its `symbol_id`, else the bare name. */
 export function qualifiedName(row: BreakRow): string {
   if (row.qualified) return row.qualified;
@@ -983,7 +1000,7 @@ export function BreakList({
   briefing?: Briefing;
 }) {
   const t = useTranslations("overview.since");
-  const rows = raw as readonly BreakRow[];
+  const rows = (raw as readonly BreakRow[]).map((row) => ({ ...row, certainty: certaintyOf(row) }));
   if (rows.length === 0) {
     // A capped list can hold no rows while the total says there are some: never call that "nothing".
     if (total > 0) return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("breakCount", { count: total })}</p>;
@@ -995,7 +1012,7 @@ export function BreakList({
     <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-[var(--color-text-secondary)]">
       {rows.map((row, i) => {
         const ref = row.change_id
-          ? (row.ref ?? (briefing ? refFor(briefing, row.change_id) : citationFallback(row.change_id)))
+          ? (row.ref ?? (briefing ? refFor(briefing, row.change_id) : null))
           : null;
         return (
           <li key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} className="min-w-0 [overflow-wrap:anywhere]">

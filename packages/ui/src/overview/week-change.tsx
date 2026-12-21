@@ -75,10 +75,11 @@ export function weekChange(
     .filter((p) => p.taken_at != null)
     .sort((a, b) => Date.parse(a.taken_at ?? "") - Date.parse(b.taken_at ?? ""))
     .at(-1);
+  // The scores compared are the live headline and the point a week back: the
+  // headline's own version when the server says it, else the newest point's.
+  const current = summary.health.analyzer_version ?? newest?.analyzer_version;
   const scoringChanged =
-    before?.analyzer_version != null &&
-    newest?.analyzer_version != null &&
-    before.analyzer_version !== newest.analyzer_version;
+    before?.analyzer_version != null && current != null && before.analyzer_version !== current;
   const scoreOnly = (now: number | null | undefined): ScoreMove | null => (now == null ? null : { now, delta: null });
   return {
     until: now,

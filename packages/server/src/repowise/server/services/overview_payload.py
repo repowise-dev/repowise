@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.health.aggregation import (
     severity_breakdown as health_severity_breakdown,
 )
+from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
@@ -314,6 +315,8 @@ async def health_block(
         # The true total, not the length of the windowed read.
         "snapshot_count": snapshot.snapshot_count,
         "history": snapshot_history(snapshot),
+        # The scoring behind the headline scores above, to compare with each history point's.
+        "analyzer_version": HEALTH_ANALYZER_VERSION,
     }
 
 

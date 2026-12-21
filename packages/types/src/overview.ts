@@ -86,6 +86,8 @@ export interface OverviewHealthHistoryPoint {
 
 export interface OverviewHealth {
   average_health: number | null;
+  /** The health analyzer version behind the headline scores; absent from an older server. */
+  analyzer_version?: number | null;
   /** Files health has no dialect for, left out of every figure. */
   unanalysed_file_count?: number;
   /** Scored files over all code files, 0-1; `null` with no code files. */

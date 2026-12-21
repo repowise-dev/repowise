@@ -112,11 +112,14 @@ describe("SinceYouLooked", () => {
 
   it("folds the week's health score into the numbers line, alone across a scoring change", async () => {
     seen({ briefing: briefing() });
-    const week = { until: new Date(), firstWeek: false, health: { now: 8.04, delta: 0.3 }, hotspots: null, findings: null, win: null, scoringChanged: false };
+    const week = { until: new Date(UNTIL), firstWeek: false, health: { now: 8.04, delta: 0.3 }, hotspots: null, findings: null, win: null, scoringChanged: false };
     const { rerender } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} week={week} />);
     expect(await screen.findByText(/^Health 8\.0 \(\+0\.3 this week\) · 12 changes/)).toBeTruthy();
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, health: { now: 8.04, delta: null }, scoringChanged: true }} />);
     expect(await screen.findByText(/^Health 8\.0 \(scoring changed this week\) · 12 changes/)).toBeTruthy();
+    // A health week that ends days after the briefing's (a quiet repository) shows the score alone.
+    rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, until: new Date(Date.parse(UNTIL) + 5 * 86_400_000) }} />);
+    expect(await screen.findByText(/^Health 8\.0 · 12 changes/)).toBeTruthy();
   });
 
   it("says plainly when nothing measured breaks", async () => {
@@ -279,6 +282,17 @@ describe("SinceYouLooked", () => {
     expect(send.getAttribute("href")).toBe(`/repos/r1/changes/pr-12#${encodeURIComponent("api:src/core/a.py::Client::send")}`);
     expect(screen.getByRole("link", { name: "Store.get" })).toBeTruthy();
     expect(screen.getAllByText("not confirmed")).toHaveLength(1);
+    // A row from before the server marked certainty: an unknown signature effect is not confirmed either.
+    cleanup();
+    seen({
+      briefing: briefing({
+        might_break: [{ change_id: "pr-14", change: "signature", effect: "unknown", path: "src/core/c.py", symbol: "put" }],
+        might_break_total: 1,
+      }),
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByRole("link", { name: "put" });
+    expect(screen.getByText("not confirmed")).toBeTruthy();
     // A signature change the comparison could not confirm is not called incompatible.
     expect(screen.getByText(/signature changed in/)).toBeTruthy();
     expect(screen.queryByText(/changed incompatibly/)).toBeNull();
@@ -409,7 +423,8 @@ describe("SinceYouLooked", () => {
     await waitFor(() => expect(mocks.hook).toHaveBeenLastCalledWith("r1", "30d", "plain", null));
     const kept = screen.getByRole("link", { name: "Files now parse twice as fast" });
     expect(kept.closest("[aria-busy='true']")).toBeTruthy();
-    expect(screen.getByText("Reading what changed…")).toBeTruthy();
+    expect(screen.getAllByText("Reading what changed…").length).toBeGreaterThan(0);
+    expect(screen.getByRole("status").textContent).toBe("Reading what changed…");
   });
 
   it("shows the seven-day line alone when the repository has no changes indexed", async () => {
