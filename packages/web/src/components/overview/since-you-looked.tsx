@@ -39,7 +39,7 @@ import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { pageHref } from "@/lib/utils/page-href";
 import { useCanAsk } from "@/components/setup/use-setup";
 import { apiAnchor, commitsViewHref } from "@/lib/changes";
-import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
+import { defaultWindow, keepSeenMarker, markerDate, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 
 type Briefing = ChangeBriefingResponse;
 type T = ReturnType<typeof useTranslations<"overview.since">>;
@@ -107,7 +107,7 @@ export function SinceYouLooked({
   // visit's marker, does the reader count as having seen it.
   useEffect(() => {
     if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
-      keepSeenMarker(repoId, briefing.window.until);
+      keepSeenMarker(repoId, briefing.window);
     }
   }, [repoId, briefing, marker]);
 
@@ -245,7 +245,7 @@ export function windowSummary(b: Briefing, marker: string | null, t: T): string 
   if (w.changes === 0) return "";
   const range =
     w.kind === "since"
-      ? t("rangeSince", { date: formatDate(marker ?? w.since) })
+      ? t("rangeSince", { date: formatDate(markerDate(marker) ?? w.since) })
       : t("rangeDays", { days: w.kind === "30d" ? 30 : 7, date: formatDate(w.until) });
   return t("summary", {
     changes: w.changes,
@@ -557,7 +557,7 @@ function BriefingBody({
         {noteLine}
         <p className="m-0 text-sm text-[var(--color-text-secondary)]">
           {briefing.window.kind === "since"
-            ? t("nothingSince", { date: formatDate(marker ?? briefing.window.since) })
+            ? t("nothingSince", { date: formatDate(markerDate(marker) ?? briefing.window.since) })
             : t("nothingInWindow")}
         </p>
       </div>

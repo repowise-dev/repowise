@@ -9,7 +9,8 @@ is ranked against the others in the same window instead, on four signals:
 * production lines changed in it (files whose ``code_origin`` is production);
 * what the changes did to its shape: production files added, new links
   between components, dependencies declared or dropped (:mod:`.structure`);
-* public API removed or changed in a way not known to be safe;
+* public API measured removed or changed in a breaking way (a row whose
+  ``certainty`` is ``measured``; an unconfirmed one never lifts a component);
 * changes whose summary says something a user would notice, when summaries
   exist (a headline not marked ``Docs:``, ``Tests:`` or ``Internal:``).
 
@@ -38,6 +39,8 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+
+from repowise.core.changes.structure import MEASURED, certainty_of
 
 logger = structlog.get_logger(__name__)
 
@@ -71,6 +74,9 @@ class Shape:
     api: list[dict[str, Any]] | None = None
     #: The read failed: every fact is unknown, and it is not read again.
     failed: bool = False
+    #: The API was compared, but some production files on neither side
+    #: (one side unreadable or unparsed): its rows are not the whole answer.
+    api_partial: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +138,10 @@ def _component_rows(shape: Shape, component_of: Mapping[str, str]) -> Iterable[t
         yield component_of.get(row["to"], row["to_component"]), "links"
     for fact, signal, key in _PLACED_FACTS:
         for row in getattr(shape, fact) or ():
+            # A break nothing confirmed (a move, an unknown effect) never lifts
+            # a component: only a measured one counts.
+            if fact == "api" and certainty_of(row) != MEASURED:
+                continue
             yield component_of.get(row.get(key) or "", OUTSIDE), signal
 
 
@@ -243,7 +253,13 @@ def is_visible(summary: Mapping[str, Any] | None) -> bool | None:
 
 def shape_from_facts(facts: Any) -> Shape:
     """A :class:`~.structure.StructureFacts` as the ranking reads it."""
-    return Shape(list(facts.files), facts.dependencies, facts.links, facts.api)
+    return Shape(
+        list(facts.files),
+        facts.dependencies,
+        facts.links,
+        facts.api,
+        api_partial=facts.api is not None and bool(facts.api_reason),
+    )
 
 
 def structure_targets(
@@ -267,7 +283,7 @@ def structure_targets(
 
 
 #: Bumped when the structure rules change; shapes kept under an older one are read again.
-SHAPE_VERSION = 1
+SHAPE_VERSION = 2
 
 
 def shape_dict(shape: Shape) -> dict[str, Any]:
@@ -277,6 +293,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "links": shape.links,
         "api": shape.api,
         "failed": shape.failed,
+        "api_partial": shape.api_partial,
     }
 
 
@@ -287,6 +304,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         data.get("links"),
         data.get("api"),
         bool(data.get("failed")),
+        bool(data.get("api_partial")),
     )
 
 
@@ -387,7 +405,13 @@ async def window_facts(
     component_of, known = await components_of(session, repo_id, repo_root, sorted(paths))
     summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
     lines = {r.change_id: production_lines(files[r.change_id], origins, component_of) for r in rows}
-    pending = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, shapes)
+    # The window's own target set decides whose structure counts, never what
+    # an earlier, wider or narrower window happened to read: opening 7d
+    # between two reads of 30d leaves 30d's ranking as it was.
+    targets = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, {})
+    chosen = {r.change_id for r in targets}
+    shapes = {c: s for c, s in shapes.items() if c in chosen}
+    pending = [r for r in targets if r.change_id not in shapes]
     changes = [
         ChangeFacts(
             change_id=r.change_id,
@@ -419,7 +443,7 @@ def production_shape(shape: Shape | None, origins: Mapping[str, str]) -> Shape |
     if shape is None:
         return None
     files = [r for r in shape.files if origins.get(r["path"]) == "production"]
-    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed)
+    return Shape(files, shape.dependencies, shape.links, shape.api, shape.failed, shape.api_partial)
 
 
 def _shape_paths(shape: Shape) -> Iterable[str]:

@@ -43,6 +43,9 @@ first-parent commit becomes one change:
 
 - A merge that names no change of its own (a release branch merged back) gives
   up the named squash commits and PR merges inside it as their own changes.
+  They take the merge's time, when they reached the main line, not the time
+  they landed on the release branch. The merge keeps the rest, and its shape
+  facts read only its own files.
 - Rebase merges leave no grouping in git, so each rebased commit is its own change.
 - A merge's title comes from its body when the subject is boilerplate. Its author
   is the author of the branch's oldest commit.
@@ -146,15 +149,25 @@ code's shape, with no model involved:
   change. Imports a change added to a file it only edited are not read.
 - Public API it removed, or whose signature it changed in a way not known to
   be safe for callers. Only production files count, by their `code_origin`;
-  a test, example or tooling file never does. A symbol that reappears under
-  the same qualified name in another of the change's files moved and is left
-  out. A changed signature names how many production callers outside the
-  change it has in the index.
+  a test, example or tooling file never does. Not a removal: a member a base
+  class still declares (at the change's head) with a signature every old call
+  fits, a property that became an attribute, a name an alias, import or
+  export still binds, and each member of a removed class (the class's own row
+  says it). Code no outside consumer could import has no public API: files
+  under a `package.json` marked `"private": true` and Go `internal/` packages
+  (a changed signature there with production callers outside the change still
+  shows). Each row says its `certainty`: `measured`, or `uncertain` for a
+  symbol that moved to another file (only the old import path breaks), a
+  signature whose effect is unknown, a framework-registered handler (a route
+  or a CLI command, whose contract is the route, not the Python signature)
+  and an inherited member with a narrower signature. A changed signature names
+  how many production callers outside the change it has in the index.
 
 Only a public API change makes the item ask for attention; the rest describes.
 When the API could not be compared (no index, more than 200 production code
-files, or a file that parses on one side only), the item reads unknown and says
-why. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
+files, or a file that could not be read or parses on one side only), the item
+reads unknown and says why. A dependency manifest that could not be read, or a
+JSON or TOML one that does not parse, leaves the dependencies unknown. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
 [change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
 
 Every fact is read from the change's own files: up to 200 production code files
@@ -205,7 +218,8 @@ components, so one huge change cannot drown the rest:
   docs, examples and generated files never count);
 - what changed in its shape: production files added, new links to other
   components, dependencies declared or dropped;
-- public API removed or changed in a way not known to be safe;
+- public API removed or changed in a breaking way, counting `measured` rows
+  only (an `uncertain` one never lifts a component);
 - changes whose summary says something a user would notice, when summaries
   exist.
 
@@ -234,8 +248,17 @@ changes, each naming its change.
   one. A failed call is tried again after 10 minutes, and no call is made
   while an index runs.
 - The dashboard Overview shows the briefing as **Since you looked**. It
-  remembers, in the browser, the newest change it has shown you, so the next
-  visit opens on what merged after it.
+  remembers, in the browser, how far the change store had got when it last
+  showed you a briefing (`window.cursor`), so the next visit opens on the
+  changes stored since, whatever their merge time: one merged in the same
+  second as a change you saw, one indexed later or backdated, the PRs a release
+  branch brought in. A change rebuilt by a re-index is not new. When the newest
+  change you saw is gone (a force-push), the briefing says history was rewritten
+  (`window.history_reset`).
+- A window's ranking reads kept structure only for its own 30 largest changes
+  and manifest edits, so opening another window never changes it.
+- `window.until` is the merge time of the newest change the window holds,
+  inclusive.
 - The REST route answers at once with what is ready and
   carry on reading in the background (`coverage.structure_pending`,
   `prose_status: "writing"`); the CLI waits for all of it. Nothing runs during
@@ -320,7 +343,7 @@ as correct when its file set matches the forge's:
 | CLI `changes brief` | `[--window 7d\|30d] [--since T] [--depth plain\|technical] [--format table\|json]`. What changed in a window, its components ranked; the model's prose when one is configured. Waits for the structure reads and the prose |
 | CLI `report changes` | The change management report for a period, see [REPORTS.md](REPORTS.md#the-change-report-period) |
 | REST list | `GET /api/repos/{id}/changes`, paged by `limit` (default 50, up to 200) and `offset`; each row carries `headline` when the change has a summary |
-| REST briefing | `GET /api/repos/{id}/changes/briefing?window=7d\|30d\|since&since=T&depth=plain\|technical`: `window`, `themes` (the top components with their `signals` and changes), `might_break` and `might_break_total`, `shape` (with `links_total`), `ranked` (every touched component with its `score` and `highlight`), `roots` (every component's directory, touched or not), `coverage`, `prose` and `prose_status` (`ready`, `writing`, `off`, `failed`, `none`). Answers at once; ask again while `prose_status` is `writing` or `coverage.structure_pending` is above 0 |
+| REST briefing | `GET /api/repos/{id}/changes/briefing?window=7d\|30d\|since&since=T&depth=plain\|technical`, and `after=<window.cursor>` with `since` for the changes stored after an earlier briefing: `window` (with `cursor` and `history_reset`), `themes` (the top components with their `signals` and changes), `might_break` and `might_break_total`, `shape` (with `links_total`), `ranked` (every touched component with its `score` and `highlight`), `roots` (every component's directory, touched or not), `coverage`, `prose` and `prose_status` (`ready`, `writing`, `off`, `failed`, `none`). Answers at once; ask again while `prose_status` is `writing` or `coverage.structure_pending` is above 0 |
 | REST summary | `GET /api/repos/{id}/changes/summary`: a period's changes counted by health kind |
 | REST detail | `GET /api/repos/{id}/changes/{change_id}`: `summary` and `headline` when the change has one; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
 | MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files; `headline` stands in for `title` when it is no longer. `include=["full_doc"]` adds the rest of the summary |

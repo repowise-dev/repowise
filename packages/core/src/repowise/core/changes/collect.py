@@ -1035,13 +1035,38 @@ async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -
     return [p for p in paths if origins[p] == "production"]
 
 
+def _own_paths(pair: Any, row: Any) -> Any:
+    """*pair* narrowed to the paths *row* stores, for an unnamed merge.
+
+    Such a merge may have had changes it carried split out as their own
+    (:mod:`.reconstruct`); it keeps only the files of the commits left to it,
+    while its diff against the first parent still holds theirs. Reading the
+    whole diff would count their structure twice. A capped file list is left
+    whole (a floor, not the change's files). Ceiling: a path both a split-out
+    change and the merge's own commits touched still reads its whole diff;
+    the upgrade is a diff over the merge's own commits only.
+    """
+    from dataclasses import replace
+
+    from repowise.core.changes.reconstruct import KIND_MERGE
+    from repowise.core.changes.store import stored_files
+
+    if getattr(row, "identity_kind", None) != KIND_MERGE:
+        return pair
+    own = {p for p, _, _ in stored_files(row.files_json)}
+    if len(own) < (row.files_changed or 0):
+        return pair
+    kept = [c for c in pair.changes if c.head_path in own or c.base_path in own]
+    return pair if len(kept) == len(pair.changes) else replace(pair, changes=kept)
+
+
 async def change_structure(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Any:
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
     rest of its checklist: what a summary is told, so it never contradicts them."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
 
     root = str(repo_root)
-    pair = await asyncio.to_thread(_pair, root, row.head_sha)
+    pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
     api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
     return await _structure(session, repo_id, root, pair, manifest, api)

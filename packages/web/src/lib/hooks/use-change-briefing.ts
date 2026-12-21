@@ -9,7 +9,7 @@ import {
   type BriefingWindowKind,
   type ChangeBriefingResponse,
 } from "@/lib/api/changes";
-import { sinceParam } from "@/lib/since-marker";
+import { afterParam, sinceParam } from "@/lib/since-marker";
 
 /** While structure is read or prose written, ask again this often... */
 export const BRIEFING_POLL_MS = 4_000;
@@ -25,16 +25,17 @@ function isNotFound(err: unknown): boolean {
   return err instanceof ApiClientError && err.status === 404;
 }
 
-/** The SWR key and the `since` to ask for; no key while a `since` window has no marker yet. */
+/** The SWR key and the `since` and `after` to ask for; no key while a `since` window has no marker yet. */
 function briefingRequest(
   repoId: string | null,
   kind: BriefingWindowKind,
   depth: BriefingDepth,
   marker: string | null,
-): { key: string | null; since: string | undefined } {
+): { key: string | null; since: string | undefined; after: string | undefined } {
   const since = kind === "since" && marker ? sinceParam(marker) : undefined;
-  if (!repoId || (kind === "since" && !since)) return { key: null, since };
-  return { key: `change-briefing:${repoId}:${kind}:${since ?? ""}:${depth}`, since };
+  const after = kind === "since" && marker ? afterParam(marker) : undefined;
+  if (!repoId || (kind === "since" && !since)) return { key: null, since, after };
+  return { key: `change-briefing:${repoId}:${kind}:${since ?? ""}:${after ?? ""}:${depth}`, since, after };
 }
 
 /**
@@ -50,14 +51,14 @@ export function useChangeBriefing(
   depth: BriefingDepth,
   marker: string | null,
 ) {
-  const { key, since } = briefingRequest(repoId, kind, depth, marker);
+  const { key, since, after } = briefingRequest(repoId, kind, depth, marker);
   // When polling for this key started; a new key starts a new two minutes.
   const started = useRef<{ key: string | null; at: number }>({ key: null, at: 0 });
   if (started.current.key !== key) started.current = { key, at: Date.now() };
 
   const { data, error, isLoading } = useSWR<ChangeBriefingResponse>(
     key,
-    () => getChangeBriefing(repoId!, { window: kind, since, depth }),
+    () => getChangeBriefing(repoId!, { window: kind, since, after, depth }),
     {
       revalidateOnFocus: false,
       // The app-wide 60 s dedupe would swallow every poll below a minute.

@@ -24,6 +24,7 @@ Nothing here writes; :mod:`.collect` keeps the result on the checklist.
 from __future__ import annotations
 
 import tempfile
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +42,7 @@ MAX_ROWS = 50
 #: Statuses the files fact lists; a plain edit is the files table's business.
 _SHAPE_STATUSES = ("added", "deleted", "renamed")
 
+
 @dataclass(frozen=True, slots=True)
 class ApiInputs:
     """Both sides' production parses and the graph the contract lane compares over."""
@@ -54,6 +56,11 @@ class ApiInputs:
     production: tuple[str, ...] = ()
     #: Production files parsed on one side only, so compared on neither.
     unparsed: tuple[str, ...] = ()
+    #: Production paths no outside consumer can import (:func:`closed_paths`).
+    closed: frozenset[str] = frozenset()
+    #: Head-side text of each parsed production file, for what the parser
+    #: keeps no symbol of (an attribute a class assigns).
+    head_text: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,15 +138,52 @@ def dependency_rows(
     """``{kind: dependency, change, name, ecosystem, manifest, dev}`` per dependency
     the touched manifests declare at head and not at base, or the reverse."""
     entries = list(entries)[:MAX_MANIFESTS]
-    base_paths = [e.base_path for e in entries if e.base_path]
-    head_paths = [e.head_path for e in entries if e.head_path]
-    base = _declared(source.read(base_sha, base_paths) if base_sha and base_paths else {})
-    head = _declared(_head_bytes(source, head_sha, head_paths))
+    status = {id(e): getattr(e, "status", None) for e in entries}
+    base_paths = (
+        [e.base_path for e in entries if e.base_path and status[id(e)] != "added"]
+        if base_sha
+        else []
+    )
+    head_paths = [e.head_path for e in entries if e.head_path and status[id(e)] != "deleted"]
+    base_raw = source.read(base_sha, base_paths) if base_paths else {}
+    head_raw = _head_bytes(source, head_sha, head_paths)
+    # A manifest the change names but whose blob did not come back is unread,
+    # not emptied: every dependency it declares would read as dropped (or added).
+    missing = (set(base_paths) - set(base_raw)) | (set(head_paths) - set(head_raw))
+    if missing:
+        raise ValueError(
+            f"{len(missing)} manifest(s) could not be read: {', '.join(sorted(missing)[:3])}"
+        )
+    _well_formed(base_raw)
+    _well_formed(head_raw)
+    base, head = _declared(base_raw), _declared(head_raw)
     rows = [{"kind": "dependency", "change": "added", **head[k]} for k in head.keys() - base.keys()]
     rows += [
         {"kind": "dependency", "change": "removed", **base[k]} for k in base.keys() - head.keys()
     ]
     return sorted(rows, key=lambda r: (r["change"], r["ecosystem"], r["name"]))
+
+
+def _well_formed(blobs: Mapping[str, bytes]) -> None:
+    """Raise when a JSON or TOML manifest does not parse: its parser reads it
+    as declaring nothing, which would turn every dependency into a removal.
+
+    Ceiling: other formats (XML, Gradle, requirements) are read as their
+    parsers read them; a check per format is the upgrade path.
+    """
+    import json
+    import tomllib
+
+    for path, raw in blobs.items():
+        try:
+            # Decoded as the extractors decode it, so a BOM they cannot read
+            # reads unknown here too.
+            if path.endswith(".json"):
+                json.loads(raw.decode("utf-8"))
+            elif path.endswith(".toml"):
+                tomllib.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValueError(f"{path} does not parse") from exc
 
 
 def _head_bytes(source: Any, head_sha: str | None, paths: list[str]) -> dict[str, bytes]:
@@ -228,7 +272,11 @@ def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
     out: set[str] = set()
     for pf in parsed:
         symbols = list(getattr(pf, "symbols", None) or [])
-        hidden = {s.name for s in symbols if s.visibility != "public"}
+        # A parent is hidden only when no public symbol shares its name: a
+        # private helper named like a public class never hides its members.
+        hidden = {s.name for s in symbols if s.visibility != "public"} - {
+            s.name for s in symbols if s.visibility == "public"
+        }
         out.update(
             s.id
             for s in symbols
@@ -247,11 +295,13 @@ async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> di
 
 def _parsed_sides(
     source: Any, pair: Any, production: Sequence[str]
-) -> tuple[list, list, list[str]]:
-    """``(base, head, unparsed)`` for *production*; blocking (git reads and parsing)."""
+) -> tuple[list, list, list[str], dict[str, str]]:
+    """``(base, head, unparsed, head text)`` for *production*; blocking (git
+    reads and parsing)."""
     wanted = set(production)
-    heads = [c.head_path for c in pair.changes if c.head_path in wanted]
-    bases = [c.base_path for c in pair.changes if c.base_path and c.path in wanted]
+    mine = [c for c in pair.changes if c.path in wanted]
+    heads = [c.head_path for c in mine if c.head_path]
+    bases = [c.base_path for c in mine if c.base_path]
     head_raw = _head_bytes(source, None if pair.working_tree else pair.head_sha, heads)
     base_raw = source.read(pair.base_sha, bases) if pair.base_sha and bases else {}
     # The contract lane pairs symbols by id, which carries the path: a renamed
@@ -259,17 +309,76 @@ def _parsed_sides(
     rename = pair.rename_map()
     base_raw = {rename.get(p, p): raw for p, raw in base_raw.items()}
     base, head = _parse(base_raw), _parse(head_raw)
-    # A file read on one side only, because the other side failed to parse or
-    # was rejected, would read every symbol as removed (or none as changed):
-    # such a file is compared on neither side. A deleted file has no head side.
-    base_ok, head_ok = {pf.file_info.path for pf in base}, {pf.file_info.path for pf in head}
-    both = set(head_raw) & set(base_raw)
-    lost = (both - head_ok) | (both - base_ok)
+    # A file read on one side only, because the other side failed to parse,
+    # was rejected or its blob could not be read, would read every symbol as
+    # removed (or none as changed): such a file is compared on neither side.
+    # Which sides must exist comes from the change itself, not from what the
+    # reads returned: a deleted file has no head side, an added one no base.
+    # A side that parsed with errors where the other did not (a syntax error
+    # left mid-edit) measures no removal either.
+    want_head = {c.path for c in mine if c.head_path and not c.is_deleted}
+    want_base = {c.path for c in mine if c.base_path and not c.is_new} if pair.base_sha else set()
+    base_ok = {pf.file_info.path: bool(pf.parse_errors) for pf in base}
+    head_ok = {pf.file_info.path: bool(pf.parse_errors) for pf in head}
+    lost = (want_head - head_ok.keys()) | (want_base - base_ok.keys())
+    lost |= {p for p in want_head & want_base if head_ok.get(p, False) != base_ok.get(p, False)}
+    text = {p: raw.decode("utf-8", "replace") for p, raw in head_raw.items() if p in head_ok}
     return (
         [pf for pf in base if pf.file_info.path not in lost],
         [pf for pf in head if pf.file_info.path not in lost],
         sorted(lost),
+        text,
     )
+
+
+def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> frozenset[str]:
+    """The *paths* no consumer outside the repository could import before the
+    change, read at its base (a break is to what consumers had).
+
+    * JavaScript or TypeScript under a ``package.json`` that says
+      ``"private": true`` (an app, or a workspace package never published);
+    * Go under an ``internal/`` directory (the toolchain refuses the import
+      from outside its parent).
+
+    Ceiling: a JS/TS file of a published package still counts even when the
+    package's entry (``exports``/``main``) never reaches it; reading that
+    reachability is the upgrade path. A nearest manifest that does not
+    parse leaves its files open. Python has no such marker: an
+    underscore module (``pkg/_core.py``) is often the public API re-exported
+    by ``pkg/__init__.py``, so it is not closed.
+    """
+    import json
+    import posixpath
+
+    def dirs(path: str) -> list[str]:
+        parts = path.split("/")[:-1]
+        return ["/".join(parts[:i]) for i in range(len(parts), -1, -1)]
+
+    def manifest(d: str) -> str:
+        return posixpath.join(d, "package.json") if d else "package.json"
+
+    js = [
+        p
+        for p in paths
+        if p.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"))
+    ]
+    wanted = sorted({manifest(d) for p in js for d in dirs(p)})
+    private: dict[str, bool] = {}
+    for rel, raw in (source.read(base_sha, wanted) if wanted and base_sha else {}).items():
+        try:
+            private[rel] = json.loads(raw).get("private") is True
+        except (ValueError, AttributeError):
+            private[rel] = False  # unreadable: nothing says it is closed
+    out = set()
+    for p in paths:
+        segments = p.split("/")
+        if p.endswith(".go") and "internal" in segments[:-1]:
+            out.add(p)
+        elif p in js:
+            nearest = next((manifest(d) for d in dirs(p) if manifest(d) in private), None)
+            if nearest is not None and private[nearest]:
+                out.add(p)
+    return frozenset(out)
 
 
 async def api_inputs(
@@ -285,9 +394,10 @@ async def api_inputs(
     production = [p for p in production if language_for(p) is not None]
     if len(production) > MAX_PARSED_FILES:
         return f"{len(production)} production code files changed, over the {MAX_PARSED_FILES}-file ceiling"
-    base_parsed, head_parsed, unparsed = await asyncio.to_thread(
+    base_parsed, head_parsed, unparsed, head_text = await asyncio.to_thread(
         _parsed_sides, source, pair, production
     )
+    closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
     graph = await _callers_graph(session, repo_id, list(production))
     return ApiInputs(
         graph,
@@ -296,6 +406,8 @@ async def api_inputs(
         public_ids(base_parsed),
         tuple(production),
         tuple(unparsed),
+        closed,
+        head_text,
     )
 
 
@@ -312,56 +424,333 @@ def api_impact(inputs: ApiInputs) -> Any:
     )
 
 
-def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
-    """``{kind: api, change, path, symbol, symbol_id, effect, reason, callers}`` for
-    each public symbol the change removed, or whose signature changed in a way
-    not known to be safe. A symbol that reappears under the same qualified name
-    (``Class::method``) in another of the change's files, public there too,
-    moved, and is left out. ``callers`` counts production callers outside the
-    change in the index; a removed symbol has none left there to count, so it
-    reads ``None``."""
-    from repowise.core.analysis.change_contracts import CHANGE_REMOVED
+#: ``certainty`` of an API row: the old way to reach the symbol is measured
+#: gone or broken, or the row is a possibility nothing here could confirm.
+MEASURED = "measured"
+UNCERTAIN = "uncertain"
 
-    head_public = public_ids(inputs.head_parsed)
-    # Public symbols at head, by file, to tell a move from a removal.
-    landed = {
-        (_local(s.id), s.kind, pf.file_info.path)
-        for pf in inputs.head_parsed
-        for s in pf.symbols or ()
-        if s.id in head_public
+#: Symbol kinds that hold members, so a member row folds into theirs.
+_CONTAINERS = frozenset({"class", "interface", "trait", "struct", "enum", "impl"})
+
+
+def certainty_of(row: Mapping[str, Any]) -> str:
+    """A row's ``certainty``; a row kept before it was written derives it: a
+    removal or a breaking signature reads measured, anything else uncertain."""
+    if row.get("certainty") in (MEASURED, UNCERTAIN):
+        return row["certainty"]
+    if row.get("change") == "removed" or row.get("effect") == "breaking":
+        return MEASURED
+    return UNCERTAIN
+
+
+@dataclass(frozen=True, slots=True)
+class _Head:
+    """What the head side still offers, read once per change."""
+
+    files: dict[str, Any]
+    ids: frozenset[str]
+    #: ``{(class name, member name): symbol}`` declared at head, in any of the change's files.
+    members: dict[tuple[str, str], Any]
+    #: ``{(file, class name): base names}`` as the head side declares them.
+    bases: dict[tuple[str, str], list[str]]
+    #: ``{class name: base names}`` across the head side, for the next hops.
+    bases_by_name: dict[str, list[str]]
+    #: ``{local id: files}`` of symbols the head side declares and the base side did not.
+    new: dict[str, set[str]]
+    by_id: dict[str, Any]
+
+
+def _head_view(inputs: ApiInputs) -> _Head:
+    base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
+    files, by_id, members, new = {}, {}, {}, defaultdict(set)
+    bases: dict[tuple[str, str], list[str]] = defaultdict(list)
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for pf in inputs.head_parsed:
+        path = pf.file_info.path
+        files[path] = pf
+        for s in pf.symbols or ():
+            by_id[s.id] = s
+            if s.parent_name:
+                members.setdefault((s.parent_name, s.name), s)
+            if s.id not in base_ids:
+                new[_local(s.id)].add(path)
+        for h in getattr(pf, "heritage", None) or ():
+            base = _bare(h.parent_name)
+            bases[(path, h.child_name)].append(base)
+            by_name[h.child_name].append(base)
+    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id)
+
+
+def _bare(name: str) -> str:
+    """A base class as declared, without module, generics or call: ``ForgeApi``."""
+    for cut in ("[", "<", "("):
+        name = name.split(cut, 1)[0]
+    return name.strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+
+
+def _inherited(head: _Head, path: str, cls: str, name: str) -> Any:
+    """The member *name* a base of *cls* (in *path*, at head) declares, a few
+    hops up; ``None`` when none does.
+
+    Ceilings: only bases the change's own head files declare are read; a base
+    the change did not touch is not looked up in the index (it may since have
+    moved), so a method removed in favour of an untouched base's still reads
+    removed. Looking the base up at the change's head commit is the upgrade
+    path. Bases pair by bare class name, so two same-named classes in the
+    change's files can stand in for each other; resolving the base through
+    the file's imports is the upgrade path.
+    """
+    seen, todo = set(), list(head.bases.get((path, cls), ()))
+    while todo and len(seen) < 32:
+        base = todo.pop()
+        if base in seen:
+            continue
+        seen.add(base)
+        if (found := head.members.get((base, name))) is not None:
+            return found
+        todo.extend(head.bases_by_name.get(base, ()))
+    return None
+
+
+def _inherited_effect(c: Any, base: Any, found: Any) -> tuple[str, str | None] | None:
+    """``None`` when the inherited *found* serves every call the removed *base*
+    member took; else ``(uncertain, why)``."""
+    from repowise.core.analysis.change_contracts import _language
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+        classify_signature_change,
+    )
+
+    owner = getattr(found, "parent_name", None) or "a base class"
+    if getattr(found, "visibility", "public") != "public":
+        return UNCERTAIN, f"now inherited from {owner}, where it is not public"
+    old, new = getattr(base, "signature", "") or "", getattr(found, "signature", "") or ""
+    effect = classify_signature_change(old, new, _language(c.file), c.kind)
+    if effect.effect in (EFFECT_NONE, EFFECT_COMPATIBLE):
+        return None
+    return UNCERTAIN, f"now inherited from {owner}" + (
+        f"; {effect.reason}" if effect.reason else ""
+    )
+
+
+def _is_property(sym: Any) -> bool:
+    return any(
+        str(d).lstrip("@").split("(", 1)[0].rsplit(".", 1)[-1] in ("property", "cached_property")
+        for d in getattr(sym, "decorators", None) or ()
+    )
+
+
+def _assigned(head: _Head, path: str, cls: str, name: str, inputs: ApiInputs) -> bool:
+    """Whether Python class *cls* still offers *name* as an attribute at head
+    (``name: T`` or ``name = ...`` at the class body's own indent, or
+    ``self.name = ...``): a property that became an attribute reads the same
+    to a caller (a plain method did not: its callers call it). A keyword
+    argument or a local in a method body, indented deeper, is no attribute."""
+    import re
+
+    text = inputs.head_text.get(path)
+    if not text or not path.endswith(".py"):
+        return False
+    symbols = getattr(head.files.get(path), "symbols", None) or ()
+    holder = next((s for s in symbols if s.name == cls and s.kind in _CONTAINERS), None)
+    if holder is None:
+        return False
+    lines = text.splitlines()[holder.start_line : holder.end_line]
+    first = next((ln for ln in lines if ln.strip()), "")
+    indent = re.escape(first[: len(first) - len(first.lstrip())])
+    word, bind = re.escape(name), r"\s*(?::|=(?!=))"
+    pattern = rf"(?m)^{indent}{word}{bind}|\bself\.{word}{bind}"
+    return re.search(pattern, "\n".join(lines)) is not None
+
+
+def _still_bound(pf: Any, name: str) -> bool:
+    """Whether head file *pf* still binds *name* at module level: an import
+    (``from x import y as name``), an export alias or a module-level name."""
+    if pf is None:
+        return False
+    if name in (getattr(pf, "exports", None) or ()) or name in (
+        getattr(pf, "export_aliases", None) or {}
+    ):
+        return True
+    # A Python module-level import is an attribute of the module, so importing
+    # the name from it still works; elsewhere only a re-export publishes it.
+    # A type-only import binds nothing at run time.
+    python = pf.file_info.path.endswith(".py")
+    return any(
+        b.local_name == name
+        for imp in getattr(pf, "imports", None) or ()
+        if not getattr(imp, "type_only", False)
+        and (
+            (python and not getattr(imp, "deferred", False))
+            or getattr(imp, "is_reexport", False)
+            or str(getattr(imp, "raw_statement", "")).lstrip().startswith("export")
+        )
+        for b in getattr(imp, "bindings", None) or ()
+    )
+
+
+def _re_exported(head: _Head, name: str, old: str, skip: str) -> bool:
+    """Whether a package face (a barrel: ``__init__.py``, ``index.ts`` ...) of the change,
+    in the moved symbol's own package or one above it, binds *name*: a move
+    behind it keeps the package's public path (``from pkg.old import x``
+    still breaks; the package's own path is the one its users import)."""
+
+    from repowise.core.ingestion.barrels import BARREL_FILENAMES
+
+    def folder(path: str) -> str:
+        return path.rsplit("/", 1)[0] if "/" in path else ""
+
+    home = folder(old)
+    return any(
+        path.rsplit("/", 1)[-1] in BARREL_FILENAMES
+        and (folder(path) == "" or home == folder(path) or home.startswith(folder(path) + "/"))
+        and _still_bound(pf, name)
+        for path, pf in head.files.items()
+        if path != skip
+    )
+
+
+def _framework_registered(sym: Any) -> bool:
+    """A decorator wires *sym* into a framework (a route, a CLI command): its
+    callers are the framework, whose contract is not the Python signature."""
+    from repowise.core.analysis.dead_code.decorator_rules import _is_framework_registered
+
+    return bool(getattr(sym, "decorators", None)) and _is_framework_registered(list(sym.decorators))
+
+
+def _removal(
+    c: Any, head: _Head, inputs: ApiInputs, gone: set[tuple[str, str]], base: Any
+) -> tuple[str, str | None] | None:
+    """``(certainty, reason)`` for a public symbol the contract lane reads
+    removed, or ``None`` when the old way to reach it still works."""
+    if c.symbol_id in head.ids:  # still declared there, as another kind
+        return None
+    parent = getattr(base, "parent_name", None)
+    if parent:
+        if (c.file, parent) in gone:  # the class row says it for its members
+            return None
+        if (found := _inherited(head, c.file, parent, c.name)) is not None:
+            return _inherited_effect(c, base, found)
+        if _is_property(base) and _assigned(head, c.file, parent, c.name, inputs):
+            return None
+    elif _still_bound(head.files.get(c.file), c.name):  # an alias or re-export kept the name
+        return None
+    if c.file in inputs.closed:
+        # Nothing outside the repository can import it. Ceiling: an importer
+        # inside the repository the change left alone breaks the repository's
+        # own build, which its CI catches; the index (newer than the change)
+        # keeps no edge into a removed symbol to count such importers.
+        return None
+    landed = sorted(
+        p
+        for p in head.new.get(_local(c.symbol_id), ())
+        if p != c.file and _same_contract(c, base, head.by_id.get(f"{p}::{_local(c.symbol_id)}"))
+    )
+    if landed:
+        if _re_exported(head, c.name, c.file, landed[0]):
+            return None
+        # The code lives on; only an import of the old path breaks.
+        return UNCERTAIN, f"moved to {landed[0]}"
+    return MEASURED, None
+
+
+def _same_contract(c: Any, base: Any, new: Any) -> bool:
+    """Whether *new*, a symbol of the same qualified name another file gained,
+    is the removed one moved: same kind, and every old call still fits. An
+    unrelated function that happens to share the name is no move."""
+    from repowise.core.analysis.change_contracts import _language
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+        classify_signature_change,
+    )
+
+    if new is None or base is None or new.kind != getattr(base, "kind", c.kind):
+        return False
+    old_sig, new_sig = getattr(base, "signature", "") or "", new.signature or ""
+    effect = classify_signature_change(old_sig, new_sig, _language(c.file), c.kind)
+    return effect.effect in (EFFECT_NONE, EFFECT_COMPATIBLE)
+
+
+def _signature(c: Any, head: _Head, inputs: ApiInputs) -> str | None:
+    """The certainty of a signature change not known to be safe, or ``None``
+    when it cannot break anybody outside."""
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_BREAKING,
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+    )
+
+    if c.signature_effect in (EFFECT_NONE, EFFECT_COMPATIBLE):
+        return None
+    if c.file in inputs.closed:
+        # No outside consumer; one inside the repository the change left alone is still worth a look.
+        return UNCERTAIN if c.outside_production_callers_total else None
+    if _framework_registered(head.by_id.get(c.symbol_id)):
+        return UNCERTAIN
+    return MEASURED if c.signature_effect == EFFECT_BREAKING else UNCERTAIN
+
+
+def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
+    """``{kind: api, change, path, symbol, qualified, symbol_id, effect, reason,
+    callers, certainty}`` for each public symbol the change removed, or whose
+    signature changed in a way not known to be safe.
+
+    Left out: a member a head-side base class still declares with a
+    signature every old call fits, a property that became an attribute, a name an alias or re-export keeps, a member of a
+    class whose own row is listed, a move a package face re-exports, and
+    anything in a path no outside consumer can import (:func:`closed_paths`).
+    ``uncertain``: a move (only the old import path breaks), an ``unknown``
+    signature effect, a framework-registered handler's signature (the route or
+    command is the contract) and a closed path's change with callers left
+    outside it. ``callers`` counts production callers outside the change in
+    the index; a removed symbol has none left there to count, so it reads ``None``."""
+    from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
+
+    head = _head_view(inputs)
+    base_by_id = {s.id: s for pf in inputs.base_parsed for s in pf.symbols or ()}
+    # Classes whose own removal row stands: their members fold into it.
+    gone = {
+        (c.file, c.name)
+        for c in impact.changes
+        if c.change == CHANGE_REMOVED
+        and c.kind in _CONTAINERS
+        and c.symbol_id in inputs.public
+        and _removal(c, head, inputs, set(), base_by_id.get(c.symbol_id)) is not None
     }
     rows = []
     for c in impact.changes:
-        if c.symbol_id not in inputs.public or not _may_break(c, landed):
+        if c.symbol_id not in inputs.public:
             continue
         removed = c.change == CHANGE_REMOVED
+        reason = c.signature_reason
+        if removed:
+            got = _removal(c, head, inputs, gone, base_by_id.get(c.symbol_id))
+            if got is None:
+                continue
+            certainty, reason = got
+        elif c.change == CHANGE_SIGNATURE:
+            certainty = _signature(c, head, inputs)
+            if certainty is None:
+                continue
+        else:
+            continue
         rows.append(
             {
                 "kind": "api",
                 "change": c.change,
                 "path": c.file,
                 "symbol": c.name,
+                "qualified": _local(c.symbol_id).replace("::", "."),
                 "symbol_id": c.symbol_id,
                 "effect": None if removed else c.signature_effect,
-                "reason": c.signature_reason,
+                "reason": reason,
                 "callers": None if removed else c.outside_production_callers_total,
+                "certainty": certainty,
             }
         )
     return rows
-
-
-def _may_break(c: Any, landed: set[tuple[str, str, str]]) -> bool:
-    """A removal that is not a move, or a signature change not known to be safe."""
-    from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
-    from repowise.core.analysis.signature_effect import EFFECT_COMPATIBLE, EFFECT_NONE
-
-    if c.change == CHANGE_REMOVED:
-        local = _local(c.symbol_id)
-        return not any(n == local and k == c.kind and p != c.file for n, k, p in landed)
-    return c.change == CHANGE_SIGNATURE and c.signature_effect not in (
-        EFFECT_NONE,
-        EFFECT_COMPATIBLE,
-    )
 
 
 def _local(symbol_id: str) -> str:
