@@ -161,3 +161,15 @@ async def test_a_negated_chinese_sentence_binds_nothing(tmp_path):
         "\u9501\u7531 `pruneStale` \u6e05\u7406\u3002\n",
     )
     assert d.affected_files == ["src/SessionStore.ts"]
+
+
+def test_a_list_marker_fence_hides_headings():
+    from repowise.core.analysis.decisions.adr import split_headings
+
+    for opener, closer in [("- ```", "```"), ("1. ~~~", "~~~")]:
+        sections = split_headings(
+            f"# Title\n\n## Decision\n\n{opener}\n## Consequences\n{closer}\n\nWe pick X.\n"
+        )
+
+        assert set(sections) == {"title", "decision"}
+        assert "We pick X." in sections["decision"]
