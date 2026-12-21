@@ -1,0 +1,126 @@
+"""The "since you looked" briefing as plain text, for any surface that prints it.
+
+The CLI prints these lines as they are. A surface that sends them elsewhere (an
+email, a chat message) passes *href* to turn change refs, components and files
+into links: ``href(kind, item)`` gets ``"change"`` with a change (theme change
+or might-break row), ``"component"`` with a theme, or ``"file"`` with a
+might-break row, and returns an absolute URL or ``None`` for plain text.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from repowise.core.changes.briefing import _CITATION, coverage_line, signals_text
+from repowise.core.changes.structure import UNCERTAIN
+
+#: ``href(kind, item) -> url | None``.
+Href = Callable[[str, Mapping[str, Any]], str | None]
+
+
+def _link(text: str, kind: str, item: Mapping[str, Any], href: Href | None) -> str:
+    url = href(kind, item) if href else None
+    return _md_link(text, url) if url else text
+
+
+def _md_link(text: str, url: str) -> str:
+    """``[text](url)`` that a bracket in a file name or a parenthesis in a URL cannot break."""
+    label = text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    return f"[{label}]({url.replace('(', '%28').replace(')', '%29').replace(' ', '%20')})"
+
+
+def _ref(item: Mapping[str, Any], href: Href | None) -> str:
+    """A change as its forge names it, its id for a row stored before refs."""
+    ref = (item.get("ref") or item.get("id") or item.get("change_id") or "")[:19]
+    return _link(ref, "change", item, href)
+
+
+def theme_lines(themes: list[dict], plain: bool, href: Href | None = None) -> list[str]:
+    lines = []
+    for i, t in enumerate(themes, 1):
+        name = _link(t["title"] or t["component"], "component", t, href)
+        lines.append(f"{i}. {name}: {signals_text(t['signals'])}")
+        for c in t["changes"]:
+            # Plain reads the summary's headline where there is one.
+            text = (c["headline"] or c["title"]) if plain else c["title"]
+            lines.append(f"     {_ref(c, href)}  {text}")
+    return lines
+
+
+def break_lines(rows: list[dict], href: Href | None = None) -> list[str]:
+    lines = ["Might break for you:"]
+    for r in rows:
+        if r.get("change") == "removed":
+            what = "removed"
+        else:
+            # An effect the comparison could not settle is said as possible, as the web says it.
+            what = "possibly changed" if r.get("certainty") == UNCERTAIN else "changed"
+        name = r.get("qualified") or r.get("symbol")
+        path = _link(str(r.get("path")), "file", r, href)
+        lines.append(f"     {_ref(r, href)}  {name} in {path} {what}")
+    return lines if rows else [*lines, "     Nothing measured changes a public interface."]
+
+
+def coverage_lines(coverage: dict) -> list[str]:
+    """What the shape and break lines above did not read yet, as the web briefing says it.
+
+    Without these a window whose structure is still to read prints "0 file(s)
+    added" and "Nothing measured changes a public interface" as if measured.
+    """
+    lines = []
+    if pending := coverage.get("structure_pending"):
+        lines.append(
+            f"The structure of {pending} larger change(s) is not read yet, "
+            "so these counts may grow."
+        )
+    if (failed := coverage.get("structure_failed")) and "api_eligible" not in coverage:
+        lines.append(
+            f"The structure of {failed} change(s) could not be read, so its facts are unknown."
+        )
+    return lines
+
+
+def brief_lines(out: dict, href: Href | None = None) -> list[str]:
+    """The briefing as text, without the model's prose: themes, shape, what might break."""
+    w = out["window"]
+    if w["kind"] == "since":
+        span = f"since {w['since'][:10]}"
+    else:
+        span = f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
+    lines = [
+        f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
+        f" code, {w['components_touched']} component(s).",
+        *theme_lines(out["themes"], out["depth"] == "plain", href),
+    ]
+    shape = out["shape"]
+    files = shape["files"]
+    deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
+    lines.append(
+        f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
+        f" renamed; dependencies {deps}; {shape['links_total']} current connection(s) from added"
+        " files to other components."
+    )
+    lines += break_lines(out["might_break"], href)
+    if "api_eligible" in (out.get("coverage") or {}):
+        lines.append(f"     {coverage_line(out['coverage'])}")
+    if out["other_changes"]:
+        lines.append(f"{out['other_changes']} other change(s).")
+    return lines + coverage_lines(out.get("coverage") or {})
+
+
+def show_refs(prose: str, refs: Mapping[str, str], href: Href | None = None) -> str:
+    """*prose* with each ``[pr-12]`` citation as its forge ref (``(#12)``), or a
+    link to the change with *href* (``[#12](url)``). A change stored before refs
+    has none: its id stays, so the claim keeps its evidence."""
+
+    def one(m: Any) -> str:
+        cid = m.group(1)
+        ref = refs.get(cid) or cid
+        url = href("change", {"id": cid, "change_id": cid, "ref": ref}) if href else None
+        return _md_link(ref, url) if url else f"({ref})"
+
+    return _CITATION.sub(one, prose)
+
+
+__all__ = ["Href", "break_lines", "brief_lines", "coverage_lines", "show_refs", "theme_lines"]

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.changes import briefing as br
+from repowise.core.changes.brief_text import show_refs
 from repowise.core.changes.structure import MEASURED, UNCERTAIN
 
 
@@ -41,7 +42,8 @@ class _Provider:
     async def generate(self, system, user, **kw):
         self.calls.append((system, user))
         # The call is spent under the briefing's own label.
-        self.operations = [*getattr(self, "operations", []), self._cost_tracker._operation]
+        tracker = getattr(self, "_cost_tracker", None)
+        self.operations = [*getattr(self, "operations", []), getattr(tracker, "_operation", None)]
         if isinstance(self.reply, Exception):
             raise self.reply
         return SimpleNamespace(content=self.reply, stop_reason=self.stop_reason)
@@ -153,7 +155,7 @@ def test_an_unknown_signature_effect_is_uncertain_never_incompatible():
 def test_refs_show_each_citation_as_its_forge_names_it():
     refs = {"pr-7": "#7", "mr-3": "!3"}
     assert br.cited_refs("a [pr-7] b [mr-3] c [pr-9]", refs) == refs
-    assert br.show_refs("a [pr-7] b [mr-3]", refs) == "a (#7) b (!3)"
+    assert show_refs("a [pr-7] b [mr-3]", refs) == "a (#7) b (!3)"
 
 
 @pytest.fixture
@@ -539,7 +541,7 @@ def test_notes_are_told_from_code_by_name(path, notice):
 
 
 def test_a_citation_without_a_ref_keeps_its_id():
-    assert br.show_refs("x [pr-7] y [pr-8]", {"pr-7": "#7"}) == "x (#7) y (pr-8)"
+    assert show_refs("x [pr-7] y [pr-8]", {"pr-7": "#7"}) == "x (#7) y (pr-8)"
 
 
 @pytest.mark.parametrize(
@@ -618,3 +620,41 @@ async def test_an_agent_view_never_waits_on_a_readers_model_call(seeded, monkeyp
     finally:
         never.cancel()
         br._TASKS.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_window_briefing_is_what_a_request_serves_and_its_prose_is_the_one_path(
+    seeded, monkeypatch
+):
+    factory, repo_id, root, _newest = seeded
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    built = await br.window_briefing(factory, repo_id, root, br.Request(depth="technical"))
+    assert built.briefing["coverage"]["structure_pending"] == 0  # structure read and kept
+    served = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=None, prose=False)
+    assert {**served, "prose_status": "none"} == built.briefing
+    assert built.ids == {"pr-7", "pr-6"} and [r["change_id"] for r in built.breaks] == ["pr-7"]
+
+    provider = _Provider("## What is different now\n- a b c\n\n## The short version\n- web [pr-7]")
+    provider._cost_tracker = SimpleNamespace(_operation=None, record_as=br.contextlib.contextmanager(
+        lambda op: (yield setattr(provider._cost_tracker, "_operation", op))
+    ))
+    text = await br.prose_from(provider, built)
+    assert "[pr-7]" in text and br.MIGHT_BREAK in text
+    assert provider.operations == [br.OPERATION]
+    cut = _Provider("## What is different now\n- a b c\n\n## The short version\n- x", stop_reason="max_tokens")
+    assert await br.prose_from(cut, built) is None and len(cut.calls) == 1  # called, then refused
+    # Stored as JSON and read back elsewhere, it writes the same prose.
+    import json as _json
+
+    again = br.WindowBriefing.from_dict(_json.loads(_json.dumps(built.to_dict())))
+    assert again == built and again.refs == {"pr-7": "#7", "pr-6": "#6"}
+    assert await br.prose_from(_Provider(provider.reply), again) == text
+    # Pending structure or another prompt version: no call at all.
+    pending = br.WindowBriefing.from_dict({**built.to_dict(), "briefing": {**built.briefing, "coverage": {**built.briefing["coverage"], "structure_pending": 1}}})
+    stale = br.WindowBriefing.from_dict({**built.to_dict(), "prompt_version": br.PROMPT_VERSION - 1})
+    idle = _Provider(provider.reply)
+    assert await br.prose_from(idle, pending) is None and await br.prose_from(idle, stale) is None
+    assert idle.calls == []
+    # No changes in the window: nothing to build.
+    later = br.Request(window=br.SINCE, since=_newest + timedelta(hours=1))
+    assert await br.window_briefing(factory, repo_id, root, later) is None
