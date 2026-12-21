@@ -86,6 +86,25 @@ def test_the_distribution_line_names_every_band() -> None:
         assert f"{BAND_LABEL[band].lower()} (1 files)" in out
 
 
+def test_the_split_line_names_the_deduction_and_is_skipped_at_zero() -> None:
+    import re
+
+    from repowise.cli.commands.health_cmd.summary import _render_split_line
+
+    zero = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", zero):
+        _render_split_line({"structure_average": 0.0, "history_average": 0.0})
+    assert zero.file.getvalue() == ""
+
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_split_line({"structure_average": 0.02, "history_average": 0.03})
+    out = re.sub(r"\s+", " ", console.file.getvalue())
+    assert "0.05 points off" in out
+    assert "0.02 from code shape" in out
+    assert "0.03 from history" in out
+
+
 def test_the_trend_says_the_controls_do_not_reach_it() -> None:
     """The trend reads calibrated snapshots, so a flag on it would be a lie."""
     runner = CliRunner()
