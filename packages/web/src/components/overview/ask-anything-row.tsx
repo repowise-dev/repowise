@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Sparkles } from "lucide-react";
@@ -8,6 +8,7 @@ import { useTranslations } from "next-intl";
 
 import type { AskSuggestion } from "@/lib/overview-ask";
 import { providerSetupHref } from "@/lib/utils/page-href";
+import { useCanAsk } from "@/components/setup/use-setup";
 
 /** Copy keys, resolved inside the component so the row follows the locale. */
 const PLACEHOLDER_KEY = "ask.placeholder";
@@ -39,20 +40,23 @@ const SHOWN = 2;
 export function AskAnythingRow({
   repoId,
   suggestions,
-  canAsk = true,
 }: {
   repoId: string;
   /** Openers built from this repo's data (`overviewAskSuggestions`). Concrete
    *  beats "Ask me anything": most people stall at a blank box because they
    *  cannot tell what it can answer. */
   suggestions: AskSuggestion[];
-  /** False only when the server says no model is configured, local ones included. */
-  canAsk?: boolean;
 }) {
   const t = useTranslations("overview");
   const router = useRouter();
+  const canAsk = useCanAsk(repoId);
   const [question, setQuestion] = useState("");
   const [more, setMore] = useState(false);
+  // "More" leaves the row once pressed: focus moves to the first suggestion it revealed.
+  const firstRevealed = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (more) firstRevealed.current?.focus();
+  }, [more]);
   const draftKey = `${DRAFT_PREFIX}${repoId}`;
 
   // A question kept from before a model was connected comes back, once.
@@ -149,9 +153,10 @@ export function AskAnythingRow({
 
       {canAsk ? (
         <div className="flex flex-wrap items-center gap-1.5">
-          {shown.map((s) => (
+          {shown.map((s, i) => (
             <button
               key={s.prompt}
+              ref={i === SHOWN ? firstRevealed : undefined}
               type="button"
               onClick={() => ask(s.prompt)}
               title={s.prompt}

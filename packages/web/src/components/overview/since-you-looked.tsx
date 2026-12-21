@@ -37,6 +37,7 @@ import type {
 } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { pageHref } from "@/lib/utils/page-href";
+import { useCanAsk } from "@/components/setup/use-setup";
 import { apiAnchor, commitsViewHref } from "@/lib/changes";
 import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 
@@ -76,15 +77,12 @@ export function SinceYouLooked({
   repoId,
   weekLine,
   week,
-  canAsk = true,
 }: {
   repoId: string;
   /** The seven-day line, shown only when there is no briefing to show. */
   weekLine: ReactNode;
   /** Its figures: the health score folds into the briefing's numbers line, so the page has one "what changed" block. */
   week?: WeekChange | undefined;
-  /** False when no model can answer: the questions about the window are not offered. */
-  canAsk?: boolean;
 }) {
   // undefined until read: storage exists only in the browser.
   const [marker, setMarker] = useState<string | null | undefined>(undefined);
@@ -92,6 +90,7 @@ export function SinceYouLooked({
   const [depth, setDepth] = useState<BriefingDepth>("plain");
   // The open full-briefing section belongs to the window and depth it was read in.
   const [, setBriefingParam] = useQueryState("briefing");
+  const canAsk = useCanAsk(repoId);
   useEffect(() => {
     const stored = readVisitMarker(repoId);
     setMarker(stored);

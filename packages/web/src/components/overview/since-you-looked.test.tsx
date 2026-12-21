@@ -10,6 +10,8 @@ import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
 
 const mocks = vi.hoisted(() => ({ hook: vi.fn() }));
 vi.mock("@/lib/hooks/use-change-briefing", () => ({ useChangeBriefing: mocks.hook }));
+const model = vi.hoisted(() => ({ ready: true }));
+vi.mock("@/components/setup/use-setup", () => ({ useCanAsk: () => model.ready }));
 
 import { briefingSections, linkCitations, shortChangeId, SinceYouLooked } from "./since-you-looked";
 
@@ -74,6 +76,7 @@ afterEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
+  model.ready = true;
 });
 
 describe("SinceYouLooked", () => {
@@ -307,7 +310,8 @@ describe("SinceYouLooked", () => {
 
   it("offers no questions when no model can answer them", async () => {
     seen({ briefing: briefing() });
-    render(<SinceYouLooked repoId="r1" weekLine={WEEK} canAsk={false} />);
+    model.ready = false;
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     await screen.findByText("Since you looked");
     expect(screen.queryByText("Ask about these 7 days:")).toBeNull();
   });

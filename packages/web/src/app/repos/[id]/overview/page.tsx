@@ -131,10 +131,6 @@ export default async function OverviewPage({ params }: Props) {
     await overviewRelativeTime(),
   );
 
-  // Whether a question can be answered: any configured model, a local one
-  // included. An unread provider list counts as yes; Chat says what is missing.
-  const canAsk = !providers || providers.providers.some((p) => p.configured);
-
   // Priced by the server; no rates means the dialog shows no estimate.
   const active = providers?.active;
   const costPer1k =
@@ -225,13 +221,13 @@ export default async function OverviewPage({ params }: Props) {
         // The ask box sits above the work list, with the "Your change" line after it.
         ask: (
           <>
-            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} canAsk={canAsk} />
+            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />
             <ReviewNudgeHost repoId={id} />
           </>
         ),
         // A returning reader gets what changed since their last visit in
         // place of the seven-day line; a first visit keeps the line too.
-        change: (weekLine, weekData) => <SinceYouLooked repoId={id} weekLine={weekLine} week={weekData} canAsk={canAsk} />,
+        change: (weekLine, weekData) => <SinceYouLooked repoId={id} weekLine={weekLine} week={weekData} />,
         nextStep: (
           <NextStepHost repoId={id} />
         ),

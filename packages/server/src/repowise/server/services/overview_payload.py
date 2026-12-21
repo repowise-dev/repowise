@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.health.aggregation import (
     severity_breakdown as health_severity_breakdown,
 )
-from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
@@ -263,6 +262,15 @@ def snapshot_history(snapshot: Any) -> list[dict]:
     ]
 
 
+def _headline_analyzer(repo: Any) -> int | None:
+    from pathlib import Path
+
+    from repowise.server.job_state import stored_health_analyzer
+
+    path = getattr(repo, "local_path", None)
+    return stored_health_analyzer(Path(path)) if path else None
+
+
 async def health_block(
     session: AsyncSession, repo_id: str, health_metrics: list[Any], snapshot: Any, repo: Any
 ) -> dict:
@@ -315,8 +323,10 @@ async def health_block(
         # The true total, not the length of the windowed read.
         "snapshot_count": snapshot.snapshot_count,
         "history": snapshot_history(snapshot),
-        # The scoring behind the headline scores above, to compare with each history point's.
-        "analyzer_version": HEALTH_ANALYZER_VERSION,
+        # The scoring that wrote the rows behind the headline scores above (not
+        # this process's: an upgraded server has not rescored them yet), to
+        # compare with each history point's. None when the index did not record it.
+        "analyzer_version": _headline_analyzer(repo),
     }
 
 
