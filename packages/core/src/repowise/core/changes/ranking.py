@@ -334,7 +334,7 @@ async def read_shapes(
     async def one(row: Any) -> tuple[str, Shape]:
         async with gate, AsyncSession(session.bind, expire_on_commit=False) as reader:
             try:
-                facts = await change_structure(reader, repo_id, repo_root, row)
+                facts = await change_structure(reader, repo_id, repo_root, row, history=True)
             except Exception as exc:
                 # One unreadable change costs its own facts only, and is kept
                 # as read with every fact unknown, so no request reads it again.
@@ -548,7 +548,9 @@ class _Births:
 
     def _absent(self, times: Sequence[int]) -> bool:
         """Whether the main line lacked the symbol at the window's start: it
-        gains and loses it in turn, so an even count before the start."""
+        gains and loses it in turn, so an even count before the start.
+        Ceiling: a gain in the same second as the window's oldest change,
+        but before it, reads inside the window (the clock is per second)."""
         return self.start is not None and sum(t < self.start for t in times) % 2 == 0
 
     def _existed(self, sid: str) -> bool:

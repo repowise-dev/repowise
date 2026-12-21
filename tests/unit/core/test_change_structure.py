@@ -667,7 +667,9 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
     edited = base + "\n\ndef other():\n    return 2\n"
     _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
-    added = edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    added = (
+        edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    )
     _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
     removed = (
         "def is_test_path(p):\n    return _is_test_project_dir(p)\n\n\n"
@@ -682,7 +684,7 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
         async with get_session(create_session_factory(engine)) as session:
             repo_row = await upsert_repository(session, name="repo", local_path=str(root))
             big = SimpleNamespace(change_id="pr-3", head_sha=head, identity_kind=None)
-            facts = await change_structure(session, repo_row.id, root, big)
+            facts = await change_structure(session, repo_row.id, root, big, history=True)
     finally:
         await engine.dispose()
     assert {(r["symbol"], r["certainty"]) for r in facts.api} == {
@@ -711,3 +713,57 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
         ("is_test_project_dir", "uncertain"),  # the window's reader never had it
         ("old_api", "measured"),  # a real break: it was there at the start
     }
+
+
+def _history_repo(tmp_path: Path, steps: list[dict[str, str]]) -> tuple[Path, str]:
+    root = tmp_path / "hist"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    head = ""
+    for day, files in enumerate(steps, start=1):
+        head = _commit(root, files, f"2026-01-{day:02d}T00:00:00Z", f"step {day}")
+    return root, head
+
+
+def _measured(sid: str) -> dict:
+    path, *rest = sid.split("::")
+    return {"symbol_id": sid, "path": path, "symbol": rest[-1], "certainty": "measured"}
+
+
+def test_a_symbol_brought_in_from_elsewhere_has_no_history_that_says_born(tmp_path):
+    # Moved from a.py into b.py, or added to a class that inherits: the code
+    # (or the member) was reachable before, so its history says nothing.
+    root, head = _history_repo(
+        tmp_path,
+        [
+            {
+                "a.py": "def foo():\n    return 1\n",
+                "k.py": "class Base:\n    def run(self):\n        return 1\n\n\nclass K(Base):\n    pass\n",
+            },
+            {"a.py": "X = 1\n", "b.py": "def foo():\n    return 1\n"},
+            {
+                "k.py": "class Base:\n    def run(self):\n        return 1\n\n\nclass K(Base):\n    def run(self):\n        return 2\n"
+            },
+            {"c.py": "def fresh():\n    return 3\n"},
+        ],
+    )
+    rows = [_measured(s) for s in ("b.py::foo", "k.py::K::run", "c.py::fresh")]
+    got = st.api_history(str(root), head, rows, {})
+    assert set(got) == {"c.py::fresh"}  # only the one made where it lives
+    # Git cannot read the base: nothing is known, nothing changes.
+    assert st.api_history(str(root), "0" * 40, rows, {}) == {}
+
+
+def test_a_shallow_clone_reads_no_birth_at_its_cut(tmp_path):
+    # In a clone cut short, the oldest commit has no parent but is no first
+    # commit: a symbol there since long before reads not known, never born.
+    root, _ = _history_repo(
+        tmp_path,
+        [{"a.py": "def old():\n    return 1\n"}, {"b.py": "X = 1\n"}, {"c.py": "Y = 2\n"}],
+    )
+    clone = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", root.as_uri(), str(clone))
+    head = _git(clone, "rev-parse", "HEAD")
+    assert st.api_history(str(clone), head, [_measured("a.py::old")], {}) == {}
+    assert st.api_history(str(root), _git(root, "rev-parse", "HEAD"), [_measured("a.py::old")], {})

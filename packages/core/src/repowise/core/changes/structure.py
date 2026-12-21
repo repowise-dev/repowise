@@ -850,16 +850,24 @@ def api_history(
     Ceilings: a symbol whose id changed without its name (its class renamed)
     reads not known; presence is by declaration, so a name made public
     inside the window (a TypeScript ``export`` added) reads as existing.
+    Only the first :data:`MAX_HISTORY_ROWS` measured rows are read (a deleted
+    module's every symbol is one row each); the rest keep their rows as they
+    are. Grouping a file's rows over one walk of its versions is the upgrade.
     """
     if not base_sha:
         return {}
+    # A shallow clone's oldest commit has no parent but is no first commit:
+    # whatever it holds would read as made there.
+    shallow = _git_lines(root, ["rev-parse", "--is-shallow-repository"])
+    if shallow is None:
+        return {}
+    walk = _Walk(root, base_sha, shallow != ["false"])
     back = {new: old for old, new in rename.items()}
     out: dict[str, list[int]] = {}
     measured = [r for r in rows if r.get("certainty") == MEASURED and r.get("symbol_id")]
     for row in measured[:MAX_HISTORY_ROWS]:
-        path = back.get(row["path"], row["path"])
         try:
-            times = _gains_and_losses(root, base_sha, path, row)
+            times = walk.times(back.get(row["path"], row["path"]), row)
         except Exception:  # one unreadable history costs its own row only
             times = None
         if times:
@@ -879,69 +887,106 @@ def _git_lines(root: str, args: list[str]) -> list[str] | None:
     return None if proc.returncode != 0 else [ln for ln in proc.stdout.splitlines() if ln]
 
 
-def _gains_and_losses(
-    root: str, base_sha: str, path: str, row: Mapping[str, Any]
-) -> list[int] | None:
-    from repowise.core.analysis.change_health.sources import read_blobs
+@dataclass(slots=True)
+class _Walk:
+    """One change's history reads, sharing each parsed version across rows."""
 
-    local = _local(row["symbol_id"])
-    log = _git_lines(
-        root,
-        ["log", "--first-parent", "--format=%H %ct", f"-S{row['symbol']}", base_sha, "--", path],
-    )
-    commits = [(sha, int(t)) for sha, t in (ln.split() for ln in log or ())][::-1]
-    if not commits or len(commits) > MAX_HISTORY_VERSIONS:
-        return None
-    blobs = read_blobs(root, [(sha, path) for sha, _ in commits])
-    if blobs is None:
-        return None
-    times: list[int] = []
-    present, gained = False, ""
-    for sha, at in commits:
-        raw = blobs.get((sha, path))
-        parsed = _parse({path: raw}) if raw is not None else []
-        if raw is not None and not parsed:
-            return None  # rejected or unparseable: this version says nothing
-        here = bool(parsed) and local in {_local(s.id) for s in parsed[0].symbols or ()}
-        if not here and parsed and parsed[0].parse_errors:
-            return None  # missing from a version that did not parse cleanly
-        if here != present:
-            times.append(at)
-            present, gained = here, sha if here else gained
-    if not present or not _made_there(root, gained, path, row):
-        return None
-    return times
+    root: str
+    base_sha: str
+    shallow: bool
+    #: ``{(sha, path): (symbol locals, parsed with errors)}``; ``None`` unparseable.
+    seen: dict[tuple[str, str], tuple[frozenset[str], bool] | None] = field(default_factory=dict)
 
+    def times(self, path: str, row: Mapping[str, Any]) -> list[int] | None:
+        """The times the main line gained or lost *row*'s symbol at *path*,
+        or ``None`` when its history cannot be read cleanly."""
+        local = _local(row["symbol_id"])
+        # Merges diff against their first parent, as the main line saw them
+        # (spelled out: a git without the option fails, which reads not known).
+        merges = "--diff-merges=first-parent"
+        pick = f"-S{row['symbol']}"
+        args = [
+            "log",
+            "--first-parent",
+            merges,
+            "--no-patch",
+            "--format=%H %ct",
+            pick,
+            self.base_sha,
+        ]
+        log = _git_lines(self.root, [*args, "--", path])
+        commits = [(sha, int(t)) for sha, t in (ln.split() for ln in log or ())][::-1]
+        if not commits or len(commits) > MAX_HISTORY_VERSIONS:
+            return None
+        self._read(path, [sha for sha, _ in commits])
+        times: list[int] = []
+        present, gained = False, ""
+        for sha, at in commits:
+            version = self.seen.get((sha, path), (frozenset(), False))
+            if version is None:
+                return None  # rejected or unparseable: this version says nothing
+            here = local in version[0]
+            if not here and version[1]:
+                return None  # missing from a version that did not parse cleanly
+            if here != present:
+                times.append(at)
+                present, gained = here, sha if here else gained
+        if not present or not self._made_there(gained, path, row):
+            return None
+        return times
 
-def _made_there(root: str, sha: str, path: str, row: Mapping[str, Any]) -> bool:
-    """Whether commit *sha* made the symbol rather than brought it in: none of
-    the files it changed named it before (a move from another file, a name
-    the file bound by import, a rename of the whole file), and for a member,
-    its class declared no bases before (it may have been inherited). Reads
-    the name as text, so a mention anywhere counts as having been there."""
-    parents = _git_lines(root, ["rev-list", "--parents", "-n", "1", sha])
-    if parents is None:
-        return False
-    parent = parents[0].split()[1:2]
-    if not parent:
-        return True  # the first commit: nothing came before it
-    files = _git_lines(root, ["diff", "--name-only", "--no-renames", parent[0], sha])
-    if files is None or len(files) > MAX_PARSED_FILES:
-        return False
-    grep = _git(root, ["grep", "-q", "-w", "-F", "-e", row["symbol"], parent[0], "--", *files])
-    if grep.returncode != 1:  # 0: named before; anything else: git failed
-        return False
-    local = _local(row["symbol_id"])
-    if "::" not in local:
-        return True
-    from repowise.core.analysis.change_health.sources import read_blobs
+    def _read(self, path: str, shas: list[str]) -> None:
+        from repowise.core.analysis.change_health.sources import read_blobs
 
-    raw = (read_blobs(root, [(parent[0], path)]) or {}).get((parent[0], path))
-    before = _parse({path: raw}) if raw is not None else []
-    cls = local.split("::", 1)[0]
-    return not any(
-        h.child_name == cls for pf in before for h in getattr(pf, "heritage", None) or ()
-    )
+        wanted = [(sha, path) for sha in shas if (sha, path) not in self.seen]
+        blobs = read_blobs(self.root, wanted) if wanted else {}
+        if blobs is None:
+            raise OSError("git could not read the file's versions")
+        for key in wanted:
+            raw = blobs.get(key)
+            if raw is None:  # the file was not there: nothing declared
+                self.seen[key] = (frozenset(), False)
+                continue
+            parsed = _parse({path: raw})
+            self.seen[key] = (
+                (
+                    frozenset(_local(s.id) for s in parsed[0].symbols or ()),
+                    bool(parsed[0].parse_errors),
+                )
+                if parsed
+                else None
+            )
+
+    def _made_there(self, sha: str, path: str, row: Mapping[str, Any]) -> bool:
+        """Whether commit *sha* made the symbol rather than brought it in: none
+        of the files it changed named it before (a move from another file, a
+        name the file bound by import, a rename of the whole file), and for a
+        member, its class declared no bases before (it may have been
+        inherited). Reads the name as text, so a mention anywhere counts as
+        having been there."""
+        parents = _git_lines(self.root, ["rev-list", "--parents", "-n", "1", sha])
+        if parents is None:
+            return False
+        parent = parents[0].split()[1:2]
+        if not parent:
+            return not self.shallow  # the first commit: nothing came before it
+        files = _git_lines(self.root, ["diff", "--name-only", "--no-renames", parent[0], sha])
+        if files is None or len(files) > MAX_PARSED_FILES:
+            return False
+        grep = ["grep", "-q", "-w", "-F", "-e", row["symbol"], parent[0], "--", *files]
+        if _git(self.root, grep).returncode != 1:  # 0: named before; else git failed
+            return False
+        local = _local(row["symbol_id"])
+        if "::" not in local:
+            return True
+        from repowise.core.analysis.change_health.sources import read_blobs
+
+        raw = (read_blobs(self.root, [(parent[0], path)]) or {}).get((parent[0], path))
+        before = _parse({path: raw}) if raw is not None else []
+        cls = local.split("::", 1)[0]
+        return not any(
+            h.child_name == cls for pf in before for h in getattr(pf, "heritage", None) or ()
+        )
 
 
 __all__ = [

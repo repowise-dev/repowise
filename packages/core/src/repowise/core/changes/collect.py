@@ -1060,9 +1060,13 @@ def _own_paths(pair: Any, row: Any) -> Any:
     return pair if len(kept) == len(pair.changes) else replace(pair, changes=kept)
 
 
-async def change_structure(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Any:
+async def change_structure(
+    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, history: bool = False
+) -> Any:
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
-    rest of its checklist: what a summary is told, so it never contradicts them."""
+    rest of its checklist: what a summary is told, so it never contradicts them.
+    *history* also reads when the main line gained each measured symbol, which
+    only a window's ranking uses (``api_history``)."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
     from repowise.core.changes import structure as st
 
@@ -1071,7 +1075,7 @@ async def change_structure(session: Any, repo_id: str, repo_root: Path | str, ro
     api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
     facts = await _structure(session, repo_id, root, pair, manifest, api)
-    if not facts.api:
+    if not history or not facts.api:
         return facts
     # When the main line gained each measured symbol, so a window can tell a
     # symbol its reader never had from a real break (``ranking.mark_born``).
