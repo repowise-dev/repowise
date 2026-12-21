@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Layers } from "lucide-react";
 import type { WorkspaceRepoEntry } from "@repowise-dev/api-client/types";
+import type { JobResponse } from "@/lib/api/types";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede, LedeLink } from "@repowise-dev/ui/shared/page-lede";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
@@ -11,6 +12,7 @@ import {
   SectionLink,
   RepoRows,
   type RepoRow,
+  type RepoRowsCopy,
 } from "@repowise-dev/ui/overview";
 // Direct path, not the `ui/stats` barrel: that barrel re-exports two
 // "use client" modules, which would drag a hydration boundary into this
@@ -28,7 +30,12 @@ import { orderRepositories } from "@/lib/repo-order";
 import { getRepoOrder } from "@/lib/repo-order.server";
 import { getWorkspace, getWorkspaceCoChanges } from "@/lib/api/workspace";
 import { getWorkspaceActions } from "@/lib/api/actions";
+import { listJobs } from "@/lib/api/jobs";
+import { ApiClientError } from "@/lib/api/client";
+import { LiveJobProgress } from "@/components/jobs/live-job-progress";
+import { SectionLoadError } from "@/components/shared/section-load-error";
 import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
+import { byAttention, latestJobByRepo, rowAction, statusOf, toRow } from "./repo-state";
 import { getLocale, getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
 import { workspaceDocFreshness } from "./doc-freshness";
@@ -50,6 +57,16 @@ type Translator = (key: string, values?: Record<string, string | number>) => str
 /** Co-change rows shown inline. The full list has its own page, and this
  *  figure is never reported as a total, so the cap cannot be read as one. */
 const COCHANGE_PREVIEW = 8;
+
+/** Recent jobs read for the rows' indexing and failed states. Newest first
+ *  across every member, so the latest job per repository is in it unless
+ *  this many ran since; then that repository just reads as idle. */
+const JOB_WINDOW = 50;
+
+/** A request a server too old to serve it answers 404 to. Not a failure: the
+ *  section it feeds is simply not offered. */
+const notServed = (r: PromiseSettledResult<unknown>) =>
+  r.status === "rejected" && r.reason instanceof ApiClientError && r.reason.status === 404;
 
 /**
  * The workspace overview.
@@ -78,24 +95,33 @@ export default async function WorkspaceDashboardPage() {
   // One wave, both on the server. The graph section that used to sit here was
   // a client component fetching after mount, which waterfalled a second
   // per-repo sqlite sweep in behind the paint.
-  const [ws, cc, wa] = await Promise.allSettled([
+  const [ws, cc, wa, jb] = await Promise.allSettled([
     getWorkspace(),
     getWorkspaceCoChanges({ limit: COCHANGE_PREVIEW }),
     getWorkspaceActions(),
+    listJobs({ limit: JOB_WINDOW }),
   ]);
 
-  const workspace = ws.status === "fulfilled" ? ws.value : null;
+  // A workspace that failed to load is not an empty one: the error boundary
+  // says so, with Retry, instead of inviting `repowise init` on a workspace
+  // that exists. The layout has already said a refusal (403) once.
+  if (ws.status === "rejected") throw ws.reason;
+  const workspace = ws.value;
   const coChanges = cc.status === "fulfilled" ? cc.value : null;
+  const coChangesFailed = cc.status === "rejected" && !notServed(cc);
   // A server that predates actions 404s here; the page then reads as before.
   const actions = wa.status === "fulfilled" ? wa.value : null;
-  const repos = workspace?.repos ?? [];
-  const crossRepo = workspace?.cross_repo_summary ?? null;
-  const contracts = workspace?.contract_summary ?? null;
+  const actionsFailed = wa.status === "rejected" && !notServed(wa);
+  // No jobs read leaves every row idle, which is how the page read before.
+  const jobs = latestJobByRepo(jb.status === "fulfilled" ? jb.value : []);
+  const repos = workspace.repos ?? [];
+  const crossRepo = workspace.cross_repo_summary ?? null;
+  const contracts = workspace.contract_summary ?? null;
 
   if (repos.length === 0) {
     return (
       <PageShell
-        title={workspace?.workspace_name ?? "Workspace"}
+        title={workspace.workspace_name ?? "Workspace"}
         icon={<Layers />}
         description={t("description")}
       >
@@ -121,7 +147,10 @@ export default async function WorkspaceDashboardPage() {
   const docs = workspaceDocFreshness(repos);
   const docFreshness = docs.pct;
 
-  const byNeed = repos.slice().sort(byAttention).map(toRow);
+  const byNeed = repos
+    .slice()
+    .sort(byAttention(jobs))
+    .map((r) => toRow(r, jobs));
   // Named from the attention order, so a tie never follows the display sort.
   const lowest = lowestRepoHealth(byNeed);
   const rows = orderRepositories(
@@ -139,7 +168,7 @@ export default async function WorkspaceDashboardPage() {
     : null;
   const indexed = repos.filter((r) => statusOf(r) === "indexed");
   const welcome: WorkspaceWelcomeFacts = {
-    name: workspace?.workspace_name ?? null,
+    name: workspace.workspace_name ?? null,
     repoCount: indexed.length,
     fileCount: totals.files,
     contractLinks: contracts?.total_links ?? null,
@@ -189,7 +218,7 @@ export default async function WorkspaceDashboardPage() {
 
   return (
     <PageShell
-      title={workspace?.workspace_name ?? "Workspace"}
+      title={workspace.workspace_name ?? "Workspace"}
       icon={<Layers />}
       description={t("description")}
       actions={<SyncButton variant="primary" label={t("syncWorkspace")} />}
@@ -220,7 +249,7 @@ export default async function WorkspaceDashboardPage() {
                     ? t("ledePagesWith", { pages: formatNumber(totals.pages) })
                     : "",
               })}{" "}
-              {workspace?.workspace_root &&
+              {workspace.workspace_root &&
                 t.rich("ledeRootedAt", {
                   root: (chunks) => (
                     <span className="font-mono text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
@@ -230,7 +259,7 @@ export default async function WorkspaceDashboardPage() {
                   path: workspace.workspace_root,
                 })}
             </p>
-            <p>{attentionSentence(t, repos)}</p>
+            <p>{attentionSentence(t, byNeed, repos)}</p>
             {unregisteredNote(t, repos, crossRepo)}
           </PageLede>
         }
@@ -243,20 +272,26 @@ export default async function WorkspaceDashboardPage() {
             <RepoRows
               repos={rows}
               LinkComponent={Link}
-              actionsFor={(repo) =>
-                repo.status === "missing_dir" ? (
-                  <RemoveWorkspaceRepoButton alias={repo.id} repoName={repo.name} />
-                ) : (
-                  <SyncButton
-                    alias={repo.id}
-                    label={repo.status === "indexed" ? t("sync") : t("indexNow")}
-                  />
-                )
-              }
+              copy={rowsCopy(t)}
+              actionsFor={(repo) => rowActions(t, repo, jobs, repos)}
             />
           </OverviewSection>
         }
-        nextActions={actions && <WorkspaceNextActionsPanel data={actions} />}
+        nextActions={
+          actions ? (
+            <WorkspaceNextActionsPanel data={actions} />
+          ) : (
+            actionsFailed && (
+              <OverviewSection title={t("next.title")}>
+                <SectionLoadError
+                  title={t("next.loadFailedTitle")}
+                  message={t("next.loadFailed")}
+                  retryLabel={t("retry")}
+                />
+              </OverviewSection>
+            )
+          )
+        }
         contracts={
           contracts && contracts.total_contracts > 0 && (
             <OverviewSection
@@ -273,7 +308,16 @@ export default async function WorkspaceDashboardPage() {
           )
         }
         coChanges={
-          coChanges && coChanges.co_changes.length > 0 && (
+          coChangesFailed ? (
+            <OverviewSection title={t("coChangesTitle")}>
+              <SectionLoadError
+                title={t("coChangesLoadFailedTitle")}
+                message={t("coChangesLoadFailed")}
+                retryLabel={t("retry")}
+              />
+            </OverviewSection>
+          ) : (
+            coChanges && coChanges.co_changes.length > 0 && (
             <OverviewSection
               title={t("coChangesTitle")}
               description={t("coChangesDescription")}
@@ -285,6 +329,7 @@ export default async function WorkspaceDashboardPage() {
             >
               <CoChangeTable coChanges={coChanges.co_changes} compact />
             </OverviewSection>
+            )
           )
         }
       />
@@ -292,93 +337,103 @@ export default async function WorkspaceDashboardPage() {
   );
 }
 
-/** Status the server may not have stamped yet, derived the same way everywhere. */
-function statusOf(repo: WorkspaceRepoEntry): "indexed" | "needs_index" | "missing_dir" {
-  return repo.status ?? (repo.repo_id ? "indexed" : "needs_index");
+/** The rows' words in the active locale. */
+function rowsCopy(t: Translator): Partial<RepoRowsCopy> {
+  return {
+    health: t("row.health"),
+    noHealth: t("row.noHealth"),
+    files: (count) => t("row.files", { count }),
+    docsFresh: (pct, pages) => t("row.docsFresh", { pct, pages }),
+    hotspots: (count) => t("row.hotspots", { count }),
+    unusedExports: (count) => t("row.unusedExports", { count }),
+    synced: (time) => t("row.synced", { time }),
+    syncedAt: (time, commit) => t("row.syncedAt", { time, commit }),
+    markMissing: t("row.markMissing"),
+    markNeedsIndex: t("row.markNeedsIndex"),
+    markIndexing: t("row.markIndexing"),
+    markFailed: t("row.markFailed"),
+    markBehind: t("row.markBehind"),
+    lineNeedsIndex: t("row.lineNeedsIndex"),
+    lineMissing: t("row.lineMissing"),
+    lineIndexing: t("row.lineIndexing"),
+    lineFailed: (reason) =>
+      reason ? t("row.lineFailedReason", { reason }) : t("row.lineFailed"),
+  };
+}
+
+/** One row's action: the verb its state calls for, never a sync on a repository that is not there. */
+function rowActions(
+  t: Translator,
+  row: RepoRow,
+  jobs: ReadonlyMap<string, JobResponse>,
+  repos: WorkspaceRepoEntry[],
+): ReactNode {
+  const verb = rowAction(row);
+  if (verb === "remove") return <RemoveWorkspaceRepoButton alias={row.id} repoName={row.name} />;
+  if (verb === "progress") {
+    const repoId = repos.find((r) => r.alias === row.id)?.repo_id;
+    const job = repoId ? jobs.get(repoId) : undefined;
+    return job ? (
+      <span className="pt-1 text-xs">
+        <LiveJobProgress
+          jobId={job.id}
+          initialCompleted={job.completed_pages}
+          initialTotal={job.total_pages}
+        />
+      </span>
+    ) : null;
+  }
+  const label = {
+    indexNow: t("indexNow"),
+    retry: t("retryIndex"),
+    syncNow: t("syncNow"),
+    sync: t("sync"),
+  }[verb];
+  return <SyncButton alias={row.id} label={label} />;
 }
 
 /**
- * Worst first: never indexed, then missing on disk, then lowest health.
- * Mirrors the dashboard's ordering so the two lists read the same way.
+ * One sentence naming what needs doing, or confirming nothing does. "Nothing"
+ * is said only of what was checked: an index whose checkout could not be
+ * compared is left out of the claim rather than counted as current.
  */
-function byAttention(a: WorkspaceRepoEntry, b: WorkspaceRepoEntry): number {
-  const rank = (r: WorkspaceRepoEntry) => {
-    const s = statusOf(r);
-    if (s === "needs_index") return 0;
-    if (s === "missing_dir") return 1;
-    return 2;
-  };
-  const byRank = rank(a) - rank(b);
-  if (byRank !== 0) return byRank;
-  // A repo with no score sorts after scored ones rather than as a zero.
-  const ha = a.health_score ?? Number.POSITIVE_INFINITY;
-  const hb = b.health_score ?? Number.POSITIVE_INFINITY;
-  return ha - hb;
-}
-
-function toRow(repo: WorkspaceRepoEntry): RepoRow {
-  return {
-    id: repo.alias,
-    name: repo.alias,
-    localPath: repo.path,
-    href: repo.repo_id ? `/repos/${repo.repo_id}/overview` : "/workspace",
-    status: statusOf(repo),
-    // The wire carries 0-100; RepoRows reads 0-10.
-    // Optional on the type, so a web build ahead of its server shows "—"
-    // rather than NaN.
-    health: repo.health_score == null ? null : repo.health_score / 10,
-    fileCount: repo.file_count,
-    hotspotCount: repo.hotspot_count,
-    docPageCount: repo.page_count,
-    docFreshPageCount: repo.fresh_page_count,
-    // The workspace payload has no per-repo dead-export count; zero omits
-    // that clause from the row.
-    deadExportCount: 0,
-    updatedAt: repo.indexed_at,
-    indexBehind: null,
-  };
-}
-
-/** One sentence naming what needs doing, or confirming nothing does. */
-function attentionSentence(t: Translator, repos: WorkspaceRepoEntry[]): string {
-  const names = (list: WorkspaceRepoEntry[]) =>
+function attentionSentence(
+  t: Translator,
+  rows: RepoRow[],
+  repos: WorkspaceRepoEntry[],
+): string {
+  const names = (list: RepoRow[]) =>
     list.length <= 3
-      ? list.map((r) => r.alias).join(", ")
+      ? list.map((r) => r.name).join(", ")
       : t("attention.andMore", {
           list: list
             .slice(0, 3)
-            .map((r) => r.alias)
+            .map((r) => r.name)
             .join(", "),
           count: list.length - 3,
         });
+  const say = (key: string, list: RepoRow[]) => {
+    if (list.length > 0) parts.push(t(key, { count: list.length, names: names(list) }));
+  };
 
   const parts: string[] = [];
-  const needsIndex = repos.filter((r) => statusOf(r) === "needs_index");
-  const missing = repos.filter((r) => statusOf(r) === "missing_dir");
-  const docsSkipped = repos.filter((r) => r.docs_skip_reason);
-
-  if (needsIndex.length > 0) {
-    parts.push(
-      t("attention.needsIndex", {
-        count: needsIndex.length,
-        names: names(needsIndex),
-      }),
-    );
-  }
-  if (missing.length > 0) {
-    parts.push(t("attention.missing", { count: missing.length, names: names(missing) }));
-  }
-  if (docsSkipped.length > 0) {
-    parts.push(
-      t("attention.docsSkipped", {
-        count: docsSkipped.length,
-        names: names(docsSkipped),
-      }),
-    );
-  }
+  say(
+    "attention.needsIndex",
+    rows.filter((r) => r.status === "needs_index" && !r.activity),
+  );
+  say("attention.missing", rows.filter((r) => r.status === "missing_dir"));
+  say("attention.indexing", rows.filter((r) => r.activity?.kind === "indexing"));
+  say("attention.failed", rows.filter((r) => r.activity?.kind === "failed"));
+  const indexed = rows.filter((r) => r.status === "indexed" && !r.activity);
+  say("attention.behind", indexed.filter((r) => r.indexBehind === true));
+  const docsSkipped = new Set(repos.filter((r) => r.docs_skip_reason).map((r) => r.alias));
+  say("attention.docsSkipped", rows.filter((r) => docsSkipped.has(r.id)));
 
   if (parts.length === 0) {
-    return t("attention.none");
+    const unknown = indexed.filter((r) => r.indexBehind == null).length;
+    return unknown === 0
+      ? t("attention.none")
+      : t("attention.noneUnknown", { count: unknown });
   }
   return t("attention.suffix", { parts: parts.join("; ") });
 }

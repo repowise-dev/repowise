@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { NextAction, WorkspaceActionsResponse } from "@repowise-dev/types/actions";
 
-import { WorkspaceNextActions } from "../../src/workspace/workspace-next-actions.js";
+import {
+  WorkspaceNextActions,
+  actionsCoverage,
+} from "../../src/workspace/workspace-next-actions.js";
 
 function action(id: string, title: string, tier: NextAction["tier"] = "plan"): NextAction {
   return {
@@ -83,15 +86,16 @@ describe("WorkspaceNextActions", () => {
       <WorkspaceNextActions
         data={data}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
       />,
     );
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(headings).toEqual(["Across repositories", "frontend", "backend"]);
+    // The full list opens on the time frame shown here.
     expect(screen.getByRole("link", { name: "All 3 in backend" })).toHaveAttribute(
       "href",
-      "/repos/b1/overview",
+      "/repos/b1/overview?horizon=week",
     );
     expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();
     expect(screen.getByText(/5 things worth doing this week/)).toBeInTheDocument();
@@ -103,7 +107,7 @@ describe("WorkspaceNextActions", () => {
       <WorkspaceNextActions
         data={data}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
         loadPrompt={loadPrompt}
       />,
@@ -120,7 +124,7 @@ describe("WorkspaceNextActions", () => {
       <WorkspaceNextActions
         data={data}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
         loadPrompt={loadPrompt}
       />,
@@ -135,7 +139,7 @@ describe("WorkspaceNextActions", () => {
       <WorkspaceNextActions
         data={data}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
       />,
     );
@@ -155,7 +159,7 @@ describe("WorkspaceNextActions", () => {
       <WorkspaceNextActions
         data={{ ...data, cross_repo: [] }}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
       />,
     );
@@ -164,15 +168,55 @@ describe("WorkspaceNextActions", () => {
     );
   });
 
-  it("says nothing stands out when no repository has work", () => {
-    const { container } = render(
+  const quiet = (alias: string, id: string) => ({
+    alias,
+    repo_id: id,
+    status: "available" as const,
+    reason: "",
+    horizons: { week: horizon([]), quarter: horizon([]) },
+  });
+  const render_ = (d: WorkspaceActionsResponse) =>
+    render(
       <WorkspaceNextActions
-        data={{ repos: [data.repos[2]!], cross_repo: [] }}
+        data={d}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
       />,
     );
+
+  it("says nothing stands out only when every repository was checked", () => {
+    const { container } = render_({
+      repos: [quiet("backend", "b1"), quiet("frontend", "f1")],
+      cross_repo: [],
+    });
     expect(container.querySelector("summary")).toHaveTextContent("Nothing stands out this quarter");
+    expect(screen.getByText("Nothing stands out this quarter in 2 repositories.")).toBeInTheDocument();
+  });
+
+  it("scopes a clean result to the repositories checked when one was not", () => {
+    const { container } = render_({ repos: [quiet("backend", "b1"), data.repos[2]!], cross_repo: [] });
+    const summary = container.querySelector("summary")!;
+    expect(summary).toHaveTextContent("1 of 2 repositories checked");
+    expect(summary).not.toHaveTextContent("Nothing stands out");
+    expect(
+      screen.getByText("Nothing stands out this quarter in the 1 repository checked. 1 not checked."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();
+  });
+
+  it("makes no claim about the code when no repository could be checked", () => {
+    const { container } = render_({ repos: [data.repos[2]!], cross_repo: [] });
+    expect(container.querySelector("summary")).toHaveTextContent("No repository checked");
+    expect(screen.queryByText(/Nothing stands out/)).toBeNull();
+    expect(screen.queryByText(/why nothing came up/)).toBeNull();
+  });
+});
+
+describe("actionsCoverage", () => {
+  it("counts the repositories checked and lists the ones that were not", () => {
+    const { checked, notChecked } = actionsCoverage(data);
+    expect(checked).toBe(2);
+    expect(notChecked.map((r) => r.alias)).toEqual(["docs"]);
   });
 });
