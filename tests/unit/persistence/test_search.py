@@ -257,6 +257,42 @@ async def test_path_only_match_outranks_content_only_match(fts):
     assert [r.page_id for r in results] == ["path-match", "content-match"]
 
 
+async def test_section_repair_only_writes_missing_live_sections_for_one_repo(
+    fts, async_session, monkeypatch
+):
+    from unittest.mock import patch
+
+    from repowise.core.persistence import crud
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "10")
+    for repo_id in ("one", "two"):
+        await crud.upsert_repository(
+            async_session, name=repo_id, local_path=f"/tmp/{repo_id}", repo_id=repo_id
+        )
+    for pid in ("missing", "indexed", "other-repo", "deleted", "generated", "thin"):
+        await crud.upsert_page(
+            async_session,
+            page_id=pid,
+            repository_id="two" if pid == "other-repo" else "one",
+            page_type="file_page" if pid == "generated" else "document_section",
+            freshness_status="tombstone" if pid == "deleted" else "fresh",
+            title=pid,
+            content="x" if pid == "thin" else "Refunds for cancelled orders.",
+            target_path=f"{pid}.md",
+            source_hash="hash",
+            model_name="markdown",
+            provider_name="template",
+        )
+    await async_session.commit()
+    await fts.index("indexed", "indexed", "Refunds for cancelled orders.")
+    with patch.object(fts, "index_many", wraps=fts.index_many) as write:
+        await fts.repair_missing_sections("one")
+        await fts.repair_missing_sections("one")
+        write.assert_awaited_once()
+        assert [row[0] for row in write.await_args.args[0]] == ["missing"]
+    assert await fts.list_indexed_ids() == {"indexed", "missing"}
+
+
 async def test_full_text_search_repository_id_filter(async_engine, async_session):
     """When repository_id is given, only pages belonging to that repository are returned."""
     from repowise.core.persistence import crud

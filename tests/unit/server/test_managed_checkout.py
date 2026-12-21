@@ -16,7 +16,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select, text
+from sqlalchemy.exc import OperationalError
 
 from repowise.core.persistence.crud import get_generation_job, upsert_generation_job
 from repowise.core.persistence.models import GenerationJob, GraphNode, Repository
@@ -136,6 +137,48 @@ def no_provider(monkeypatch):
 # ---------------------------------------------------------------------------
 # End to end: webhook and poller
 # ---------------------------------------------------------------------------
+
+
+async def test_index_retry_restores_document_search_after_fts_write_failure(
+    app, session_factory, remote, no_provider
+) -> None:
+    _commit(
+        remote.seed,
+        "README.md",
+        "# Billing\n\n"
+        + "Submit reimbursement forms. " * 30
+        + "\n\n# Refunds\n\n"
+        + "Check reimbursement status. " * 30,
+    )
+    checkout = _checkout(remote, managed=False)
+    repo_id = await _register(session_factory, checkout)
+    engine = app.state.engine.sync_engine
+    expected = {"document_section:README.md#billing", "document_section:README.md#refunds"}
+
+    def fail_insert(conn, cursor, statement, parameters, context, executemany):
+        if "INSERT INTO page_fts" in statement:
+            raise OperationalError(statement, {}, RuntimeError("injected FTS failure"))
+
+    event.listen(engine, "before_cursor_execute", fail_insert)
+    try:
+        failed = await _run_job(session_factory, app.state, repo_id, "index_only")
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_insert)
+    assert failed.status == "failed"
+    assert "injected FTS failure" in failed.error_message
+    async with session_factory() as session:
+        ids = await session.scalars(
+            text(
+                "SELECT id FROM wiki_pages WHERE page_type='document_section' AND freshness_status='fresh'"
+            )
+        )
+        assert set(ids) == expected
+    assert not await app.state.fts.search("reimbursement")
+
+    retry = await _run_job(session_factory, app.state, repo_id, "index_only")
+    assert retry.status == "completed", retry.error_message
+    hits = await app.state.fts.search("reimbursement")
+    assert {hit.page_id for hit in hits} == expected
 
 
 async def test_push_webhook_brings_a_managed_checkout_and_its_index_to_the_pushed_commit(

@@ -26,7 +26,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.sql import text
+from sqlalchemy.sql import bindparam, text
 
 from repowise.core.fts_query import DF_CEILING as _DF_CEILING
 from repowise.core.fts_query import MIN_KEPT_TERMS as _MIN_KEPT_TERMS
@@ -744,6 +744,42 @@ class FullTextSearch:
             async with self._engine.begin() as conn:
                 await _delete_page_ids(conn, page_ids)
         # PostgreSQL: rows deleted via CASCADE automatically remove from GIN index.
+
+    async def repair_missing_sections(self, repository_id: str) -> None:
+        """Replay committed document sections missing from this repository's SQLite index."""
+        if self._dialect != "sqlite":
+            return  # PostgreSQL maintains its GIN index in the page transaction.
+
+        # page_id is UNINDEXED in FTS5. Build the membership set once rather
+        # than running a correlated scan of the virtual table for every page.
+        live = (
+            "FROM wiki_pages WHERE repository_id = :repo "
+            "AND page_type = 'document_section' AND freshness_status = 'fresh' "
+        )
+        async with self._engine.connect() as conn:
+            ids = await conn.scalars(
+                text(
+                    "SELECT id " + live
+                    + "AND id NOT IN (SELECT page_id FROM page_fts WHERE page_id IS NOT NULL)"
+                ),
+                {"repo": repository_id},
+            )
+
+        # An interrupted first index can leave the entire corpus to replay.
+        # Bound the text held at once and close the read before each SQLite write.
+        read = text(
+            "SELECT id, title, content, summary, target_path, digest " + live + "AND id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True))
+        for batch in chunked(ids.all()):
+            async with self._engine.connect() as conn:
+                rows = await conn.execute(read, {"repo": repository_id, "ids": batch})
+                missing = [
+                    (pid, title, content, summary, path, digest)
+                    for pid, title, content, summary, path, digest in rows
+                    if meets_information_floor(content, digest=digest or "")
+                ]
+            if missing:
+                await self.index_many(missing)
 
     async def list_indexed_ids(self) -> set[str]:
         """Return the set of page IDs currently in the FTS index.

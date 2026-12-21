@@ -715,7 +715,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
-    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
+    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections, repository_id=spec.repo_id)
     await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
@@ -832,7 +832,7 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
 
 
 async def _refresh_fts(
-    fts: Any, swept_page_ids: Any, pages: list, section_pages: list | None = None
+    fts: Any, swept_page_ids: Any, pages: list, section_pages: list, *, repository_id: str
 ) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
@@ -843,6 +843,9 @@ async def _refresh_fts(
     await fts.index_pages(pages)
     if section_pages:
         await fts.index_many(section_fts_rows(section_pages))
+    # A prior job may have committed SQL but failed before publishing FTS.
+    # Its unchanged documents pass the fingerprint check and aren't in this batch.
+    await fts.repair_missing_sections(repository_id)
 
 
 def _provider_failed_to_load(run: _JobRun) -> bool:
