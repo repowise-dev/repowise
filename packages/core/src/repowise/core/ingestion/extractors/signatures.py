@@ -47,18 +47,29 @@ def build_signature(
         # Detect async via child "async" keyword (tree-sitter-python >= 0.23)
         prefix = "async " if any(c.type == "async" for c in def_node.children) else ""
         return f"{prefix}def {name}{params_text}{_ret(('return_type',))}"
+    def _type_params(fields: tuple[str, ...]) -> str:
+        for f in fields:
+            n = def_node.child_by_field_name(f)
+            if n is not None:
+                return node_text(n, src)
+        return ""
+
     if node_type in ("function_item", "function_signature_item"):
         # Rust: return_type field. A bodiless ``function_signature_item`` carries
         # the same ``name`` / ``parameters`` / ``return_type`` fields, so it
         # takes this branch rather than the bare-name fallback at the end.
-        return f"fn {name}{params_text}{_ret(('return_type',))}"
+        return (
+            f"fn {name}{_type_params(('type_parameters',))}{params_text}"
+            f"{_ret(('return_type',))}"
+        )
     if node_type in ("function_declaration", "generator_function_declaration") or (
         # TS overload signature; Dart's same-named node has no ``parameters`` field.
         node_type == "function_signature" and def_node.child_by_field_name("parameters")
     ):
         # TS/JS use return_type; Go uses result
         returns = _ret(("return_type", "result")) or _kotlin_return(def_node, src)
-        return f"function {_kotlin_receiver(def_node, src)}{name}{params_text}{returns}"
+        params = _type_params(("type_parameters", "type_parameter_list"))
+        return f"function {_kotlin_receiver(def_node, src)}{name}{params}{params_text}{returns}"
     if node_type == "function_signature":
         # Dart: the return type is the unfielded nodes ahead of the name.
         name_node = def_node.child_by_field_name("name")
