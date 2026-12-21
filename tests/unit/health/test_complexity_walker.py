@@ -301,10 +301,50 @@ makeHandler<Entry[]>(config)((entry) => {{
 }});
 """.encode()
     names = [fn.name for fn in walk_file("/tmp/schema.ts", "typescript", source).functions]
-    assert "z.object.strict.superRefine callback" in names
+    assert "Schema.superRefine callback" in names
     assert "it.each callback" in names
     assert "makeHandler callback" in names
     assert all(len(name) <= 120 and "(" not in name for name in names)
+
+
+def test_commander_chain_callback_uses_binding_or_root_and_final_method():
+    """Long builder chains name their callback with root + final method,
+    preserving plain dotted callees."""
+    _require_language("typescript")
+    options = "\n".join(f'  .option("-o{i}", "option {i}")' for i in range(8))
+    source = f"""
+export const init = new Command()
+  .name("init")
+  .description("initialize")
+  .argument("<components...>")
+{options}
+  .action(async (components, opts) => {{
+    if (opts.o0) {{
+      return components.length;
+    }}
+    return 0;
+  }});
+
+new Command()
+  .name("status")
+  .option("-v", "verbose")
+  .action(async (opts) => {{
+    return opts.v ? 1 : 0;
+  }});
+
+const {{ ok }} = builder
+  .step(1)
+  .run(() => ok);
+
+ipcMain.handle("ping", () => "pong");
+this.on("ready", () => true);
+""".encode()
+    names = [fn.name for fn in walk_file("/tmp/init.ts", "typescript", source).functions]
+    assert "init.action callback" in names
+    assert "Command.action callback" in names
+    assert "builder.run callback" in names
+    assert "ipcMain.handle callback" in names
+    assert "this.on callback" in names
 
 
 def test_rust_flat_match_complexity():
