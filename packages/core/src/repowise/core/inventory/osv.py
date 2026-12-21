@@ -22,7 +22,6 @@ transport: a feed that fetches records lives in a plugin behind the
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
@@ -172,7 +171,8 @@ def _cvss(vuln: dict) -> tuple[float, str] | None:
 def _vectors(vuln: dict) -> dict[str, str]:
     """The first vector per CVSS type in ``severity[]``."""
     vectors: dict[str, str] = {}
-    for entry in vuln.get("severity") or []:
+    entries = vuln.get("severity")
+    for entry in entries if isinstance(entries, list) else []:
         t, s = (entry.get("type"), entry.get("score")) if isinstance(entry, dict) else (None, None)
         if isinstance(t, str) and isinstance(s, str):
             vectors.setdefault(t, s)
@@ -323,7 +323,6 @@ def pick_fixed(
     installed: str | None,
     *,
     package: str | None = None,
-    releases: Sequence[str] = (),
 ) -> str | None:
     """The version to upgrade to: the smallest of *fixed* above *installed*.
 
@@ -333,12 +332,9 @@ def pick_fixed(
 
     Go: OSV writes versions without the ``v`` a module version carries, so a
     module's fix gets it back (``0.17.0`` reads ``v0.17.0``, which ``go get``
-    takes); the Go distribution's own ``stdlib`` and ``toolchain`` keep
-    ``1.21.5``. With no *package* named, the installed version's spelling
-    decides. A fix that is a pseudo-version (a commit not yet tagged when the
-    record was written) becomes the first stable release above it when
-    *releases*, the module's published versions, name one; the caller supplies
-    them, nothing is fetched here.
+    takes, and so does a pseudo-version); the Go distribution's own ``stdlib``
+    and ``toolchain`` read ``1.21.5``. With no *package* named, the installed
+    version's spelling decides.
     """
     if not fixed:
         return None
@@ -356,32 +352,12 @@ def pick_fixed(
         module = package not in _GO_DISTRIBUTION
     else:
         module = bool(installed and installed.startswith("v"))
-    return _go_fix(pick, releases, module=module)
-
-
-#: The commit time and hash that end a Go pseudo-version (``v0.0.0-20230101000000-abcdef123456``).
-_GO_PSEUDO = re.compile(r"\d{14}-[0-9a-f]{12}$")
+    bare = pick.removeprefix("v")
+    return "v" + bare if module else bare
 
 
 #: OSV's Go packages for the Go distribution itself, versioned ``1.21.5``, not ``v1.21.5``.
 _GO_DISTRIBUTION = frozenset({"stdlib", "toolchain"})
-
-
-def _go_fix(fix: str, releases: Sequence[str], *, module: bool) -> str:
-    if _GO_PSEUDO.search(fix):
-        floor = version_key("go", fix)
-        # Ceiling: stable tags only; a prerelease tag above the commit is passed over.
-        tags = [
-            (k, r)
-            for r in releases
-            if "-" not in r.split("+", 1)[0]
-            and (k := version_key("go", r)) is not None
-            and floor is not None
-            and k > floor
-        ]
-        if tags:
-            fix = min(tags)[1]
-    return "v" + fix if module and not fix.startswith("v") else fix
 
 
 # -- purl-keyed helpers over a whole record ---------------------------------

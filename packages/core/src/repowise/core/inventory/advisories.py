@@ -436,7 +436,7 @@ def _advisory(
     rec: dict,
     entries: Sequence[dict] = (),
     max_severity: Any = None,
-    records: dict[str, dict] | None = None,
+    records: dict[str, list[dict]] | None = None,
 ) -> Advisory | None:
     """*rec* as it applies to the package its *entries* describe.
 
@@ -470,20 +470,28 @@ def _advisory(
     )
 
 
-def _alias_records(rec: dict, records: dict[str, dict]) -> list[dict]:
+def _alias_records(rec: dict, records: dict[str, list[dict]]) -> list[dict]:
     """The records in *records* that *rec* names as aliases."""
+    aliases = rec.get("aliases")
     return [
-        records[a]
-        for a in rec.get("aliases") or []
-        if isinstance(a, str) and a in records and records[a] is not rec
+        r
+        for a in (aliases if isinstance(aliases, list) else [])
+        if isinstance(a, str)
+        for r in records.get(a, ())
+        if r is not rec
     ]
 
 
-def _by_id(records: Sequence[dict]) -> dict[str, dict]:
-    return {r["id"]: r for r in records if isinstance(r.get("id"), str) and r["id"]}
+def _by_id(records: Sequence[dict]) -> dict[str, list[dict]]:
+    """*records* by id; a repeated id keeps every copy, so none is chosen by order."""
+    out: dict[str, list[dict]] = {}
+    for r in records:
+        if isinstance(r.get("id"), str) and r["id"]:
+            out.setdefault(r["id"], []).append(r)
+    return out
 
 
-def _osv_record(rec: dict, records: dict[str, dict] | None = None) -> list[PackageMention]:
+def _osv_record(rec: dict, records: dict[str, list[dict]] | None = None) -> list[PackageMention]:
     if not isinstance(rec.get("id"), str) or not rec["id"]:
         return []
     # One mention per package, however many affected[] entries name it.
@@ -514,12 +522,9 @@ def _osv_scanner(doc: dict) -> list[PackageMention]:
     by_id = _by_id(
         [
             v
-            for result in doc.get("results") or []
-            if isinstance(result, dict)
-            for entry in result.get("packages") or []
-            if isinstance(entry, dict)
-            for v in entry.get("vulnerabilities") or []
-            if isinstance(v, dict)
+            for result in _rows(doc.get("results"))
+            for entry in _rows(result.get("packages"))
+            for v in _rows(entry.get("vulnerabilities"))
         ]
     )
     out = []

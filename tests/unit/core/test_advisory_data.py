@@ -220,8 +220,14 @@ def test_a_record_without_severity_takes_its_aliases():
     assert severity_from_osv(rec["GO-2026-7051"], [rec["BIT-golang-2026-97044"]]) == (None, "high")
     # A score from any alias outranks a label from another; the highest score wins.
     assert severity_from_osv(
-        rec["GO-2026-7051"], [rec["BIT-golang-2026-97044"], rec["CVE-2023-42282"]]
+        rec["GO-2026-7051"],
+        [rec["BIT-golang-2026-97044"], rec["CVE-2026-116587"], rec["CVE-2023-42282"]],
     ) == (9.8, "critical")
+    # A malformed alias is read as having nothing to lend.
+    assert severity_from_osv(rec["GO-2026-7051"], [{"id": "X", "severity": 123}, "junk"]) == (
+        None,
+        "unknown",
+    )
     assert severity_from_osv(rec["GO-2026-5932"], ()) == (None, "unknown")
 
 
@@ -250,6 +256,19 @@ def test_a_record_list_lends_severity_between_aliases():
         if m.name == "golang.org/x/net"
     ]
     assert alone.severity is None
+    # A repeated id lends from whichever copy has a severity, in either order.
+    bare = {"id": "CVE-2026-116587", "aliases": ["GO-2026-6810"], "affected": []}
+    for records in (
+        [_ALIAS_RECORDS["GO-2026-6810"], _ALIAS_RECORDS["CVE-2026-116587"], bare],
+        [_ALIAS_RECORDS["GO-2026-6810"], bare, _ALIAS_RECORDS["CVE-2026-116587"]],
+    ):
+        (go,) = [
+            a
+            for m in parse_document(records).mentions
+            if m.name == "github.com/go-jose/go-jose/v4"
+            for a in m.advisories
+        ]
+        assert go.severity == "high"
 
 
 def test_go_fixes_are_spelled_for_go_get():
@@ -264,34 +283,13 @@ def test_go_fixes_are_spelled_for_go_get():
     )
     assert pick_fixed("go", ["0.64.0"], "v0.62.0") == "v0.64.0"
     assert pick_fixed("go", ["1.27.5"], "1.27.3") == "1.27.5"  # no package named: as installed
+    assert pick_fixed("go", ["v1.27.5"], "1.27.3", package="stdlib") == "1.27.5"
     assert pick_fixed("npm", ["1.2.9"], "1.2.5", package="lodash") == "1.2.9"
     pseudo = extract_fixed_version(
         rec["GO-2026-5932"], "pkg:golang/golang.org/x/crypto@v0.58.0", "v0.58.0"
     )
     # Still installable with go get when no release list is known.
     assert pseudo == "v0.58.1-0.20261009181718-2f1f834330b2"
-
-
-def test_a_pseudo_version_fix_becomes_the_first_release_above_it():
-    fixed = ["0.58.1-0.20261009181718-2f1f834330b2"]
-    releases = [
-        "v0.58.0",
-        "v0.59.0-rc.1",
-        "v0.62.0",
-        "v0.59.0",
-        "v0.0.0-20261101000000-abcdefabcdef",
-    ]
-    assert (
-        pick_fixed("go", fixed, "v0.58.0", package="golang.org/x/crypto", releases=releases)
-        == "v0.59.0"
-    )
-    # Nothing tagged above it yet: the pseudo-version stands.
-    assert (
-        pick_fixed("go", fixed, "v0.58.0", package="golang.org/x/crypto", releases=["v0.58.0"])
-        == "v0.58.1-0.20261009181718-2f1f834330b2"
-    )
-    # A tagged fix is left alone.
-    assert pick_fixed("go", ["0.60.0"], "v0.58.0", package="m", releases=["v0.59.0"]) == "v0.60.0"
 
 
 def test_affected_imports_and_fixed_version_for_a_purl():
