@@ -14,8 +14,10 @@ Measured on a hand-checked sample of this repository's index:
   when labelled with the function in between; three hops out reach code the
   test never runs, so they are never shown;
 * call edges from the origins in :data:`STRONG_CALL_ORIGINS` were all real
-  calls; ``import_merged`` and ``global_unique`` were often wrong, and
-  ``global_unique`` was wrong for every TypeScript edge checked.
+  calls (the five non-framework ``*_same_package`` origins are scoped to Java
+  callers until measured for other languages); ``import_merged`` and
+  ``global_unique`` were often wrong, and ``global_unique`` was wrong for every
+  TypeScript edge checked.
 """
 
 from __future__ import annotations
@@ -42,18 +44,35 @@ from repowise.server.mcp_server._references import symbol_identity
 if TYPE_CHECKING:
     from repowise.core.analysis.function_test_map import MappedTest
 
-#: Resolution origins whose call edges measured clean in the hand-checked
-#: sample. Origins outside it may be right too; they are not counted.
-STRONG_CALL_ORIGINS = frozenset(
+#: Same-package origins that resolve without an import in Java.
+#: ``receiver_framework_same_package`` is excluded because it comes from a
+#: framework rule; other languages (Kotlin, Go, C#, Apex) are not yet measured.
+_JAVA_SAME_PACKAGE_ORIGINS = frozenset(
     {
-        "same_file",
-        "import_scoped",
-        "self_scope",
-        "receiver_typed_same_file",
-        "receiver_typed_import",
-        "module_alias",
-        "return_type_import",
+        "same_package",
+        "receiver_same_package",
+        "receiver_typed_same_package",
+        "receiver_field_same_package",
+        "return_type_same_package",
     }
+)
+
+#: Resolution origins whose call edges measured clean in the hand-checked
+#: sample, plus Java's five non-framework ``*_same_package`` origins.
+#: Origins outside it may be right too; they are not counted.
+STRONG_CALL_ORIGINS = (
+    frozenset(
+        {
+            "same_file",
+            "import_scoped",
+            "self_scope",
+            "receiver_typed_same_file",
+            "receiver_typed_import",
+            "module_alias",
+            "return_type_import",
+        }
+    )
+    | _JAVA_SAME_PACKAGE_ORIGINS
 )
 
 #: Test links the card shows, nearest first.
@@ -115,7 +134,12 @@ async def _caller_fact(
     file the repo rules exclude is not counted.
     """
     rows = await session.execute(
-        select(GraphEdge.source_node_id, HealthFileMetric.code_origin, HealthFileMetric.is_test)
+        select(
+            GraphEdge.source_node_id,
+            GraphEdge.resolution_origin,
+            HealthFileMetric.code_origin,
+            HealthFileMetric.is_test,
+        )
         .outerjoin(
             GraphNode,
             (GraphNode.repository_id == GraphEdge.repository_id)
@@ -136,8 +160,13 @@ async def _caller_fact(
     from repowise.core.analysis.finding_registry import stored_origin
 
     origins: dict[str, str] = {}
-    for source, code_origin, is_test in rows.all():
+    for source, resolution_origin, code_origin, is_test in rows.all():
         if source == symbol_id or node_is_excluded(source, exclude_spec):
+            continue
+        if (
+            resolution_origin in _JAVA_SAME_PACKAGE_ORIGINS
+            and _language(file_of_symbol(source)) != "java"
+        ):
             continue
         has_row = code_origin is not None or is_test is not None
         origins[source] = (

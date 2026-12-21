@@ -271,3 +271,75 @@ async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
 
     docs = (await get_context(targets=[target]))["targets"][target]["docs"]
     assert docs["used_by"] == ["web/src/a.tsx"]
+
+
+@pytest.mark.asyncio
+async def test_java_same_package_callers_count_as_strong(setup_mcp, session):
+    from repowise.server.mcp_server._symbol_facts import STRONG_CALL_ORIGINS
+
+    strong_same_package = (
+        "same_package",
+        "receiver_same_package",
+        "receiver_typed_same_package",
+        "receiver_field_same_package",
+        "return_type_same_package",
+    )
+    assert set(strong_same_package) <= STRONG_CALL_ORIGINS
+    assert "receiver_framework_same_package" not in STRONG_CALL_ORIGINS
+
+    repo = await _repo(session)
+    target = "p/Helper.java::load"
+    callers = [
+        (f"p/Caller{i}.java::run", origin, "java")
+        for i, origin in enumerate(strong_same_package)
+    ]
+    callers.append(("p/Framework.java::run", "receiver_framework_same_package", "java"))
+    callers.append(("p/Other.kt::run", "same_package", "kotlin"))
+
+    session.add(
+        GraphNode(
+            id="java_target",
+            repository_id=repo.id,
+            node_id=target,
+            node_type="symbol",
+            name="load",
+            file_path="p/Helper.java",
+            kind="method",
+            language="java",
+            start_line=1,
+            end_line=3,
+            created_at=_NOW,
+        )
+    )
+    for i, (source, origin, language) in enumerate(callers):
+        session.add(
+            GraphNode(
+                id=f"java_caller_{i}",
+                repository_id=repo.id,
+                node_id=source,
+                node_type="symbol",
+                name="run",
+                file_path=source.split("::")[0],
+                kind="method",
+                language=language,
+                start_line=1,
+                end_line=3,
+                created_at=_NOW,
+            )
+        )
+        session.add(
+            GraphEdge(
+                id=f"java_edge_{i}",
+                repository_id=repo.id,
+                source_node_id=source,
+                target_node_id=target,
+                edge_type="calls",
+                confidence=0.9,
+                resolution_origin=origin,
+                created_at=_NOW,
+            )
+        )
+    await session.flush()
+
+    card = await symbol_card_facts(session, repo.id, target)
+    assert card["facts"] == "5 resolved callers"
