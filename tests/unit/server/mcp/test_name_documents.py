@@ -286,6 +286,40 @@ async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(ctx, rep
 
 
 @pytest.mark.asyncio
+async def test_a_normal_cold_build_is_sealed_once(ctx, monkeypatch):
+    import asyncio
+
+    from repowise.server.mcp_server import _graph_files, _name_documents
+
+    sealed_path = ctx.path + "/name_documents_once.cache"
+    monkeypatch.setattr(
+        _name_documents, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
+    )
+    monkeypatch.setattr(
+        _graph_files, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
+    )
+    _name_documents._BUILDS.clear()
+    _name_documents._WAITERS.clear()
+    _graph_files.reset_cache()
+
+    store_calls: list[str] = []
+    real_store_soon = _graph_files._store_soon
+
+    def spy_store_soon(path, repo_id, name, key, value):
+        store_calls.append(name)
+        return real_store_soon(path, repo_id, name, key, value)
+
+    monkeypatch.setattr(_name_documents, "_store_soon", spy_store_soon)
+    monkeypatch.setattr(_graph_files, "_store_soon", spy_store_soon)
+
+    await name_document_pages(ctx, _QUESTION, max_files=8)
+    if _graph_files._PENDING_STORES:
+        await asyncio.gather(*list(_graph_files._PENDING_STORES))
+
+    assert [n for n in store_calls if n == "name_documents"] == ["name_documents"]
+
+
+@pytest.mark.asyncio
 async def test_cache_and_stamp_skips_cache_when_a_leg_timed_out(monkeypatch):
     from repowise.server.mcp_server.tool_answer import answer
 
