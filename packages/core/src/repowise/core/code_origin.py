@@ -420,6 +420,13 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
+# Browserify's runtime prelude opens a file with a nested ``function`` pair
+# and throws ``MODULE_NOT_FOUND`` for unresolvable requires; no hand-written
+# script opens that way.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"\(\s*function\s+\w+\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)\s*\{"
+    r"\s*function\s+\w+\s*\(\s*\w+\s*,\s*\w+\s*\)"
+)
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
 )
@@ -444,6 +451,8 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     body = _SHEBANG_RE.sub("", header)
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
+    if _BROWSERIFY_PRELUDE_RE.match(body, code_at) and "MODULE_NOT_FOUND" in body[code_at:code_at + 600]:
+        return True
     return bool(
         _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
     )
