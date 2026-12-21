@@ -2761,54 +2761,17 @@ def _csharp_lambda_call(
 ) -> tuple[str, bool, int] | None:
     """``(callee name, construction, offset of the argument list's ``(``)``.
 
-    The literal may sit at any argument position, so the walk back to the
-    opening parenthesis steps over separators, brackets closed within an
-    earlier argument and a whole earlier lambda; a parenthesized parameter
-    list contributes its own parenthesis first, which *parenthesized* tells
-    the walk to step over. None where what precedes the literal is an
-    expression the walk cannot read whole: a callee qualified
-    (``mapper.Map(cfg => ..)``) or generic (``Foo<int>(..)``), an operator
-    inside an earlier argument, or an assignment (``var f = cfg => ..``) all
-    leave the callee unread.
+    The literal may sit at any argument position, so
+    :func:`_csharp_argument_list_open` walks back to the opening
+    parenthesis over separators, brackets closed within an earlier argument
+    and a whole earlier lambda; a parenthesized parameter list contributes
+    its own parenthesis first, which *parenthesized* tells that walk to step
+    over. None where what precedes the literal is an expression the walk
+    cannot read whole: a callee qualified (``mapper.Map(cfg => ..)``) or
+    generic (``Foo<int>(..)``), an operator inside an earlier argument, or
+    an assignment (``var f = cfg => ..``) all leave the callee unread.
     """
-    index = _skip_back_ws(cleaned, head_begin - 1)
-    if parenthesized:
-        if index < 0 or cleaned[index] != "(":
-            return None
-        index -= 1
-    opened = None
-    while index >= 0:
-        index = _skip_back_ws(cleaned, index)
-        if index < 0:
-            return None
-        char = cleaned[index]
-        if char == "(":
-            opened = index
-            break
-        if char in ")]}":
-            start = _match_bracket_back(cleaned, index)
-            if start is None:
-                return None
-            index = start - 1
-            continue
-        if char == "," or char == ".":
-            index -= 1
-            continue
-        if char == ">" and cleaned.startswith("=>", index - 1):
-            head = _csharp_lambda_head(cleaned, index - 1)
-            finish = _csharp_lambda_finish(cleaned, index - 1) if head is not None else None
-            # The earlier literal must lie wholly before this one's parameters:
-            # in ``x => y => ..`` the inner ``y`` literal lives in ``x``'s body,
-            # so it is no argument of the call that opened around ``x``.
-            if head is None or finish is None or finish > head_begin:
-                return None
-            index = head[1] - 1
-            continue
-        if char.isalnum() or char == "_":
-            _, start = _csharp_identifier_back(cleaned, index)
-            index = start
-            continue
-        return None
+    opened = _csharp_argument_list_open(cleaned, head_begin, parenthesized)
     if opened is None:
         return None
     index = _skip_back_ws(cleaned, opened - 1)
@@ -2826,6 +2789,65 @@ def _csharp_lambda_call(
         if token == "new":
             constructed = True
     return callee, constructed, opened
+
+
+def _csharp_argument_list_open(cleaned: str, head_begin: int, parenthesized: bool) -> int | None:
+    """The offset of the ``(`` whose argument list holds the literal at *head_begin*.
+
+    Steps one character class at a time through
+    :func:`_csharp_step_back` until the opening parenthesis turns up or the
+    text before the literal proves unreadable.
+    """
+    index = _skip_back_ws(cleaned, head_begin - 1)
+    if parenthesized:
+        if index < 0 or cleaned[index] != "(":
+            return None
+        index -= 1
+    while index >= 0:
+        index = _skip_back_ws(cleaned, index)
+        if index < 0:
+            return None
+        index, opened = _csharp_step_back(cleaned, index, head_begin)
+        if opened is not None or index is None:
+            return opened
+    return None
+
+
+def _csharp_step_back(cleaned: str, index: int, head_begin: int) -> tuple[int | None, int | None]:
+    """``(index to continue from, the argument list's ``(`` when reached)``.
+
+    ``(None, None)`` where the character opens nothing the walk can step
+    over: an operator inside an earlier argument, say.
+    """
+    char = cleaned[index]
+    if char == "(":
+        return index, index
+    if char in ")]}":
+        start = _match_bracket_back(cleaned, index)
+        return (None, None) if start is None else (start - 1, None)
+    if char in ",.":
+        return index - 1, None
+    if char == ">" and cleaned.startswith("=>", index - 1):
+        return _csharp_skip_lambda_back(cleaned, index, head_begin)
+    if char.isalnum() or char == "_":
+        return _csharp_identifier_back(cleaned, index)[1], None
+    return None, None
+
+
+def _csharp_skip_lambda_back(
+    cleaned: str, index: int, head_begin: int
+) -> tuple[int | None, int | None]:
+    """Step over the lambda whose ``=>`` ends at *index*, or refuse the walk.
+
+    The earlier literal must lie wholly before this one's parameters: in
+    ``x => y => ..`` the inner ``y`` literal lives in ``x``'s body, so it is
+    no argument of the call that opened around ``x``.
+    """
+    head = _csharp_lambda_head(cleaned, index - 1)
+    finish = _csharp_lambda_finish(cleaned, index - 1) if head is not None else None
+    if head is None or finish is None or finish > head_begin:
+        return None, None
+    return head[1] - 1, None
 
 
 def _csharp_lambda_finish(cleaned: str, arrow: int) -> int | None:
