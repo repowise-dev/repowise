@@ -251,3 +251,50 @@ async def test_review_all_queue_is_the_discovery_set(async_session):
     # Uncapped, unlike the discovery pass, and ending on id so an offset pages it.
     assert found == [f"r{i:02d}" for i in range(25)]
     assert (await decision_prompt_for(async_session, repo.id, "review_all")).text
+
+
+# -- the pure ranking a caller without a session reuses ----------------------
+
+
+def test_evidence_strength_counts_anchors_sources_and_best_rank():
+    from repowise.core.persistence.crud.decision_discovery import evidence_strength
+
+    rows = [("pr", 5, "c1"), ("pr", 7, "c2"), ("adr", None, "c3")]
+    assert evidence_strength(rows, ["c1"], "pr") == (2, 2, 7)
+    # No evidence row: the record's own commits anchor it, its source ranks it.
+    anchors, sources, authority = evidence_strength([], ["c9", ""], "adr")
+    assert (anchors, sources) == (1, 0) and authority > 0
+
+
+def test_discovery_order_key_puts_stated_rationale_then_evidence_then_heat_first():
+    from repowise.core.persistence.crud.decision_discovery import discovery_order_key
+
+    heat = {"a/hot.py": (True, 0.9, 50.0), "b/cold.py": (False, 0.1, 1.0)}
+
+    def key(rid, rationale, strength, busiest):
+        return discovery_order_key(
+            record_id=rid,
+            rationale=rationale,
+            confidence=0.5,
+            strength=strength,
+            busiest=busiest,
+            heat=heat,
+        )
+
+    keys = {
+        "unstated": key("r1", " ", (2, 2, 9), "a/hot.py"),
+        "weak": key("r2", "why", (1, 1, 1), "a/hot.py"),
+        "strong_cold": key("r3", "why", (2, 1, 1), "b/cold.py"),
+        "strong_hot": key("r4", "why", (2, 1, 1), "a/hot.py"),
+    }
+    order = sorted(keys, key=keys.get)
+    assert order == ["strong_hot", "strong_cold", "weak", "unstated"]
+
+
+def test_spread_by_directory_caps_each_directory_then_fills_in_rank_order():
+    from repowise.core.persistence.crud.decision_discovery import spread_by_directory
+
+    ranked = ["a/1.py", "a/2.py", "a/3.py", "b/1.py", "a/4.py"]
+    assert spread_by_directory(ranked, lambda p: p, 3) == ["a/1.py", "a/2.py", "b/1.py"]
+    assert spread_by_directory(ranked, lambda p: p, 4) == ["a/1.py", "a/2.py", "a/3.py", "b/1.py"]
+    assert spread_by_directory(ranked, lambda p: p, 0) == []

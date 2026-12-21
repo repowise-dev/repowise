@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Collection, Container
+from collections.abc import Callable, Collection, Container, Iterable
 from typing import Any
 
 from repowise.server.mcp_server._query_terms import content_terms, split_humps
@@ -39,6 +39,17 @@ from repowise.server.mcp_server._query_terms import content_terms, split_humps
 #: a threshold. The two errors are not symmetric either: an over-served response
 #: costs an agent one padded read, while a suppressed answer costs it the tool.
 RELEVANCE_FLOOR = 0.6
+
+
+def topic_names_subject(title: str, tags: Iterable[str], terms: Collection[str]) -> bool:
+    """Whether a record's *title* or *tags* carry one of the question's *terms*.
+
+    *terms* come from :func:`question_terms`. Presence is the substring test
+    the floor itself uses, and a question with no content terms passes
+    everything. Plain values, so a caller without an ORM session can ask it.
+    """
+    topic = " ".join([title, *tags]).lower()
+    return not terms or any(t in topic for t in terms)
 
 
 def question_terms(query: str, *, prose: bool = False) -> list[str]:

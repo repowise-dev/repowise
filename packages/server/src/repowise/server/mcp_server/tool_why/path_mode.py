@@ -11,7 +11,11 @@ from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.decisions.lifecycle import is_governing, is_retired
+from repowise.core.analysis.decisions.lifecycle import (
+    CLOSED_REVIEW_STATES,
+    is_governing,
+    is_retired,
+)
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.crud.authority import decision_currencies, pinned_decision_ids
@@ -373,11 +377,6 @@ def _origin_for(
     return _build_directory_origin(path.rstrip("/"), rows_under, governing)
 
 
-#: Review states that close a candidate. ``accepted`` is absent: with no
-#: acceptance row behind it, the record is a candidate again.
-_CLOSED_REVIEW_STATES = ("dismissed", "merged", "needs_split")
-
-
 async def _closed_candidates(session: Any, records: list, decided: Collection[str]) -> set[str]:
     """Ids of the never-accepted *records* whose review is over.
 
@@ -395,7 +394,7 @@ async def _closed_candidates(session: Any, records: list, decided: Collection[st
         res = await session.execute(
             select(DecisionCandidateMeta.decision_id).where(
                 DecisionCandidateMeta.decision_id.in_(pending),
-                DecisionCandidateMeta.review_state.in_(_CLOSED_REVIEW_STATES),
+                DecisionCandidateMeta.review_state.in_(CLOSED_REVIEW_STATES),
             )
         )
         closed.update(res.scalars().all())
