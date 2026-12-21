@@ -409,6 +409,23 @@ def _scope_segments(symbol: Symbol) -> tuple[str, ...]:
     return (f"{symbol.name}`{arity}" if arity else symbol.name,)
 
 
+def _declared_in(
+    named: list[tuple[Symbol, tuple[str, ...]]],
+    around: list[tuple[Symbol, tuple[str, ...], frozenset[str]]],
+    chain: tuple[str, ...],
+) -> dict[tuple[str, tuple[str, ...]], Symbol]:
+    """The *named* declarations scope *chain* holds, else those its own base classes hold.
+
+    A type's own members hide what it inherits. Keyed by ``(id, scope)``, so
+    ``partial`` fragments of one type count once.
+    """
+    own = {(t.id, outer): t for t, outer in named if outer == chain}
+    if own:
+        return own
+    bases = next((b for t, o, b in around if o + _scope_segments(t) == chain), ())
+    return {(t.id, outer): t for t, outer in named if outer and outer[-1].split("`")[0] in bases}
+
+
 class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
@@ -1950,16 +1967,7 @@ class LanguageStrategiesMixin:
         # Outermost first, one segment per type and per dotted namespace part.
         here = around[-1][1] + _scope_segments(around[-1][0]) if around else ()
         for depth in range(len(here), -1, -1):
-            chain = here[:depth]
-            visible = {(t.id, outer): t for t, outer in named if outer == chain}
-            if not visible:
-                # A type's own members hide what it inherits.
-                bases = next((b for t, o, b in around if o + _scope_segments(t) == chain), ())
-                visible = {
-                    (t.id, outer): t
-                    for t, outer in named
-                    if outer and outer[-1].split("`")[0] in bases
-                }
+            visible = _declared_in(named, around, here[:depth])
             if not visible:
                 continue
             if len(visible) > 1:
