@@ -45,6 +45,8 @@ from repowise.core.changes.ranking import (
     rank_components,
     window_facts,
 )
+from repowise.core.changes.structure import MEASURED
+from repowise.core.changes.structure import certainty_of as certainty
 from repowise.core.git_sha import is_full_sha
 from repowise.core.utc import as_utc
 
@@ -119,7 +121,6 @@ SHAPE = "## Shape of the code"
 SHORT_SECTION = "## The short version"
 WHAT_CHANGED = "## What is different now"
 NOTHING_BREAKS = "Nothing measured changes a public interface."
-MEASURED, UNCERTAIN = "measured", "uncertain"
 
 
 # -- the window -------------------------------------------------------------------
@@ -343,17 +344,6 @@ def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
     return out
 
 
-def certainty(row: Mapping[str, Any]) -> str:
-    """``measured`` or ``uncertain`` for one might-break row: the row's own
-    when the structure read set one, else a removal or a ``breaking`` signature
-    effect is measured and anything else (``unknown``) is not."""
-    if row.get("certainty") in (MEASURED, UNCERTAIN):
-        return row["certainty"]
-    return (
-        MEASURED if row.get("change") == "removed" or row.get("effect") == "breaking" else UNCERTAIN
-    )
-
-
 def qualified(symbol_id: str | None) -> str | None:
     """``Class.method`` from ``path::Class::method``: which ``send`` it is."""
     if not symbol_id:
@@ -367,7 +357,7 @@ def break_rows(facts: WindowFacts, refs: Mapping[str, Any] = {}) -> list[dict[st
     rows = [
         {
             **r,
-            "qualified": qualified(r.get("symbol_id")),
+            "qualified": r.get("qualified") or qualified(r.get("symbol_id")),
             "certainty": certainty(r),
             "ref": refs.get(r["change_id"]),
         }

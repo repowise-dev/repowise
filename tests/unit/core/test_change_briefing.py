@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.changes import briefing as br
+from repowise.core.changes.structure import MEASURED, UNCERTAIN
 
 
 def _git(root: Path, *args: str) -> str:
@@ -142,7 +143,7 @@ def test_a_reply_that_is_no_briefing_is_rejected(reply):
 
 
 def test_an_unknown_signature_effect_is_uncertain_never_incompatible():
-    assert br.certainty(_UNKNOWN) == br.UNCERTAIN and br.certainty(_REMOVED) == br.MEASURED
+    assert br.certainty(_UNKNOWN) == UNCERTAIN and br.certainty(_REMOVED) == MEASURED
     assert "effect on callers unknown" in br._fact_text(_UNKNOWN)
     # Uncertain rows alone are no break: "nothing measured" stays true.
     assert br.NOTHING_BREAKS in br.measured_breaks([_UNKNOWN], "technical")
@@ -372,7 +373,7 @@ async def test_coverage_refs_and_certainty_reach_the_briefing(seeded, monkeypatc
     assert (cov["api_checked"], cov["api_eligible"], cov["complete"]) == (1, 1, True)
     assert got["themes"][0]["changes"][0]["ref"] == "#7"
     row = got["might_break"][0]
-    assert row["ref"] == "#7" and row["qualified"] == "a" and row["certainty"] == br.MEASURED
+    assert row["ref"] == "#7" and row["qualified"] == "a" and row["certainty"] == MEASURED
     assert got["might_break_measured"] == 1 and got["refs"] == {"pr-7": "#7"}
 
 
