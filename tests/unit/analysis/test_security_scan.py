@@ -2172,12 +2172,17 @@ class TestNoAlarmOnCodeThatDoesNotShip:
 
     @pytest.mark.parametrize(
         "path",
-        ["web/lib.min.js", "web/__generated__/api.ts", "seed/rows.csv", "dump/export.ndjson", "notes.txt"],
+        ["web/lib.min.js", "web/__generated__/api.ts", "seed/rows.CSV", "dump/export.ndjson", "notes.txt"],
     )
     def test_a_keyword_secret_in_vendored_generated_or_data_text_is_low(self, path: str) -> None:
         """Someone else's text or a data record: a keyword's value there is not this repo's secret."""
         line = f'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW", aws = "{self.KEY}"\n'
         assert self._found(path, line) == [("hardcoded_secret", "low"), ("aws_access_key", "high")]
+
+    def test_a_git_remote_password_in_vendored_code_is_low_but_not_in_a_data_file(self) -> None:
+        line = 'REMOTE = "https://deploy:Xk9!mQ2vLp7z@github.com/acme/app.git"\n'
+        assert self._found("web/lib.min.js", line) == [("git_url_credentials", "low")]
+        assert self._found("seed/remotes.txt", line) == [("git_url_credentials", "high")]
 
     @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py"])
     def test_a_keyword_secret_in_config_or_markup_keeps_its_severity(self, path: str) -> None:

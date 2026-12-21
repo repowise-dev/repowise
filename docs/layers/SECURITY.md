@@ -51,7 +51,7 @@ heuristic secret kinds and every code kind. A provider key format
 in a test, docs page or sample (by code origin alone) is `med`: listed, but
 below the default gate. Everywhere else it keeps its severity. A keyword secret
 (`hardcoded_password`, `hardcoded_secret`) in vendored or generated code, a data
-folder, or a JSON, NDJSON, CSV, TSV or `.txt` file is `low`, and so are the other
+folder, or a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file is `low`, and so are the other
 heuristic kinds in vendored, generated or data code. A non-secret finding in a script, tool,
 build file, benchmark or migration is `low` too, and so is an `exec_call` whose
 command is written out in full. A `google_api_key` in an app's client
