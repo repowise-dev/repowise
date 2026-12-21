@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { ApiClientError } from "@/lib/api/client";
 import {
@@ -69,5 +69,16 @@ export function useChangeBriefing(
       shouldRetryOnError: (err) => !isNotFound(err),
     },
   );
-  return { briefing: data, error, notFound: isNotFound(error), isLoading };
+  // Polling stops after the limit; the page must then say so rather than keep
+  // showing "writing" with nothing asking again.
+  const [expiredKey, setExpiredKey] = useState<string | null>(null);
+  const pending = briefingPending(data);
+  useEffect(() => {
+    if (!key || !pending) return;
+    const left = BRIEFING_POLL_LIMIT_MS - (Date.now() - started.current.at);
+    const timer = setTimeout(() => setExpiredKey(key), Math.max(left, 0));
+    return () => clearTimeout(timer);
+  }, [key, pending]);
+  const stalled = pending && expiredKey === key;
+  return { briefing: data, error, notFound: isNotFound(error), isLoading, stalled };
 }

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeBriefingResponse } from "@/lib/api/changes";
 import { ApiClientError } from "@/lib/api/client";
@@ -61,6 +62,13 @@ function seen(state: { briefing?: ChangeBriefingResponse; error?: unknown }) {
 
 const WEEK = <p>Last 7 days line</p>;
 
+/** The panel keeps the open briefing section in the URL, so it renders under a query adapter. */
+function render(ui: React.ReactElement, search = "") {
+  return rtlRender(ui, {
+    wrapper: ({ children }) => <NuqsTestingAdapter searchParams={search}>{children}</NuqsTestingAdapter>,
+  });
+}
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -77,7 +85,8 @@ describe("SinceYouLooked", () => {
     // A first visit keeps the seven-day line and opens on seven days.
     expect(screen.getByText("Last 7 days line")).toBeTruthy();
     expect(mocks.hook).toHaveBeenLastCalledWith("r1", "7d", "plain", null);
-    expect(screen.getByText(/12 changes merged in the 7 days up to/)).toBeTruthy();
+    // Numbers first: changes, components, possible breaks, then the dates.
+    expect(screen.getByText(/^12 changes · 3 components · 1 possible break · 7 days up to/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph?since=true&window=7d&component=core");
     expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 public API change")).toBeTruthy();
     // The headline when a model wrote one, else the title, each to its change page.
@@ -87,9 +96,14 @@ describe("SinceYouLooked", () => {
     expect(screen.getByRole("link", { name: "Rename the loader" })).toBeTruthy();
     expect(screen.getByText("and 2 more changes")).toBeTruthy();
     expect(screen.getByText("Might break for you")).toBeTruthy();
-    expect(screen.getByText(/removed from src\/core\/a\.py/)).toBeTruthy();
+    // The row names the interface, opens its change at that row, and its file's page.
+    expect(screen.getByRole("link", { name: "load" }).getAttribute("href")).toBe("/repos/r1/changes/pr-12");
+    expect(screen.getByRole("link", { name: "src/core/a.py" }).getAttribute("href")).toContain("src/core/a.py");
+    expect(screen.getByText("Checked 12 of 12 changes for interface breaks.")).toBeTruthy();
     expect(screen.getByText("2 files added")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "8 other changes outside these components" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "8 other changes outside these components" }).getAttribute("href")).toBe(
+      "/repos/r1/commits?view=changes",
+    );
     // No model is not an alarm: no note, and Technical says why it cannot act.
     expect(screen.queryByText(/model/i, { selector: "p" })).toBeNull();
     expect(screen.getByRole("radio", { name: /^Technical/ }).getAttribute("aria-disabled")).toBe("true");
@@ -102,20 +116,136 @@ describe("SinceYouLooked", () => {
     expect(await screen.findByText("Nothing measured changes a public interface.")).toBeTruthy();
   });
 
-  it("shows the model's prose when ready, with cited changes linked", async () => {
+  it("shows the short version, then one row per section that opens the full briefing", async () => {
     seen({
-      briefing: briefing({
-        prose_status: "ready",
-        prose: "## The short version\n\n- Parsing is faster [pr-12].",
-      }),
+      briefing: {
+        ...briefing({
+          prose_status: "ready",
+          prose: [
+            "## The short version",
+            "",
+            "- Parsing is faster [pr-12].",
+            "",
+            "## What is different now",
+            "",
+            "### Faster parsing",
+            "Files parse twice as fast [pr-12].",
+            "",
+            "## Might break for you",
+            "",
+            "Nothing to worry about.",
+          ].join("\n"),
+        }),
+        refs: { "pr-12": "#12" },
+      } as ChangeBriefingResponse,
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText("The short version")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "pr-12" }).getAttribute("href")).toBe("/repos/r1/changes/pr-12");
-    // The measured list gives way to the prose; the components stay doors to the map.
-    expect(screen.queryByText("Might break for you")).toBeNull();
-    expect(screen.getByText("Most changed, on the map:")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Core" })).toBeTruthy();
+    // The forge ref, quiet, to the change's own page: never the raw id.
+    expect(screen.getByRole("link", { name: "#12" }).getAttribute("href")).toBe("/repos/r1/changes/pr-12");
+    expect(screen.queryByText("pr-12")).toBeNull();
+    // One row per later section; the might-break row reads the measured rows, not the prose.
+    expect(screen.getByRole("button", { name: /What is different now/ }).textContent).toContain("Faster parsing");
+    const breakRow = screen.getByRole("button", { name: /Might break for you/ });
+    expect(breakRow.textContent).toContain("1 measured interface change.");
+    expect(breakRow.textContent).toContain("Checked 12 of 12 changes for interface breaks.");
+    fireEvent.click(breakRow);
+    const sheet = await screen.findByRole("dialog");
+    // The sheet lists the measured row under the prose, folded at Plain.
+    expect(within(sheet).getByText("Nothing to worry about.")).toBeTruthy();
+    expect(within(sheet).getByText("The 1 change, with its file")).toBeTruthy();
+    expect(within(sheet).getByRole("link", { name: "load" })).toBeTruthy();
+    // Each component opens its wiki page.
+    expect(within(sheet).getByRole("link", { name: "Core" }).getAttribute("href")).toContain("module_page");
+  });
+
+  it("opens the full briefing from the URL, at the named section", async () => {
+    seen({
+      briefing: {
+        ...briefing({ prose_status: "ready", prose: "## The short version\n\n- Faster [pr-12]." }),
+        refs: { "pr-12": "!12" },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />, "?briefing=might-break-for-you");
+    const sheet = await screen.findByRole("dialog");
+    // The prose left Might break out: the section is still there, from the facts.
+    expect(sheet.querySelector("#briefing-might-break-for-you")).toBeTruthy();
+    expect(within(sheet).getByRole("link", { name: "load" })).toBeTruthy();
+    // GitLab writes a merge request as !12.
+    expect(within(sheet).getAllByRole("link", { name: "!12" }).length).toBeGreaterThan(0);
+  });
+
+  it("renders a cited id the server gave no ref for as plain text, and a model-written outside link as its words", async () => {
+    seen({
+      briefing: {
+        ...briefing({
+          prose_status: "ready",
+          prose: "## The short version\n\n- Faster [pr-12] [pr-99]. See [the docs](https://evil.example).",
+        }),
+        refs: { "pr-12": "#12" },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByRole("link", { name: "#12" });
+    expect(screen.queryByRole("link", { name: /99/ })).toBeNull();
+    expect(screen.queryByText("pr-99")).toBeNull();
+    expect(screen.getByText(/See the docs/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "the docs" })).toBeNull();
+  });
+
+  it("never says nothing breaks when not every change was checked", async () => {
+    seen({
+      briefing: {
+        ...briefing({ might_break: [], might_break_total: 0 }),
+        coverage: { changes: 12, structure_read: 3, structure_pending: 0, structure_failed: 0, summaries: 4, api_checked: 3, api_eligible: 8, complete: false },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText("None found in the 3 checked.")).toBeTruthy();
+    expect(screen.getByText("Checked 3 of 8 changes for interface breaks.")).toBeTruthy();
+    expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
+  });
+
+  it("names a method with its class and marks a row the comparison could not confirm", async () => {
+    seen({
+      briefing: briefing({
+        might_break: [
+          { change_id: "pr-12", change: "removed", path: "src/core/a.py", symbol: "send", symbol_id: "src/core/a.py::Client::send", certainty: "measured" },
+          { change_id: "pr-13", change: "signature", path: "src/core/b.py", symbol: "get", qualified: "Store.get", certainty: "uncertain" },
+        ],
+        might_break_total: 2,
+      }),
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    const send = await screen.findByRole("link", { name: "Client.send" });
+    // The change page, scrolled to this interface's row.
+    expect(send.getAttribute("href")).toBe(`/repos/r1/changes/pr-12#${encodeURIComponent("api:src/core/a.py::Client::send")}`);
+    expect(screen.getByRole("link", { name: "Store.get" })).toBeTruthy();
+    expect(screen.getAllByText("not confirmed")).toHaveLength(1);
+  });
+
+  it("offers two questions about the seven days, each opening chat", async () => {
+    seen({ briefing: briefing() });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    const ask = await screen.findByRole("link", { name: "What changed in Core in the last 7 days?" });
+    expect(ask.getAttribute("href")).toBe(`/repos/r1/chat?q=${encodeURIComponent("What changed in Core in the last 7 days?")}`);
+  });
+
+  it("says so when polling ran out, and when history was rewritten", async () => {
+    mocks.hook.mockReturnValue({
+      briefing: {
+        ...briefing({ prose_status: "writing" }),
+        window: { ...briefing().window, history_reset: true },
+      },
+      error: undefined,
+      notFound: false,
+      isLoading: false,
+      stalled: true,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/Still being prepared after two minutes/)).toBeTruthy();
+    expect(screen.getByText(/History was rewritten since your last visit/)).toBeTruthy();
+    expect(screen.queryByText(/is writing a summary/)).toBeNull();
   });
 
   it("notes quietly what is still being prepared", async () => {

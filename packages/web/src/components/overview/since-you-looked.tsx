@@ -12,15 +12,20 @@
  *
  * The body is the repository model's prose once it is written, else the
  * briefing built from the index: the top components with their changes, what
- * might break, the measured shape and how many other changes there were. A
- * repository with no changes indexed (404) or a failed request shows the
+ * might break, the measured shape and how many other changes there were. With
+ * prose the panel shows the short version and one row per later section; the
+ * full briefing opens in a side sheet (`?briefing=`). What might break is
+ * always rendered from the measured rows, with how many changes were checked.
+ * A repository with no changes indexed (404) or a failed request shows the
  * seven-day line alone.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
+import { useQueryState } from "nuqs";
 import { useTranslations } from "next-intl";
-import { Markdown } from "@repowise-dev/ui/shared/markdown";
+import { Markdown, type MarkdownLinkRenderer } from "@repowise-dev/ui/shared/markdown";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@repowise-dev/ui/ui/sheet";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import { formatDate, formatNumber } from "@repowise-dev/ui/lib/format";
@@ -30,6 +35,8 @@ import type {
   ChangeBriefingResponse,
 } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
+import { pageHref } from "@/lib/utils/page-href";
+import { apiAnchor, commitsViewHref } from "@/lib/changes";
 import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 
 type Briefing = ChangeBriefingResponse;
@@ -75,7 +82,7 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
     setKind(defaultWindow(stored));
   }, [repoId]);
 
-  const { briefing, error, notFound } = useChangeBriefing(
+  const { briefing, error, notFound, stalled } = useChangeBriefing(
     marker === undefined ? null : repoId,
     kind,
     depth,
@@ -109,6 +116,7 @@ export function SinceYouLooked({ repoId, weekLine }: { repoId: string; weekLine:
         depth={depth}
         marker={marker}
         failed={!!error && !briefing}
+        stalled={stalled}
         onKind={setKind}
         onDepth={setDepth}
       />
@@ -123,6 +131,7 @@ export function BriefingPanel({
   depth,
   marker,
   failed = false,
+  stalled = false,
   onKind,
   onDepth,
 }: {
@@ -133,6 +142,8 @@ export function BriefingPanel({
   marker: string | null;
   /** This window's request failed; another window's briefing has shown. */
   failed?: boolean;
+  /** Polling ran out while the server still reported work in progress. */
+  stalled?: boolean;
   onKind: (kind: BriefingWindowKind) => void;
   onDepth: (depth: BriefingDepth) => void;
 }) {
@@ -179,7 +190,7 @@ export function BriefingPanel({
     >
       {shown ? (
         <div aria-busy={stale || undefined} className={stale ? "pointer-events-none opacity-50" : undefined}>
-          <BriefingBody repoId={repoId} briefing={shown} marker={marker} />
+          <BriefingBody repoId={repoId} briefing={shown} marker={marker} depth={shownDepth} stalled={stalled && !stale} />
         </div>
       ) : (
         <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{t(failed ? "failed" : "loading")}</p>
@@ -188,6 +199,25 @@ export function BriefingPanel({
   );
 }
 
+/** The facts a response carries beyond the generated types (additive, see the briefing contract). */
+type BreakRow = {
+  change_id?: string;
+  symbol?: string;
+  symbol_id?: string | null;
+  qualified?: string | null;
+  path?: string;
+  change?: string;
+  reason?: string | null;
+  ref?: string | null;
+  certainty?: "measured" | "uncertain" | null;
+};
+type Facts = {
+  refs?: Record<string, string>;
+  might_break_measured?: number;
+};
+type Coverage = Briefing["coverage"] & { api_checked?: number; api_eligible?: number; complete?: boolean };
+
+/** The window in numbers first: changes, components, possible breaks, then the dates. */
 export function windowSummary(b: Briefing, marker: string | null, t: T): string {
   const w = b.window;
   if (w.changes === 0) return "";
@@ -197,34 +227,222 @@ export function windowSummary(b: Briefing, marker: string | null, t: T): string 
       : t("rangeDays", { days: w.kind === "30d" ? 30 : 7, date: formatDate(w.until) });
   return t("summary", {
     changes: w.changes,
-    range,
-    production: w.production_changes,
     components: w.components_touched,
+    breaks: b.might_break_total ?? b.might_break.length,
+    range,
   });
 }
 
-function BriefingBody({ repoId, briefing, marker }: { repoId: string; briefing: Briefing; marker: string | null }) {
+/** How many changes the interface comparison read, of the ones it could. Older servers: structure read of all. */
+export function apiCoverage(b: Briefing): { checked: number; eligible: number; complete: boolean } {
+  const c = b.coverage as Coverage;
+  const checked = c.api_checked ?? c.structure_read;
+  const eligible = c.api_eligible ?? c.changes;
+  return { checked, eligible, complete: c.complete ?? checked >= eligible };
+}
+
+/** "Checked N of M changes for interface breaks." */
+export function coverageLine(b: Briefing, t: T): string {
+  const { checked, eligible } = apiCoverage(b);
+  return t("coverageChecked", { checked, eligible });
+}
+
+/** What an empty might-break list may honestly say: "nothing" only when every change was checked. */
+export function noBreaksText(b: Briefing, t: T): string {
+  const { checked, complete } = apiCoverage(b);
+  return complete ? t("mightBreakNone") : t("noneFoundChecked", { checked });
+}
+
+/** A cited change as the reader's forge writes it: the stored ref, else null (shown unlinked). */
+function refFor(b: Briefing, id: string): string | null {
+  const refs = (b as Briefing & Facts).refs;
+  // Older servers send no map: read the id the way the forge would, so `pr-12` never shows.
+  if (!refs) return citationFallback(id);
+  return refs[id] ?? null;
+}
+
+/** `#12` for a pull request id, a short sha otherwise. Only for servers that send no `refs`. */
+export function citationFallback(id: string): string {
+  const pr = /^pr-(\d+)$/.exec(id);
+  return pr ? `#${pr[1]}` : shortChangeId(id);
+}
+
+const REF_CLASS =
+  "font-mono text-[0.78em] text-[var(--color-text-tertiary)] no-underline transition-colors hover:text-[var(--color-accent-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+
+/** One change reference: quiet grey mono, orange only on hover. An id the server gave no ref stays unlinked. */
+function ChangeRef({ repoId, id, label }: { repoId: string; id: string; label: string | null }) {
+  if (!label) return <span className="font-mono text-[0.78em] text-[var(--color-text-tertiary)]">{citationFallback(id)}</span>;
+  return (
+    <Link href={changeHref(repoId, id)} title={id} className={REF_CLASS}>
+      {label}
+    </Link>
+  );
+}
+
+/**
+ * Links in the model's prose. A cited change becomes its quiet forge ref; any
+ * other in-app link stays in this tab; a link the model wrote to anywhere else
+ * renders as its text only, since the prose is generated from repository text.
+ */
+function useBriefingLinks(repoId: string, b: Briefing): MarkdownLinkRenderer {
+  return useMemo<MarkdownLinkRenderer>(
+    () =>
+      function briefingLink(href, children) {
+      const cited = /^\/repos\/[^/]+\/changes\/([^/?#]+)$/.exec(href);
+      if (cited) {
+        const id = decodeURIComponent(cited[1] ?? "");
+        return <ChangeRef repoId={repoId} id={id} label={refFor(b, id)} />;
+      }
+      if (href.startsWith(`/repos/${repoId}/`)) {
+        return (
+          <Link href={href} className="text-[var(--color-text-primary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:decoration-current">
+            {children}
+          </Link>
+        );
+      }
+      return <>{children}</>;
+    },
+    [repoId, b],
+  );
+}
+
+export interface BriefingSection {
+  /** The heading as written, or null for text before the first heading. */
+  title: string | null;
+  /** URL value for `?briefing=`: the heading in kebab case. */
+  slug: string;
+  body: string;
+}
+
+function slugOf(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "section";
+}
+
+/** The prose cut at its `## ` headings, in order. Prose with no headings is one untitled section. */
+export function briefingSections(prose: string): BriefingSection[] {
+  const sections: BriefingSection[] = [];
+  let title: string | null = null;
+  let lines: string[] = [];
+  const flush = () => {
+    const body = lines.join("\n").trim();
+    if (title !== null || body) sections.push({ title, slug: title ? slugOf(title) : "top", body });
+  };
+  for (const line of prose.split("\n")) {
+    const m = /^##\s+(.+?)\s*$/.exec(line);
+    if (m) {
+      flush();
+      title = m[1] ?? "";
+      lines = [];
+    } else lines.push(line);
+  }
+  flush();
+  return sections;
+}
+
+/** Which of the prompt's fixed sections this is, by its heading. */
+function sectionKind(title: string | null): "short" | "different" | "shape" | "break" | "keep" | "other" {
+  const h = (title ?? "").toLowerCase();
+  if (h.startsWith("the short version")) return "short";
+  if (h.startsWith("what is different")) return "different";
+  if (h.startsWith("shape of the code")) return "shape";
+  if (h.startsWith("might break")) return "break";
+  if (h.startsWith("keep in mind")) return "keep";
+  return "other";
+}
+
+const CITATION_TEXT = /^[A-Za-z]+-[0-9A-Za-z._-]+$/;
+
+/** Plain text of markdown, citations and links removed, for a one-line gist. */
+function plainText(md: string): string {
+  return md
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, (_m, text: string) => (CITATION_TEXT.test(text) ? "" : text))
+    .replace(/\[[A-Za-z]+-[0-9A-Za-z._-]+\]/g, "")
+    .replace(/[*_`#>]/g, "")
+    .replace(/\s+([.,;:])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function bulletsOf(body: string): string[] {
+  return body
+    .split("\n")
+    .filter((l) => /^\s*[-*]\s+/.test(l))
+    .map((l) => plainText(l.replace(/^\s*[-*]\s+/, "")));
+}
+
+function firstSentence(body: string): string {
+  const text = plainText(body.split("\n").filter((l) => l.trim() && !l.startsWith("#")).join(" "));
+  const m = /^(.+?[.!?])(\s|$)/.exec(text);
+  return m?.[1] ?? text;
+}
+
+/** One index row: a count and a one-line gist. The might-break and shape rows read the facts, never the prose. */
+function sectionRow(section: BriefingSection, b: Briefing, t: T): { count: string; gist: string } {
+  const kind = sectionKind(section.title);
+  if (kind === "break") return breakRow(b, t);
+  if (kind === "shape") return { count: "", gist: shapeText(b, t) };
+  if (kind === "different") {
+    const subs = section.body
+      .split("\n")
+      .filter((l) => /^###\s+/.test(l))
+      .map((l) => plainText(l.replace(/^###\s+/, "")));
+    if (subs.length) return { count: t("sectionThemes", { count: subs.length }), gist: subs.join(" · ") };
+  }
+  const bullets = bulletsOf(section.body);
+  if (bullets.length > 1) {
+    return {
+      count: t("sectionItems", { count: bullets.length }),
+      gist: `${bullets[0]} ${t("gistMore", { count: bullets.length - 1 })}`,
+    };
+  }
+  return { count: "", gist: bullets[0] ?? firstSentence(section.body) };
+}
+
+function breakRow(b: Briefing, t: T): { count: string; gist: string } {
+  const total = b.might_break_total ?? b.might_break.length;
+  const measured = (b as Briefing & Facts).might_break_measured;
+  if (total === 0) return { count: "0", gist: `${noBreaksText(b, t)} ${coverageLine(b, t)}` };
+  const counts =
+    measured !== undefined && measured < total
+      ? t("breakSplit", { measured, uncertain: total - measured })
+      : t("breakMeasured", { count: total });
+  return { count: String(total), gist: `${counts} ${coverageLine(b, t)}` };
+}
+
+function BriefingBody({
+  repoId,
+  briefing,
+  marker,
+  depth,
+  stalled,
+}: {
+  repoId: string;
+  briefing: Briefing;
+  marker: string | null;
+  depth: BriefingDepth;
+  stalled: boolean;
+}) {
   const t = useTranslations("overview.since");
+  const notes = statusNotes(briefing, t, stalled);
+  const noteLine = notes.length > 0 && <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{notes.join(" ")}</p>;
   if (briefing.window.changes === 0) {
     return (
-      <p className="m-0 text-sm text-[var(--color-text-secondary)]">
-        {briefing.window.kind === "since"
-          ? t("nothingSince", { date: formatDate(marker ?? briefing.window.since) })
-          : t("nothingInWindow")}
-      </p>
+      <div className="flex flex-col gap-2">
+        {noteLine}
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">
+          {briefing.window.kind === "since"
+            ? t("nothingSince", { date: formatDate(marker ?? briefing.window.since) })
+            : t("nothingInWindow")}
+        </p>
+      </div>
     );
   }
-  const notes = statusNotes(briefing, t);
   return (
     <div className="flex flex-col gap-4">
-      {notes.length > 0 && (
-        <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{notes.join(" ")}</p>
-      )}
+      {noteLine}
       {briefing.prose_status === "ready" && briefing.prose ? (
-        <>
-          <Prose content={linkCitations(briefing.prose, repoId)} />
-          <MapLine repoId={repoId} briefing={briefing} />
-        </>
+        <Written repoId={repoId} briefing={briefing} prose={briefing.prose} marker={marker} depth={depth} />
       ) : (
         <Measured repoId={repoId} briefing={briefing} />
       )}
@@ -232,80 +450,309 @@ function BriefingBody({ repoId, briefing, marker }: { repoId: string; briefing: 
   );
 }
 
-function statusNotes(b: Briefing, t: T): string[] {
+function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
+  // History rewritten (a force-push) since the visit: the window is what is stored now.
+  if ((b.window as Briefing["window"] & { history_reset?: boolean }).history_reset) notes.push(t("historyReset"));
   if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
   if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
-  if (b.prose_status === "writing") notes.push(t("proseWriting"));
+  if (b.prose_status === "writing" && !stalled) notes.push(t("proseWriting"));
   if (b.prose_status === "failed") notes.push(t("proseFailed"));
+  // Polling gave up while the server still said it was working: say so, never spin forever.
+  if (stalled) notes.push(t("stalled"));
   return notes;
 }
 
-/** The model's briefing, folded to a screenful with a toggle when it runs longer. */
-function Prose({ content }: { content: string }) {
+/** `?briefing=` value that opens the sheet at its top. */
+const TOP = "full";
+
+/**
+ * The model's briefing on the Overview: the short version open, then one
+ * quiet row per later section with its count and gist. Every row opens the
+ * full briefing in the side sheet at that section; the open section is the
+ * `briefing` query value, so a link (or an agent) can open it directly.
+ */
+function Written({
+  repoId,
+  briefing,
+  prose,
+  marker,
+  depth,
+}: {
+  repoId: string;
+  briefing: Briefing;
+  prose: string;
+  marker: string | null;
+  depth: BriefingDepth;
+}) {
   const t = useTranslations("overview.since");
-  const ref = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [overflows, setOverflows] = useState(false);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    // A narrower window or a larger font can fold text that fit before.
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [content]);
+  const [open, setOpen] = useQueryState("briefing");
+  // The control that opened the sheet, so closing it puts focus back there.
+  const opener = useRef<HTMLElement | null>(null);
+  const openAt = (slug: string) => (e: MouseEvent<HTMLElement>) => {
+    opener.current = e.currentTarget;
+    void setOpen(slug);
+  };
+  const renderLink = useBriefingLinks(repoId, briefing);
+  const breakTitle = t("mightBreakTitle");
+  const sections = useMemo(
+    () => withBreakSection(briefingSections(linkCitations(prose, repoId)), breakTitle),
+    [prose, repoId, breakTitle],
+  );
+  const [lead, ...rest] = sections;
   return (
-    <div className="flex flex-col gap-2">
-      <div ref={ref} className={open ? undefined : "relative max-h-[26rem] overflow-hidden"}>
-        <Markdown content={content} density="narrow" />
-        {!open && overflows && (
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[var(--color-bg-root)] to-transparent"
-          />
-        )}
-      </div>
-      {(overflows || open) && (
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="self-start text-xs font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-        >
-          {open ? t("readLess") : t("readMore")}
-        </button>
+    <div className="flex flex-col gap-3">
+      {lead && (
+        <div className="flex flex-col gap-1.5">
+          <p className={MICRO}>{lead.title ?? t("shortVersion")}</p>
+          <div className="max-w-[72ch] [&_li]:text-[var(--color-text-secondary)] [&_p]:text-[var(--color-text-secondary)]">
+            <Markdown content={lead.body} density="narrow" fill renderLink={renderLink} untrusted />
+          </div>
+        </div>
       )}
-      <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("writtenByModel")}</p>
+      {rest.length > 0 && (
+        <ul className="m-0 flex max-w-[72ch] list-none flex-col p-0">
+          {rest.map((section) => {
+            const row = sectionRow(section, briefing, t);
+            return (
+              <li key={section.slug} className="border-t border-[var(--color-border-default)]">
+                <button
+                  type="button"
+                  onClick={openAt(section.slug)}
+                  aria-haspopup="dialog"
+                  className="group grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                >
+                  <span className="text-sm font-medium text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
+                    {section.title}
+                  </span>
+                  <span className="text-right font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{row.count}</span>
+                  <span className="col-span-2 line-clamp-2 text-xs leading-relaxed text-[var(--color-text-secondary)]">{row.gist}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <button
+        type="button"
+        onClick={openAt(TOP)}
+        aria-haspopup="dialog"
+        className="self-start text-xs font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      >
+        {t("readMore")} <span aria-hidden>→</span>
+      </button>
+      <AskThisWindow repoId={repoId} briefing={briefing} />
+      <BriefingSheet
+        open={open}
+        onClose={() => void setOpen(null)}
+        onSection={(slug) => void setOpen(slug)}
+        opener={opener}
+        repoId={repoId}
+        briefing={briefing}
+        sections={sections}
+        marker={marker}
+        depth={depth}
+        renderLink={renderLink}
+      />
     </div>
   );
+}
+
+/** The sections with a might-break section always present: the facts show even if the prose left it out. */
+function withBreakSection(sections: BriefingSection[], title: string): BriefingSection[] {
+  if (sections.some((s) => sectionKind(s.title) === "break")) return sections;
+  const at = sections.findIndex((s) => sectionKind(s.title) === "keep");
+  const added = { title, slug: slugOf(title), body: "" };
+  return at < 0 ? [...sections, added] : [...sections.slice(0, at), added, ...sections.slice(at)];
+}
+
+/**
+ * The full briefing in the shared right side sheet. The Overview stays put
+ * behind it, the sheet scrolls on its own at a reading width, and Esc or a
+ * click outside closes it. `open` is the `briefing` query value: `full` for
+ * the top, or a section's slug to start there.
+ */
+function BriefingSheet({
+  open,
+  onClose,
+  onSection,
+  repoId,
+  briefing,
+  sections,
+  marker,
+  depth,
+  renderLink,
+  opener,
+}: {
+  open: string | null;
+  onClose: () => void;
+  onSection: (slug: string) => void;
+  opener: RefObject<HTMLElement | null>;
+  repoId: string;
+  briefing: Briefing;
+  sections: BriefingSection[];
+  marker: string | null;
+  depth: BriefingDepth;
+  renderLink: MarkdownLinkRenderer;
+}) {
+  const t = useTranslations("overview.since");
+  const body = useRef<HTMLDivElement>(null);
+  const isOpen = open !== null;
+  useEffect(() => {
+    if (!isOpen) return;
+    // The sheet mounts in a portal: wait a frame for it, then bring the section into view.
+    const frame = requestAnimationFrame(() => {
+      const el = open && open !== TOP ? body.current?.querySelector(`[id="briefing-${open}"]`) : null;
+      if (el) el.scrollIntoView?.({ block: "start" });
+      else body.current?.scrollTo?.({ top: 0 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isOpen, open]);
+  return (
+    <Sheet open={isOpen} onOpenChange={(next) => !next && onClose()}>
+      <SheetContent
+        side="right"
+        closeLabel={t("closeBriefing")}
+        aria-describedby={undefined}
+        className="w-full max-w-full sm:w-[40rem]"
+        onCloseAutoFocus={(e) => {
+          // Opened from a row: back to that row. Opened from a link: the page's default.
+          if (opener.current?.isConnected) {
+            e.preventDefault();
+            opener.current.focus();
+          }
+        }}
+      >
+        <SheetHeader className="gap-2 border-b border-[var(--color-border-default)] px-6 pb-3 pr-14 pt-5">
+          <SheetTitle className="text-lg">{t("title")}</SheetTitle>
+          <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)]">
+            {windowSummary(briefing, marker, t)} · {t(depth === "technical" ? "depthTechnical" : "depthPlain")}
+          </p>
+          <nav aria-label={t("sectionsNav")} className="flex flex-wrap gap-x-4 gap-y-1">
+            {sections.map((s) => (
+              <button
+                key={s.slug}
+                type="button"
+                onClick={() => onSection(s.slug)}
+                aria-current={open === s.slug ? "true" : undefined}
+                className={`text-xs hover:text-[var(--color-text-primary)] focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
+                  open === s.slug ? "font-semibold text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]"
+                }`}
+              >
+                {s.title ?? t("shortVersion")}
+              </button>
+            ))}
+          </nav>
+        </SheetHeader>
+        <div ref={body} className="flex-1 overflow-y-auto overscroll-contain px-6 pb-16 pt-5">
+          <div className="flex max-w-[70ch] flex-col gap-8">
+            {sections.map((s) => (
+              <section key={s.slug} id={`briefing-${s.slug}`} className="flex scroll-mt-4 flex-col gap-2">
+                <h3 className="m-0 text-lg font-semibold text-[var(--color-text-primary)]">{s.title ?? t("shortVersion")}</h3>
+                <SheetSection repoId={repoId} briefing={briefing} section={s} depth={depth} renderLink={renderLink} />
+              </section>
+            ))}
+            <p className="m-0 border-t border-[var(--color-border-default)] pt-4 text-[11px] text-[var(--color-text-tertiary)]">
+              {t("writtenByModel")}
+            </p>
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function SheetSection({
+  repoId,
+  briefing,
+  section,
+  depth,
+  renderLink,
+}: {
+  repoId: string;
+  briefing: Briefing;
+  section: BriefingSection;
+  depth: BriefingDepth;
+  renderLink: MarkdownLinkRenderer;
+}) {
+  const t = useTranslations("overview.since");
+  const kind = sectionKind(section.title);
+  const prose = section.body ? <Markdown content={section.body} density="reading" fill renderLink={renderLink} untrusted /> : null;
+  if (kind === "shape") {
+    return (
+      <>
+        <p className="m-0 font-mono text-[13px] tabular-nums text-[var(--color-text-secondary)]">{shapeText(briefing, t)}</p>
+        {prose}
+      </>
+    );
+  }
+  if (kind === "break") {
+    const rows = briefing.might_break;
+    const total = briefing.might_break_total ?? rows.length;
+    const list = <BreakList repoId={repoId} rows={rows} total={total} briefing={briefing} />;
+    return (
+      <>
+        {prose}
+        {/* The rows come from the measured facts, never only from the prose. Plain folds them under its sentence. */}
+        {rows.length > 0 && prose && depth === "plain" ? (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-[13px] text-[var(--color-text-secondary)]">{t("breakRows", { count: total })}</summary>
+            <div className="mt-2">{list}</div>
+          </details>
+        ) : (
+          list
+        )}
+        {/* The server appends the coverage line to the prose; say it here when there is none. */}
+        {!prose && <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{coverageLine(briefing, t)}</p>}
+      </>
+    );
+  }
+  if (kind === "different") {
+    return (
+      <>
+        {prose}
+        <WikiLine repoId={repoId} briefing={briefing} />
+      </>
+    );
+  }
+  return prose;
 }
 
 function componentName(theme: { component: string; title?: string | null }): string {
   return theme.title || theme.component;
 }
 
-/** Under the prose: the components it ranks highest, each a door to the map. */
-function MapLine({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
+/** The wiki page for a component's root, or null when it has none to open (the repository root). */
+function moduleHref(repoId: string, root: string | null | undefined): string | null {
+  if (!root || root === ".") return null;
+  return pageHref(repoId, `module_page:${root}`);
+}
+
+/** The changed components, each a door to its wiki page, then the map in since mode. */
+function WikiLine({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
   const t = useTranslations("overview.since");
-  if (briefing.themes.length === 0) return null;
+  const pages = briefing.themes.flatMap((theme) => {
+    const href = moduleHref(repoId, theme.root);
+    return href ? [{ theme, href }] : [];
+  });
   return (
-    <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--color-text-secondary)]">
-      <span className="text-[var(--color-text-tertiary)]">{t("mostChanged")}</span>
-      {briefing.themes.map((theme, i) => (
-        <span key={theme.component}>
-          <Link
-            href={graphHref(repoId, briefing.window.kind as BriefingWindowKind, theme.component)}
-            className="text-[var(--color-accent-primary)] hover:underline"
-          >
-            {componentName(theme)}
-          </Link>
-          {i < briefing.themes.length - 1 ? " ·" : null}
-        </span>
+    <p className="m-0 mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
+      {pages.length > 0 && <span className="text-[var(--color-text-tertiary)]">{t("readInWiki")}</span>}
+      {pages.map(({ theme, href }) => (
+        <Link
+          key={theme.component}
+          href={href}
+          className="underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+        >
+          {componentName(theme)}
+        </Link>
       ))}
+      <Link
+        href={graphHref(repoId, briefing.window.kind as BriefingWindowKind)}
+        className="hover:text-[var(--color-text-primary)] hover:underline"
+      >
+        {t("onTheMap")} <span aria-hidden>→</span>
+      </Link>
     </p>
   );
 }
@@ -319,40 +766,89 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
     <div className="flex flex-col gap-4">
       {briefing.themes.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-3 p-0">
-          {briefing.themes.map((theme) => (
-            <li key={theme.component} className="flex flex-col gap-1">
-              <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-sm">
-                <Link
-                  href={graphHref(repoId, briefing.window.kind as BriefingWindowKind, theme.component)}
-                  title={t("onMap", { name: componentName(theme) })}
-                  className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
-                >
-                  {componentName(theme)}
-                </Link>
-                <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
-                  {signalsText(theme.signals, t)}
-                </span>
-              </p>
-              <ThemeChanges repoId={repoId} theme={theme} />
-            </li>
-          ))}
+          {briefing.themes.map((theme) => {
+            const wiki = moduleHref(repoId, theme.root);
+            return (
+              <li key={theme.component} className="flex flex-col gap-1">
+                <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-sm">
+                  <Link
+                    href={graphHref(repoId, briefing.window.kind as BriefingWindowKind, theme.component)}
+                    title={t("onMap", { name: componentName(theme) })}
+                    className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                  >
+                    {componentName(theme)}
+                  </Link>
+                  <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">{signalsText(theme.signals, t)}</span>
+                  {wiki && (
+                    <Link href={wiki} className="text-xs text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:underline">
+                      {t("wiki")}
+                    </Link>
+                  )}
+                </p>
+                <ThemeChanges repoId={repoId} theme={theme} />
+              </li>
+            );
+          })}
         </ul>
       )}
-      <MightBreak repoId={repoId} briefing={briefing} />
+      <div className="flex flex-col gap-1">
+        <p className={MICRO}>{t("mightBreakTitle")}</p>
+        <BreakList
+          repoId={repoId}
+          rows={briefing.might_break}
+          total={briefing.might_break_total ?? briefing.might_break.length}
+          briefing={briefing}
+        />
+        <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{coverageLine(briefing, t)}</p>
+      </div>
       <div className="flex flex-col gap-1">
         <p className={MICRO}>{t("shapeTitle")}</p>
         <p className="m-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{shapeText(briefing, t)}</p>
       </div>
       {briefing.other_changes > 0 && (
-        <Link
-          href={`/repos/${repoId}/changes`}
-          className="self-start text-xs text-[var(--color-accent-primary)] hover:underline"
-        >
+        <Link href={commitsViewHref(repoId, "changes")} className="self-start text-xs text-[var(--color-accent-primary)] hover:underline">
           {t("otherChanges", { count: briefing.other_changes })}
         </Link>
       )}
+      <AskThisWindow repoId={repoId} briefing={briefing} />
     </div>
   );
+}
+
+/**
+ * Two questions about this window, each opening chat. Only for the seven-day
+ * window: the chat agent reads the same seven-day briefing through
+ * `get_overview(include=["changes"])`, so it can answer from the same facts.
+ * Ceiling: 30 days and "since last visit" need that call to take a window
+ * before they can be offered honestly.
+ */
+function AskThisWindow({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
+  const t = useTranslations("overview.since");
+  if (briefing.window.kind !== "7d" || briefing.window.changes === 0) return null;
+  const top = briefing.themes[0];
+  const questions = [
+    top ? t("askComponent", { name: componentName(top) }) : null,
+    t("askBreaks"),
+  ].filter((q): q is string => q !== null);
+  return (
+    <p className="m-0 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
+      <span className="text-[var(--color-text-tertiary)]">{t("askLabel")}</span>
+      {questions.map((q) => (
+        <Link
+          key={q}
+          href={`/repos/${repoId}/chat?q=${encodeURIComponent(q)}`}
+          className="text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+        >
+          {q}
+        </Link>
+      ))}
+    </p>
+  );
+}
+
+/** A conventional-commit prefix (`feat(report): `) is the author's filing, not the reader's news. */
+export function displayTitle(title: string): string {
+  return title.replace(/^[a-z]+(\([^)]*\))?!?:\s+/i, "");
 }
 
 /** A theme's top changes, each to its change page: the headline when a model wrote one, else the title. */
@@ -360,13 +856,17 @@ export function ThemeChanges({ repoId, theme }: { repoId: string; theme: Briefin
   const t = useTranslations("overview.since");
   return (
     <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-[var(--color-text-secondary)]">
-      {theme.changes.map((ch) => (
-        <li key={ch.id} className="min-w-0 truncate">
-          <Link href={changeHref(repoId, ch.id)} className="hover:text-[var(--color-text-primary)] hover:underline">
-            {ch.headline || ch.title}
-          </Link>
-        </li>
-      ))}
+      {theme.changes.map((ch) => {
+        const ref = (ch as typeof ch & { ref?: string | null }).ref;
+        return (
+          <li key={ch.id} className="min-w-0 truncate">
+            <Link href={changeHref(repoId, ch.id)} className="hover:text-[var(--color-text-primary)] hover:underline">
+              {ch.headline || displayTitle(ch.title)}
+            </Link>
+            {ref ? <span className="ml-1.5 font-mono text-[0.78em] text-[var(--color-text-tertiary)]">{ref}</span> : null}
+          </li>
+        );
+      })}
       {(theme.more_changes ?? 0) > 0 && (
         <li className="text-[var(--color-text-tertiary)]">{t("moreChanges", { count: theme.more_changes ?? 0 })}</li>
       )}
@@ -374,65 +874,84 @@ export function ThemeChanges({ repoId, theme }: { repoId: string; theme: Briefin
   );
 }
 
-interface BreakRow {
-  change_id?: string;
-  symbol?: string;
-  path?: string;
-  change?: string;
-  reason?: string | null;
+/** `Class.method` for a row: the server's `qualified`, else the local part of its `symbol_id`, else the bare name. */
+export function qualifiedName(row: BreakRow): string {
+  if (row.qualified) return row.qualified;
+  const parts = row.symbol_id?.split("::") ?? [];
+  return parts.length > 1 ? parts.slice(1).join(".") : (row.symbol ?? "");
 }
 
-function MightBreak({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
-  const t = useTranslations("overview.since");
-  return (
-    <div className="flex flex-col gap-1">
-      <p className={MICRO}>{t("mightBreakTitle")}</p>
-      <BreakList
-        repoId={repoId}
-        rows={briefing.might_break}
-        total={briefing.might_break_total ?? briefing.might_break.length}
-      />
-    </div>
-  );
-}
-
-/** Public API the window removed or changed incompatibly, each with its change; a sentence when none. */
+/**
+ * Public API the window removed or changed incompatibly, measured rows first
+ * (the server's order), each with its file page and its change. An empty list
+ * says "nothing" only when every change was checked; otherwise how many were.
+ */
 export function BreakList({
   repoId,
   rows: raw,
   total,
+  briefing,
 }: {
   repoId: string;
   rows: readonly Record<string, unknown>[];
   total: number;
+  /** For the coverage-aware empty sentence and the forge refs. */
+  briefing?: Briefing;
 }) {
   const t = useTranslations("overview.since");
   const rows = raw as readonly BreakRow[];
   if (rows.length === 0) {
-    return <p className="m-0 text-xs text-[var(--color-text-secondary)]">{t("mightBreakNone")}</p>;
+    return (
+      <p className="m-0 text-xs text-[var(--color-text-secondary)]">{briefing ? noBreaksText(briefing, t) : t("mightBreakNone")}</p>
+    );
   }
   return (
-    <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-[var(--color-text-secondary)]">
-      {rows.map((row, i) => (
-        <li key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} className="min-w-0 [overflow-wrap:anywhere]">
-          <span className="font-mono text-[var(--color-text-primary)]">{row.symbol}</span>{" "}
-          {t(row.change === "removed" ? "mightBreakRemoved" : "mightBreakChanged", {
-            path: row.path ?? "",
-          })}
-          {row.reason ? `: ${row.reason}` : null}
-          {row.change_id ? (
-            <>
-              {" "}
-              <Link href={changeHref(repoId, row.change_id)} className="font-mono text-[var(--color-accent-primary)] hover:underline">
-                {shortChangeId(row.change_id)}
+    <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-[var(--color-text-secondary)]">
+      {rows.map((row, i) => {
+        const ref = row.change_id
+          ? (row.ref ?? (briefing ? refFor(briefing, row.change_id) : citationFallback(row.change_id)))
+          : null;
+        return (
+          <li key={`${row.change_id}-${row.path}-${row.symbol}-${i}`} className="min-w-0 [overflow-wrap:anywhere]">
+            {row.change_id ? (
+              // The change page, at the row for this interface.
+              <Link
+                href={`${changeHref(repoId, row.change_id)}${row.symbol_id ? `#${encodeURIComponent(apiAnchor(row.symbol_id))}` : ""}`}
+                className="font-mono text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+              >
+                {qualifiedName(row)}
               </Link>
-            </>
-          ) : null}
-        </li>
-      ))}
-      {total > rows.length && (
-        <li className="text-[var(--color-text-tertiary)]">{t("moreBreaking", { count: total - rows.length })}</li>
-      )}
+            ) : (
+              <span className="font-mono text-[var(--color-text-primary)]">{qualifiedName(row)}</span>
+            )}{" "}
+            {t(row.change === "removed" ? "mightBreakRemovedFrom" : "mightBreakChangedIn")}{" "}
+            {row.path ? (
+              <Link
+                href={pageHref(repoId, `file_page:${row.path}`)}
+                className="font-mono underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+              >
+                {row.path}
+              </Link>
+            ) : null}
+            {row.reason ? `: ${row.reason}` : null}
+            {row.certainty === "uncertain" && (
+              <span
+                title={t("uncertainHint")}
+                className="ml-1.5 rounded border border-[var(--color-border-default)] px-1 text-[10px] text-[var(--color-text-tertiary)]"
+              >
+                {t("uncertain")}
+              </span>
+            )}
+            {row.change_id ? (
+              <>
+                {" "}
+                <ChangeRef repoId={repoId} id={row.change_id} label={ref} />
+              </>
+            ) : null}
+          </li>
+        );
+      })}
+      {total > rows.length && <li className="text-[var(--color-text-tertiary)]">{t("moreBreaking", { count: total - rows.length })}</li>}
     </ul>
   );
 }

@@ -267,7 +267,7 @@ export function ZoomSinceSection({
       <ThemeChanges repoId={repoId} theme={theme} />
       <span className={MICRO}>{o("mightBreakTitle")}</span>
       {/* A capped list may hold none of this component's rows; never claim "nothing" then. */}
-      {rows.length > 0 || !capped ? <BreakList repoId={repoId} rows={rows} total={rows.length} /> : null}
+      {rows.length > 0 || !capped ? <BreakList repoId={repoId} rows={rows} total={rows.length} briefing={briefing} /> : null}
       {capped && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("breakCapped")}</p>}
     </section>
   );

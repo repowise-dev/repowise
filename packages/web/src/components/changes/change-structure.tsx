@@ -2,7 +2,8 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
-import { evidenceValueText } from "@/lib/changes";
+import { apiAnchor, evidenceValueText } from "@/lib/changes";
+import { HashTargetScroll } from "./hash-target-scroll";
 
 type Row = Record<string, unknown>;
 
@@ -48,7 +49,12 @@ async function MayBreak({ rows }: { rows: Row[] }) {
   return (
     <Group title={t("structureMayBreak")}>
       {rows.map((r, i) => (
-        <li key={`${i}-${String(r.symbol_id)}`}>
+        <li
+          key={`${i}-${String(r.symbol_id)}`}
+          // The briefing's might-break rows link here at this row.
+          id={typeof r.symbol_id === "string" ? apiAnchor(r.symbol_id) : undefined}
+          className="scroll-mt-24 rounded target:bg-[var(--color-bg-elevated)] target:outline target:outline-1 target:outline-[var(--color-border-hover)]"
+        >
           <span className={`${MONO} text-[var(--color-text-primary)]`}>{String(r.symbol_id)}</span>{" "}
           {r.change === "removed" ? t("structureRemoved") : t("structureSignature")}
           {typeof r.reason === "string" && r.reason ? `: ${r.reason}` : ""}
@@ -193,6 +199,7 @@ export async function ChangeStructure({
       <div className="space-y-3">
         {empty && <p className="text-xs text-[var(--color-text-secondary)]">{t("structureNothing")}</p>}
         <MayBreak rows={api} />
+        {api.length > 0 && <HashTargetScroll />}
         <Files rows={files} />
         <Dependencies rows={deps} />
         <Links rows={links} />
