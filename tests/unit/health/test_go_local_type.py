@@ -164,6 +164,26 @@ def test_self_contained_span_with_local_type_is_kept():
     assert all("cell" not in x.params and "cell" not in x.returns for x in holding)
 
 
+@pytest.mark.parametrize(
+    "decl",
+    ["type row struct { data [width + 1]byte }", "var row [2][width + 1]byte"],
+)
+def test_array_length_keeps_local_constant_with_its_use(decl):
+    src = _SELF_CONTAINED_TYPE.replace(
+        "    type cell struct {", f"    const width = 3\n    {decl}\n    type cell struct {{"
+    )
+    if decl.startswith("var"):
+        src = src.replace("    var cols", "    _ = row\n    var cols")
+    fn = _f(src)
+    uses = {u.line for b in fn.def_use.blocks.values() for u in b.uses if u.name == "width"}
+    assert uses == {5}
+    spans = _extractions(fn)
+    assert any(x.start_line <= 4 and x.end_line >= 5 for x in spans)
+    for x in spans:
+        assert (x.start_line <= 4 <= x.end_line) == (x.start_line <= 5 <= x.end_line)
+        assert "width" not in x.params and "width" not in x.returns
+
+
 def test_qualified_type_and_func_type_param_names_are_not_reads():
     fn = _f(
         """

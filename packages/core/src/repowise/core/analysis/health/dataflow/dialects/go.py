@@ -255,6 +255,13 @@ class GoDefUseDialect(BaseDefUseDialect):
             return
         if node.type == _QUALIFIED_TYPE:
             return
+        if node.type == "array_type":
+            # The length is a constant expression, not a type subtree.
+            length = node.child_by_field_name("length")
+            if length is not None:
+                self.collect_reads(length, uses)
+            self._collect_type_uses(node.child_by_field_name("element"), uses)
+            return
         if node.type == _TYPE_IDENT:
             uses.append(self._occ(node))
             return
@@ -269,6 +276,10 @@ class GoDefUseDialect(BaseDefUseDialect):
             if child.type in self.identifier_kinds and child.text != b"_":
                 defs.append(self._occ(child))
         self._declare(defs, start, spec)
+        if spec.type == "const_spec":
+            # A helper parameter or return value cannot stand in for a
+            # compile-time constant (e.g. a local array bound).
+            defs[start:] = [replace(d, imports=True) for d in defs[start:]]
         self._collect_type_uses(spec.child_by_field_name("type"), uses)
         self._process(spec.child_by_field_name("value"), defs, uses)
 
