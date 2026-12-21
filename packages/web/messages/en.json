@@ -1204,9 +1204,9 @@
       "next": {
         "title": "Do next",
         "timeFrame": "Time frame",
-        "week": "Week",
+        "week": "7 days",
         "weekHint": "What each repository's 7 days of commits up to its last indexed commit changed",
-        "quarter": "Quarter",
+        "quarter": "90 days",
         "quarterHint": "What the 90 days up to each repository's last indexed commit say is worth planning",
         "statusWork": "{total, plural, one {# recommended action} other {# recommended actions}} {horizon, select, week {this week} other {this quarter}} across {repos, plural, one {# repository} other {# repositories}}.",
         "statusClear": "Nothing stands out {horizon, select, week {this week} other {this quarter}} in {checked, plural, one {# repository} other {# repositories}}.",

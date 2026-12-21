@@ -299,7 +299,10 @@ context window.
 The steps in the order `repowise next` takes them: map the code (the index and
 the sync hook), connect your agent, written answers, test coverage, and the
 running system, with a row for each plugin this repo gives a reason for.
-Tuning rows and index maintenance sit below. Every row has a "Copy prompt for
+Tuning rows and index maintenance sit below. A keyless index counts as set
+up: written answers read as done with the pages built from code, and
+connecting a model stays there as an optional upgrade the count never waits
+on. Every row has a "Copy prompt for
 your agent". A plugin's secret is set in your terminal with
 `repowise config set-secret`, so it never passes through the browser.
 `/settings/setup` opens the one repository's Setup, or lists each repository
