@@ -25,6 +25,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from repowise.core.analysis.decisions.provenance import SOURCE_RANK
 from repowise.core.git_sha import is_full_sha, is_sha_prefix
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._references import (
@@ -289,7 +290,7 @@ def decision_evidence_refs(
     *,
     resolved_commits: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return every piece of evidence cited by one decision record."""
+    """Return one reference per evidence ID, using its most authoritative source."""
 
     evidence_rows = list(getattr(record, "_why_evidence_rows", ()) or ())
     if not evidence_rows:
@@ -361,13 +362,14 @@ def decision_evidence_refs(
         ref["source_kind"] = getattr(record, "source", None) or "unknown"
         ref["verification_basis"] = "indexed"
         refs.append(ref)
-    unique: dict[tuple[str, object, object], dict[str, Any]] = {}
+    unique: dict[str, dict[str, Any]] = {}
     for ref in refs:
-        unique[(ref["id"], ref.get("provenance"), ref.get("source"))] = ref
-    return sorted(
-        unique.values(),
-        key=lambda ref: (ref["id"], str(ref.get("provenance")), str(ref.get("source"))),
-    )
+        existing = unique.get(ref["id"])
+        if existing is None or SOURCE_RANK.get(ref["source"], 0) > SOURCE_RANK.get(
+            existing["source"], 0
+        ):
+            unique[ref["id"]] = ref
+    return [unique[ref_id] for ref_id in sorted(unique)]
 
 
 def decision_collapse_key(
