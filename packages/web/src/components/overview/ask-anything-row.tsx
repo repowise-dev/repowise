@@ -101,7 +101,9 @@ export function AskAnythingRow({
       {/* The field's focus ring sits on the whole composer, drawn as the shared
           ring is (2px --color-focus-ring outline, 2px offset): an outline, so
           it stays in forced-colors mode, and only for the field, so a focused
-          Ask button shows its own ring and not two. */}
+          Ask button shows its own ring and not two. The field itself takes
+          none (`!outline-none`, as the chat composer's does), since the
+          unlayered global `:focus-visible` rule would draw a second ring. */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -134,7 +136,7 @@ export function AskAnythingRow({
             keep(e.target.value);
           }}
           placeholder={t(canAsk ? PLACEHOLDER_KEY : "ask.placeholderNoModel")}
-          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] !outline-none"
         />
         {canAsk ? (
           <button
