@@ -16,7 +16,7 @@ from repowise.core.changes.brief_text import show_refs
 from repowise.core.changes.structure import MEASURED, UNCERTAIN
 
 
-def _git(root: Path, *args: str) -> str:
+def _git(root: Path, *args: str, when: str | None = None) -> str:
     env = {
         "PATH": __import__("os").environ["PATH"],
         "GIT_AUTHOR_NAME": "Ann",
@@ -25,6 +25,8 @@ def _git(root: Path, *args: str) -> str:
         "GIT_COMMITTER_EMAIL": "ann@example.com",
         "SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""),
     }
+    if when:  # the commit's time on the main line, as its stored change says
+        env |= {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
     return subprocess.run(
         ["git", *args], cwd=root, env=env, check=True, capture_output=True, text=True
     ).stdout.strip()
@@ -264,12 +266,12 @@ def repo(tmp_path: Path) -> tuple[Path, str, str]:
     _git(root, "config", "commit.gpgsign", "false")
     (root / "src" / "a.py").write_text("def a(x):\n    return x\n", encoding="utf-8")
     _git(root, "add", ".")
-    _git(root, "commit", "-q", "-m", "chore: seed")
+    _git(root, "commit", "-q", "-m", "chore: seed", when="2026-02-18T00:00:00Z")
     seed = _git(root, "rev-parse", "HEAD")
     (root / "src" / "a.py").write_text("def a(x, y):\n    return x\n", encoding="utf-8")
     (root / "src" / "web.py").write_text("def w():\n    return 3\n", encoding="utf-8")
     _git(root, "add", ".")
-    _git(root, "commit", "-q", "-m", "feat: web (#7)")
+    _git(root, "commit", "-q", "-m", "feat: web (#7)", when="2026-03-10T00:00:00Z")
     return root, seed, _git(root, "rev-parse", "HEAD")
 
 

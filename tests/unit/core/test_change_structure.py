@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -170,6 +171,7 @@ async def test_links_cross_components_through_added_files_only(monkeypatch):
         ("web/old.py", "web/new.py"),  # same component
         ("lib/untouched.py", "web/new.py"),  # importer outside the change: a later wiring
         ("lib/edited.py", "web/new.py"),  # importer edited in the change
+        ("web/new.py", "external:react"),  # an outside package: no component link
     ]
 
     async def _edges(session, repo_id, paths):
@@ -618,3 +620,94 @@ def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
     # `Client` was imported before and `Server` inherited before: their
     # members may have been reachable already.
     assert st.api_added(inputs) == []
+
+
+def _commit(root: Path, files: dict[str, str], when: str, message: str) -> str:
+    _write(root, files)
+    _git(root, "add", ".")
+    # Author and committer at the same moment: the committer time is the main line's clock.
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Ann",
+        "GIT_AUTHOR_EMAIL": "ann@example.com",
+        "GIT_COMMITTER_NAME": "Ann",
+        "GIT_COMMITTER_EMAIL": "ann@example.com",
+        "GIT_AUTHOR_DATE": when,
+        "GIT_COMMITTER_DATE": when,
+    }
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, env=env, check=True)
+    return _git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_break(tmp_path):
+    # The history behind #7569 and #7607: before the window, paths.py has
+    # `is_test_path` and `old_api`. Inside it, a small change edits the file,
+    # a second small change adds `is_test_project_dir`, and a large change
+    # removes both it and `old_api`. Only the large change is read (the
+    # briefing reads the 30 largest), so the birth is in no read shape.
+    from types import SimpleNamespace
+
+    from repowise.core.changes import ranking as rk
+    from repowise.core.changes.collect import change_structure
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import get_session
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    path = "src/lib/paths.py"
+    base = "def is_test_path(p):\n    return 'test' in p\n\n\ndef old_api():\n    return 1\n"
+    _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
+    edited = base + "\n\ndef other():\n    return 2\n"
+    _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
+    added = edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
+    removed = (
+        "def is_test_path(p):\n    return _is_test_project_dir(p)\n\n\n"
+        "def other():\n    return 2\n\n\n"
+        "def _is_test_project_dir(s):\n    return s.endswith('.Tests')\n"
+    )
+    head = _commit(root, {path: removed}, "2026-02-03T00:00:00Z", "remove")
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo_row = await upsert_repository(session, name="repo", local_path=str(root))
+            big = SimpleNamespace(change_id="pr-3", head_sha=head, identity_kind=None)
+            facts = await change_structure(session, repo_row.id, root, big)
+    finally:
+        await engine.dispose()
+    assert {(r["symbol"], r["certainty"]) for r in facts.api} == {
+        ("is_test_project_dir", "measured"),
+        ("old_api", "measured"),
+    }
+    jan1, feb2 = 1767225600, 1769990400
+    assert facts.api_history == {
+        f"{path}::is_test_project_dir": [feb2],
+        f"{path}::old_api": [jan1],
+    }
+
+    def change(cid: str, day: int):
+        from datetime import datetime
+
+        return SimpleNamespace(
+            change_id=cid,
+            merged_at=datetime(2026, 2, day),
+            files_json=json.dumps([{"path": path}]),
+            files_changed=1,
+        )
+
+    window = [change("pr-3", 3), change("pr-2", 2), change("pr-1", 1)]
+    marked = rk.mark_born({"pr-3": rk.shape_from_facts(facts)}, window)["pr-3"].api
+    assert {(r["symbol"], r["certainty"]) for r in marked} == {
+        ("is_test_project_dir", "uncertain"),  # the window's reader never had it
+        ("old_api", "measured"),  # a real break: it was there at the start
+    }

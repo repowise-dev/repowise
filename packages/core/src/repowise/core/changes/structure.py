@@ -78,6 +78,9 @@ class StructureFacts:
     #: Ids of public symbols the change added to a file that was already there
     #: (:func:`api_added`): a later removal in the same window breaks nobody.
     api_added: list[str] = field(default_factory=list)
+    #: ``{symbol_id: times}`` for measured API rows (:func:`api_history`): when
+    #: the main line gained or lost the symbol at its path, up to the change.
+    api_history: dict[str, list[int]] = field(default_factory=dict)
 
 
 # -- files --------------------------------------------------------------------
@@ -206,14 +209,22 @@ async def link_rows(
 
     An edge into an added file counts only when its importer is in the change
     too: an importer the change did not touch was wired up by a later change.
+    An import of an outside package (an ``external:`` node) is no link between
+    the repository's components: the catalog would place it under whichever
+    component holds the root.
     """
+    from repowise.core.analysis.external_systems import EXTERNAL_NODE_PREFIX
     from repowise.core.persistence.crud import get_import_edges_touching
 
     if not added:
         return []
     importers = set(added) | set(changed)
     found = await get_import_edges_touching(session, repo_id, added)
-    edges = {(src, dst) for src, dst in found if src in importers}
+    edges = {
+        (src, dst)
+        for src, dst in found
+        if src in importers and not dst.startswith(EXTERNAL_NODE_PREFIX)
+    }
     if not edges:
         return []
     owner = await _component_of(session, repo_id, repo_root, {p for e in edges for p in e})
@@ -809,6 +820,130 @@ def _local(symbol_id: str) -> str:
     return symbol_id.split("::", 1)[-1]
 
 
+# -- when the main line gained a symbol ---------------------------------------------
+
+#: Measured rows per change whose history is read; the rest read not known.
+MAX_HISTORY_ROWS = 20
+
+#: Versions of a file parsed per row; a name edited more often reads not known.
+MAX_HISTORY_VERSIONS = 20
+
+
+def api_history(
+    root: str, base_sha: str | None, rows: Sequence[Mapping[str, Any]], rename: Mapping[str, str]
+) -> dict[str, list[int]]:
+    """``{symbol_id: times}`` for the change's measured *rows*: the commit
+    times (epoch seconds, oldest first) at which the main line, up to the
+    change's base, gained or lost the symbol at its path. It was absent
+    before the first time and is present at the base, so a window's reader
+    had it exactly when an odd number of times came before the window. This
+    is what lets a window tell a symbol it never had from a real break,
+    whichever of its changes were read. Blocking (git reads and parsing).
+
+    Only the main line's versions where the name's count changed are parsed
+    (``git log -S``). A row reads not known (left out) when that history is
+    longer than :data:`MAX_HISTORY_VERSIONS`, a version without the symbol
+    parsed with errors, the history does not end with the symbol, or the
+    commit that last gained it may have brought it in rather than made it
+    (:func:`_made_there`). Not known keeps the row as it is.
+
+    Ceilings: a symbol whose id changed without its name (its class renamed)
+    reads not known; presence is by declaration, so a name made public
+    inside the window (a TypeScript ``export`` added) reads as existing.
+    """
+    if not base_sha:
+        return {}
+    back = {new: old for old, new in rename.items()}
+    out: dict[str, list[int]] = {}
+    measured = [r for r in rows if r.get("certainty") == MEASURED and r.get("symbol_id")]
+    for row in measured[:MAX_HISTORY_ROWS]:
+        path = back.get(row["path"], row["path"])
+        try:
+            times = _gains_and_losses(root, base_sha, path, row)
+        except Exception:  # one unreadable history costs its own row only
+            times = None
+        if times:
+            out[row["symbol_id"]] = times
+    return out
+
+
+def _git(root: str, args: list[str]) -> Any:
+    from repowise.core.analysis.git_cli import run_git
+
+    return run_git(["-C", root, "--literal-pathspecs", *args])
+
+
+def _git_lines(root: str, args: list[str]) -> list[str] | None:
+    """A git call's output lines, or ``None`` when it failed."""
+    proc = _git(root, args)
+    return None if proc.returncode != 0 else [ln for ln in proc.stdout.splitlines() if ln]
+
+
+def _gains_and_losses(
+    root: str, base_sha: str, path: str, row: Mapping[str, Any]
+) -> list[int] | None:
+    from repowise.core.analysis.change_health.sources import read_blobs
+
+    local = _local(row["symbol_id"])
+    log = _git_lines(
+        root,
+        ["log", "--first-parent", "--format=%H %ct", f"-S{row['symbol']}", base_sha, "--", path],
+    )
+    commits = [(sha, int(t)) for sha, t in (ln.split() for ln in log or ())][::-1]
+    if not commits or len(commits) > MAX_HISTORY_VERSIONS:
+        return None
+    blobs = read_blobs(root, [(sha, path) for sha, _ in commits])
+    if blobs is None:
+        return None
+    times: list[int] = []
+    present, gained = False, ""
+    for sha, at in commits:
+        raw = blobs.get((sha, path))
+        parsed = _parse({path: raw}) if raw is not None else []
+        if raw is not None and not parsed:
+            return None  # rejected or unparseable: this version says nothing
+        here = bool(parsed) and local in {_local(s.id) for s in parsed[0].symbols or ()}
+        if not here and parsed and parsed[0].parse_errors:
+            return None  # missing from a version that did not parse cleanly
+        if here != present:
+            times.append(at)
+            present, gained = here, sha if here else gained
+    if not present or not _made_there(root, gained, path, row):
+        return None
+    return times
+
+
+def _made_there(root: str, sha: str, path: str, row: Mapping[str, Any]) -> bool:
+    """Whether commit *sha* made the symbol rather than brought it in: none of
+    the files it changed named it before (a move from another file, a name
+    the file bound by import, a rename of the whole file), and for a member,
+    its class declared no bases before (it may have been inherited). Reads
+    the name as text, so a mention anywhere counts as having been there."""
+    parents = _git_lines(root, ["rev-list", "--parents", "-n", "1", sha])
+    if parents is None:
+        return False
+    parent = parents[0].split()[1:2]
+    if not parent:
+        return True  # the first commit: nothing came before it
+    files = _git_lines(root, ["diff", "--name-only", "--no-renames", parent[0], sha])
+    if files is None or len(files) > MAX_PARSED_FILES:
+        return False
+    grep = _git(root, ["grep", "-q", "-w", "-F", "-e", row["symbol"], parent[0], "--", *files])
+    if grep.returncode != 1:  # 0: named before; anything else: git failed
+        return False
+    local = _local(row["symbol_id"])
+    if "::" not in local:
+        return True
+    from repowise.core.analysis.change_health.sources import read_blobs
+
+    raw = (read_blobs(root, [(parent[0], path)]) or {}).get((parent[0], path))
+    before = _parse({path: raw}) if raw is not None else []
+    cls = local.split("::", 1)[0]
+    return not any(
+        h.child_name == cls for pf in before for h in getattr(pf, "heritage", None) or ()
+    )
+
+
 __all__ = [
     "MAX_MANIFESTS",
     "MAX_PARSED_FILES",
@@ -816,6 +951,7 @@ __all__ = [
     "ApiInputs",
     "StructureFacts",
     "api_added",
+    "api_history",
     "api_impact",
     "api_inputs",
     "api_rows",

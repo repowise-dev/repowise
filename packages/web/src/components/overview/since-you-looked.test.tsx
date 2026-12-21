@@ -91,7 +91,7 @@ describe("SinceYouLooked", () => {
     // Numbers first: changes, components, possible breaks, then the dates.
     expect(screen.getByText(/^12 changes · 3 components · 1 possible break · 7 days up to/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph?since=true&window=7d&component=core");
-    expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 public API change")).toBeTruthy();
+    expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 removed or changed public declaration")).toBeTruthy();
     // The headline when a model wrote one, else the title, each to its change page.
     expect(screen.getByRole("link", { name: "Files now parse twice as fast" }).getAttribute("href")).toBe(
       "/repos/r1/changes/pr-12",
@@ -128,7 +128,7 @@ describe("SinceYouLooked", () => {
   it("says plainly when nothing measured breaks", async () => {
     seen({ briefing: briefing({ might_break: [], might_break_total: 0 }) });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
-    expect(await screen.findByText("Nothing measured changes a public interface.")).toBeTruthy();
+    expect(await screen.findByText("Nothing measured removes or breaks a public declaration.")).toBeTruthy();
   });
 
   it("shows the short version, then one row per section that opens the full briefing", async () => {
@@ -163,7 +163,7 @@ describe("SinceYouLooked", () => {
     // One row per later section; the might-break row reads the measured rows, not the prose.
     expect(screen.getByRole("button", { name: /What is different now/ }).textContent).toContain("Faster parsing");
     const breakRow = screen.getByRole("button", { name: /Might break for you/ });
-    expect(breakRow.textContent).toContain("1 measured interface change.");
+    expect(breakRow.textContent).toContain("1 public declaration measured as removed or changed.");
     expect(breakRow.textContent).toContain("Checked 12 of 12 changes for interface breaks.");
     fireEvent.click(breakRow);
     const sheet = await screen.findByRole("dialog");
@@ -262,7 +262,7 @@ describe("SinceYouLooked", () => {
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText("None found in the 3 checked.")).toBeTruthy();
     expect(screen.getByText("Checked 3 of 8 changes for interface breaks, 1 of them only in part.")).toBeTruthy();
-    expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
+    expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
     // The summary line does not claim "no breaks" either.
     expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();
   });

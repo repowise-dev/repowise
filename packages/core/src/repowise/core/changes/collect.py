@@ -1064,12 +1064,21 @@ async def change_structure(session: Any, repo_id: str, repo_root: Path | str, ro
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
     rest of its checklist: what a summary is told, so it never contradicts them."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
+    from repowise.core.changes import structure as st
 
     root = str(repo_root)
     pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
     api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
-    return await _structure(session, repo_id, root, pair, manifest, api)
+    facts = await _structure(session, repo_id, root, pair, manifest, api)
+    if not facts.api:
+        return facts
+    # When the main line gained each measured symbol, so a window can tell a
+    # symbol its reader never had from a real break (``ranking.mark_born``).
+    history = await asyncio.to_thread(
+        st.api_history, root, pair.base_sha or None, facts.api, pair.rename_map()
+    )
+    return replace(facts, api_history=history)
 
 
 async def _production_links(

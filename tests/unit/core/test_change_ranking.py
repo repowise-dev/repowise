@@ -289,3 +289,43 @@ def test_a_member_of_a_class_removed_earlier_in_the_window_is_no_birth():
     }
     rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1)]
     assert _sure(shapes, rows)["pr-3"] == [("a.py::Foo::bar", "measured")]
+
+
+def test_a_symbol_the_main_line_gained_inside_the_window_is_no_measured_break():
+    # The shape of #7569 then #7607: a small change outside the read set adds
+    # a function to a file other unread changes also touched, then a large
+    # read change removes it. Only the row's own main-line history knows.
+    from datetime import UTC, datetime
+
+    def at(day: int) -> int:  # the window holds Jan 1 to Jan 3
+        return int(datetime(2026, 1, 1, tzinfo=UTC).timestamp()) + (day - 1) * 86400
+
+    row = _api_row
+    history = {
+        "t.py::fresh": [at(2)],  # gained by unread pr-2
+        "t.py::old": [at(-90)],  # there long before the window
+        "t.py::back": [at(-30), at(1), at(2)],  # lost and restored inside it
+        "t.py::first": [at(1)],  # gained by the window's oldest change
+    }
+    shapes = {
+        "pr-3": rk.Shape(
+            api=[row(s) for s in [*history, "t.py::unknown"]], api_added=[], api_history=history
+        )
+    }
+    rows = [
+        _window_change("pr-3", 3),
+        _window_change("pr-2", 2, ("t.py",)),
+        _window_change("pr-1", 1, ("t.py",)),
+    ]
+    assert _sure(shapes, rows)["pr-3"] == [
+        ("t.py::fresh", "uncertain"),
+        ("t.py::old", "measured"),
+        ("t.py::back", "measured"),  # the window's reader had it
+        ("t.py::first", "uncertain"),
+        ("t.py::unknown", "measured"),  # no history read: as before
+    ]
+    marked = rk.mark_born(shapes, rows)["pr-3"].api[0]
+    assert marked["reason"] == rk.BORN_REASON
+    # Kept and read back with the shape; a shape kept before it reads not known.
+    assert rk.shape_of(rk.shape_dict(shapes["pr-3"])).api_history == history
+    assert rk.shape_of({"api": []}).api_history is None

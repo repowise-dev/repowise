@@ -80,6 +80,10 @@ class Shape:
     #: Ids of public symbols the change brought into being; ``None`` for a
     #: shape kept before this was recorded (not known: nothing reads as born).
     api_added: list[str] | None = None
+    #: ``{symbol_id: times}`` the main line gained or lost a measured row's
+    #: symbol (:func:`~.structure.api_history`); ``None`` for a shape kept
+    #: before this was recorded, and a row left out is not known.
+    api_history: dict[str, list[int]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +267,7 @@ def shape_from_facts(facts: Any) -> Shape:
         facts.api,
         api_partial=facts.api is not None and bool(facts.api_reason),
         api_added=list(facts.api_added),
+        api_history=dict(facts.api_history),
     )
 
 
@@ -299,6 +304,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "failed": shape.failed,
         "api_partial": shape.api_partial,
         "api_added": shape.api_added,
+        "api_history": shape.api_history,
     }
 
 
@@ -311,6 +317,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         bool(data.get("failed")),
         bool(data.get("api_partial")),
         data.get("api_added"),
+        data.get("api_history"),
     )
 
 
@@ -449,14 +456,21 @@ BORN_REASON = "added inside this window"
 
 def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Shape]:
     """*shapes* with each API row of a symbol born inside the window marked
-    ``uncertain``: an earlier change of the window brought it into being
-    (``api_added``), then a later one removed or changed it. A reader who was
-    on the window's start never had it, so it is no measured break for them.
-    The row stays: birth is read from the window's changes, not from the
-    main line at the window's start, so it is never strong enough to hide
-    a row. *rows* are the window's changes, newest first.
+    ``uncertain``: a reader who was on the window's start never had it, so
+    its later removal or change is no measured break for them. The row stays
+    (a mark, never a hide). *rows* are the window's changes, newest first.
 
-    A birth counts only on clear evidence:
+    Two kinds of evidence, either enough:
+
+    * the row's own main-line history (``api_history``, read with the
+      change): the main line lacked the symbol at its path before the
+      window's oldest change. This holds whichever changes of the window
+      were read, so an addition by a small change outside the read set
+      still counts;
+    * an earlier change of the window brought it into being (``api_added``),
+      read from the window's changes as below.
+
+    A birth from ``api_added`` counts only on clear evidence:
 
     * a symbol an earlier read change of the window already removed or changed
       existed before, and a later re-add is no birth;
@@ -468,16 +482,21 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
       the same second) have no order between them, so their adds count for
       neither each other nor later changes.
 
-    Ceilings: only read changes say what they added, so a symbol an unread
-    change added stays measured. Births are not checked against the main line
-    at the window's start (a staged move behind a forwarding import, a path
-    renamed away and re-created, a change split out of a merge alone); that
-    check, at shape time, is the upgrade path, and the reason it is a mark.
+    Ceilings: only read changes say what they added; a row whose history
+    reads not known and whose symbol an unread change added stays measured.
+    ``api_added`` is not checked against the main line (a staged move behind
+    a forwarding import, a path renamed away and re-created, a change split
+    out of a merge alone), the reason a birth is a mark. The window's start
+    is its oldest change's merge time: a window by cursor that holds a
+    backdated change starts earlier, so fewer rows read born.
     """
     from collections import Counter
 
+    from repowise.core.utc import as_utc
+
     times = Counter(r.merged_at for r in rows)
-    births = _Births()
+    dated = [as_utc(r.merged_at).timestamp() for r in rows if r.merged_at is not None]
+    births = _Births(start=min(dated) if dated else None)
     out = dict(shapes)
     for row in reversed(rows):
         shape = out.get(row.change_id)
@@ -509,6 +528,8 @@ class _Births:
     unread: set[str] = field(default_factory=set)
     #: An earlier change's file list was cut short: no add is trusted after it.
     blind: bool = False
+    #: The window's start (epoch seconds), its oldest change's merge time.
+    start: float | None = None
 
     def distrust(self, row: Any) -> None:
         files = stored_files(row)
@@ -518,11 +539,17 @@ class _Births:
     def mark(self, shape: Shape) -> Shape:
         api = shape.api or []
         self.existed.update(r.get("symbol_id") for r in api)
-        if not any(r.get("symbol_id") in self.born for r in api):
+        born = self.born | {
+            sid for sid, times in (shape.api_history or {}).items() if self._absent(times)
+        }
+        if not any(r.get("symbol_id") in born for r in api):
             return shape
-        return replace(
-            shape, api=[_born_row(r) if r.get("symbol_id") in self.born else r for r in api]
-        )
+        return replace(shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in api])
+
+    def _absent(self, times: Sequence[int]) -> bool:
+        """Whether the main line lacked the symbol at the window's start: it
+        gains and loses it in turn, so an even count before the start."""
+        return self.start is not None and sum(t < self.start for t in times) % 2 == 0
 
     def _existed(self, sid: str) -> bool:
         parts = sid.split("::")
