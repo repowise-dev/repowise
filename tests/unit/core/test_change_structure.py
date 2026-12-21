@@ -256,6 +256,85 @@ def test_a_dependency_another_manifest_already_declares_is_still_new_where_added
     ]
 
 
+class _Sides:
+    """A revision source over two dicts of manifest bytes, ``base`` and ``head``."""
+
+    def __init__(self, base: dict[str, bytes], head: dict[str, bytes]):
+        self.sides = {"base": base, "head": head}
+
+    def read(self, sha, paths):
+        side = self.sides[sha]
+        return {p: side[p] for p in paths if p in side}
+
+
+def _entry(path: str, status: str = "modified"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(base_path=path, head_path=path, path=path, status=status)
+
+
+_ROOT_BEFORE = """[project]
+name = "app"
+version = "1"
+dependencies = ["tree-sitter-language-pack>=1.14,<2"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1"]
+
+[tool.uv.workspace]
+members = ["packages/core"]
+"""
+
+_ROOT_AFTER = """[project]
+name = "app"
+version = "1"
+dependencies = [
+    "tree-sitter-language-pack>=1.14,<=1.29.0",
+    "app-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+]
+
+[project.optional-dependencies]
+all = ["app[mcp]"]
+mcp = ["mcp>=1"]
+
+[tool.uv.workspace]
+members = ["packages/core", "packages/grammars"]
+
+[tool.uv.sources]
+app-grammars = { workspace = true }
+"""
+
+
+def test_a_dependency_on_the_repositorys_own_new_package_is_a_dependency_added():
+    # The shape of a change that ships a new workspace package and makes the
+    # root depend on it, behind platform markers, in one go: the package's own
+    # manifest sits in the change too, which is what made it vanish before.
+    grammars = b'[project]\nname = "app-grammars"\nversion = "0.1.0"\ndependencies = []\n'
+    sides = _Sides(
+        {"pyproject.toml": _ROOT_BEFORE.encode()},
+        {"pyproject.toml": _ROOT_AFTER.encode(), "packages/grammars/pyproject.toml": grammars},
+    )
+    entries = [_entry("pyproject.toml"), _entry("packages/grammars/pyproject.toml", "added")]
+    rows = st.dependency_rows(sides, "base", "head", entries)
+    # The version bound change is not counted, and the extra the root gained
+    # (``app[mcp]``) names the package itself, so it is no dependency.
+    assert [(r["change"], r["name"], r["manifest"]) for r in rows] == [
+        ("added", "app-grammars", "pyproject.toml")
+    ]
+    # Read without the package's manifest, the same dependency is the same row.
+    alone = st.dependency_rows(sides, "base", "head", entries[:1])
+    assert [(r["change"], r["name"]) for r in alone] == [("added", "app-grammars")]
+
+
+def test_more_manifests_than_are_read_leave_the_dependencies_unknown():
+    paths = [f"svc{i}/requirements.txt" for i in range(st.MAX_MANIFESTS + 1)]
+    sides = _Sides({p: b"flask\n" for p in paths}, {p: b"flask\n" for p in paths})
+    with pytest.raises(ValueError, match=f"over the {st.MAX_MANIFESTS} read"):
+        st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths])
+    # At the cap, every manifest is read.
+    assert st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths[:-1]]) == []
+
+
 def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
     facts = st.StructureFacts(
         dependencies=[], links=[], api=[], api_reason="1 production file(s) could not be parsed"

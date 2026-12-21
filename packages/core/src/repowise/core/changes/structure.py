@@ -17,7 +17,7 @@ Four facts, each from the source that already knows it:
   non-production files never count, by their ``code_origin``.
 
 Everything is bounded by the change's own files: :data:`MAX_PARSED_FILES` code
-files are parsed per side, :data:`MAX_MANIFESTS` manifests are read per side.
+files are parsed per side, :data:`MAX_MANIFESTS` manifests per change (past it the dependencies read unknown).
 Nothing here writes; :mod:`.collect` keeps the result on the checklist.
 """
 
@@ -34,7 +34,7 @@ from typing import Any
 #: Code files parsed per side for the API comparison; past it the lane reads unknown.
 MAX_PARSED_FILES = 200
 
-#: Dependency manifests read per side.
+#: Dependency manifests read per change; past it the dependencies read unknown.
 MAX_MANIFESTS = 20
 
 #: Rows kept per fact; the value still counts all of them.
@@ -112,8 +112,17 @@ def touched_manifests(manifest: Iterable[Any]) -> list[Any]:
 
 
 def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """``{(ecosystem, name, manifest): record}`` the indexing parsers read from *blobs*."""
+    """``{(ecosystem, name, manifest): record}`` the indexing parsers read from *blobs*.
+
+    A dependency on one of the repository's own packages counts: it is a
+    declared dependency, which a reader installs, even though it is no
+    external system. Indexing drops those, but over *blobs* alone it could only
+    drop the ones whose package manifest the change also touched, so the same
+    dependency would count or not by which files sat in the change. Only a
+    manifest naming itself (``pkg[extra]`` among its own extras) is dropped.
+    """
     from repowise.core.ingestion.external_systems import extract_external_systems
+    from repowise.core.ingestion.workspace_members import manifest_package_name
 
     if not blobs:
         return {}
@@ -125,7 +134,8 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
             paths.append(target)
-        records = extract_external_systems(root, paths)
+        records = extract_external_systems(root, paths, keep_first_party=True)
+        itself = {rel: _dist_name(manifest_package_name(root / rel) or "") for rel in blobs}
     # Keyed by manifest too: in a monorepo each package's manifest is its own
     # declaration, and a dependency one package gains is new there.
     return {
@@ -136,15 +146,27 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str
             "dev": r.is_dev_dep,
         }
         for r in records
+        if _dist_name(r.package or r.name) != itself.get(r.declared_in)
     }
+
+
+def _dist_name(name: str) -> str:
+    """*name* compared as package indexes compare it: ``Foo_bar`` is ``foo-bar``."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def dependency_rows(
     source: Any, base_sha: str | None, head_sha: str | None, entries: Sequence[Any]
 ) -> list[dict[str, Any]]:
     """``{kind: dependency, change, name, ecosystem, manifest, dev}`` per dependency
-    the touched manifests declare at head and not at base, or the reverse."""
-    entries = list(entries)[:MAX_MANIFESTS]
+    the touched manifests declare at head and not at base, or the reverse.
+
+    More than :data:`MAX_MANIFESTS` touched manifests raise: reading only the
+    first of them would say no dependency changed in the rest.
+    """
+    entries = list(entries)
+    if len(entries) > MAX_MANIFESTS:
+        raise ValueError(f"{len(entries)} manifests, over the {MAX_MANIFESTS} read per change")
     status = {id(e): getattr(e, "status", None) for e in entries}
     base_paths = (
         [e.base_path for e in entries if e.base_path and status[id(e)] != "added"]

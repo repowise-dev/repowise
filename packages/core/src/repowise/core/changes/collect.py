@@ -1158,6 +1158,8 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
         rows = await asyncio.to_thread(
             dependency_rows, GitRevisionSource(root), pair.base_sha or None, head, entries
         )
+    except ValueError as exc:  # the reader's own why: too many, unread or unparsed manifests
+        return None, str(exc)
     except Exception as exc:  # a manifest the parsers cannot read costs this fact only
         return None, f"could not be read: {type(exc).__name__}"
     return rows, None

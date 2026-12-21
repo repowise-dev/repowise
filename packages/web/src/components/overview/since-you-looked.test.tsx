@@ -366,7 +366,7 @@ describe("SinceYouLooked", () => {
     expect(screen.queryByText(/History was rewritten/)).toBeNull();
     expect(
       screen.getByText(
-        "In the 5 of 12 changes read for structure: 2 files added, dependencies not measured, connections of the files added not measured in 2 of the 5 changes read",
+        "In the 5 of 12 changes read for structure: 2 files added, dependencies not measured, connections involving the files added not measured in 2 of the 5 changes read",
       ),
     ).toBeTruthy();
   });

@@ -331,7 +331,8 @@ class BriefingShape(BaseModel):
     links: list[dict[str, Any]]
     #: Every dependency change in the window; ``dependencies`` lists the first 20.
     dependencies_total: int = 0
-    #: Every new link in the window; ``links`` lists the first 20.
+    #: Every link between components with an added file at either end (each
+    #: row's ``component`` is its importer's); ``links`` lists the first 20.
     links_total: int = 0
     #: Changes whose structure was read: every count above is over these, not the window.
     read: int = 0
