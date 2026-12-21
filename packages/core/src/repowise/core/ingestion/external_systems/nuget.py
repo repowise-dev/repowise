@@ -34,6 +34,8 @@ log = structlog.get_logger(__name__)
 filenames: tuple[str, ...] = ("packages.config", CENTRAL_PACKAGES)
 version_inputs: tuple[str, ...] = (BUILD_PROPS,)
 ecosystem: str = "nuget"
+#: MSBuild project files that carry ``<PackageReference>`` entries.
+PROJECT_SUFFIXES: tuple[str, ...] = (".csproj", ".fsproj", ".vbproj")
 
 
 def _record(name: str, declared_in: str, version: str | None, is_dev: bool) -> ExternalSystemRecord:
