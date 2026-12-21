@@ -42,7 +42,8 @@ class _Provider:
     async def generate(self, system, user, **kw):
         self.calls.append((system, user))
         # The call is spent under the briefing's own label.
-        self.operations = [*getattr(self, "operations", []), self._cost_tracker._operation]
+        tracker = getattr(self, "_cost_tracker", None)
+        self.operations = [*getattr(self, "operations", []), getattr(tracker, "_operation", None)]
         if isinstance(self.reply, Exception):
             raise self.reply
         return SimpleNamespace(content=self.reply, stop_reason=self.stop_reason)
@@ -640,7 +641,20 @@ async def test_a_window_briefing_is_what_a_request_serves_and_its_prose_is_the_o
     text = await br.prose_from(provider, built)
     assert "[pr-7]" in text and br.MIGHT_BREAK in text
     assert provider.operations == [br.OPERATION]
-    assert await br.prose_from(_Provider("cut", stop_reason="max_tokens"), built) is None
+    cut = _Provider("## What is different now\n- a b c\n\n## The short version\n- x", stop_reason="max_tokens")
+    assert await br.prose_from(cut, built) is None and len(cut.calls) == 1  # called, then refused
+    # Stored as JSON and read back elsewhere, it writes the same prose.
+    import json as _json
+
+    again = br.WindowBriefing.from_dict(_json.loads(_json.dumps(built.to_dict())))
+    assert again == built and again.refs == {"pr-7": "#7", "pr-6": "#6"}
+    assert await br.prose_from(_Provider(provider.reply), again) == text
+    # Pending structure or another prompt version: no call at all.
+    pending = br.WindowBriefing.from_dict({**built.to_dict(), "briefing": {**built.briefing, "coverage": {**built.briefing["coverage"], "structure_pending": 1}}})
+    stale = br.WindowBriefing.from_dict({**built.to_dict(), "prompt_version": br.PROMPT_VERSION - 1})
+    idle = _Provider(provider.reply)
+    assert await br.prose_from(idle, pending) is None and await br.prose_from(idle, stale) is None
+    assert idle.calls == []
     # No changes in the window: nothing to build.
     later = br.Request(window=br.SINCE, since=_newest + timedelta(hours=1))
     assert await br.window_briefing(factory, repo_id, root, later) is None

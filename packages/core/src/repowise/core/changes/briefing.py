@@ -959,7 +959,7 @@ class WindowBriefing:
     """A window's briefing before any prose, and all a model call needs to
     write it: what :func:`window_briefing` hands a caller that writes prose
     elsewhere (another process, at another time) with :func:`prose_from`.
-    Every field is plain data, so it can be stored and read back."""
+    :meth:`to_dict` and :meth:`from_dict` store it as JSON and read it back."""
 
     #: :func:`build_briefing`'s dict: prose ``None``, ``prose_status`` ``none``.
     briefing: dict[str, Any]
@@ -974,6 +974,38 @@ class WindowBriefing:
     ids: frozenset[str]
     #: Changes with a structural fact: what a "Shape of the code" may cite.
     structural: frozenset[str]
+    #: ``{change_id: forge ref}`` for every change of the window, so any change
+    #: the prose cites can be shown as its forge names it.
+    refs: dict[str, str]
+    #: The prompt version the material was made for: :func:`prose_from` writes
+    #: no prose for a build made under another one.
+    prompt_version: int = PROMPT_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe: the id sets as sorted lists."""
+        return {
+            "briefing": self.briefing,
+            "material": self.material,
+            "key": self.key,
+            "breaks": self.breaks,
+            "ids": sorted(self.ids),
+            "structural": sorted(self.structural),
+            "refs": self.refs,
+            "prompt_version": self.prompt_version,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WindowBriefing:
+        return cls(
+            briefing=dict(data["briefing"]),
+            material=data["material"],
+            key=data["key"],
+            breaks=list(data["breaks"]),
+            ids=frozenset(data["ids"]),
+            structural=frozenset(data["structural"]),
+            refs=dict(data.get("refs") or {}),
+            prompt_version=int(data.get("prompt_version", 0)),
+        )
 
 
 async def _built(root: Path, window: Window, facts: WindowFacts, depth: str) -> WindowBriefing:
@@ -985,6 +1017,7 @@ async def _built(root: Path, window: Window, facts: WindowFacts, depth: str) -> 
         breaks=break_rows(facts, _refs(facts)),
         ids=frozenset(r.change_id for r in facts.rows),
         structural=frozenset(_structural_ids(facts)),
+        refs={cid: ref for cid, ref in _refs(facts).items() if ref},
     )
 
 
@@ -998,7 +1031,10 @@ async def window_briefing(
     For a caller that writes the prose elsewhere: an indexer building this
     right after an update (it has the checkout the structure reads need),
     then :func:`prose_from` at send time. Structure read here is kept, as a
-    request would keep it, unless an index is running.
+    request would keep it, unless an index is running (:func:`fill_shapes`):
+    then ``coverage.structure_pending`` stays above 0, :func:`prose_from`
+    writes nothing for it, and ``window.cursor`` is ``None`` (the store is
+    mid-rewrite, so no reader's place may move to it).
     """
     from repowise.core.persistence.database import get_session
 
@@ -1010,14 +1046,26 @@ async def window_briefing(
         window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
     if window is None or facts is None or not facts.rows:
         return None
-    return await _built(root, window, facts, req.depth)
+    built = await _built(root, window, facts, req.depth)
+    if _index_running(root):
+        built.briefing["window"]["cursor"] = None
+    return built
 
 
 async def prose_from(provider: Any, built: WindowBriefing) -> str | None:
     """The model's prose for *built*, held to its facts (:func:`hold_prose`), or
     ``None`` when the call failed or the reply was rejected. The one path every
     caller writes prose by; *provider* is the caller's, its spend recorded as
-    ``change_briefing`` when it carries a cost tracker."""
+    ``change_briefing`` when it carries a cost tracker (a tracker labels one
+    call at a time: give concurrent calls their own).
+
+    No model is called for a build whose structure is still pending (the
+    prose would say nothing breaks) or made under another prompt version."""
+    if (
+        built.briefing["coverage"].get("structure_pending")
+        or built.prompt_version != PROMPT_VERSION
+    ):
+        return None
     depth = built.briefing["depth"]
     tracker = getattr(provider, "_cost_tracker", None)
     with tracker.record_as(OPERATION) if tracker is not None else contextlib.nullcontext():
@@ -1026,7 +1074,7 @@ async def prose_from(provider: Any, built: WindowBriefing) -> str | None:
     # "[pr-99]" makes no change citable that is not in the window).
     held = hold_prose(
         raw,
-        {m.group(1) for m in _CITATION.finditer(built.material)} & built.ids,
+        {m.group(1) for m in _CITATION.finditer(built.material)} & set(built.ids),
         built.breaks,
         depth=depth,
         cov=built.briefing["coverage"],
@@ -1058,9 +1106,7 @@ async def _complete(
     if not prose or not _may_write(repo_id, facts, root, key):
         return None
     try:
-        text = await _write_and_keep(
-            factory, repo_id, root, await _built(root, window, facts, req.depth)
-        )
+        text = await _write_and_keep(factory, repo_id, root, window, facts, req.depth)
     except Exception:
         # Any failure waits out the retry like a failed call: polling it must
         # not start a task per request and read "writing" for ever.
@@ -1111,7 +1157,7 @@ def _failed(repo_id: str, key: str) -> None:
 
 
 async def _write_and_keep(
-    factory: Any, repo_id: str, root: Path, built: WindowBriefing
+    factory: Any, repo_id: str, root: Path, window: Window, facts: WindowFacts, depth: str
 ) -> str | None:
     from repowise.core.changes.summary import build_provider
     from repowise.core.generation.cost_tracker import CostTracker
@@ -1122,6 +1168,7 @@ async def _write_and_keep(
     provider = build_provider(root, CostTracker(session_factory=factory, repo_id=repo_id))
     if provider is None:
         return None
+    built = await _built(root, window, facts, depth)
     text = await prose_from(provider, built)
     if text is None:
         return None

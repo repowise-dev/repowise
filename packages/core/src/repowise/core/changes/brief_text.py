@@ -21,7 +21,13 @@ Href = Callable[[str, Mapping[str, Any]], str | None]
 
 def _link(text: str, kind: str, item: Mapping[str, Any], href: Href | None) -> str:
     url = href(kind, item) if href else None
-    return f"[{text}]({url})" if url else text
+    return _md_link(text, url) if url else text
+
+
+def _md_link(text: str, url: str) -> str:
+    """``[text](url)`` that a bracket in a file name or a parenthesis in a URL cannot break."""
+    label = text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    return f"[{label}]({url.replace('(', '%28').replace(')', '%29').replace(' ', '%20')})"
 
 
 def _ref(item: Mapping[str, Any], href: Href | None) -> str:
@@ -112,7 +118,7 @@ def show_refs(prose: str, refs: Mapping[str, str], href: Href | None = None) -> 
         cid = m.group(1)
         ref = refs.get(cid) or cid
         url = href("change", {"id": cid, "change_id": cid, "ref": ref}) if href else None
-        return f"[{ref}]({url})" if url else f"({ref})"
+        return _md_link(ref, url) if url else f"({ref})"
 
     return _CITATION.sub(one, prose)
 

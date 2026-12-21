@@ -478,3 +478,7 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
     assert "     [#7](https://x/c/#7)  feat: ranges" in linked
     assert "     [#7](https://x/c/#7)  Api.get in api/routes.py possibly changed" in linked
     assert show_refs("a [pr-7]", {"pr-7": "#7"}, href) == "a [#7](https://x/c/#7)"
+    odd = {**out["might_break"][0], "path": "src/a].py"}
+    assert "[src/a\\].py](https://x/f%28a%29)" in brief_lines(
+        {**out, "might_break": [odd]}, lambda kind, item: "https://x/f(a)" if kind == "file" else None
+    )[-1]
