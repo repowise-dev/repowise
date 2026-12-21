@@ -194,7 +194,7 @@ describe("WorkspaceNextActions", () => {
     );
 
   it("says nothing stands out only when every repository was checked", () => {
-    const { container } = render_({
+    render_({
       repos: [quiet("backend", "b1"), quiet("frontend", "f1")],
       cross_repo: [],
     });
@@ -203,7 +203,7 @@ describe("WorkspaceNextActions", () => {
   });
 
   it("scopes a clean result to the repositories checked when one was not", () => {
-    const { container } = render_({ repos: [quiet("backend", "b1"), data.repos[2]!], cross_repo: [] });
+    render_({ repos: [quiet("backend", "b1"), data.repos[2]!], cross_repo: [] });
     const summary = screen.getByRole("heading", { level: 2 }).parentElement!;
     expect(summary).toHaveTextContent("1 of 2 repositories checked");
     expect(summary).not.toHaveTextContent("Nothing stands out");
@@ -214,7 +214,7 @@ describe("WorkspaceNextActions", () => {
   });
 
   it("makes no claim about the code when no repository could be checked", () => {
-    const { container } = render_({ repos: [data.repos[2]!], cross_repo: [] });
+    render_({ repos: [data.repos[2]!], cross_repo: [] });
     expect(screen.getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("No repository checked");
     expect(screen.queryByText(/Nothing stands out/)).toBeNull();
     expect(screen.queryByText(/why nothing came up/)).toBeNull();
@@ -235,6 +235,7 @@ describe("the link to a repository's full list", () => {
         contractsHref="/workspace/contracts"
       />,
     );
+    openSection();
     expect(screen.queryByText(/All 265/)).toBeNull();
     expect(screen.getByRole("link", { name: "Open Do next in backend" })).toBeInTheDocument();
   });
