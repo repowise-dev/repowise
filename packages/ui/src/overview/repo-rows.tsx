@@ -192,110 +192,131 @@ export function RepoRows({ repos, LinkComponent, actionsFor, copy }: RepoRowsPro
 
   return (
     <ul className="m-0 list-none divide-y divide-[var(--color-border-default)] border-t border-[var(--color-border-default)] p-0">
-      {repos.map((repo) => {
-        const figures = figuresFor(repo, c);
-        // A failed index keeps its reason in view even when older figures remain.
-        const failed = repo.activity?.kind === "failed" && figures.length > 0;
-        // No destination, no link: the identity reads as text.
-        const Identity = repo.href ? A : "div";
-        const actions = actionsFor?.(repo);
-        const mark = repo.health === null ? null : healthMark(repo.health);
-
-        return (
-          <li key={repo.id} className="group">
-            {/* The link and the actions are siblings, not nested: a button
-                inside an anchor is invalid and swallows its own clicks. */}
-            <div className="flex items-start gap-3 py-3.5 transition-colors hover:bg-[var(--color-bg-wash-hover)] sm:gap-4">
-              <Identity
-                {...(repo.href ? { href: repo.href } : {})}
-                className="flex min-w-0 flex-1 items-start gap-3 no-underline sm:gap-4"
-              >
-                <RepoAvatar name={repo.name} size={32} className="mt-0.5" />
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    {/* No truncation. If a repo name needs an ellipsis the
-                        layout is wrong, and a directory name is exactly the
-                        string somebody is scanning for. */}
-                    <span
-                      className={cn(
-                        "text-[15px] font-medium text-[var(--color-text-primary)]",
-                        repo.href &&
-                          "transition-colors group-hover:text-[var(--color-accent-primary)]",
-                      )}
-                    >
-                      {repo.name}
-                    </span>
-                    <StatusMark repo={repo} copy={c} />
-                  </div>
-
-                  <p className="mt-0.5 font-mono text-[11px] text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-                    {repo.localPath}
-                  </p>
-
-                  <p className="mt-1.5 text-xs tabular-nums text-[var(--color-text-secondary)]">
-                    {figures.length > 0 ? (
-                      figures.join(" · ")
-                    ) : (
-                      <span className="text-[var(--color-text-tertiary)]">{stateLine(repo, c)}</span>
-                    )}
-                    {repo.updatedAt && repo.status === "indexed" && (
-                      <span className="text-[var(--color-text-tertiary)]">
-                        {figures.length > 0 ? " · " : " "}
-                        <RelativeTime
-                          date={repo.updatedAt}
-                          template={
-                            repo.indexedCommit
-                              ? c.syncedAt("{time}", repo.indexedCommit)
-                              : c.synced("{time}")
-                          }
-                        />
-                      </span>
-                    )}
-                  </p>
-                  {failed && repo.activity?.kind === "failed" && (
-                    <p className="mt-1 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-                      {c.lineFailed(repo.activity.reason)}
-                    </p>
-                  )}
-                </div>
-              </Identity>
-
-              <div className="flex shrink-0 items-start gap-2 sm:gap-4">
-                <div className="w-[74px] text-right sm:w-[92px]">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-                    {c.health}
-                  </p>
-                  {repo.health === null || mark === null ? (
-                    <p
-                      className="mt-1 text-[15px] leading-none text-[var(--color-text-tertiary)]"
-                      title={c.noHealth}
-                    >
-                      &mdash;
-                    </p>
-                  ) : (
-                    <>
-                      <p
-                        className="mt-1 text-[22px] font-semibold leading-none tabular-nums"
-                        style={{ color: mark.color }}
-                      >
-                        {mark.value}
-                      </p>
-                      <p
-                        className="mt-1 text-[11px]"
-                        style={{ color: mark.color }}
-                      >
-                        {mark.label}
-                      </p>
-                    </>
-                  )}
-                </div>
-                {actions}
-              </div>
-            </div>
-          </li>
-        );
-      })}
+      {repos.map((repo) => (
+        <RepoRowItem key={repo.id} repo={repo} A={A} copy={c} actions={actionsFor?.(repo)} />
+      ))}
     </ul>
+  );
+}
+
+function RepoRowItem({
+  repo,
+  A,
+  copy: c,
+  actions,
+}: {
+  repo: RepoRow;
+  A: React.ElementType;
+  copy: RepoRowsCopy;
+  actions: React.ReactNode;
+}) {
+  // No destination, no link: the identity reads as text.
+  const Identity = repo.href ? A : "div";
+  return (
+    <li className="group">
+      {/* The link and the actions are siblings, not nested: a button
+          inside an anchor is invalid and swallows its own clicks. */}
+      <div className="flex items-start gap-3 py-3.5 transition-colors hover:bg-[var(--color-bg-wash-hover)] sm:gap-4">
+        <Identity
+          {...(repo.href ? { href: repo.href } : {})}
+          className="flex min-w-0 flex-1 items-start gap-3 no-underline sm:gap-4"
+        >
+          <RepoAvatar name={repo.name} size={32} className="mt-0.5" />
+
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              {/* No truncation. If a repo name needs an ellipsis the
+                  layout is wrong, and a directory name is exactly the
+                  string somebody is scanning for. */}
+              <span
+                className={cn(
+                  "text-[15px] font-medium text-[var(--color-text-primary)]",
+                  repo.href && "transition-colors group-hover:text-[var(--color-accent-primary)]",
+                )}
+              >
+                {repo.name}
+              </span>
+              <StatusMark repo={repo} copy={c} />
+            </div>
+
+            <p className="mt-0.5 font-mono text-[11px] text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+              {repo.localPath}
+            </p>
+
+            <RowFacts repo={repo} copy={c} />
+          </div>
+        </Identity>
+
+        <div className="flex shrink-0 items-start gap-2 sm:gap-4">
+          <HealthColumn health={repo.health} copy={c} />
+          {actions}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/** The figures line, or the state line when there are no figures, then a
+ *  failed index's reason when older figures remain. */
+function RowFacts({ repo, copy: c }: { repo: RepoRow; copy: RepoRowsCopy }) {
+  const figures = figuresFor(repo, c);
+  const failed = repo.activity?.kind === "failed" && figures.length > 0 ? repo.activity : null;
+  return (
+    <>
+      <p className="mt-1.5 text-xs tabular-nums text-[var(--color-text-secondary)]">
+        {figures.length > 0 ? (
+          figures.join(" · ")
+        ) : (
+          <span className="text-[var(--color-text-tertiary)]">{stateLine(repo, c)}</span>
+        )}
+        {repo.updatedAt && repo.status === "indexed" && (
+          <span className="text-[var(--color-text-tertiary)]">
+            {figures.length > 0 ? " · " : " "}
+            <RelativeTime
+              date={repo.updatedAt}
+              template={
+                repo.indexedCommit ? c.syncedAt("{time}", repo.indexedCommit) : c.synced("{time}")
+              }
+            />
+          </span>
+        )}
+      </p>
+      {failed && (
+        <p className="mt-1 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+          {c.lineFailed(failed.reason)}
+        </p>
+      )}
+    </>
+  );
+}
+
+function HealthColumn({ health, copy: c }: { health: number | null; copy: RepoRowsCopy }) {
+  const mark = health === null ? null : healthMark(health);
+  return (
+    <div className="w-[74px] text-right sm:w-[92px]">
+      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+        {c.health}
+      </p>
+      {mark === null ? (
+        <p
+          className="mt-1 text-[15px] leading-none text-[var(--color-text-tertiary)]"
+          title={c.noHealth}
+        >
+          &mdash;
+        </p>
+      ) : (
+        <>
+          <p
+            className="mt-1 text-[22px] font-semibold leading-none tabular-nums"
+            style={{ color: mark.color }}
+          >
+            {mark.value}
+          </p>
+          <p className="mt-1 text-[11px]" style={{ color: mark.color }}>
+            {mark.label}
+          </p>
+        </>
+      )}
+    </div>
   );
 }
