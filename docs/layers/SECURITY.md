@@ -49,7 +49,8 @@ such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
 heuristic secret kinds and every code kind. A provider key format
 (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
 in a test, docs page or sample (by code origin alone) is `med`: listed, but
-below the default gate. Everywhere else it keeps its severity. A keyword secret
+below the default gate, unless it is a Stripe test-mode key, which is `low`
+everywhere. Elsewhere it keeps its severity. A keyword secret
 (`hardcoded_password`, `hardcoded_secret`) in vendored or generated code, a data
 folder, or a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file is `low`, and so are the other
 heuristic kinds in vendored or generated code. A non-secret finding in a script, tool,

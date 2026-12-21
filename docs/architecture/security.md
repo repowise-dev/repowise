@@ -125,7 +125,7 @@ summarises.
   is usually a fake shaped like a real key, so it is listed without failing a
   gate at the default `high`. The origin alone decides, so a key in a root
   README or a bare `fixtures/` folder keeps its severity, as it does in every
-  other origin.
+  other origin. A Stripe test-mode key is `low` wherever it sits (see below).
 - **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in
   vendored and generated code. A keyword secret is also `low` in data code and
   in a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not

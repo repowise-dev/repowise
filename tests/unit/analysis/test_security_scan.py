@@ -1570,6 +1570,25 @@ class TestPublicClientKeys:
         assert self._found(path, source) == [(kind, "high")]
 
     @pytest.mark.parametrize(
+        ("path", "mode", "severity"),
+        [
+            # A test-mode key is low in a test too, below the med a test file gives a provider key.
+            ("tests/test_pay.py", "test_", "low"),
+            ("tests/test_pay.py", "live_", "med"),
+            ("src/pay.py", "live_", "high"),
+        ],
+    )
+    def test_a_test_mode_key_in_a_test_is_low_and_a_live_one_med(
+        self, path: str, mode: str, severity: str
+    ) -> None:
+        source = 'STRIPE = "sk_' + mode + _STRIPE_BODY + '"\n'
+        assert self._found(path, source) == [("stripe_key", severity)]
+
+    def test_a_public_client_key_in_a_test_is_low(self) -> None:
+        source = f'SUPABASE_API_KEY = "{_jwt("anon")}"\n'
+        assert self._found("tests/test_db.py", source) == [("hardcoded_secret", "low")]
+
+    @pytest.mark.parametrize(
         ("role", "iss"), [("authenticated", "supabase"), ("service_role", "supabase"), ("anon", "acme")]
     )
     def test_any_other_jwt_stays_high(self, role: str, iss: str) -> None:
