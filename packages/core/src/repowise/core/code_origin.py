@@ -419,6 +419,18 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?(?:(?:var|let|const)\s[\w$]+\s?=\s?)?(?:\(\(\)\s?=>\s?\{\s*)?"
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
+# browserify's prelude, in the ``function e(t,n,r)`` form browser-pack shipped
+# first and the ``function(){function r(e,n,t)`` form it ships now. Both open
+# with the module loader's require probe and end the miss with MODULE_NOT_FOUND;
+# nothing hand-written starts that way, and a plain CommonJS module that only
+# probes ``typeof require`` does not match.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"(?:\"use strict\";\s*)?\(function[^)]{0,40}\)\s*\{.{0,400}?"
+    r"(?:typeof require\s*==\s*[\"']function[\"']\s*&&\s*require"
+    r"|[\"']function[\"']\s*==\s*typeof require\s*&&\s*require)"
+    r".{0,200}?MODULE_NOT_FOUND",
+    re.DOTALL,
+)
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
@@ -445,7 +457,9 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
-        _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
+        _WEBPACK_SCOPE_RE.search(body, 0, code_at)
+        or _ESBUILD_HELPER_RE.match(body, code_at)
+        or _BROWSERIFY_PRELUDE_RE.match(body, code_at)
     )
 
 

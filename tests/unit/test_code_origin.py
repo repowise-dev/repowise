@@ -2096,6 +2096,31 @@ def test_unminified_bundles_are_generated() -> None:
     assert code_origin("web/src/template.js", template) == "production"
 
 
+def test_browserify_preludes_are_generated() -> None:
+    old = (
+        '(function e(t,n,r){function s(o,u){if(!n[o]){if(!t[o]){var a=typeof require=="function"&&require;'
+        'if(!u&&a)return a(o,!0);if(i)return i(o,!0);var f=new Error("Cannot find module \'"+o+"\'");'
+        'throw f.code="MODULE_NOT_FOUND",f}var l=n[o]={exports:{}};'
+        "t[o][0].call(l.exports,function(e){var n=t[o][1][e];return s(n?n:e)},l,l.exports,e,t,n,r)}"
+        'return n[o].exports}var i=typeof require=="function"&&require;'
+        "for(var o=0;o<r.length;o++)s(r[o]);return s})({1:[function(require,module,exports){\n"
+    )
+    new = (
+        "(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){"
+        'var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);if(u)return u(i,!0);'
+        'var a=new Error("Cannot find module \'"+i+"\'");throw a.code="MODULE_NOT_FOUND",a}'
+        "var p=n[i]={exports:{}};e[i][0].call(p.exports,function(r){var n=e[i][1][r];"
+        "return o(n||r)},p,p.exports,r,e,n,t)}return n[i].exports}\n"
+    )
+    path = "lib/jekyll/commands/serve/livereload_assets/livereload.js"
+    assert code_origin(path, old) == "generated"
+    assert code_origin(path, new) == "generated"
+    plain = 'const x = typeof require === "function" ? require("x") : null;\nmodule.exports = x;\n'
+    assert code_origin("src/load.js", plain) == "production"
+    probe = 'if (typeof require == "function" && require) {\n  load();\n}\n'
+    assert code_origin("src/probe.js", probe) == "production"
+
+
 def test_a_workspace_packages_own_banner_stays_production() -> None:
     banner = "/*! SSO Widget 1.2.3 | Copyright Example Corp | MIT license */\n"
     assert code_origin("packages/sso/src/login.js", banner, project="acme") == "production"
