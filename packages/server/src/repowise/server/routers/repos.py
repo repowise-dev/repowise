@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
@@ -397,14 +398,16 @@ async def _drop_repo_routing(app_state: Any, repo_id: str) -> None:
         logger.debug("registry_row_delete_failed", extra={"repo_id": repo_id})
 
 
-async def _clear_repo_vectors(app_state: Any, repo_id: str) -> None:
+async def _clear_repo_vectors(app_state: Any, repo_id: str, repo_path: str | Path) -> None:
     from repowise.server.search_helpers import resolve_repo_vector_store
 
     try:
         # create=True: a keyless server opens the store too. Its search
         # resolver skips keyless stores, and a later keyed open would serve
         # the deleted rows.
-        store = await resolve_repo_vector_store(app_state, repo_id, create=True)
+        store = await resolve_repo_vector_store(
+            app_state, repo_id, repo_path=repo_path, create=True
+        )
         if store is None:
             return
         stored = await store.list_page_ids()
@@ -426,25 +429,23 @@ async def delete_repo(
     if repo_id.startswith("ws:") and _forget_workspace_member(app_state, repo_id[3:]):
         return {"ok": True, "deleted_pages": 0}
 
-    await _get_repo_or_404(session, repo_id)
-
-    # Collect page IDs before CASCADE deletes the Page rows
+    repo = await _get_repo_or_404(session, repo_id)
+    repo_path = repo.local_path
     page_ids = await crud.list_page_ids(session, repo_id)
 
-    # Clean up FTS index (FTS5 virtual table has no FK cascade). Use the
-    # repo's own FTS instance when it lives in a per-repo database.
+    # Search stores have their own transactions. Commit first so a failed SQL
+    # delete can't leave a live repository without its search entries.
+    await crud.delete_repository(session, repo_id)
+    await session.commit()
+
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
-        await repo_fts.delete_many(page_ids)
+        try:
+            await repo_fts.delete_many(page_ids)
+        except SQLAlchemyError:
+            logger.warning("repo_fts_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
 
-    # Clear the repo's vector rows too (pages and decisions alike: the store
-    # belongs to this repository). Left in place, semantic search kept
-    # returning pages the database no longer has.
-    await _clear_repo_vectors(app_state, repo_id)
-
-    # Delete repository — CASCADE handles all child ORM tables
-    await crud.delete_repository(session, repo_id)
-
+    await _clear_repo_vectors(app_state, repo_id, repo_path)
     await _drop_repo_routing(app_state, repo_id)
     return {"ok": True, "deleted_pages": len(page_ids)}
 
@@ -780,7 +781,11 @@ async def preflight_index(
 
         plans = approximate_generation_plan(file_count, coverage_pct=coverage_pct)
         est = estimate_cost(plans, provider["name"], provider["model"], repo_path=repo_path)
-        estimate = {"total_pages": est.total_pages, **cost_fields(est), "coverage_pct": coverage_pct}
+        estimate = {
+            "total_pages": est.total_pages,
+            **cost_fields(est),
+            "coverage_pct": coverage_pct,
+        }
 
     return {"provider": provider, "file_count": file_count, "estimate": estimate}
 
