@@ -234,9 +234,7 @@ async def file_changes(
     hits = await _rows_touching(session, repository, paths)
     shown = [r for matched in hits.values() for r in matched[:FILE_CHANGES_CAP]]
     headlines = await _headlines(session, repository, shown)
-    return {
-        path: _changes_block(matched, attribution, headlines) for path, matched in hits.items()
-    }
+    return {path: _changes_block(matched, attribution, headlines) for path, matched in hits.items()}
 
 
 def _changes_block(
@@ -669,8 +667,9 @@ async def overview_changes(session: Any, repository: Any) -> dict[str, Any]:
     return block
 
 
-#: How long get_overview waits for structure still to read and prose still to write.
-BRIEFING_WAIT_SECONDS = 20.0
+#: How long get_overview waits for structure still to read; past it the answer
+#: says how much was checked (``coverage``) and the rest is read in the background.
+BRIEFING_WAIT_SECONDS = 5.0
 #: Themes, changes per theme and breaking rows an agent is handed.
 BRIEFING_THEMES = 5
 BRIEFING_THEME_CHANGES = 3
@@ -682,14 +681,28 @@ def _briefing_change(ch: dict[str, Any]) -> dict[str, Any]:
 
 
 def _briefing_break(row: dict[str, Any]) -> dict[str, Any]:
-    keys = ("change_id", "component", "path", "symbol", "change", "reason")
-    return {k: row[k] for k in keys if row.get(k) is not None}
+    # ``symbol_id`` (path::Class::method) is the exact target, so path and symbol go.
+    keys = ("change_id", "component", "symbol_id", "change", "reason")
+    out = {k: row[k] for k in keys if row.get(k) is not None}
+    # Measured is the norm; only the exception is said, so the default stays small.
+    if row.get("certainty") == "uncertain":
+        out["uncertain"] = True
+    return out
+
+
+def _briefing_coverage(cov: dict[str, Any]) -> dict[str, Any]:
+    """How much of the window was checked; pending and failed only when some are."""
+    out = {k: cov[k] for k in ("api_checked", "api_eligible", "complete")}
+    keys = ("api_partial", "structure_pending", "structure_failed")
+    out.update({k: cov[k] for k in keys if cov.get(k)})
+    return out
 
 
 async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, Any] | None:
-    """The last week's "what changed" briefing at the technical depth, trimmed
-    for an agent: ranked themes, what might break, the shape of the code, and
-    the model's prose when one is configured."""
+    """The last week's "what changed" briefing, trimmed for an agent: ranked
+    themes, what might break, the shape of the code and how much of the window
+    was checked. Facts only: the model's prose is for people, so none is read
+    or written here."""
     from repowise.core.changes.briefing import Request, briefing
     from repowise.server.mcp_server._meta import served_root
 
@@ -702,6 +715,7 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
         root,
         Request(window="7d", depth="technical"),
         wait=BRIEFING_WAIT_SECONDS,
+        prose=False,
     )
     if full is None:
         return None
@@ -712,7 +726,8 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
             {
                 "component": t["component"],
                 "root": t["root"],
-                "signals": t["signals"],
+                # The counts behind the rank; a zero says nothing an absent key does not.
+                "signals": {k: v for k, v in t["signals"].items() if v},
                 "changes": [_briefing_change(c) for c in t["changes"][:BRIEFING_THEME_CHANGES]],
             }
             for t in full["themes"][:BRIEFING_THEMES]
@@ -725,14 +740,10 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
             ],
             "links": shape["links_total"],
         },
-        "prose_status": full["prose_status"],
+        "coverage": _briefing_coverage(full["coverage"]),
     }
     if full["might_break_total"] > BRIEFING_BREAKING:
         out["might_break_total"] = full["might_break_total"]
-    if full["coverage"]["structure_pending"]:
-        out["structure_pending"] = full["coverage"]["structure_pending"]
-    if full["prose"]:
-        out["prose"] = full["prose"]
     return out
 
 

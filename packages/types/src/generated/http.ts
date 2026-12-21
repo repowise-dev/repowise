@@ -507,6 +507,7 @@ export interface BlastRadiusResponse {
 
 export interface BriefingChange {
   id: string;
+  ref?: string | null;
   title: string;
   headline?: string | null;
   merged_at?: string | null;
@@ -523,6 +524,10 @@ export interface BriefingCoverage {
   structure_pending: number;
   structure_failed?: number;
   summaries: number;
+  api_eligible?: number;
+  api_checked?: number;
+  api_partial?: number;
+  complete?: boolean;
 }
 
 export interface BriefingRanked {
@@ -538,6 +543,7 @@ export interface BriefingShape {
   files_added: Record<string, unknown>[];
   dependencies: Record<string, unknown>[];
   links: Record<string, unknown>[];
+  dependencies_total?: number;
   links_total?: number;
 }
 
@@ -736,12 +742,14 @@ export interface ChangeBriefingResponse {
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
   might_break_total?: number;
+  might_break_measured?: number;
   shape: BriefingShape;
   other_changes: number;
   ranked: BriefingRanked[];
   roots?: Record<string, string>;
   coverage: BriefingCoverage;
   prose?: string | null;
+  refs?: Record<string, string>;
   prose_status: string;
 }
 

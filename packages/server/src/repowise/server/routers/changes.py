@@ -231,6 +231,9 @@ async def changes_briefing(
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
+    # The prose is written over the change summaries: start the ones an init
+    # left missing, and the prose waits for that run (not written twice).
+    await start_if_missing(session, repo_id, repo.local_path)
     out = await change_briefing(
         resolve_request_session_factory(request), repo_id, repo.local_path, req
     )
