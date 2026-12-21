@@ -476,13 +476,6 @@ def cited_refs(
     return {cid: ref for cid in sorted(ids) if (ref := refs.get(cid))}
 
 
-def show_refs(prose: str, refs: Mapping[str, str]) -> str:
-    """*prose* with each ``[pr-12]`` citation as its forge ref (``(#12)``), for a
-    surface that prints text. A change stored before refs has none: its id
-    stays, so the claim keeps its evidence."""
-    return _CITATION.sub(lambda m: f"({refs.get(m.group(1)) or m.group(1)})", prose)
-
-
 # -- the prose ----------------------------------------------------------------------
 
 
@@ -961,6 +954,90 @@ async def _read(
     return window, facts, key, kept
 
 
+@dataclass(frozen=True, slots=True)
+class WindowBriefing:
+    """A window's briefing before any prose, and all a model call needs to
+    write it: what :func:`window_briefing` hands a caller that writes prose
+    elsewhere (another process, at another time) with :func:`prose_from`.
+    Every field is plain data, so it can be stored and read back."""
+
+    #: :func:`build_briefing`'s dict: prose ``None``, ``prose_status`` ``none``.
+    briefing: dict[str, Any]
+    #: What the model reads (:func:`material`), upgrade-note text included.
+    material: str
+    #: :func:`window_key`: what the prose is kept under.
+    key: str
+    #: Every might-break row; ``briefing["might_break"]`` lists the first 20,
+    #: and prose citing a 21st measured break must still hold.
+    breaks: list[dict[str, Any]]
+    #: The window's change ids: the only ones prose may cite.
+    ids: frozenset[str]
+    #: Changes with a structural fact: what a "Shape of the code" may cite.
+    structural: frozenset[str]
+
+
+async def _built(root: Path, window: Window, facts: WindowFacts, depth: str) -> WindowBriefing:
+    ranked = rank_components(facts.changes, facts.component_of)
+    return WindowBriefing(
+        briefing=build_briefing(window, facts, ranked, depth),
+        material=material(facts, ranked, depth, await notice_excerpts(root, facts)),
+        key=window_key(facts, depth),
+        breaks=break_rows(facts, _refs(facts)),
+        ids=frozenset(r.change_id for r in facts.rows),
+        structural=frozenset(_structural_ids(facts)),
+    )
+
+
+async def window_briefing(
+    factory: Any, repo_id: str, repo_root: Path | str, req: Request
+) -> WindowBriefing | None:
+    """The window's briefing with its structure read first, and the material
+    and key its prose would be written from; no model is called and no prose
+    read. ``None`` when the repository or the window has no changes.
+
+    For a caller that writes the prose elsewhere: an indexer building this
+    right after an update (it has the checkout the structure reads need),
+    then :func:`prose_from` at send time. Structure read here is kept, as a
+    request would keep it, unless an index is running.
+    """
+    from repowise.core.persistence.database import get_session
+
+    root = Path(repo_root)
+    window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
+    if facts is not None and facts.pending:
+        async with get_session(factory) as session:
+            await fill_shapes(session, repo_id, root, facts.pending)
+        window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
+    if window is None or facts is None or not facts.rows:
+        return None
+    return await _built(root, window, facts, req.depth)
+
+
+async def prose_from(provider: Any, built: WindowBriefing) -> str | None:
+    """The model's prose for *built*, held to its facts (:func:`hold_prose`), or
+    ``None`` when the call failed or the reply was rejected. The one path every
+    caller writes prose by; *provider* is the caller's, its spend recorded as
+    ``change_briefing`` when it carries a cost tracker."""
+    depth = built.briefing["depth"]
+    tracker = getattr(provider, "_cost_tracker", None)
+    with tracker.record_as(OPERATION) if tracker is not None else contextlib.nullcontext():
+        raw = await write_prose(provider, built.material, depth)
+    # Citable: the window's changes the material lists by id (a title quoting
+    # "[pr-99]" makes no change citable that is not in the window).
+    held = hold_prose(
+        raw,
+        {m.group(1) for m in _CITATION.finditer(built.material)} & built.ids,
+        built.breaks,
+        depth=depth,
+        cov=built.briefing["coverage"],
+        shape=built.briefing["shape"],
+        structural=set(built.structural),
+    )
+    if held is None and raw:
+        logger.debug("change_briefing_rejected", depth=depth, chars=len(raw))
+    return held
+
+
 async def _complete(
     factory: Any, repo_id: str, root: Path, req: Request, prose: bool = True
 ) -> tuple[str, str] | None:
@@ -969,19 +1046,21 @@ async def _complete(
     of changes the prose is about (``None`` without prose)."""
     from repowise.core.persistence.database import get_session
 
-    _, facts, key, kept = await _read(factory, repo_id, root, req, prose)
+    window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
     if facts is not None and facts.pending:
         async with get_session(factory) as session:
             await fill_shapes(session, repo_id, root, facts.pending)
-        _, facts, key, kept = await _read(factory, repo_id, root, req, prose)
-    if key is None or facts is None:
+        window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
+    if key is None or facts is None or window is None:
         return None
     if kept:
         return key, kept
     if not prose or not _may_write(repo_id, facts, root, key):
         return None
     try:
-        text = await _write_and_keep(factory, repo_id, root, req, facts, key)
+        text = await _write_and_keep(
+            factory, repo_id, root, await _built(root, window, facts, req.depth)
+        )
     except Exception:
         # Any failure waits out the retry like a failed call: polling it must
         # not start a task per request and read "writing" for ever.
@@ -1032,7 +1111,7 @@ def _failed(repo_id: str, key: str) -> None:
 
 
 async def _write_and_keep(
-    factory: Any, repo_id: str, root: Path, req: Request, facts: WindowFacts, key: str
+    factory: Any, repo_id: str, root: Path, built: WindowBriefing
 ) -> str | None:
     from repowise.core.changes.summary import build_provider
     from repowise.core.generation.cost_tracker import CostTracker
@@ -1043,27 +1122,9 @@ async def _write_and_keep(
     provider = build_provider(root, CostTracker(session_factory=factory, repo_id=repo_id))
     if provider is None:
         return None
-    ranked = rank_components(facts.changes, facts.component_of)
-    text = material(facts, ranked, req.depth, await notice_excerpts(root, facts))
-    with provider._cost_tracker.record_as(OPERATION):
-        raw = await write_prose(provider, text, req.depth)
-    # Citable: the window's changes the material lists by id (a title quoting
-    # "[pr-99]" makes no change citable that is not in the window).
-    window = {r.change_id for r in facts.rows}
-    held = hold_prose(
-        raw,
-        {m.group(1) for m in _CITATION.finditer(text)} & window,
-        break_rows(facts),
-        depth=req.depth,
-        cov=coverage(facts),
-        shape=_shape(facts),
-        structural=_structural_ids(facts),
-    )
-    if held is None:
-        if raw:
-            logger.debug("change_briefing_rejected", depth=req.depth, chars=len(raw))
+    text = await prose_from(provider, built)
+    if text is None:
         return None
-    text = held
     if _run_active(root):  # the store is the index's until it finishes; serve, do not keep
         return text
     with contextlib.suppress(Exception):  # a busy store: the next reader writes it again
@@ -1071,8 +1132,8 @@ async def _write_and_keep(
             await keep_change_briefing(
                 session,
                 repo_id,
-                key,
-                req.depth,
+                built.key,
+                built.briefing["depth"],
                 PROMPT_VERSION,
                 text,
                 provider=str(getattr(provider, "provider_name", "") or ""),
@@ -1251,6 +1312,7 @@ __all__ = [
     "WINDOW_DAYS",
     "Request",
     "Window",
+    "WindowBriefing",
     "break_rows",
     "briefing",
     "build_briefing",
@@ -1261,7 +1323,8 @@ __all__ = [
     "hold_prose",
     "material",
     "parse_cursor",
+    "prose_from",
     "resolve_window",
-    "show_refs",
+    "window_briefing",
     "window_key",
 ]

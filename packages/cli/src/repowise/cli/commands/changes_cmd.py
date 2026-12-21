@@ -480,80 +480,6 @@ async def _brief(root: Path, req: object) -> dict | bool | None:
         return await briefing(create_session_factory(session.bind), repo_id, root, req, wait=None)
 
 
-def _theme_lines(themes: list[dict], plain: bool) -> list[str]:
-    from repowise.core.changes.briefing import signals_text
-
-    lines = []
-    for i, t in enumerate(themes, 1):
-        lines.append(f"{i}. {t['title'] or t['component']}: {signals_text(t['signals'])}")
-        for c in t["changes"]:
-            # Plain reads the summary's headline where there is one.
-            text = (c["headline"] or c["title"]) if plain else c["title"]
-            lines.append(f"     {(c.get('ref') or c['id'])[:19]}  {text}")
-    return lines
-
-
-def _break_lines(rows: list[dict]) -> list[str]:
-    lines = ["Might break for you:"]
-    for r in rows:
-        if r.get("change") == "removed":
-            what = "removed"
-        else:
-            what = "changed" if r.get("certainty") != "uncertain" else "changed, effect unknown"
-        name = r.get("qualified") or r.get("symbol")
-        ref = r.get("ref") or r["change_id"]
-        lines.append(f"     {ref[:19]}  {name} in {r.get('path')} {what}")
-    return lines if rows else [*lines, "     Nothing measured changes a public interface."]
-
-
-def brief_lines(out: dict) -> list[str]:
-    """The briefing as text, without the model's prose: themes, shape, what might break."""
-    w = out["window"]
-    if w["kind"] == "since":
-        span = f"since {w['since'][:10]}"
-    else:
-        span = f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
-    lines = [
-        f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
-        f" code, {w['components_touched']} component(s).",
-        *_theme_lines(out["themes"], out["depth"] == "plain"),
-    ]
-    shape = out["shape"]
-    files = shape["files"]
-    deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
-    lines.append(
-        f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
-        f" renamed; dependencies {deps}; {shape['links_total']} current connection(s) from added files to other components."
-    )
-    lines += _break_lines(out["might_break"])
-    if "api_eligible" in (out.get("coverage") or {}):
-        from repowise.core.changes.briefing import coverage_line
-
-        lines.append(f"     {coverage_line(out['coverage'])}")
-    if out["other_changes"]:
-        lines.append(f"{out['other_changes']} other change(s).")
-    return lines + _coverage_lines(out.get("coverage") or {})
-
-
-def _coverage_lines(coverage: dict) -> list[str]:
-    """What the shape and break lines above did not read yet, as the web briefing says it.
-
-    Without these a window whose structure is still to read prints "0 file(s)
-    added" and "Nothing measured changes a public interface" as if measured.
-    """
-    lines = []
-    if pending := coverage.get("structure_pending"):
-        lines.append(
-            f"The structure of {pending} larger change(s) is not read yet, "
-            "so these counts may grow."
-        )
-    if (failed := coverage.get("structure_failed")) and "api_eligible" not in coverage:
-        lines.append(
-            f"The structure of {failed} change(s) could not be read, so its facts are unknown."
-        )
-    return lines
-
-
 @changes_group.command("brief")
 @click.option("--path", "repo", default=None, help="Repo path (defaults to cwd).")
 @click.option(
@@ -599,9 +525,9 @@ def changes_brief(
     from rich.markdown import Markdown
     from rich.markup import escape
 
-    if out["prose"]:  # the model's write-up covers the same ground
-        from repowise.core.changes.briefing import show_refs
+    from repowise.core.changes.brief_text import brief_lines, show_refs
 
+    if out["prose"]:  # the model's write-up covers the same ground
         console.print(Markdown(show_refs(out["prose"], out.get("refs") or {})))
         return
     for line in brief_lines(out):
