@@ -279,7 +279,7 @@ merge time).
   when it has one. The shape's counts are over those changes only
   (`shape.read` of them), and every surface says so: "In the 34 of 243 changes
   read for structure: ...". Dependencies count as added or removed (a version
-  change is not counted, nor a dependency declared by path or workspace), and a fact a read change could not measure (a
+  change is not counted, nor a reference to a folder in the repository by path or workspace, such as npm `workspace:` or a Cargo `path`), and a fact a read change could not measure (a
   manifest that did not parse, more than 20 manifests, links with no index)
   reads "not measured", never zero (`shape.dependencies_unread`,
   `shape.links_unread`). Links are the current connections between

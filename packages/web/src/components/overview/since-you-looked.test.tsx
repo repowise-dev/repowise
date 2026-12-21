@@ -345,8 +345,8 @@ describe("SinceYouLooked", () => {
 
   it.each([
     [{ read: 0 }, "The structure of none of the 12 changes was read."],
-    [{ files: { added: 0, removed: 0, renamed: 0 }, read: 5 }, "No structural change measured in the 5 of 12 changes read for structure (dependency version changes and dependencies declared by path or workspace are not counted)."],
-    [{ dependencies: [{ change: "added", name: "httpx" }], dependencies_total: 1, read: 5, dependencies_unread: 2 }, "In the 5 of 12 changes read for structure: 2 files added, 1 dependency added or removed (not measured in 2 of the 5 read)"],
+    [{ files: { added: 0, removed: 0, renamed: 0 }, read: 5 }, "No structural change measured in the 5 of 12 changes read for structure (dependency version changes and references to folders in this repository are not counted)."],
+    [{ dependencies: [{ change: "added", name: "httpx" }], dependencies_total: 1, read: 5, dependencies_unread: 2 }, "In the 5 of 12 changes read for structure: 2 files added, 1 dependency added or removed (version changes and references to folders in this repository are not counted) (not measured in 2 of the 5 read)"],
   ])("says the shape for what was read (%#)", async (shape, text) => {
     const base = briefing().shape;
     seen({ briefing: briefing({ shape: { ...base, ...(shape.read === 0 ? { files: { added: 0, removed: 0, renamed: 0 } } : {}), ...shape } as ChangeBriefingResponse["shape"] }) });

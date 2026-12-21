@@ -690,11 +690,11 @@ _CITATION = re.compile(r"\[([A-Za-z]+-[0-9A-Za-z._-]+)\]")
 #: A line or heading of the material cited as if it were a change ("[Numbers
 #: line]", "[Numbers: 243 changes]", "[Structural facts (measured)]"): no
 #: reader can open it, so it is dropped with the space before it. Only the
-#: material's own labels, with "line" or a colon after a line's, and never a
-#: link's text (``[Window](url)``): a bare ``[window]`` may be code.
+#: material's own labels, with "line" or ": " after a line's, never after a
+#: word (``items[numbers: n]`` is code) nor a link's text (``[Window](url)``).
 _MATERIAL_CITATION = re.compile(
-    r"[ \t]*\[(?:(?:the )?(?:window|numbers|kinds|measured)"
-    r"(?: line(?:[:,][^\]\n]*)?|:[^\]\n]*)|structural facts(?: \(measured\))?)\](?!\()",
+    r"[ \t]*(?<!\w)\[(?:(?:the )?(?:window|numbers|kinds|measured)"
+    r"(?: line(?:[:,][^\]\n]*)?|: [^\]\n]*)|structural facts \(measured\))\](?!\()",
     re.IGNORECASE,
 )
 _HEADING = re.compile(r"^## ", re.MULTILINE)
@@ -793,9 +793,10 @@ def _cites(rows: Sequence[Mapping[str, Any]]) -> str:
 
 
 #: What the dependency count leaves out: a version bump is no new identity, and
-#: the parsers skip a dependency on the repository's own folders by path or
-#: workspace (npm ``workspace:``, Cargo ``path``), which is no installed package.
-NOT_COUNTED = "version changes and dependencies declared by path or workspace are not counted"
+#: the parsers skip a reference to the repository's own folders (npm
+#: ``workspace:``, Cargo and Gemfile ``path``). A Cargo ``workspace = true``
+#: inherits a real dependency's version, so it counts.
+NOT_COUNTED = "version changes and references to folders in this repository are not counted"
 
 
 def _counted(
