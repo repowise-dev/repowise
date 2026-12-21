@@ -125,8 +125,8 @@ export function rowAction(
 ): "remove" | "progress" | "indexNow" | "retry" | "syncNow" | "sync" {
   if (row.status === "missing_dir") return "remove";
   if (row.activity?.kind === "indexing") return "progress";
-  if (row.status === "needs_index") return "indexNow";
   if (row.activity?.kind === "failed") return "retry";
+  if (row.status === "needs_index") return "indexNow";
   if (row.indexBehind === true) return "syncNow";
   return "sync";
 }

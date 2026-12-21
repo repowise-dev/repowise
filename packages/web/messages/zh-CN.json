@@ -1060,7 +1060,8 @@
         "clearNote": "每个仓库自己的概览会列出检查了什么，以及为什么没有发现事项。",
         "notIncluded": "未包含：{list}。",
         "loadFailedTitle": "无法加载建议。",
-        "loadFailed": "这与代码本身无关。请重试，或打开某个仓库自己的概览。"
+        "loadFailed": "这与代码本身无关。请重试，或打开某个仓库自己的概览。",
+        "openIn": "打开 {alias} 的下一步"
       }
     },
     "docsFreshness": {

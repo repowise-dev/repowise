@@ -110,6 +110,8 @@ describe("a workspace row", () => {
     expect(verb(entry("new", { status: "needs_index", repo_id: null }))).toBe("indexNow");
     expect(verb(entry("run"))).toBe("progress");
     expect(verb(entry("bad"))).toBe("retry");
+    // A first index that failed is retried, whatever the member's status says.
+    expect(rowAction({ ...toRow(entry("new", { status: "needs_index" })), activity: { kind: "failed", reason: null } })).toBe("retry");
     expect(verb(entry("old", { index_behind: true }))).toBe("syncNow");
     expect(verb(entry("ok", { index_behind: false }))).toBe("sync");
   });

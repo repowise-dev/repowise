@@ -213,6 +213,25 @@ describe("WorkspaceNextActions", () => {
   });
 });
 
+describe("the link to a repository's full list", () => {
+  it("promises a count only when the repository's Overview can list it", () => {
+    const big = {
+      ...data.repos[0]!,
+      horizons: { week: horizon([action("x", "Add tests around `poll.py`")], 265), quarter: horizon([]) },
+    };
+    render(
+      <WorkspaceNextActions
+        data={{ repos: [big], cross_repo: [] }}
+        hrefFor={() => null}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
+        contractsHref="/workspace/contracts"
+      />,
+    );
+    expect(screen.queryByText(/All 265/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Do next in backend" })).toBeInTheDocument();
+  });
+});
+
 describe("actionsCoverage", () => {
   it("counts the repositories checked and lists the ones that were not", () => {
     const { checked, notChecked } = actionsCoverage(data);

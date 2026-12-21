@@ -43,6 +43,7 @@ function useCopy(): WorkspaceNextActionsCopy {
       leadAcross: t("leadAcross"),
       leadIn: (alias) => t("leadIn", { alias }),
       allIn: (count, alias) => t("allIn", { count, alias }),
+      openIn: (alias) => t("openIn", { alias }),
       clearNote: t("clearNote"),
       notIncluded: (list) => t("notIncluded", { list }),
     }),

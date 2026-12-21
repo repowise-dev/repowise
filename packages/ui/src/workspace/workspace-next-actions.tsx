@@ -62,6 +62,8 @@ export interface WorkspaceNextActionsCopy {
   leadAcross: string;
   leadIn: (alias: string) => string;
   allIn: (count: number, alias: string) => string;
+  /** For a repository with more work than its Overview lists: names where it goes, not a count it cannot show. */
+  openIn: (alias: string) => string;
   clearNote: string;
   /** `list` is "alias (reason), alias (reason)". */
   notIncluded: (list: string) => string;
@@ -93,6 +95,7 @@ export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   leadAcross: "across repositories",
   leadIn: (alias) => `in ${alias}`,
   allIn: (count, alias) => `All ${formatNumber(count)} in ${alias}`,
+  openIn: (alias) => `Open Do next in ${alias}`,
   clearNote: "Each repository's own Overview lists what it checked and why nothing came up.",
   notIncluded: (list) => `Not included: ${list}.`,
 };
@@ -111,6 +114,13 @@ export function actionsCoverage(data: WorkspaceActionsResponse): {
     notChecked: data.repos.filter((r) => r.status === "unavailable"),
   };
 }
+
+/**
+ * Rows a repository's Overview lists per time frame (the server's cap). "All
+ * 265" would open on "Listing 20 of 265", so past this the link names its
+ * destination instead of a count. Ceiling: raise with the server's cap.
+ */
+const REPO_LIST_CAP = 20;
 
 function work(repo: WorkspaceRepoActions, horizon: ActionHorizonKey): number {
   return repo.horizons[horizon]?.total ?? 0;
@@ -271,7 +281,9 @@ export function WorkspaceNextActions({
                   href={repoHref(repoId, horizon)}
                   className="rounded text-xs text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
-                  {c.allIn(work(repo, horizon), repo.alias)}
+                  {work(repo, horizon) <= REPO_LIST_CAP
+                    ? c.allIn(work(repo, horizon), repo.alias)
+                    : c.openIn(repo.alias)}
                 </Link>
               </div>
               <ul className="flex flex-col divide-y divide-[var(--color-border-default)]">

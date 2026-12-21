@@ -1246,7 +1246,8 @@
         "clearNote": "Each repository's own Overview lists what it checked and why nothing came up.",
         "notIncluded": "Not included: {list}.",
         "loadFailedTitle": "Couldn't load recommendations.",
-        "loadFailed": "This says nothing about the code. Retry, or open a repository's own Overview."
+        "loadFailed": "This says nothing about the code. Retry, or open a repository's own Overview.",
+        "openIn": "Open Do next in {alias}"
       }
     },
     "docsFreshness": {
