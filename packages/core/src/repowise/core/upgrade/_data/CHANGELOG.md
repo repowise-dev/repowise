@@ -30,10 +30,10 @@ Java, C#, COBOL and Apex code reads sharper. Dead code knows what JVM, .NET and 
 
 In the 10 days since 0.64.1:
 
-- **282 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
-- **1,365 files** changed, **+97,849 / -7,044** lines
-- **201 fixes, 62 features, 2 performance changes**, 4 refactors and 4 documentation changes
-- **482 test files** touched, **105** of them new
+- **298 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
+- **1,439 files** changed, **+107,427 / -8,185** lines
+- **212 fixes, 65 features, 3 performance changes**, 5 refactors and 4 documentation changes
+- **510 test files** touched, **112** of them new
 - **108 issues** closed
 
 Thank you to everyone who built this release with us.
@@ -141,7 +141,8 @@ Thank you to everyone who built this release with us.
 
 ### Changed
 
-- **The Overview pages read in the order you act** (#7808, #7809). The repository Overview opens with whether its index matches HEAD and the current change ("5 uncommitted files · Working tree", or the branch), then the snapshot, Do next, Since you looked, the Ask row and All findings by area. Snapshot figures name their unit (Hotspot health / 10, Security findings, Line coverage, Single-author files) and each whole figure is its link. The workspace overview opens as triage: one status line, what needs attention, Do next open on three rows with their prompts, then the repositories as aligned columns of health, hotspot files, docs freshness and indexed commit. In a workspace the sidebar's home is Workspace overview and Setup names its scope. Do next's time frames read 7 days and 90 days on the repository Overview.
+- **The Overview pages read in the order you act** (#7808, #7809). The repository Overview opens with whether its index matches HEAD and the current change ("5 uncommitted files · Working tree", or the branch), then the snapshot, Do next, Since you looked, the Ask row and All findings by area. Snapshot figures name their unit (Hotspot health / 10, Security findings, Line coverage, Single-author files) and each whole figure is its link. The workspace overview opens as triage: one status line, what needs attention, Do next open on three rows with their prompts, then the repositories as aligned columns of health, hotspot files, docs freshness and indexed commit. In a workspace the sidebar's home is Workspace overview and Setup names its scope. Do next's time frames read 7 days and 90 days on both pages (#7817).
+- **A keyless index counts as set up** (#7817). Connecting a model is listed as an optional upgrade in `repowise next`, Do next and Setup, no longer a setup step, so a keyless index reaches a complete setup and `repowise next` opens with the work list.
 - **MCP replies name a range to read** (#7711). `get_answer` `next_actions`, continuation and withheld-body hints, `more_definitions`, skeleton folds, `get_health` next steps and the agent skills point at `path:start-end`, and `get_symbol` stays for explicit ids. A default `get_context` skeleton of a file with more than 20 symbols shows the top 20 signatures by PageRank and says how many it left out, and `include=["skeleton+"]` keeps every line outside function bodies.
 - **Copied, generated, build and test-helper code reads by what it is** (#7499). Folders a README calls a copy, libraries under `libs/` or `external/` carrying someone else's license, documentation build modules, WSDL-imported Apex, unminified bundles, the repository's own Gradle plugin builds, anonymous Apex scripts and shared JVM or Robot Framework test helpers stay out of production health, Fix first and dead code. Scripts under `wwwroot/Scripts/` read as production.
 - **Fix first leads with tangled code** (#7567, #7568). A function whose nesting stays under 4 and whose cognitive complexity is at most 1.15 times its CCN waits in `later` with the reason "flat", whatever its size, and `later` items rank by the size of their problem.
