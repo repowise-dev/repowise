@@ -708,3 +708,45 @@ def test_section_embedding_skips_the_delete_only_vector_store():
     assert not step.when(ctx)
     ctx.vector_store_delete_only = False
     assert step.when(ctx)
+
+
+def test_the_docs_mode_update_writes_sections_as_the_index_only_one_does():
+    from repowise.cli.commands.update_cmd import full_persist
+    from repowise.core.pipeline.incremental import persist_index
+
+    for steps in (persist_index.INCREMENTAL_STEPS, full_persist.FULL_UPDATE_STEPS):
+        names = [s.name for s in steps]
+        assert names.index("Deleted-file prune") < names.index("Document sections persist")
+    cleanup = [s.name for s in full_persist.FULL_UPDATE_CLEANUP]
+    # A rewritten section keeps its id: its old rows go before the new ones land.
+    assert cleanup.index("Full-text search indexing") < cleanup.index(
+        "Document sections full-text index"
+    )
+    assert cleanup.index("Deferred vector cleanup") < cleanup.index(
+        "Document sections vector embedding"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import full_persist
+    from repowise.core.ingestion import document_sections
+
+    seen = []
+
+    async def embed(store, pages):
+        seen.append((store, list(pages)))
+
+    monkeypatch.setattr(document_sections, "embed_section_pages", embed)
+    step = next(
+        s for s in full_persist.FULL_UPDATE_CLEANUP if s.name == "Document sections vector embedding"
+    )
+    store, page = object(), object()
+    ctx = SimpleNamespace(new_doc_pages=[page], decision_vector_store=None, timings=None)
+    assert not step.when(ctx)
+    ctx.decision_vector_store = store
+    assert step.when(ctx)
+    await step.run(ctx)
+    assert seen == [(store, [page])]
