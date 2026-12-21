@@ -77,8 +77,9 @@ class Shape:
     #: The API was compared, but some production files on neither side
     #: (one side unreadable or unparsed): its rows are not the whole answer.
     api_partial: bool = False
-    #: Ids of public symbols the change added to a file already there.
-    api_added: list[str] = field(default_factory=list)
+    #: Ids of public symbols the change brought into being; ``None`` for a
+    #: shape kept before this was recorded (not known: nothing reads as born).
+    api_added: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,7 +287,7 @@ def structure_targets(
 
 
 #: Bumped when the structure rules change; shapes kept under an older one are read again.
-SHAPE_VERSION = 3
+SHAPE_VERSION = 2
 
 
 def shape_dict(shape: Shape) -> dict[str, Any]:
@@ -309,7 +310,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         data.get("api"),
         bool(data.get("failed")),
         bool(data.get("api_partial")),
-        list(data.get("api_added") or []),
+        data.get("api_added"),
     )
 
 
@@ -496,7 +497,7 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
         if times[row.merged_at] == 1 and not blind and not shape.api_partial:
             born.update(
                 sid
-                for sid in shape.api_added
+                for sid in shape.api_added or ()
                 if sid not in existed and sid.split("::", 1)[0] not in unread
             )
     return out

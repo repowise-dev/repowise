@@ -270,5 +270,10 @@ def test_a_birth_needs_a_full_read_of_what_came_before():
     }
     rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1, ("x.py",), 5000)]
     assert _sure(shapes, rows)["pr-3"] == [("c.py::h", "measured")]
-    # An old stored shape without the field reads as adding nothing.
-    assert rk.shape_of({"api": []}).api_added == []
+    # A shape kept before `api_added` was recorded says nothing was born: the
+    # later row stays measured until the shape is read again.
+    old = rk.shape_of({"api": []})
+    assert old.api_added is None
+    shapes = {"pr-1": old, "pr-2": rk.Shape(api=[row("e.py::k")])}
+    rows = [_window_change("pr-2", 2), _window_change("pr-1", 1)]
+    assert _sure(shapes, rows)["pr-2"] == [("e.py::k", "measured")]
