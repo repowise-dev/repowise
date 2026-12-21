@@ -30,9 +30,14 @@ export function ProviderSection() {
             <div className="space-y-2">
               <p className="font-mono text-sm text-[var(--color-text-primary)]">{embedder}</p>
               {embedderInfo?.semantic === false ? (
-                <EnvVarLine vars={[]} note={t.rich("provider.embedderOffNote", { code })} />
+                <EnvVarLine
+                  vars={[]}
+                  note={t.rich("provider.embedderOffNote", { code })}
+                  labels={{ needs: t("provider.needs"), onServer: t("provider.onServer") }}
+                />
               ) : (
                 <EnvVarLine
+                  labels={{ needs: t("provider.needs"), onServer: t("provider.onServer") }}
                   vars={embedderInfo?.env_vars ?? []}
                   note={t.rich("provider.embedderOnNote", {
                     code,

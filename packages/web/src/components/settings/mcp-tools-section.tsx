@@ -10,6 +10,7 @@ import {
   useSaveState,
   type McpToolProfileName,
   type McpToolSurfaceLabels,
+  type SaveIndicatorLabels,
   type RegistrySetting,
 } from "@repowise-dev/ui/settings";
 import { getMcpToolSurface, updateMcpTools } from "@/lib/api/mcp-tools";
@@ -195,6 +196,7 @@ export function McpToolsSection({ repoId }: { repoId: string }) {
       tokens: (n) => t("mcpTools.tokens", { n }),
       sameAs: t("mcpTools.sameAs"),
       alwaysLoad: t("mcpTools.alwaysLoad"),
+      saveIndicator: t.raw("saveIndicator") as SaveIndicatorLabels,
     }),
     [t],
   );

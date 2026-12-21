@@ -18,6 +18,7 @@ import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
  *  person confirms. The CLI owns the decision and every message; this only
  *  holds the request state and the confirmation. */
 function usePublish(repoId: string) {
+  const t = useTranslations("publish");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [result, setResult] = useState<PublishResult | null>(null);
@@ -41,9 +42,9 @@ function usePublish(repoId: string) {
     <ConfirmDialog
       open={confirming}
       onOpenChange={setConfirming}
-      title="Publish to repowise.dev?"
-      description="repowise.dev will index this repo from its GitHub remote. Only what's pushed to GitHub is used; nothing on this machine is uploaded."
-      confirmLabel="Publish"
+      title={t("confirmTitle")}
+      description={t("confirmDescription")}
+      confirmLabel={t("confirm")}
       onConfirm={run}
     />
   );
@@ -84,18 +85,27 @@ function PublishOutcome({ result, error }: { result: PublishResult | null; error
 
 /** Signing in is a browser OAuth flow the CLI starts, so this is the command
  *  to copy, not a button that would only pretend to sign in. */
-const SIGN_IN_FIRST = (
-  <div>
-    <p className="text-sm font-medium text-[var(--color-text-primary)]">Sign in to publish</p>
-    <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
-      Run this in a terminal where the repowise server runs. It opens a browser to sign in.
-    </p>
-    <CommandLine command="repowise login" />
-  </div>
-);
+function SignInFirst() {
+  const t = useTranslations("publish");
+  return (
+    <div>
+      <p className="text-sm font-medium text-[var(--color-text-primary)]">{t("signInTitle")}</p>
+      <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">{t("signInBody")}</p>
+      <CommandLine
+        command="repowise login"
+        labels={{
+          copied: t("commandCopied"),
+          copyCommand: t("commandCopy"),
+          copy: t("commandCopyShort"),
+        }}
+      />
+    </div>
+  );
+}
 
 /** The "Publish to repowise.dev" button with its result, for a repo page. */
 export function PublishPanel({ repoId }: { repoId: string }) {
+  const t = useTranslations("publish");
   const { identity } = useHostedIdentity();
   const { busy, result, error, ask, confirmDialog } = usePublish(repoId);
   // A server without the endpoint answers nothing; no button beats a broken one.
@@ -106,17 +116,16 @@ export function PublishPanel({ repoId }: { repoId: string }) {
       {identity.signed_in ? (
         <div>
           <Button size="sm" onClick={ask} disabled={busy}>
-            {busy ? "Publishing…" : "Publish to repowise.dev"}
+            {busy ? t("publishing") : t("publishTo")}
           </Button>
         </div>
       ) : (
-        SIGN_IN_FIRST
+        <SignInFirst />
       )}
       <PublishOutcome result={result} error={error} />
       <p className="text-xs text-[var(--color-text-tertiary)]">
         {/* True on every plan: the panel doesn't know which one this account has. */}
-        Only what&apos;s pushed to GitHub is published. On a free account, public repos are
-        free (up to 2). Private repos and more repos need Pro, free for 10 days, card required.
+        {t("freeAccountNote")}
       </p>
       {confirmDialog}
     </div>
@@ -145,6 +154,7 @@ const OVERVIEW_SURFACE = "overview_publish";
  *  publish, so it follows the tips switches. */
 export function PublishOverviewSection({ repoId }: { repoId: string }) {
   const t = useTranslations("setup.hosted");
+  const p = useTranslations("publish");
   const { identity } = useHostedIdentity();
   const { busy, result, error, ask, confirmDialog } = usePublish(repoId);
   // One "hide hosted" choice: the X here and on the Setup page's hosted card
@@ -180,11 +190,9 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
         id="publish-overview-title"
         className="mt-1 text-[15px] font-semibold text-[var(--color-text-primary)]"
       >
-        Put this repo on repowise.dev
+        {p("overviewTitle")}
       </h2>
-      <p className="text-xs text-[var(--color-text-secondary)]">
-        Indexed from its GitHub remote. Nothing on this machine is uploaded.
-      </p>
+      <p className="text-xs text-[var(--color-text-secondary)]">{p("overviewDescription")}</p>
       <ul className="my-3 grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs text-[var(--color-text-secondary)] sm:grid-cols-2">
         {HOSTED_ITEMS.map((item) => (
           <li key={item} className="flex items-center gap-2">
@@ -196,7 +204,7 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {identity.signed_in ? (
           <Button size="sm" onClick={ask} disabled={busy}>
-            {busy ? "Publishing…" : "Publish to repowise.dev"}
+            {busy ? p("publishing") : p("publishTo")}
           </Button>
         ) : (
           <Button asChild size="sm">
@@ -224,6 +232,7 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
 
 /** A tip's free next step on a repo page: the same publish, confirmed first. */
 export function PublishItFree({ repoId }: { repoId: string }) {
+  const t = useTranslations("publish");
   const { busy, result, error, ask, confirmDialog } = usePublish(repoId);
   return (
     <span className="flex flex-col gap-1">
@@ -233,7 +242,7 @@ export function PublishItFree({ repoId }: { repoId: string }) {
         disabled={busy}
         className="self-start font-medium text-[var(--color-accent-primary)] hover:underline disabled:opacity-60"
       >
-        {busy ? "Publishing…" : "Publish it free"}
+        {busy ? t("publishing") : t("publishItFree")}
       </button>
       <PublishOutcome result={result} error={error} />
       {confirmDialog}

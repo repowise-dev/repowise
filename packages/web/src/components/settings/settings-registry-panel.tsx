@@ -6,6 +6,7 @@ import {
   SettingsRegistryPage,
   type RegistryLink,
   type RegistrySetting,
+  type SaveIndicatorLabels,
   type SettingsRegistryLabels,
 } from "@repowise-dev/ui/settings";
 import { Button } from "@repowise-dev/ui/ui/button";
@@ -24,7 +25,9 @@ function ownerGroup(setting: RegistrySetting): SettingsGroupId | null {
 
 function useSettingsRegistryLabels(areas: string[]): Partial<SettingsRegistryLabels> {
   const t = useTranslations("settings.registry");
+  const ts = useTranslations("settings");
   return {
+    saveIndicator: ts.raw("saveIndicator") as SaveIndicatorLabels,
     search: t("search"),
     searchPlaceholder: t("searchPlaceholder"),
     changedOnly: t("changedOnly"),
