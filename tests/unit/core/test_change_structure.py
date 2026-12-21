@@ -622,7 +622,6 @@ def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
     assert st.api_added(inputs) == []
 
 
-
 def _commit(root: Path, files: dict[str, str | None], when: str, message: str) -> str:
     for rel, text in files.items():
         if text is None:
@@ -724,7 +723,7 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
 
 def _history_repo(tmp_path: Path, steps: list[dict[str, str | None]]) -> tuple[Path, list[str]]:
     root = tmp_path / "hist"
-    root.mkdir()
+    root.mkdir(parents=True)
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "commit.gpgsign", "false")
     shas = [
@@ -805,3 +804,19 @@ def test_a_shallow_clone_reads_no_birth_at_its_cut(tmp_path):
     clone = tmp_path / "shallow"
     _git(tmp_path, "clone", "-q", "--depth", "2", root.as_uri(), str(clone))
     assert _history(clone, shas[-1], "a.py::old") == {}
+    # Cut where the file lacked it: that version is no first version, so the
+    # lack is known only from its time (the full history agrees here).
+    root, shas = _history_repo(
+        tmp_path / "cut",
+        [
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "X = 1\n"},
+            {"a.py": "def foo():\n    return 2\n"},
+            {"b.py": "Y = 2\n"},
+        ],
+    )
+    clone = tmp_path / "cut-shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "3", root.as_uri(), str(clone))
+    day2 = 1767225600 + 86400
+    assert _history(root, shas[-1], "a.py::foo")["a.py::foo"]["since"] == day2
+    assert _history(clone, shas[-1], "a.py::foo")["a.py::foo"]["since"] == day2

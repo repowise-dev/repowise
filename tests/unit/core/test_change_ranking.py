@@ -351,3 +351,11 @@ def test_a_history_the_reader_saw_overrules_a_birth_read_from_the_window():
     }
     rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1)]
     assert _sure(shapes, rows)["pr-3"] == [("a.py::f", "measured")]
+    # A gain inside the window that no change of it names (a commit inside a
+    # merged branch) proves neither way: the window's own reading stands.
+    later = rk.Shape(
+        api=[_api_row("a.py::f")],
+        api_history={"a.py::f": {"commit": "branch", "gained": 10**10, "since": 0}},
+    )
+    shapes["pr-3"] = later
+    assert _sure(shapes, rows)["pr-3"] == [("a.py::f", "uncertain")]

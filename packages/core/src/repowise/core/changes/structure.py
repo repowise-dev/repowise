@@ -997,18 +997,19 @@ class _Walk:
         """Since when the file was checked to lack the symbol, up to *parent*
         (the gain's): ``0`` back to its first version, else the time of the
         oldest version checked (it held from then on); ``None`` when the
-        version at *parent* fails."""
+        version at *parent* fails. In a shallow clone the oldest version is
+        only where history was cut, so it never reads as the first."""
         before = self._versions(path, parent)
-        if before is None:
+        if before is None or (not before and self.shallow):
             return None
         cls = local.split("::", 1)[0] if "::" in local else None
         self._fetch(path, [sha for sha, _ in before[:MAX_HISTORY_VERSIONS]])
         since: int | None = 0 if not before else None
-        for i, (sha, at) in enumerate(before):  # newest first
-            pf = self._parsed(sha, path)
-            if i == MAX_HISTORY_VERSIONS or not _lacks(pf, name, local, cls):
+        for i, (sha, at) in enumerate(before[:MAX_HISTORY_VERSIONS]):  # newest first
+            if not _lacks(self._parsed(sha, path), name, local, cls):
                 break  # checked this far only
-            since = 0 if i == len(before) - 1 else at
+            first = i == len(before) - 1 and not self.shallow
+            since = 0 if first else at
         return since
 
 

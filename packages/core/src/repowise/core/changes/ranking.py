@@ -555,15 +555,24 @@ class _Births:
         return replace(shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in api])
 
     def _seen_gain(self, h: Mapping[str, Any]) -> bool:
-        """Whether the reader had the symbol: no change of the window gained
-        it (the gain came before the window, or before the reader's cursor)."""
-        return self.start is not None and h.get("commit") not in self.heads
+        """Whether the reader had the symbol: the main line gained it before
+        the window's start, in no change of the window. A later gain that no
+        head of the window names (a commit inside a merged branch, or one the
+        reader saw before a cursor) proves neither way."""
+        return (
+            self.start is not None
+            and h.get("commit") not in self.heads
+            and int(h.get("gained", self.start)) < self.start
+        )
 
     def _gained_inside(self, h: Mapping[str, Any]) -> bool:
         """Whether one of the window's own changes gained the symbol, with
         the file checked to lack it in the version the window started on: one
         from strictly before its oldest change (a version of that same second
-        may be that change itself, so it proves nothing)."""
+        may be that change itself, so it proves nothing). Ceiling: the start
+        is the oldest change's merge time, not the window's own bound, so a
+        main-line commit stored as no change (a merge whose commits other
+        changes all claimed) between the two is read as inside the window."""
         return (
             self.start is not None
             and h.get("commit") in self.heads
