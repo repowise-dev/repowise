@@ -45,18 +45,18 @@ def _interpolates_sql_value(line: str, start: int, lines: list[str], lineno: int
 # ``Prisma.sql`...```, ``tx?.sql`...```, ``this.getSql(tx)`...```,
 # ``tags["sql"]`...```, ``this.sql!`...```): the tag receives the interpolations
 # as separate values, and an SQL tag binds them as parameters. In JS a template
-# right after ``)`` or ``]`` is always tagged by the call or element result
-# before it. A keyword before the backtick (``return `...```) is not a tag.
-# ``String.raw`` is the one standard tag that joins the values back into plain
-# text, so it stays reported. Ceiling: one line is read, so a tag expression
-# split across lines is seen only from its last line.
-_TEMPLATE_TAG_NAME = r"[A-Za-z_$][\w$]*"
-_TEMPLATE_TAG_MEMBER = rf"\s*\??\.\s*{_TEMPLATE_TAG_NAME}"
-_TEMPLATE_TAG = re.compile(
-    rf"(?:(?<![\w$.])({_TEMPLATE_TAG_NAME}(?:{_TEMPLATE_TAG_MEMBER})*)"
-    rf"|[)\]](?:{_TEMPLATE_TAG_MEMBER})*)"
-    r"\s*!?\s*(?:<[^<>`]*>)?\s*\Z"
-)
+# right after ``)`` or ``]`` is tagged by the call or element result before it,
+# unless the ``)`` closes an ``if``/``while``/``for`` head. A keyword before the
+# backtick (``return `...```) is not a tag. ``String.raw`` is the one standard
+# tag that joins the values back into plain text, so it stays reported.
+# Ceiling: one line is read, so a tag expression split across lines is seen
+# only from its last line, and ``String["raw"]`` passes as a tag.
+_TEMPLATE_TAG_MEMBER = r"\s*!?\??\.\s*[A-Za-z_$][\w$]*"
+_TEMPLATE_TAG_NAME = re.compile(rf"(?<![\w$.])[A-Za-z_$][\w$]*(?:{_TEMPLATE_TAG_MEMBER})*\Z")
+_TEMPLATE_TAG_RESULT = re.compile(rf"[)\]](?:{_TEMPLATE_TAG_MEMBER})*\Z")
+# The tag's type arguments, nested one level (``db.sql<Map<K, V>>``).
+_TEMPLATE_TAG_ARGS = re.compile(r"<(?:[^<>`]|<[^<>`]*>)*>\Z")
+_CONTROL_HEAD = re.compile(r"(?<![\w$.])(?:if|while|for|with|switch)\s*\Z")
 _NOT_A_TAG = frozenset(
     {
         "await", "case", "delete", "do", "else", "in", "instanceof", "new", "of",
@@ -65,14 +65,37 @@ _NOT_A_TAG = frozenset(
 )  # fmt: skip
 
 
+def _opening_paren(text: str) -> int:
+    """Where the ``(`` matching the ``)`` ending *text* sits, or -1 when it is
+    not on this line."""
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        if text[i] == ")":
+            depth += 1
+        elif text[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
 def _is_tagged_template(line: str, start: int) -> bool:
     """Whether the template literal opening at *start* on *line* follows a tag."""
-    tag = _TEMPLATE_TAG.search(line[:start])
+    # Peeled off the end one part at a time: one pattern with a run of optional
+    # parts, each allowing spaces around it, backtracks badly on a long line.
+    head = line[:start].rstrip()
+    if (args := _TEMPLATE_TAG_ARGS.search(head)) is not None:
+        head = head[: args.start()].rstrip()
+    head = head.removesuffix("!").rstrip()  # TS's non-null assertion
+    if _TEMPLATE_TAG_RESULT.search(head) is not None:
+        if not head.endswith(")"):
+            return True
+        opening = _opening_paren(head)
+        return opening == -1 or _CONTROL_HEAD.search(head[:opening]) is None
+    tag = _TEMPLATE_TAG_NAME.search(head)
     if tag is None:
         return False
-    if tag.group(1) is None:  # a call or element-access result
-        return True
-    name = re.sub(r"[\s?]", "", tag.group(1))
+    name = re.sub(r"[\s?!]", "", tag.group(0))
     return name not in _NOT_A_TAG and name != "String.raw"
 
 

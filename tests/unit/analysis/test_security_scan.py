@@ -2437,6 +2437,8 @@ class TestTaggedTemplateSql:
             "const rows = await this.pool(tx).sql<Row[]>`SELECT * FROM t WHERE id = ${id}`;\n",
             'await tags["sql"]`SELECT * FROM t WHERE id = ${id}`;\n',
             "await this.sql!`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await this.getSql(tx)!.sql`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await db.sql<Map<string, number>>`SELECT * FROM t WHERE id = ${id}`;\n",
             # The tag's last line, when the call is split across lines.
             ")`UPDATE t SET a = ${a}`;\n",
         ],
@@ -2458,6 +2460,9 @@ class TestTaggedTemplateSql:
             "db.query(getSql(tx), `SELECT * FROM t WHERE id = ${id}`);\n",
             "const q = parts[0] + `SELECT * FROM t WHERE id = ${id}`;\n",
             "  return !`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A ``)`` closing a condition, not a call.
+            "if (ready) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            "for (const a of f(b)) `UPDATE t SET a = ${a}`;\n",
         ],
     )
     def test_an_untagged_template_is_still_reported(self, source: str) -> None:
