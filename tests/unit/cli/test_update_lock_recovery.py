@@ -125,3 +125,56 @@ update_lock._try_acquire_lock_at(Path(sys.argv[1]), None)
     assert acquire() is None
     assert locks._read_lock_at(path)["pid"] == os.getpid()
     release()
+
+
+def test_inconclusive_pid_probe_preserves_an_old_lock(update_guard, monkeypatch):
+    path, acquire, release = update_guard
+    assert acquire() is None
+    owner = locks._read_lock_at(path)
+    owner["started_at"] -= locks.UPDATE_LOCK_STALE_AFTER_SECONDS + 60
+    path.write_text(json.dumps(owner), encoding="utf-8")
+    monkeypatch.setattr("repowise.core.procutils.pid_alive", lambda pid: None)
+
+    assert locks._read_lock_at(path) == owner
+    assert acquire() == owner
+    assert not locks._remove_stale_lock(path)
+    assert locks._read_lock_at(path) == owner
+    release()
+
+
+def test_release_retries_when_the_guard_stays_busy(update_guard, monkeypatch, caplog):
+    path, acquire, release = update_guard
+    assert acquire() is None
+    attempts = 0
+    released = Event()
+    remove = locks._remove_lock_at
+
+    def busy_then_free(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            raise BlockingIOError
+        result = remove(*args, **kwargs)
+        released.set()
+        return result
+
+    monkeypatch.setattr(locks, "_remove_lock_at", busy_then_free)
+    release()
+    assert str(path) in caplog.text
+    assert released.wait(5)
+    assert not path.exists()
+
+
+def test_delayed_release_spares_a_new_run_in_the_same_process(update_guard, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    path, acquire, release = update_guard
+    assert acquire() is None
+    previous = locks._read_lock_at(path)
+    release()
+    assert acquire() is None
+    current = locks._read_lock_at(path)
+    assert current != previous
+    assert locks._release_with_retries(path, previous, (0,))
+    assert locks._read_lock_at(path) == current
+    release()

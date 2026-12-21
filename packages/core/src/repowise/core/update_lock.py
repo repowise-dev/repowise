@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import logging
 import os
 import platform
 import threading
@@ -19,6 +20,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
+
+_log = logging.getLogger(__name__)
 
 UPDATE_LOCK_FILENAME = ".update.lock"
 
@@ -36,16 +39,6 @@ CHANGE_SUMMARY_LOCK_FILENAME = ".change_summaries.lock"
 #: updates queues one drain behind the running one instead of one per update.
 DRAIN_QUEUE_LOCK_FILENAME = ".commit_health_queue.lock"
 
-# Wall-clock ceiling, applied only when the owner's liveness cannot be
-# established: no PID in the payload (legacy writer) or a probe that could not
-# decide. A lock this old whose owner we cannot find is treated as abandoned.
-#
-# It is deliberately NOT applied to an owner we can positively see running.
-# Breaking a live owner's lock puts two updates on one index at once, and both
-# write the same state and the same page rows; a full update on a large repo
-# can legitimately outrun any ceiling worth setting, so age alone is not
-# evidence of abandonment. A provably dead or recycled owner is a different
-# matter and is still cleared immediately, which is the common crash case.
 UPDATE_LOCK_STALE_AFTER_SECONDS = 30 * 60
 
 # Past this age a live owner is reported as suspect rather than broken. It
@@ -132,7 +125,9 @@ def _try_acquire_lock_at(
     """
     from repowise.core.procutils import process_create_token
 
+    lock_id = os.urandom(16).hex()
     payload = {
+        "lock_id": lock_id,
         "pid": os.getpid(),
         "pid_create_token": process_create_token(os.getpid()),
         "holder": holder_id(),
@@ -141,7 +136,7 @@ def _try_acquire_lock_at(
     }
     data = json.dumps(payload)
     tmp_path = lock_path.with_name(
-        f"{UPDATE_LOCK_FILENAME}.{os.getpid()}.{threading.get_ident()}.{os.urandom(4).hex()}.tmp"
+        f"{UPDATE_LOCK_FILENAME}.{os.getpid()}.{threading.get_ident()}.{lock_id}.tmp"
     )
 
     try:
@@ -169,14 +164,14 @@ def _try_acquire_lock_at(
 
 def _remove_stale_lock(lock_path: Path) -> bool:
     try:
-        return _remove_lock_at(lock_path, stale=True)
+        return _remove_lock_at(lock_path, expected=None)
     except FileNotFoundError:
         return True
     except OSError:
         return False
 
 
-def _remove_lock_at(lock_path: Path, *, stale: bool) -> bool:
+def _remove_lock_at(lock_path: Path, *, expected: dict[str, Any] | None) -> bool:
     from repowise.core.procutils import try_lock_file, unlock_file
 
     guard = lock_path.with_name(lock_path.name + ".guard")
@@ -185,10 +180,10 @@ def _remove_lock_at(lock_path: Path, *, stale: bool) -> bool:
             raise BlockingIOError
         try:
             payload = _read_payload(lock_path)
-            if stale:
+            if expected is None:
                 if _live_owner(lock_path, payload) is not None:
                     return False
-            elif not _is_own(payload):
+            elif payload != expected or not _is_own(payload):
                 return False
             lock_path.unlink()
             return True
@@ -206,8 +201,8 @@ def try_acquire_update_lock(repo_path: Path, target_commit: str | None) -> dict[
     only ever becomes visible with its full content — an exclusive create
     followed by a write leaves a window where a contender reads the still
     empty file, mistakes it for a corrupt lock, and deletes the winner's
-    live lock (two "winners"). A stale lock (dead or recycled PID, or past
-    the wall-clock ceiling) is cleared and the create retried.
+    live lock (two "winners"). A dead or recycled PID, an expired heartbeat
+    from a foreign holder or an expired PID-less lock allows recovery.
 
     The payload contains the PID and target commit so the augment hook can
     decide whether a stale-wiki warning is redundant, plus the writing
@@ -231,15 +226,41 @@ def update_workspace_lock(workspace_root: Path) -> dict[str, Any] | None:
     return _try_acquire_lock_at(workspace_update_lock_path(workspace_root), None)
 
 
-def _release_lock_at(lock_path: Path) -> None:
-    for attempt in range(3):
+def _release_with_retries(
+    lock_path: Path, owner: dict[str, Any], delays: tuple[float, ...]
+) -> bool:
+    last_error: OSError | None = None
+    for delay in delays:
+        if delay:
+            time.sleep(delay)
         try:
-            _remove_lock_at(lock_path, stale=False)
-            return
-        except (BlockingIOError, PermissionError):
-            time.sleep(0.05 * (attempt + 1))
-        except OSError:
-            return
+            _remove_lock_at(lock_path, expected=owner)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            last_error = exc
+    _log.warning("Release of %s is blocked by %r", lock_path, last_error)
+    return False
+
+
+def _release_lock_at(lock_path: Path) -> None:
+    try:
+        owner = _read_payload(lock_path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        _log.warning("Could not read %s during release", lock_path, exc_info=True)
+        return
+    if not _is_own(owner) or _release_with_retries(lock_path, owner, (0, 0.05, 0.1)):
+        return
+
+    threading.Thread(
+        target=_release_with_retries,
+        args=(lock_path, owner, (0.25, 0.5, 1, 2, 4)),
+        name="repowise-lock-release",
+        daemon=True,
+    ).start()
 
 
 def release_update_lock(repo_path: Path) -> None:
@@ -396,8 +417,10 @@ def _local_holder_alive(payload: dict[str, Any]) -> bool | None:
         return None
     alive = pid_alive(pid)
     stored_token = payload.get("pid_create_token")
-    if not alive or not isinstance(stored_token, str) or not stored_token:
-        return alive
+    if alive is False:
+        return False
+    if not isinstance(stored_token, str) or not stored_token:
+        return True
     current_token = process_create_token(pid)
     return current_token is None or current_token == stored_token
 
@@ -419,10 +442,9 @@ def read_update_lock(repo_path: Path) -> dict[str, Any] | None:
     killed update (SIGKILL, power loss — paths atexit cannot cover) from
     blocking every later update.
 
-    An owner we can positively see running is honoured no matter how old the
-    lock is. The wall clock applies only when liveness cannot be established:
-    a payload with no usable PID (written by an older version) or a probe that
-    returned "unknown". Age on its own is not evidence that an update has
+    The local age limit applies only to legacy payloads with no usable PID.
+    An inconclusive probe preserves the lock unless the process creation
+    token proves the PID was recycled. Age alone cannot show that an update has
     stopped: a full update on a large repo can outrun any ceiling worth
     setting, and clearing the lock underneath it would put two updates on one
     index, both writing the same state and the same page rows. A live owner
