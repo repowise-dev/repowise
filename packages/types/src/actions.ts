@@ -19,10 +19,12 @@ export type ActionRule =
   | "sync_hook_missing"
   | "coverage_found"
   | "evidence_found"
+  | "plugin_suggested"
   | "sources_unsynced"
   | "decisions_unchecked"
   | "docs_model_ready"
   | "provider_missing"
+  | "provider_none"
   | "settings_suggested"
   | "always_load_suggested"
   | "distill_suggested"
@@ -132,6 +134,12 @@ export interface NextAction {
   details: ActionDetail[];
   details_total: number;
   commands: ActionCommand[];
+  /** The setup ladder rung (1 map to 7 depth) a setup step stands on; null off the ladder. */
+  rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. `repo.tests`). */
+  view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (`sentry`, `postgres`). */
+  plugin?: string | null;
 }
 
 export interface ActionHorizon {

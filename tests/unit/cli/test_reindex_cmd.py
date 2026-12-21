@@ -74,6 +74,46 @@ async def test_reindex_uses_shared_database_engine(
     assert created["engine"].disposed is True
 
 
+async def test_reindex_recovers_pending_rows_before_loading_the_index(tmp_path, monkeypatch):
+    import json
+    from uuid import uuid4
+
+    from repowise.core.persistence.database import create_engine, create_session_factory, init_db
+    from repowise.core.persistence.models import Repository
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    repo_id = "reindex-recovery-fixture"
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
+    try:
+        await init_db(engine)
+        async with create_session_factory(engine)() as session:
+            session.add(Repository(id=repo_id, name="fixture", local_path=str(tmp_path)))
+            await session.commit()
+    finally:
+        await engine.dispose()
+
+    store = NumpyVectorStore(repowise_dir / "vectors", MockEmbedder())
+    key = "decision:restored"
+    await store.upsert_vectors([(key, [0.25] * 8, {"title": "Retained"})])
+    before = await store.snapshot_vectors({key})
+    store.decision_vector_journal(repo_id).write_text(
+        json.dumps({"revision": uuid4().hex, "previous": None, "rows": before}),
+        encoding="utf-8",
+    )
+    await store.delete(key)
+    await store.close()
+
+    monkeypatch.setattr(reindex_cmd, "_embedder_for", lambda *_: ("mock", MockEmbedder()))
+    await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+    assert await store.snapshot_vectors({key}) == before
+    assert not store.decision_rekey_pending()
+    await store.close()
+
+
 async def test_reindex_aborts_when_every_item_failed(
     monkeypatch,
     tmp_path: Path,
@@ -173,6 +213,8 @@ async def test_reindex_aborts_when_every_item_failed(
     # Two failed batches are as often a setting as an outage (issue #5738).
     assert "outage" not in exc_info.value.message
     assert "Last error: embedder down" in exc_info.value.message
+    assert exc_info.value.reason == "embedder_failed"
+    assert exc_info.value.message.endswith("Next: repowise reindex")
 
 
 def test_batch_recovery_keeps_a_refused_dimension_setting_terminal() -> None:
@@ -410,6 +452,7 @@ async def test_auto_on_a_mock_pin_with_no_embedder_prints_the_command(
         await reindex_cmd._reindex(tmp_path, "auto", batch_size=20)
 
     assert exc.value.exit_code == 1
+    assert exc.value.reason == "no_embedder"
     said = " ".join(capsys.readouterr().out.split())
     assert "semantic search stays off" in said
     assert "repowise reindex --embedder ollama" in said
@@ -675,12 +718,15 @@ async def test_a_clean_switch_clears_the_keyless_marker(monkeypatch, tmp_path: P
 
 async def test_a_failed_switch_keeps_the_keyless_marker(monkeypatch, tmp_path: Path) -> None:
     """A run that embedded nothing leaves the marker, so the next ``update`` retries."""
-    with pytest.raises(click.Abort):
+    with pytest.raises(click.exceptions.Exit) as exc:
         await _switch_embedder(
             monkeypatch, tmp_path, "openai", config="embedder: mock\n", fail=True
         )
 
     assert (tmp_path / ".repowise" / "lancedb.keyless").is_file()
+    # A failed build, not a cancel: exit 1 with the reason telemetry records.
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == "embed_failed"
 
 
 async def test_a_partial_embedder_switch_still_asks_update_to_rebuild(
@@ -883,3 +929,32 @@ async def test_reindex_reclaims_segments_no_manifest_names_before_writing(
     await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
 
     assert seen_at_write and not (seen_at_write[0] & abandoned)
+
+
+def test_reindex_with_no_index_says_to_init_first(tmp_path: Path) -> None:
+    """No index: refuse before resolving an embedder or creating ``.repowise/``."""
+    from click.testing import CliRunner
+
+    result = CliRunner().invoke(reindex_cmd.reindex_command, [str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "has no Repowise index yet" in result.output
+    assert "Next: repowise init" in result.output
+    assert not (tmp_path / ".repowise").exists()
+
+
+async def test_an_embedder_that_cannot_start_names_the_command_to_rerun(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    """build_embedder has said what is missing; the last line says what to run after."""
+    _pin_mock(tmp_path, monkeypatch)
+    monkeypatch.setattr("repowise.cli.providers.embedders.build_embedder", lambda *_a, **_kw: None)
+
+    with pytest.raises(click.exceptions.Exit) as exc:
+        await reindex_cmd._reindex(tmp_path, "openai", batch_size=20)
+
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == "embedder_unavailable"
+    said = " ".join(capsys.readouterr().out.split())
+    assert "repowise reindex --embedder openai" in said
+    assert "--embedder mock" not in said

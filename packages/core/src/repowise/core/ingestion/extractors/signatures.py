@@ -58,7 +58,7 @@ def build_signature(
     ):
         # TS/JS use return_type; Go uses result
         returns = _ret(("return_type", "result")) or _kotlin_return(def_node, src)
-        return f"function {name}{params_text}{returns}"
+        return f"function {_kotlin_receiver(def_node, src)}{name}{params_text}{returns}"
     if node_type == "function_signature":
         # Dart: the return type is the unfielded nodes ahead of the name.
         name_node = def_node.child_by_field_name("name")
@@ -82,6 +82,17 @@ def build_signature(
         if params_text:
             base += params_text
         return base
+    if node_type == "extension_declaration":
+        found_on = False
+        extended = ""
+        for child in def_node.children:
+            if child.type == "on":
+                found_on = True
+                continue
+            if found_on and child.type not in ("extension_body", ";"):
+                extended = node_text(child, src).strip()
+                break
+        return f"extension {name} on {extended}" if extended else f"extension {name}"
     if node_type == "interface_declaration":
         return f"interface {name}"
     if node_type == "annotation_type_declaration":
@@ -164,6 +175,28 @@ def _csharp_member_signature(node_type: str, name: str, node: Node, src: str) ->
     else:
         return None
     return f"{name} -> {node_text(declared_type, src)}" if declared_type is not None else None
+
+
+def _kotlin_receiver(def_node: Node, src: str) -> str:
+    """``<T> List<T>.`` for a Kotlin extension function; ``""`` without a receiver.
+
+    tree-sitter-kotlin leaves the receiver type (and a generic extension's
+    ``type_parameters``) as unfielded children between ``fun`` and the ``.``
+    before the name, so a ``.`` there is what marks an extension.
+    """
+    name_node = def_node.child_by_field_name("name")
+    parts: list[str] = []
+    after_fun = False
+    for child in def_node.children:
+        if child == name_node:
+            break
+        if child.type == "fun":
+            after_fun = True
+        elif child.type == "." and after_fun and parts:
+            return " ".join(parts) + "."
+        elif after_fun:
+            parts.append(node_text(child, src))
+    return ""
 
 
 def _kotlin_return(def_node: Node, src: str) -> str:

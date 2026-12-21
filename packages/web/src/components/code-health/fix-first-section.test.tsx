@@ -125,7 +125,7 @@ describe("fixPlanHref", () => {
     expect(fixPlanHref("r1", item({}))).toBe("/repos/r1/refactoring?opportunity=refop3_x");
     expect(
       fixPlanHref("r1", item({ kind: "perf_fix", source: { opportunity_id: "perf2_y", plan_ids: [], finding_ids: [] } })),
-    ).toBe("/repos/r1/code-health?tab=performance&opportunity=perf2_y");
+    ).toBe("/repos/r1/production?opportunity=perf2_y");
     expect(
       fixPlanHref("r1", item({ kind: "finding", source: { opportunity_id: null, plan_ids: [], finding_ids: ["f"] } })),
     ).toBeNull();
@@ -146,9 +146,40 @@ describe("FixFirstSection", () => {
     renderSection();
     expect(await screen.findByText("1 of 4 eligible items.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "6 excluded" })).toBeTruthy();
-    expect(getFixFirst).toHaveBeenCalledWith("r1", { limit: 10, scope: "production" });
+    expect(getFixFirst).toHaveBeenCalledWith("r1", { limit: 10, scope: "production", part: "queue" });
     fireEvent.click(screen.getByLabelText("Include tests"));
-    await waitFor(() => expect(getFixFirst).toHaveBeenCalledWith("r1", { limit: 10, scope: "all" }));
+    await waitFor(() => expect(getFixFirst).toHaveBeenCalledWith("r1", { limit: 10, scope: "all", part: "queue" }));
+  });
+
+  it("lists the due queue and reads the backlog apart, only once it is opened", async () => {
+    const due = queue([item({ tier: "next" })]);
+    due.counts = { inventory: 10, in_scope: 8, eligible: 4, due: 1, shown: 1, excluded: {}, gated: 0 };
+    const later = queue([
+      item({ id: "fix1_b", rank: 1, tier: "later", title: "Reduce the branching in parse" }),
+    ]);
+    getFixFirst.mockReset().mockImplementation((_repo: string, opts: { part?: string }) =>
+      Promise.resolve(opts.part === "backlog" ? later : due),
+    );
+    renderSection();
+    expect(await screen.findByText("1 of 1 due item.")).toBeTruthy();
+    const summary = screen.getByText(/lower-priority/);
+    expect(summary.textContent).toContain("Backlog: 3 lower-priority items, kept apart from the queue");
+    expect(screen.queryByText(/Reduce the branching in parse/)).toBeNull();
+    expect(getFixFirst).toHaveBeenCalledTimes(1);
+    const details = summary.closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(await screen.findByText(/Reduce the branching in parse/)).toBeTruthy();
+    expect(getFixFirst).toHaveBeenLastCalledWith("r1", { limit: 10, scope: "production", part: "backlog" });
+  });
+
+  it("says nothing is due when only the backlog holds work", async () => {
+    const empty = queue([]);
+    empty.counts = { inventory: 10, in_scope: 8, eligible: 2, due: 0, shown: 0, excluded: {}, gated: 0 };
+    getFixFirst.mockReset().mockResolvedValue(empty);
+    renderSection();
+    expect(await screen.findByText("Nothing due")).toBeTruthy();
+    expect(screen.getByText(/lower-priority/).textContent).toContain("Backlog: 2 lower-priority items");
   });
 
   it("triages every finding behind an item through the existing per-finding write", async () => {
@@ -216,7 +247,7 @@ describe("FixFirstSection triage re-read", () => {
     );
     await screen.findByText("Maintainability");
     fireEvent.click(await screen.findByLabelText("Include tests"));
-    await waitFor(() => expect(getFixFirst).toHaveBeenCalledWith("r1", { limit: 10, scope: "all" }));
+    await waitFor(() => expect(getFixFirst).toHaveBeenCalledWith("r1", { limit: 10, scope: "all", part: "queue" }));
     fireEvent.click(await screen.findByRole("button", { name: /Extract lines 60-122/ }));
     fireEvent.click(screen.getByRole("button", { name: "Resolved" }));
 
@@ -228,7 +259,7 @@ describe("FixFirstSection triage re-read", () => {
     release();
     expect(await screen.findByText("Saved as resolved.")).toBeTruthy();
     expect((screen.getByLabelText("Include tests") as HTMLInputElement).checked).toBe(true);
-    expect(getFixFirst).toHaveBeenLastCalledWith("r1", { limit: 10, scope: "all" });
+    expect(getFixFirst).toHaveBeenLastCalledWith("r1", { limit: 10, scope: "all", part: "queue" });
   });
 
   it("re-reads the queue once and reports the failure when one of two writes fails", async () => {

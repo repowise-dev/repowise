@@ -91,14 +91,23 @@ async def test_a_failing_upsert_propagates(monkeypatch):
 
 async def test_lifecycle_passes_are_isolated(monkeypatch):
     rec = StepRecorder(
-        monkeypatch, fail=frozenset({"apply_revert_supersession", "apply_head_artifact_check"})
+        monkeypatch,
+        fail=frozenset(
+            {"apply_revert_supersession", "apply_adr_presence", "apply_head_artifact_check"}
+        ),
     )
     install_decision_chain(rec)
 
     await apply_decision_lifecycle(object(), "repo-1", "/repo")
 
-    assert rec.order == ["apply_revert_supersession", "apply_head_artifact_check"]
+    assert rec.order == [
+        "apply_revert_supersession",
+        "apply_adr_presence",
+        "apply_head_artifact_check",
+        "apply_retention",
+    ]
     assert rec.args_of("apply_head_artifact_check")[0][0][2] == "/repo"
+    assert rec.args_of("apply_adr_presence")[0][0][2] == "/repo"
 
 
 async def test_failing_passes_after_the_upsert_are_swallowed(monkeypatch):
@@ -140,3 +149,18 @@ async def test_repair_failures_go_to_skip_one_repair_at_a_time(monkeypatch):
         ("Decision entity migration", FAILURE),
     ]
     assert "reconcile_source_ranks" in rec.order
+
+
+async def test_pending_vector_recovery_failure_stops_decision_repair(monkeypatch):
+    from repowise.core.persistence import decision_id_migration
+
+    rec = StepRecorder(monkeypatch)
+    install_decision_chain(rec)
+
+    async def fail_recovery(*args, **kwargs):
+        raise decision_id_migration.DecisionVectorRecoveryError("Undo still pending")
+
+    monkeypatch.setattr(decision_id_migration, "apply_id_migration", fail_recovery)
+    with pytest.raises(decision_id_migration.DecisionVectorRecoveryError, match="Undo still pending"):
+        await repair_decision_store(object(), "repo-1", vector_store=_STORE)
+    assert "apply_migration" not in rec.order

@@ -21,6 +21,9 @@ Design constraints:
   - A Vite config's ``resolve.alias`` (:mod:`.vite_aliases`) applies to the
     files under its directory, tried after the tsconfig ``paths`` and
     ``baseUrl``, so a checked-in tsconfig keeps the first word.
+  - ``@/`` that no tsconfig or Vite alias claims is the importer's package
+    ``src/`` (:meth:`TsconfigResolver.resolve_src_alias`), the alias Vue CLI
+    builds in and Vue starters write.
 """
 
 from __future__ import annotations
@@ -80,6 +83,17 @@ _SOURCES_OF_EMITTED = {
     ".mjs": (".mts",),
     ".cjs": (".cts",),
 }
+
+
+def _append_unique_project(
+    projects: list[ProjectConfig],
+    seen_configs: set[Path],
+    project: ProjectConfig,
+) -> None:
+    """Append *project* unless its config path has already been recorded."""
+    if project.config.config_path not in seen_configs:
+        seen_configs.add(project.config.config_path)
+        projects.append(project)
 
 
 def source_names_of_written(path: str) -> tuple[str, ...]:
@@ -180,6 +194,12 @@ class TsconfigResolver:
         # solution-style config path -> the projects it references, in order
         self._config_projects: dict[Path, list[ProjectConfig]] = {}
 
+        # Per-config memo caches so shared extends / references graphs stay O(V + E).
+        self._parsed_configs: dict[Path, dict[str, Any] | None] = {}
+        self._resolved_configs: dict[Path, ResolvedConfig | None] = {}
+        self._projects: dict[Path, ProjectConfig] = {}
+        self._ref_projects_cache: dict[Path, list[ProjectConfig]] = {}
+
         # source-file directory -> applicable ResolvedConfig (or None)
         self._file_config_cache: dict[Path, ResolvedConfig | None] = {}
 
@@ -187,6 +207,9 @@ class TsconfigResolver:
         # in the same ``(alias_pattern, [abs_template])`` form as ``paths``.
         self._dir_to_vite_entries: dict[Path, list[tuple[str, list[str]]]] = {}
         self._vite_entries_cache: dict[Path, list[tuple[str, list[str]]] | None] = {}
+
+        # source-file directory -> nearest directory holding a package.json
+        self._package_dirs: dict[Path, Path | None] = {}
 
         # Probe caches (see ``_probe``): directory -> resolved directory,
         # resolved directory -> its listing and its repo-relative prefix.
@@ -196,7 +219,9 @@ class TsconfigResolver:
         self._dir_prefixes: dict[str, str | None] = {}
 
         # Every config file read, including ``extends`` and ``references``
-        # targets of any name: a graph patch must not treat their edits as inert.
+        # targets of any name, and every relative ``extends`` target looked
+        # for: a graph patch must not treat their edits, or their adding and
+        # removal, as inert.
         self.read_paths: set[Path] = set()
 
         self._discover_configs()
@@ -244,15 +269,96 @@ class TsconfigResolver:
                     return resolved
 
         # Step 3: Vite ``resolve.alias``.
-        if self._dir_to_vite_entries:
-            directory = self._resolved_dir(importer.parent)
-            vite_entries = self._nearest(
-                directory, self._dir_to_vite_entries, self._vite_entries_cache
-            )
-            if vite_entries:
-                return self._resolve_entries(vite_entries, module_path, first_match_decides=True)
+        vite_entries = self._vite_entries_for(importer)
+        if vite_entries:
+            return self._resolve_entries(vite_entries, module_path, first_match_decides=True)
 
         return None
+
+    def resolve_src_alias(self, module_path: str, importer_abs_path: str) -> str | None:
+        """``@/x`` as ``src/x`` of the importer's package, when no alias claims ``@/``.
+
+        Vue CLI defines ``@`` as the project's ``src`` with no config at all,
+        and Vue and Vite starters write the same alias into a config this
+        resolver may not read (``vue.config.js``, a webpack config). No npm
+        package is named ``@/...`` (a scope needs a name), so the specifier is
+        always an alias. The package is the nearest directory with a
+        ``package.json`` whose ``src/`` holds the importer, else the nearest
+        one above it, and only a file that exists inside ``src/`` counts.
+
+        Left alone, as their own config decides: a tsconfig ``paths`` pattern
+        matching the specifier (even one mapping to no file), any file under a
+        Vite config (Vite has no ``@`` of its own, so the config declares it,
+        perhaps in a form not read here), and a Nuxt or SvelteKit package. An
+        importer ``code_origin`` calls an example, a vendored copy or generated
+        code gets no edge into the package it sits in.
+        Ceiling: a webpack ``resolve.alias`` mapping ``@`` elsewhere is not
+        read, and adding or removing a ``package.json`` re-resolves only on a
+        full build.
+        """
+        rest = module_path[2:]
+        if not module_path.startswith("@/") or not _plain_subpath(rest):
+            return None
+        importer = Path(importer_abs_path)
+        if self._vite_entries_for(importer) is not None or self._paths_claim(importer, module_path):
+            return None
+        package = self._src_owner(self._resolved_dir(importer.parent))
+        if package is None or self._framework_aliases(package) or not self._first_party(importer):
+            return None
+        return self._try_extensions(package / "src" / rest)
+
+    def _vite_entries_for(self, importer: Path) -> list[tuple[str, list[str]]] | None:
+        """The ``resolve.alias`` entries of the Vite config nearest *importer*."""
+        if not self._dir_to_vite_entries:
+            return None
+        directory = self._resolved_dir(importer.parent)
+        return self._nearest(directory, self._dir_to_vite_entries, self._vite_entries_cache)
+
+    def _paths_claim(self, importer: Path, module_path: str) -> bool:
+        """Does a tsconfig ``paths`` pattern apply to *module_path*?"""
+        config = self._find_config_for_file(importer)
+        entries = config.path_entries if config is not None else ()
+        return any(self._match_alias(pattern, module_path) is not None for pattern, _ in entries)
+
+    def _framework_aliases(self, package: Path) -> bool:
+        """Does *package* hold a Nuxt or SvelteKit config, whose framework declares ``@``?"""
+        listing = self._listing(package)
+        names = listing[0] if listing is not None else {}
+        return any(name.startswith(_FRAMEWORK_CONFIG_PREFIXES) for name in names)
+
+    def _first_party(self, importer: Path) -> bool:
+        """Is *importer* production or test code by :mod:`repowise.core.code_origin`?"""
+        # Deferred: code_origin reads the language registry, which imports ingestion.
+        from repowise.core.code_origin import path_origin
+
+        prefix = self._repo_prefix(self._resolved_dir(importer.parent))
+        if prefix is None:
+            return False
+        return path_origin(f"{prefix}/{importer.name}" if prefix else importer.name) in ("production", "test")
+
+    def _src_owner(self, directory: Path) -> Path | None:
+        """The package whose ``src/`` holds *directory*, else the nearest package above it."""
+        nearest = self._package_dir(directory)
+        package = nearest
+        while package is not None:
+            if directory.is_relative_to(package / "src"):
+                return package
+            package = None if package == self._repo_path else self._package_dir(package.parent)
+        return nearest
+
+    def _package_dir(self, directory: Path) -> Path | None:
+        """The nearest directory at or above *directory* in the repo with a ``package.json``."""
+        if directory in self._package_dirs:
+            return self._package_dirs[directory]
+        listing = self._listing(directory)
+        if listing is not None and "package.json" in listing[0]:
+            found: Path | None = directory
+        elif directory == self._repo_path or not directory.is_relative_to(self._repo_path):
+            found = None
+        else:
+            found = self._package_dir(directory.parent)
+        self._package_dirs[directory] = found
+        return found
 
     def _resolve_entries(
         self,
@@ -381,50 +487,96 @@ class TsconfigResolver:
         references in its place. The config is listed first when it compiles
         files of its own, so those keep its options.
         """
-        if config.config_path in visited:
-            return []
-        visited = visited | {config.config_path}
+        projects, _ = self._expand_references(config, visited)
+        return projects
 
-        data = self._read_config(config.config_path)
+    def _expand_references(
+        self,
+        config: ResolvedConfig,
+        visited: frozenset[Path],
+    ) -> tuple[list[ProjectConfig], frozenset[Path]]:
+        """Expand ``references`` for *config*, memoizing when no ancestor cycle blocks it."""
+        config_path = config.config_path
+        if config_path in visited:
+            return [], frozenset({config_path})
+        if config_path in self._ref_projects_cache:
+            return self._ref_projects_cache[config_path], frozenset()
+
+        data = self._read_config(config_path)
         references = data.get("references") if data else None
         if not isinstance(references, list):
-            return []
+            self._ref_projects_cache[config_path] = []
+            return [], frozenset()
 
         projects: list[ProjectConfig] = []
+        seen_configs: set[Path] = set()
         own = self._project(config)
         if own is not None and (own.files or own.include is not None):
-            projects.append(own)
+            _append_unique_project(projects, seen_configs, own)
+
+        blocked = self._collect_child_references(
+            config_path.parent, references, visited | {config_path}, projects, seen_configs
+        )
+        blocked.discard(config_path)
+        if not blocked:
+            self._ref_projects_cache[config_path] = projects
+        return projects, frozenset(blocked)
+
+    def _collect_child_references(
+        self,
+        config_dir: Path,
+        references: list[Any],
+        visited: frozenset[Path],
+        projects: list[ProjectConfig],
+        seen_configs: set[Path],
+    ) -> set[Path]:
+        """Collect unique referenced projects and ancestor cycle hits for *references*."""
+        # Track strict ancestors hit by cycle back-edges so partial results
+        # from a truncated traversal are never poisoned into the global cache.
+        blocked: set[Path] = set()
         for reference in references:
-            ref_path = reference.get("path") if isinstance(reference, dict) else None
-            if not isinstance(ref_path, str):
-                continue
-            target = (config.config_path.parent / ref_path).resolve()
-            if target.is_dir():
-                target = target / "tsconfig.json"
-            if not target.is_file():
-                continue
-            resolved = self._load_and_resolve(target, visited=frozenset())
+            resolved = self._resolve_reference_target(config_dir, reference)
             if resolved is None:
                 continue
-            nested = self._load_references(resolved, visited)
+            nested, child_blocked = self._expand_references(resolved, visited)
+            blocked.update(child_blocked)
             if nested:
-                projects.extend(nested)
-            elif (project := self._project(resolved)) is not None:
-                projects.append(project)
-        return projects
+                for nested_project in nested:
+                    _append_unique_project(projects, seen_configs, nested_project)
+            elif (ref_project := self._project(resolved)) is not None:
+                _append_unique_project(projects, seen_configs, ref_project)
+        return blocked
+
+    def _resolve_reference_target(
+        self, config_dir: Path, reference: object
+    ) -> ResolvedConfig | None:
+        """Resolve one tsconfig ``references`` entry to its :class:`ResolvedConfig`."""
+        ref_path = reference.get("path") if isinstance(reference, dict) else None
+        if not isinstance(ref_path, str):
+            return None
+        target = (config_dir / ref_path).resolve()
+        if target.is_dir():
+            target = target / "tsconfig.json"
+        if not target.is_file():
+            return None
+        return self._load_and_resolve(target, visited=frozenset())
 
     def _project(self, config: ResolvedConfig) -> ProjectConfig | None:
         """Build the :class:`ProjectConfig` for *config* from its file lists."""
+        if config.config_path in self._projects:
+            return self._projects[config.config_path]
         files, include, exclude = self._file_lists(config.config_path, visited=frozenset())
         if include is None:
             # TypeScript includes everything only when ``files`` is absent too.
             include = [] if files is not None else [(config.config_path.parent / "**/*").as_posix()]
-        return ProjectConfig(
+        project = ProjectConfig(
             config=config,
             files=frozenset(files or ()),
             include=_glob_regex(include, subtree=False),
             exclude=_glob_regex(exclude or [], subtree=True),
         )
+        self._projects[config.config_path] = project
+        return project
 
     def _file_lists(
         self,
@@ -483,57 +635,81 @@ class TsconfigResolver:
         - Child ``baseUrl`` overrides parent.
         - ``baseUrl`` is resolved relative to the config that defines it.
         """
+        resolved, _ = self._load_and_resolve_with_cycles(config_path, visited)
+        return resolved
+
+    def _load_and_resolve_with_cycles(
+        self,
+        config_path: Path,
+        visited: frozenset[Path],
+    ) -> tuple[ResolvedConfig | None, frozenset[Path]]:
+        """Resolve one config and report ancestor cycle hits that bounded ``extends``."""
         config_path = config_path.resolve()
         if config_path in visited:
             log.warning("circular_tsconfig_extends", path=str(config_path))
-            return None
-        visited = visited | {config_path}
+            return None, frozenset({config_path})
+        if config_path in self._resolved_configs:
+            return self._resolved_configs[config_path], frozenset()
+        next_visited = visited | {config_path}
 
         data = self._read_config(config_path)
         if data is None:
-            return None
+            self._resolved_configs[config_path] = None
+            return None, frozenset()
 
         config_dir = config_path.parent
-        compiler_options = data.get("compilerOptions", {})
-        if not isinstance(compiler_options, dict):
-            compiler_options = {}
-
-        # Resolve parent first.
         parent: ResolvedConfig | None = None
+        parent_blocked: frozenset[Path] = frozenset()
         extends_val = data.get("extends")
         if isinstance(extends_val, str):
-            parent = self._resolve_extends(extends_val, config_dir, visited)
+            parent, parent_blocked = self._resolve_extends(extends_val, config_dir, next_visited)
 
-        # Own baseUrl.
-        own_base_url_str: str | None = compiler_options.get("baseUrl")
-        if own_base_url_str is not None:
-            effective_base_url: Path | None = (config_dir / own_base_url_str).resolve()
-        elif parent is not None:
-            effective_base_url = parent.base_url
-        else:
-            effective_base_url = None
-
-        # Own paths (child completely overrides parent per TS spec).
-        own_paths = compiler_options.get("paths")
-        if own_paths is not None and isinstance(own_paths, dict):
-            path_entries = self._build_path_entries(own_paths, effective_base_url, config_dir)
-        elif parent is not None and parent.path_entries:
-            path_entries = parent.path_entries
-        else:
-            path_entries = []
-
-        return ResolvedConfig(
+        effective_base_url, path_entries = self._effective_compiler_options(
+            data, config_dir, parent
+        )
+        resolved = ResolvedConfig(
             config_path=config_path,
             base_url=effective_base_url,
             path_entries=path_entries,
         )
+        blocked = parent_blocked - {config_path}
+        if not blocked:
+            self._resolved_configs[config_path] = resolved
+        return resolved, blocked
+
+    def _effective_compiler_options(
+        self,
+        data: dict[str, Any],
+        config_dir: Path,
+        parent: ResolvedConfig | None,
+    ) -> tuple[Path | None, list[tuple[str, list[str]]]]:
+        """Compute ``baseUrl`` and ``paths`` after inheriting from *parent*."""
+        compiler_options = data.get("compilerOptions", {})
+        if not isinstance(compiler_options, dict):
+            compiler_options = {}
+
+        own_base_url_str: str | None = compiler_options.get("baseUrl")
+        if own_base_url_str is not None:
+            effective_base_url: Path | None = (config_dir / own_base_url_str).resolve()
+        else:
+            effective_base_url = parent.base_url if parent is not None else None
+
+        own_paths = compiler_options.get("paths")
+        if isinstance(own_paths, dict):
+            path_entries = self._build_path_entries(own_paths, effective_base_url, config_dir)
+        elif parent is not None:
+            path_entries = parent.path_entries
+        else:
+            path_entries = []
+
+        return effective_base_url, path_entries
 
     def _resolve_extends(
         self,
         extends_val: str,
         config_dir: Path,
         visited: frozenset[Path],
-    ) -> ResolvedConfig | None:
+    ) -> tuple[ResolvedConfig | None, frozenset[Path]]:
         """Resolve an ``extends`` value to a :class:`ResolvedConfig`.
 
         Handles relative paths, bare node_modules specifiers, and
@@ -543,9 +719,10 @@ class TsconfigResolver:
             candidate = (config_dir / extends_val).resolve()
             if not candidate.suffix:
                 candidate = candidate.with_suffix(".json")
+            self.read_paths.add(candidate)
             if candidate.exists():
-                return self._load_and_resolve(candidate, visited)
-            return None
+                return self._load_and_resolve_with_cycles(candidate, visited)
+            return None, frozenset()
 
         # Bare package / scoped package: look in node_modules.
         for search_dir in (config_dir, self._repo_path):
@@ -575,14 +752,14 @@ class TsconfigResolver:
                     candidate = candidate.with_suffix(".json")
             candidate = candidate.resolve()
             if candidate.exists():
-                return self._load_and_resolve(candidate, visited)
+                return self._load_and_resolve_with_cycles(candidate, visited)
 
         log.debug(
             "tsconfig_extends_not_found",
             extends=extends_val,
             from_dir=str(config_dir),
         )
-        return None
+        return None, frozenset()
 
     # ------------------------------------------------------------------
     # Path entry building
@@ -808,7 +985,9 @@ class TsconfigResolver:
     def _read_config(self, config_path: Path) -> dict[str, Any] | None:
         """:meth:`_parse_json_lenient`, noting *config_path* in :attr:`read_paths`."""
         self.read_paths.add(config_path)
-        return self._parse_json_lenient(config_path)
+        if config_path not in self._parsed_configs:
+            self._parsed_configs[config_path] = self._parse_json_lenient(config_path)
+        return self._parsed_configs[config_path]
 
     @staticmethod
     def _parse_json_lenient(config_path: Path) -> dict[str, Any] | None:
@@ -830,6 +1009,17 @@ class TsconfigResolver:
 # Below Windows' MAX_PATH (260) with room to spare: a longer path can come back
 # from ``resolve()`` with a ``\\?\`` prefix, so let the OS answer it.
 _MAX_IN_MEMORY_PATH = 240
+
+
+#: Packages whose framework declares ``@/`` itself (Nuxt's source dir, SvelteKit's ``kit.alias``).
+_FRAMEWORK_CONFIG_PREFIXES = ("nuxt.config.", "svelte.config.")
+
+
+def _plain_subpath(path: str) -> bool:
+    """Is *path* a plain relative path, with no empty, ``.`` or ``..`` part and no drive or backslash?"""
+    return "\\" not in path and ":" not in path and all(
+        part not in ("", ".", "..") for part in path.split("/")
+    )
 
 
 def _needs_os_resolve(name: str, real_dir: Path) -> bool:

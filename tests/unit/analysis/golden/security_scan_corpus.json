@@ -85,7 +85,7 @@
       "findings": [
         {
           "kind": "exec_call",
-          "severity": "high",
+          "severity": "low",
           "snippet": "require(\"child_process\").execSync(\"ls\");",
           "line": 1
         }
@@ -253,7 +253,7 @@
         {
           "kind": "azure_devops_pat",
           "severity": "high",
-          "snippet": "auth = (\"\", \"0123****\")",
+          "snippet": "auth = (\"\", \"Iqxf****\")",
           "line": 1
         }
       ]

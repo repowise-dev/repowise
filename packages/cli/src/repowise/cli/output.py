@@ -26,7 +26,7 @@ import contextlib
 import json
 import os
 from collections.abc import Iterator
-from typing import IO, Any
+from typing import IO, Any, NoReturn
 
 import click
 
@@ -236,10 +236,43 @@ def emit_json(payload: Any) -> None:
     click.echo(json.dumps(payload, indent=2, default=str))
 
 
+#: Formats that write a document to stdout, so an error has to be one too.
+#: ``csv`` is left out: its header row is already on stdout by the time a
+#: command can fail, so a JSON object after it would parse as neither.
+_DOCUMENT_FORMATS = ("json", "jsonl", "in-toto")
+
+
+def emit_error(message: str, fmt: str, reason: str) -> NoReturn:
+    """Report *message* in the caller's format and exit 1 with *reason*.
+
+    A script reading ``--format json`` gets ``{"error": ...}`` on stdout,
+    the same shape the missing-index case already used, instead of a
+    sentence it cannot parse. The table spelling is unchanged.
+    """
+    if fmt in _DOCUMENT_FORMATS:
+        emit_json({"error": message})
+    else:
+        from rich.markup import escape
+
+        from repowise.cli.helpers import console
+
+        console.print(escape(message))
+    from repowise.cli.errors import failed_exit
+
+    raise failed_exit(reason)
+
+
+def emit_no_index(fmt: str = "table") -> NoReturn:
+    """Report that there is no index to read, in the caller's format."""
+    emit_error("No index found. Run `repowise init` first.", fmt, "no_index")
+
+
 __all__ = [
     "LINE_OUTPUT_WIDTH",
     "NON_TTY_WIDTH",
+    "emit_error",
     "emit_json",
+    "emit_no_index",
     "format_option",
     "full_option",
     "json_option",
@@ -268,4 +301,7 @@ def emit_refusal(code: str, message: str, fmt: str, **extra: Any) -> None:
         notices.print(f"[red]{escape(message)}[/red]")
         if extra.get("remedy"):
             notices.print(f"[dim]{escape(str(extra['remedy']))}[/dim]")
-    raise click.exceptions.Exit(1)
+    from repowise.cli.errors import with_reason
+
+    # *code* is the document's fixed ``error`` slug, so it doubles as the reason.
+    raise with_reason(click.exceptions.Exit(1), code)

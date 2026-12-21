@@ -86,7 +86,9 @@ from .grammars import (
     _compile_query,
     _get_language,
     _load_compiled_query,
+    _maybe_recover_jsx_ampersands,
     _parse_tree,
+    _recover_jsx_ampersands,
     _recover_kotlin_annotated_declarations,
     _recover_kotlin_misparsed_spans,
     failed_query_languages,
@@ -101,6 +103,7 @@ from .references import (
     _REFERENCE_LANGUAGES,
     _bare_reference_names,
     _extract_references,
+    _extract_type_mentions,
     _extract_type_refs,
 )
 from .symbol_rules import (
@@ -259,8 +262,13 @@ class ASTParser:
             )
             if recovered_annotations or root is not parsed_root:
                 parse_errors = _collect_error_nodes(root)
+        root, parse_errors, source = _maybe_recover_jsx_ampersands(
+            grammar_tag, language, root, parse_errors, source
+        )
 
         src = source.decode("utf-8", errors="replace")
+        if grammar_tag == "tsx" and lang == "javascript":
+            config = LANGUAGE_CONFIGS.get("typescript", config)
 
         # Execute the compiled query ONCE per file; every pass below reads
         # the same capture dicts.
@@ -308,13 +316,13 @@ class ASTParser:
             parse_errors=parse_errors,
             content_hash=content_hash,
             type_refs=_extract_type_refs(matches, src, lang),
+            type_mentions=_extract_type_mentions(matches, src, lang),
             local_refs=local_refs,
             registrars=registrars,
             references=references,
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
-            schema_refs=(
-                apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []
-            ),
+            schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
+            grammar_tag=grammar_tag,
         )
 
 

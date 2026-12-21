@@ -288,6 +288,10 @@ class LanguageRegistry:
         """Return the union of all generated-file suffixes."""
         return frozenset(sf for s in self._specs.values() for sf in s.generated_suffixes)
 
+    def lock_filenames(self) -> frozenset[str]:
+        """Every language's lockfile names (``Cargo.lock``, ``go.sum``), lowercased."""
+        return frozenset(f.lower() for s in self._specs.values() for f in s.lock_files)
+
     def extensions_for(self, tags: Iterable[str]) -> frozenset[str]:
         """Return extensions for a specific set of language tags."""
         tag_set = set(tags)
@@ -354,10 +358,6 @@ class LanguageRegistry:
     def test_fixture_stems(self) -> frozenset[str]:
         """Union of test-fixture filename stems (conftest, spec_helper, …)."""
         return frozenset(p for s in self._specs.values() for p in s.test_fixture_stems)
-
-    def suite_anchor_stems(self) -> frozenset[str]:
-        """Union of test-suite anchor stems for the tour's closing stop."""
-        return frozenset(p for s in self._specs.values() for p in s.suite_anchor_stems)
 
     def descriptor_filenames(self) -> frozenset[str]:
         """Union of declaration-descriptor filenames (module-info.java, …)."""

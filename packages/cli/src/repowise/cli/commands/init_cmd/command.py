@@ -19,7 +19,13 @@ import click
 from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli.errors import reasoned_error
 from repowise.cli.exit_codes import EXIT_CODES_HELP
-from repowise.cli.helpers import console, get_head_commit, get_repowise_dir, resolve_repo_path
+from repowise.cli.helpers import (
+    console,
+    get_head_commit,
+    get_repowise_dir,
+    resolve_repo_path,
+    run_async,
+)
 from repowise.cli.ui import WARN
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
 from repowise.core.cache_seal import sweep_orphan_temps
@@ -28,6 +34,7 @@ from repowise.core.generation.languages import SUPPORTED_LANGUAGES
 from repowise.core.generation.styles import list_styles, resolve_style
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.update_lock import (
+    describe_stuck_lock,
     init_in_progress,
     release_update_lock,
     try_acquire_update_lock,
@@ -158,9 +165,12 @@ def _check_folder_coverage(
     "--embedder",
     "embedder_name",
     default=None,
-    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock"]),
+    type=click.Choice(
+        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "litellm", "mock"]
+    ),
     help=(
-        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | mock "
+        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | "
+        "litellm | mock "
         "(default: auto-detect)."
     ),
 )
@@ -316,8 +326,9 @@ def _check_folder_coverage(
         "(`hooks.search_digest`); re-reading an unchanged, unedited file comes "
         "back as a pointer to the earlier read (`hooks.read_reread`). One "
         "consent, and this flag decides all four without a prompt. Default: "
-        "on. Interactive runs ask; --yes and non-interactive runs install it "
-        "and print how to turn it off. A repo that opted out stays off, and "
+        "on. Interactive runs ask; --yes installs it and prints how to turn it "
+        "off; a run with no terminal installs nothing user-level unless this "
+        "flag or --yes is passed. A repo that opted out stays off, and "
         "--no-editor-setup installs nothing. In workspace mode the verdict "
         "applies to every selected repo."
     ),
@@ -350,7 +361,8 @@ def _check_folder_coverage(
         ".repowise/ is touched, and 'repowise agents print-config <agent>' prints the config "
         "to connect a client by hand. REPOWISE_SKIP_EDITOR_SETUP=1 does the "
         "same thing for CI and sandboxes, and wins: with it set, --editor-setup "
-        "does not turn setup back on."
+        "does not turn setup back on. A run with no terminal writes the "
+        "user-level half only with --yes."
     ),
 )
 @click.option(
@@ -518,8 +530,8 @@ def _check_folder_coverage(
         "and one short line per step anywhere else. 'json' writes one JSON event "
         "per line to stdout (stages, steps, warnings) and ends with a summary "
         "line: status, mode, restart_required, restart_hosts, spend, warnings, "
-        "files_written, next commands, long_running, first_prompt, mcp_tools "
-        "and connect. Human text goes "
+        "files_written, next commands, long_running, first_prompt, mcp_tools, "
+        "connect and onboarding. Human text goes "
         "to stderr."
     ),
 )
@@ -565,6 +577,9 @@ def _record_instruction_source(source: str | None) -> None:
 
 def _run_init(opts: InitOptions) -> None:
     """The whole init, one repo or a workspace; exits 2 when it finishes with gaps."""
+    from repowise.core.persistence.vector_store import reset_truncated_embed_count
+
+    reset_truncated_embed_count()
     start = time.monotonic()
     _record_instruction_source(opts.source)
     repo_path = resolve_repo_path(opts.path)
@@ -601,10 +616,16 @@ def _run_init(opts: InitOptions) -> None:
         # because `update` learns of it only in `_acquire_update_lock` — a run
         # that already holds the update lock keeps writing the same store. Taking
         # the update lock too is what makes the marker mean something.
-        if try_acquire_update_lock(repo_path, None) is not None:
-            raise click.ClickException(
-                "Another `repowise update` is already running on this repo. "
-                "Run `repowise init` again when it finishes."
+        owner = try_acquire_update_lock(repo_path, None)
+        if owner is not None:
+            # Retrying cannot help while the owner lives, so say who it is and,
+            # once it has held the lock too long, how to clear it.
+            stuck = describe_stuck_lock(owner)
+            raise reasoned_error(
+                f"Another `repowise update` (pid {owner.get('pid')}) is already running "
+                "on this repo. Run `repowise init` again when it finishes."
+                + (f" {stuck}" if stuck else ""),
+                reason="update_running",
             )
         try:
             if not opts.dry_run:
@@ -615,6 +636,14 @@ def _run_init(opts: InitOptions) -> None:
 
 
 def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
+
+    if not opts.dry_run:
+        try:
+            run_async(recover_pending_decision_vectors(repo_path))
+        except DecisionVectorRecoveryError as exc:
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
     run = _prepare_single_repo(opts, repo_path, start)
     if run is None:
         return
@@ -638,7 +667,12 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
         )
     # Each one is an analysis step the pipeline skipped on an error.
     if run.run_warnings:
+        from repowise.cli.platform import telemetry
+
+        from ._exit import warning_kinds
+
         run.gaps.append(f"{len(run.run_warnings):,} warning(s) while indexing (see above)")
+        telemetry.add_command_outcome(warning_kinds=warning_kinds(run.run_warnings))
     if get_head_commit(repo_path) is None:
         # Said, not a gap: the code index is complete, only history is missing.
         note = (

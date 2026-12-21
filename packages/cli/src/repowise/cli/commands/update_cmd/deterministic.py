@@ -123,7 +123,7 @@ def regenerate_deterministic_pages(
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
     full_scope: bool = False,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
     """Re-render the template pages for *regenerate_paths*. Never raises.
@@ -172,7 +172,8 @@ def regenerate_deterministic_page_ids(
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
     vector_store: Any = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
+    embed_during_generation: bool = True,
 ) -> list:
     """Render exact deterministic page ids from the complete repository view.
 
@@ -206,6 +207,7 @@ def regenerate_deterministic_page_ids(
         only_page_ids=page_ids,
         vector_store=vector_store,
         stats_out=stats_out,
+        embed_during_generation=embed_during_generation,
     )
     onboarding = {pid for pid in page_ids if pid.startswith("onboarding:")}
     if onboarding and len(degraded) == degraded_before:
@@ -253,7 +255,7 @@ def _render_pages(
     full_scope: bool = False,
     only_page_ids: set[str] | None = None,
     vector_store: Any = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
     """Render the changed files' pages from structure (free, no LLM).
@@ -358,6 +360,9 @@ def _render_pages(
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
+            error_type = getattr(generator, "embed_error_type", None)
+            if error_type and not stats_out.get("embed_error_type"):
+                stats_out["embed_error_type"] = error_type
         return pages
     except Exception as exc:
         degraded.append(f"{degrade_label}: {exc}")

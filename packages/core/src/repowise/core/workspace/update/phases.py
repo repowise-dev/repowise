@@ -119,7 +119,9 @@ def analysis_config_changed(ws_config: WorkspaceConfig, workspace_root: Path) ->
         stamp = _json.loads(_stamp_path(workspace_root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return True
-    return not isinstance(stamp, dict) or stamp.get("fingerprint") != ws_config.analysis_fingerprint()
+    return not isinstance(stamp, dict) or stamp.get(
+        "fingerprint"
+    ) != ws_config.analysis_fingerprint(workspace_root)
 
 
 def stamp_analysis_config(ws_config: WorkspaceConfig, workspace_root: Path) -> None:
@@ -131,7 +133,7 @@ def stamp_analysis_config(ws_config: WorkspaceConfig, workspace_root: Path) -> N
         (workspace_root / WORKSPACE_DATA_DIR).mkdir(parents=True, exist_ok=True)
         atomic_write_text(
             _stamp_path(workspace_root),
-            _json.dumps({"fingerprint": ws_config.analysis_fingerprint()}),
+            _json.dumps({"fingerprint": ws_config.analysis_fingerprint(workspace_root)}),
         )
     except OSError:
         _log.warning("Could not stamp the cross-repo analysis config", exc_info=True)

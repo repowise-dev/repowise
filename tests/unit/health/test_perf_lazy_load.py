@@ -65,6 +65,7 @@ def test_sa_query_filter_all(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -88,6 +89,7 @@ def test_sa_flask_query_filter_by(tmp_path: Path):
         tmp_path,
         """
         class Users:
+            __tablename__ = "userss"
             profile = relationship("Profile")
         """,
         """
@@ -105,6 +107,7 @@ def test_sa_select_via_scalars(tmp_path: Path):
         tmp_path,
         """
         class Build:
+            __tablename__ = "builds"
             repo = relationship("Repo")
         """,
         """
@@ -123,6 +126,7 @@ def test_sa_execute_scalars(tmp_path: Path):
         tmp_path,
         """
         class Build:
+            __tablename__ = "builds"
             repo = relationship("Repo")
         """,
         """
@@ -139,6 +143,7 @@ def test_sa_mapped_relationship(tmp_path: Path):
         tmp_path,
         """
         class Team:
+            __tablename__ = "teams"
             members: Mapped[list["Member"]] = relationship()
         """,
         """
@@ -161,7 +166,7 @@ def test_sa_declared_attr_on_mixin(tmp_path: Path):
                 return relationship("User")
 
         class Incident(OwnerMixin, Base):
-            pass
+            __tablename__ = "incidents"
         """,
         """
         def f(session):
@@ -178,10 +183,11 @@ def test_sa_backref(tmp_path: Path):
         tmp_path,
         """
         class Parent:
+            __tablename__ = "parents"
             children = relationship("Child", backref="parent")
 
         class Child:
-            pass
+            __tablename__ = "children"
         """,
         """
         def f(session):
@@ -198,6 +204,7 @@ def test_sa_lazy_dynamic(tmp_path: Path):
         tmp_path,
         """
         class Team:
+            __tablename__ = "teams"
             members = relationship("Member", lazy="dynamic")
         """,
         """
@@ -214,6 +221,7 @@ def test_sa_list_comprehension(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -230,6 +238,7 @@ def test_sa_enumerate(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -250,6 +259,7 @@ def test_sa_eager_lazy_mode_no_hit(tmp_path: Path, mode: str):
         tmp_path,
         f"""
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User", lazy="{mode}")
         """,
         """
@@ -266,6 +276,7 @@ def test_sa_options_joinedload_on_producer(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -282,6 +293,7 @@ def test_sa_options_selectinload_on_refinement(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -300,6 +312,7 @@ def test_sa_options_on_statement_behind_scalars(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -321,6 +334,7 @@ def test_sa_column_named_like_relationship_elsewhere(tmp_path: Path):
             pass
 
         class Event:
+            __tablename__ = "events"
             owner = relationship("User")
         """,
         """
@@ -337,6 +351,7 @@ def test_sa_with_entities_no_hit(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -353,6 +368,7 @@ def test_sa_rows_as_parameter_no_hit(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -369,6 +385,7 @@ def test_sa_async_def_no_hit(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -385,6 +402,7 @@ def test_sa_constant_loop_no_hit(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -402,6 +420,7 @@ def test_sa_write_target_no_hit(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
         """,
         """
@@ -413,16 +432,19 @@ def test_sa_write_target_no_hit(tmp_path: Path):
     assert hits == []
 
 
-def test_model_index_name_collision_intersection(tmp_path: Path):
-    """Two different ``Incident`` classes across files keep only the attrs both
-    define with the same ``lazy`` value."""
+@pytest.mark.parametrize(("source", "found"), [("a", ["team"]), ("b", [])])
+def test_two_classes_of_one_name_keep_their_own_relationships(
+    tmp_path: Path, source: str, found: list[str]
+):
+    """Two ``Incident`` classes in two files: the loop's import says which one
+    it reads, and that class's relationships decide."""
     _require_python()
     a = _write(
         tmp_path,
         "a.py",
         """
         class Incident:
-            owner = relationship("User")
+            __tablename__ = "incidents"
             team = relationship("Team")
         """,
     )
@@ -431,12 +453,120 @@ def test_model_index_name_collision_intersection(tmp_path: Path):
         "b.py",
         """
         class Incident:
-            owner = relationship("User")
+            __tablename__ = "old_incidents"
             team = relationship("Team", lazy="joined")
         """,
     )
-    index = build_model_index([a, b], lambda p: Path(p).read_bytes())
-    assert set(index.relations["Incident"]) == {"owner"}
+    loop = _write(
+        tmp_path,
+        "loop.py",
+        f"""
+        from {source} import Incident
+
+        def f(session):
+            for i in session.query(Incident).all():
+                print(i.team.name)
+        """,
+    )
+    fcx = FileComplexity(functions=[], classes=[])
+    collect_lazy_loads([(loop, fcx)], [a, b, loop])
+    hits = [h for h in fcx.perf_hits if h.kind == _KIND]
+    assert [h.path[0].split(".")[1] for h in hits] == found
+
+
+def test_two_classes_of_one_name_and_no_import_say_nothing(tmp_path: Path):
+    _require_python()
+    for name in ("a.py", "b.py"):
+        _write(
+            tmp_path,
+            name,
+            """
+            class Incident:
+                __tablename__ = "incidents"
+                team = relationship("Team")
+            """,
+        )
+    loop = _write(
+        tmp_path,
+        "loop.py",
+        """
+        def f(session):
+            for i in session.query(Incident).all():
+                print(i.team.name)
+        """,
+    )
+    files = [_ParsedFile(_FileInfo(n, str(tmp_path / n), "python")) for n in ("a.py", "b.py")]
+    fcx = FileComplexity(functions=[], classes=[])
+    collect_lazy_loads([(loop, fcx)], [*files, loop])
+    assert [h for h in fcx.perf_hits if h.kind == _KIND] == []
+
+
+def test_a_mapped_base_lends_its_relationships(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        class Incident(Base):
+            __tablename__ = "incidents"
+            owner = relationship("User")
+
+        class Outage(Incident):
+            __tablename__ = "outages"
+        """,
+        """
+        def f(session):
+            for o in session.query(Outage).all():
+                print(o.owner.name)
+        """,
+    )
+    assert [h.path[0] for h in hits] == ["Outage.owner"]
+
+
+def test_a_class_without_a_table_is_not_a_model(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        class Incident:
+            owner = relationship("User")
+        """,
+        """
+        def f(session):
+            for i in session.query(Incident).all():
+                print(i.owner.name)
+        """,
+    )
+    assert hits == []
+
+
+def test_an_unsure_backref_is_not_typed(tmp_path: Path):
+    """``backref`` onto a name two classes carry, which the declaring module
+    does not import: the backref may be on either, so neither reports it."""
+    _require_python()
+    for name in ("a.py", "b.py"):
+        _write(tmp_path, name, 'class Child:\n    __tablename__ = "children"\n')
+    parent = _write(
+        tmp_path,
+        "parent.py",
+        """
+        class Parent:
+            __tablename__ = "parents"
+            children = relationship("Child", backref="parent")
+        """,
+    )
+    loop = _write(
+        tmp_path,
+        "loop.py",
+        """
+        from a import Child
+
+        def f(session):
+            for c in session.query(Child).all():
+                print(c.parent.name)
+        """,
+    )
+    files = [_ParsedFile(_FileInfo(n, str(tmp_path / n), "python")) for n in ("a.py", "b.py")]
+    fcx = FileComplexity(functions=[], classes=[])
+    collect_lazy_loads([(loop, fcx)], [*files, parent, loop])
+    assert [h for h in fcx.perf_hits if h.kind == _KIND] == []
 
 
 # -- Django positives ---------------------------------------------------------
@@ -660,6 +790,7 @@ def test_one_hit_per_loop_with_two_lazy_accesses(tmp_path: Path):
         tmp_path,
         """
         class Incident:
+            __tablename__ = "incidents"
             owner = relationship("User")
             team = relationship("Team")
         """,
@@ -681,8 +812,10 @@ def test_model_index_only_built_from_prefiltered_files(tmp_path: Path):
         tmp_path,
         "with_orm.py",
         """
-        class Incident:
-            owner = relationship("User")
+        from django.db import models
+
+        class Incident(models.Model):
+            owner = models.ForeignKey("User", on_delete=models.CASCADE)
         """,
     )
     without_orm = _write(
@@ -729,6 +862,7 @@ def test_sa_option_from_a_helper_hides_the_load(tmp_path: Path):
         tmp_path,
         """
         class Order:
+            __tablename__ = "orders"
             items = relationship("Item")
         """,
         """
@@ -794,9 +928,13 @@ def test_django_eager_custom_manager_is_not_typed(tmp_path: Path):
     assert [h.path[0] for h in hits] == ["Invoice.customer"]
 
 
-def test_model_index_collision_across_orms_drops_the_attr(tmp_path: Path):
+def test_model_index_keeps_one_name_in_two_orms_apart(tmp_path: Path):
     _require_python()
-    a = _write(tmp_path, "a.py", 'class Item:\n    variants = relationship("Variant")\n')
+    a = _write(
+        tmp_path,
+        "a.py",
+        'class Item:\n    __tablename__ = "items"\n    variants = relationship("Variant")\n',
+    )
     b = _write(
         tmp_path,
         "b.py",
@@ -804,7 +942,8 @@ def test_model_index_collision_across_orms_drops_the_attr(tmp_path: Path):
         '    variants = models.ManyToManyField("Variant")\n',
     )
     index = build_model_index([a, b], lambda p: Path(p).read_bytes())
-    assert index.relations["Item"] == {}
+    assert {r.orm for r in index.relations["Item"].values()} == {"django"}
+    assert {r.orm for r in index.sqlalchemy_relations("a.py::Item").values()} == {"sqlalchemy"}
 
 
 def test_loop_target_rebound_by_inner_for_no_hit(tmp_path: Path):
@@ -812,6 +951,7 @@ def test_loop_target_rebound_by_inner_for_no_hit(tmp_path: Path):
         tmp_path,
         """
         class Order:
+            __tablename__ = "orders"
             items = relationship("Item")
             parts = relationship("Part")
         """,
@@ -1063,3 +1203,31 @@ def test_django_foreign_key_read_on_iterator_rows_still_hits(tmp_path: Path):
         """,
     )
     assert len(hits) == 1
+
+
+def test_sa_model_imported_under_another_name_no_hit(tmp_path: Path):
+    """``selectinload(Incident.owner)`` would not run where only ``Ticket`` is bound."""
+    _require_python()
+    models = _write(
+        tmp_path,
+        "models.py",
+        """
+        class Incident:
+            __tablename__ = "incidents"
+            owner = relationship("User")
+        """,
+    )
+    loop = _write(
+        tmp_path,
+        "loop.py",
+        """
+        from models import Incident as Ticket
+
+        def f(session):
+            for t in session.query(Ticket).all():
+                print(t.owner.name)
+        """,
+    )
+    fcx = FileComplexity(functions=[], classes=[])
+    collect_lazy_loads([(loop, fcx)], [models, loop])
+    assert [h for h in fcx.perf_hits if h.kind == _KIND] == []

@@ -10,6 +10,7 @@ Built-in embedders:
     openrouter  -> OpenRouterEmbedder  (google/gemini-embedding-001 default)
     edenai      -> EdenAIEmbedder      (openai/text-embedding-3-small via Eden AI's EU gateway)
     fastembed   -> FastEmbedEmbedder   (BAAI/bge-small-en-v1.5, in-process ONNX, no key; extra local-embed)
+    litellm     -> LiteLLMEmbedder     (Bedrock, Azure OpenAI, Vertex or a gateway; model required; extra litellm)
     mock        -> KeylessEmbedder     (keyless runs and tests; no semantic signal)
 
 Custom embedder registration:
@@ -26,6 +27,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+from repowise.core.platform.offline import apply_offline_env
 from repowise.core.providers.embedding.base import Embedder
 
 _BUILTIN_EMBEDDERS: dict[str, tuple[str, str]] = {
@@ -35,6 +37,7 @@ _BUILTIN_EMBEDDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("repowise.core.providers.embedding.openrouter", "OpenRouterEmbedder"),
     "edenai": ("repowise.core.providers.embedding.edenai", "EdenAIEmbedder"),
     "fastembed": ("repowise.core.providers.embedding.fastembed", "FastEmbedEmbedder"),
+    "litellm": ("repowise.core.providers.embedding.litellm", "LiteLLMEmbedder"),
     "mock": ("repowise.core.providers.embedding.base", "KeylessEmbedder"),
 }
 
@@ -110,10 +113,10 @@ _MISSING_PACKAGE = {
     "ollama": "httpx",
     "openrouter": "openai",  # openrouter uses the openai package
     "edenai": "openai",  # edenai uses the openai package
-    # The extra stops at Python 3.12: graph-extra pins numpy below 2, which
-    # fastembed cannot use on 3.13+, and one lock holds both extras. There
-    # fastembed installs on its own.
+    # The extra stops at Python 3.12 (see local-embed in pyproject.toml).
+    # There fastembed installs on its own.
     "fastembed": "repowise[local-embed]" if sys.version_info < (3, 13) else "fastembed",
+    "litellm": "repowise[litellm]",
 }
 
 
@@ -123,6 +126,8 @@ def import_builtin_embedder(name: str) -> Any:
     Shared by :func:`get_embedder` and ``repowise doctor``, so both print the
     same install line.
     """
+    # Before the import: fastembed's HuggingFace hub reads HF_HUB_OFFLINE once, at import.
+    apply_offline_env()
     try:
         return importlib.import_module(_BUILTIN_EMBEDDERS[name][0])
     except ImportError as exc:

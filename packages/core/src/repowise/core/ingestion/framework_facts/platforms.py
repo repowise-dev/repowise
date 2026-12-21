@@ -13,3 +13,6 @@ ANDROID = FrameworkFacts(name="Android", anchor="framework:android")
 
 #: The Lightning runtime that places the LWC bundles a ``.js-meta.xml`` exposes.
 LWC = FrameworkFacts(name="Lightning Web Components", anchor="framework:lwc")
+
+#: The HarmonyOS stage runtime that starts abilities and pages declared in ``module.json5``.
+HARMONYOS = FrameworkFacts(name="HarmonyOS", anchor="framework:harmonyos")

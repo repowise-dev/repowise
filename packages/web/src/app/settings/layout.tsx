@@ -1,22 +1,19 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { getTranslations } from "next-intl/server";
+import { SettingsBreadcrumb } from "@/components/settings/settings-breadcrumb";
 import { SettingsFrame } from "@/components/settings/settings-frame";
 import { GLOBAL_SETTINGS_BASE, GLOBAL_SETTINGS_GROUPS } from "@/components/settings/settings-groups";
 
 export const metadata: Metadata = { title: "Settings" };
 
-/** Global settings: one group per sub-page, everything autosaves. */
-export default async function SettingsLayout({ children }: { children: ReactNode }) {
-  const t = await getTranslations("views.globalSettings");
+/** Global settings: one group per sub-page, each saying in its own lede how it saves. */
+export default function SettingsLayout({ children }: { children: ReactNode }) {
   return (
-    <SettingsFrame
-      title={t("title")}
-      description={t("description")}
-      base={GLOBAL_SETTINGS_BASE}
-      groups={GLOBAL_SETTINGS_GROUPS}
-    >
-      {children}
-    </SettingsFrame>
+    <>
+      <SettingsBreadcrumb />
+      <SettingsFrame base={GLOBAL_SETTINGS_BASE} groups={GLOBAL_SETTINGS_GROUPS}>
+        {children}
+      </SettingsFrame>
+    </>
   );
 }

@@ -17,9 +17,12 @@ from repowise.core.analysis.dead_code.serving import (
     build_summary,
     build_tiers,
     compute_impact,
+    coverage_line,
     dead_code_finding_id,
     excluded_kinds,
+    judged_split,
     merge_summary_counts,
+    not_judged_text,
     rollup_by_directory,
     rollup_by_owner,
     serialize_finding,
@@ -27,13 +30,17 @@ from repowise.core.analysis.dead_code.serving import (
     split_production,
     summary_counts,
 )
-from repowise.core.analysis.finding_registry import excluded_types, served_previews
+from repowise.core.analysis.finding_registry import excluded_types, is_shown, served_previews
+from repowise.core.components.store import dead_code_failed
 from repowise.core.persistence.crud import get_dead_code_findings
-from repowise.core.persistence.crud.analysis.dead_code import finding_origins
+from repowise.core.persistence.crud.analysis.dead_code import (
+    finding_origins,
+    production_languages,
+)
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server._basis import call_resolution_bases
+from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, merge_findings
 from repowise.server.mcp_server._helpers import (
@@ -61,9 +68,10 @@ async def _get_dead_code_all_repos(
 
     async def _one_repo(
         ctx: Any,
-    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int]]:
+    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool, dict[str, int]]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
+            failed = await dead_code_failed(session, repository.id)
             repo_findings = filter_rows_by_attr(
                 await get_dead_code_findings(session, repository.id, include_withheld=True),
                 "file_path",
@@ -72,13 +80,14 @@ async def _get_dead_code_all_repos(
             repo_findings, withheld = filters.split_withheld(repo_findings)
             repo_findings, gated = filters.split_gated(repo_findings)
             origins = await finding_origins(session, repository.id, repo_findings)
+            not_judged = judged_split(await production_languages(session, repository.id))[1]
         served, outside = split_production(
             serve_findings(repo_findings, **_cross_repo_cut(ctx.alias)), origins
         )
         serialized = [
             serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
         ]
-        return serialized, summary_counts(served), withheld, gated, outside
+        return serialized, summary_counts(served), withheld, gated, outside, failed, not_judged
 
     fed = Federation()
     answered = await fed.run(_one_repo)
@@ -86,13 +95,16 @@ async def _get_dead_code_all_repos(
     merged_withheld: dict[str, dict] = {}
     merged_gated: dict[str, dict] = {}
     merged_outside: dict[str, int] = {}
-    for _, (_, _, withheld, gated, outside) in answered:
+    merged_not_judged: dict[str, int] = {}
+    for _, (_, _, withheld, gated, outside, _, not_judged) in answered:
         for into, held in ((merged_withheld, withheld), (merged_gated, gated)):
             for name, entry in held.items():
                 merged = into.setdefault(name, {**entry, "count": 0})
                 merged["count"] += entry["count"]
         for origin, count in outside.items():
             merged_outside[origin] = merged_outside.get(origin, 0) + count
+        for language, files in not_judged.items():
+            merged_not_judged[language] = merged_not_judged.get(language, 0) + files
 
     summary = build_summary(
         merge_summary_counts([part[1] for _, part in answered]),
@@ -102,11 +114,14 @@ async def _get_dead_code_all_repos(
         merged_gated,
         merged_outside,
     )
+    if merged_not_judged:
+        summary["not_judged"] = merged_not_judged
     tiers = build_tiers(merged_findings, limit, tier)
     _drop_empty_tier_descriptions(tiers)
 
+    unfinished = [ctx.alias for ctx, part in answered if part[5]]
     result_ws: dict[str, Any] = {
-        "headline": _headline(summary, tiers),
+        "headline": _headline(summary, tiers, unfinished=unfinished),
         "workspace": True,
         "summary": summary,
         "tiers": tiers,
@@ -180,7 +195,8 @@ async def get_dead_code(
     """Unused exports, unreachable files, zombie packages — tiered by confidence.
 
     For a cleanup sweep, not a targeted fix. Production code only; the
-    summary counts the rest by origin.
+    summary counts the rest by origin. Unbound call sites are not counted;
+    summary.call_resolution_basis names only languages with 10%+ guessed edges.
 
     Args:
         kind: unreachable_file | unused_export | unused_internal | zombie_package.
@@ -280,6 +296,7 @@ async def get_dead_code(
     collector = OmissionCollector("get_dead_code", repo_root=ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
+        failed = await dead_code_failed(session, repository.id)
 
         # Fetch all open findings for summary computation. Withheld kinds are
         # read too, so the summary can count what it leaves out.
@@ -299,6 +316,7 @@ async def get_dead_code(
             session, repository.id, cache_key=index_state_key(repository)
         )
         origins = await finding_origins(session, repository.id, all_findings)
+        languages = await production_languages(session, repository.id)
 
     served, outside = split_production(
         serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
@@ -316,6 +334,9 @@ async def get_dead_code(
     tiers = build_tiers(serialized, limit, tier, on_overflow=_keep_overflow)
     counts = summary_counts(served)
     summary = build_summary(counts, len(serialized), filters, withheld, gated, outside)
+    _judged, not_judged = judged_split(languages)
+    if not_judged:
+        summary["not_judged"] = not_judged
 
     result: dict[str, Any] = {"summary": summary, "tiers": tiers}
     if group_by == "directory":
@@ -330,7 +351,16 @@ async def get_dead_code(
     # reachability finding is only as strong as the edges that reached.
     _attach_resolution_basis(summary, resolution_basis)
     _drop_empty_tier_descriptions(tiers)
-    result = {"headline": _headline(summary, tiers), **result}
+    result = {"headline": _headline(summary, tiers, unfinished=failed), **result}
+    # A list that holds every match can read as exhaustive; say what no pass judged.
+    if _shows_every_match(tiers) and (
+        line := coverage_line(
+            languages,
+            private_listed=_private_shown(include_internals, filters),
+            private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
+        )
+    ):
+        result = {"headline": result["headline"], "coverage": line, **result}
 
     result["_meta"] = _build_meta(repository=repository)
     _attach_preview(result)
@@ -402,9 +432,37 @@ async def _knows_directory(
     return row.first() is not None
 
 
-def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
+def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
+    """Whether a call with *include_internals* lists ``unused_internal``: the
+    registry withholds a hidden type even when asked for it."""
+    return include_internals and is_shown(
+        "unused_internal",
+        requested=["unused_internal"],
+        include_provisional=filters.include_unverified,
+    )
+
+
+def _shows_every_match(tiers: dict[str, Any]) -> bool:
+    """Whether the tiers list every finding that matched, none cut by the limit."""
+    return all(len(t["findings"]) == t["count"] for t in tiers.values())
+
+
+#: Said when the last index run did not finish the pass: its zero is not a
+#: clean result, and any rows are an earlier run's.
+UNFINISHED = (
+    "Dead-code analysis did not finish on the last index run{where}, so this is not a "
+    "clean result. Run `repowise init` to rerun it."
+)
+
+
+def _headline(
+    summary: dict[str, Any], tiers: dict[str, Any], *, unfinished: bool | list[str] = False
+) -> str:
     """One line on what the call shows and what it left out, so an empty list
-    beside withheld findings never reads as "no dead code"."""
+    beside withheld findings never reads as "no dead code".
+
+    *unfinished* is True, or the workspace repos, when the last index run did
+    not finish the pass."""
     shown = sum(len(t["findings"]) for t in tiers.values())
     matching = sum(t["count"] for t in tiers.values())
     line = f"{shown} shown" + (f" of {matching} matching" if matching > shown else "")
@@ -414,16 +472,46 @@ def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
     if outside := sum((summary.get("outside_production") or {}).values()):
         line += f", {outside} outside production code (see summary.outside_production)"
-    return line + "."
+    if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
+        line += f"; not judged for {not_judged}"
+    return line + "." + _unfinished_note(unfinished)
+
+
+def _unfinished_note(unfinished: bool | list[str]) -> str:
+    if not unfinished:
+        return ""
+    where = f" for {', '.join(unfinished)}" if isinstance(unfinished, list) else ""
+    return " " + UNFINISHED.format(where=where)
+
+
+#: A language whose call edges are at least this share guesses is listed in
+#: ``summary.call_resolution_basis``. Measured over the per-language call
+#: graphs of 40 local indexes: Python, Go, TypeScript and PHP sit at 0 to 0.09,
+#: while the graphs where name matches carry real weight (C++ 0.11 to 0.49,
+#: Java 0.24, some JavaScript 0.20 to 0.81, C# 0.60) all start at 0.1.
+#: Compared on the share as reported, to two decimals.
+MATERIAL_GUESSED_SHARE = 0.1
 
 
 def _attach_resolution_basis(summary: dict[str, Any], bases: list[dict[str, Any]]) -> None:
-    """Per-language call-graph basis, with a note every language shares said once."""
-    notes = {entry.get("note") for entry in bases}
-    if len(notes) == 1 and None not in notes:
-        summary["call_resolution_note"] = notes.pop()
-        bases = [{k: v for k, v in entry.items() if k != "note"} for entry in bases]
-    summary["call_resolution_basis"] = bases
+    """Per-language call-graph basis, for the languages it should warn about.
+
+    A finding rests on resolved edges only, and unbound call sites are never
+    counted; the tool description says so once instead of every reply. A
+    language with a material guessed share is still listed, so an agent is
+    warned where a finding is weak.
+    """
+    material = [
+        {
+            k: v
+            for k, v in entry.items()
+            if k != "unresolved_call_sites" and (k, v) != ("note", RESOLVED_NOTE)
+        }
+        for entry in bases
+        if entry.get("guessed_share") is None or entry["guessed_share"] >= MATERIAL_GUESSED_SHARE
+    ]
+    if material:
+        summary["call_resolution_basis"] = material
 
 
 def _drop_empty_tier_descriptions(tiers: dict[str, Any]) -> None:

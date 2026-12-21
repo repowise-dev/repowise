@@ -180,11 +180,13 @@ def _estimate_tokens(text: str) -> int:
 def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
     import subprocess
 
+    from repowise.core.git_timeout import run_git_bounded
+
     try:
-        out = subprocess.run(
-            ["git", *args],
+        # A status past the timeout is stopped, never killed holding the index lock.
+        out = run_git_bounded(
+            ["git", "--no-optional-locks", *args],
             cwd=str(repo_path),
-            capture_output=True,
             text=True,
             timeout=5,
             stdin=subprocess.DEVNULL,
@@ -746,7 +748,7 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
     node = "RTRIM(REPLACE(l.node_id, char(92), '/'), '/')"
     with contextlib.suppress(sqlite3.Error):
         for row in conn.execute(
-            "SELECT d.id, d.title, d.decision, d.rationale "
+            f"SELECT d.id, d.title, d.decision, d.rationale, {_currency_inputs(conn)} "
             "FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
             f"WHERE l.link_type = 'file' AND ({node} = ?1 "
             f"OR substr(?1, 1, length({node}) + 1) = {node} || '/') "
@@ -757,13 +759,73 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
         ):
             if row[0] not in seen:
                 seen.add(row[0])
-                out.append(_governing_row(row))
+                decision = _governing_row(row)
+                if decision is not None:
+                    out.append(decision)
     return out
 
 
-def _governing_row(row: tuple) -> dict:
-    """One ``_governing_decisions`` row."""
-    return {"id": row[0], "title": row[1], "decision": row[2], "rationale": row[3]}
+def _currency_inputs(conn: sqlite3.Connection) -> str:
+    """The columns :func:`effective_currency` reads, as a ``SELECT`` fragment over ``d``.
+
+    The stored currency is the latest acceptance row that is not a pin mark,
+    the row ``authority.decision_currencies`` reads. Spelled in SQL because
+    this path opens the store with stdlib sqlite3 and cannot load the ORM that
+    function runs on; the marks come from the same ``MARK_ACTIONS``. Each
+    column is probed for the reason :func:`_kind_column` gives; one an older
+    store lacks reads NULL.
+    """
+    from repowise.core.analysis.decisions.lifecycle import MARK_ACTIONS
+
+    stored = "NULL"
+    if {"currency", "seq", "action"} <= _table_columns(conn, "decision_acceptances"):
+        marks = ", ".join(f"'{m}'" for m in sorted(MARK_ACTIONS))
+        stored = (
+            "(SELECT a.currency FROM decision_acceptances a WHERE a.decision_id = d.id "
+            f"AND a.action NOT IN ({marks}) ORDER BY a.seq DESC LIMIT 1)"
+        )
+    have = _table_columns(conn, "decision_records")
+    return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in _CURRENCY_COLUMNS)])
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Column names of *table*, empty when it is absent or unreadable."""
+    try:
+        return {c[1] for c in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return set()
+
+
+#: Record columns :func:`_currency_inputs` reads, in the order :func:`_governing_row` takes them.
+_CURRENCY_COLUMNS = ("staleness_score", "artifacts_gone", "rule_check")
+
+
+def _governing_row(row: tuple) -> dict | None:
+    """One ``_governing_decisions`` row, with whether it is at ``needs_review``.
+
+    ``None`` when its currency no longer governs: a decision whose files are
+    all gone at HEAD is history, as every other surface counts it. Scoped by a
+    file link, so it has a scope and is not repo-wide.
+    """
+    from repowise.core.analysis.decisions.lifecycle import effective_currency, is_governing
+
+    stored, staleness, gone, rule_check = row[4:8]
+    currency = effective_currency(
+        stored or "active",
+        has_scope=True,
+        staleness=staleness or 0.0,
+        artifacts_gone=bool(gone),
+        rule_check=rule_check,
+    )
+    if not is_governing(currency):
+        return None
+    return {
+        "id": row[0],
+        "title": row[1],
+        "decision": row[2],
+        "rationale": row[3],
+        "needs_review": currency == "needs_review",
+    }
 
 
 def _session_evidence_count(conn: sqlite3.Connection, decision_id: str) -> int:
@@ -780,20 +842,35 @@ def _session_evidence_count(conn: sqlite3.Connection, decision_id: str) -> int:
 
 
 def _governing_reason(decision: dict, sessions_n: int) -> str:
-    """``<title> because <why>`` for one governing decision, with its closing mark."""
+    """``<title> because <why>.`` for one governing decision, then its id tag.
+
+    The tag carries the first eight characters of the id, which ``get_why(id=)``
+    and ``decision show`` resolve as a prefix, and ``needs review`` when the
+    code the decision names has moved since it was accepted: it is still
+    delivered, but the agent must be able to tell it from one that holds.
+    """
     why = _clip(decision["rationale"] or decision["decision"], _CLIP_RATIONALE)
     if _echoes_title(decision["title"], why):
         why = ""  # legacy rows echo the title into decision/rationale
     text = _clip(decision["title"], 100)
-    # The line supplies its own closing period, so a rationale that already
-    # ends a sentence must not add a second terminal mark.
+    # The line supplies its own closing marks, so neither a title nor a
+    # rationale that already ends a sentence may add a second one.
+    if not text.endswith("…"):
+        text = text.rstrip(".!? ")
     why = why.rstrip(".!? ")
     if why:
-        text += f" because {why}"
+        # A rationale written as its own sentence reads as one, not as
+        # "because The ...".
+        if why[:1].isupper():
+            text += f"{'' if text.endswith('…') else '.'} {why}"
+        else:
+            text += f" because {why}"
     if sessions_n >= 2:
         text += f" (seen in {sessions_n} sessions)"
     # A clipped rationale already ends in an ellipsis; do not follow it with ".".
-    return text if text.endswith("…") else text + "."
+    text = text if text.endswith("…") else text + "."
+    review = ", needs review" if decision.get("needs_review") else ""
+    return f"{text} (id {decision['id'][:8]}{review})"
 
 
 def _edit_decision_notice(repo_path: Path, rel: str, session_id: str, state: dict) -> str | None:

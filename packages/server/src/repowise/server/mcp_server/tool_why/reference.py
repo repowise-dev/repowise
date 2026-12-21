@@ -30,7 +30,7 @@ async def _why_reference(
 ) -> dict[str, Any]:
     """Resolve one emitted decision/evidence id without relevance search."""
 
-    ctx, repository, records, _target_git, accepted = await _load_corpus(repo, None)
+    ctx, repository, records, _target_git, authority = await _load_corpus(repo, None)
     async with get_session(ctx.session_factory) as session:
         await _attach_decision_evidence(session, records)
         resolved_id, candidates = await _resolve_reference_id(session, reference_id, records)
@@ -65,7 +65,7 @@ async def _why_reference(
                     _get_exclude_spec(ctx.path),
                 ),
                 [],
-                accepted=accepted,
+                authority=authority,
             )
             for record in records
         ]

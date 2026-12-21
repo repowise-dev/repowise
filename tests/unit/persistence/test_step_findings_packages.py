@@ -264,3 +264,26 @@ async def test_a_calling_function_that_ran_or_an_unknown_run_gives_no_fact(
     assert [f["package"] for f in facts] == ["structlog"]
     # A run cut by the row cap may have dropped parsedate.
     assert await step_findings(async_session, repo_id, [_import_row(INSIDE, "r2")]) == []
+
+
+async def test_a_loop_counts_only_when_its_owner_ran_in_every_run(async_session) -> None:
+    from repowise.core.persistence.crud.analysis.evidence import _loops_that_ran
+
+    repo_id = (await insert_repo(async_session)).id
+    loop = {"kind": "io_in_loop", "path": ["src/jobs.py::sync_all", "src/api.py::list_users"]}
+    ownerless = {"kind": "io_in_loop"}
+    other = {"kind": "eager_default"}
+    findings = [loop, ownerless, other]
+    async_session.add(
+        EvidenceSymbolCost(run_id="r1", symbol_id="src/jobs.py::sync_all", repository_id=repo_id)
+    )
+    await async_session.flush()
+
+    def row(run_id: str) -> SimpleNamespace:
+        return SimpleNamespace(symbol_id="src/api.py::load", run_id=run_id)
+
+    # Ran in r1: kept; an owner unknown stays, as does any other kind.
+    assert await _loops_that_ran(async_session, repo_id, [row("r1")], findings) == findings
+    # Rows of r1 and r2: sync_all never ran in r2, and r1 does not vouch for it.
+    both = await _loops_that_ran(async_session, repo_id, [row("r1"), row("r2")], findings)
+    assert both == [ownerless, other]

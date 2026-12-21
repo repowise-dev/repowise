@@ -320,6 +320,66 @@ async def test_base_embed_batch_default_uses_single_path(mock_embedder):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["memory", "numpy"])
+@pytest.mark.parametrize("mapping", [
+    {"source'quoted": "occupied", "occupied": "new"},
+    {"source'quoted": "occupied", "occupied": "source'quoted"},
+])
+async def test_copy_vectors_preserves_source_values_and_metadata(
+    backend, mapping, tmp_path, mock_embedder, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from repowise.core.persistence.vector_store import InMemoryVectorStore, NumpyVectorStore
+
+    if backend == "numpy":
+        store = NumpyVectorStore(tmp_path / "copies", mock_embedder)
+    else:
+        store = InMemoryVectorStore(mock_embedder)
+    source = ([0.25] * mock_embedder.dimensions, {"title": "Source", "content": "Retained"})
+    occupied = ([0.75] * mock_embedder.dimensions, {"title": "Occupied", "content": "Other"})
+    try:
+        await store.upsert_vectors([
+            ("source'quoted", *source), ("occupied", *occupied),
+            ("unrelated", [0.5] * mock_embedder.dimensions, {"title": "Keep"}),
+            ("identical", *source),
+            ("different-metadata", source[0], {"title": "Different"}),
+        ])
+        if backend == "numpy":
+            before = await store.snapshot_vectors(
+                {"source'quoted", "occupied", "unrelated", "identical", "different-metadata"}
+            )
+        else:
+            before = dict(store._store)
+        embed = AsyncMock(side_effect=AssertionError("Copy must not embed"))
+        monkeypatch.setattr(mock_embedder, "embed", embed)
+
+        assert await store.vectors_match({"source'quoted", "identical"})
+        assert not await store.vectors_match({"source'quoted", "occupied"})
+        assert not await store.vectors_match({"source'quoted", "different-metadata"})
+        assert not await store.vectors_match({"source'quoted", "absent"})
+        assert await store.copy_vectors({**mapping, "missing": "absent"}) == set(mapping)
+        assert await store.copy_vectors({}) == set()
+
+        if backend == "numpy":
+            after = {k: v for k, v in (await store.snapshot_vectors(
+                set(before) | set(mapping.values()) | {"absent"}
+            )).items() if v is not None}
+            for old, new in mapping.items():
+                assert after[new] == {**before[old], "page_id": new}
+        else:
+            after = store._store
+            for old, new in mapping.items():
+                assert after[new] == before[old]
+        assert after["unrelated"] == before["unrelated"]
+        assert set(mapping) <= set(after)
+        assert "absent" not in after
+        embed.assert_not_called()
+    finally:
+        await store.close()
+
+
 def _numpy_store(tmp_path, embedder):
     from repowise.core.persistence.vector_store import NumpyVectorStore
 

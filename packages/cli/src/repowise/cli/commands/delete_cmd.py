@@ -40,8 +40,8 @@ async def _remove_vector_stores(local_path: str | None) -> None:
     its rows are gone every vector in it is an orphan. It is emptied through
     the store, under its writer lock, so a running writer is never cut off
     mid-commit; the empty manifest that leaves behind also stops a reader from
-    converting the LanceDB store back while that folder is being removed (or
-    when an older repowise still holds it open and it stays).
+    reporting the LanceDB store as needing a reindex while that folder is being
+    removed (or when an older repowise still holds it open and it stays).
     """
     import shutil
 
@@ -56,7 +56,7 @@ async def _remove_vector_stores(local_path: str | None) -> None:
     legacy = repowise_dir / LANCEDB_DIRNAME
     if store_dir.is_dir() or legacy.is_dir():
         try:
-            left = await NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False).reset()
+            left = await NumpyVectorStore(store_dir, MockEmbedder(), refuse_legacy=False).reset()
         except (OSError, TimeoutError) as exc:
             console.print(f"[yellow]Could not empty {store_dir}: {exc}[/yellow]")
         else:

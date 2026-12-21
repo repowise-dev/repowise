@@ -229,8 +229,10 @@ def test_regressions_up_to_three_files_are_per_file() -> None:
     assert a.target_kind == "symbol"
     assert a.title == "Fix the performance regression in `build` in `src/a.py`"
     b = next(a for a in out.actions if a.target_path == "src/b.py")
-    assert b.title == "Restore the test coverage this week's changes lost in `src/b.py`"
+    assert b.title == "Restore the test coverage recent changes lost in `src/b.py`"
     assert "2 coverage drops" in b.impact
+    # The window is named by its last commit: an old index must not read as this week.
+    assert b.impact.startswith(f"1 commit in the week to {ANCHOR:%b} {ANCHOR.day} added")
 
 
 def test_regressions_over_three_files_roll_up() -> None:
@@ -246,7 +248,7 @@ def test_regressions_over_three_files_roll_up() -> None:
     assert a.includes[0] == "src/worst.py"
     assert set(a.includes) == {"src/worst.py", *(f"src/f{i}.py" for i in range(4))}
     assert a.title == (
-        "Fix what this week's commits added: 1 performance regression and 4 coverage drops in 5 files"
+        "Fix what recent commits added: 1 performance regression and 4 coverage drops in 5 files"
     )
 
 
@@ -265,7 +267,7 @@ def test_code_shape_from_the_week_is_one_maintainability_item_to_plan() -> None:
         assert dict((w.label, w.value) for w in a.why)["code-shape findings"] == str(len(subset))
     (single,) = _run(code.fresh_regressions, _facts(recent_findings=found[:1])).actions
     assert single.target_path == "src/f0.py"
-    assert single.title == "Tidy the code shape this week's commits left: 1 finding in `src/f0.py`"
+    assert single.title == "Tidy the code shape recent commits left: 1 finding in `src/f0.py`"
 
 
 def test_shape_and_defects_in_one_week_are_separate_actions() -> None:
@@ -447,6 +449,13 @@ def test_fix_first_emits_now_and_next_and_leaves_later() -> None:
     assert actions[0].surface == "performance"
     assert actions[1].commands[0].mcp == f'get_health(fix_id="{items[1].id}")'
     assert len({a.action_id for a in actions}) == 2
+
+
+def test_fix_first_leaves_a_measured_hotspot_to_investigate() -> None:
+    items = _fix_items()
+    labelled = (replace(items[0], tier="investigate"), *items[1:])
+    actions = _run(code.fix_first, _facts(fix_first=labelled)).actions
+    assert [a.title for a in actions] == [items[1].title]
 
 
 def test_a_fix_first_row_reads_its_findings_severity() -> None:
@@ -745,6 +754,33 @@ def test_runtime_missing_fires_only_with_something_to_run() -> None:
     assert (gone.status, gone.reason) == ("unavailable", "Not here.")
 
 
+def test_runtime_missing_stays_open_until_a_run_of_the_program_is_stored() -> None:
+    files = _many_files()
+    # Only test runs are stored and setup offers an entry point: a speed answer leads
+    # with neither, so the step stays, saying what is missing.
+    tests_only = RuntimeState("measured", ANCHOR, "head", 2, ("entry_point", "unit_test"))
+    (a,) = _run(signal.runtime_missing, _facts(files, runtime=tests_only)).actions
+    why = {w.label: (w.value, w.basis) for w in a.why}
+    assert why["runtime evidence"] == ("Tests or benchmarks only", "measured")
+    assert a.done_when == "A profile of a real run of the program is ingested."
+    assert "leads only with a run of the program" in a.impact
+    none = RuntimeState("unknown", targets=("entry_point", "unit_test"))
+    (b,) = _run(signal.runtime_missing, _facts(files, runtime=none)).actions
+    assert b.fingerprint != a.fingerprint and b.done_when == a.done_when
+    # A stale test-only run asks for the program's run, not for a refresh of the tests.
+    stale = replace(tests_only, status="stale", ingested_at=ANCHOR - timedelta(days=30))
+    assert _run(signal.runtime_missing, _facts(files, runtime=stale)).actions
+    assert _run(signal.runtime_stale, _facts(files, runtime=stale)).actions == ()
+    # A run of the program closes it; so does a repository where only tests can run.
+    led = replace(tests_only, leads=True)
+    assert _run(signal.runtime_missing, _facts(files, runtime=led)).actions == ()
+    only_tests = replace(tests_only, targets=("unit_test",))
+    assert _run(signal.runtime_missing, _facts(files, runtime=only_tests)).actions == ()
+    unknown_tests = RuntimeState("unknown", targets=("unit_test",))
+    (c,) = _run(signal.runtime_missing, _facts(files, runtime=unknown_tests)).actions
+    assert c.done_when == "A profile or benchmark run is ingested."
+
+
 def test_runtime_stale_asks_once_the_newest_run_is_old() -> None:
     old = RuntimeState("stale", ANCHOR - timedelta(days=30), "abc" * 10, 3)
     (a,) = _run(signal.runtime_stale, _facts(runtime=old)).actions
@@ -815,6 +851,20 @@ def test_engine_keeps_the_full_total_past_the_cap() -> None:
     quarter = view["horizons"]["quarter"]
     assert len(quarter["actions"]) == KEEP_PER_HORIZON
     assert quarter["total"] == KEEP_PER_HORIZON + 5
+
+
+def test_keep_setup_keeps_every_setup_step_past_the_cap() -> None:
+    """Setup steps rank last; the Setup page asks for all of them, so a busy week drops none."""
+    work = [_act("fragile_file", "plan", f"src/f{i}.py") for i in range(KEEP_PER_HORIZON)]
+    steps = [_act("coverage_found", "improve_signal", "", target_kind="repo")]
+    ruled = _ruled(*work, *steps)
+    capped = rank_actions(ruled, now=NOW)["horizons"]["week"]
+    assert len(capped["actions"]) == KEEP_PER_HORIZON
+    assert capped["by_tier"]["improve_signal"] == 1
+    assert "coverage_found" not in {a["rule"] for a in capped["actions"]}
+    kept = rank_actions(ruled, now=NOW, keep_setup=True)["horizons"]["week"]
+    assert [a["rule"] for a in kept["actions"]][KEEP_PER_HORIZON:] == ["coverage_found"]
+    assert kept["total"] == capped["total"]
 
 
 def _ruled(*actions: Action) -> dict:

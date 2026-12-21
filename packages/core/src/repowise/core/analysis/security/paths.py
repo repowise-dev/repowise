@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 
 from repowise.core.code_origin import path_origin
@@ -40,6 +41,10 @@ _LOW_SEVERITY_PATH_TOKENS: frozenset[str] = frozenset(
 _LOW_SEVERITY_ORIGINS = frozenset({"test", "docs_example"})
 
 
+# A page written for readers, wherever it sits. A ``.txt`` file may be anything.
+_DOCUMENT_EXTENSIONS = tuple(DOC_EXTENSIONS - {".txt"})
+
+
 def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
     """True when *file_path* is test, docs or sample material, or under fixture, spec, mock, or example directories.
 
@@ -50,12 +55,39 @@ def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
         return True
     posix_path = file_path.replace("\\", "/")
     parts = [p.lower() for p in PurePosixPath(posix_path).parts]
-    return any(p in _LOW_SEVERITY_PATH_TOKENS for p in parts) or is_test_related_path(posix_path)
+    return (
+        any(p in _LOW_SEVERITY_PATH_TOKENS for p in parts)
+        or is_test_related_path(posix_path)
+        or posix_path.lower().endswith(_DOCUMENT_EXTENSIONS)
+        or _is_named_demo_key_file(parts[-1] if parts else "")
+    )
+
+
+# A key file named as a test or demo one (``test-auth-1.key.pem``,
+# ``example.com-key.pem``) holds a fixture key wherever its folder sits. The
+# name must say it is a key (``.key``, ``-key.pem``): ``test-api.pem`` may be a
+# staging server's certificate and key.
+_KEY_FILE_SUFFIXES = (".key", ".key.pem", "-key.pem", "_key.pem")
+_DEMO_KEY_FILE_NAME = re.compile(r"(?:test|example|sample|dummy|fake|mock)(?:[-_.]|\d)")
+
+
+# The same in code: ``TEST_FAKE_RSA_KEY = "-----BEGIN...``. ``test`` alone may name
+# a staging key.
+_DEMO_KEY_NAME = re.compile(r"(?i)(?<![a-z])(?:fake|dummy|mock|example|sample)(?![a-z])")
+
+
+def _is_demo_key_line(line: str) -> bool:
+    """Whether the line a PEM key opens on names it a demo one."""
+    return _DEMO_KEY_NAME.search(line.partition("-----BEGIN")[0]) is not None
+
+
+def _is_named_demo_key_file(name: str) -> bool:
+    return name.endswith(_KEY_FILE_SUFFIXES) and bool(_DEMO_KEY_FILE_NAME.match(name))
 
 
 # Code that runs at build or release time, only in docs, or that a data folder
 # holds for the product to read by path: a sink there is not a shipped one.
-_NON_SHIPPING_ORIGINS = frozenset({"tooling", "docs_example", "data"})
+_NON_SHIPPING_ORIGINS = frozenset({"tooling", "build", "docs_example", "data"})
 # A bundler's or generator's output, or a copied library: nobody here wrote its
 # calls, so only a secret it carries is news.
 _MACHINE_ORIGINS = frozenset({"generated", "vendored"})
@@ -82,7 +114,7 @@ def is_provider_key(kind: str) -> bool:
 def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
     """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
 
-    Nor do scripts, tools or a data folder's code carry a shipped sink, though
+    Nor do scripts, tools, build files or a data folder's code carry a shipped sink, though
     a secret there still leaks. A provider key format keeps its severity in
     every origin.
     """
@@ -111,11 +143,25 @@ _NATIVE_LANGUAGES = frozenset(
 )
 
 
-def _is_native_source(file_path: str) -> bool:
-    """Whether *file_path* is written in one of :data:`_NATIVE_LANGUAGES`."""
+# JVM languages have none either, but the platform's script engines run source
+# text through a method of that name (``engine.eval(script)``).
+_JVM_LANGUAGES = frozenset({"java", "kotlin", "scala"})
+
+
+def _source_language(file_path: str) -> str | None:
     suffix = PurePosixPath(file_path.replace("\\", "/")).suffix.lower()
     # ``.inc`` is as often a PHP include, which has an eval.
-    return suffix != ".inc" and EXTENSION_TO_LANGUAGE.get(suffix) in _NATIVE_LANGUAGES
+    return None if suffix == ".inc" else EXTENSION_TO_LANGUAGE.get(suffix)
+
+
+def _is_jvm_source(file_path: str) -> bool:
+    """Whether *file_path* is written in one of :data:`_JVM_LANGUAGES`."""
+    return _source_language(file_path) in _JVM_LANGUAGES
+
+
+def _is_compiled_source(file_path: str) -> bool:
+    """Whether *file_path* is written in a compiled language, native or JVM."""
+    return _source_language(file_path) in _NATIVE_LANGUAGES | _JVM_LANGUAGES
 
 
 # Prose is documentation, not executable code. Only secret kinds scan it,
@@ -125,3 +171,47 @@ _PROSE_EXTENSIONS = tuple(DOC_EXTENSIONS)
 
 #: Public name for out-of-tree callers; in-tree code uses the private one.
 is_low_severity_path = _is_low_severity_path
+
+
+# A Google API key (``AIza...``) in an app's client config or client code ships
+# to every user of the app: Firebase's web and mobile config, a Maps or YouTube
+# browser key. Google treats these as public identifiers, guarded by app or
+# referrer restrictions and security rules, so the advice is to restrict the
+# key, not to rotate it. A server key (Gemini, Cloud) in backend code is not.
+_PUBLIC_CLIENT_CONFIG_FILES = frozenset(
+    {"firebase_options.dart", "google-services.json", "googleservice-info.plist"}
+)
+# Mobile app languages and static HTML: every value in them is in the shipped
+# app or page. Ceiling: a Kotlin or Swift server reads as client code here; web
+# framework files (JSX, Vue, Svelte) also render on servers, so they count only
+# through the config shapes below.
+_CLIENT_SUFFIXES = frozenset({".dart", ".kt", ".swift", ".m", ".mm", ".html", ".htm"})
+_CLIENT_SHELL_PARTS = frozenset({"android", "ios"})
+# Around the key: a Firebase web config (two of its fields, as one field name
+# alone can sit near a server key) or a Maps JavaScript loader URL, both read by
+# the browser.
+_FIREBASE_WEB_FIELDS = re.compile(
+    r"\b(authDomain|projectId|storageBucket|messagingSenderId|measurementId)\b"
+)
+_MAPS_JS_URL = re.compile(r"maps\.googleapis\.com/maps/api/js")
+#: Lines either side of the key that :func:`is_public_client_key` reads as context.
+PUBLIC_CLIENT_CONTEXT_LINES = 6
+
+
+def is_public_client_key(file_path: str, context: str = "") -> bool:
+    """Whether a Google API key at *file_path* is a public client key.
+
+    *context* is the text around the key (up to
+    :data:`PUBLIC_CLIENT_CONTEXT_LINES` lines either side). The caller has
+    already matched the ``AIza`` key.
+    """
+    posix = PurePosixPath(file_path.replace("\\", "/"))
+    suffix = posix.suffix.lower()
+    if posix.name.lower() in _PUBLIC_CLIENT_CONFIG_FILES or suffix in _CLIENT_SUFFIXES:
+        return True
+    folders = {p.lower() for p in posix.parts[:-1]}
+    if folders & _CLIENT_SHELL_PARTS or ("res" in folders and suffix == ".xml"):
+        return True
+    return bool(
+        _MAPS_JS_URL.search(context) or len(set(_FIREBASE_WEB_FIELDS.findall(context))) >= 2
+    )

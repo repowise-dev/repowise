@@ -71,6 +71,11 @@ _KNOWN_INCLUDES = frozenset(
         "recipe",
         # Points each fix would recover, per worst file and for the repo.
         "what_if",
+        # Stored production error groups; with ``suspects``, changes to read per group.
+        "errors",
+        "suspects",
+        # Fix first's backlog (later items) in place of its due queue.
+        "backlog",
     }
 )
 
@@ -174,6 +179,12 @@ class HealthRequest:
         """Findings a targeted response lists: ``limit`` when passed, else
         :data:`TARGETED_FINDINGS_CAP`."""
         return self.limit if self.limit_explicit else min(self.limit, TARGETED_FINDINGS_CAP)
+
+    @property
+    def fix_first_part(self) -> str:
+        """Which Fix-first list the block pages: the due ``queue``, or the
+        ``backlog`` when ``include`` names it (``model.FixPart``)."""
+        return "backlog" if "backlog" in self.include_set else "queue"
 
     @property
     def fix_first_cursor(self) -> int:

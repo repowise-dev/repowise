@@ -25,6 +25,10 @@ export function useGraphMapCopy(): GraphMapCopy {
         insideCommunity: t("insideCommunity"),
         openFileHint: t("openFileHint"),
         communityFallback,
+        loading: t("loading"),
+        loadingHint: t("loadingHint"),
+        empty: t("empty"),
+        emptyHint: t("emptyHint"),
         toolbar: {
           trace: t("toolbar.trace"),
           traceTitle: t("toolbar.traceTitle"),

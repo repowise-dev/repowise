@@ -42,11 +42,11 @@ from ..parser_helpers import (
     _build_qualified_name,
     _cpp_member_qualifiers,
     _cpp_template_parameters,
-    _csharp_explicit_interface,
     _csharp_type_parameter_count,
     _dedupe_objc_interface_symbols,
     _dedupe_pascal_interface_symbols,
     _elixir_module_parent,
+    _explicit_interface,
     _fsharp_binding_is_nested,
     _fsharp_parent_is_type,
     _fsharp_parent_name,
@@ -57,6 +57,7 @@ from ..parser_helpers import (
     _objc_container_parent,
     _qualified_cpp_parent,
     _qualified_pascal_parent,
+    _ruby_definition_scope,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -68,6 +69,7 @@ from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
     split_python_property_mutators,
+    split_type_value_twins,
     symbol_discriminator,
 )
 from .symbol_rules import (
@@ -122,13 +124,15 @@ def _match_identity(
     language: str,
     src: str,
     cpp_exports: CppExportTypes,
-    seen: set[tuple[int, str]],
+    seen: set[tuple[int, str, int]],
 ) -> tuple[Node, list[Node], str, _CppExportType | None, int] | None:
     """``(def_node, name_nodes, name, export_type, start_line)`` for a new symbol match.
 
     None drops the match: no definition or name, a recovery match this file
     does not support, a suppressed export macro, or a duplicate. The
-    ``(start_line, name)`` key is recorded in *seen* here.
+    ``(start_line, name, name offset)`` key is recorded in *seen* here: a decorated or exported
+    twin of a definition matches the same name, and a second declaration of the same name on
+    the same line (an overload, a constructor beside its class) matches another.
     """
     def_nodes = capture_dict.get("symbol.def", [])
     name_nodes = capture_dict.get("symbol.name", [])
@@ -171,7 +175,7 @@ def _match_identity(
     start_line = def_node.start_point[0] + 1
     if export_type is not None:
         start_line = export_type.range_node.start_point[0] + 1
-    dedup_key = (start_line, name)
+    dedup_key = (start_line, name, name_nodes[0].start_byte)
     if dedup_key in seen:
         return None
     seen.add(dedup_key)
@@ -396,14 +400,14 @@ class _SymbolPass:
     cpp_exports: CppExportTypes
     ts_deferred_exports: frozenset[str] | None
     py_all_names: frozenset[str] | None
-    # (start_line, name) of every match kept so far: dedups decorated twins.
-    seen: set[tuple[int, str]] = field(default_factory=set)
+    # (start_line, name, name offset) of every match kept so far: dedups decorated twins.
+    seen: set[tuple[int, str, int]] = field(default_factory=set)
 
 
 def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, Node] | None:
     """One query match as a symbol and its definition node, or None to drop it.
 
-    Records the match's ``(start_line, name)`` in ``file.seen`` once it passes
+    Records the match's ``(start_line, name, name offset)`` in ``file.seen`` once it passes
     the name checks, so a later duplicate is dropped even if this one is.
     """
     config, file_info, src = file.config, file.file_info, file.src
@@ -482,7 +486,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
             + _attribute_decorators(def_node, language, src)
         ),
         visibility=visibility,  # type: ignore[arg-type]
-        is_async=_is_async_node(def_node, src),
+        is_async=_is_async_node(def_node, src, name),
         language=language,
         parent_name=parent_name,
         is_exported_symbol=is_exported_symbol,
@@ -491,7 +495,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
             _csharp_type_parameter_count(def_node) if language == "csharp" else None
         ),
         template_parameters=_cpp_template_parameters(def_node, src, language),
-        explicit_interface=_csharp_explicit_interface(def_node, language),
+        explicit_interface=_explicit_interface(def_node, language),
         **_kotlin_receiver_fields(def_node, params_nodes, language, name),
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
@@ -627,6 +631,13 @@ def _resolve_parent_name(
     if language == "cpp":
         export_parents = export_type_parents if no_export_type else None
         return _cpp_parent_name(def_node, config, name_nodes, src, export_parents)
+
+    # Ruby ``class Api::UsersController``: the parent is the namespace written
+    # in the name, the same path its methods' parent (the whole name) carries.
+    if language == "ruby" and name_nodes:
+        scope = _ruby_definition_scope(name_nodes[0], src)
+        if scope is not None:
+            return scope
 
     parent_name = _find_parent(def_node, config, receiver_nodes, src)
     if parent_name is not None:
@@ -797,6 +808,8 @@ def _finalize_symbols(
     if lang == "python":
         symbols = _drop_python_rebindings(symbols)
         split_python_property_mutators(symbols)
+    if lang in _TS_JS_LANGUAGES:
+        split_type_value_twins(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]

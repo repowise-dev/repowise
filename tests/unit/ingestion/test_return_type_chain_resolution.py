@@ -245,19 +245,19 @@ def test_module_level_chain_keeps_structural_receiver(tmp_path: Path) -> None:
 
 
 def _python_chain_edges(tmp_path: Path, use_source: str) -> set[tuple[int, str]]:
-    (tmp_path / "tools").mkdir()
+    (tmp_path / "jobs").mkdir()
     (tmp_path / "app").mkdir()
     parsed = {}
     parsed.update(
         _parse(
             tmp_path,
-            "tools/confirm.py",
+            "jobs/confirm.py",
             "python",
             "def resolve(key):\n    return key\n\n\nclass Job:\n    def start(self):\n        pass\n",
         )
     )
     parsed.update(_parse(tmp_path, "app/run.py", "python", use_source))
-    imports = {"tools/confirm.py": set(), "app/run.py": {"tools/confirm.py"}}
+    imports = {"jobs/confirm.py": set(), "app/run.py": {"jobs/confirm.py"}}
     resolver = CallResolver(parsed, imports, repo_path=str(tmp_path))
     calls = parsed["app/run.py"].calls
     return {(e.line, e.callee_id) for e in resolver.resolve_file("app/run.py", calls)}
@@ -278,17 +278,17 @@ def test_python_chain_on_a_call_result_never_binds_a_module_function(tmp_path: P
 def test_python_chain_keeps_a_bare_name_method(tmp_path: Path) -> None:
     edges = _python_chain_edges(tmp_path, "def make(x):\n    return x\n\nmake(1).start()\n")
 
-    assert edges == {(4, "app/run.py::make"), (4, "tools/confirm.py::Job::start")}
+    assert edges == {(4, "app/run.py::make"), (4, "jobs/confirm.py::Job::start")}
 
 
 def test_python_chain_on_a_repo_function_may_reach_a_module_function(tmp_path: Path) -> None:
     # A lazy module accessor hands back a module, whose functions are its attributes.
     edges = _python_chain_edges(
         tmp_path,
-        "def _lazy():\n    from tools import confirm\n    return confirm\n\n_lazy().resolve(1)\n",
+        "def _lazy():\n    from jobs import confirm\n    return confirm\n\n_lazy().resolve(1)\n",
     )
 
-    assert (5, "tools/confirm.py::resolve") in edges
+    assert (5, "jobs/confirm.py::resolve") in edges
 
 
 def _java_chain_call(parsed: dict[str, ParsedFile], path: str, outer: str):

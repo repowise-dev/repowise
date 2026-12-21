@@ -294,9 +294,14 @@ def cross_repo_summary(relationships: dict[str, Any]) -> str:
     )
 
 
-def reach_band(structural_score: Any) -> str | None:
-    """Band of the structural heuristic: how far the import graph reaches, not what breaks."""
-    return structural_impact_band(float(structural_score)) if structural_score is not None else None
+def reach_band(structural_score: Any, dependents: int) -> str | None:
+    """Band of the structural heuristic: how far the import graph reaches, not what breaks.
+
+    *dependents* is the ``may_break`` total the band sits beside, so the two agree.
+    """
+    if structural_score is None:
+        return None
+    return structural_impact_band(float(structural_score), dependents)
 
 
 def governance_summary(governance_risk: list[dict[str, Any]]) -> str:

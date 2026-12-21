@@ -30,7 +30,6 @@ from repowise.core.workspace.contracts import (
     normalize_contract_id,
     same_service,
 )
-from repowise.core.workspace.extractors.from_index import EXTRACTION_LAYER_KEY, LAYER_REGEX
 from repowise.core.workspace.matching import MATCHERS
 from repowise.core.workspace.matching.common import AMBIGUOUS_PROVIDER, shared_idl
 from repowise.core.workspace.network_probe import (
@@ -38,6 +37,7 @@ from repowise.core.workspace.network_probe import (
     UNRECOGNISED_MESSAGE_FILES_STAT,
     outside_runtime,
 )
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_REGEX
 from repowise.core.workspace.signature_schema import SCHEMA_SOURCE
 
 # ---------------------------------------------------------------------------

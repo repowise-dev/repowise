@@ -43,10 +43,20 @@ SETTINGS: tuple[Setting, ...] = (
         "REPOWISE_UI_PORT",
         "int",
         None,
-        "Port the web UI runs on, so the API accepts its setup writes. repowise serve sets it.",
+        "Port the web UI runs on, so a keyless API accepts browser writes from it. "
+        "repowise serve sets it.",
         internal=True,
     ),
     _e("REPOWISE_NO_OPEN", "bool", False, "Do not open a browser when repowise serve starts."),
+    _e(
+        "REPOWISE_WEB_BUNDLE",
+        "str",
+        None,
+        "Where repowise serve gets the web UI instead of GitHub: the repowise-web.tar.gz "
+        "file, a folder holding it, or its URL on an internal mirror. REPOWISE_OFFLINE "
+        "refuses a URL.",
+        secret=True,  # a mirror URL can carry a token
+    ),
     _e(
         "REPOWISE_DB_URL",
         "str",
@@ -60,6 +70,15 @@ SETTINGS: tuple[Setting, ...] = (
         None,
         "Older name for REPOWISE_DB_URL, read when that is unset.",
         secret=True,
+    ),
+    _e(
+        "REPOWISE_EXTERNAL_INDEXER",
+        "bool",
+        False,
+        "Another process keeps the index current, such as an indexing worker in "
+        "another container: the server stops polling, stores webhook pushes without "
+        "syncing, and its sync and index routes answer 409. Reads and triage keep working. "
+        "A value that is not true or false counts as on, with a warning in the log.",
     ),
     _e(
         "REPOWISE_POSTGRES_KEEPALIVE",
@@ -107,7 +126,8 @@ SETTINGS: tuple[Setting, ...] = (
         "list",
         None,
         "Comma-separated web origins allowed to call the API from a browser. Unset "
-        "allows any origin without credentials.",
+        "allows any origin without credentials once an API key is set; a keyless "
+        "server answers only its own UI and the origins listed here.",
     ),
     _e(
         "REPOWISE_CORS_ALLOW_CREDENTIALS",

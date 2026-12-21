@@ -63,13 +63,19 @@ async def _git_facts(session: Any, repository_id: str) -> dict[str, Any]:
     g, h = GitMetadata, HealthFileMetric
     flagged = (
         await session.execute(
-            select(g.file_path, h.code_origin, h.is_test)
+            select(g.file_path, h.code_origin, h.is_test, h.id)
             .outerjoin(h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path))
             .where(code_file_rows(repository_id), g.is_hotspot.is_(True))
             .order_by(g.temporal_hotspot_score.desc(), g.file_path)
         )
     ).all()
-    hot = [path for path, origin, is_test in flagged if counts_as_hotspot(True, origin, is_test)]
+    hot = [
+        path
+        for path, origin, is_test, health_id in flagged
+        if counts_as_hotspot(
+            True, origin, is_test, unscored_path=path if health_id is None else None
+        )
+    ]
     magnets = (
         await session.execute(
             select(GitMetadata.file_path, GitMetadata.prior_defect_count, GitMetadata.last_fix_at)

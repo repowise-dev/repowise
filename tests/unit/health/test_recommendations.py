@@ -119,6 +119,48 @@ def test_default_order_is_deterministic() -> None:
     assert forward == reverse == ["A", "B", "C"]
 
 
+def test_canonical_order_breaks_same_symbol_ties_by_line_start_before_id() -> None:
+    def row(plan_id: str, line_start: int | None) -> dict[str, object]:
+        return {
+            "id": plan_id,
+            "refactoring_type": "extract_method",
+            "file_path": "src/app.py",
+            "target_symbol": "handle",
+            "line_start": line_start,
+            "line_end": line_start + 10 if line_start else None,
+            "plan": {},
+            "evidence": {},
+            "impact_delta": 2.0,
+            "effort_bucket": "M",
+            "blast_radius": {"file_count": 0},
+            "confidence": "high",
+            "source_biomarker": "long_function",
+        }
+
+    for early_id, late_id in (("4f2a", "9c1e"), ("9c1e", "4f2a")):
+        ranked = build_recommendations(
+            [rehydrate_suggestion(row(late_id, 200)), rehydrate_suggestion(row(early_id, 10))]
+        )
+        assert [(item.id, item.suggestion.line_start) for item in ranked] == [
+            (early_id, 10),
+            (late_id, 200),
+        ]
+
+    # Missing line_start behaves as 0 before falling back to id at the same line.
+    missing_and_lined = build_recommendations(
+        [
+            rehydrate_suggestion(row("0001", 10)),
+            rehydrate_suggestion(row("zzzz", None)),
+            rehydrate_suggestion(row("aaaa", 0)),
+        ]
+    )
+    assert [(item.id, item.suggestion.line_start) for item in missing_and_lined] == [
+        ("aaaa", 0),
+        ("zzzz", None),
+        ("0001", 10),
+    ]
+
+
 def test_a_test_file_plan_never_leads_the_canonical_order() -> None:
     plans = [
         _plan("helper", file_path="tests/test_core.py", impact=9.0),
@@ -697,6 +739,67 @@ def test_a_qualified_spec_name_counts_as_same_stem() -> None:
     plan = build_validation_plan(_plan("run", file_path=path), {}, {path: reached})
     assert plan.tests[0] == "src/agents/run/attempt.spawn-workspace.test.ts"
     assert plan.reasons[plan.tests[0]] == "named for attempt.ts"
+
+
+def test_equal_reach_tests_break_ties_by_hops_and_churn_before_name() -> None:
+    """20 equal-reach tests do not default to alphabetical order when call-graph
+    hops or test-file churn distinguish them (#7322)."""
+    path = "src/ingestion/graph_warmups.py"
+    tests = [f"tests/unit/ingestion/test_{i:02d}.py" for i in range(20)]
+
+    # 1. Fix-first's order_tests=False path uses file-level call hops/callers from ReachedBy.
+    reach = {
+        t: ReachDistance(hops=1 if i == 19 else 2 if i == 17 else 3, callers=2 if i == 15 else 1)
+        for i, t in enumerate(tests)
+    }
+    reached_hops = ReachedBy(tests[:12], "call-graph", len(tests), tuple(tests), reach=reach)
+    plan_hops = build_validation_plan(
+        _plan("_warmup_jvm", rtype="extract_method", file_path=path),
+        {},
+        {path: reached_hops},
+        order_tests=False,
+    )
+    assert plan_hops.tests[:3] == [
+        "tests/unit/ingestion/test_19.py",
+        "tests/unit/ingestion/test_17.py",
+        "tests/unit/ingestion/test_15.py",
+    ]
+    assert plan_hops.tests != tests[:12]
+
+    # 2. When hops are also tied (or absent, e.g. import-graph), test-file churn breaks ties
+    #    ahead of path name for both order_tests=True and order_tests=False.
+    reached_flat = ReachedBy(tests[:12], "import-graph", len(tests), tuple(tests))
+    churn = {"tests/unit/ingestion/test_19.py": 14, "tests/unit/ingestion/test_14.py": 7}
+    for order_tests in (True, False):
+        plan_churn = build_validation_plan(
+            _plan("_warmup_jvm", rtype="extract_method", file_path=path),
+            {},
+            {path: reached_flat},
+            evidence=ValidationEvidence(test_churn=churn),
+            order_tests=order_tests,
+        )
+        assert plan_churn.tests[:3] == [
+            "tests/unit/ingestion/test_19.py",
+            "tests/unit/ingestion/test_14.py",
+            "tests/unit/ingestion/test_00.py",
+        ], order_tests
+        assert plan_churn.tests != tests[:12], order_tests
+
+    # 3. Multi-file reach still outranks test churn.
+    multi = _plan("_warmup_jvm", rtype="split_file", file_path="src/a.py")
+    multi.blast_radius = {"files": ["src/b.py"]}
+    inferred_multi = {
+        "src/a.py": ReachedBy(["tests/test_both.py", "tests/test_hot.py"], "import-graph", 2),
+        "src/b.py": ReachedBy(["tests/test_both.py"], "import-graph", 1),
+    }
+    plan_multi = build_validation_plan(
+        multi,
+        {},
+        inferred_multi,
+        evidence=ValidationEvidence(test_churn={"tests/test_hot.py": 50}),
+        order_tests=False,
+    )
+    assert plan_multi.tests == ["tests/test_both.py", "tests/test_hot.py"]
 
 
 def test_hubs_are_files_above_the_fan_in_bar_or_in_the_top_percent() -> None:

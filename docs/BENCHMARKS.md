@@ -12,6 +12,7 @@ code, against answer keys we did not write, with every sample published in
 | **53% fewer input tokens** | On CodeScaleBench's heavy "understand" tasks over large repositories, Haiku 4.5 with repowise docs and semantic search made 42% fewer file reads and 2.5 shell searches instead of 27.9, at 33% lower cost and the same accuracy. [Details](#codescalebench) |
 | **88% of the right files** | Found in one call for a real bug fix, on cases sealed until the final run. The next tool finds 61%. [Details](#1-finding-the-right-files) |
 | **2.3x the later bugs** | Its health score finds 2.3 times as many files that later need bug fixes as CodeScene, in the same review budget, across 21 projects. [Details](#5-code-health-predicts-defects) |
+| **0 wrong joins of measured time** | Route latency, profiles and production SQL join the exact function that ran them, 0 wrong on every gate. On Repowise's own code, measured runs led to fixes that read faster, `repowise health` 1.7x and a production query about 6x. [Details](#performance-evidence) |
 | **Up to 99.5% less noise** | Test, install and git output trimmed before the agent reads it, with every error line kept. [Details](#4-command-output-compression) |
 | **15 million lines on a laptop** | dotnet/runtime indexed on one laptop with no API key, building the map with 10x less memory than the next tool. [Details](#scale) |
 
@@ -335,6 +336,26 @@ Details: [Test intelligence](layers/TEST_INTELLIGENCE.md#accuracy-and-limits).
 
 ---
 
+<a id="performance-evidence"></a>
+
+## Performance evidence
+
+Repowise joins profiles, route latency and production SQL to the function that
+ran them, and `repowise perf measure` checks the fix.
+
+| Claim | Result | Sample |
+|---|---|---|
+| Measured time on the exact function | **0 wrong joins** on every gate, 3,061 of 3,066 routes on their handler | routes, Java and C/C++ profiles, production SQL |
+| Profiles from another commit | **0 wrong** of 903 rows, against 190 of 937 without the commit check | 9 commit pairs, 5 repositories |
+| Next steps | **43 of 43** right, 4 of 4 on held-out repositories | 30 profiles, 5 languages |
+| `perf measure` on a busy laptop | unchanged **20 of 20** `noise`, planted 1.3x **20 of 20** `slower`, **0 false verdicts** | 20 paired sessions per case |
+| Repowise's own `repowise health` | **1.7x** faster, 11.3 s to 6.6 s | 8 paired rounds with an A/A control |
+| Our own production database | the query holding **53%** of database time runs **about 6x** faster | same `EXPLAIN ANALYZE` before and after |
+
+Method and samples: [Runtime evidence](architecture/runtime-evidence.md#measured-accuracy).
+
+---
+
 <a id="scale"></a>
 
 ## Scale
@@ -372,6 +393,69 @@ Building the call graph, 35 repositories, five tools: 175 cells, none failed.
 below the next-lowest tool, which leaves more room for the rest of a CI job.
 Speed is level with CodeGraph. The full-index build times are in
 [How we measure](#method-build).
+
+---
+
+<a id="how-it-compares-on-capability"></a>
+
+## How it compares on capability
+
+No single product competes with all of this, so there is no single table. Rows marked
+*measured* are head-to-head numbers that link to
+the sections above, with the sample sizes, the tests and every
+row. Unmarked rows are capability presence, not measurements.
+
+### Against other agent context tools
+
+| | repowise | CodeGraph | Serena |
+|---|---|---|---|
+| Self-hostable, open source | ✅ AGPL-3.0 | ✅ | ✅ |
+| Private repo, no cloud | ✅ | ✅ | ✅ |
+| MCP tools served | 10 default + 7 opt-in | 1 | 29 |
+| **Finds the gold files** *([measured](#1-finding-the-right-files), n=42 sealed)* | ✅ **0.876** | 0.610 | not in this run |
+| **Output tokens vs a bare agent** *([measured](#2-what-changes-in-a-real-agent-loop), n=43)* | ✅ **-31.6%** | -24.4% | -14.8% |
+| **Memory to build the graph** *([measured](#what-it-costs-to-run), 5 tools, 35 repos)* | ✅ **75 MB**, lowest on 35 of 35 | 757 MB | not measured |
+| **Time to build the graph** *([measured](#what-it-costs-to-run), same run)* | **2.77s**, fastest on 14 of 35 | **3.65s**, fastest on 16 | not measured |
+| **Time to build the full index, django** *([measured](#what-it-costs-to-run))* | ⚠️ **366.8s**, slowest here | ✅ **16.4s** | not measured |
+| **Call-edge precision, judged by a compiler** *([measured](#8-the-same-question-against-an-answer-key-we-do-not-control), 5 tools, 7 cells)* | ✅ **nothing that finds as much gets more of it right**, 7 of 7 | lower precision in 7 | not measured |
+| Generated documentation | ✅ | ❌ | ❌ |
+| Proactive agent hooks | ✅ Claude + Codex | ❌ | ❌ |
+| Generated `CLAUDE.md` / `AGENTS.md` | ✅ | ❌ | ❌ |
+| Command-output distillation | ✅ reversible | ❌ | ❌ |
+| Architectural decision records | ✅ | ❌ | ❌ |
+| Multi-repo workspace intelligence | ✅ contracts, co-change, federated MCP | ❌ | ❌ |
+
+**The two cost rows answer different questions.** Building the call graph, we are the
+lightest tool measured, about ten times lighter than the next, and roughly as fast as
+the fastest. Building the *whole* index, CodeGraph is **22x faster than we are**,
+because by then we have also built the git-history layer, the wiki, the decisions and
+the health pass. With model-written prose on, it is **135x**.
+
+<sub>Competitors measured at CodeGraph 1.5.0, Graphify 0.9.31, Serena 1.6.2.dev0 and
+code-review-graph 2.3.7 in August 2026. Repowise compiler-graded figures are from main
+on 2026-10-03; the other Repowise rows are from `081a59fa`, August 2026.</sub>
+
+### Against CodeScene, as a code health tool
+
+| | repowise | CodeScene |
+|---|---|---|
+| Self-hostable, open source | ✅ AGPL-3.0 | ⚠️ on-prem Docker, proprietary |
+| Code health score (1-10) | ✅ 59 detectors, 22 move the health score ([how they count](layers/CODE_HEALTH.md)) | ✅ 25-30 |
+| Brain Method / LCOM4 / god class | ✅ | ✅ |
+| **Defects found at a 20% review budget** *([measured](#5-code-health-predicts-defects), 2,770 files)* | ✅ **0.173** | 0.074 |
+| **Effort-aware ranking, Popt** *(measured, p=0.003)* | ✅ **0.607** | 0.462 |
+| **Precision at that budget** *(measured)* | 0.580 | ✅ **0.636**, a shorter list |
+| **Discrimination, ROC AUC** *(measured, paired)* | 0.731 | 0.705, *p=0.054, not significant* |
+| Git intelligence (hotspots, ownership, co-change) | ✅ | ✅ |
+| Pre-merge change-risk scoring | ✅ 0-10 + directives | ✅ |
+| Concrete cross-file refactoring plans | ✅ graph-aware + blast radius | ⚠️ within-function only |
+| Test-coverage intelligence | ✅ LCOV/Cobertura/Clover/JaCoCo/Go | ❌ |
+| Dead code detection | ✅ | ❌ |
+| Serves it to an AI agent over MCP | ✅ | ✅ |
+
+CodeScene is the only other vendor in this category with a published empirical defect
+study, which is why it is the one we ran head to head. It flags about 27 files where
+we flag 132.
 
 ---
 

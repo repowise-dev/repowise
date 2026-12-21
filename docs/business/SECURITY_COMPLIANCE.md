@@ -74,7 +74,10 @@ than by us.
 
 **Per-repository provider choice.** The provider is configured per repo, so a
 sensitive repository can run fully offline while a lower-sensitivity tooling
-repo uses a hosted model.
+repo uses a hosted model. An endpoint named in a repository's committed
+`.repowise/config.yaml` is used only once someone confirms it on that machine,
+unless it is a loopback address, so a cloned repository's configuration cannot
+choose where your keys or code go.
 
 **Fully offline.** Ollama plus a local embedding model means **zero external API
 calls**: no LLM provider, no embedding provider, nothing outbound from the
@@ -89,19 +92,23 @@ The CLI reports anonymous, opt-out usage telemetry so we can prioritize work. It
 is documented field by field in
 [docs/reference/TELEMETRY.md](../reference/TELEMETRY.md).
 
-**What is collected:** four event types, `command_run` (once per CLI
+**What is collected:** seven event types, `command_run` (once per CLI
 command), `mcp_tool_call` (once per MCP tool call), `view_opened` (once per
-local web UI view) and `update_notice_shown` (once per newer release named by
-the MCP server or the web banner, carrying only where it was shown). Each carries an anonymous envelope (`anon_id`,
-`session_id`, `cli_version`, `os`, `arch`, `python_version` at major.minor
-only, `is_ci`) and a `client` label naming the host that ran Repowise
-(`vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci`, `terminal`, or for an MCP
-call the supported agent its announced name maps to, else `unknown`). `command_run` adds the
-command name, a known subcommand name, flag **names** only, a status enum, an
+local web UI view), `update_notice_shown` (each time a newer release is named
+by the MCP server, once per server process, or the web banner, carrying only
+where it was shown), and three setup events, `plugin_added`, `source_synced`
+and `provider_configured`, each carrying only fixed labels (a first-party
+plugin, source or provider name, else `other`, and how the step ended). Each
+carries an anonymous envelope (`anon_id`, `session_id`, `cli_version`, `os`,
+`arch`, `python_version` at major.minor only, `is_ci`) and a `client` label
+naming the host that ran Repowise (`vscode_ext`, `claude_code`, `codex`,
+`cursor`, `vscode`, `ci`, `terminal`, or for an MCP call the supported agent
+its announced name maps to, else `unknown`). `command_run` adds the command
+name, a known subcommand name, flag **names** only, a status enum, an
 exception **class name**, a duration, and command-specific fixed labels,
 booleans and ranges (for `init` / `update`: file-count range, top language,
-docs mode, provider and model, embedder, pages range). `mcp_tool_call` adds the
-MCP tool name, status, duration, fixed labels such as confidence and error
+docs mode, provider and model, embedder, pages range). `mcp_tool_call` adds
+the MCP tool name, status, duration, fixed labels such as confidence and error
 reason, a results range, the response size as a count, and stage timings.
 `view_opened` adds the fixed id of the view. Every field is listed in
 TELEMETRY.md.

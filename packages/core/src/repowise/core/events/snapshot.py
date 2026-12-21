@@ -8,7 +8,8 @@ person: owners are counted, and the main-owner set is kept only as HMAC digests
 under a per-repository random key (``.repowise/events.key``), which is all a
 set comparison between two runs needs. A digest cannot be checked against a
 guessed email without the key. A declared owner is named only when it is a
-group ref.
+group ref. One more row, :data:`~.model.REPO_ROW`, holds the repository-wide
+facts the file-level kinds diff (:func:`repo_facts`).
 """
 
 from __future__ import annotations
@@ -19,11 +20,14 @@ import json
 import logging
 import secrets
 from collections import Counter
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
+
+from .model import REPO_ROW
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +41,16 @@ RECENT_DAYS = 90
 MAX_RECENT_ROWS = 200_000
 #: Per-repository key the owner digests are made with.
 OWNER_KEY_FILE = "events.key"
+#: Most findings of one kind a run keeps by key. Past it the run stores the
+#: fact as capped, and the rules that read it skip the pair rather than read a
+#: partial set as findings appearing. Upgrade path: a per-finding table.
+MAX_TRACKED_FINDINGS = 5000
+#: Rows fetched at a time while reading findings up to that cap.
+FINDING_CHUNK = 1000
+#: Severities a finding must reach to be tracked: the security gate's default
+#: ``--fail-on``, and the top of the health ladder.
+SECURITY_SEVERITIES = frozenset({"high", "critical"})
+HEALTH_SEVERITIES = frozenset({"high", "critical"})
 
 
 def current_stamp() -> str:
@@ -92,9 +106,10 @@ async def collect_facts(
     """Facts per component name for the repository's current index."""
     from repowise.core.components.store import component_rollups
 
+    out: dict[str, dict[str, Any]] = {REPO_ROW: await repo_facts(session, repository_id)}
     found, files = await _components(session, repository_id, repo_root)
     if not files:
-        return {}
+        return out
     rollups = await component_rollups(session, repository_id, files, found.test_files)
     git_rows = await _git_rows(session, repository_id)
     recent = await _recent_commit_files(session, repository_id)
@@ -112,7 +127,6 @@ async def collect_facts(
     for row in recent:
         recent_by_file.setdefault(row["file_path"], []).append(row)
 
-    out: dict[str, dict[str, Any]] = {}
     for comp in found.resolved.components:
         paths = files.get(comp.name)
         if not paths:
@@ -359,3 +373,126 @@ def _component_contracts(
         for cid, n in contracts.get(p, {}).items():
             provided[cid] = provided.get(cid, 0) + n
     return {"basis": "measured", "provided": dict(sorted(provided.items()))}
+
+
+async def repo_facts(session: Any, repository_id: str) -> dict[str, Any]:
+    """Repository-wide facts the file-level kinds diff: high security findings,
+    high health findings on production files, and the health snapshot current
+    at this run (whose per-file scores the band rule reads)."""
+    return {
+        "definition": REPO_ROW,
+        "security": await _security_facts(session, repository_id),
+        "health": await _health_facts(session, repository_id),
+    }
+
+
+async def _tracked(
+    session: Any, query: Any, keyed: Callable[[Any], tuple[str, list[Any]] | None], version: int
+) -> dict[str, Any]:
+    """The findings of *query* as *keyed* maps each row (``None`` drops it).
+
+    Rows are read in chunks and the read stops after the chunk that passes
+    the cap. A ``LIMIT`` would count rows that *keyed* drops or that share a key,
+    and so could store a partial set as measured. Those rows are still read,
+    but only one chunk is held at a time.
+    """
+    found: dict[str, list[Any]] = {}
+    # Without ``yield_per`` the ORM fetches every row before the first chunk.
+    rows = await session.stream(query.execution_options(yield_per=FINDING_CHUNK))
+    try:
+        async for chunk in rows.partitions():
+            found.update(item for row in chunk if (item := keyed(row)) is not None)
+            if len(found) > MAX_TRACKED_FINDINGS:
+                return {"basis": "capped", "version": version}
+    finally:
+        await rows.close()
+    return {"basis": "measured", "version": version, "findings": dict(sorted(found.items()))}
+
+
+async def _security_facts(session: Any, repository_id: str) -> dict[str, Any]:
+    """The working tree's high security findings by a line-independent key.
+
+    The scanner already rates a match in test, docs or sample code low and
+    scans generated and vendored code for secrets only, so a high finding is
+    one the code's origin does not explain away. The key is
+    :func:`~repowise.core.analysis.security.fingerprint.fingerprint_of` over the
+    masked snippet without the matched text, which stored rows do not keep.
+    Ceiling: a different key pasted over an identical masked line keeps its key.
+    The last value is the same fingerprint without the path, which pairs a
+    finding with itself when its file is renamed (``diff._new_findings``).
+    """
+    from repowise.core.analysis.security.fingerprint import fingerprint_of
+    from repowise.core.analysis.security.patterns import SECURITY_SCANNER_VERSION
+    from repowise.core.persistence.models import SecurityFinding
+
+    query = select(
+        SecurityFinding.file_path,
+        SecurityFinding.kind,
+        SecurityFinding.severity,
+        SecurityFinding.snippet,
+        SecurityFinding.line_number,
+    ).where(
+        SecurityFinding.repository_id == repository_id,
+        func.coalesce(SecurityFinding.commit_sha, "") == "",
+        SecurityFinding.severity.in_(sorted(SECURITY_SEVERITIES)),
+    )
+
+    def keyed(r: Any) -> tuple[str, list[Any]]:
+        snippet = r.snippet or ""
+        content = fingerprint_of("", r.kind, snippet)
+        key = fingerprint_of(r.file_path, r.kind, snippet)
+        return key, [r.kind, r.severity, r.file_path, r.line_number, content]
+
+    return await _tracked(session, query, keyed, SECURITY_SCANNER_VERSION)
+
+
+async def _health_facts(session: Any, repository_id: str) -> dict[str, Any]:
+    """Open high health findings on production files by public id, and the
+    newest health snapshot.
+
+    Only findings the default queue keeps (``queue_eligible``): its ladder
+    leaves out history-only markers (a prior defect, change entropy), which
+    move with git history rather than with an edit, and test, tooling,
+    generated and vendored code.
+    """
+    from repowise.core.analysis.health.finding_identity import FINDING_ID_VERSION
+    from repowise.core.code_origin import origins_of
+    from repowise.core.persistence.models import HealthFileMetric, HealthFinding, HealthSnapshot
+
+    query = (
+        select(
+            HealthFinding.public_id,
+            HealthFinding.file_path,
+            HealthFinding.biomarker_type,
+            HealthFinding.severity,
+            HealthFinding.function_name,
+            HealthFileMetric.code_origin,
+        )
+        .outerjoin(
+            HealthFileMetric,
+            (HealthFileMetric.repository_id == HealthFinding.repository_id)
+            & (HealthFileMetric.file_path == HealthFinding.file_path),
+        )
+        .where(
+            HealthFinding.repository_id == repository_id,
+            HealthFinding.status == "open",
+            HealthFinding.public_id.is_not(None),
+            HealthFinding.queue_eligible.is_(True),
+            HealthFinding.severity.in_(sorted(HEALTH_SEVERITIES)),
+        )
+    )
+
+    def keyed(r: Any) -> tuple[str, list[Any]] | None:
+        path = r.file_path
+        if origins_of([path], {path: r.code_origin})[path] != "production":
+            return None
+        return r.public_id, [r.biomarker_type, r.severity, path, r.function_name]
+
+    facts = await _tracked(session, query, keyed, FINDING_ID_VERSION)
+    facts["snapshot_id"] = await session.scalar(
+        select(HealthSnapshot.id)
+        .where(HealthSnapshot.repository_id == repository_id)
+        .order_by(HealthSnapshot.taken_at.desc(), HealthSnapshot.id.desc())
+        .limit(1)
+    )
+    return facts

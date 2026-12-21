@@ -857,3 +857,129 @@ def test_header_only_library_across_directories_stays_reachable(tmp_path: Path) 
     )
     unreachable = {f.file_path for f in report.findings if f.kind == DeadCodeKind.UNREACHABLE_FILE}
     assert "include/hdr/detail/format.h" not in unreachable
+
+
+def _stamp(tmp_path: Path, nodes: list[str]) -> nx.DiGraph:
+    from unittest.mock import MagicMock
+
+    from repowise.core.ingestion.graph_warmups import _stamp_cpp_build_listed
+    from repowise.core.ingestion.resolvers import ResolverContext
+
+    g = nx.DiGraph()
+    for node in nodes:
+        g.add_node(node, node_type="file")
+    index = MagicMock()
+    index.targets = {}
+    ctx = ResolverContext(path_set=set(), stem_map={}, graph=None, repo_path=tmp_path)
+    _stamp_cpp_build_listed(ctx, g, index)
+    return g
+
+
+def _write(tmp_path: Path, rel: str, text: str) -> None:
+    p = tmp_path / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+def test_scons_sources_are_build_listed(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "system/cam/SConscript",
+        "obj = env.Object(['cameras/a.cc', 'sensors/b.cc'])\n"
+        "env.Program('cam', ['main.cc', obj] + Glob('drivers/*.cc'))\n"
+        "env.Library('top', ['#common/util.cc'])\n",
+    )
+    g = _stamp(
+        tmp_path,
+        [
+            "system/cam/cameras/a.cc",
+            "system/cam/sensors/b.cc",
+            "system/cam/main.cc",
+            "system/cam/drivers/d.cc",
+            "common/util.cc",
+            "system/cam/sensors/unlisted.cc",
+        ],
+    )
+    listed = {n for n, d in g.nodes(data=True) if d.get("build_listed")}
+    assert listed == {
+        "system/cam/cameras/a.cc",
+        "system/cam/sensors/b.cc",
+        "system/cam/main.cc",
+        "system/cam/drivers/d.cc",
+        "common/util.cc",
+    }
+
+
+def test_scons_glob_stays_in_its_directory_and_hash_is_the_sconstruct_dir(tmp_path: Path) -> None:
+    _write(tmp_path, "native/SConstruct", "SConscript('lib/SConscript')\n")
+    _write(tmp_path, "native/lib/SConscript", "env.Library('l', Glob('*.cc') + ['#common/u.cc'])\n")
+    g = _stamp(
+        tmp_path,
+        ["native/lib/a.cc", "native/lib/old/b.cc", "native/common/u.cc", "common/u.cc"],
+    )
+    listed = {n for n, d in g.nodes(data=True) if d.get("build_listed")}
+    assert listed == {"native/lib/a.cc", "native/common/u.cc"}
+
+
+def test_python_extension_sources_are_build_listed(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "bindings/py/setup.py",
+        'Extension("pkg._native", sources=["src/pkg/_native.c"])\n',
+    )
+    _write(
+        tmp_path,
+        "ext/pyproject.toml",
+        '[[tool.setuptools.ext-modules]]\nname = "x._speed"\nsources = ["x/_speed.cpp"]\n',
+    )
+    g = _stamp(tmp_path, ["bindings/py/src/pkg/_native.c", "ext/x/_speed.cpp", "ext/x/other.c"])
+    assert g.nodes["bindings/py/src/pkg/_native.c"].get("build_listed") is True
+    assert g.nodes["ext/x/_speed.cpp"].get("build_listed") is True
+    assert "build_listed" not in g.nodes["ext/x/other.c"]
+
+
+def test_unreal_module_sources_are_build_listed(tmp_path: Path) -> None:
+    _write(tmp_path, "Source/Game/Game.Build.cs", "public class Game : ModuleRules {}\n")
+    _write(tmp_path, "Source/Game.Target.cs", "public class GameTarget : TargetRules {}\n")
+    g = _stamp(
+        tmp_path,
+        [
+            "Source/Game/Private/GameMode.cpp",
+            "Source/Game/Private/AI/Brain.cpp",
+            "Source/Game/Public/GameMode.h",
+            "Tools/loose.cpp",
+        ],
+    )
+    assert g.nodes["Source/Game/Private/GameMode.cpp"].get("build_listed") is True
+    assert g.nodes["Source/Game/Private/AI/Brain.cpp"].get("build_listed") is True
+    assert "build_listed" not in g.nodes["Source/Game/Public/GameMode.h"]
+    assert "build_listed" not in g.nodes["Tools/loose.cpp"]
+
+
+def test_unclaimed_compilation_unit_is_low_tier_with_its_basis() -> None:
+    from repowise.core.analysis.dead_code.serving import tier_of
+
+    graph = _build_graph({"src/orphan.cc": _cpp_file(), "src/orphan.h": _cpp_file()})
+    report = DeadCodeAnalyzer(graph).analyze({"min_confidence": 0.0})
+    by_path = {f.file_path: f for f in report.findings if f.kind == DeadCodeKind.UNREACHABLE_FILE}
+    unit = by_path["src/orphan.cc"]
+    assert tier_of(unit.confidence) == "low"
+    assert unit.reason == "No build file lists this source file"
+    assert "No build file" in unit.evidence[0]
+    # A header keeps the ordinary importer basis.
+    assert by_path["src/orphan.h"].reason == "File has no importers (in_degree=0)"
+
+
+def test_unreal_rules_files_are_never_dead() -> None:
+    rules = {"name": "GameTarget", "kind": "class", "visibility": "public", "start_line": 1}
+    graph = _build_graph(
+        {
+            "Source/Game.Target.cs": {**_cpp_file(language="csharp"), "symbols": [rules]},
+            "Source/Game/Game.Build.cs": {
+                **_cpp_file(language="csharp"),
+                "symbols": [{**rules, "name": "Game"}],
+            },
+        }
+    )
+    report = DeadCodeAnalyzer(graph).analyze({"min_confidence": 0.0})
+    assert report.findings == []

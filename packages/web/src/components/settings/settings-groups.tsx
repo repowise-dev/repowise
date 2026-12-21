@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { PAGE_SHELL_DESCRIPTION, PAGE_SHELL_TITLE } from "@repowise-dev/ui/shared/page-shell";
 import { cn } from "@/lib/utils/cn";
 
 /**
@@ -62,6 +63,17 @@ export function repoSettingsHref(repoId: string, group: SettingsGroupId): string
   return `${repoSettingsBase(repoId)}/${group}`;
 }
 
+/** The repositories with settings of their own: indexed, and not a workspace. */
+export function setupRepos<R extends { id: string; workspace_status?: string | null }>(repos: R[]): R[] {
+  return repos.filter((r) => !r.id.startsWith("ws:") && r.workspace_status !== "needs_index");
+}
+
+/** Where global Setup sends a single repository: only one whose checkout is here to read. */
+export function soleSetupRepo<R extends { id: string; workspace_status?: string | null }>(repos: R[]): R | null {
+  const indexed = setupRepos(repos);
+  return indexed.length === 1 && indexed[0]!.workspace_status !== "missing_dir" ? indexed[0]! : null;
+}
+
 /** A repo's Setup page. Here rather than beside the Setup entry so a server
  *  module can build the link without importing a client component's file. */
 export function setupHref(repoId: string): string {
@@ -81,6 +93,11 @@ export function groupFromHash(hash: string, groups: readonly SettingsGroupId[]):
   return (groups as readonly string[]).includes(id) ? (id as SettingsGroupId) : null;
 }
 
+/** The group a route segment names, or null when it names none. */
+export function asSettingsGroup(segment: string | undefined): SettingsGroupId | null {
+  return (SETTINGS_GROUPS as readonly string[]).includes(segment ?? "") ? (segment as SettingsGroupId) : null;
+}
+
 /** Every group's title, from `settings.groups.<id>.title`. */
 export function settingsGroupTitles(t: (key: string) => string): Record<SettingsGroupId, string> {
   return Object.fromEntries(SETTINGS_GROUPS.map((g) => [g, t(`${g}.title`)])) as Record<
@@ -89,7 +106,11 @@ export function settingsGroupTitles(t: (key: string) => string): Record<Settings
   >;
 }
 
-/** One sub-page: its heading, one line on what it holds, then its rows. */
+/**
+ * One sub-page: the page heading names the tab, one sentence says what it
+ * holds and how it saves, then its rows. "Settings" itself is in the
+ * breadcrumb and the sidebar, so the heading never repeats it.
+ */
 export function SettingsGroup({
   title,
   description,
@@ -103,15 +124,11 @@ export function SettingsGroup({
 }) {
   return (
     <section aria-labelledby="settings-group-title" className={cn("flex flex-col gap-4", className)}>
-      <header>
-        <h2 id="settings-group-title" className="text-base font-semibold text-[var(--color-text-primary)]">
+      <header className="space-y-1">
+        <h1 id="settings-group-title" className={PAGE_SHELL_TITLE}>
           {title}
-        </h2>
-        {description && (
-          <p className="mt-1 max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
-            {description}
-          </p>
-        )}
+        </h1>
+        {description && <p className={`${PAGE_SHELL_DESCRIPTION} [text-wrap:pretty]`}>{description}</p>}
       </header>
       {children}
     </section>
@@ -131,7 +148,7 @@ export function SettingsBlock({
   return (
     <div className="flex flex-col gap-3 border-t border-[var(--color-border-default)] py-4 first:border-t-0 first:pt-1">
       <div>
-        <h3 className="text-sm font-medium text-[var(--color-text-primary)]">{title}</h3>
+        <h2 className="text-sm font-medium text-[var(--color-text-primary)]">{title}</h2>
         {description && (
           <p className="mt-0.5 max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
             {description}

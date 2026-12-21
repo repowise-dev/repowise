@@ -147,4 +147,5 @@ from repowise.core.analysis.security.suppression import (
     IGNORE_TOKEN,
     _allowlisted_lines,
     marker_silences,
+    span_silenced,
 )

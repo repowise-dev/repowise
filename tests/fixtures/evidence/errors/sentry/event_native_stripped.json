@@ -1,0 +1,244 @@
+{
+ "eventID": "9f8a464d5dff4992796807aa80249ad4",
+ "dateCreated": "2026-12-08T06:33:33Z",
+ "platform": "native",
+ "release": {
+  "version": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+ },
+ "tags": [
+  {
+   "key": "environment",
+   "value": "native-smoke"
+  },
+  {
+   "key": "fault",
+   "value": "F1"
+  },
+  {
+   "key": "level",
+   "value": "fatal"
+  },
+  {
+   "key": "pass",
+   "value": "N4"
+  },
+  {
+   "key": "release",
+   "value": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+  }
+ ],
+ "entries": [
+  {
+   "type": "exception",
+   "data": {
+    "values": [
+     {
+      "type": "SIGSEGV / SEGV_MAPERR / 0x4",
+      "value": "SIGSEGV / SEGV_MAPERR / 0x4",
+      "mechanism": {
+       "type": "minidump",
+       "synthetic": true,
+       "handled": false
+      },
+      "stacktrace": {
+       "frames": [
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c5890",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c3040",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c58b5",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c5890",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c5730",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c8c08",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2acd2ffda28b",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2acd2fc22000",
+         "package": "ld-linux-x86-64.so.2",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c8c08",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c5730",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2acd2ffda1ca",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c5837",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c8c08",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c709e",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c5af1",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x5592de4c59a4",
+         "package": "/out/stripped/native_app",
+         "inApp": false,
+         "trust": "context",
+         "platform": null
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

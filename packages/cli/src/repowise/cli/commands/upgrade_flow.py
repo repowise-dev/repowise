@@ -25,7 +25,6 @@ when ``--full`` is passed.
 from __future__ import annotations
 
 import contextlib
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +32,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands.decision_lanes import (
     print_lane_estimate,
     run_and_report_lanes,
@@ -47,6 +47,7 @@ from repowise.cli.commands.upgrade_state import (
     _unpack_upgrade_result,
     _upgrade_checkpoint,
 )
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     get_head_commit,
@@ -122,7 +123,7 @@ def _gate_cost(
     # Nothing to ask on a run that cannot be asked. Without this the confirm
     # reads EOF, raises, and the caller reports a successful run that generated
     # nothing, which is the worst of the three possible answers.
-    if est.estimated_cost_usd > COST_GATE_USD and not yes and not sys.stdin.isatty():
+    if est.estimated_cost_usd > COST_GATE_USD and not yes and not stdin_is_console():
         raise click.ClickException(
             f"This would spend about {format_cost(est)} and there is no terminal to "
             "confirm on. Re-run with --yes to accept the cost."
@@ -702,6 +703,14 @@ async def _recompute_full_tier_health(
                 )
                 if health_report.findings:
                     await save_health_findings(session, repo_id, health_report.findings)
+                from repowise.core.pipeline.persist import persist_skipped_generated_placeholders
+
+                await persist_skipped_generated_placeholders(
+                    session,
+                    repo_id,
+                    repo_path=repo_path,
+                    analyzed_commit=get_head_commit(repo_path),
+                )
                 kpis = health_report.kpis or {}
                 with contextlib.suppress(Exception):  # snapshot is best-effort
                     fields = snapshot_fields(
@@ -778,8 +787,10 @@ def upgrade_to_full(
     pages. With no model configured the documentation is built from code: no
     model calls and no spend.
     """
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.cli.ui import load_dotenv
     from repowise.core.generation import GenerationConfig
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
 
     load_dotenv(repo_path)
     state = load_state(repo_path)
@@ -836,6 +847,10 @@ def upgrade_to_full(
     # Released when this function returns (success, cost-gate Abort or failure),
     # not at process exit.
     try:
+        try:
+            run_async(recover_pending_decision_vectors(repo_path))
+        except DecisionVectorRecoveryError as exc:
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
         provider_block = _provider_block(
             provider,
             embedder_name,
@@ -892,7 +907,8 @@ def upgrade_to_full(
             save_config_partial(repo_path, embedder=embedder_name, embedding_model=None)
 
         _stamp_upgrade_inputs(repo_path, state, head=head)
-        save_state(repo_path, state, full_index=True)
+        # The graph is rehydrated, not re-read: an extractor change stays owed.
+        save_state(repo_path, state, full_index=True, read_every_file=False)
 
         _report_upgrade(time.monotonic() - start, generated_pages, outcome, keyless=keyless)
     finally:

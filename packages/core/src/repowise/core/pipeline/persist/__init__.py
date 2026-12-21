@@ -62,6 +62,7 @@ from .graph import (
 from .health import (
     _analyzed_commit,
     _analyzed_repo_path,
+    persist_skipped_generated_placeholders,
     refresh_governance_findings,
     save_full_health_report,
     snapshot_health_from_store,
@@ -175,6 +176,60 @@ async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> No
         logger.warning("statement_sites_not_written", error=repr(exc))
 
 
+async def _store_fetched_issue_links(result: Any, session: Any, repo_id: str) -> None:
+    """Store the issue links the host fetched for this run (``run_pipeline(issue_links=...)``)."""
+    from repowise.core.persistence.crud.issue_links import store_issue_links
+
+    for fetched in getattr(result, "issue_links", ()) or ():
+        await store_issue_links(
+            session,
+            repo_id,
+            fetched.links,
+            source=fetched.source,
+            covered_shas=fetched.covered,
+        )
+
+
+async def _record_unindexed_submodules(result: Any, session: Any, repo_id: str) -> None:
+    """Write the submodules this walk skipped onto the repository row, so every
+    full index (CLI, server job, ``index_repo_full``) records or clears them."""
+    stats = getattr(result, "traversal_stats", None)
+    if stats is None:
+        return  # a resumed run that did not walk: keep what the last walk wrote
+    from repowise.core.persistence.crud import record_unindexed_submodules
+    from repowise.core.persistence.models import Repository
+
+    repo = await session.get(Repository, repo_id)
+    if repo is not None:
+        record_unindexed_submodules(repo, stats.unindexed_submodules)
+
+
+async def persist_document_sections(
+    result: Any, session: Any, repo_id: str, repo_path: Any = None
+) -> list[str]:
+    """Write the heading sections of the run's documents and Markdown files.
+
+    Sets ``result.document_section_pages`` to the rows written, for the caller
+    to index once its session closes, and returns the section ids that went
+    away, which leave FTS and the vector store with the other swept ids.
+    """
+    from repowise.core.ingestion.document_sections import sync_document_sections_sql
+
+    root = repo_path or getattr(result, "repo_path", "")
+    if not root:
+        result.document_section_pages = []
+        return []
+    pages, obsolete = await sync_document_sections_sql(
+        session,
+        repo_id,
+        root,
+        getattr(result, "parsed_files", None),
+        getattr(result, "source_map", None),
+    )
+    result.document_section_pages = pages
+    return obsolete
+
+
 async def persist_pipeline_result(
     result: Any,
     session: Any,
@@ -227,16 +282,27 @@ async def persist_pipeline_result(
     # read/parse failures. Using parsed_files here would misclassify a locked
     # or temporarily unparsable file as excluded and erase its prior rows.
     current_graph_file_paths = {file_info.path for file_info in result.file_infos}
+    generated_files = set(
+        getattr(getattr(result, "traversal_stats", None), "generated_files", ()) or ()
+    )
+    current_health_file_paths = current_graph_file_paths | generated_files
     current_git_file_paths = {
         (gm if isinstance(gm, dict) else dataclasses.asdict(gm)).get("file_path", "")
         for gm in result.git_metadata_list
     }
     current_git_file_paths.discard("")
     swept_page_ids = await reconcile_full_index_scope(
-        session, repo_id, current_graph_file_paths, current_git_file_paths
+        session,
+        repo_id,
+        current_graph_file_paths,
+        current_git_file_paths,
+        current_health_paths=current_health_file_paths,
     )
 
     symbol_count = await persist_ingestion(result, session, repo_id)
+    await _record_unindexed_submodules(result, session, repo_id)
+    # Before the git rows: their fix flags and the change categories read them.
+    await _store_fetched_issue_links(result, session, repo_id)
     if replace_full_git_history:
         from repowise.core.persistence.crud import purge_proposed_decisions_by_source
 
@@ -281,6 +347,7 @@ async def persist_pipeline_result(
     swept_page_ids += await sweep_store_hygiene(
         session, repo_id, getattr(result, "parsed_files", None)
     )
+    swept_page_ids += await persist_document_sections(result, session, repo_id)
 
     # Placement depends on the whole page set, so it is computed here rather
     # than during generation, after the sweep has retired anything stale.

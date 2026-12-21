@@ -21,12 +21,33 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Page
 
 TOMBSTONE = "tombstone"
+
+#: Rows ``wiki_pages`` holds for search alone: a document's heading sections
+#: are retrieval units, not pages a reader browses or counts.
+SEARCH_ONLY_PAGE_TYPE = "document_section"
+
+#: The pages the wiki holds, for a raw-SQL reader: every page but a tombstone,
+#: which stays in ``wiki_pages`` only for stale-path tracking, and a section row.
+#: Sections are matched by their id prefix, which every store version carries.
+LIVE_PAGE_SQL = (
+    f"freshness_status != 'tombstone' AND id NOT LIKE '{SEARCH_ONLY_PAGE_TYPE}:%'"
+)
+
+
+def live_page() -> Any:
+    """``WHERE`` clause for the pages the wiki holds, the form of :data:`LIVE_PAGE_SQL`.
+
+    Every page count reads one of the two, so the Docs tree, Overview, the
+    dashboard and the workspace count the same pages and share of fresh ones.
+    """
+    return and_(Page.freshness_status != TOMBSTONE, Page.page_type != SEARCH_ONLY_PAGE_TYPE)
+
 
 # Why a page became a tombstone, in its metadata.
 TOMBSTONE_REASON_KEY = "tombstone_reason"

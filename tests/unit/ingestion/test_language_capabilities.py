@@ -39,6 +39,16 @@ def test_ruby_special_filenames(filename: str) -> None:
     assert REGISTRY.from_filename(filename) == "ruby"
 
 
+@pytest.mark.parametrize("filename", ["SConstruct", "SConscript"])
+def test_python_special_filenames(filename: str) -> None:
+    assert REGISTRY.from_filename(filename) == "python"
+
+
+def test_scons_near_miss_names_are_not_python() -> None:
+    assert REGISTRY.from_filename("SConstruct.bak") is None
+    assert REGISTRY.from_filename("sconstruct") is None
+
+
 # ---------------------------------------------------------------------------
 # Parity goldens — derived unions == historical literals
 # ---------------------------------------------------------------------------
@@ -89,13 +99,6 @@ class TestParityGoldens:
             {"conftest", "spec_helper", "test_helper"}
         ) == REGISTRY.test_fixture_stems()
 
-    def test_suite_anchor_stems(self) -> None:
-        # ruby (rspec/minitest helpers) and elixir (ExUnit's
-        # test_helper.exs) join python's conftest as closing-stop anchors.
-        assert REGISTRY.suite_anchor_stems() == frozenset(
-            {"conftest", "spec_helper", "test_helper"}
-        )
-
     def test_descriptor_filenames(self) -> None:
         # JPMS/javadoc descriptors: source files that declare, not implement.
         assert REGISTRY.descriptor_filenames() == frozenset(
@@ -143,6 +146,8 @@ class TestParityGoldens:
         assert REGISTRY.test_dir_paths() == (
             # "src/*Test" = Gradle source-set wildcard (src/commonTest,
             # src/jvmTest, … — okio, validated live).
+            "cypress/fixtures",
+            "cypress/support",
             "src/*Test",
             "src/integrationtest/java",
             "src/it/java",
@@ -172,6 +177,10 @@ class TestParityGoldens:
 # ---------------------------------------------------------------------------
 
 _FULL = {
+    # arkts sanitizes struct declarations and declarative ArkUI blocks into
+    # byte-identical TypeScript, resolving relative .ets/.ts imports and local
+    # oh-package.json5 file: dependencies.
+    "arkts",
     # astro projects its frontmatter and <script> bodies to TypeScript
     # through the same SFC pass as svelte, so its imports are ordinary ESM.
     # Markup <script src>/<link href> are imports too, via resolvers/astro.py:
@@ -305,6 +314,16 @@ class TestLanguageTagParity:
 
         spec_tags = {spec.tag for spec in REGISTRY.all_specs()}
         assert spec_tags == _LANGUAGE_TAG_VALUES
+
+    def test_capnp_is_a_non_code_passthrough_schema(self) -> None:
+        from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
+
+        assert EXTENSION_TO_LANGUAGE.get(".capnp") == "capnp"
+        spec = REGISTRY.get("capnp")
+        assert spec is not None
+        assert spec.is_code is False
+        assert spec.is_passthrough is True
+        assert spec.is_api_contract is False
 
     def test_every_spec_extension_is_routed(self) -> None:
         from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE

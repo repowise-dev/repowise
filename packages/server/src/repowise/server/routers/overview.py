@@ -9,6 +9,7 @@ decisions slice, savings headline, and health KPIs.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -64,6 +65,9 @@ async def overview_summary(
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
 
+    # Started first, so the savings ledger read (its own file, in a worker
+    # thread) runs while the index queries below do instead of after them.
+    savings = asyncio.ensure_future(sections.savings_block(repo.local_path))
     stats = await sections.stat_strip(session, repo_id)
     mix = await sections.language_mix(session, repo_id)
     # Loaded once and shared by the KPI rollup, the defect-accuracy stat and
@@ -115,7 +119,7 @@ async def overview_summary(
         ),
         "top_hotspots": await _top_hotspots(session, repo_id),
         "recent_decisions": await sections.recent_decisions(session, repo_id),
-        "savings": await sections.savings_block(repo.local_path),
+        "savings": await savings,
         # The figures the explore cards and inventory share with their pages.
         "explore": await explore_counts(session, repo_id),
         "sync": await sections.sync_block(

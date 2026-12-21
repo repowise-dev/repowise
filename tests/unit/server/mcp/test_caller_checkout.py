@@ -145,6 +145,8 @@ def test_freshness_states_both_commits(checkouts, call) -> None:
     assert str(checkouts.repo) in fact and checkouts.wt_head[:12] in fact
     assert "differs in" in fact and "repowise update" not in fact
     assert changed["index_behind"] is True
+    # Marked as another checkout's answer, so telemetry does not count it as lag.
+    assert changed["checkout_borrowed"] is True
 
     untouched = _meta.freshness_from_repo(row, targets=["pkg/b.py"], root=str(checkouts.repo))
     assert "stale_warning" not in untouched

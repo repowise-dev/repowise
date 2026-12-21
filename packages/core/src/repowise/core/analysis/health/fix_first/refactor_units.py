@@ -135,7 +135,7 @@ class _RefactorPlan:
             held_back,
             plans,
             files,
-            sym=text.short_symbol(lead.get("target_symbol")) or text.basename(path),
+            sym=text.subject(lead.get("target_symbol"), path, lead.get("line_start")),
             lead_type=lead_type,
             marker=marker,
             confidence=_one_of(field(row, "confidence") or "medium", LEVEL_RANK, "medium"),
@@ -177,8 +177,10 @@ def _refactor_fields(plan: _RefactorPlan) -> dict[str, Any]:
     )
     fix_steps = _refactor_fix_steps(plan, profiles, verify.command)
     n_steps, mechanical_n = text.plural(len(plan.steps), "step"), plan.mechanical_n
-    # The symbol the lead step edits; ``None`` for a file-level plan.
-    symbol = plan.sym if lead.get("target_symbol") else None
+    # The symbol the lead step edits, as stored; ``None`` for a file-level plan.
+    # ``plan.sym`` is how the copy says it, which for an unnamed function is
+    # its place, never a name a lookup could match.
+    symbol = text.short_symbol(lead.get("target_symbol"))
     return {
         "title": text.clip(_refactor_title(plan, lead_plan)),
         # The symbol's own span, as a finding's target gives it; where the

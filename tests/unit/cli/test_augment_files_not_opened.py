@@ -173,3 +173,74 @@ def test_a_sidecar_from_a_newer_repowise_changes_nothing_the_hook_returns(
         assert "forgone_savings" not in tables
     finally:
         conn.close()
+
+
+def _ranged_read(repo: Path, body: str, offset: int, limit: int):
+    lines = body.split("\n")
+    window = lines[offset - 1 : offset - 1 + limit]
+    result = _handle_post_tool_use(
+        "Read",
+        {"file_path": str(repo / "a.py"), "offset": offset, "limit": limit},
+        {
+            "type": "text",
+            "file": {
+                "filePath": str(repo / "a.py"),
+                "content": "\n".join(window),
+                "numLines": len(window),
+                "startLine": offset,
+                "totalLines": len(lines),
+            },
+        },
+        str(repo),
+        session_id=SESSION,
+    )
+    if result.on_emitted is not None:
+        result.on_emitted()
+    return result
+
+
+def test_a_ranged_read_keeps_the_credit_and_a_whole_read_cancels_it(repo: Path) -> None:
+    _read(repo)
+    assert _read(repo).replacement is not None
+    assert _files(repo) == (1, 1)
+
+    # An anchored slice of the file: the agent still did not read the rest.
+    _ranged_read(repo, _BODY, offset=40, limit=20)
+    assert _files(repo) == (1, 1)
+    assert "a.py" in _load_session_state(repo, SESSION)["credited"]
+
+    changed = _BODY + "\nnew line"
+    (repo / "a.py").write_text(changed, encoding="utf-8")
+    _read(repo, changed)
+    assert _files(repo) == (0, 1)
+
+
+def test_a_range_covering_nearly_the_whole_file_cancels_the_credit(repo: Path) -> None:
+    _read(repo)
+    _read(repo)
+    assert _files(repo) == (1, 1)
+    _ranged_read(repo, _BODY, offset=5, limit=200)
+    assert _files(repo) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("tool_input", "file_block", "whole"),
+    [
+        ({}, {"numLines": 120, "totalLines": 120}, True),
+        # A rangeless Read returns the first 2,000 lines, the same window the credit sized.
+        ({}, {"numLines": 2000, "totalLines": 10_000}, True),
+        ({"offset": "1", "limit": "50"}, {"numLines": 50}, False),
+        ({"offset": 40, "limit": 20}, {"numLines": 20, "totalLines": 120}, False),
+        ({"offset": 1, "limit": 2000}, {"numLines": 120, "totalLines": 120}, True),
+        ({"offset": 3, "limit": 5}, {"numLines": 5, "totalLines": 6}, False),
+        ({"offset": 2, "limit": 5}, {"numLines": 5, "totalLines": 5}, True),
+        # No totalLines: whole only when a read from the top ran out before its limit.
+        ({"limit": 500}, {"numLines": 120}, True),
+        ({"offset": 1, "limit": 50}, {"numLines": 50}, False),
+        ({"offset": 60, "limit": 500}, {"numLines": 61}, False),
+        ({"limit": 50}, {}, False),
+    ],
+)
+def test_what_counts_as_reading_the_whole_file(tool_input, file_block, whole) -> None:
+    output = {"type": "text", "file": {"content": "", **file_block}}
+    assert read_state._reads_whole_file(tool_input, output) is whole

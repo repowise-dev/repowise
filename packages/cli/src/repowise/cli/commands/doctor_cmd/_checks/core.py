@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, open_store, sqlite_page_counts
@@ -23,10 +24,12 @@ async def _page_count(session: object, repo_id: str) -> int:
     """
     from sqlalchemy import func, select
 
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
     from repowise.core.persistence.models import Page
 
+    # The pages the wiki holds, as `status` and the web UI count them.
     result = await session.execute(  # type: ignore[attr-defined]
-        select(func.count()).select_from(Page).where(Page.repository_id == repo_id)
+        select(func.count()).select_from(Page).where(Page.repository_id == repo_id, live_page())
     )
     return int(result.scalar_one())
 
@@ -56,11 +59,13 @@ def _repowise_dir_check(repowise_dir: _DoctorPath) -> DoctorCheck:
 
 
 def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
-    """Report the post-commit hook through hooks.status, which asks git for the
+    """Report the sync hooks through hooks.status, which asks git for the
     real hooks directory, so worktrees and core.hooksPath read correctly.
 
-    Never a fail: init installs it by default and ``--no-hook`` opts out, so
-    a missing hook is a warn naming the command that turns auto-sync on."""
+    Never a fail: init installs them by default and ``--no-hook`` opts out, so
+    a missing hook is a warn naming the command that turns auto-sync on. The
+    row keeps its post-commit name and id; a post-commit block whose
+    post-merge or post-rewrite sibling is missing is a warn too."""
     name, check_id = "Post-commit hook", "post-commit-hook"
     try:
         from repowise.cli.hooks import status as _hook_status
@@ -69,6 +74,9 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
     except Exception as exc:
         detail = f"could not read hook state ({exc})"
         return _check(name, True, detail, check_id=check_id, warn=True)
+    if state.startswith("installed") and "not set up;" in state:
+        # Commits sync, but a pull, merge or rebase leaves the index behind.
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     if state.startswith("installed"):
         return _check(name, True, state, check_id=check_id)
     if state == "not installed":
@@ -254,18 +262,19 @@ def _vector_store_readable(store_dir: _DoctorPath) -> bool:
     from repowise.core.providers.embedding.base import MockEmbedder
 
     try:
-        NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False)._refresh()
+        NumpyVectorStore(store_dir, MockEmbedder(), refuse_legacy=False)._refresh()
     except Exception:
         return False
     return True
 
 
 def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
-    """The LanceDB store an earlier version wrote, once its vectors were converted.
+    """The LanceDB store from before 0.63, once ``.repowise/vectors`` replaced it.
 
-    Conversion leaves it in place, so a downgrade still finds it. Nothing
-    reads it again, so doctor offers to delete it, and deletes it only under
-    ``--repair``. ``None`` while it is still the only copy.
+    Converted by 0.63 or rebuilt by ``reindex``, it is never read again, so
+    doctor offers to delete it, and deletes it only under ``--repair``.
+    ``None`` while it is still the only copy: the vector store row then says
+    to run ``repowise reindex``.
     """
     from repowise.core.persistence.database import LANCEDB_DIRNAME, VECTORS_DIRNAME
     from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
@@ -274,19 +283,19 @@ def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
     if not legacy.is_dir():
         return None
     manifest = read_vector_manifest(ctx.repowise_dir / VECTORS_DIRNAME)
-    if not manifest or not manifest.get("converted_from"):
+    if not manifest:
         return None
     if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
-        # The converted copy is damaged: the old store may be the only good one.
+        # The new store is damaged: keep the old one until a reindex replaces it.
         return None
-    size = sum(p.stat().st_size for p in legacy.rglob("*") if p.is_file())
+    size = directory_bytes(legacy)
     ctx.legacy_vector_dir = legacy
     return _check(
         "Old vector store",
         True,
-        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) was converted to "
-        f".repowise/{VECTORS_DIRNAME} and is no longer read; `repowise doctor --repair` "
-        "deletes it",
+        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) is from before 0.63 "
+        f"and no longer read (.repowise/{VECTORS_DIRNAME} replaced it). "
+        "`repowise doctor --repair` deletes it",
         check_id="legacy-vector-store",
         warn=True,
         fix="repowise doctor --repair",
@@ -462,18 +471,46 @@ def _oversize_source_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
 
 def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
     """One row per runtime-downloaded grammar the repo needs, read from the cache only."""
+    from repowise.core.ingestion.parser.grammars import (
+        EMBEDDED_RUNTIME_GRAMMARS,
+        downloads_grammar_at_runtime,
+    )
+
+    counts = _runtime_grammar_file_counts(repo_path)
+    rows = [
+        _runtime_grammar_row(tag, f"{count:,} files would index without symbols")
+        for tag, count in sorted(counts.items())
+        if downloads_grammar_at_runtime(tag)
+    ]
+    for grammar, languages in sorted(EMBEDDED_RUNTIME_GRAMMARS.items()):
+        count = sum(counts.get(tag, 0) for tag in languages)
+        if count:
+            rows.append(
+                _runtime_grammar_row(
+                    grammar,
+                    f"string-literal {grammar.upper()} queries in up to {count:,} files "
+                    "would be skipped",
+                    certain=False,
+                )
+            )
+    return rows
+
+
+def _runtime_grammar_file_counts(repo_path: _DoctorPath) -> dict[str, int]:
+    """Files per language whose grammar, or embedded query grammar, downloads at runtime."""
     import subprocess
 
     from repowise.core.ingestion.languages.registry import REGISTRY
     from repowise.core.ingestion.parser.grammars import (
+        EMBEDDED_RUNTIME_GRAMMARS,
         downloads_grammar_at_runtime,
-        runtime_grammar_cache,
     )
 
+    embedding = {tag for languages in EMBEDDED_RUNTIME_GRAMMARS.values() for tag in languages}
     by_ext = {
         ext: tag
         for ext, tag in REGISTRY.all_extensions().items()
-        if downloads_grammar_at_runtime(tag)
+        if downloads_grammar_at_runtime(tag) or tag in embedding
     }
     try:
         listed = subprocess.run(
@@ -484,39 +521,44 @@ def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
             check=True,
         ).stdout.decode("utf-8", errors="replace")
     except (OSError, subprocess.CalledProcessError):
-        return []
+        return {}
     counts: dict[str, int] = {}
     for path in filter(None, listed.split("\0")):
         tag = by_ext.get(os.path.splitext(path)[1].lower())
         if tag:
             counts[tag] = counts.get(tag, 0) + 1
+    return counts
 
-    rows = []
-    for tag, count in sorted(counts.items()):
-        spec = REGISTRY.get(tag)
-        name = f"{spec.display_name if spec else tag} grammar"
-        check_id = f"grammar-{tag.lower().replace('_', '-')}"
-        try:
-            cached, cache_dir = runtime_grammar_cache(tag)
-        except Exception as exc:
-            rows.append(
-                _check(name, False, f"could not read the grammar cache ({exc})", check_id=check_id)
-            )
-            continue
-        if cached:
-            rows.append(_check(name, True, f"cached in {cache_dir}", check_id=check_id))
-        else:
-            rows.append(
-                _check(
-                    name,
-                    False,
-                    f"not downloaded; {count:,} files would index without symbols. "
-                    "Re-run 'repowise init' with network access, or stage a cache with "
-                    "'repowise grammars fetch <dir>' and set REPOWISE_GRAMMAR_DIR to it",
-                    check_id=check_id,
-                )
-            )
-    return rows
+
+def _runtime_grammar_row(tag: str, loss: str, *, certain: bool = True) -> DoctorCheck:
+    """Whether *tag*'s grammar is cached, and what is lost while it is not.
+
+    An uncertain loss (a file may not use the grammar at all) warns, not fails.
+    """
+    from repowise.core.ingestion.languages.registry import REGISTRY
+    from repowise.core.ingestion.parser.grammars import grammar_pack_mismatch, runtime_grammar_cache
+
+    spec = REGISTRY.get(tag)
+    name = f"{spec.display_name if spec else tag.upper()} grammar"
+    check_id = f"grammar-{tag.lower().replace('_', '-')}"
+    try:
+        cached, cache_dir = runtime_grammar_cache(tag)
+        mismatch = grammar_pack_mismatch()
+    except Exception as exc:
+        return _check(name, False, f"could not read the grammar cache ({exc})", check_id=check_id)
+    if cached:
+        return _check(name, True, f"cached in {cache_dir}", check_id=check_id)
+    return _check(
+        name,
+        not certain,
+        f"not downloaded; {loss}. {mismatch}"
+        if mismatch
+        else f"not downloaded; {loss}. "
+        "Re-run 'repowise init' with network access, or stage a cache with "
+        "'repowise grammars fetch <dir>' and set REPOWISE_GRAMMAR_DIR to it",
+        check_id=check_id,
+        warn=not certain,
+    )
 
 
 def core_checks(ctx: CheckContext) -> list[DoctorCheck]:

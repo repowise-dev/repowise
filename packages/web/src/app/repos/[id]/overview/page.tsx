@@ -11,13 +11,12 @@ import { getProviders } from "@/lib/api/providers";
 import { getCommitHealthSummary } from "@/lib/api/git";
 import { getWins } from "@/lib/api/history";
 import { NextStepHost } from "@/components/overview/next-step-host";
-import { getRepoSetup } from "@/lib/api/setup";
-import { ladderPosition } from "@/components/setup/setup-rows";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
 import { AskAnythingRow } from "@/components/overview/ask-anything-row";
 import { NextActionsPanel } from "@/components/overview/next-actions-panel";
+import { SinceYouLooked } from "@/components/overview/since-you-looked";
 import { PublishOverviewSection } from "@/components/hosted/publish";
 import { WelcomeMoment } from "@/components/welcome/welcome-moment";
 import { welcomeFigures } from "@/lib/welcome-moment";
@@ -102,7 +101,7 @@ export default async function OverviewPage({ params }: Props) {
   // only buy a slower first paint and worse indexability.
   const now = new Date();
   const since = new Date(weekStart(now)).toISOString();
-  const [summary, providers, actions, week, weekWins, setup] = await Promise.all([
+  const [summary, providers, actions, week, weekWins] = await Promise.all([
     // Only a 404 means the repo is gone; any other failure reaches the route
     // error boundary instead of reading as "not found".
     getOverviewSummary(id).catch((err: unknown) => {
@@ -116,8 +115,6 @@ export default async function OverviewPage({ params }: Props) {
     safeFetch(() => getCommitHealthSummary(id, { since })),
     // Its biggest single cleanup, named as the Commits page names it.
     safeFetch(() => getWins(id, { since, top: 1 })),
-    // The Setup page's payload, for the optional steps the figures carry.
-    safeFetch(() => getRepoSetup(id)),
   ]);
   if (!summary) notFound();
 
@@ -180,6 +177,13 @@ export default async function OverviewPage({ params }: Props) {
   // because this app answers that need with the ask box below instead of a
   // route.
   const routes: OverviewRoutes = { base, costs: `${base}/costs`, report: `${base}/report` };
+  // Setup's open steps are this view's week `improve_signal` rows (the server
+  // builds Setup's list from the same actions view), so the docs step is read
+  // here. Waiting on /setup instead held the whole page on its CLI probe, which
+  // takes tens of seconds whenever its cache has expired.
+  const docsStepOpen = (actions?.horizons.week?.actions ?? []).some(
+    (a) => a.tier === "improve_signal" && a.rule === "docs_model_ready",
+  );
 
   return (
     <OverviewBody
@@ -190,7 +194,7 @@ export default async function OverviewPage({ params }: Props) {
       snapshotPrompts={{
         // Optional steps on the figure each would fill; Setup's rows carry their ids as anchors.
         tests: { label: tOverview("snapshot.addCoverage"), href: `${base}/settings/setup#coverage` },
-        ...(setup && ladderPosition(setup).docsOpen
+        ...(docsStepOpen
           ? {
               docs: {
                 label: tOverview(stats.doc_prose_page_count ? "snapshot.writeRest" : "snapshot.writeDocs"),
@@ -221,10 +225,13 @@ export default async function OverviewPage({ params }: Props) {
         // The ask box sits above the work list, with the "Your change" line after it.
         ask: (
           <>
-            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview)} />
+            <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />
             <ReviewNudgeHost repoId={id} />
           </>
         ),
+        // A returning reader gets what changed since their last visit in
+        // place of the seven-day line; a first visit keeps the line too.
+        change: (weekLine) => <SinceYouLooked repoId={id} weekLine={weekLine} />,
         nextStep: (
           <NextStepHost repoId={id} />
         ),

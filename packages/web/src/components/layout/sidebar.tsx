@@ -18,7 +18,7 @@ import {
   GLOBAL_NAV,
   WORKSPACE_NAV,
   repoNavGroups,
-  isNavItemActive,
+  isSidebarItemActive,
   type NavItem,
 } from "./nav-items";
 import { ScrollArea } from "@repowise-dev/ui/ui/scroll-area";
@@ -32,6 +32,7 @@ import { VersionFooter } from "./version-footer";
 import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
+import { useSidebarCollapsed } from "./use-sidebar-collapsed";
 import {
   SetupProgressMark,
   SetupRingBadge,
@@ -80,7 +81,9 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, toggleCollapsed] = useSidebarCollapsed();
+  // Read here, not only in the Setup row: its page decides which row is marked.
+  const setup = useSetupEntry(repos, derivedActiveRepoId);
 
   // Workspace group: collapsed unless the user is on a workspace route, so
   // the (more used) per-repo navigation leads. Tracks route changes in both
@@ -130,12 +133,13 @@ export function Sidebar({
           </span>
         )}
         <button
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={toggleCollapsed}
           className={cn(
             "shrink-0 rounded-md p-2.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] transition-colors",
             !isIconOnly && "ml-auto",
           )}
           aria-label={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
+          title={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
           aria-expanded={!isIconOnly}
           aria-controls="sidebar-nav"
         >
@@ -157,17 +161,12 @@ export function Sidebar({
               <SidebarNavItem
                 key={item.href}
                 item={item}
-                isActive={isNavItemActive(item, pathname)}
+                isActive={isSidebarItemActive(item, pathname, setup.href)}
                 size="sm"
                 iconOnly={isIconOnly}
               />
             ))}
-            <SidebarSetupItem
-              repos={repos}
-              activeRepoId={derivedActiveRepoId}
-              pathname={pathname}
-              iconOnly={isIconOnly}
-            />
+            <SidebarSetupItem setup={setup} pathname={pathname} iconOnly={isIconOnly} />
             <SidebarSearchButton iconOnly={isIconOnly} />
           </nav>
 
@@ -329,7 +328,7 @@ export function Sidebar({
                                 <SidebarNavItem
                                   key={item.href}
                                   item={item}
-                                  isActive={isNavItemActive(item, pathname)}
+                                  isActive={isSidebarItemActive(item, pathname, setup.href)}
                                   iconOnly
                                 />
                               ))}
@@ -392,8 +391,12 @@ export function Sidebar({
                             groups={navGroups}
                             pathname={pathname}
                             idPrefix={`sidebar-repo-${repo.id}`}
-                            renderItem={(item, active) => (
-                              <SidebarNavItem item={item} isActive={active} size="sm" />
+                            renderItem={(item) => (
+                              <SidebarNavItem
+                                item={item}
+                                isActive={isSidebarItemActive(item, pathname, setup.href)}
+                                size="sm"
+                              />
                             )}
                           />
                         </div>
@@ -532,17 +535,14 @@ function RowGlyph({ children }: { children: React.ReactNode }) {
  * indexed repo active, and carries that repo's progress.
  */
 function SidebarSetupItem({
-  repos,
-  activeRepoId,
+  setup: { href, progress },
   pathname,
   iconOnly,
 }: {
-  repos: RepoResponse[];
-  activeRepoId: string | undefined;
+  setup: ReturnType<typeof useSetupEntry>;
   pathname: string;
   iconOnly: boolean;
 }) {
-  const { href, progress } = useSetupEntry(repos, activeRepoId);
   const text = useSetupProgressText(progress);
   return (
     <SidebarNavItem

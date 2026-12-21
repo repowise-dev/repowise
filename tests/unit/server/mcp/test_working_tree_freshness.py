@@ -295,7 +295,7 @@ def test_git_failure_is_not_evaluated(tmp_path: Path, monkeypatch) -> None:
     def _boom(*_a, **_k):
         raise subprocess.TimeoutExpired("git", 2)
 
-    monkeypatch.setattr(subprocess, "run", _boom)
+    monkeypatch.setattr("repowise.core.git_timeout.run_git_bounded", _boom)
     out = _meta.freshness_from_repo(row, targets=["pricing.py"])
     assert "working_tree_dirty" not in out
     assert "stale_warning" not in out

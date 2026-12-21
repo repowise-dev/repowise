@@ -49,7 +49,7 @@ import {
   type StepBlock,
   type StepMap,
 } from "./blast-step-model";
-import { ChangePicker, changeName } from "./change-picker";
+import { ChangePicker, changeName, filled, type ChangeBadge } from "./change-picker";
 import { HealthCheckButton, HealthCheckPanel, type HealthCheckState } from "./health-check-panel";
 import type { HealthLane } from "./change-review-model";
 import { count } from "./review-status";
@@ -75,6 +75,8 @@ interface Analysis {
   /** A change's score and tests; undefined for picked files, null when the server had none. */
   review?: ChangeReview | null;
   reviewUnavailable?: string | null;
+  /** The score and tests are read by their own request and have not answered yet. */
+  reviewPending?: boolean;
 }
 
 const DEPTHS: { value: number; label: string }[] = [
@@ -521,7 +523,7 @@ export function ReachStepCounts({ byDepth }: { byDepth: number[] }) {
   if (byDepth.length === 0) return null;
   const most = Math.max(...byDepth, 1);
   return (
-    <ul aria-label="Files that depend on the change, by import step" className="space-y-2">
+    <ul aria-label="Files that import the change, by import step" className="space-y-2">
       {byDepth.map((n, i) => (
         <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-3 text-xs">
           <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
@@ -562,8 +564,8 @@ function MapPrompt({
   return (
     <div className="space-y-3">
       <p className="text-xs text-[var(--color-text-secondary)]">
-        <span className="font-mono tabular-nums text-[var(--color-text-primary)]">{formatNumber(files)}</span> files depend
-        on this change{byDepth.length > 0 ? ", by import step:" : "."}
+        <span className="font-mono tabular-nums text-[var(--color-text-primary)]">{formatNumber(files)}</span> files import
+        the changed files{byDepth.length > 0 ? ", by import step:" : "."}
       </p>
       <ReachStepCounts byDepth={byDepth} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
@@ -596,6 +598,7 @@ function ReviewBody({
   maxDepth,
   onDepth,
   loadPage,
+  lead,
 }: {
   analysis: Analysis;
   change: ChangeCandidate | undefined;
@@ -606,8 +609,9 @@ function ReviewBody({
   maxDepth: number;
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
+  lead: ReactNode;
 }) {
-  const { changedFiles, changedTotal, review, reviewUnavailable } = analysis;
+  const { changedFiles, changedTotal, review, reviewUnavailable, reviewPending } = analysis;
   const pages = useReachPages(analysis.result, loadPage);
   const result = pages.result;
   const reach = useMemo(() => readReach(result, changedFiles), [result, changedFiles]);
@@ -680,15 +684,17 @@ function ReviewBody({
         markdownHref={markdownHref}
         review={review}
         reviewUnavailable={reviewUnavailable}
+        reviewPending={reviewPending}
         health={health}
         fileHref={fileHref}
         reachPanel={reachPanel}
+        lead={lead}
       />
       {check && <HealthCheckPanel state={check.state} fileHref={fileHref} />}
       {/* The list is the drawing's keyboard and screen-reader reading: a picked block narrows it and opens it. */}
       {reaches && (
         <FoldedSection
-          title="Files that depend on this"
+          title="Files that import the changed files"
           hint={formatNumber(reach.filesTotal)}
           open={listOpen}
           onOpenChange={setListOpen}
@@ -744,17 +750,105 @@ function selectionKeyOf(selection: Selection | null): string {
   return selection.kind === "change" ? `change:${selection.id}` : `files:${selection.files.join("\n")}`;
 }
 
-async function analyzeSelection(adapter: ImpactAdapter, sel: Selection, depth: number): Promise<Analysis> {
+type Kept = Map<string, { at: number; analysis: Analysis }>;
+
+/** Keep *answer* under *key*, newest last, dropping the oldest past the limit. */
+function keepAnswer(seen: Kept, key: string, answer: Analysis): void {
+  seen.delete(key);
+  seen.set(key, { at: Date.now(), analysis: answer });
+  // Oldest first in a Map, so the first key is the one to drop.
+  if (seen.size > KEPT_ANALYSES) seen.delete(seen.keys().next().value!);
+}
+
+/**
+ * *next* with its review filled in, and whether to keep it; null for a pick
+ * already replaced, which asks for nothing more (its review would only slow
+ * the next one). The review does not depend on the depth, so one read at
+ * another depth is reused; one that could not be fetched is not kept, so going
+ * back to the change asks again.
+ */
+async function withReview(
+  adapter: ImpactAdapter,
+  sel: Selection,
+  next: Analysis,
+  seen: Kept,
+  current: () => boolean,
+): Promise<{ analysis: Analysis; keep: boolean } | null> {
+  const changeId = (next.result as { change_id?: string }).change_id;
+  const known = reviewAtAnotherDepth(seen, selectionKeyOf(sel), changeId);
+  if (known) return { analysis: { ...next, ...known, reviewPending: false }, keep: true };
+  if (!current()) return null;
+  const asked = sel.kind === "change" ? sel.id : "";
+  const reviewed = await readReview(adapter, changeId ?? asked);
+  return {
+    analysis: { ...next, ...reviewed.answer, reviewPending: false },
+    keep: !reviewed.failed && keepsReview(reviewed.answer),
+  };
+}
+
+type ReviewPart = Pick<Analysis, "review" | "reviewUnavailable">;
+
+/** A change's score and tests from their own request; a failed read shows as a review the server could not build. */
+async function readReview(
+  adapter: ImpactAdapter,
+  changeId: string,
+): Promise<{ answer: ReviewPart; failed: boolean }> {
+  try {
+    const r = await adapter.reviewChange!(changeId);
+    return { answer: { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null }, failed: false };
+  } catch (err) {
+    return {
+      answer: { review: null, reviewUnavailable: toFriendlyMessage(err, "The review could not be read.") },
+      failed: true,
+    };
+  }
+}
+
+/** The review a kept answer for the same pick at another depth already holds, if any. */
+/**
+ * Whether a review answer is worth keeping, as the server keeps one: not when
+ * it has none, nor when its tests waited on another change's selection.
+ */
+function keepsReview(part: ReviewPart): boolean {
+  return part.review != null && part.review.tests.status !== "busy";
+}
+
+function reviewAtAnotherDepth(
+  seen: Kept,
+  selectionKey: string,
+  changeId: string | undefined,
+): ReviewPart | undefined {
+  for (const [key, { at, analysis }] of seen) {
+    if (!key.startsWith(`${selectionKey}@`) || analysis.reviewPending || !keepsReview(analysis)) continue;
+    // A merge request asked for by number may have moved: reuse only a review of the same commits.
+    if ((analysis.result as { change_id?: string }).change_id !== changeId) continue;
+    if (!keptIsFresh(analysis.selection, at)) continue;
+    return { review: analysis.review ?? null, reviewUnavailable: analysis.reviewUnavailable ?? null };
+  }
+  return undefined;
+}
+
+async function analyzeSelection(
+  adapter: ImpactAdapter,
+  sel: Selection,
+  depth: number,
+  separateReview = false,
+): Promise<Analysis> {
   if (sel.kind === "change") {
-    const r = await adapter.analyzeChange!({ changeId: sel.id, maxDepth: depth });
+    const r = await adapter.analyzeChange!({
+      changeId: sel.id,
+      maxDepth: depth,
+      ...(separateReview ? { review: false } : {}),
+    });
     return {
       selection: sel,
       result: r,
       changedFiles: r.changed_files,
       changedTotal: r.changed_files_total,
       ...(r.change ? { change: r.change } : {}),
-      review: r.review ?? null,
-      reviewUnavailable: r.review_unavailable ?? null,
+      ...(separateReview
+        ? { review: null, reviewUnavailable: null, reviewPending: true }
+        : { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null }),
       depth,
     };
   }
@@ -797,21 +891,38 @@ function useAnalysis(adapter: ImpactAdapter, selection: Selection | null, maxDep
       return;
     }
     setLoading(true);
+    const adapter = adapterRef.current;
+    // With its own request the review no longer holds the blast radius back.
+    // It is asked for once the blast radius lands: run beside it, its test
+    // selection's CPU work slowed the blast radius several times over. It reads
+    // the id the analysis returns, so a merge or pull request is reviewed at
+    // the commits it was pinned to. Ceiling: a branch or uncommitted work that
+    // moves between the two requests is reviewed as it stands then; sending the
+    // commits the analysis read with the review request is the upgrade.
+    const separate = sel.kind === "change" && Boolean(adapter.reviewChange);
+    let next: Analysis;
     try {
-      const next = await analyzeSelection(adapterRef.current, sel, depth);
-      seen.current.delete(cacheKey);
-      seen.current.set(cacheKey, { at: Date.now(), analysis: next });
-      // Oldest first in a Map, so the first key is the one to drop.
-      if (seen.current.size > KEPT_ANALYSES) seen.current.delete(seen.current.keys().next().value!);
-      if (current()) setAnalysis(next);
+      next = await analyzeSelection(adapter, sel, depth, separate);
     } catch (err) {
       if (current()) {
         setAnalysis(null);
         setError(analysisError(err));
+        setLoading(false);
       }
-    } finally {
-      if (current()) setLoading(false);
+      return;
     }
+    if (current()) {
+      setAnalysis(next);
+      setLoading(false);
+    }
+    if (!separate) {
+      keepAnswer(seen.current, cacheKey, next);
+      return;
+    }
+    const filled = await withReview(adapter, sel, next, seen.current, current);
+    if (!filled) return;
+    if (filled.keep) keepAnswer(seen.current, cacheKey, filled.analysis);
+    if (current()) setAnalysis(filled.analysis);
   }, []);
 
   const key = selectionKeyOf(selection);
@@ -930,6 +1041,8 @@ function ReviewHeader({
   filesOpen,
   onToggleFiles,
   onPick,
+  badge,
+  pickerFooter,
 }: {
   listsChanges: boolean;
   changes: ChangeCandidatesResponse | undefined;
@@ -939,6 +1052,8 @@ function ReviewHeader({
   filesOpen: boolean;
   onToggleFiles: () => void;
   onPick: (id: string) => void;
+  badge: ChangeBadge | undefined;
+  pickerFooter: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
@@ -946,7 +1061,16 @@ function ReviewHeader({
       {(filesName || !listsChanges) && (
         <span className="text-[15px] font-medium text-[var(--color-text-primary)]">{filesName || "the files you pick"}</span>
       )}
-      {listsChanges && <ChangePicker data={changes} loading={changesLoading} selected={picked} onSelect={onPick} />}
+      {listsChanges && (
+        <ChangePicker
+          data={changes}
+          loading={changesLoading}
+          selected={picked}
+          onSelect={onPick}
+          badge={badge}
+          footer={pickerFooter}
+        />
+      )}
       {listsChanges && (
         <button type="button" aria-expanded={filesOpen} onClick={onToggleFiles} className={QUIET_BUTTON}>
           {filesOpen ? "Hide the file picker" : "Pick files instead"}
@@ -969,6 +1093,7 @@ function ResultPane({
   maxDepth,
   onDepth,
   loadPage,
+  lead,
 }: {
   state: ReturnType<typeof useAnalysis>;
   pickedName: string;
@@ -983,6 +1108,7 @@ function ResultPane({
   maxDepth: number;
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
+  lead: ReactNode;
 }) {
   const { analysis, error, loading, retry } = state;
   return (
@@ -1005,6 +1131,7 @@ function ResultPane({
             maxDepth={maxDepth}
             onDepth={onDepth}
             loadPage={loadPage}
+            lead={lead}
           />
         </div>
       )}
@@ -1023,15 +1150,28 @@ function markdownHrefFor(
   return adapter.changeMarkdownHref({ changeId: change.id, maxDepth, healthCheck: check?.state?.status === "done" });
 }
 
+/**
+ * Whether the host can read both sides of a change (an older server reports a
+ * checkout instead); `undefined` until the change list answers, which a
+ * change opened from a link does not wait for.
+ */
+function checkSupported(changes: ChangeCandidatesResponse | undefined): boolean | undefined {
+  if (!changes) return undefined;
+  return changes.health_check_supported ?? changes.working_tree_supported;
+}
+
 /** Where the health check stands for the change on screen; a host without one says nothing. */
 function healthLane(
   change: ChangeCandidate | undefined,
   hostChecks: boolean,
-  canCheck: boolean,
+  canCheck: boolean | undefined,
+  listFailed: boolean,
   state: HealthCheckState | undefined,
 ): HealthLane {
   if (!change || !hostChecks) return "not_a_change";
-  if (!canCheck) return "unsupported";
+  // Only a server that answered "no checkout" is one; a list still loading is not.
+  if (canCheck === false) return "unsupported";
+  if (canCheck === undefined && listFailed) return "unknown";
   return state?.status ?? "not_run";
 }
 
@@ -1064,6 +1204,10 @@ export function ImpactView({
   initialFiles,
   initialChange,
   onChangePicked,
+  leadVerdict,
+  changeBadge,
+  pickerFooter,
+  emptyState,
 }: {
   adapter: ImpactAdapter;
   /**
@@ -1075,11 +1219,25 @@ export function ImpactView({
   initialChange?: string | undefined;
   /** Called with the link value when the reader picks a change, so the host can put it in the URL. */
   onChangePicked?: ((linkParam: string) => void) | undefined;
+  /**
+   * A verdict the host already holds for the change on screen (a review it ran
+   * elsewhere), or null for none. Given, it leads in place of the view's own
+   * status line; the view's figures stay under it, labelled as live reach.
+   * Asked of the change the numbers belong to, never of a newer pick.
+   */
+  leadVerdict?: ((change: ChangeCandidate) => ReactNode) | undefined;
+  /** A mark beside each change in the picker (the host's verdict for it, say); null for none. Text only: it sits inside the row's button. */
+  changeBadge?: ChangeBadge | undefined;
+  /** A line under the picker's list, such as a link to every change the host knows of. */
+  pickerFooter?: ReactNode;
+  /** Shown instead of the view's own "Pick a change" message when nothing is picked; the host knows why. */
+  emptyState?: ReactNode;
 }) {
   const listsChanges = Boolean(adapter.listChanges && adapter.analyzeChange);
   const { data: changes, error: changesError, isLoading: changesLoading } = useSWR(
     listsChanges ? `blast-radius-changes:${adapter.cacheKey}` : null,
-    () => adapter.listChanges!(),
+    // A shared link opens its own change at once: warming the default would hold its tests back.
+    () => adapter.listChanges!(initialChange ? { warm: false } : undefined),
     { revalidateOnFocus: false },
   );
 
@@ -1117,13 +1275,12 @@ export function ImpactView({
   const shownChange = analyzed?.kind === "change" ? (resolved ?? changeFor(analyzed.id, listed)) : undefined;
   usePinnedLink(state.analysis, onChangePicked);
   const filesName = selection?.kind === "files" ? count(selection.files.length, "picked file") : "";
-  // Offered only where the host can read both sides of a change (an older server reports a checkout instead).
-  const canCheck = changes?.health_check_supported ?? changes?.working_tree_supported ?? false;
+  const canCheck = checkSupported(changes);
   const check: ChangeCheck | undefined =
     shownChange && adapter.checkHealth && canCheck
       ? { state: health.checks[shownChange.id], onRun: () => void health.run(shownChange.id) }
       : undefined;
-  const healthState = healthLane(shownChange, Boolean(adapter.checkHealth), canCheck, check?.state);
+  const healthState = healthLane(shownChange, Boolean(adapter.checkHealth), canCheck, Boolean(changesError), check?.state);
   const fileHref = adapter.fileHref ? (p: string) => adapter.fileHref!(p) : undefined;
   const loadPage = useLoadPage(adapter, state.analysis);
   const markdownHref = markdownHrefFor(adapter, shownChange, maxDepth, check);
@@ -1132,9 +1289,15 @@ export function ImpactView({
     setFilesOpen(false);
     onChangePicked?.(changeLinkParam(id));
   };
-  const empty = !selection && !changesLoading && (
-    <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />
-  );
+  const empty =
+    !selection &&
+    !changesLoading &&
+    (filled(emptyState) ? (
+      emptyState
+    ) : (
+      <EmptyState title="Pick a change" description={listsChanges ? EMPTY_WITH_LIST : EMPTY_WITHOUT_LIST} />
+    ));
+  const lead = shownChange && leadVerdict ? leadVerdict(shownChange) : null;
 
   return (
     // Bottom room so the floating chat launcher never covers the last row.
@@ -1148,6 +1311,8 @@ export function ImpactView({
         filesOpen={filesOpen}
         onToggleFiles={() => setFilesOpen((v) => !v)}
         onPick={pickChange}
+        badge={changeBadge}
+        pickerFooter={pickerFooter}
       />
       {changesError && (
         <p className="text-xs text-[var(--color-error)]">{toFriendlyMessage(changesError, "Could not list changes.")}</p>
@@ -1174,6 +1339,7 @@ export function ImpactView({
         maxDepth={maxDepth}
         onDepth={setMaxDepth}
         loadPage={loadPage}
+        lead={lead}
       />
     </div>
   );

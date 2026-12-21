@@ -176,6 +176,12 @@ async def _scoped_repo(session: AsyncSession) -> Repository | None:
     return obj
 
 
+def _reads_served_store(session: AsyncSession) -> bool:
+    """Whether *session* is on the store the server opened, not a worktree's own index."""
+    served = getattr(_state._session_factory, "kw", {}).get("bind")
+    return served is not None and session.bind is served
+
+
 async def _default_repo(session: AsyncSession) -> Repository:
     """The session's workspace repo on a shared store, else the served
     directory's row, else the only (or first) row."""
@@ -188,6 +194,12 @@ async def _default_repo(session: AsyncSession) -> Repository:
             obj = await get_repository_by_path(session, key)
             if obj:
                 return obj
+        if _state._served_repo_id is not None and _reads_served_store(session):
+            # Callers were let in for this row: gone, another one is no answer.
+            obj = await session.get(Repository, _state._served_repo_id)
+            if obj is None:
+                raise LookupError("No repositories found. Run 'repowise init' first.")
+            return obj
     rows = (await session.scalars(select(Repository).limit(2))).all()
     if not rows:
         raise LookupError("No repositories found. Run 'repowise init' first.")
@@ -251,8 +263,40 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
     (:func:`_state.serving`); it is returned as is.
 
     Raises ``ValueError`` for ``repo="all"`` — callers must handle that
-    case explicitly before calling this helper.
+    case explicitly before calling this helper. Raises ``LookupError`` when the
+    repository the context serves is outside the caller's scope: every tool
+    opens its repository here, so this is where the scope is settled, whatever
+    name, path or default led to it.
     """
+    ctx = await _open_repo_context(repo)
+    await authorize_context(ctx)
+    return ctx
+
+
+async def authorize_context(ctx: Any) -> None:
+    """Refuse *ctx* unless the caller may read the repository its store serves."""
+    from repowise.core.persistence.database import get_session as _get_session
+    from repowise.server.auth import authorize_repo, checks_repo_access, current_principal
+
+    principal = current_principal.get()
+    if principal is None or not checks_repo_access(principal):
+        return
+    from repowise.server.deps import repo_identifiers
+
+    async with _get_session(ctx.session_factory) as session:
+        identifiers = await repo_identifiers(session, await _get_repo(session))
+    registry, alias = _state._registry, None
+    if registry is not None:
+        # The alias names the member's own index, not a worktree's beside it.
+        await registry.ensure_repo_ids()
+        if registry.repo_id(ctx.alias) == identifiers[0]:
+            alias = ctx.alias
+    if not authorize_repo(principal, (*identifiers, alias)):
+        raise LookupError("Repository is outside this credential's scope.")
+
+
+async def _open_repo_context(repo: str | None) -> Any:
+    """:func:`_resolve_repo_context` before the scope check."""
     from repowise.core.workspace.registry import RepoContext
 
     request = _state.request_context()
@@ -266,7 +310,7 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
             if own is not None:
                 return own
 
-        return RepoContext(
+        ctx = RepoContext(
             alias="default",
             path=Path(_state._repo_path) if _state._repo_path else Path.cwd(),
             session_factory=_state._session_factory,
@@ -276,8 +320,12 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
             vector_store_ready=_state._vector_store_ready,
             _engine=None,
         )
+        return await _keep_to_served_repo(ctx)
+    return await _workspace_repo_context(registry, repo)
 
-    # Workspace mode — resolve via registry
+
+async def _workspace_repo_context(registry: Any, repo: str | None) -> Any:
+    """The context of the workspace member *repo* names, the default without one."""
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):
         raise ValueError(
@@ -297,11 +345,67 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
     return await registry.get(resolved)
 
 
-async def _single_repo_checkout(repo: str) -> Any:
-    """Validate *repo* on a single-repo server; a worktree's own context or None.
+async def _keep_to_served_repo(ctx: Any) -> Any:
+    """*ctx* held to its own repository when the configured database can hold others."""
+    from dataclasses import replace
 
-    A row the store knows (path, id or name) is the served repo. Otherwise an
-    absolute path inside the served checkout, or inside another worktree of
+    from repowise.core.persistence.database import get_configured_db_url
+    from repowise.core.persistence.database import get_session as _get_session
+    from repowise.core.workspace.registry import repository_sessions
+
+    if get_configured_db_url() is None or ctx.session_factory is None or ctx.fts is None:
+        return ctx
+    async with _get_session(ctx.session_factory) as session:
+        try:
+            row = await _get_repo(session)
+        except LookupError:
+            return ctx  # nothing indexed yet; the tool says so
+        return replace(
+            ctx,
+            session_factory=repository_sessions(session.bind, row.id),
+            fts=ctx.fts.for_repository(row.id),
+        )
+
+
+async def _is_served_row(session: AsyncSession, row: Repository) -> bool:
+    """Whether *row* is what this server serves: the row at its path, or the only one."""
+    served = _state.served_path()
+    if row.id == _state._served_repo_id or (
+        served and Path(served).resolve() == Path(row.local_path).resolve()
+    ):
+        return True
+    other = select(Repository.id).where(Repository.id != row.id).limit(1)
+    return await session.scalar(other) is None
+
+
+def _stored_repo_context(row: Repository, engine: Any) -> Any:
+    """A context for *row* alone, over the store the server already has open.
+
+    Ceiling: full-text search only, unless the loaded vectors are this repo's.
+    """
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+    from repowise.core.workspace.registry import RepoContext, repository_sessions
+
+    path = Path(row.local_path).resolve()
+    own_vectors = getattr(_state._vector_store, "_dir", None) == vectors_dir(path)
+    store = _state._vector_store if own_vectors else None
+    return RepoContext(
+        alias="default",
+        path=path,
+        session_factory=repository_sessions(engine, row.id),
+        fts=_state._fts.for_repository(row.id),
+        vector_store=store,
+        decision_store=store,
+        vector_store_ready=None,
+    )
+
+
+async def _single_repo_checkout(repo: str) -> Any:
+    """Resolve *repo* on a single-repo server; None when it is the served repo.
+
+    A row the store knows (path, id or name) that is not the served one, which
+    only a database several repositories share holds, gets its own context, so
+    the call reads the repository it names. Otherwise an absolute path inside the served checkout, or inside another worktree of
     it, resolves too; anything else raises ``LookupError`` as before.
     """
     from repowise.core.git_head import match_checkout
@@ -309,7 +413,7 @@ async def _single_repo_checkout(repo: str) -> Any:
 
     async with _get_session(_state._session_factory) as session:
         try:
-            await _get_repo(session, repo)
+            row = await _get_repo(session, repo)
         except LookupError:
             served = _state.served_path()
             matched = (
@@ -319,7 +423,9 @@ async def _single_repo_checkout(repo: str) -> Any:
                 raise
         else:
             _checkout.note_match(None, Path())
-            return None
+            if await _is_served_row(session, row):
+                return None
+            return _stored_repo_context(row, session.bind)
     if _checkout.note_match(matched, Path(served).resolve()):
         return await _checkout.own_index_context("default", matched.checkout)
     return None
@@ -343,20 +449,26 @@ async def wait_for_vector_store(ctx: Any) -> None:
         ctx.decision_store = _state._decision_store
 
 
-def _unsupported_repo_all(tool_name: str) -> dict:
-    """Return an error dict for tools that don't support ``repo='all'``."""
+_SEARCH_ALL = "search every repo with search_codebase(query=..., repo='all')"
+
+
+def _unsupported_repo_all(tool_name: str, across: str = _SEARCH_ALL) -> dict:
+    """Return an error dict for tools that don't support ``repo='all'``.
+
+    *across* is the call that does cover several repos, named in the remedy.
+    """
     from repowise.server.mcp_server._savings.interaction import error_reply
 
     registry = _state._registry
     available = registry.get_all_aliases() if registry is not None else []
+    remedy = (
+        f"Pass one of {', '.join(available)} as repo, or {across}."
+        if available
+        else "Omit repo: this server serves one repository."
+    )
     return error_reply(
         "invalid_args",
-        {
-            "error": (
-                f"repo='all' is not supported for {tool_name}. "
-                f"Specify a repo alias instead. Available: {available}"
-            ),
-        },
+        {"error": f"{tool_name} reads one repo at a time, not repo='all'.", "remedy": remedy},
     )
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from repowise.cli import __version__
 from repowise.cli.helpers import console
+from repowise.core.platform.offline import is_offline
 
 from . import _web_assets
 
@@ -84,14 +85,19 @@ def _launch_web_ui(
 
     ready, local_web = _resolve_web_bundle(refresh_ui)
     if not ready:
-        # The download or build error is printed just above this line.
-        console.print(
-            f"[yellow]Could not get the web UI for v{__version__}, "
-            "starting the API server only.[/yellow]\n"
-            "[dim]Check the network and retry with repowise serve --refresh-ui, "
+        # The download or build error is printed just above this line. Offline it
+        # carries the fix, and neither the network nor a Docker build helps.
+        retry = (
+            "[dim]Then retry with repowise serve --refresh-ui.[/dim]"
+            if is_offline()
+            else "[dim]Check the network and retry with repowise serve --refresh-ui, "
             "or use Docker:\n"
             f"  docker build -t repowise https://github.com/{_web_assets._GITHUB_REPO}.git\n"
             f"{_DOCKER_RUN}"
+        )
+        console.print(
+            f"[yellow]Could not get the web UI for v{__version__}, "
+            f"starting the API server only.[/yellow]\n{retry}"
         )
         return None
 
@@ -104,6 +110,24 @@ def _launch_web_ui(
             "[dim]Retry with repowise serve --refresh-ui to download it again.[/dim]"
         )
     return proc
+
+
+def _stop_frontend(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    """Stop the web UI, killing it if it is still up after *grace* seconds.
+
+    On SIGTERM or SIGINT, Next.js closes its server gracefully and waits for
+    every open connection to end, so a browser tab still holding one keeps the
+    process alive with no upper bound. A second Ctrl-C while waiting means the
+    same thing: stop now. Either way serve still ends as a clean stop.
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=grace)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        proc.kill()
+        proc.wait()
 
 
 def _start_frontend(
@@ -129,6 +153,7 @@ def _start_frontend(
         "REPOWISE_API_URL": f"http://localhost:{backend_port}",
         "HOSTNAME": host,
         "PORT": str(frontend_port),
+        "NEXT_TELEMETRY_DISABLED": "1",
     }
 
     # Option 1: Local repo build (preferred — uses latest source)

@@ -18,10 +18,12 @@ import structlog
 
 from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
+    DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
     mark_tombstones,
+    open_update_repository,
     persist_doc_drift,
     persist_edges,
     persist_git,
@@ -35,7 +37,9 @@ from repowise.core.pipeline.incremental.persist_index import (
     reconcile_generation_scope,
     reconcile_scope,
     refresh_git_rollups,
+    retry_update_head,
     save_graph_snapshot,
+    stamp_retried_update,
     sweep_retired,
 )
 from repowise.core.pipeline.index_persistence import publish_index_persistence
@@ -68,6 +72,7 @@ class FullUpdatePersist(IncrementalPersist):
         self.degraded.append(f"{step}: {exc}")
         if range_scoped and self.failed_steps is not None:
             self.failed_steps.append(step)
+        self.check_prune_retry_step(step, exc)
 
 
 def _requires_rebuild(ctx: FullUpdatePersist) -> bool:
@@ -250,7 +255,7 @@ async def persist_nodes(ctx: FullUpdatePersist) -> None:
 async def persist_dead_code(ctx: FullUpdatePersist) -> None:
     # Repo-wide: dead code is a cross-file property, so a file-scoped write
     # would keep an unchanged module's stale verdict.
-    from repowise.core.persistence.crud import replace_dead_code_findings
+    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
 
     with timed(ctx.timings, "persist.dead_code"):
         await replace_dead_code_findings(
@@ -259,6 +264,9 @@ async def persist_dead_code(ctx: FullUpdatePersist) -> None:
             [dataclasses.asdict(f) for f in ctx.dead_code_report.findings],
             scope=ctx.dead_code_report.authoritative_paths,
         )
+        # Health (and its symbol_hotness rebuild) ran before this step, so the
+        # findings just written are checked against fresh evidence here.
+        await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def refresh_externals(ctx: FullUpdatePersist) -> None:
@@ -390,6 +398,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
     Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
     Step("Graph edges persist", persist_edges, range_scoped=True),
@@ -403,7 +412,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
     Step("Route table refresh", refresh_route_table),
     Step("Statement site refresh", refresh_statement_site_index),
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
-    Step("Generation job record", record_generation_job),
+    Step("Generation job record", record_generation_job, when=lambda ctx: not ctx.retry_prune),
     Step("Page count", count_pages),
     Step("Config rebuild check", check_config_rebuild, guarded=False),
     Step("Plugin records", persist_plugin_records, guarded=False),
@@ -453,14 +462,14 @@ FULL_UPDATE_CLEANUP: tuple[Step, ...] = (
         index_full_text,
         range_scoped=True,
         on_error=_record_fts_debt,
-        reraise=_requires_rebuild,
+        reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
     ),
     Step(
         "Deferred vector cleanup",
         delete_vectors,
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.decision_vector_store is not None,
         on_error=_record_vector_debt,
-        reraise=_requires_rebuild,
+        reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
     ),
 )
 
@@ -474,10 +483,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         get_session,
         init_db,
         refresh_planner_stats,
-        upsert_repository,
     )
     from repowise.core.persistence.crud import take_deleted_decision_vector_ids
     from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+
+    retry_head = retry_update_head(ctx)
 
     timings = ctx.timings
     ctx.engine = create_engine(get_db_url_for_repo(ctx.repo_path))
@@ -490,12 +500,13 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
 
         async with get_session(sf) as session:
             with timed(timings, "persist.open"):
-                repo = await upsert_repository(
-                    session, name=ctx.repo_name, local_path=str(ctx.repo_path), stamp_head=True
-                )
+                repo = await open_update_repository(ctx, session, ctx.repo_name)
+            prior_synced_at = repo.updated_at if ctx.retry_prune else None
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, FULL_UPDATE_STEPS)
             deleted_decisions = await take_deleted_decision_vector_ids(session)
+            if prior_synced_at is not None:
+                repo.updated_at = prior_synced_at  # Git totals write their own timestamp.
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
@@ -520,12 +531,26 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
             await refresh_commit_health_after_update(
                 sf, ctx.repo_id, str(ctx.repo_path), background=True
             )
+        # The new changes' summaries, written by a detached process once this
+        # run releases its locks; nothing when no model is configured.
+        from repowise.core.changes.summary import start_after_update
+
+        await start_after_update(sf, ctx.repo_id, ctx.repo_path)
         with timed(timings, "persist.planner_stats"):
             await refresh_planner_stats(ctx.engine)
     finally:
         await ctx.engine.dispose()
     await save_graph_snapshot(ctx)
     await publish_index_persistence(ctx.repo_id, Path(ctx.repo_path))
+    if ctx.retry_prune:
+        try:
+            async with get_session(sf) as session:
+                ctx.session = session
+                await record_generation_job(ctx)
+                if retry_head is not None:
+                    await stamp_retried_update(session, ctx.repo_id, retry_head)
+        finally:
+            await ctx.engine.dispose()
     return ctx.total_pages
 
 

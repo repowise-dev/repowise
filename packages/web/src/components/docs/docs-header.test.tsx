@@ -64,4 +64,32 @@ describe("DocsHeader", () => {
       "Download ZIP archive",
     ]);
   });
+
+  it("carries the page's one h1 unless the page below shows its own title", () => {
+    render(<DocsHeader />);
+    expect(screen.getByRole("region", { name: "Documentation" })).toBeTruthy();
+    expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Documentation"]);
+    cleanup();
+    render(<DocsHeader pageTitled />);
+    // The bar keeps its name as a region, without a second h1.
+    expect(screen.getByRole("region", { name: "Documentation" })).toBeTruthy();
+    expect(screen.queryAllByRole("heading", { level: 1 })).toHaveLength(0);
+  });
+
+  it("puts the leading control in the row before the view switch, with labelled views", () => {
+    render(<DocsHeader leading={<button type="button">Pages</button>} />);
+    const pages = screen.getByRole("button", { name: "Pages" });
+    const views = screen.getByRole("navigation", { name: "Docs views" });
+    // In the bar's own flow, so it can never sit on top of the switch.
+    expect(pages.parentElement).toBe(views.parentElement);
+    expect(pages.compareDocumentPosition(views) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Labels stay at every width: nothing hides them behind a breakpoint.
+    for (const label of Array.from(views.querySelectorAll("a span:not(.font-mono)"))) {
+      expect(label.className).not.toMatch(/hidden/);
+    }
+    expect(Array.from(views.querySelectorAll("a")).map((a) => a.textContent)).toEqual([
+      "Explorer",
+      "Doc drift",
+    ]);
+  });
 });

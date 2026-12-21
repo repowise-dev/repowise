@@ -56,12 +56,14 @@ _FAMILY: dict[str, str] = {
     "svelte": "js",
     "vue": "js",
     "astro": "js",
+    "arkts": "ts",
     "go": "go",
     "java": "java",
     "apex": "apex",
     "rust": "rust",
     "cpp": "cpp",
     "c": "cpp",
+    "cobol": "cobol",
 }
 #: Languages whose signatures need every type written.
 _TYPED = frozenset({"go", "java", "apex", "rust", "cpp"})
@@ -122,6 +124,8 @@ class HelperShape:
     out_rebound: bool = False
     typed_host: bool = False
     throws_clause: str | None = None
+    #: A Java generic host's type parameters (``<T extends Method>``) the helper repeats.
+    type_parameters: str | None = None
 
 
 class Rendered(NamedTuple):
@@ -164,7 +168,10 @@ def render(shape: HelperShape) -> Rendered | None:
     a function would not have, so a function header would be a confident
     wrong spec."""
     family = _FAMILY.get(shape.language)
-    if family is None or shape.kind not in ("method", "function"):
+    # A paragraph is COBOL's alone; every other family writes methods and functions.
+    if family is None or shape.kind not in (
+        ("paragraph",) if family == "cobol" else ("method", "function")
+    ):
         return None
     sig, call = _RENDERERS[family]
     notes = list(_notes(shape, family))
@@ -338,7 +345,8 @@ def _java_sig(s: HelperShape) -> str:
     ret = _type(out, "java") if out else "void"
     static = "" if _method(s) else "static "
     throws = f" {s.throws_clause}" if s.throws_clause else ""
-    return f"private {static}{ret} {_name(s)}({_type_first(s, 'java')}){throws} {{"
+    generic = f"{s.type_parameters} " if s.type_parameters else ""
+    return f"private {static}{generic}{ret} {_name(s)}({_type_first(s, 'java')}){throws} {{"
 
 
 def _java_call(s: HelperShape) -> str:
@@ -447,6 +455,8 @@ _RENDERERS = {
     "apex": (_java_sig, _apex_call),
     "rust": (_rust_sig, _rust_call),
     "cpp": (_cpp_sig, _cpp_call),
+    # A COBOL paragraph shares WORKING-STORAGE: a header, and PERFORM for a call.
+    "cobol": (lambda s: f"{_name(s)}.", lambda s: f"PERFORM {_name(s)}"),
 }
 
 
@@ -516,6 +526,20 @@ def list_plan(plan: dict) -> dict:
     return out
 
 
+#: How every note asking for an async helper starts.
+ASYNC_NOTE_LEAD = "The lines await"
+
+
+def csharp_async_note(*, returns_value: bool, context_free: bool) -> str:
+    """What an awaiting C# span's helper is declared as, in words as no C#
+    header is rendered: the awaitable return type, which ``async`` alone does
+    not give. *context_free*: every await in the span is
+    ``ConfigureAwait(false)``, so the call keeps it."""
+    task = "`async Task<T>`, T the type it returns" if returns_value else "`async Task`"
+    call = " with `.ConfigureAwait(false)`, as the lines do" if context_free else ""
+    return f"{ASYNC_NOTE_LEAD}, so declare the helper {task}, and await its call{call}."
+
+
 def brief(name: str | None, params: list[str], returns: list[str], *, is_async: bool) -> str:
     """The helper in one language-neutral phrase for a step sentence:
     ``async _load(path) -> config, awaited at the call site``. A long
@@ -527,6 +551,7 @@ def brief(name: str | None, params: list[str], returns: list[str], *, is_async: 
 
 
 __all__ = [
+    "ASYNC_NOTE_LEAD",
     "NAME_PLACEHOLDER",
     "PARAM_MODES",
     "TYPE_PLACEHOLDER",
@@ -537,6 +562,7 @@ __all__ = [
     "Slot",
     "brief",
     "context_name",
+    "csharp_async_note",
     "list_plan",
     "private_name",
     "render",

@@ -202,13 +202,14 @@ float32 matrix, its page metadata and its snippets. Search is an exact cosine sc
   width keeps the existing rows and marks the store mixed, so no model reuses a vector
   another one wrote; `repowise reindex` replaces it with a clean store.
 
-A repository indexed by an earlier version keeps its vectors in `.repowise/lancedb/`.
-The first command that opens the store converts it into `.repowise/vectors/` once,
-with no embedding or API calls, and checks the row count and a sample of top-10
-results against the source before committing. The old directory is left untouched;
-`repowise doctor` lists it and `repowise doctor --repair` removes it. lancedb stays installed in this
-release for that conversion. When a store cannot be converted, `repowise reindex`
-rebuilds it from the SQL pages.
+A repository indexed before 0.63 kept its vectors in a LanceDB store in
+`.repowise/lancedb/`. Repowise 0.63 converted that store into `.repowise/vectors/`
+on first open. lancedb is not installed, so a store that 0.63 never opened is not
+read: semantic search reports it as off, with one message naming the fix,
+`repowise reindex`, which rebuilds the vectors from the SQL pages with embedding
+calls only. Full-text search keeps working meanwhile. Once `.repowise/vectors/`
+exists, `repowise doctor` lists the old directory and `repowise doctor --repair`
+removes it.
 
 **pgvector (not used yet)**
 On PostgreSQL, the Alembic migration adds an `embedding vector(1536)` column to the
@@ -261,7 +262,7 @@ The graph is used for:
   pages that reference its symbols and mark them as stale
 - **PageRank**: runs on `file_subgraph()` (file + package nodes only) to identify
   the most central files, which get richer generation prompts
-- **SCC detection**: circular dependency clusters require a special generation
+- **SCC detection**: static import cycle clusters require a special generation
   strategy (see [Section 5.3](#53-dependency-graph-construction))
 - **Co-change edges**: temporal coupling from git history. Files that frequently
   change together (but may have no import relationship) get `co_changes` edges.
@@ -529,14 +530,14 @@ After graph construction, the builder computes:
 - **PageRank**: nodes with high PageRank are central and well-connected.
   Used to decide generation priority. Spotlight pages rank each symbol by its
   own production callers instead (`selection/scoring.py::score_symbol`).
-- **Strongly Connected Components (SCCs)**: groups of files with circular imports.
+- **Strongly Connected Components (SCCs)**: groups of files with static import cycles.
   Logged as warnings. Require special generation handling (see below).
 - **Betweenness centrality**: identifies "bridge" symbols whose removal would
   disconnect the graph. These are the most critical to document well.
 - **Community detection (Leiden when the `graph-extra` extra is installed, Louvain otherwise)**: discovers logical modules even when the
   directory structure doesn't reflect them. These communities become module pages.
 
-**Circular dependency handling:**
+**Static import cycle handling:**
 
 Files in an SCC cannot be generated in strict bottom-up order because each one
 depends on the others. Strategy:
@@ -1046,6 +1047,19 @@ comment still sits on its code) keeps the decision active however many files mov
 When the check cannot tell, `staleness_score >= 0.5` flags it, as before. An acceptance
 clears the verdict and the next index checks again from the acceptance.
 
+Every index also reads whether the code an accepted decision describes is in the repository
+at all, whether or not its files moved. The paths, code-shaped names and literals its title
+and decision state are looked up in every file at HEAD except docs and data (build and CI
+files count, the record's own ADR or a spec never does). A name only a test holds counts
+neither way, since decisions name their tests. Names are code spans, snake case or calls.
+A name beside a rejected option, a removal, a rename's old side or a hedge, an example value
+or setting, and a dotted call's generic leaf (`fs.open`) are left out, as are fenced
+examples, tables, link targets and anything after a "Rejected alternatives" or "Out of
+scope" lead. When two or more are in none of those files, the verdict is `drifted` with
+basis `not_in_code:<names>`. Proposed records are plans and records mined from a code
+comment sit in the code, so neither is read. The cost is one blob read of the records'
+files and one `git grep` for what those files lack. A partial clone is not read.
+
 ### MCP Tools
 
 - `get_why(query?)`: natural language search over decisions, path-based lookup for decisions governing a file, or no-arg for decision health dashboard (stale decisions, ungoverned hotspots, proposed decisions needing review)
@@ -1108,7 +1122,7 @@ Workspace mode adds `list_repos`. Seven specialists are registered but opt-in:
 | `get_overview` | Architecture summary, module map, entry points. | First call when exploring an unfamiliar codebase. |
 | `get_answer` | One-call RAG: confidence-gated synthesis with cited answers. | First call on any code question. |
 | `get_context(targets, include?)` | Docs, ownership, history, decisions, freshness for files/modules/symbols. | Before reading or modifying specific code. |
-| `get_symbol` | Resolve a qualified symbol id to source body, signature, and docstring. | When the question names a specific class, function, or method. |
+| `get_symbol` | Resolve a qualified symbol id or omission ref to source body, signature, and docstring. | To restore an omission ref; a `path:start-end` a reply names is read directly. |
 | `search_codebase(query)` | Hybrid symbol / path / wiki search. | When you don't know where something lives. |
 | `get_risk(targets)` | Hotspot score, dependents, co-change partners, risk summary per target. | Before modifying indexed files. |
 | `get_change_risk(revspec?)` | What a commit, range or uncommitted change newly made worse, with attribution. | Before merging a commit or PR range. |
@@ -1634,7 +1648,7 @@ Full configuration with defaults (`.repowise/config.yaml`):
 ```yaml
 provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | edenai | ollama | litellm | claude_cli | codex_cli | copilot_cli | opencode | mock
 model: claude-haiku-5-5      # passed through to the provider; omitted, the provider default is used
-embedder: gemini             # gemini | openai | openrouter | ollama | edenai | fastembed | mock
+embedder: gemini             # gemini | openai | openrouter | ollama | edenai | litellm | fastembed | mock
 embedding_model: gemini-embedding-001
 
 prompt_caching: true

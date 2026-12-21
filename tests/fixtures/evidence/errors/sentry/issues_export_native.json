@@ -1,0 +1,2678 @@
+{
+ "repowise_sentry_export": 1,
+ "instance": "sentry.io",
+ "org": "acme",
+ "project": "native",
+ "environment": "native-smoke",
+ "window": {
+  "start": "2026-12-08T05:30:00Z",
+  "end": "2026-12-08T06:56:54.683446Z"
+ },
+ "issues": [
+  {
+   "id": "7888282038",
+   "count": 20,
+   "users": 3,
+   "first_seen": "2026-12-08T06:28:07Z",
+   "last_seen": "2026-12-08T06:34:08Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+   "sample": {
+    "eventID": "3606e1caf1a04452ab2f7dcdb3d98db1",
+    "dateCreated": "2026-12-08T06:34:08Z",
+    "platform": "native",
+    "release": {
+     "version": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F9"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "N4"
+     },
+     {
+      "key": "release",
+      "value": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "value": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2890",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b0040",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b28b5",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2890",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2730",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b5c08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ac6588a128b",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ac6584e9000",
+            "package": "ld-linux-x86-64.so.2",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b5c08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2730",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ac6588a11ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2837",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b5c08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2c0d",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55943d1b2f1e",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292448",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:37:22Z",
+   "last_seen": "2026-12-08T06:56:19Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+   "sample": {
+    "eventID": "8bbb9957af7c45be77795ebd60d82255",
+    "dateCreated": "2026-12-08T06:56:19Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F9"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "value": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x558bd698c8bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f8d708979f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x558bd698c8e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b4b9188528a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b4b918851ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x558bd698c866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 72,
+            "instructionAddr": "0x558bd698cc3c",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "Inventory::restock",
+            "rawFunction": "Inventory::restock(int)",
+            "filename": "items.cpp",
+            "absPath": "/src/native-app/src/items.cpp",
+            "lineNo": 35,
+            "instructionAddr": "0x558bd698cfae",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292433",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:37:18Z",
+   "last_seen": "2026-12-08T06:56:15Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGFPE / FPE_INTDIV / 0x555fe3699e94",
+   "sample": {
+    "eventID": "706d8235767b484c9658a77eeab24e4e",
+    "dateCreated": "2026-12-08T06:56:15Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F8"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGFPE / FPE_INTDIV / 0x555fe3699e94",
+         "value": "SIGFPE / FPE_INTDIV / 0x555fe3699e94",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x555fe36998bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7ff668e3e9f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x555fe36998e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b2ac98d628a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b2ac98d61ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x555fe3699866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 68,
+            "instructionAddr": "0x555fe3699d3a",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "average_load",
+            "rawFunction": "average_load(std::vector<int, std::allocator<int> > const&, int)",
+            "filename": "stats.cpp",
+            "absPath": "/src/native-app/src/stats.cpp",
+            "lineNo": 10,
+            "instructionAddr": "0x555fe3699e94",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           },
+           {
+            "function": "checked_ratio<T>",
+            "rawFunction": "checked_ratio<int>(int, int)",
+            "filename": "mathutil.h",
+            "absPath": "/src/native-app/src/mathutil.h",
+            "lineNo": 5,
+            "instructionAddr": "0x555fe3699e94",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292321",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:37:14Z",
+   "last_seen": "2026-12-08T06:56:10Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+   "sample": {
+    "eventID": "66d47c250e4c4a82cc3af706f7f3ca83",
+    "dateCreated": "2026-12-08T06:56:10Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F7"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "value": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x5570ff1828bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f123d95b9f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5570ff1828e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b304f94a28a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b304f94a1ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x5570ff182866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 65,
+            "instructionAddr": "0x5570ff182cf1",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "parse_record",
+            "rawFunction": null,
+            "filename": "legacy.c",
+            "absPath": "/src/native-app/src/legacy.c",
+            "lineNo": 32,
+            "instructionAddr": "0x5570ff1832fc",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b304fabbc5c",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292266",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:37:10Z",
+   "last_seen": "2026-12-08T06:56:06Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGSEGV / SEGV_MAPERR / 0x8",
+   "sample": {
+    "eventID": "0fd51d578e8544f5a77a08e7b85c94b6",
+    "dateCreated": "2026-12-08T06:56:06Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F6"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGSEGV / SEGV_MAPERR / 0x8",
+         "value": "SIGSEGV / SEGV_MAPERR / 0x8",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x55fa0aba08bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f8494b549f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55fa0aba08e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b25af8a228a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b25af8a21ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x55fa0aba0866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 62,
+            "instructionAddr": "0x55fa0aba0c5e",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "sort_records",
+            "rawFunction": null,
+            "filename": "legacy.c",
+            "absPath": "/src/native-app/src/legacy.c",
+            "lineNo": 23,
+            "instructionAddr": "0x55fa0aba12bb",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "qsort_r",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b25af8c1c1c",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b25af8c1950",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "cmp_records",
+            "rawFunction": null,
+            "filename": "legacy.c",
+            "absPath": "/src/native-app/src/legacy.c",
+            "lineNo": 19,
+            "instructionAddr": "0x55fa0aba122d",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292256",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:37:06Z",
+   "last_seen": "2026-12-08T06:56:02Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+   "sample": {
+    "eventID": "5cffdf0c2be84681e66657dfd630796a",
+    "dateCreated": "2026-12-08T06:56:02Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F5"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "value": "SIGSEGV / SEGV_MAPERR / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x55bb533aa8bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f90698ac9f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55bb533aa8e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b512147928a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b51214791ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x55bb533aa866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 59,
+            "instructionAddr": "0x55bb533aab73",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "total_weight",
+            "rawFunction": "total_weight(std::vector<Item*, std::allocator<Item*> > const&)",
+            "filename": "items.cpp",
+            "absPath": "/src/native-app/src/items.cpp",
+            "lineNo": 25,
+            "instructionAddr": "0x55bb533aaeff",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           },
+           {
+            "function": "for_each<T>",
+            "rawFunction": "for_each<__gnu_cxx::__normal_iterator<Item* const*, std::vector<Item*> >, total_weight(const std::vector<Item*>&)::<lambda(const Item*)> >",
+            "filename": "stl_algo.h",
+            "absPath": "/usr/include/c++/13/bits/stl_algo.h",
+            "lineNo": 3833,
+            "instructionAddr": "0x55bb533aaeff",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           },
+           {
+            "function": "operator()",
+            "rawFunction": null,
+            "filename": "items.cpp",
+            "absPath": "/src/native-app/src/items.cpp",
+            "lineNo": 26,
+            "instructionAddr": "0x55bb533aaeff",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292125",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:37:01Z",
+   "last_seen": "2026-12-08T06:55:58Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGABRT / SI_TKILL / 0x0",
+   "sample": {
+    "eventID": "6929f0caa1a9455c931392336b386bb0",
+    "dateCreated": "2026-12-08T06:55:58Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F4"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGABRT / SI_TKILL / 0x0",
+         "value": "SIGABRT / SI_TKILL / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x55a8932f18bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f2168a369f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55a8932f18e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d465528a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d46551ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x55a8932f1866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 55,
+            "instructionAddr": "0x55a8932f1cd7",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "load_config",
+            "rawFunction": "load_config(char const*)",
+            "filename": "config.cpp",
+            "absPath": "/src/native-app/src/config.cpp",
+            "lineNo": 9,
+            "instructionAddr": "0x55a8932f1e5e",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "minijson::read_int",
+            "rawFunction": "minijson::read_int(char const*, char const*) [clone .cold]",
+            "filename": "minijson.cpp",
+            "absPath": "/src/native-app/third_party/minijson/minijson.cpp",
+            "lineNo": 26,
+            "instructionAddr": "0x55a8932f168a",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__cxa_throw",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d443a390",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "std::terminate",
+            "rawFunction": "std::terminate()",
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d4424a54",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d443a0da",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d4424ff5",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "abort",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d46538fe",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "gsignal",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d467027d",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "pthread_kill",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2ab4d46c9bec",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888292034",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:36:57Z",
+   "last_seen": "2026-12-08T06:55:54Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGABRT / SI_TKILL / 0x0",
+   "sample": {
+    "eventID": "fb8f16b520d645d28df3fe319bbbbcc7",
+    "dateCreated": "2026-12-08T06:55:54Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F3"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGABRT / SI_TKILL / 0x0",
+         "value": "SIGABRT / SI_TKILL / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x5620a30268bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f74aef829f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5620a30268e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308b9228a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308b921ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x5620a3026866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 52,
+            "instructionAddr": "0x5620a3026cb2",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "lookup_index",
+            "rawFunction": "lookup_index(std::vector<int, std::allocator<int> > const&, unsigned long)",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 30,
+            "instructionAddr": "0x5620a3026a39",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "std::vector<T>::at",
+            "rawFunction": "std::vector<int, std::allocator<int> >::at(unsigned long) const",
+            "filename": "stl_vector.h",
+            "absPath": "/usr/include/c++/13/bits/stl_vector.h",
+            "lineNo": 1199,
+            "instructionAddr": "0x5620a3026a39",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "std::vector<T>::_M_range_check",
+            "rawFunction": "std::vector<int, std::allocator<int> >::_M_range_check(unsigned long) const",
+            "filename": "stl_vector.h",
+            "absPath": "/usr/include/c++/13/bits/stl_vector.h",
+            "lineNo": 1158,
+            "instructionAddr": "0x5620a3026a39",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "std::__throw_out_of_range_fmt",
+            "rawFunction": "std::__throw_out_of_range_fmt(char const*, ...)",
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b530896549f",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__cxa_throw",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308977390",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "std::terminate",
+            "rawFunction": "std::terminate()",
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308961a54",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b53089770da",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308961ff5",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "abort",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308b908fe",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "gsignal",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308bad27d",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "pthread_kill",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b5308c06bec",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888291993",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:36:53Z",
+   "last_seen": "2026-12-08T06:55:50Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGABRT / SI_TKILL / 0x0",
+   "sample": {
+    "eventID": "385a1091e29f4498aa76860d99586039",
+    "dateCreated": "2026-12-08T06:55:50Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F2"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGABRT / SI_TKILL / 0x0",
+         "value": "SIGABRT / SI_TKILL / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x55c99759b8bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f402fe269f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55c99759b8e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b855471328a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b85547131ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x55c99759b866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 47,
+            "instructionAddr": "0x55c99759bbeb",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "check_invariant",
+            "rawFunction": "check_invariant(int)",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 26,
+            "instructionAddr": "0x55c99759ba08",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__assert_fail",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b8554724516",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b855471181b",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "abort",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b85547118fe",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "gsignal",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b855472e27d",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "pthread_kill",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b8554787bec",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888291933",
+   "count": 12,
+   "users": 6,
+   "first_seen": "2026-12-08T06:36:49Z",
+   "last_seen": "2026-12-08T06:55:46Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGSEGV / SEGV_MAPERR / 0x4",
+   "sample": {
+    "eventID": "5f3298be1d72462918910fd9e26daae4",
+    "dateCreated": "2026-12-08T06:55:46Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F1"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "S2"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGSEGV / SEGV_MAPERR / 0x4",
+         "value": "SIGSEGV / SEGV_MAPERR / 0x4",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 36,
+            "instructionAddr": "0x55f6823f98bf",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x7f44c75799f8",
+            "package": null,
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "_start",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x55f6823f98e4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "__libc_start_main",
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b8679ff128a",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b8679ff11ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "main",
+            "rawFunction": null,
+            "filename": "main.cpp",
+            "absPath": "/src/native-app/src/main.cpp",
+            "lineNo": 39,
+            "instructionAddr": "0x55f6823f9866",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "run_fault",
+            "rawFunction": "run_fault(char const*) [clone .cold]",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 44,
+            "instructionAddr": "0x55f6823f9b20",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "cfi",
+            "platform": null
+           },
+           {
+            "function": "crash_null",
+            "rawFunction": "crash_null(Widget*)",
+            "filename": "faults.cpp",
+            "absPath": "/src/native-app/src/faults.cpp",
+            "lineNo": 22,
+            "instructionAddr": "0x55f6823f99d4",
+            "package": "/out/debug/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888287217",
+   "count": 12,
+   "users": 2,
+   "first_seen": "2026-12-08T06:32:45Z",
+   "last_seen": "2026-12-08T06:33:47Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGABRT / SI_TKILL / 0x0",
+   "sample": {
+    "eventID": "62c013bc1d1740fdf95e30d82e4dc867",
+    "dateCreated": "2026-12-08T06:33:47Z",
+    "platform": "native",
+    "release": {
+     "version": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F4"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "N4"
+     },
+     {
+      "key": "release",
+      "value": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGABRT / SI_TKILL / 0x0",
+         "value": "SIGABRT / SI_TKILL / 0x0",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c890",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3a040",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c8b5",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c890",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c730",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3fc08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fe7228b",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072faba000",
+            "package": "ld-linux-x86-64.so.2",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3fc08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c730",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fe721ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c837",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3fc08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3e09e",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3cca8",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3e09e",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3cddf",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3fc08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3c661",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x562306d3e0eb",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fc57391",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "fp",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fc41a55",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "fp",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fc570da",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "fp",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fc41ff5",
+            "package": "libstdc++.so.6",
+            "inApp": false,
+            "trust": "fp",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fe708ff",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "fp",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fe8d27e",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "fp",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2b072fee6bec",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "7888290299",
+   "count": 4,
+   "users": 2,
+   "first_seen": "2026-12-08T06:35:18Z",
+   "last_seen": "2026-12-08T06:35:51Z",
+   "seen_scope": "window",
+   "status": "unresolved",
+   "level": "fatal",
+   "type": "SIGFPE / FPE_INTDIV / 0x5628955e5e94",
+   "sample": {
+    "eventID": "a04bb185614c4c5efed2db9947f9179c",
+    "dateCreated": "2026-12-08T06:35:51Z",
+    "platform": "native",
+    "release": {
+     "version": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+    },
+    "tags": [
+     {
+      "key": "environment",
+      "value": "native-smoke"
+     },
+     {
+      "key": "fault",
+      "value": "F8"
+     },
+     {
+      "key": "level",
+      "value": "fatal"
+     },
+     {
+      "key": "pass",
+      "value": "N4b"
+     },
+     {
+      "key": "release",
+      "value": "f7a053b5d89e66cf9c629c851183b55e746ab20c"
+     }
+    ],
+    "entries": [
+     {
+      "type": "exception",
+      "data": {
+       "values": [
+        {
+         "type": "SIGFPE / FPE_INTDIV / 0x5628955e5e94",
+         "value": "SIGFPE / FPE_INTDIV / 0x5628955e5e94",
+         "mechanism": {
+          "type": "minidump",
+          "synthetic": true,
+          "handled": false
+         },
+         "stacktrace": {
+          "frames": [
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e58c0",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e3040",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e58e5",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e58c0",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e5760",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e8c08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2aca3dab628b",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2aca3d6fe000",
+            "package": "ld-linux-x86-64.so.2",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e8c08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e5760",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x2aca3dab61ca",
+            "package": "libc.so.6",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e5867",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e8c08",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e5d3b",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "scan",
+            "platform": null
+           },
+           {
+            "function": null,
+            "rawFunction": null,
+            "filename": null,
+            "absPath": null,
+            "lineNo": null,
+            "instructionAddr": "0x5628955e5e94",
+            "package": "/out/stripped/native_app",
+            "inApp": false,
+            "trust": "context",
+            "platform": null
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "truncated": 0
+}

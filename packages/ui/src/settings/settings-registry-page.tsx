@@ -13,13 +13,13 @@ import { useAiPromptAction } from "../health/ai-prompt-action";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
-import { SettingsRows, SETTINGS_MICRO_LABEL, useSaveState, SaveIndicator } from "./settings-primitives";
+import { SettingsRows, useSaveState, SaveIndicator } from "./settings-primitives";
 import { buildSettingAiPrompt } from "./setting-prompt";
 import {
   DEFAULT_SETTINGS_REGISTRY_LABELS,
   type SettingsRegistryLabels,
 } from "./settings-registry-labels";
-import { displayValue, SettingsRegistryRow } from "./settings-registry-row";
+import { displayValue, settingLabel, SettingsRegistryRow } from "./settings-registry-row";
 import type {
   RegistryArea,
   RegistryChange,
@@ -50,6 +50,7 @@ function matches(setting: RegistrySetting, query: string): boolean {
   const q = query.toLowerCase();
   return (
     setting.key.toLowerCase().includes(q) ||
+    settingLabel(setting).toLowerCase().includes(q) ||
     setting.description.toLowerCase().includes(q) ||
     (setting.env?.name.toLowerCase().includes(q) ?? false)
   );
@@ -183,7 +184,10 @@ export function SettingsRegistryPage({
       ) : (
         shown.map((a) => (
           <section key={a.area} aria-labelledby={`${filterId}-${a.area}`}>
-            <h3 id={`${filterId}-${a.area}`} className={SETTINGS_MICRO_LABEL}>
+            <h3
+              id={`${filterId}-${a.area}`}
+              className="border-b border-[var(--color-border-default)] pb-2 text-base font-semibold text-[var(--color-text-primary)]"
+            >
               {areaTitles[a.area] ?? a.area}
             </h3>
             <SettingsRows>

@@ -47,7 +47,19 @@ def _ctx(g: nx.DiGraph, file_path: str) -> RefactoringContext:
     return RefactoringContext(file_path=file_path, language="python", nloc=40, graph=g)
 
 
+def _hand_every_class(g: nx.DiGraph) -> None:
+    """Give each method without a signature one parameter per class, so the
+    fixtures that test the other gates meet the rule that a target is a type
+    the method is handed (tested on its own below)."""
+    classes = [d["name"] for _n, d in g.nodes(data=True) if d.get("kind") in ("class", "enum")]
+    params = ", ".join(f"{c.lower()}_arg: {c}" for c in classes)
+    for _n, d in g.nodes(data=True):
+        if d.get("kind") == "method" and "signature" not in d:
+            d["signature"] = f"{d['name']}(self, {params})"
+
+
 def _detect(g: nx.DiGraph, file_path: str) -> list:
+    _hand_every_class(g)
     return [
         s for s in detect_refactorings(_ctx(g, file_path)) if s.refactoring_type == "move_method"
     ]
@@ -74,6 +86,7 @@ def test_feature_envy_suggests_move_to_target_class():
         "from_class": "C",
         "to_class": "T",
         "to_file": "t.py",
+        "receiver": "t_arg",
     }
     assert s.evidence["foreign_calls"] == 3
     assert s.evidence["own_calls"] == 0
@@ -299,6 +312,7 @@ def _java_envy_graph(method: str = "envious", target: str = "T") -> nx.DiGraph:
 
 
 def _detect_java(g: nx.DiGraph, classes: list | None = None) -> list:
+    _hand_every_class(g)
     ctx = RefactoringContext(
         file_path="C.java", language="java", nloc=40, graph=g, classes=classes or []
     )
@@ -399,6 +413,30 @@ def test_method_calling_an_inherited_member_or_in_a_trait_impl_does_not_move():
     assert _detect_java(_java_envy_graph(), classes=[cls]) == []
 
 
+def test_a_constructor_never_moves():
+    from repowise.core.analysis.health.complexity import (
+        ClassComplexity,
+        CohesionGroup,
+        FunctionComplexity,
+    )
+
+    ctor = FunctionComplexity(
+        name="envious", start_line=2, end_line=9, ccn=1, max_nesting=0, cognitive=0, nloc=7,
+        is_constructor=True,
+    )
+    cls = ClassComplexity(
+        name="C",
+        start_line=1,
+        end_line=40,
+        method_count=1,
+        total_nloc=30,
+        methods=[ctor],
+        lcom4=1,
+        components=[CohesionGroup(methods=["envious"], fields=[])],
+    )
+    assert _detect_java(_java_envy_graph(), classes=[cls]) == []
+
+
 _JAVA_SERVICE = b"""
 @Service
 public class C {
@@ -491,6 +529,7 @@ def _envy_graph_in(ext: str, language: str) -> nx.DiGraph:
 
 
 def _detect_in(g: nx.DiGraph, file_path: str, language: str) -> list:
+    _hand_every_class(g)
     ctx = RefactoringContext(file_path=file_path, language=language, nloc=40, graph=g)
     return [s for s in detect_refactorings(ctx) if s.refactoring_type == "move_method"]
 
@@ -585,3 +624,73 @@ def test_a_target_in_the_same_language_family_still_moves():
         g.nodes[node].update(file_path="T.js", language="javascript")
     out = _detect_in(g, "C.tsx", "typescript")
     assert [s.plan["to_file"] for s in out] == ["T.js"]
+
+
+def test_a_target_the_method_is_not_handed_is_a_collaborator():
+    # Reached through static calls or a lookup, T is a collaborator: no move.
+    g = _envy_graph()
+    g.nodes["c.py::C.envious"]["signature"] = "envious(self, order_id: int) -> None"
+    assert _detect(g, "c.py") == []
+    # A collection of T is not a T.
+    g.nodes["c.py::C.envious"]["signature"] = "envious(self, ts: list[T]) -> None"
+    assert _detect(g, "c.py") == []
+
+
+def test_the_parameter_of_the_target_type_becomes_the_receiver():
+    g = _envy_graph()
+    g.nodes["c.py::C.envious"]["signature"] = "envious(final @NonNull T target, int n) -> int"
+    [s] = _detect(g, "c.py")
+    assert s.plan["receiver"] == "target"
+
+
+def test_a_utility_class_named_by_a_prefix_is_never_a_target():
+    g = nx.DiGraph()
+    _add_class(g, "c.cls", "C", ["envious"])
+    _add_class(g, "u.cls", "UTIL_Currency", ["alpha", "beta", "gamma"])
+    for m in ("alpha", "beta", "gamma"):
+        _call(g, "c.cls::C.envious", f"u.cls::UTIL_Currency.{m}")
+    assert _detect(g, "c.cls") == []
+
+
+def test_a_receiver_that_may_be_null_or_is_not_one_instance_never_qualifies():
+    from repowise.core.analysis.health.refactoring.move_method import _receiving_param
+
+    for signature in (
+        "f(T? t)", "f(t?: T)", "f(ref T t)", "f(out T t)", "f(T... ts)", "f(*ts: T)",
+        "f(t: Other | T)", "f(this T t)", "f(List<T> ts)", "f(T[] ts)",
+    ):
+        assert _receiving_param(signature, "T") is None, signature
+    assert _receiving_param("f(t: &mut T)", "T") == "t"
+    assert _receiving_param("f(final @NonNull pkg.T t, int n)", "T") == "t"
+
+
+def test_a_method_using_a_static_field_or_this_as_a_value_stays():
+    from repowise.core.analysis.health.complexity.walker import walk_file
+    from repowise.core.analysis.health.refactoring.move_method import _binds_method
+
+    src = b"""class S {
+    private static final java.util.Map<String, String> CACHE = null;
+    static String get(Req r) { return CACHE.get(r.name()); }
+    int index(Grid g) { return g.indexOf(this); }
+    String free(Req r) { return r.name(); }
+}"""
+    cls = walk_file("S.java", "java", src).classes[0]
+    assert cls.self_bound == {"get", "index"}
+    assert _binds_method(cls, "get") and _binds_method(cls, "index")
+    assert not _binds_method(cls, "free")
+
+
+def test_a_call_to_an_inherited_member_keeps_the_method_home():
+    g = _envy_graph()
+    _add_class(g, "base.py", "Base", ["hook"])
+    g.add_edge("c.py::C", "base.py::Base", edge_type="extends")
+    _call(g, "c.py::C.envious", "base.py::Base.hook")
+    assert _detect(g, "c.py") == []
+
+
+def test_a_function_type_parameter_does_not_hide_the_receiver():
+    from repowise.core.analysis.health.refactoring.move_method import _receiving_param
+
+    assert _receiving_param("f(cb: () => void, o: Order)", "Order") == "o"
+    assert _receiving_param("f(cb: (A) -> B, o: Order)", "Order") == "o"
+    assert _receiving_param("f(@Valid Order o, int n = 2)", "Order") == "o"

@@ -86,7 +86,7 @@ function report(over: Partial<FirstLookLivingReport> = {}): FirstLookLivingRepor
       { key: "performance", source_layer: "performance", items: [perf], facts: { production_causes: 40 } },
       { key: "health", source_layer: "code_health", items: fns, facts: {} },
       { key: "tests", source_layer: "test_intelligence", items: [], facts: { line_pct: 52.1, branch_pct: 42.7 } },
-      { key: "dead_code", source_layer: "dead_code", items: [unreachable, exports_], facts: { safe_exports: 10, unreachable_files: 1 } },
+      { key: "dead_code", source_layer: "dead_code", items: [unreachable, exports_], facts: { safe: 10, safe_exports: 10, unreachable_files: 1 } },
       { key: "docs", source_layer: "doc_drift", items: [doc], facts: {} },
       { key: "hygiene", source_layer: "graph", items: [cycle], facts: {} },
     ],
@@ -176,7 +176,8 @@ describe("FirstLookReport", () => {
       "#docs",
       "#hygiene",
     ]);
-    expect(within(strip).getByRole("link", { name: /Dead code/ })).toHaveTextContent("11");
+    // The deletion-ready count every dead-code surface quotes; the check-first file is not in it.
+    expect(within(strip).getByRole("link", { name: /Dead code/ })).toHaveTextContent("10");
     const order = [...container.querySelectorAll("[data-section]")].map((s) => s.getAttribute("data-section"));
     expect(order).toEqual(["security", "performance", "health", "dead_code", "docs", "tests", "hygiene"]);
     expect(screen.getByRole("heading", { name: "Start here" })).toBeInTheDocument();
@@ -221,7 +222,8 @@ describe("FirstLookReport", () => {
     expect(within(health as HTMLElement).getByRole("link", { name: "2 more in the app" })).toHaveAttribute("href", "/r/health_file");
     const dead = document.querySelector('[data-section="dead_code"]') as HTMLElement;
     expect(within(dead).getByText("429")).toBeInTheDocument();
-    expect(within(dead).getByText("10")).toBeInTheDocument();
+    // The row's 10 symbols, and the header's deletion-ready count of 10.
+    expect(within(dead).getAllByText("10")).toHaveLength(2);
     const docs = document.querySelector('[data-section="docs"]') as HTMLElement;
     expect(within(docs).getByRole("columnheader", { name: "Broken" })).toBeInTheDocument();
   });
@@ -394,6 +396,18 @@ describe("Report fixes: names, lists and the ribbon", () => {
     const strip = screen.getByRole("navigation", { name: "Repo report" });
     expect(strip.firstElementChild).toHaveTextContent("Health7.7Good");
     expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("8");
+  });
+
+  it("quotes Fix first's due count for the refactor tile, not the rows listed beside it", () => {
+    const base = report();
+    renderReport({
+      report: {
+        ...base,
+        sections: base.sections.map((s) => (s.key === "health" ? { ...s, facts: { due: 2 } } : s)),
+      },
+    });
+    const strip = screen.getByRole("navigation", { name: "Repo report" });
+    expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("2");
   });
 
   it("lists the files the coverage section names", () => {

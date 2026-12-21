@@ -24,15 +24,50 @@ TEST_SETUP_KEYS: tuple[str, ...] = (
     "globalTeardown",
 )
 
-# A ``//`` after ``:`` is a URL (``https://``), not a comment.
-_LINE_COMMENT_RE = re.compile(rb"(?<![:\w])//[^\n]*")
-_BLOCK_COMMENT_RE = re.compile(rb"/\*.*?\*/", re.DOTALL)
 _OPEN, _CLOSE, _QUOTES = b"([{", b")]}", b"\"'`"
 
 
 def strip_comments(text: bytes) -> bytes:
-    """*text* without ``//`` and ``/* */`` comments."""
-    return _LINE_COMMENT_RE.sub(b"", _BLOCK_COMMENT_RE.sub(b"", text))
+    """*text* without ``//`` and ``/* */`` comments.
+
+    Only comments outside string and template literals are dropped, so a
+    ``/*`` or ``//`` inside one (``"docs/*"``, ``"https://..."``) stays text.
+    A ``//`` right after ``:`` or a word character is kept too (an unquoted
+    URL). A ``'`` or ``"`` with no closing quote on its line opens no string
+    (the apostrophe in a regex literal such as ``/it's/``). Ceiling: a regex
+    literal is read as code.
+    """
+    out = bytearray()
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in _QUOTES:
+            end = min(_string_end(text, i) + 1, len(text))
+            if ch != ord("`") and b"\n" in text[i:end]:
+                end = i + 1
+            out += text[i:end]
+            i = end
+            continue
+        if ch == ord("/") and text[i + 1 : i + 2] == b"*":
+            close = text.find(b"*/", i + 2)
+            if close >= 0:
+                i = close + 2
+                continue
+        elif ch == ord("/") and text[i + 1 : i + 2] == b"/" and not _ends_url_scheme(text, i):
+            line_end = text.find(b"\n", i)
+            i = len(text) if line_end < 0 else line_end
+            continue
+        out.append(ch)
+        i += 1
+    return bytes(out)
+
+
+def _ends_url_scheme(text: bytes, i: int) -> bool:
+    """Whether the ``//`` at *i* follows ``:`` or a word character."""
+    if i == 0:
+        return False
+    prev = text[i - 1]
+    return prev in b":_" or bytes([prev]).isalnum()
 
 
 @lru_cache(maxsize=16)
@@ -93,6 +128,30 @@ def split_top_level(span: bytes) -> list[bytes]:
     return parts
 
 
+def object_literals(text: bytes) -> list[bytes]:
+    """Every balanced ``{...}`` in *text*, braces included, inner ones first.
+
+    Comments are dropped and string literals skipped, so a brace in either
+    opens nothing. A function body is a ``{...}`` too; callers tell an object
+    by the keys they look for.
+    """
+    text = strip_comments(text)
+    out: list[bytes] = []
+    opened: list[int] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in _QUOTES:
+            i = _string_end(text, i) + 1
+            continue
+        if ch == ord("{"):
+            opened.append(i)
+        elif ch == ord("}") and opened:
+            out.append(text[opened.pop() : i + 1])
+        i += 1
+    return out
+
+
 def string_literals(span: bytes) -> list[str]:
     """The string literals in *span*, in order; a template literal with a hole is skipped."""
     out: list[str] = []
@@ -127,7 +186,8 @@ def plugin_path_arguments(text: bytes) -> list[str]:
     out: list[str] = []
     for call in _code_matches(text, _PLUGIN_CALL_RE):
         arg = text[call.end() : _value_end(text, call.end())].strip()
-        if arg[:1] in _QUOTES and _string_end(arg, 0) == len(arg) - 1:
+        # ``arg and``: a call with no argument is empty, and ``b"" in _QUOTES`` is true.
+        if arg and arg[:1] in _QUOTES and _string_end(arg, 0) == len(arg) - 1:
             out.extend(string_literals(arg))
     return out
 

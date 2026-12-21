@@ -220,6 +220,16 @@ class TestJavaOverloads:
         assert "app/Validate.java::Validate::once" in ids
         assert "app/Validate.java::Validate" in ids
 
+    def test_declarations_written_on_one_line_each_keep_a_symbol(self) -> None:
+        text = "class Shop { Shop(int a){} Shop(){} void go(int a){} void go(){} }\n"
+        assert _ids(_parse("Shop.java", "java", text)) == [
+            "Shop.java::Shop",
+            "Shop.java::Shop::Shop#1",
+            "Shop.java::Shop::Shop#0",
+            "Shop.java::Shop::go#1",
+            "Shop.java::Shop::go#0",
+        ]
+
     def test_a_modified_method_signature_names_its_parameters(self) -> None:
         parsed = _parse("app/Validate.java", "java", VALIDATE)
         once = next(s for s in parsed.symbols if s.name == "once")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import subprocess
 from datetime import UTC
@@ -37,6 +36,7 @@ from repowise.cli.ui.mode_names import (
 from repowise.cli.ui.subscription import upgrade_route
 from repowise.core.decision_lanes import lanes_label, pending_decision_lanes
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.fsutils import directory_bytes
 from repowise.core.index_scope import (
     answers_upgrade_line,
     fast_to_full_command,
@@ -49,18 +49,6 @@ from repowise.core.update_lock import stuck_update_line
 # ---------------------------------------------------------------------------
 # Workspace status
 # ---------------------------------------------------------------------------
-
-
-def _index_storage_bytes(repowise_dir: Path) -> int:
-    """Return total on-disk size of a repo's ``.repowise/`` directory."""
-    if not repowise_dir.is_dir():
-        return 0
-    total = 0
-    for path in repowise_dir.rglob("*"):
-        if path.is_file():
-            with contextlib.suppress(OSError):
-                total += path.stat().st_size
-    return total
 
 
 def _query_repo_counts(repo_path: Path) -> tuple[int, int]:
@@ -180,11 +168,21 @@ def _refresh_git_history_coverage(
         return False
     stored_count = coverage[count_key]
     coverage[count_key] = live_count
+    _raise_eligible(coverage, live_count)
     return (
         isinstance(stored_count, int)
         and not isinstance(stored_count, bool)
         and live_count < stored_count
     )
+
+
+def _raise_eligible(coverage: dict[str, Any], live_count: int) -> None:
+    """Every file with history is eligible: files added since the stamp raise
+    both counts, never "21/17 files"."""
+    for key in ("files_eligible", "eligible_files"):
+        eligible = coverage.get(key)
+        if isinstance(eligible, int) and not isinstance(eligible, bool) and live_count > eligible:
+            coverage[key] = live_count
 
 
 def _working_tree_file_count(repo_path: Path) -> int:
@@ -374,7 +372,8 @@ def _answers_line(repo_path: Path, scope: dict[str, Any]) -> str | None:
 
 
 def _query_page_count(repo_path: Path) -> int:
-    """Return the number of generated wiki pages for a repo, or 0."""
+    """Return the number of wiki pages a repo holds (tombstones left out, as
+    the Docs tree and Overview count them), or 0."""
 
     async def _query() -> int:
         from sqlalchemy import func as sa_func
@@ -385,6 +384,7 @@ def _query_page_count(repo_path: Path) -> int:
             create_session_factory,
             get_session,
         )
+        from repowise.core.persistence.crud.tombstoned_pages import live_page
         from repowise.core.persistence.models import Page, Repository
 
         url = get_db_url_for_repo(repo_path)
@@ -402,7 +402,7 @@ def _query_page_count(repo_path: Path) -> int:
                 count_result = await session.execute(
                     sa_select(sa_func.count())
                     .select_from(Page)
-                    .where(Page.repository_id == repo_id)
+                    .where(Page.repository_id == repo_id, live_page())
                 )
                 return int(count_result.scalar_one() or 0)
         finally:
@@ -691,7 +691,8 @@ def _load_actions(repo_path: Path) -> dict | None:
     try:
         from repowise.cli.commands.next_cmd import load_view
 
-        return load_view(repo_path)
+        # Every setup step, past the cap, so the running-system line finds its row.
+        return load_view(repo_path, keep_setup=True)
     except Exception:
         return None
 
@@ -803,6 +804,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
     leaves the measured fields ``None``, rather than omitting them and making
     each consumer branch on ``indexed`` before it may read a field.
     """
+    from repowise.cli.commands._page_freshness import stale_page_count
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -825,6 +827,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             "files": None,
             "symbols": None,
             "pages": None,
+            "stale_pages": None,
             "docs_mode": None,
             "index_scope": None,
             "storage_bytes": None,
@@ -839,6 +842,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
 
         file_count, symbol_count = _query_repo_counts(abs_path)
         page_count = _query_page_count(abs_path)
+        stale_pages = run_async(stale_page_count(abs_path))
         is_stale, current_head, behind = check_repo_staleness(
             abs_path, entry.last_commit_at_index
         )
@@ -847,9 +851,10 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             files=file_count,
             symbols=symbol_count,
             pages=page_count,
+            stale_pages=stale_pages,
             docs_mode=resolve_docs_mode(repo_state),
             index_scope=resolve_index_scope(repo_state, {}),
-            storage_bytes=_index_storage_bytes(repowise_dir),
+            storage_bytes=directory_bytes(repowise_dir),
             head=current_head,
             stale=is_stale,
             commits_behind=behind,
@@ -932,6 +937,8 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
             no_docs.append(row["alias"])
 
         behind = row["commits_behind"]
+        stale_pages = row.get("stale_pages")
+
         # Mapping validity is read before the count, because a broken mapping is
         # what makes the count small: #1748's repo rendered as "[yellow]empty"
         # on the strength of `files == 0`, which is the presentation the issue
@@ -941,11 +948,17 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
         elif row["stale"] and behind > 0:
             status = f"[yellow]{behind} new commit(s)[/yellow]"
             total_stale += 1
-        elif row["stale"]:
-            status = "[yellow]stale[/yellow]"
-            total_stale += 1
-        elif row["files"] > 0:
-            status = "[green]up to date[/green]"
+        elif row["stale"] or row["files"] > 0:
+            if row["stale"]:
+                status, colour = "stale", "yellow"
+                total_stale += 1
+            else:
+                status, colour = "up to date", "green"
+                if stale_pages is None:
+                    status += " · unknown stale pages"
+            if stale_pages is not None and stale_pages > 0:
+                status += f" · {stale_pages} stale pages"
+            status = f"[{colour}]{status}[/{colour}]"
         else:
             status = "[yellow]empty[/yellow]"
 
@@ -1050,7 +1063,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
 
     state = load_state(repo_path)
     scope = resolve_index_scope(state, load_config(repo_path))
-    storage_bytes = _index_storage_bytes(repowise_dir)
+    storage_bytes = directory_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
     git_history_is_stale = _refresh_git_history_coverage(
@@ -1067,7 +1080,12 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     rescore = _rescore_pending(state) if incomplete is None else []
     from repowise.cli.commands._page_freshness import stale_page_count
 
-    stale_pages = run_async(stale_page_count(repo_path)) if has_db else 0
+    stale_pages = run_async(stale_page_count(repo_path))
+    from repowise.cli.providers.vector_store import legacy_store_notice
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    # An index whose only vectors are in a LanceDB store from before 0.63.
+    legacy_vectors = legacy_store_notice(vectors_dir(repo_path))
 
     if fmt == "json":
         counts, total_db_tokens = (
@@ -1100,6 +1118,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "page_total": sum(counts.values()),
                 "page_tokens": total_db_tokens,
                 "stale_pages": stale_pages,
+                "legacy_vector_store": legacy_vectors,
                 "health": _query_health(repo_path),
                 "next_actions": _next_actions_summary(_load_actions(repo_path) if has_db else None),
                 # Coverage and runtime evidence: present, commit, age, fresh or stale.
@@ -1127,6 +1146,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
             f"[red]Path mapping broken:[/red] {mapping['reason']}. "
             "Run [bold]repowise init[/bold] to rebuild the repository identity."
         )
+    if legacy_vectors is not None:
+        notices.print(f"[yellow]{legacy_vectors}[/yellow]")
 
     # The page query runs first so the state table can show its totals, but
     # its error is held until the state table is printed: on a wiki.db whose
@@ -1271,15 +1292,59 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
 
 def _closing_lines(repo_path: Path, incomplete: dict | None, path: str | None) -> list[str]:
     """What to do next: resume an unfinished index, or the next actions; then settings."""
+    from repowise.core.setup_state import suggestions_unlocked
+
+    view = None
     if incomplete is not None:
         lines = [_incomplete_line(incomplete)]
     else:
         view = _load_actions(repo_path)
         lines = _next_actions_lines(view)
-        tail = _setup_tail(repo_path, view)
-        if tail:
-            lines.append(tail)
-    settings_line = suggested_line(len(suggested_for(repo_path)), path)
-    if settings_line:
-        lines.append(f"[dim]{settings_line}[/dim]")
+        ladder = (_agent_line(repo_path, view), _running_line(view), _setup_tail(repo_path, view))
+        lines += [t for t in ladder if t]
+    if suggestions_unlocked(repo_path, view):
+        settings_line = suggested_line(len(suggested_for(repo_path)), path)
+        if settings_line:
+            lines.append(f"[dim]{settings_line}[/dim]")
     return lines
+
+
+def _agent_line(repo_path: Path, view: dict | None) -> str | None:
+    """The agent rung: its calls once one has called, else connect one or restart it and ask."""
+    if view is None:
+        return None
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.setup import view_onboarding
+
+    setup = view.get("setup") or {}
+    calls = setup.get("agent_calls")
+    if calls:
+        first = setup.get("first_call_at")
+        when = f", the first on {first[:10]}" if isinstance(first, str) else ""
+        return f"[dim]Agent: {calls:,} calls{when}[/dim]"
+    step = view_onboarding(view, repo_path)
+    if step is None or step["stage"] != "connect_agent":
+        return None
+    command = f" [bold]{escape(step['command'])}[/bold]" if step["command"] else ""
+    return f"{escape(step['impact'])}{command}"
+
+
+def _running_line(view: dict | None) -> str | None:
+    """The running-system rung: connected, or its first step as ``repowise next`` lists it."""
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.model import RUNGS
+
+    rung = RUNGS["running_system"]
+    setup = (view or {}).get("setup") or {}
+    if rung in (setup.get("rungs_done") or ()):
+        return "[dim]Running system: connected[/dim]"
+    step = next(
+        (a for h in (view or {}).get("horizons", {}).values() for a in h["actions"] if a.get("rung") == rung),
+        None,
+    )
+    if step is None:
+        return None
+    command = f" ([bold]{escape(step['command'])}[/bold])" if step.get("command") else ""
+    return f"Running system: {escape(step['title'])}{command}"

@@ -23,11 +23,16 @@ def resolve_repo_path(path: str | None) -> Path:
     return Path(path).resolve()
 
 
-def find_repowise_repo_root(start: Path | None = None) -> Path | None:
+def find_repowise_repo_root(
+    start: Path | None = None, *, within_checkout: bool = False
+) -> Path | None:
     """Walk upward from *start* looking for a repo with ``.repowise``.
 
     Stops at home, and never takes the user config dir for an index
-    (:func:`repowise.core.repo_config.has_repo_index`).
+    (:func:`repowise.core.repo_config.has_repo_index`). *within_checkout*
+    also stops at the root of the checkout *start* is in, the first folder up
+    holding ``.git``: a repository with no index of its own never reads the
+    index of a repository around it.
     """
     from repowise.core.repo_config import has_repo_index
 
@@ -38,6 +43,8 @@ def find_repowise_repo_root(start: Path | None = None) -> Path | None:
             return None
         if has_repo_index(candidate):
             return candidate
+        if within_checkout and (candidate / ".git").exists():
+            return None
     return None
 
 

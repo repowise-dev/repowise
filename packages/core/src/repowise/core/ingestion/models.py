@@ -26,6 +26,8 @@ LanguageTag = Literal[
     "svelte",
     "vue",
     "astro",
+    # HarmonyOS ArkTS (.ets) — sanitized to byte-identical TypeScript via sfc_source.
+    "arkts",
     "go",
     "rust",
     "java",
@@ -72,6 +74,7 @@ LanguageTag = Literal[
     "json",
     "toml",
     "proto",
+    "capnp",
     "graphql",
     "terraform",
     "dockerfile",
@@ -106,10 +109,12 @@ LanguageTag = Literal[
     "unknown",
 ]
 
-# TypeScript, JavaScript and the single-file components whose script blocks
+# TypeScript, JavaScript, ArkTS and the single-file components whose code
 # ``sfc_source`` projects into a TS buffer at identical offsets, so every TS/JS
 # code path applies to them verbatim.
-TS_JS_LANGUAGES: frozenset[str] = frozenset({"typescript", "javascript", "svelte", "vue", "astro"})
+TS_JS_LANGUAGES: frozenset[str] = frozenset(
+    {"typescript", "javascript", "svelte", "vue", "astro", "arkts"}
+)
 
 # ---------------------------------------------------------------------------
 # Extension → language map (used by FileTraverser and ASTParser)
@@ -264,13 +269,19 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
+    # True when no source declares this symbol: an annotation processor, the
+    # compiler or a source generator emits it (a Lombok builder, a MapStruct
+    # ``Impl``, a record accessor). It is kept so calls resolve, and the
+    # dead-code passes never report it, since there is nothing to delete.
+    is_synthesized: bool = False
     # C# type and method declarations only: how many type parameters it
     # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
     # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.
     type_parameter_count: int | None = None
-    # C# explicit interface implementations only: the interface as written
-    # (``IEnumerable``, ``Gen.IHook<int>``), what tells the member from a
-    # same-named public one. None elsewhere.
+    # The interface or trait a member implements by name, as written: a C#
+    # explicit interface implementation (``IEnumerable``, ``Gen.IHook<int>``)
+    # or a Rust ``fn`` inside ``impl Trait for Type``. What tells the member
+    # from a same-named public or inherent one. None elsewhere.
     explicit_interface: str | None = None
     # C++ only: the ``template <...>`` parameter list written directly over
     # the declaration (``<typename T, int N>``), else None. What tells
@@ -345,6 +356,9 @@ class Import:
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
+    # 1-based line of the statement, None where the extractor does not stamp it. Not
+    # compared: a statement moved by an edit above it imports the same thing.
+    line: int | None = field(default=None, compare=False)
 
     @property
     def local_names(self) -> list[str]:
@@ -849,6 +863,36 @@ class TypeReference:
     ] = "ctor_param"
 
 
+#: How a :class:`TypeMention` names its type. ``extends`` covers both
+#: superclasses and implemented interfaces. ``parameter`` declares a type
+#: parameter of that name, which shadows a type in its scope. ``member`` is a
+#: member path read in an expression (``HttpContext.Current``), which starts with
+#: a type only if the binder says so, and ``variable`` a name a body declares with
+#: no type written (``var x``, ``x => ..``) or under which a type could be misread.
+TypeMentionKind = Literal[
+    "type", "annotation", "extends", "new", "parameter", "member", "variable"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class TypeMention:
+    """A type a file names, as written, in any type position.
+
+    Unlike :class:`TypeReference`, nothing is filtered: builtin and standard
+    library types are kept, so a pass binding names to fully qualified ones
+    (:mod:`.external_calls`) sees ``Thread`` as well as ``HttpServletRequest``.
+    Filled only for languages with an extractor in
+    ``lang_helpers.type_heads.TYPE_MENTION_EXTRACTORS``; never a graph edge.
+    """
+
+    #: The name as written, generics and array marks dropped (``Map.Entry``,
+    #: ``javax.persistence.Query``, ``Thread``). A C# generic keeps its arity as
+    #: the CLR spells it (``List`1``), since ``Task`` and ``Task<T>`` are two types.
+    name: str
+    line: int
+    kind: TypeMentionKind = "type"
+
+
 @dataclass(frozen=True)
 class SchemaReference:
     """A Salesforce SObject, or a field path on one, named in a file.
@@ -863,6 +907,12 @@ class SchemaReference:
     object_name: str
     line: int
     path: tuple[str, ...] = ()
+
+
+#: The ``ParsedFile.grammar_tag`` values that parse JSX. A ``.ts`` file reads with
+#: ``typescript`` and has none, as does a ``.vue`` script, unless the parser read it again
+#: as ``tsx``.
+JSX_GRAMMARS = frozenset({"tsx", "javascript"})
 
 
 @dataclass
@@ -887,6 +937,8 @@ class ParsedFile:
     parse_errors: list[str] = field(default_factory=list)  # non-fatal parser warnings/errors
     content_hash: str = ""  # SHA-256 hex of raw file bytes
     type_refs: list[TypeReference] = field(default_factory=list)
+    # Every type the file names, unfiltered (see ``TypeMention``).
+    type_mentions: list[TypeMention] = field(default_factory=list)
     # Top-level symbol names referenced elsewhere in this same file in a
     # non-import, non-call position (callable passed as an argument, used as
     # a type annotation, decorator target, default value, …). Populated for
@@ -907,6 +959,9 @@ class ParsedFile:
     # Parsed without its language's grammar (not installed, or a download
     # failed): a stand-in the parse cache must not keep once the grammar loads.
     grammar_missing: bool = False
+    # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
+    # as TSX because it holds JSX. Empty where no grammar read the file.
+    grammar_tag: str = ""
 
     @property
     def symbol_count(self) -> int:

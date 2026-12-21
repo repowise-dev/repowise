@@ -35,6 +35,7 @@ from ..resolvers import ResolverContext
 from ..resolvers.cpp_workspace import _INDEX_KEY as CPP_INDEX_KEY
 from ..resolvers.go import read_go_module_path, read_go_modules
 from ..resolvers.go_workspace import cached_go_index, go_package_files
+from ..resolvers.jvm_workspace import _INDEX_KEY as JVM_INDEX_KEY
 from ..resolvers.ruby_rails import get_or_build_rails_index
 from ..resolvers.typescript import detect_platform_files
 from ..symbol_identity import (
@@ -452,8 +453,10 @@ class GraphBuilder(
                 signature=sym.signature,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
+                explicit_interface=sym.explicit_interface,
                 is_exported_symbol=sym.is_exported_symbol,
                 is_declaration=sym.is_declaration,
+                is_synthesized=sym.is_synthesized,
                 docstring=sym.docstring,
             )
 
@@ -751,6 +754,8 @@ class GraphBuilder(
             registrations=run_global,
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
+            jvm_index=getattr(ctx, JVM_INDEX_KEY, None),
+            dotnet_index=getattr(ctx, "_dotnet_index", None),
         )
         self._seeded_pairings = None  # read once: the next build seeds again or resolves
 

@@ -25,6 +25,7 @@ from repowise.core.cancellation import (
     set_active_token,
 )
 from repowise.core.docs_mode import DocsMode
+from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
 from repowise.core.persistence.crud import (
     get_generation_job,
     get_repository,
@@ -459,10 +460,7 @@ async def execute_job(
             progress=progress,
             start=start,
         )
-        if spec.mode in ("generate", "single_page"):
-            await _run_scoped_generation(run)
-        else:
-            await _run_index_job(run, app_state)
+        await _run_job_under_update_lock(run, app_state)
 
     except (PipelineCancelled, asyncio.CancelledError):
         # Record and swallow: nothing awaits a background task's result.
@@ -623,8 +621,8 @@ def _refuse_older_analyzer(repo_path: Path) -> None:
         )
 
 
-async def _run_index_job(run: _JobRun, app_state: Any) -> None:
-    """Index under the CLI's update lock, so the two never write one index at once."""
+async def _run_job_under_update_lock(run: _JobRun, app_state: Any) -> None:
+    """Serialize index and generation writers with the repository's CLI writers."""
     repo_path = Path(run.spec.repo_path)
     head = await asyncio.to_thread(_read_head_sha, repo_path)
     # Acquired and released without an await, so a cancel cannot leak the lock.
@@ -638,19 +636,35 @@ async def _run_index_job(run: _JobRun, app_state: Any) -> None:
             run.spec.job_id,
             status="cancelled",
             error_message=(
-                f"Another repowise update or sync (pid {owner.get('pid')}) is "
+                f"Another repowise update, sync or generation (pid {owner.get('pid')}) is "
                 "running on this repository, so this job did not run."
             ),
         )
         return
     try:
-        await asyncio.to_thread(_refuse_older_analyzer, repo_path)
-        # A checkout the server owns moves to its remote head first; any
-        # other checkout is indexed as it stands.
-        await asyncio.to_thread(sync_managed_checkout, repo_path)
-        await _run_locked_index_job(run, app_state)
+        scoped_generation = run.spec.mode in ("generate", "single_page")
+        if not scoped_generation:
+            await asyncio.to_thread(_refuse_older_analyzer, repo_path)
+            # A checkout the server owns moves to its remote head first; any
+            # other checkout is indexed as it stands.
+            await asyncio.to_thread(sync_managed_checkout, repo_path)
+        await _recover_job_decision_vectors(run)
+        if scoped_generation:
+            await _run_scoped_generation(run)
+        else:
+            await _run_locked_index_job(run, app_state)
     finally:
         release_update_lock(repo_path)
+
+
+async def _recover_job_decision_vectors(run: _JobRun) -> None:
+    from repowise.core.persistence.decision_id_migration import recover_decision_vector_undo
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
+
+    store = run.vector_store
+    if isinstance(store, NumpyVectorStore) and store.decision_rekey_pending():
+        async with get_session(run.session_factory) as session:
+            await recover_decision_vector_undo(session, run.spec.repo_id, store)
 
 
 async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
@@ -659,12 +673,14 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     docs = _DocsPlan.for_job(spec, run.llm_client)
     result = await _run_index_pipeline(run, docs)
     incremental_pages = await _sync_incremental_pages(run, result)
-    # A CLI init does not take the update lock; check again right before writing.
+    # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
     swept_page_ids = await _persist_index_result(run, result, incremental_pages)
 
     all_pages = (result.generated_pages or []) + incremental_pages
-    await _refresh_fts(run.fts, swept_page_ids, all_pages)
+    sections = getattr(result, "document_section_pages", None) or []
+    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
+    await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
 
@@ -779,7 +795,9 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
     return swept_page_ids
 
 
-async def _refresh_fts(fts: Any, swept_page_ids: Any, pages: list) -> None:
+async def _refresh_fts(
+    fts: Any, swept_page_ids: Any, pages: list, section_pages: list | None = None
+) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
     if fts is None:
@@ -787,6 +805,8 @@ async def _refresh_fts(fts: Any, swept_page_ids: Any, pages: list) -> None:
     if swept_page_ids:
         await fts.delete_many(swept_page_ids)
     await fts.index_pages(pages)
+    if section_pages:
+        await fts.index_many(section_fts_rows(section_pages))
 
 
 def _provider_failed_to_load(run: _JobRun) -> bool:
@@ -886,13 +906,8 @@ async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:
     try:
         enricher = getattr(app_state, "cross_repo_enricher", None)
         if enricher is not None and hasattr(enricher, "reload"):
-            enricher.reload()
-            # Workspace only. The contract map and the test-impact indexes
-            # change together, so reloading one invalidates both.
-            from repowise.server.mcp_server._test_impact import (
-                close_test_impact_indexes,
-            )
+            from repowise.server.mcp_server._enrichment import reload_enricher
 
-            await close_test_impact_indexes()
+            await reload_enricher(enricher, getattr(app_state, "repo_registry", None))
     except Exception:
         logger.debug("enricher_reload_failed", job_id=job_id, exc_info=True)
