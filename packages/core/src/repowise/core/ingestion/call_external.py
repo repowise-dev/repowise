@@ -17,7 +17,7 @@ A type a file names is held by the innermost symbol the source declares around
 its line, and a name in a Java type's header by that type. Ceilings: a construction
 is held by the generated member that starts on its line; a name on a line where a
 written member starts may be held by that member (in C#, also a type's header); of
-two types of one name declared on one line, a header name may be held by the other;
+two types of one name declared on one line, a header name may be held and bound as the other's;
 a name in a record's compact constructor written on the record's header line is held
 by the record.
 """
@@ -279,11 +279,14 @@ class ExternalCallsMixin:
             if mention.kind in ("parameter", "variable"):
                 continue  # a declaration, read by the binder's scope check
             at = (mention.line, mention.kind == "new")
-            scope = _header_holder(mention, types) or scopes.get(at)
+            header = _header_holder(mention, types)
+            scope = header.id if header else scopes.get(at)
             if scope is None:
                 holders = ranges if at[1] else written
                 scope = scopes[at] = _find_enclosing_symbol(mention.line, holders) or module_id
-            read = binder.read_mention(self, file_path, scope, mention)
+            # Outside every body, a top-level type's supertype sees no member type (JLS 6.3).
+            top = header is not None and header.parent_name is None and mention.kind == "extends"
+            read = binder.read_mention(self, file_path, module_id if top else scope, mention)
             if read is not None:
                 kind = "type" if mention.kind == "member" else mention.kind
                 out.append(_type_site(file_path, mention.line, scope, ecosystem, *read, kind))
@@ -515,12 +518,11 @@ def _site(
     )
 
 
-def _header_holder(mention: TypeMention, types: dict[str, list[Symbol]]) -> str | None:
+def _header_holder(mention: TypeMention, types: dict[str, list[Symbol]]) -> Symbol | None:
     if mention.header_of is None:
         return None
     # No type has the name of a type around it (JLS 8.1): name and line settle it.
-    held = symbol_at(types.get(mention.header_of, ()), mention.line)
-    return held.id if held else None
+    return symbol_at(types.get(mention.header_of, ()), mention.line)
 
 
 def _type_site(
