@@ -572,7 +572,7 @@ async def get_risk(
     ``changed_files`` for PR mode: the response leads with ``directive``
     (may_break, missing_cochanges, missing_tests, tests_to_run); read it
     first. ``directive.reach`` is never a breakage probability. For a
-    commit or range use ``get_change_risk``.
+    commit or range use ``get_change_risk`` if listed.
 
     Args:
         targets: file paths; defaults to changed_files.
