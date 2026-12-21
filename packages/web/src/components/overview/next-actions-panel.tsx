@@ -37,6 +37,7 @@ function useNextActionsCopy(): NextActionsCopy {
       emptyComplete: (checks) => t("emptyComplete", { checks }),
       emptyPartial: (checks, missing) => t("emptyPartial", { checks, missing }),
       emptySetup: (checks, steps) => t("emptySetup", { checks, steps }),
+      emptyUnchecked: t("emptyUnchecked"),
       openSetup: t("openSetup"),
       undo: t("undo"),
       undoFailed: t("undoFailed"),

@@ -54,7 +54,7 @@ export const NEXT_STEP_COPY: NextStepCopy = {
   agentThen: "Then: turn on sync",
   syncTitle: "Turn on automatic sync",
   syncBody:
-    "No sync hook is installed, so the index only moves when you sync by hand. The hook updates it, these figures and the last 7 days after every commit.",
+    "Automatic sync is off, so the index only moves when you sync by hand. The sync hook updates it, these figures and the last 7 days after every commit.",
   syncAction: "Turn on sync",
 };
 

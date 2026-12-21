@@ -104,6 +104,8 @@ export interface NextActionsCopy {
   emptyComplete: (checks: number) => string;
   /** No work in the checks that ran; `missing` names the ones that did not. */
   emptyPartial: (checks: number, missing: string) => string;
+  /** No check ran over this index, so nothing can be said about the code. */
+  emptyUnchecked: string;
   /** No work, with setup steps open that would widen what is checked. */
   emptySetup: (checks: number, steps: number) => string;
   openSetup: string;
@@ -151,6 +153,7 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
     `No priority fixes in the ${plural(checks, "check")} that ran. Not checked: ${missing}.`,
   emptySetup: (checks, steps) =>
     `No priority fixes in the ${plural(checks, "check")} that ran. ${plural(steps, "setup step")} would let Repowise check more.`,
+  emptyUnchecked: "Repowise has not run its checks over this index yet.",
   openSetup: "Open setup",
   undo: "Undo",
   undoFailed: "Could not undo",
@@ -259,21 +262,33 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
 /**
  * What an empty view may honestly say. `partial` when a check could not run
  * (it wins: a clean result over missing checks is a statement about the tool,
- * not the code), `setup` when only setup steps are open, else `complete`.
+ * not the code), `unchecked` when no check ran, `setup` when only setup steps
+ * are open, else `complete`.
  */
 export type ActionsEmptyState =
-  | { kind: "complete"; checks: number }
+  | { kind: "unchecked" }
+  | { kind: "complete"; checks: number; answered: number }
   | { kind: "partial"; checks: number; missing: string[] }
   | { kind: "setup"; checks: number; steps: number };
 
 export function emptyState(data: ActionsResponse): ActionsEmptyState {
   const checks = data.rules.filter((r) => r.status === "evaluated").length;
-  const missing = Object.keys(data.unavailable);
+  // A store that could not be read, or a rule that reported itself unavailable.
+  const missing = [
+    ...new Set([
+      ...Object.keys(data.unavailable),
+      ...data.rules.filter((r) => r.status === "unavailable").map((r) => r.rule),
+    ]),
+  ];
   if (missing.length > 0) return { kind: "partial", checks, missing };
+  // No check ran at all: an empty list then says nothing about the code.
+  if (checks === 0) return { kind: "unchecked" };
   // The server's setup count when it read the setup facts, as the tab and sentence count.
   const steps = data.setup?.open ?? Math.max(setupIn(data.horizons.week), setupIn(data.horizons.quarter));
   if (steps > 0) return { kind: "setup", checks, steps };
-  return { kind: "complete", checks };
+  // Work the reader answered (done, snoozed, dismissed) is said beside the clean line.
+  const answered = Math.max(data.horizons.week.hidden, data.horizons.quarter.hidden);
+  return { kind: "complete", checks, answered };
 }
 
 /** The one quiet line for a view with no work, worded by what was checked. */
@@ -315,8 +330,12 @@ function EmptyLine({
         ) : null}
       </>
     );
+  } else if (empty.kind === "unchecked") {
+    line = c.emptyUnchecked;
   } else {
-    line = c.emptyComplete(empty.checks);
+    line = empty.answered
+      ? `${c.emptyComplete(empty.checks)} ${c.answered(empty.answered)}`
+      : c.emptyComplete(empty.checks);
   }
   return (
     <OverviewSection title={c.title} {...(id ? { id } : {})}>

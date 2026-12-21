@@ -2700,6 +2700,7 @@
       "emptyPartial": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。未检查：{missing}。",
       "emptySetup": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。完成 {steps, number} 个设置步骤后，Repowise 可以检查更多内容。",
       "openSetup": "打开设置",
+      "emptyUnchecked": "Repowise 尚未在此索引上运行检查。",
       "unavailable": "无法加载建议。",
       "retry": "重试"
     },
@@ -2714,7 +2715,7 @@
       "agentWaitingBody": "你的代理已连接，但尚未调用此索引。重启它以加载 repowise 工具，然后向它询问这个仓库。",
       "agentWaitingAction": "代理设置",
       "syncTitle": "开启自动同步",
-      "syncBody": "尚未安装同步钩子，因此索引只在手动同步时更新。安装后，索引、这些数字和最近 7 天的变化会在每次提交后更新。",
+      "syncBody": "自动同步未开启，因此索引只在手动同步时更新。同步钩子会在每次提交后更新索引、这些数字和最近 7 天的变化。",
       "syncAction": "开启同步",
       "progress": "已完成 {done}/{total} 项设置步骤"
     },

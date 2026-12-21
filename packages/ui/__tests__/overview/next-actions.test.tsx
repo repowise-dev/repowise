@@ -544,7 +544,38 @@ describe("emptyState", () => {
     expect(emptyState(data)).toEqual({ kind: "setup", checks: 1, steps: 3 });
   });
 
+  it("never reads as clean when no check ran", () => {
+    const data = { ...response([], []), rules: [] };
+    expect(emptyState(data)).toEqual({ kind: "unchecked" });
+    const notApplicable = {
+      ...response([], []),
+      rules: [{ rule: "knowledge_loss", status: "not_applicable", reason: "", emitted: 0 }],
+    } as ActionsResponse;
+    expect(emptyState(notApplicable)).toEqual({ kind: "unchecked" });
+    render(<NextActions data={data} hrefFor={() => null} emptyLine="" />);
+    expect(screen.getByText("Repowise has not run its checks over this index yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/No priority fixes/)).toBeNull();
+  });
+
   it("is complete when every check ran and nothing is open", () => {
-    expect(emptyState(response([], []))).toEqual({ kind: "complete", checks: 1 });
+    expect(emptyState(response([], []))).toEqual({ kind: "complete", checks: 1, answered: 0 });
+  });
+
+  it("is partial when a rule reports itself unavailable", () => {
+    const data = {
+      ...response([], []),
+      rules: [
+        { rule: "fragile_file", status: "evaluated", reason: "", emitted: 0 },
+        { rule: "sync_hook_missing", status: "unavailable", reason: "no git", emitted: 0 },
+      ],
+    } as ActionsResponse;
+    expect(emptyState(data)).toEqual({ kind: "partial", checks: 1, missing: ["sync_hook_missing"] });
+  });
+
+  it("names the work the reader answered beside a clean result", () => {
+    const base = response([], []);
+    const data = { ...base, horizons: { ...base.horizons, quarter: { ...base.horizons.quarter, hidden: 2 } } };
+    render(<NextActions data={data} hrefFor={() => null} emptyLine="" />);
+    expect(screen.getByText(/No priority fixes found\..*2 actions answered/)).toBeInTheDocument();
   });
 });

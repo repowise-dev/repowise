@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { OverviewSection } from "../../src/overview/section.js";
 import { indexFreshness } from "../../src/overview/repo-identity-header.js";
@@ -19,9 +19,11 @@ describe("OverviewSection, folded", () => {
     const heading = screen.getByRole("heading", { level: 2, name: "Everything we found" });
     const toggle = within(heading).getByRole("button", { name: "Everything we found" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    // The body stays in the document while folded, and the button names it.
+    // The body stays in the document while folded, findable by the browser's
+    // find-in-page, and the button names it.
     const body = document.getElementById(toggle.getAttribute("aria-controls")!);
-    expect(body).toHaveAttribute("hidden");
+    expect(body).toHaveAttribute("hidden", "until-found");
+    expect(container.querySelector("section")).toHaveAttribute("data-open", "false");
     expect(body).toHaveTextContent("Body");
     // The hint sits beside the heading, outside its name.
     expect(screen.getByText("12 areas").closest("h2")).toBeNull();
@@ -29,6 +31,21 @@ describe("OverviewSection, folded", () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(body).not.toHaveAttribute("hidden");
+    expect(container.querySelector("section")).toHaveAttribute("data-open", "true");
+  });
+
+  it("opens when find-in-page matches text inside it", () => {
+    render(
+      <OverviewSection title="Everything we found" collapsible defaultOpen={false}>
+        <p>Needle</p>
+      </OverviewSection>,
+    );
+    const toggle = screen.getByRole("button", { name: "Everything we found" });
+    const body = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    act(() => {
+      body.dispatchEvent(new Event("beforematch"));
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
   });
 
   it("opens when the page lands on its anchor", () => {

@@ -2887,6 +2887,7 @@
       "emptyPartial": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. Not checked: {missing}.",
       "emptySetup": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. {steps, plural, one {# setup step} other {# setup steps}} would let Repowise check more.",
       "openSetup": "Open setup",
+      "emptyUnchecked": "Repowise has not run its checks over this index yet.",
       "unavailable": "Recommendations could not be loaded.",
       "retry": "Retry"
     },
@@ -2901,7 +2902,7 @@
       "agentWaitingBody": "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
       "agentWaitingAction": "Agent setup",
       "syncTitle": "Turn on automatic sync",
-      "syncBody": "No sync hook is installed, so the index only moves when you sync by hand. The hook updates it, these figures and the last 7 days after every commit.",
+      "syncBody": "Automatic sync is off, so the index only moves when you sync by hand. The sync hook updates it, these figures and the last 7 days after every commit.",
       "syncAction": "Turn on sync",
       "progress": "{done} of {total} setup steps done"
     },
