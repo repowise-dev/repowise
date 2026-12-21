@@ -401,6 +401,14 @@ def _type_argument_count(line: str, at: int) -> int:
     return count
 
 
+def _scope_segments(symbol: Symbol) -> tuple[str, ...]:
+    """The scope segments a type or namespace block opens: ``Box`1``; ``A``, ``B`` for ``A.B``."""
+    if symbol.kind == "module":
+        return tuple(symbol.name.split("."))
+    arity = symbol.type_parameter_count or 0
+    return (f"{symbol.name}`{arity}" if arity else symbol.name,)
+
+
 class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
@@ -424,8 +432,8 @@ class LanguageStrategiesMixin:
         # {Dart class id: the named constructors its body declares}
         self._dart_constructors: dict[str, frozenset[str]] = {}
 
-        # {C# file: (type or namespace block, names of the scopes around it) in source order}
-        self._csharp_type_nesting: dict[str, list[tuple[Symbol, tuple[str, ...]]]] = {}
+        # {C# file: (types and namespace blocks with their scopes, types by name)}
+        self._csharp_type_nesting: dict[str, Any] = {}
 
         # JVM same-package resolution: the JvmWorkspaceIndex the build's warmup
         # made over these files, else one built here on first use.
@@ -1901,74 +1909,138 @@ class LanguageStrategiesMixin:
 
     def _csharp_type_in_file_scope(
         self, file_path: str, call: CallSite, caller_id: str
-    ) -> tuple[bool, ResolvedCall | None]:
-        """``new Name(..)`` read against the types this file declares, as ``(handled, edge)``.
+    ) -> tuple[str, ResolvedCall | None]:
+        """``new Name(..)`` read against the types this file declares, as ``(verdict, edge)``.
 
-        C# looks a bare type name up in the type around the site, then each
-        type and namespace block around that one. The scopes come from line
-        spans, not ids: a nested type's id keeps one parent segment, so the
-        30 ``DatabaseInitializer`` classes of one test file share a name and
-        their members one id. The first scope declaring *Name* answers, and
-        two types there refuse, as does one whose id a type in another scope
-        holds too (``A.B.C`` beside ``D.B.C``). With none, a *Name* only other
-        types nest is no bare name here: two or more are refused rather than
-        guessed, and a lone one is left to the tiers after this one, as a
-        nested type inherited from a base class may be. Ceiling: such an
-        inherited type is refused too when the file nests the name twice.
+        The verdict is ``"handled"`` for an edge or a refusal, ``"elsewhere"``
+        when no type this file declares in scope is meant (the namespace and
+        ``using`` tier may still find a top-level one), and ``"flat"`` for the
+        file's own name table.
+
+        C# looks a bare type name up in the type around the site, then in the
+        types it inherits from, then outward through each type and namespace
+        around it. The scopes come from line spans, not ids: a nested type's
+        id keeps one parent segment, so the 30 ``DatabaseInitializer``
+        classes of one test file share a name and their members one id. The
+        first scope declaring *Name* answers; two declarations there refuse,
+        as does one whose id a declaration in another scope holds too
+        (``A.B.C`` beside ``D.B.C``). With none in scope, two or more
+        declarations elsewhere in the file are not taken and only the
+        namespace tier looks further, and a lone one is left to the flat
+        table, as a type nested in a base class another file declares may
+        be. Ceilings: a base
+        class declared in another file is not searched for nested types, and
+        the scopes are line spans, so two types on one line share a scope.
         """
         if call.receiver_name or call.scope_name:
-            return False, None
-        nesting = self._csharp_nesting(file_path)
-        name = call.target_name
-        if not any(t.name == name for t, _ in nesting):
-            return False, None
-        arity = self._constructed_arity(file_path, call)
+            return "flat", None
+        scopes, by_name, _ = self._csharp_scopes(file_path)
+        candidates = by_name.get(call.target_name)
+        if not candidates:
+            return "flat", None
+        arity = self._csharp_written_arity(file_path, call)
         named = [
             (t, outer)
-            for t, outer in nesting
-            if t.name == name
-            and t.kind in _TYPE_KINDS
-            and (arity is None or (t.type_parameter_count or 0) == arity)
+            for t, outer, _ in candidates
+            if arity is None or (t.type_parameter_count or 0) == arity
         ]
         if not named:
-            return False, None
-        # Outermost first; the partial fragments of one type spell one chain.
-        here = tuple(t.name for t, _ in nesting if t.start_line <= call.line <= t.end_line)
+            return "flat", None
+        around = [e for e in scopes if e[0].start_line <= call.line <= e[0].end_line]
+        # Outermost first, one segment per type and per dotted namespace part.
+        here = around[-1][1] + _scope_segments(around[-1][0]) if around else ()
         for depth in range(len(here), -1, -1):
-            visible = {t.id: t for t, outer in named if outer == here[:depth]}
-            if visible:
-                if len(visible) > 1:
-                    return True, None
-                (found,) = visible.values()
-                if any(t.id == found.id and outer != here[:depth] for t, outer in named):
-                    # Two levels deep, two types share an id and its one node.
-                    return True, None
-                return True, self._csharp_scoped_type_call(file_path, found, caller_id, call)
-        return (True, None) if len({t.id for t, _ in named}) > 1 else (False, None)
+            chain = here[:depth]
+            visible = {(t.id, outer): t for t, outer in named if outer == chain}
+            if not visible:
+                # A type's own members hide what it inherits.
+                bases = next((b for t, o, b in around if o + _scope_segments(t) == chain), ())
+                visible = {
+                    (t.id, outer): t
+                    for t, outer in named
+                    if outer and outer[-1].split("`")[0] in bases
+                }
+            if not visible:
+                continue
+            if len(visible) > 1:
+                return "handled", None
+            ((found_id, found_outer), found), *_ = visible.items()
+            if any(t.id == found_id and outer != found_outer for t, outer in named):
+                return "handled", None  # two levels deep, two types share one id and node
+            return "handled", self._csharp_scoped_type_call(file_path, found, caller_id, call)
+        declarations = {(t.id, outer) for t, outer in named}
+        return ("elsewhere" if len(declarations) > 1 else "flat"), None
 
-    def _csharp_nesting(self, file_path: str) -> list[tuple[Symbol, tuple[str, ...]]]:
-        """Each type and namespace block of *file_path* in source order, with the names around it."""
+    def _csharp_scopes(
+        self, file_path: str
+    ) -> tuple[
+        list[tuple[Symbol, tuple[str, ...], frozenset[str]]],
+        dict[str, list[tuple[Symbol, tuple[str, ...], frozenset[str]]]],
+        dict[str, list[Symbol]],
+    ]:
+        """*file_path*'s scopes in source order, its types by name, its members by overload id.
+
+        A scope is a type or namespace block. Each comes with the scope segments around it and the bare names
+        of the types it inherits from.
+        """
         found = self._csharp_type_nesting.get(file_path)
         if found is not None:
             return found
         parsed = self._parsed_files.get(file_path)
-        scopes = sorted(
-            (
-                s
-                for s in (parsed.symbols if parsed else ())
-                if s.kind in _TYPE_KINDS or s.kind == "module"
-            ),
+        symbols = parsed.symbols if parsed else ()
+        bases: dict[tuple[str, int], set[str]] = defaultdict(set)
+        for relation in parsed.heritage if parsed else ():
+            bases[(relation.child_name, relation.line)].add(bare_type_name(relation.parent_name))
+        ordered = sorted(
+            (s for s in symbols if s.kind in _TYPE_KINDS or s.kind == "module"),
             key=lambda s: (s.start_line, -s.end_line),
         )
-        found = []
-        open_scopes: list[Symbol] = []
-        for symbol in scopes:
-            while open_scopes and open_scopes[-1].end_line < symbol.start_line:
+        scopes: list[tuple[Symbol, tuple[str, ...], frozenset[str]]] = []
+        open_scopes: list[tuple[Symbol, tuple[str, ...]]] = []
+        for symbol in ordered:
+            while open_scopes and not (
+                open_scopes[-1][0].start_line <= symbol.start_line
+                and symbol.end_line <= open_scopes[-1][0].end_line
+            ):
                 open_scopes.pop()
-            found.append((symbol, tuple(t.name for t in open_scopes)))
-            open_scopes.append(symbol)
+            outer = open_scopes[-1][1] + _scope_segments(open_scopes[-1][0]) if open_scopes else ()
+            inherited = frozenset(bases.get((symbol.name, symbol.start_line), ()))
+            scopes.append((symbol, outer, inherited))
+            open_scopes.append((symbol, outer))
+        by_name: dict[str, list[tuple[Symbol, tuple[str, ...], frozenset[str]]]] = defaultdict(list)
+        for entry in scopes:
+            if entry[0].kind in _TYPE_KINDS:
+                by_name[entry[0].name].append(entry)
+        members: dict[str, list[Symbol]] = defaultdict(list)
+        for symbol in symbols:
+            if symbol.kind not in _TYPE_KINDS and symbol.kind != "module":
+                members[base_symbol_id(symbol.id)].append(symbol)
+        found = (scopes, dict(by_name), dict(members))
         _store_capped(self._csharp_type_nesting, file_path, found, _BODY_TYPE_CACHE_ENTRIES)
         return found
+
+    def _csharp_written_arity(self, file_path: str, call: CallSite) -> int | None:
+        """How many type arguments the site writes after its type name, None when unread.
+
+        Read from the name's own bytes, so a second ``new`` on the line or type
+        arguments that run onto the next line count for their own site.
+        """
+        raw = self._raw_source(file_path)
+        name = call.target_name.encode()
+        at = call.start_byte + len(name)
+        if raw[call.start_byte : at] != name:
+            return None
+        while raw[at : at + 1].isspace():
+            at += 1
+        if raw[at : at + 1] != b"<":
+            return 0
+        depth, count = 0, 1
+        for byte in raw[at:]:
+            depth += (byte in b"<([") - (byte in b">)]")
+            if depth == 0:
+                return count
+            count += byte == ord(",") and depth == 1
+        return None
 
     def _csharp_scoped_type_call(
         self, file_path: str, type_symbol: Symbol, caller_id: str, call: CallSite
@@ -1976,26 +2048,34 @@ class LanguageStrategiesMixin:
         """The type tier's edge to *type_symbol*: its constructor, else the type.
 
         Constructors of two same-named types in one file can share their
-        ``Name::Name`` id, its graph node and its overload set. A constructor
-        whose set reaches outside *type_symbol*'s span is another type's too,
-        so there the edge stops at the type, whose id names its enclosing type.
+        ``Name::Name`` id, its graph node and its overload set. The
+        constructor is kept only when every member of its set in this file is
+        declared directly in *type_symbol* (any ``partial`` fragment of it);
+        otherwise the edge stops at the type, whose id names its enclosing type.
         """
         hit = self._csharp_type_call(type_symbol.id, caller_id, call, "same_file", 0.95)
         if hit is None or hit.callee_id == type_symbol.id:
             return hit
         if self._symbol_paths_by_id.get(hit.callee_id) != file_path:
             return hit  # a partial fragment's constructor, in another file
-        parsed = self._parsed_files.get(file_path)
-        ctor_set = base_symbol_id(hit.callee_id)
-        if all(
-            type_symbol.start_line <= s.start_line <= type_symbol.end_line
-            for s in (parsed.symbols if parsed else ())
-            if base_symbol_id(s.id) == ctor_set
-        ):
+        scopes, _, members = self._csharp_scopes(file_path)
+        ctor_set = members.get(base_symbol_id(hit.callee_id), ())
+        if all(self._csharp_owner_id(scopes, member) == type_symbol.id for member in ctor_set):
             return hit
         if type_symbol.id == caller_id:
             return None
         return ResolvedCall(caller_id, type_symbol.id, 0.95, call.line, "same_file")
+
+    @staticmethod
+    def _csharp_owner_id(
+        scopes: list[tuple[Symbol, tuple[str, ...], frozenset[str]]], member: Symbol
+    ) -> str | None:
+        """The id of the innermost type whose span holds *member*."""
+        owner = None
+        for t, _, _ in scopes:  # outermost first, so the last holding it is innermost
+            if t.kind in _TYPE_KINDS and t.start_line <= member.start_line <= t.end_line:
+                owner = t.id
+        return owner
 
     def _constructed_arity(self, file_path: str, call: CallSite) -> int | None:
         """How many type arguments *call*'s line writes after ``new Name``, None for no ``new``.

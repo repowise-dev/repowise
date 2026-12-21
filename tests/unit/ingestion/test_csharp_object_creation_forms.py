@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 TYPES = """\
@@ -175,3 +177,78 @@ def test_a_type_whose_id_another_scope_holds_is_refused(tmp_path: Path) -> None:
         "public class D\n{\n    public class B\n    {\n        public class C { }\n    }\n}\n"
     )
     assert not any(caller == "N.cs::B::M" for caller, _ in _edges(tmp_path, source))
+
+
+def test_a_name_other_classes_nest_twice_is_looked_for_in_other_files(tmp_path: Path) -> None:
+    # Neither nested ``Src`` is visible from ``Q``: the namespace's own ``Src`` is.
+    (tmp_path / "B.cs").write_text("namespace A;\npublic class Src { }\n", encoding="utf-8")
+    source = (
+        "namespace A;\nclass O { class Src { } }\nclass P { class Src { } }\n"
+        "class Q\n{\n    void M() { var s = new Src(); }\n}\n"
+    )
+    edges = _edges(tmp_path, source)
+    assert {callee for caller, callee in edges if caller == "N.cs::Q::M"} == {"B.cs::Src"}
+
+
+SCOPE_CASES = {
+    # A type's base class answers before the namespace around it.
+    "inherited_before_namespace": (
+        "class X {}\nclass Base\n{\n    public class X {}\n}\n"
+        "class C : Base\n{\n    void M() { var x = new X(); }\n}\n",
+        {"N.cs::Base::X"},
+    ),
+    # ``} class B {`` on one line: B is A's sibling, not its nested type.
+    "a_type_opening_where_another_closes": (
+        "class A {\n} class B {\n    class X {}\n    void M() { var x = new X(); }\n}\n"
+        "class Z {\n    class X {}\n}\n",
+        {"N.cs::B::X"},
+    ),
+    # ``namespace A.B`` sits inside ``A``: A's type hides the global one.
+    "a_dotted_namespace": (
+        "class X {}\nnamespace A {\n    class X {}\n}\n"
+        "namespace A.B {\n    class C {\n        void M() { var x = new X(); }\n    }\n}\n",
+        {"N.cs::A::X"},
+    ),
+    # ``A<T>`` and ``A`` are two scopes.
+    "a_generic_and_a_plain_outer_type": (
+        "class A<T> {\n    public class X {}\n}\n"
+        "class A {\n    public class X {}\n    void M() { var x = new X(); }\n}\n",
+        {"N.cs::A::X"},
+    ),
+    # Each site counts its own type arguments.
+    "two_constructions_on_one_line": (
+        "class X {}\nclass X<T> {}\n"
+        "class C {\n    void M() { var a = new X(); var b = new X<int>(); }\n}\n",
+        {"N.cs::X", "N.cs::X`1"},
+    ),
+    "type_arguments_over_two_lines": (
+        "class X<T> {}\nclass X<T,U> {}\n"
+        "class C {\n    void M() {\n        var x = new X<\n            int, string>();\n    }\n}\n",
+        {"N.cs::X`2"},
+    ),
+    # Two namespace blocks declare ``X`` and neither holds the site: no guess.
+    "a_name_two_namespace_blocks_declare": (
+        "using B;\nnamespace A {\n    public class X {}\n}\nnamespace B {\n    public class X {}\n}\n"
+        "class C {\n    void M() { var x = new X(); }\n}\n",
+        set(),
+    ),
+    # The constructor inside belongs to the nested ``A.X``, not to the top-level ``X``.
+    "a_constructor_of_a_type_nested_inside": (
+        "class X {\n    class A {\n        public class X { public X() {} }\n    }\n}\n"
+        "class C {\n    void M() { var x = new X(); }\n}\n",
+        {"N.cs::X"},
+    ),
+    # Both ``partial`` fragments are one type: its overload set still picks.
+    "a_constructor_in_another_partial_fragment": (
+        "partial class X {\n    public X(int n) {}\n}\npartial class X {\n    public X() {}\n}\n"
+        "class C {\n    void M() { var x = new X(1); }\n}\n",
+        {"N.cs::X::X#1"},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SCOPE_CASES))
+def test_the_scope_a_construction_names(tmp_path: Path, case: str) -> None:
+    source, expected = SCOPE_CASES[case]
+    edges = _edges(tmp_path, source)
+    assert {callee for caller, callee in edges if caller.endswith("::M")} == expected
