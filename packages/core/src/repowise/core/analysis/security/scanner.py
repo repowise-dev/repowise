@@ -32,6 +32,7 @@ from .paths import (
     _is_demo_key_line,
     _is_low_for_path,
     _is_low_severity_path,
+    _is_med_for_path,
     is_public_client_key,
 )
 from .patterns import (
@@ -323,11 +324,13 @@ def scan_source(
             finding["snippet"] = _redaction(lines[finding["line"] - 1].strip())
 
     for finding in findings:
-        if _is_low_for_path(finding["kind"], is_low_sev_file, origin) or (
+        if _is_low_for_path(finding["kind"], is_low_sev_file, origin, file_path) or (
             finding["kind"] == "google_api_key"
             and is_public_client_key(file_path, _around(lines, finding["line"]))
         ):
             finding["severity"] = "low"
+        elif finding["severity"] == "high" and _is_med_for_path(finding["kind"], origin):
+            finding["severity"] = "med"
     _lower_committed_keystore_passwords(
         findings, file_path, lines, lambda: mask()[1], repo_root
     )

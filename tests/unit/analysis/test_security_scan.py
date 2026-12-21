@@ -495,14 +495,14 @@ class TestScanFile:
 
     def test_vendor_key_shapes_are_gated_by_credential_value_rules(self) -> None:
         """#2121's value gate must apply to the new vendor kinds too. A
-        provider key format keeps its severity under a test path, unlike the
-        keyword kinds."""
+        provider key format in a test rates med, not low like the keyword
+        kinds."""
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         source = 'AWS_ACCESS_KEY_ID = "AKIAQZXNRTVYWMPKLBHG"\n'  # pragma: allowlist secret
         findings = asyncio.run(scanner.scan_file("tests/fixtures/keys.py", source, symbols=[]))
         hits = [f for f in findings if f["kind"] == "aws_access_key"]
         assert len(hits) == 1
-        assert hits[0]["severity"] == "high"
+        assert hits[0]["severity"] == "med"
 
     def test_single_line_subprocess_shell_true_is_flagged(self) -> None:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
@@ -2149,13 +2149,14 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         found = self._gradle(tmp_path, "$rootDir/tools/fallback.jks")
         assert found == [("hardcoded_password", "high")] * 2
 
-    def test_a_password_in_a_sample_is_low_but_a_vendor_key_there_stays_high(self) -> None:
-        """A sample's ``password = ...`` shows the reader how to log in; a real key still leaks."""
+    def test_a_password_in_a_sample_is_low_and_a_vendor_key_there_med(self) -> None:
+        """A sample's ``password = ...`` shows the reader how to log in; a provider-shaped
+        key there is listed below the default gate."""
         source = f'password = "Kx7#pQ2mZ9"\naws = "{self.KEY}"\n'
         for path in ("samples/demo/app.py", "sample/38-webhooks/src/app.py"):
             assert self._found(path, source) == [
                 ("hardcoded_password", "low"),
-                ("aws_access_key", "high"),
+                ("aws_access_key", "med"),
             ]
         assert self._found("src/app.py", source) == [
             ("hardcoded_password", "high"),
@@ -2168,6 +2169,20 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         assert self._found("samples/demo/app.py", line) == [("hardcoded_secret", "low")]
         assert self._found("docs/guide/setup.py", line) == [("hardcoded_secret", "low")]
         assert self._found("src/app.py", line) == [("hardcoded_secret", "high")]
+
+    @pytest.mark.parametrize(
+        "path",
+        ["web/lib.min.js", "web/__generated__/api.ts", "seed/rows.csv", "dump/export.ndjson", "notes.txt"],
+    )
+    def test_a_keyword_secret_in_vendored_generated_or_data_text_is_low(self, path: str) -> None:
+        """Someone else's text or a data record: a keyword's value there is not this repo's secret."""
+        line = f'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW", aws = "{self.KEY}"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "low"), ("aws_access_key", "high")]
+
+    @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py"])
+    def test_a_keyword_secret_in_config_or_markup_keeps_its_severity(self, path: str) -> None:
+        line = 'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "high")]
 
     def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
         """A project's own README is production docs: a key pasted there is a leak."""
@@ -2194,10 +2209,10 @@ class TestNoAlarmOnCodeThatDoesNotShip:
             ("hardcoded_password", "low")
         ]
 
-    def test_a_keyword_secret_in_testdata_is_low_but_a_vendor_key_stays_high(self) -> None:
+    def test_a_keyword_secret_in_testdata_is_low_and_a_vendor_key_med(self) -> None:
         source = f'var k = "{self.KEY}"\nvar apiKey = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
         assert self._found("pkg/testdata/creds.go", source) == [
-            ("aws_access_key", "high"),
+            ("aws_access_key", "med"),
             ("hardcoded_secret", "low"),
         ]
 
@@ -2526,8 +2541,10 @@ class TestPlaceholderProviderKeys:
             "AKIA" + "QZXNRTVYWMPKLBHG",
         ],
     )
-    def test_a_random_key_keeps_its_severity_in_a_test_file(self, key: str) -> None:
+    def test_a_random_key_in_a_test_file_is_med(self, key: str) -> None:
         found = scan_source("tests/test_billing.py", f'KEY = "{key}"\n')
+        assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "med")]
+        found = scan_source("src/billing.py", f'KEY = "{key}"\n')
         assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "high")]
 
 
