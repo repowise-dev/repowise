@@ -2101,6 +2101,32 @@ def test_unminified_bundles_are_generated() -> None:
     assert code_origin("web/src/template.js", template) == "production"
 
 
+def test_browserify_preludes_are_generated() -> None:
+    old = (
+        '(function e(t,n,r){function s(o,u){if(!n[o]){var a=typeof require=="function"&&require;'
+        'if(!u&&a)return a(o,!0);var f=new Error("Cannot find module '"+o+"'");'
+        'throw f.code="MODULE_NOT_FOUND",f}var l=n[o]={exports:{}};'
+        't[o][0].call(l.exports,l,l.exports,e)}var i=typeof require=="function"&&require;s(0,0)})'
+    )
+    current = (
+        '(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!t[i]){'
+        'var a="function"==typeof require&&require;if(!f&&a)return a(i,!0);'
+        'var u=new Error("Cannot find module '"+i+"'");throw u.code="MODULE_NOT_FOUND",u}'
+        'var s=n[i]={exports:{}};t[i][0].call(s.exports,s,s.exports,o)}'
+        'var l="function"==typeof require&&require;o(0,0)})()({},{},[])'
+    )
+    path = "lib/jekyll/commands/serve/livereload_assets/livereload.js"
+    assert code_origin(path, old) == "generated"
+    assert code_origin(path, current) == "generated"
+    cjs = (
+        'if (typeof require == "function" && require) {\n'
+        '  const path = require("path");\n'
+        '  module.exports = path.join(__dirname, "data");\n'
+        '}\n'
+    )
+    assert code_origin("lib/acme/loader.js", cjs) == "production"
+
+
 def test_a_workspace_packages_own_banner_stays_production() -> None:
     banner = "/*! SSO Widget 1.2.3 | Copyright Example Corp | MIT license */\n"
     assert code_origin("packages/sso/src/login.js", banner, project="acme") == "production"

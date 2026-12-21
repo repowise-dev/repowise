@@ -419,6 +419,19 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?(?:(?:var|let|const)\s[\w$]+\s?=\s?)?(?:\(\(\)\s?=>\s?\{\s*)?"
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
+# Browserify's prelude, in both shapes it ships: the old ``function e(t,n,r)``
+# and the current ``(function(){function r(e,n,t)``. It is the only code that
+# opens a script with the module loader's ``typeof require`` probe and the
+# ``MODULE_NOT_FOUND`` throw the probe guards (jekyll's committed
+# livereload.js). A hand-written CommonJS wrapper may mention ``require``, but
+# it does not start with this pair; minified browserify output is caught by
+# the mean-line rule instead.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"\(\s*function\s*(?:[\w$]+\s*)?\((?s:.{0,250}?)"
+    r"(?:typeof\s+require\s*==\s*[\"']function[\"']\s*&&\s*require"
+    r"|[\"']function[\"']\s*==\s*typeof\s+require\s*&&\s*require)"
+    r"(?s:.{0,250}?)[\"']MODULE_NOT_FOUND[\"']"
+)
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
@@ -445,7 +458,9 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
-        _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
+        _WEBPACK_SCOPE_RE.search(body, 0, code_at)
+        or _ESBUILD_HELPER_RE.match(body, code_at)
+        or _BROWSERIFY_PRELUDE_RE.match(body, code_at)
     )
 
 
