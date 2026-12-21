@@ -1003,6 +1003,43 @@ async def _job_row(session_factory, job_id: str):
         return await get_generation_job(session, job_id)
 
 
+@pytest.mark.parametrize(
+    ("reads", "error"),
+    [
+        (["a", None, "a"], None),
+        (["a", None, "b"], "HEAD changed"),
+        (["a", None, None], "Could not verify Git HEAD"),
+        ([None, "b"], "Could not verify Git HEAD"),
+        ([None, None], None),
+    ],
+)
+async def test_index_checks_head_before_persisting(session_factory, tmp_path, reads, error):
+    _write_state(tmp_path, {"last_sync_commit": "old"})
+    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": "index_only"})
+    app = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
+
+    with (
+        patch("repowise.server.job_executor._read_head_sha", side_effect=["a", *reads]),
+        patch("repowise.server.job_executor.run_pipeline", return_value=_fake_result()) as pipeline,
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()) as persist,
+        _no_provider(),
+    ):
+        await execute_job(job_id, app)
+
+    pipeline.assert_awaited_once()
+    job = await _job_row(session_factory, job_id)
+    state = json.loads((tmp_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
+    if error:
+        assert job.status == "failed"
+        assert error in job.error_message
+        persist.assert_not_awaited()
+        assert state["last_sync_commit"] == "old"
+    else:
+        assert job.status == "completed", job.error_message
+        persist.assert_awaited_once()
+        assert state["last_sync_commit"] == (reads[0] or "old")
+
+
 @pytest.mark.asyncio
 async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_factory, tmp_path):
     import json

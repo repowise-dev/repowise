@@ -705,10 +705,18 @@ async def _recover_job_decision_vectors(run: _JobRun) -> None:
 
 def _verify_index_checkout(repo_path: Path, indexed_commit: str | None) -> None:
     _refuse_older_analyzer(repo_path)
-    if _read_head_sha(repo_path) != indexed_commit:
+    current = _read_head_sha(repo_path)
+    if current is None and indexed_commit is not None:
+        current = _read_head_sha(repo_path)
+    if current == indexed_commit:
+        return
+    if current is None or indexed_commit is None:
         raise RuntimeError(
-            "Git HEAD changed while the server was indexing. Retry the sync on a stable checkout."
+            "Could not verify Git HEAD for this index. Check Git and retry the sync."
         )
+    raise RuntimeError(
+        "Git HEAD changed while the server was indexing. Retry the sync on a stable checkout."
+    )
 
 
 async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
