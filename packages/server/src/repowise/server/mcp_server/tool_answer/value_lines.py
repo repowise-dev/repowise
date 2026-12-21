@@ -24,9 +24,10 @@ from sqlalchemy import select
 from repowise.core.analysis.decisions.rationale_comments import CODE_EXTENSIONS
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.symbol_spans import symbol_at
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._code_rationale import _salient_numbers
 from repowise.server.mcp_server._flow_path import file_adjacency
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import is_excluded, source_for
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server.tool_answer.confidence import _is_value_question
@@ -36,8 +37,23 @@ from repowise.server.mcp_server.tool_answer.symbols import _anchor_chosen_symbol
 # Words a code name carries when it holds a tunable number.
 _VALUE_WORDS = frozenset(
     {
-        "timeout", "limit", "max", "min", "cap", "threshold", "ttl", "retries", "retry",
-        "concurrency", "interval", "delay", "budget", "floor", "depth", "port", "workers",
+        "timeout",
+        "limit",
+        "max",
+        "min",
+        "cap",
+        "threshold",
+        "ttl",
+        "retries",
+        "retry",
+        "concurrency",
+        "interval",
+        "delay",
+        "budget",
+        "floor",
+        "depth",
+        "port",
+        "workers",
     }
 )
 # Question words that say a value is wanted, never which one.
@@ -64,7 +80,9 @@ def _value_words(question: str) -> list[str]:
     return sorted(words & _VALUE_WORDS)
 
 
-def _grep_value_lines(root: Path, words: list[str]) -> list[_Line]:
+def _grep_value_lines(
+    root: Path, words: list[str], flags: FileTestFlags | None = None
+) -> list[_Line]:
     """Code lines assigning a number to a name holding one of *words*."""
     source = source_for(root)
     if source is None:
@@ -73,7 +91,8 @@ def _grep_value_lines(root: Path, words: list[str]) -> list[_Line]:
     # ``name = 5``, ``name=5``, ``"name": 5`` and an annotated ``name: float = 5``.
     pattern = rf"[A-Za-z_]*({alt})[A-Za-z_]*['\"]?[[:space:]]*(:[^=]*)?[:=][[:space:]]*-?[0-9]"
     hits = source.grep(pattern, paths=_GLOBS, ignore_case=True, limit=_MAX_LINES)
-    return [_Line(path, num, text) for path, num, text in hits if not is_test_related_path(path)]
+    flags = flags or FileTestFlags()
+    return [_Line(path, num, text) for path, num, text in hits if not flags.is_test_material(path)]
 
 
 def _evidence(nouns: list[str], text: str) -> set[str]:
@@ -82,7 +101,7 @@ def _evidence(nouns: list[str], text: str) -> set[str]:
 
 
 async def _reach(
-    session, repo_id: str, question_ids: set[str], exclude_spec: Any = None
+    session, repo_id: str, question_ids: set[str], flags: FileTestFlags, exclude_spec: Any = None
 ) -> set[str] | None:
     """Files the question's named code lives in plus their direct neighbours, or None."""
     if not question_ids:
@@ -97,12 +116,12 @@ async def _reach(
     owners = {
         p
         for (p,) in res.all()
-        if p and not is_test_related_path(p) and not is_excluded(p, exclude_spec)
+        if p and not flags.is_test_material(p) and not is_excluded(p, exclude_spec)
     }
     if not owners:
         return None
     adj = await file_adjacency(session, repo_id, exclude_spec)
-    return owners | {n for o in owners for n in adj.get(o, ()) if not is_test_related_path(n)}
+    return owners | {n for o in owners for n in adj.get(o, ()) if not flags.is_test_material(n)}
 
 
 async def _holders(session, repo_id: str, lines: list[_Line]) -> dict[_Line, Any]:
@@ -150,7 +169,8 @@ def _asked_value(question: str) -> tuple[list[str], list[str]]:
     if not words or not _is_value_question(question) or _salient_numbers(question):
         return [], []
     nouns = [
-        t for t in content_terms(question, max_terms=32)
+        t
+        for t in content_terms(question, max_terms=32)
         if t not in _VALUE_WORDS and t not in _SHAPE_WORDS and "_" not in t
     ]
     return (words, nouns) if nouns else ([], [])
@@ -184,9 +204,10 @@ async def value_line_anchor_hits(
     words, nouns = _asked_value(question)
     if root is None or not words:
         return hits
-    lines = await asyncio.to_thread(_grep_value_lines, Path(str(root)), words)
+    flags = await graph_file_tests(session, repo_id)
+    lines = await asyncio.to_thread(_grep_value_lines, Path(str(root)), words, flags)
     lines = [ln for ln in lines if not is_excluded(ln.path, exclude_spec)]
-    reach = await _reach(session, repo_id, question_ids, exclude_spec)
+    reach = await _reach(session, repo_id, question_ids, flags, exclude_spec)
     if reach is not None:
         lines = [ln for ln in lines if ln.path in reach]
     if not lines:

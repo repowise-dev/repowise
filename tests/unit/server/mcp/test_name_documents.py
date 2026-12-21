@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import update
 
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
+from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _answer_pipeline
 from repowise.server.mcp_server._name_documents import (
     build_name_index,
@@ -83,6 +84,7 @@ async def _seed(session, rid: str) -> None:
                 repository_id=rid,
                 node_id=path,
                 node_type="file",
+                is_test=is_test_related_path(path, "python"),
                 language="python",
                 symbol_count=len(names),
                 created_at=_NOW,

@@ -318,16 +318,23 @@ async def _safe_vector_search(ctx: Any, question: str) -> list[Any]:
 class _SymbolLegResult:
     """A file page from a name leg, in the shape FTS and vector results have."""
 
-    __slots__ = ("page_id", "page_type", "snippet", "symbol_names", "title")
+    __slots__ = ("is_test", "page_id", "page_type", "snippet", "symbol_names", "title")
 
     def __init__(
-        self, page_id: str, title: str, snippet: str, page_type: str, symbol_names: list[str]
+        self,
+        page_id: str,
+        title: str,
+        snippet: str,
+        page_type: str,
+        symbol_names: list[str],
+        is_test: bool | None = None,
     ) -> None:
         self.page_id = page_id
         self.title = title
         self.snippet = snippet
         self.page_type = page_type
         self.symbol_names = symbol_names
+        self.is_test = is_test
 
 
 async def _safe_symbol_search(
@@ -366,6 +373,7 @@ async def _safe_symbol_search(
             (p.get("summary") or "")[:200],
             p["page_type"],
             p.get("symbol_names") or [],
+            p.get("_is_test"),
         )
         for p in pages
     ]

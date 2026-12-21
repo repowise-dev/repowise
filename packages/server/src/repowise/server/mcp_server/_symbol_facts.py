@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from repowise.core.analysis.execution_graph import is_reliable_execution_edge
 from repowise.core.code_origin import path_origin
@@ -106,20 +107,28 @@ async def _caller_fact(
     """``"N resolved callers, M in tests"`` over strong-origin ``calls`` edges.
 
     Test callers are judged by the caller file's stored code origin, read in the
-    same query, and by its path where the file has no stored row. A caller in a
+    same query, then the owning file flag and finally the path. A caller in a
     file the repo rules exclude is not counted.
     """
+    owner = aliased(GraphNode)
     rows = await session.execute(
         select(
             GraphEdge.source_node_id,
             GraphEdge.resolution_origin,
             HealthFileMetric.code_origin,
             HealthFileMetric.is_test,
+            owner.is_test,
         )
         .outerjoin(
             GraphNode,
             (GraphNode.repository_id == GraphEdge.repository_id)
             & (GraphNode.node_id == GraphEdge.source_node_id),
+        )
+        .outerjoin(
+            owner,
+            (owner.repository_id == GraphEdge.repository_id)
+            & (owner.node_type == "file")
+            & (owner.node_id == GraphNode.file_path),
         )
         .outerjoin(
             HealthFileMetric,
@@ -138,12 +147,14 @@ async def _caller_fact(
     from repowise.core.analysis.finding_registry import stored_origin
 
     origins: dict[str, str] = {}
-    for source, edge_origin, code_origin, is_test in rows.all():
+    for source, edge_origin, code_origin, is_test, file_test in rows.all():
         if not _counts_as_caller(source, edge_origin, symbol_id, exclude_spec):
             continue
         has_row = code_origin is not None or is_test is not None
         origins[source] = (
-            stored_origin(code_origin, is_test) if has_row else path_origin(file_of_symbol(source))
+            stored_origin(code_origin, is_test)
+            if has_row
+            else path_origin(file_of_symbol(source), is_test=file_test)
         )
     if not origins:
         return None

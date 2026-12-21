@@ -39,7 +39,7 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode
 from repowise.core.repo_config import load_repo_config
 from repowise.core.support_paths import file_population, is_doc_or_config_path
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._budget import OmissionCollector, register_post_enforce
 from repowise.server.mcp_server._edit_sites import (
     _MAX_FILE_BYTES,
@@ -55,6 +55,7 @@ from repowise.server.mcp_server._edit_sites import (
 )
 from repowise.server.mcp_server._enclosing import enclosing_ranges, mark_enclosing
 from repowise.server.mcp_server._federation import Federation
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     NO_SOURCE_PREFIX,
     _get_exclude_spec,
@@ -105,7 +106,12 @@ OVER_LINES = f"over {MAX_LINES} lines"
 _KIND_ORDER = {"definition": 0, "import": 1, "call": 2, "reference": 3, "string": 4, "match": 5}
 # Under the short mixed-query cap, call sites say more than imports.
 _MIXED_KIND_ORDER = {
-    "definition": 0, "call": 1, "import": 2, "reference": 3, "string": 3, "match": 3
+    "definition": 0,
+    "call": 1,
+    "import": 2,
+    "reference": 3,
+    "string": 3,
+    "match": 3,
 }
 _QUOTED = re.compile(r"""^(["'`])(.+)\1$""")
 # One token: a name, a dotted name, a flag or hyphenated name
@@ -472,9 +478,25 @@ async def prefetch_word_scans(root: Path, tokens: list[str]) -> None:
     )
 
 
+# Synchronous scans run in worker threads. Keep their repo's flags local to
+# the scan, including when a federated search reads several trees at once.
+_SCAN_FLAGS: ContextVar[FileTestFlags | None] = ContextVar("scan_flags", default=None)
+
+
+@contextlib.contextmanager
+def scan_flags(flags: FileTestFlags) -> Iterator[None]:
+    """Use the file projection for live scans within this block."""
+    token = _SCAN_FLAGS.set(flags)
+    try:
+        yield
+    finally:
+        _SCAN_FLAGS.reset(token)
+
+
 def _scan_rank(rel: str) -> int:
     """Production code first, then tests, examples, and docs or config."""
-    population = file_population(rel, is_test=is_test_related_path(rel))
+    flags = _SCAN_FLAGS.get() or FileTestFlags()
+    population = file_population(rel, is_test=flags.is_test_material(rel))
     return ("production", "test", "example", "doc").index(population)
 
 
@@ -585,8 +607,24 @@ _TYPED_HEAD = re.compile(
     r"(?P<names>[A-Za-z_]\w*)\s*(?=[(=;,\[])"
 )
 _C_TYPE_WORDS = frozenset(
-    {"void", "int", "char", "long", "short", "float", "double", "bool", "boolean", "byte",
-     "signed", "unsigned", "auto", "var", "string", "size_t"}
+    {
+        "void",
+        "int",
+        "char",
+        "long",
+        "short",
+        "float",
+        "double",
+        "bool",
+        "boolean",
+        "byte",
+        "signed",
+        "unsigned",
+        "auto",
+        "var",
+        "string",
+        "size_t",
+    }
 )
 
 
@@ -667,7 +705,9 @@ def _unindexed_branch_reason(unindexed: list[str]) -> str:
     return f"full scan: {noun} {shown}{suffix} {verb} no required literal"
 
 
-def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[str, Any]], list[str]]:
+def _scan_listed_regex(
+    root: Path, pattern: re.Pattern[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Lines matching a regex query in every listed file, declarations first.
 
     git grep narrows the files to those holding the pattern's required text
@@ -729,7 +769,7 @@ def production_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _hit_kinds(
-    rel: str, found: list[tuple[int, str]], definition: Callable[[str], bool]
+    rel: str, found: list[tuple[int, str]], definition: Callable[[str], bool | re.Match[str] | None]
 ) -> list[tuple[int, str, str]]:
     """``(line number, line, kind)`` per hit in *rel*.
 
@@ -747,7 +787,7 @@ def _line_row(rel: str, n: int, line: str, kind: str) -> dict[str, Any]:
 def _with_tails(
     rows: list[dict[str, Any]],
     tails: list[tuple[str, list[tuple[int, str]]]],
-    definition: Callable[[str], bool],
+    definition: Callable[[str], bool | re.Match[str] | None],
     capped: int,
 ) -> tuple[list[dict[str, Any]], int]:
     """``(rows, files still cut)``: *rows* with each cut file's remaining lines
@@ -819,7 +859,7 @@ def _scan(
     root: Path,
     files: list[str],
     pattern: re.Pattern[str],
-    definition: Callable[[str], bool],
+    definition: Callable[[str], bool | re.Match[str] | None],
     raw: bytes | tuple[bytes, ...] | None,
     *,
     per_line: bool = False,
@@ -862,7 +902,7 @@ class _ScanRun:
         self,
         root: Path,
         pattern: re.Pattern[str],
-        definition: Callable[[str], bool],
+        definition: Callable[[str], bool | re.Match[str] | None],
         raw: bytes | tuple[bytes, ...] | None,
         per_line: bool = False,
     ) -> None:
@@ -1014,12 +1054,16 @@ class _ScanRun:
         return rows, reasons
 
 
-async def _exact_symbols(session, repo_id: str, query: str, candidates: list[str]) -> list[GraphNode]:
+async def _exact_symbols(
+    session, repo_id: str, query: str, candidates: list[str]
+) -> list[GraphNode]:
     """Graph symbols the query names exactly: by id, by name, or by dotted qualified name."""
     plain = {c for c in candidates if "." not in c}
     dotted = {_qual_norm(c) for c in candidates if "." in c}
     if canonical := _canonical_symbol_query(query):
-        clause = GraphNode.node_id.in_(symbol_id_variants(make_symbol_id(canonical[0], canonical[1])))
+        clause = GraphNode.node_id.in_(
+            symbol_id_variants(make_symbol_id(canonical[0], canonical[1]))
+        )
     else:
         clause = GraphNode.name.in_(plain | {d.rsplit(".", 1)[-1] for d in dotted})
     stmt = select(GraphNode).where(
@@ -1081,7 +1125,9 @@ async def _name_enclosing(rows: list[dict[str, Any]], ctx: Any) -> None:
     is in: *ctx*'s for untagged rows, each tagged row's ``repo`` otherwise."""
     ranges: dict[Any, dict[str, Any]] = {}
     for alias in dict.fromkeys(r.get("repo") for r in rows):
-        paths = {r["path"] for r in rows if r.get("repo") == alias and r.get("kind") != "definition"}
+        paths = {
+            r["path"] for r in rows if r.get("repo") == alias and r.get("kind") != "definition"
+        }
         if not paths:
             continue
         try:
@@ -1108,9 +1154,7 @@ async def _attach(
     if mode != "path" and (shape := query_pattern(query)):
         return await _attach_pattern(response, query, shape, repo, fed)
     literal = _literal(query)
-    if mode == "path" and (
-        response.get("results") or literal is None or "/" not in literal[0]
-    ):
+    if mode == "path" and (response.get("results") or literal is None or "/" not in literal[0]):
         return None
     candidates = _identifier_candidates(query, mode, names)
     if literal and not (literal[1] and _NAME_TOKEN.fullmatch(literal[0])):
@@ -1142,7 +1186,7 @@ def _row_order(mixed: bool) -> Any:
     order = _MIXED_KIND_ORDER if mixed else _KIND_ORDER
     return lambda r: (
         order[r["kind"]] if mixed else r["kind"] != "definition",
-        ship_rank(r["path"]),
+        ship_rank(r["path"], is_test=r.get("_is_test")),
         order[r["kind"]],
         r.get("repo") or "",
         r["path"],
@@ -1173,6 +1217,8 @@ def _serve_lines(
 ) -> None:
     """Serve *shown* as ``lines``, account for the rest of *rows*, and say
     whether the lines are every match."""
+    for row in rows:
+        row.pop("_is_test", None)
     response["lines"] = shown
     if len(shown) < len(rows):
         ids = {id(r) for r in shown}
@@ -1217,10 +1263,13 @@ def _drop_pages_beside_definitions(response: dict, *, every_page: bool) -> None:
     if not isinstance(results, list):
         return
     kept = [
-        r for r in results
+        r
+        for r in results
         if not (
             isinstance(r, dict)
-            and (r.get("type") == "page" if every_page else r.get("relation") == NOT_THE_NAMED_SYMBOL)
+            and (
+                r.get("type") == "page" if every_page else r.get("relation") == NOT_THE_NAMED_SYMBOL
+            )
         )
     ]
     if len(kept) < len(results):
@@ -1340,14 +1389,16 @@ def _without_tests_beside_shipped(
     out: list[list[dict[str, Any]]] = []
     cut = 0
     for group in groups:
-        ranks = [ship_rank(r["path"]) for r in group]
+        ranks = [ship_rank(r["path"], is_test=r.get("_is_test")) for r in group]
         if 0 in ranks:
             kept = [r for r, rank in zip(group, ranks, strict=True) if rank != 2]
             cut += len(group) - len(kept)
             group = kept
         out.append(group)
     if cut:
-        reasons.append(f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them")
+        reasons.append(
+            f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them"
+        )
     return out
 
 
@@ -1373,10 +1424,14 @@ async def _repo_regex_rows(
 ) -> tuple[list[dict[str, Any]], list[str], bool]:
     """One repo's lines matching *pattern*, read from its live files."""
     async with get_session(ctx.session_factory) as session:
-        root = served_root(await _get_repo(session), ctx.path)
-    if serves_no_source():
-        return [], [no_source_reason()], True
-    rows, reasons = await asyncio.to_thread(_scan_listed_regex, Path(root), pattern)
+        repository = await _get_repo(session)
+        root = served_root(repository, ctx.path)
+        if serves_no_source():
+            return [], [no_source_reason()], True
+        flags = await graph_file_tests(session, repository.id)
+    with scan_flags(flags):
+        rows, reasons = await asyncio.to_thread(_scan_listed_regex, Path(root), pattern)
+    _stamp_tests(rows, flags)
     return rows, reasons, True
 
 
@@ -1427,33 +1482,54 @@ async def _repo_line_rows(
     spec = _get_exclude_spec(ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
-        found = await _exact_symbols(session, repository.id, query, candidates) if candidates else []
+        found = (
+            await _exact_symbols(session, repository.id, query, candidates) if candidates else []
+        )
         nodes = [n for n in found if not is_excluded(n.file_path, spec)]
         if serves_no_source():
             # Where a checkout would have lines to read, say where they are.
             return ([], [no_source_reason()], True) if nodes or literal else None
         root = Path(served_root(repository, ctx.path))
         # Past MAX_SYMBOLS a name is too shared for one edit set per symbol.
-        sets, names, unindexed = await _symbol_sources(session, repository.id, root, nodes, spec)
-    served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
+        flags = await graph_file_tests(session, repository.id)
+        sets, names, unindexed = await _symbol_sources(
+            session, repository.id, root, nodes, spec, flags
+        )
+    with scan_flags(flags):
+        served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
-    return None if served is None else (*served, not sets)
+    if served is None:
+        return None
+    _stamp_tests(served[0], flags)
+    return *served, not sets
+
+
+def _stamp_tests(rows: list[dict], flags: FileTestFlags) -> None:
+    """Keep each repo's flag through the cross-repo sort, until _serve_lines."""
+    for row in rows:
+        if row["path"] in flags:
+            row["_is_test"] = flags[row["path"]]
 
 
 async def _symbol_sources(
-    session: Any, repo_id: str, root: Path, nodes: list[GraphNode], spec: Any
+    session: Any, repo_id: str, root: Path, nodes: list[GraphNode], spec: Any, flags: FileTestFlags
 ) -> tuple[list[dict[str, Any]] | None, list[str], list[str]]:
     """``(edit sets, names, unindexed files holding them)`` for *nodes*; the
     sets are ``None`` past ``MAX_SYMBOLS``. One git grep per name serves both."""
     with line_read_memo():
-        sets = None if len(nodes) > MAX_SYMBOLS else [
-            await reference_edit_set(session, repo_id, root, n, exclude_spec=spec) for n in nodes
-        ]
+        sets = (
+            None
+            if len(nodes) > MAX_SYMBOLS
+            else [
+                await reference_edit_set(session, repo_id, root, n, exclude_spec=spec, flags=flags)
+                for n in nodes
+            ]
+        )
         names = sorted({_bare_name(n) for n in nodes})
         # A name past MAX_SYMBOLS serves definitions only and already says it
         # is not every match, so it pays for no extra grep.
-        unindexed = await _unindexed_holders(session, repo_id, root, names, spec) if sets else []
+        unindexed = await _unindexed_holders(root, names, spec, flags) if sets else []
     return sets, names, unindexed
 
 
@@ -1469,7 +1545,7 @@ async def _with_unindexed_definitions(
 
 
 async def _unindexed_holders(
-    session: Any, repo_id: str, root: Path, names: list[str], spec: Any
+    root: Path, names: list[str], spec: Any, indexed: FileTestFlags
 ) -> list[str]:
     """Source files holding one of *names* that the index never parsed.
 
@@ -1487,14 +1563,6 @@ async def _unindexed_holders(
         found = await asyncio.to_thread(_files_holding, root.resolve(), name)
         held.update(found or ())
     files = sorted(f for f in held if not is_doc_or_config_path(f) and not is_excluded(f, spec))
-    indexed: set[str] = set()
-    for i in range(0, len(files), 500):
-        stmt = select(GraphNode.node_id).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_type == "file",
-            GraphNode.node_id.in_(files[i : i + 500]),
-        )
-        indexed.update((await session.execute(stmt)).scalars())
     return [f for f in files if f not in indexed]
 
 
@@ -1638,7 +1706,7 @@ def _lines_after_budget(result: dict[str, Any]) -> None:
     if "lines_total" not in result and not dropped:
         return
     result["complete"] = False
-    reasons = result.get("reasons") if isinstance(result.get("reasons"), list) else []
+    reasons = result["reasons"] if isinstance(result.get("reasons"), list) else []
     result["reasons"] = [*reasons, "lines cut to fit the response budget"]
 
 

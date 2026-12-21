@@ -309,7 +309,7 @@ def _join(
     path = location["path"]
     origin = origins.get(path)
     if origin in _UNMAINTAINED:
-        reason: str | None = origin
+        reason = origin
         symbol_id = None
     elif path in changed:
         reason, symbol_id = "dirty_file", None
@@ -464,7 +464,7 @@ def rebase_test_entries(
         moved = f"{base}/{path}" if path else None
         test_id = entry["test_id"]
         # The id names the file first (``path::name``); one that does not is left whole.
-        if moved in files and test_id.startswith(f"{path}::"):
+        if path and moved in files and test_id.startswith(f"{path}::"):
             location = entry.get("location")
             entry = {
                 **entry,
@@ -571,7 +571,11 @@ def run_key(
         provenance.source,
         # Only when known, so a run that never reports it keeps its key.
         *(() if provenance.tests_failed is None else (f"tests_failed={provenance.tests_failed}",)),
-        *(() if provenance.workload_command is None else (f"command={provenance.workload_command}",)),
+        *(
+            ()
+            if provenance.workload_command is None
+            else (f"command={provenance.workload_command}",)
+        ),
         # Only test paths are read from it (rebase_test_entries), so other kinds keep their key.
         *((f"report_dir={report_dir}",) if report_dir and kind == "test_timing" else ()),
         text,
@@ -601,7 +605,9 @@ def run_fields(
         "source": provenance.source,
         "workload_name": provenance.workload_name,
         # Only when said, so a run without one maps as before (NULL column).
-        **({"workload_command": provenance.workload_command} if provenance.workload_command else {}),
+        **(
+            {"workload_command": provenance.workload_command} if provenance.workload_command else {}
+        ),
         "workload_class": provenance.workload_class,
         "value_kind": doc.value_kind,
         "unit": doc.unit,
@@ -712,7 +718,11 @@ async def load_symbols(
 
 
 async def load_origins(
-    session: Any, repository_id: str, paths: Iterable[str]
+    session: Any,
+    repository_id: str,
+    paths: Iterable[str],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
 ) -> dict[str, str]:
     """``code_origin`` of *paths*: the stored one, else :func:`path_origin`."""
     from sqlalchemy import select
@@ -730,7 +740,7 @@ async def load_origins(
             )
         )
         stored.update({row.file_path: row.code_origin for row in result if row.code_origin})
-    return origins_of(wanted, stored)
+    return origins_of(wanted, stored, test_flags=test_flags)
 
 
 async def stamp_bodies(

@@ -21,8 +21,8 @@ from repowise.core.persistence.crud.authority import decision_currencies
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
-from repowise.core.test_paths import is_test_path
 from repowise.core.test_runners.packages import is_js_test
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
@@ -514,6 +514,7 @@ class ChangeTests:
     roots: Any = None
     status: str = "selected"
     message: str = ""
+    flags: FileTestFlags = field(default_factory=FileTestFlags)
 
 
 def _tests_to_update(
@@ -565,7 +566,7 @@ def _tests_to_update(
         filter_path_list(runnable, exclude_spec),
         importers,
         filter_path_list(co_changed, exclude_spec),
-        lambda path: path not in known and is_js_test(path) and is_test_path(path),
+        lambda path: path not in known and is_js_test(path) and tests.flags.is_test(path),
     )
 
 
@@ -580,12 +581,16 @@ def _tests_to_run(
     selection = tests.selection
     if selection is None:
         # Nothing vouches for a subset, so the answer is every test.
-        return [], "none", {
-            "tests_run_all": True,
-            "tests_run_all_reasons": [tests.message, UNAVAILABLE_REASON],
-            "tests_status": tests.status,
-            "tests_status_reason": tests.message,
-        }
+        return (
+            [],
+            "none",
+            {
+                "tests_run_all": True,
+                "tests_run_all_reasons": [tests.message, UNAVAILABLE_REASON],
+                "tests_status": tests.status,
+                "tests_status_reason": tests.message,
+            },
+        )
     # In run order (``test_ranking``); the tests counted apart still run.
     population, *apart = split_apart(selection)
     counts = dict(zip(APART_FIELDS, apart, strict=True))
@@ -593,9 +598,9 @@ def _tests_to_run(
     # counted in ``tests_always_run_total``, but never takes a listed slot.
     counts[ALWAYS_RUN_FIELD] = [t for t in population if not of_the_change(selection, t)]
     population = [t for t in population if of_the_change(selection, t)]
-    for key, tests in counts.items():
-        if tests:
-            collector.add(f"directive.{key.removesuffix('_total')} ({len(tests)})", tests)
+    for key, items in counts.items():
+        if items:
+            collector.add(f"directive.{key.removesuffix('_total')} ({len(items)})", items)
     reasons = list(selection.reasons)
     # A subset holding most of the suite saves little; the ranked head still leads.
     # Its notes were never on the wire for a subset, so only this reason is.
@@ -702,9 +707,7 @@ def _build_pr_directive(
         # Tests to edit, not to run; a file can sit in both lists.
         "tests_to_update": all_tests_to_update,
         **(
-            recommendation_fields(all_recommendations, _TESTS_TO_RUN_LIMIT)
-            if include_tests
-            else {}
+            recommendation_fields(all_recommendations, _TESTS_TO_RUN_LIMIT) if include_tests else {}
         ),
         **coverage_fields(test_impact, coverage),
         "test_unknown_files": [],

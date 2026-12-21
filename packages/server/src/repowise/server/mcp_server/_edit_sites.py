@@ -20,7 +20,7 @@ import posixpath
 import re
 import tokenize
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -36,7 +36,7 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_n
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, effective_char_budget
 from repowise.server.mcp_server._c_masks import c_family_masks
@@ -78,7 +78,15 @@ MAX_IMPORTERS = 5000
 _BLOCK_SHARE = 0.6
 # The order a file lists its kinds in.
 _BLOCK_KINDS = (
-    "definition", "import", "call", "alias", "reference", "string", "reexport", "prose", "same_name",
+    "definition",
+    "import",
+    "call",
+    "alias",
+    "reference",
+    "string",
+    "reexport",
+    "prose",
+    "same_name",
     "doc",
 )
 _MAX_FILE_BYTES = 2_000_000
@@ -106,9 +114,7 @@ _IMPORT_START = re.compile(
 )
 # A statement that can hand a local name to other files: export lists, default
 # exports, CommonJS export assignments and Python ``__all__``.
-_EXPORT_START = re.compile(
-    r"^\s*(?:export\s*(?:\{|\*|default\b)|(?:module\.)?exports\b|__all__\b)"
-)
+_EXPORT_START = re.compile(r"^\s*(?:export\s*(?:\{|\*|default\b)|(?:module\.)?exports\b|__all__\b)")
 _CJS_EXPORT = re.compile(r"\bmodule\.exports\b|(?<![\w$.])exports\.")
 _EXPORT_LINE = re.compile(r"^\s*export\b")
 _CALL_AFTER = re.compile(r"\s*(?:\?\.)?\(")
@@ -198,7 +204,12 @@ def _statement_module(lines: list[str], head: int, n: int) -> str | None:
 
 def _site(rel: str, n: int, kind: str, lines: list[str]) -> dict[str, Any]:
     """One edit site; a wrapped import line also names the module it imports from."""
-    site: dict[str, Any] = {"path": rel, "line": n, "kind": kind, "text": lines[n - 1].strip()[:MAX_TEXT_CHARS]}
+    site: dict[str, Any] = {
+        "path": rel,
+        "line": n,
+        "kind": kind,
+        "text": lines[n - 1].strip()[:MAX_TEXT_CHARS],
+    }
     if kind == "import" and (source := _import_source(lines, n)):
         site["from"] = source
     return site
@@ -378,8 +389,7 @@ async def attach_call_text(
 _DYNAMIC_LOAD = re.compile(r"(?<![\w$.])(?:import|__import__)\s*\(|\bimport_module\s*\(")
 #: Stems too common to name one file: the quoted path must also carry the parent.
 _GENERIC_STEMS = frozenset(
-    {"index", "utils", "util", "types", "main", "helpers", "constants", "config", "mod",
-     "__init__"}
+    {"index", "utils", "util", "types", "main", "helpers", "constants", "config", "mod", "__init__"}
 )
 
 
@@ -617,7 +627,9 @@ def _masked_string_hit(text: str, full: str, comments: str, m: re.Match[str]) ->
         return False
     head = _NAMED_STRING.match(text[:at][::-1])
     tail = _NAMED_TAIL.match(text, m.end())
-    return bool(head and tail) and not _subscript(text, at - head.end(), tail.end())
+    return (
+        head is not None and tail is not None and not _subscript(text, at - head.end(), tail.end())
+    )
 
 
 def _subscript(text: str, start: int, end: int) -> bool:
@@ -663,7 +675,9 @@ _PY_STAR_IMPORT = re.compile(r"\bimport\s+\*(?!\s*as\b)")
 _ON_OBJECT = re.compile(r"\??\.\s*$")
 # The first name of the object a use sits on: ``a`` in ``a.b.name``; none for
 # ``f().name`` or ``x[0].name``.
-_OBJECT_ROOT = re.compile(r"(?<![\w$.)\]])([A-Za-z_$][\w$]*)(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*\s*\??\.\s*$")
+_OBJECT_ROOT = re.compile(
+    r"(?<![\w$.)\]])([A-Za-z_$][\w$]*)(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*\s*\??\.\s*$"
+)
 _ARGUMENT_BEFORE = re.compile(r"[(,]\s*$")
 _KEYWORD_AFTER = re.compile(r"\s*=(?!=)")
 _SLOT_BEFORE = re.compile(r"(?:^|[{(,])\s*$")
@@ -822,7 +836,9 @@ class _SiblingMember:
         # apart too (``self`` in its class). A Go receiver's or a twin whose
         # class holds another keeps its definition, so a rename stays whole.
         unrelated = [
-            t for t in twins.members if t.body and t.body != self._own and not _kept(lines, t, python)
+            t
+            for t in twins.members
+            if t.body and t.body != self._own and not _kept(lines, t, python)
         ]
         self._defs = {n for t in unrelated if (n := _def_line(lines, word, t.span))}
         self._bodies = [t.body for t in unrelated]
@@ -945,7 +961,14 @@ def _scan(
         if own_lines:
             own.append(rel)
         found, missed, through_object = _file_sites(
-            rel, lines, imports, name, local, definition, graph_calls, live,
+            rel,
+            lines,
+            imports,
+            name,
+            local,
+            definition,
+            graph_calls,
+            live,
             _Judge(scope.member, own_lines, scope.go, scope.twins),
         )
         sites += found
@@ -1236,7 +1259,11 @@ def _package_scope(
             names = sorted(e.name for e in os.scandir(root / parent) if e.is_file())
         except OSError:
             return [], package, ["go: package directory unreadable"]
-        return [(parent / n).as_posix() for n in names if PurePosixPath(n).suffix in exts], package, []
+        return (
+            [(parent / n).as_posix() for n in names if PurePosixPath(n).suffix in exts],
+            package,
+            [],
+        )
     files, reasons = _jvm_package_files(root, node, def_lines, package, language)
     return files, package, reasons
 
@@ -1343,7 +1370,7 @@ class _ScanResult(NamedTuple):
     on_object: list[str]
 
 
-async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> list[Any]:
+async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> Sequence[Any]:
     """Edges targeting *node*, plus dynamic uses of its file."""
     cols = (
         GraphEdge.source_node_id,
@@ -1611,11 +1638,7 @@ def _hands_on_module(root: Path, rel: str, module_paths: set[str]) -> bool:
     # ``f(a, ns, b)`` stays out. A Python one stays out: tests patch
     # ``{"m": mod}`` into ``sys.modules`` as they pass ``f(mod)``.
     # Ceiling: an element alone on its line is not read.
-    literal = (
-        ""
-        if python
-        else rf"|(?:[{{\[](?:[^(){{}}\[\]]*,)?|:)\s*(?:{alt})\s*[,}}\]]"
-    )
+    literal = "" if python else rf"|(?:[{{\[](?:[^(){{}}\[\]]*,)?|:)\s*(?:{alt})\s*[,}}\]]"
     handed = re.compile(
         rf"(?:\b(?:return|yield|export\s+default)\s+|(?<![=!<>])=>?\s*)(?:{alt}){end}{literal}"
     )
@@ -1730,7 +1753,9 @@ def _scope_reasons(
     """Why renames, default exports, members or unindexed edits leave the set incomplete."""
     reasons: list[str] = []
     if foreign:
-        reasons.append(f"{language}: another package shares its directory: {', '.join(foreign[:3])}")
+        reasons.append(
+            f"{language}: another package shares its directory: {', '.join(foreign[:3])}"
+        )
     if scan.renamed_in:
         reasons.append(f"renamed on import or export: {', '.join(sorted(scan.renamed_in)[:3])}")
     if scan.is_default:
@@ -1852,13 +1877,13 @@ def _unscanned_reasons(
     same-family file naming a member, which may still call the target's.
     """
     member = node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1
-    exts = REGISTRY.extensions_for(_language_family(language)) if member else ()
+    exts = REGISTRY.extensions_for(_language_family(language)) if member else None
     if member and (not exts or held is None):
         return ["member: calls through untyped receivers are not scanned"]
     if held is None:
         return []
     candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel)]
-    member_hit, others, more = _unscanned_hits(root, name, candidates, exts if member else None)
+    member_hit, others, more = _unscanned_hits(root, name, candidates, exts)
     return _unscanned_phrases(member_hit, others, more)
 
 
@@ -1926,27 +1951,26 @@ def _dispatch_reasons(bases: list[str], overrides: list[str]) -> list[str]:
     return reasons
 
 
-def _site_order(site: dict[str, Any]) -> tuple[Any, ...]:
+def _site_order(site: dict[str, Any], flags: FileTestFlags) -> tuple[Any, ...]:
     """The definition first, code before other definitions and documents,
     production before tests."""
     return (
         site["kind"] != "definition",
         _TRAILING_KINDS.get(site["kind"], 0),
-        is_test_related_path(site["path"]),
+        flags.is_test_material(site["path"]),
         site["path"],
         site["line"],
     )
 
 
 def _served_sites(sites: list[dict[str, Any]], reasons: list[str]) -> dict[str, Any]:
-    """Sort and cap *sites* into the flat reply search_codebase merges."""
+    """Cap the ordered *sites* into the flat reply search_codebase merges."""
     for site in sites:
         # Facts the edit-set block reads; a flat row keeps its structural kind.
         site.pop("alias", None)
         site.pop("prose", None)
         site.pop("cols", None)
         site.pop("source", None)
-    sites.sort(key=_site_order)
     if len(sites) > MAX_SITES:
         reasons.append(f"over {MAX_SITES} sites")
     out: dict[str, Any] = {"sites": sites[:MAX_SITES], "complete": not reasons}
@@ -1973,6 +1997,7 @@ async def _edit_set(
     *,
     wider: bool,
     exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """``(sites, reasons)``: every live site naming *node*, uncapped, and why
     the list may not be all of them.
@@ -2062,6 +2087,9 @@ async def _edit_set(
         reasons += await _widen(
             session, repo_id, root, node, name, ordered + unindexed, scan.sites, spec
         )
+    if flags is None:
+        flags = await file_test_flags(session, repo_id, (s["path"] for s in scan.sites))
+    scan.sites.sort(key=lambda site: _site_order(site, flags))
     return scan.sites, reasons
 
 
@@ -2080,6 +2108,7 @@ async def reference_edit_set(
     *,
     wider: bool = False,
     exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> dict[str, Any]:
     """Every live site naming *node*, classified, with a completeness verdict.
 
@@ -2091,7 +2120,7 @@ async def reference_edit_set(
     these rows; get_context serves :func:`edit_set_block`.
     """
     sites, reasons = await _edit_set(
-        session, repo_id, repo_root, node, wider=wider, exclude_spec=exclude_spec
+        session, repo_id, repo_root, node, wider=wider, exclude_spec=exclude_spec, flags=flags
     )
     return _served_sites(sites, reasons)
 
@@ -2108,7 +2137,7 @@ def _file_lines(
     """``(lines by kind per file, prose lines left out)``, files in serving order."""
     by_file: dict[str, dict[str, list[int]]] = {}
     left_out = 0
-    for site in sorted(sites, key=_site_order):
+    for site in sites:
         kind = _block_kind(site)
         if kind == "prose" and not prose:
             left_out += 1
@@ -2179,7 +2208,11 @@ async def edit_set_block(
         _report_left(collector, node.node_id, "references.edits", left)
     cut = len(shown) < len(by_file)
     if cut:
-        where = "the rest are under _meta.omitted" if collector is not None else "the rest are not shown"
+        where = (
+            "the rest are under _meta.omitted"
+            if collector is not None
+            else "the rest are not shown"
+        )
         reasons.append(f"{len(shown)} of {len(by_file)} files shown to fit the response; {where}")
         rest = {p: k for p, k in by_file.items() if p not in shown}
         _report_left(collector, node.node_id, "references.files", rest)

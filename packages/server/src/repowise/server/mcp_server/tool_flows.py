@@ -21,6 +21,7 @@ from repowise.core.persistence.crud import (
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, WikiSymbol
 from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._entry_effects import effects_block
 from repowise.server.mcp_server._graph_utils import (
     bfs_trace,
@@ -61,8 +62,10 @@ async def _entry_node(
                 WikiSymbol.repository_id == repo_id, WikiSymbol.name == entry_point
             )
         )
+        candidates = res.scalars().all()
+        flags = await file_test_flags(session, repo_id, (r.file_path for r in candidates))
         rows = sorted(
-            res.scalars().all(),
+            candidates,
             key=lambda r: symbol_rank_key(
                 entry_point,
                 name=r.name,
@@ -71,6 +74,7 @@ async def _entry_node(
                 path=r.file_path,
                 language=r.language,
                 parent_name=r.parent_name,
+                is_test=flags.get(r.file_path),
             ),
         )
     for row in filter_rows_by_attr(rows, "file_path", exclude_spec):

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, func, or_, select
@@ -34,7 +34,7 @@ from repowise.core.stack_trace import (
     map_to_repo_paths,
     parse_trace,
 )
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._graph_files import per_index
 from repowise.server.mcp_server._helpers import (
     LIKE_ESCAPE,
@@ -282,11 +282,53 @@ async def indexed_names(contexts: list, query: str) -> set[str]:
 # Names so common, or so generic, that a definition of one says nothing about
 # the question.
 _COMMON_NAMES = frozenset(
-    {"__init__", "__call__", "__main__", "main", "init", "test", "setup", "close", "start", "stop",
-     "handle", "call", "name", "value", "data", "self", "index", "create", "update", "delete",
-     "load", "save", "read", "write", "open", "parse", "build", "execute", "process", "invoke",
-     "config", "result", "error", "client", "model", "utils", "types", "base", "manager",
-     "handler", "options", "settings", "context", "request", "response"}
+    {
+        "__init__",
+        "__call__",
+        "__main__",
+        "main",
+        "init",
+        "test",
+        "setup",
+        "close",
+        "start",
+        "stop",
+        "handle",
+        "call",
+        "name",
+        "value",
+        "data",
+        "self",
+        "index",
+        "create",
+        "update",
+        "delete",
+        "load",
+        "save",
+        "read",
+        "write",
+        "open",
+        "parse",
+        "build",
+        "execute",
+        "process",
+        "invoke",
+        "config",
+        "result",
+        "error",
+        "client",
+        "model",
+        "utils",
+        "types",
+        "base",
+        "manager",
+        "handler",
+        "options",
+        "settings",
+        "context",
+        "request",
+        "response",
+    }
 )
 _MAX_NAMED_LOOKUPS = 5
 # An identifier defined in more files than this names none of them.
@@ -345,9 +387,12 @@ async def _defining_files(session, repo_id: str, idents: list[str]) -> list[str]
     )
     rows = list(res.all())
     out: list[str] = []
+    flags = await file_test_flags(session, repo_id, (path for _, path in rows))
     for ident in idents:
-        files = sorted({fp for name, fp in rows if fp and _names_symbol(ident, {name, name.lower()})})
-        files = prefer_production(files)
+        files = sorted(
+            {fp for name, fp in rows if fp and _names_symbol(ident, {name, name.lower()})}
+        )
+        files = prefer_production(files, test_flags=flags)
         if len(files) <= _MAX_DEFINING_FILES:
             out.extend(f for f in files if f not in out)
     return out
@@ -374,12 +419,30 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
         if frames:
             traced = await _traced_files(session, repository.id, frames)
         if idents:
-            named = [p for p in await _defining_files(session, repository.id, idents) if p not in traced]
+            named = [
+                p for p in await _defining_files(session, repository.id, idents) if p not in traced
+            ]
     spec = _get_exclude_spec(ctx.path)
     return IssueFiles(
         [p for p in traced if not is_excluded(p, spec)],
         [p for p in named if not is_excluded(p, spec)],
     )
+
+
+async def _symbol_graph(
+    session: Any, repo_id: str, rows: Collection[WikiSymbol]
+) -> tuple[dict[str, GraphNode], FileTestFlags]:
+    """Load symbol ranking signals and their owning files' flags in one query."""
+    node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
+    result = await session.execute(
+        select(GraphNode).where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.node_id.in_(node_ids),
+        )
+    )
+    nodes = {g.node_id: g for g in result.scalars().all()}
+    flags = FileTestFlags((p, g.is_test) for p, g in nodes.items() if g.node_type == "file")
+    return nodes, flags
 
 
 async def search_symbols_single(
@@ -425,19 +488,12 @@ async def search_symbols_single(
         if not rows:
             return []
 
-        # One batched fetch of graph nodes: the symbols and their files.
-        node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
-        gres = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_id.in_(node_ids),
-            )
-        )
-        gmap = {g.node_id: g for g in gres.scalars().all()}
-
+        gmap, flags = await _symbol_graph(session, repository.id, rows)
         deleted = await deleted_file_paths(session, repository.id, {r.file_path for r in rows})
         origins = (
-            await file_origins(session, repository.id, {r.file_path for r in rows})
+            await file_origins(
+                session, repository.id, {r.file_path for r in rows}, test_flags=flags
+            )
             if demoted
             else {}
         )
@@ -448,11 +504,8 @@ async def search_symbols_single(
         if is_excluded(row.file_path, spec) or row.file_path in deleted:
             continue
         g = gmap.get(row.symbol_id)
-        # The union here, unlike the ranking penalty above: ``kind`` splits the
-        # repo in two, and a fixture belongs on the test side of that line.
-        is_test = (g is not None and g.is_test) or is_test_related_path(
-            row.file_path or "", row.language
-        )
+        # The kind filter includes fixtures and other test support.
+        is_test = flags.is_test_material(row.file_path or "", row.language)
         if not _symbol_kind_for_request_kind(kind, is_test):
             continue
         score = _score_symbol(
@@ -480,6 +533,7 @@ async def search_symbols_single(
                 parent_name=row.parent_name,
                 centrality=(file_node.pagerank or 0.0) if file_node is not None else 0.0,
                 by_origin=demoted >= _ALL_DEMOTED,
+                is_test=flags.get(row.file_path),
             ),
             row.symbol_id or "",
         )
@@ -647,8 +701,7 @@ async def _search_one_path(ctx: Any, query: str, limit: int) -> list[dict]:
         rows += [
             (None, None, path, None)
             for path in pageless
-            if path not in paged
-            and (path in word_hits or any(q in path.lower() for q in qnorms))
+            if path not in paged and (path in word_hits or any(q in path.lower() for q in qnorms))
         ]
 
     spec = _get_exclude_spec(ctx.path)

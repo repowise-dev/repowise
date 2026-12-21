@@ -31,7 +31,8 @@ from sqlalchemy import select
 from repowise.core.ingestion.resolution_basis import supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.database import MCP_CACHE_DIRNAME
-from repowise.core.persistence.models import GraphNode, Repository
+from repowise.core.persistence.models import Repository
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._index_state import index_state_key
 
 _T = TypeVar("_T")
@@ -277,17 +278,17 @@ def _store_soon(path: Path, repo_id: str, name: str, key: str, value: Any) -> No
     task.add_done_callback(_PENDING_STORES.discard)
 
 
+async def graph_file_tests(session: Any, repo_id: str) -> FileTestFlags:
+    """Read-only file flags shared by scans and graph walks for this index."""
+    return await per_index(
+        session,
+        repo_id,
+        "graph_file_tests",
+        lambda: file_test_flags(session, repo_id),
+        persist=True,
+    )
+
+
 async def graph_file_paths(session: Any, repo_id: str) -> tuple[str, ...]:
     """Every indexed file's path, with or without a wiki page. Read-only."""
-
-    async def build() -> tuple[str, ...]:
-        res = await session.execute(
-            select(GraphNode.node_id).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_type == "file",
-                ~GraphNode.node_id.startswith("external:"),
-            )
-        )
-        return tuple(sorted(p for (p,) in res.all() if p))
-
-    return await per_index(session, repo_id, "graph_file_paths", build, persist=True)
+    return tuple(sorted(await graph_file_tests(session, repo_id)))

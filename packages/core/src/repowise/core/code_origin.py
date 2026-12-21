@@ -440,8 +440,13 @@ _EXTRACTED_LICENSE_RE = re.compile(
 _LEADING_COMMENTS_RE = re.compile(r"\A(?:\s*(?:/\*.*?\*/|//[^\n]*))*\s*", re.DOTALL)
 
 
+def _leading_comments_end(text: str) -> int:
+    match = _LEADING_COMMENTS_RE.match(text)
+    return match.end() if match else 0
+
+
 def _is_bundler_output(header: str) -> bool:
-    code = header[_LEADING_COMMENTS_RE.match(header).end() :]
+    code = header[_leading_comments_end(header) :]
     lines = code.count("\n") + 1
     if len(code) >= _MINIFIED_MIN_HEAD and len(code) > _MINIFIED_MEAN_LINE * lines:
         return True
@@ -453,7 +458,7 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     if not name.lower().endswith(_SCRIPT_SUFFIXES):
         return False
     body = _SHEBANG_RE.sub("", header)
-    code_at = _LEADING_COMMENTS_RE.match(body).end()
+    code_at = _leading_comments_end(body)
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
         _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
@@ -1032,7 +1037,7 @@ def _preserved(header: str, comments: str) -> bool:
     prefix is stripped from *comments*, so the opener is read from the raw head."""
     opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
     # ``@preserve`` keeps any comment, so it names a library only with a release.
-    return bool(opener) and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
+    return opener is not None and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
 
 
 def _has_banner(
@@ -2045,19 +2050,25 @@ def _maintained_origin(
 
 
 @lru_cache(maxsize=65536)
-def path_origin(path: str) -> CodeOrigin:
-    """:func:`code_origin` from the path alone, memoised.
+def path_origin(path: str, *, is_test: bool | None = None) -> CodeOrigin:
+    """:func:`code_origin` from the path and any stored test flag, memoised.
 
     For callers holding no file content and no stored origin. A caller holding
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
-    return code_origin(path)
+    return code_origin(path, is_test=is_test)
 
 
-def origins_of(paths: Iterable[str], stored: Mapping[str, str | None]) -> dict[str, str]:
+def origins_of(
+    paths: Iterable[str],
+    stored: Mapping[str, str | None],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
+) -> dict[str, str]:
     """Each of *paths*' ``code_origin``: its stored one in *stored*
     (``health_file_metrics.code_origin`` by path), else :func:`path_origin`."""
-    return {path: stored.get(path) or path_origin(path) for path in paths}
+    flags = test_flags or {}
+    return {path: stored.get(path) or path_origin(path, is_test=flags.get(path)) for path in paths}
 
 
 def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
@@ -2090,20 +2101,23 @@ def owes_a_test(path: str, origin: str | None = None) -> bool:
     return (origin or path_origin(path)) == "production" and not is_migration_path(path)
 
 
-def prefer_production(paths: list[str]) -> list[str]:
+def prefer_production(
+    paths: list[str], *, test_flags: Mapping[str, bool] | None = None
+) -> list[str]:
     """The *paths* whose code ships, in order, or all of them when none does.
 
     A test helper, a vendored copy or a docs tutorial that defines a production
     name is not where that name is defined, once production code defines it too.
     """
-    return [p for p in paths if path_origin(p) == "production"] or list(paths)
+    flags = test_flags or {}
+    return [p for p in paths if path_origin(p, is_test=flags.get(p)) == "production"] or list(paths)
 
 
-def ship_rank(path: str) -> int:
+def ship_rank(path: str, *, is_test: bool | None = None) -> int:
     """Sort key for ranked lists: product code 0, other non-test code 1, tests 2.
 
     A build script, a tool or a copied library can carry a real finding, but it
     never leads a list of things to fix ahead of the code that ships.
     """
-    origin = path_origin(path)
+    origin = path_origin(path, is_test=is_test)
     return 0 if origin == "production" else 2 if origin == "test" else 1

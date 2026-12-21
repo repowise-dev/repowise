@@ -32,7 +32,6 @@ from repowise.server.mcp_server._helpers import (
     vector_search_timeout_s,
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._page_paths import (
     PAGELESS_FILE,
     file_candidates,
@@ -53,6 +52,7 @@ from .ranking import (
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
+    _file_ranking_data,
     _filter_by_kind,
     _minor_spotlights,
     _rescue_all_decision_window,
@@ -310,15 +310,16 @@ async def _search_single_repo(
     # (test demotion needs target_path to classify a test file page).
     minor: set[str] = set()
     origins: dict[str, str] = {}
+    flags = None
     if output:
         async with get_session(ctx.session_factory) as session:
             repo_id = (await _get_repo(session)).id
             page_info, tombstoned, _ = await _load_page_info(session, repo_id, output)
             path_index = await file_path_index(session, repo_id)
             minor = await _minor_spotlights(session, output, query, repo_id)
-            origins = await file_origins(session, repo_id, page_info.values())
+            _attach_paths(output, page_info)
+            flags, origins = await _file_ranking_data(session, repo_id, output)
         output = [item for item in output if item["page_id"] not in tombstoned]
-        _attach_paths(output, page_info)
         output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
         boost_named_paths(
             output,
@@ -333,7 +334,7 @@ async def _search_single_repo(
     _sort_demoting_noise(output, query, minor, origins)
     output = _dedup_decisions(output)
 
-    output = _filter_by_kind(output, kind)
+    output = _filter_by_kind(output, kind, flags)
     _drop_internal_ranking_fields(output)
     # The concept pool hybrid mode and every workspace repo serve from: capped
     # here, so no mode lets document sections crowd out code.

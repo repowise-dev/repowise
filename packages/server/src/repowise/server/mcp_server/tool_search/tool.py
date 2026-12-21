@@ -31,7 +31,6 @@ from repowise.server.mcp_server._line_hits import attach_line_hits
 from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_RECOVERY_HINT
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import keyless_search_note_meta
-from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._page_paths import file_candidates
 from repowise.server.mcp_server._query_shape import (
     _VALID_MODES,
@@ -59,6 +58,7 @@ from .ranking import (
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
+    _file_ranking_data,
     _filter_by_kind,
     _minor_spotlights,
     _rescue_all_decision_window,
@@ -109,12 +109,12 @@ def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
     A numeric string counts as its number. One that spells no number takes
     :data:`DEFAULT_LIMIT` and is reported in *ignored*.
     """
-    limit, unread = numeric_argument(limit, DEFAULT_LIMIT)
+    value, unread = numeric_argument(limit, DEFAULT_LIMIT)
     if unread is not None:
         ignored.append({"argument": "limit", "values": [unread], "default": DEFAULT_LIMIT})
-    if limit <= MAX_LIMIT:
-        return limit
-    ignored.append({"argument": "limit", "values": [limit], "clamped_to": MAX_LIMIT})
+    if value <= MAX_LIMIT:
+        return value
+    ignored.append({"argument": "limit", "values": [value], "clamped_to": MAX_LIMIT})
     return MAX_LIMIT
 
 
@@ -149,7 +149,9 @@ async def _issue_files(repo: str | None, query: str, names: set[str]) -> IssueFi
     return None
 
 
-async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id: Any) -> list[dict]:
+async def _rank_concept_pages(
+    ctx: Any, output: list[dict], query: str, repo_id: Any, kind: str | None
+) -> list[dict]:
     """Drop tombstoned and excluded pages, then boost, demote and dedupe the rest."""
     async with get_session(ctx.session_factory) as session:
         page_info, tombstoned, git_map = await _load_page_info(
@@ -157,10 +159,10 @@ async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id:
         )
         path_index = await file_path_index(session, repo_id)
         minor = await _minor_spotlights(session, output, query, repo_id)
-        origins = await file_origins(session, repo_id, page_info.values())
+        _attach_paths(output, page_info)
+        flags, origins = await _file_ranking_data(session, repo_id, output)
     # Tombstoned pages document deleted/renamed files — never results.
     output = [item for item in output if item["page_id"] not in tombstoned]
-    _attach_paths(output, page_info)
     output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
     for item in output:
         target_path = page_info.get(item["page_id"])
@@ -174,7 +176,7 @@ async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id:
     lift_named_rows(output, score_key="relevance_score")
     _downweight_test_pages(output, query, origins)
     _sort_demoting_noise(output, query, minor, origins)
-    return _dedup_decisions(output)
+    return _filter_by_kind(_dedup_decisions(output), kind, flags)
 
 
 async def _concept_search(
@@ -198,9 +200,7 @@ async def _concept_search(
     _downweight_decisions(output, query)
     output = await _rescue_all_decision_window(ctx, output, query, fetch_limit)
     if output:
-        output = await _rank_concept_pages(ctx, output, query, repository.id)
-
-    output = _filter_by_kind(output, kind)
+        output = await _rank_concept_pages(ctx, output, query, repository.id, kind)
     # A file page and a symbol page of one file are one place to look.
     output = _collapse_by_file(output)
     # Files the page retrievers cannot see (a private helper, a local name) get

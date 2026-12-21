@@ -35,6 +35,7 @@ from repowise.core.ingestion.symbol_identity import (
 )
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 # Separators used between name segments AFTER the file path.
 NAME_SEPARATORS = (".", "::", "/")
@@ -54,7 +55,7 @@ def parse_symbol_id(symbol_id: str) -> tuple[str | None, str | None]:
     return (file_part or None, name_part or None)
 
 
-def name_variants(name: str) -> list[str]:
+def name_variants(name: str | None) -> list[str]:
     """Generate all separator variants of a qualified name segment.
 
     Given ``"App.update_template_context"`` we yield the same name with every
@@ -151,7 +152,7 @@ def _names_query(query: str, name: str | None, qualified_name: str | None) -> bo
     qualified = _dotted(qualified_name or "")
     for fold in (False, True):
         a = q.lower() if fold else q
-        candidates = (name or "", qualified)
+        candidates: tuple[str, ...] = (name or "", qualified)
         if fold:
             candidates = tuple(c.lower() for c in candidates)
         if a in candidates or (bool(qualified) and candidates[1].endswith("." + a)):
@@ -196,6 +197,7 @@ def symbol_rank_key(
     parent_name: str | None = None,
     centrality: float = 0.0,
     by_origin: bool = True,
+    is_test: bool | None = None,
 ) -> tuple:
     """Sort key (ascending) for symbols competing for one name, best first.
 
@@ -211,7 +213,7 @@ def symbol_rank_key(
     """
     match = _names_query(query, name, qualified_name)
     path = path or ""
-    not_production = path_origin(path) != "production"
+    not_production = path_origin(path, is_test=is_test) != "production"
     return (
         match is not True,
         match is None,
@@ -226,8 +228,21 @@ def symbol_rank_key(
     )
 
 
+async def order_indexed_candidates(
+    session, repo_id: str, rows: list[WikiSymbol], file_path: str | None, query: str | None
+) -> list[WikiSymbol]:
+    """Rank ambiguous definitions by the files that own them."""
+    if len(rows) <= 1:
+        return rows
+    flags = await file_test_flags(session, repo_id, (r.file_path for r in rows))
+    return order_candidates(rows, file_path, query, flags)
+
+
 def order_candidates(
-    rows: list[WikiSymbol], queried_file_path: str | None, query: str | None = None
+    rows: list[WikiSymbol],
+    queried_file_path: str | None,
+    query: str | None = None,
+    flags: FileTestFlags | None = None,
 ) -> list[WikiSymbol]:
     """Deterministically order a candidate list, best match first.
 
@@ -256,6 +271,7 @@ def order_candidates(
                 path=r.file_path,
                 language=r.language,
                 parent_name=r.parent_name,
+                is_test=flags.get(r.file_path) if flags else None,
             )
             if query
             else ()
@@ -318,7 +334,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         if base_symbol_id(row.symbol_id) in variants or untyped_symbol_id(row.symbol_id) in variants
     ]
     if rows:
-        return order_candidates(rows, file_path, name)
+        return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     variants = name_variants(name)
 
@@ -333,7 +349,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
         # 3. Match on (file_path, name) — last segment of qualified name.
         res = await session.execute(
@@ -345,7 +361,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     # 4. Suffix file-path match — the caller passed a bare filename or partial
     #    path ("answer.py::get_answer") instead of the full indexed path.
@@ -366,7 +382,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     # 5. A qualified name with no file ("Client.send", "Command::Find"): the
     #    head is a class, not a path, so match the qualified_name tail
@@ -379,13 +395,12 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
                 WikiSymbol.name == bare_name(dotted),
                 or_(
                     WikiSymbol.qualified_name == dotted,
-                    WikiSymbol.qualified_name.like(
-                        f"%.{escape_like(dotted)}", escape=LIKE_ESCAPE
-                    ),
+                    WikiSymbol.qualified_name.like(f"%.{escape_like(dotted)}", escape=LIKE_ESCAPE),
                 ),
             )
         )
-        return order_candidates(_exact_case_first(list(res.scalars().all()), dotted), None, dotted)
+        rows = _exact_case_first(list(res.scalars().all()), dotted)
+        return await order_indexed_candidates(session, repo_id, rows, None, dotted)
 
     return []
 
@@ -429,7 +444,6 @@ def _pathless_qualified_name(symbol_id: str) -> str | None:
         return None
     dotted = name_variants(base)[0] if base else ""
     return dotted if "." in dotted else None
-
 
 
 #: How many "did you mean" ids a missed target carries.
@@ -550,9 +564,7 @@ async def nearest_symbol_ids(
     for sid, name, qualified, _path in rows:
         key = ".".join(_dotted(qualified or name).split(".")[-depth:])
         by_key.setdefault(key, []).append(sid)
-    keys = difflib.get_close_matches(
-        dotted, list(by_key), n=NEAREST_LIMIT, cutoff=_NEAREST_CUTOFF
-    )
+    keys = difflib.get_close_matches(dotted, list(by_key), n=NEAREST_LIMIT, cutoff=_NEAREST_CUTOFF)
     return [sid for key in keys for sid in by_key[key]][:NEAREST_LIMIT]
 
 

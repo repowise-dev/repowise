@@ -104,6 +104,7 @@ from repowise.server.mcp_server._entry_trace import (
     expand_via_entry_trace as _expand_via_entry_trace,
 )
 from repowise.server.mcp_server._flow_path import expand_via_flow_path as _expand_via_flow_path
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -404,6 +405,7 @@ async def _run_retrieval_pipeline(
                     session_factory=ctx.session_factory,
                     question=question,
                     scope=scope,
+                    flags=await graph_file_tests(session, repo_id),
                 )
     # Concept anchoring: a why/value question pinning a number to a behaviour
     # anchors the file whose source comment justifies that number.
@@ -479,11 +481,11 @@ async def _run_retrieval_pipeline(
         def _in_scope(paths: list[str]) -> list[str]:
             return [p for p in paths if in_scope(p, scope)]
 
-        if traced := _in_scope(issue.traced):
-            hits = lead_with_files(hits, traced)
-        if named := _in_scope(issue.named):
-            hits = place_named_files(hits, named)
-        elif not traced:
+        if traced_files := _in_scope(issue.traced):
+            hits = lead_with_files(hits, traced_files)
+        if named_files := _in_scope(issue.named):
+            hits = place_named_files(hits, named_files)
+        elif not traced_files:
             # Words spelling a symbol name ("bus factor" -> ``_bus_factor``)
             # place its defining files the same way.
             with contextlib.suppress(Exception):
@@ -1353,7 +1355,7 @@ _get_answer_raw = get_answer
 _projected_get_answer = projected_answer(_get_answer_raw)
 
 
-@mcp.tool(
+@mcp.tool(  # type: ignore[no-redef]
     surface_order=10,
     artifact_type="answer",
     presentation="answer",

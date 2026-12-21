@@ -42,9 +42,10 @@ from repowise.core.code_origin import prefer_production
 from repowise.core.exclusion import is_excluded, spec_key
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.models import GraphEdge, Page, WikiSymbol
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._graph_files import (
     file_ext,
+    graph_file_tests,
     keep_projected_edge,
     per_index,
 )
@@ -98,7 +99,7 @@ def _basename_stem(path: str) -> str:
     return stem.lower()
 
 
-def _is_plumbing(path: str) -> bool:
+def _is_plumbing(path: str, flags: FileTestFlags | None = None) -> bool:
     """Package glue and tests: legitimate import hops but never a flow endpoint.
 
     ``__init__.py`` re-exports and test modules bridge unrelated files in the
@@ -113,7 +114,7 @@ def _is_plumbing(path: str) -> bool:
     ``tests/`` tree entirely (#1103).
     """
     base = path.replace("\\", "/").rsplit("/", 1)[-1]
-    return base.lower() == "__init__.py" or is_test_related_path(path)
+    return base.lower() == "__init__.py" or (flags or FileTestFlags()).is_test_material(path)
 
 
 def _token_matches_stem(token: str, stem: str) -> bool:
@@ -128,7 +129,9 @@ def _token_matches_stem(token: str, stem: str) -> bool:
     return token + "s" == stem or token == stem + "s"
 
 
-async def _symbol_anchor_files(session: Any, repo_id: str, question_ids: set[str]) -> list[str]:
+async def _symbol_anchor_files(
+    session: Any, repo_id: str, question_ids: set[str], flags: FileTestFlags
+) -> list[str]:
     """Files defining a function, method or class the question names, in path order."""
     if not question_ids:
         return []
@@ -143,7 +146,8 @@ async def _symbol_anchor_files(session: Any, repo_id: str, question_ids: set[str
         # _FLOW_MAX_ANCHORS cap, so it must not be the engine's whim.
         .order_by(WikiSymbol.file_path)
     )
-    return prefer_production(list(dict.fromkeys(fp for (fp,) in res.all() if fp)))
+    paths = list(dict.fromkeys(fp for (fp,) in res.all() if fp))
+    return prefer_production(paths, test_flags=flags)
 
 
 async def _resolve_question_anchors(
@@ -151,6 +155,7 @@ async def _resolve_question_anchors(
     repo_id: str,
     question: str,
     question_ids: set[str],
+    flags: FileTestFlags,
 ) -> dict[str, str]:
     """Map the question to the files it names, from two sources.
 
@@ -165,7 +170,7 @@ async def _resolve_question_anchors(
     ``"module"``. These are the endpoints the path search connects.
     """
     anchors: dict[str, str] = dict.fromkeys(
-        await _symbol_anchor_files(session, repo_id, question_ids), "symbol"
+        await _symbol_anchor_files(session, repo_id, question_ids, flags), "symbol"
     )
 
     # Module-name matches. Build a stem -> file_page paths map once, then keep
@@ -187,7 +192,7 @@ async def _resolve_question_anchors(
                 if len(paths) > _FLOW_MAX_FILES_PER_TOKEN:
                     continue  # too generic to be an endpoint
                 for p in paths:
-                    if not _is_plumbing(p):
+                    if not _is_plumbing(p, flags):
                         anchors.setdefault(p, "module")
 
     return anchors
@@ -292,7 +297,13 @@ async def file_adjacency(
     )
 
 
-def _bfs_path(adj: dict[str, list[str]], src: str, dst: str, max_depth: int) -> list[str] | None:
+def _bfs_path(
+    adj: dict[str, list[str]],
+    src: str,
+    dst: str,
+    max_depth: int,
+    flags: FileTestFlags | None = None,
+) -> list[str] | None:
     """Shortest file path between ``src`` and ``dst`` (inclusive), or None.
 
     Bidirectional BFS bounded to ``max_depth`` hops and ``_FLOW_MAX_VISITED``
@@ -312,6 +323,8 @@ def _bfs_path(adj: dict[str, list[str]], src: str, dst: str, max_depth: int) -> 
     # which lets a full ``max_depth``-hop path be found. Strict alternation (not
     # smaller-frontier-first) guarantees both sides advance; expanding only the
     # forward side would never close a path longer than the forward reach.
+    if flags is None:
+        flags = FileTestFlags()
     fwd: dict[str, Any] = {src: None}
     bwd: dict[str, Any] = {dst: None}
     fwd_frontier = [src]
@@ -325,7 +338,7 @@ def _bfs_path(adj: dict[str, list[str]], src: str, dst: str, max_depth: int) -> 
             frontier, parents, other = fwd_frontier, fwd, bwd
         else:
             frontier, parents, other = bwd_frontier, bwd, fwd
-        nxt, meet, visited = _advance(adj, frontier, parents, other, visited)
+        nxt, meet, visited = _advance(adj, frontier, parents, other, visited, flags)
         if meet is not None:
             return _stitch(fwd, bwd, meet)
         if visited > _FLOW_MAX_VISITED:
@@ -346,6 +359,7 @@ def _advance(
     parents: dict[str, Any],
     other: dict[str, Any],
     visited: int,
+    flags: FileTestFlags,
 ) -> tuple[list[str], str | None, int]:
     """One BFS hop from *frontier*: the next frontier, the node where the two
     sides meet (or None), and the running visit count. Stops early past the
@@ -357,7 +371,7 @@ def _advance(
             # connects files that do not call each other. A test endpoint (the
             # other side's root) is still reachable.
             endpoint = nb in other and other[nb] is None
-            if nb in parents or (is_test_related_path(nb) and not endpoint):
+            if nb in parents or (flags.is_test_material(nb) and not endpoint):
                 continue
             parents[nb] = node
             visited += 1
@@ -386,13 +400,13 @@ def _stitch(fwd: dict[str, Any], bwd: dict[str, Any], meet: str) -> list[str]:
 
 
 def _grounded_paths(
-    adj: dict[str, list[str]], endpoints: list[str], retrieved: set[str]
+    adj: dict[str, list[str]], endpoints: list[str], retrieved: set[str], flags: FileTestFlags
 ) -> list[list[str]]:
     """The bounded shortest path between each pair of *endpoints* that is grounded."""
     paths: list[list[str]] = []
     for i in range(len(endpoints)):
         for j in range(i + 1, len(endpoints)):
-            path = _bfs_path(adj, endpoints[i], endpoints[j], _FLOW_MAX_DEPTH)
+            path = _bfs_path(adj, endpoints[i], endpoints[j], _FLOW_MAX_DEPTH, flags)
             if path and len(path) >= 2 and _is_grounded(path, retrieved):
                 paths.append(path)
     return paths
@@ -434,7 +448,8 @@ async def expand_via_flow_path(
     parent = next((h for h in hits if h.get("page_type") != PAGELESS_FILE), hits[0])
     top_hit = parent.get("target_path")
 
-    anchors = await _resolve_question_anchors(session, repo_id, question, question_ids)
+    flags = await graph_file_tests(session, repo_id)
+    anchors = await _resolve_question_anchors(session, repo_id, question, question_ids, flags)
     # A flow is single-language, and the confident top hit fixes which one: a
     # Python question retrieves a Python top hit, so a same-named file in another
     # language (``symbols.ts`` for a ``symbols.py`` question) is not an endpoint.
@@ -465,7 +480,7 @@ async def expand_via_flow_path(
 
     retrieved = {file_of_symbol(h.get("target_path") or "") for h in hits}
     retrieved.update(p for p, src in anchors.items() if src == "symbol")
-    paths = _grounded_paths(adj, endpoints, retrieved)
+    paths = _grounded_paths(adj, endpoints, retrieved, flags)
 
     if not paths:
         return hits, []
@@ -481,9 +496,9 @@ async def expand_via_flow_path(
     paths.sort(key=lambda p: (len(p), p))
     path_nodes: list[str] = []
     seen_nodes: set[str] = set()
-    for path in paths:
-        for node in (path[0], path[-1]):
-            if node not in seen_nodes and not _is_plumbing(node):
+    for route in paths:
+        for node in (route[0], route[-1]):
+            if node not in seen_nodes and not _is_plumbing(node, flags):
                 seen_nodes.add(node)
                 path_nodes.append(node)
     path_nodes = path_nodes[:_FLOW_MAX_INJECT]
