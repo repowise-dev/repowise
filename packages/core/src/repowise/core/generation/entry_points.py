@@ -50,6 +50,7 @@ from repowise.core.entry_candidacy import (
     conventional_entry_stems,
     entry_point_depth,
 )
+from repowise.core.ids import is_external
 from repowise.core.support_paths import is_example_path
 
 
@@ -160,7 +161,9 @@ def execution_reach(graph_builder: Any, paths: Iterable[str]) -> dict[str, int]:
     scored = [p for p in paths if p in graph][:_REACH_CANDIDATES]
     return {
         path: sum(
-            1 for n in nx.descendants(graph, path) if nodes[n].get("node_type", "file") == "file"
+            1
+            for n in nx.descendants(graph, path)
+            if nodes[n].get("node_type", "file") == "file" and not is_external(n)
         )
         for path in scored
     }

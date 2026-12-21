@@ -108,8 +108,9 @@ without a prompt. Tests, builds and installs follow your own Claude Code rules
 for the command as written (see [Permissions](#permissions)).
 
 `repowise init` installs the Claude Code hook by default: an interactive run
-asks (default yes), and `--yes` or a run with no terminal installs it and
-prints how to turn it off. `--no-distill-hook` and `--no-editor-setup` leave it
+asks (default yes), and `--yes` installs it and prints how to turn it off. A
+run with no terminal (an agent or CI) installs it only with `--yes` or
+`--distill-hook`, since the hook is user-level. `--no-distill-hook` and `--no-editor-setup` leave it
 off, and a repo that opted out stays off. The Claude Code plugin ships the same
 hook. The Codex and Cursor entries are opt-in. To manage it yourself:
 

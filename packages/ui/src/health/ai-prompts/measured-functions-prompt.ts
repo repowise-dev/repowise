@@ -31,7 +31,7 @@ const PARTS = {
     "Repowise ranked the functions below by the self time a stored profile run measured: what each function costs itself, with the libraries it calls and without waits.",
   open: "each function, its callers and its tests",
   mcpTail:
-    "For each function, call `get_symbol(\"...\")` with its id for the body, then `get_risk([file])` before editing.",
+    "For each function, read its body at its path:start-end, then call `get_risk([file])` before editing.",
 };
 
 const CONSTRAINTS = [

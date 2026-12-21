@@ -15,8 +15,54 @@ from repowise.server.mcp_server._helpers import no_source_field, serves_no_sourc
 #: Same threshold get_symbol uses to outline a container instead of inlining it.
 _FOCUS_CONTAINER_MAX_CHARS = DEFAULT_RESPONSE_CHARS // 2
 
+#: Symbols a default (smart) skeleton renders, the highest-PageRank first. A
+#: file past it served ~16 KB of signatures that agents then Read anyway; the
+#: rest fold into the elided ranges and ``include=["skeleton+"]`` lists them all.
+SKELETON_MAX_SYMBOLS = 20
+
+#: Roughly what the ``more`` line costs, so a cap that saves less is not applied.
+_MORE_CHARS = 160
+
 #: The elision marker ``build_skeleton`` writes for a folded run of lines.
 _FOLD_RE = re.compile(r"^[ \t]*\.\.\. \d+ lines \((\d+)-(\d+)\)$", re.M)
+
+
+def _extracted_document_outline(source: str, file_path: str) -> dict[str, Any]:
+    """A heading outline for an extracted document without source lines."""
+    from repowise.core.distill.budget import estimate_tokens
+
+    lines = [line.removesuffix("\r") for line in source.split("\n")]
+    outline_headings: list[dict[str, Any]] = []
+    text_lines: list[str] = []
+    fence = ""
+    for line in lines:
+        stripped = line.strip()
+        if fence:
+            if stripped and set(stripped) == {fence[0]} and len(stripped) >= len(fence):
+                fence = ""
+            continue
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            fence = stripped[:3]
+            continue
+        m_head = re.match(r"^(#{1,6})\s+(.+?)(?:\s+#+)?$", stripped)
+        if m_head:
+            lvl = len(m_head.group(1))
+            title = m_head.group(2).strip()
+            outline_headings.append({"level": lvl, "title": title})
+            text_lines.append(f"{'#' * lvl} {title}")
+    text = "\n".join(text_lines) if text_lines else source[:500]
+    full_tokens = estimate_tokens(source)
+    tokens = estimate_tokens(text)
+    return {
+        "mode": "outline",
+        "outline": outline_headings,
+        "tokens": tokens,
+        "full_tokens": full_tokens,
+        "pct_of_full": round(100 * tokens / max(1, full_tokens), 1),
+        "text": text,
+        "verified": True,
+        "note": f"Extracted document outline for {file_path}.",
+    }
 
 
 def _document_outline(source: str, file_path: str) -> dict[str, Any] | None:
@@ -44,7 +90,7 @@ def _document_outline(source: str, file_path: str) -> dict[str, Any] | None:
         "verified": True,
         "note": (
             "Document over the skeleton budget: its headings with line numbers. "
-            f"Read a section with get_symbol('{file_path}:<start>-<end>')."
+            f"Read a section as {file_path}:<start>-<end>."
         ),
     }
 
@@ -84,7 +130,7 @@ async def _resolve_skeleton(
 
     from pathlib import Path
 
-    from repowise.core.distill.skeleton import SkeletonSymbol, build_skeleton
+    from repowise.core.distill.skeleton import SkeletonSymbol
     from repowise.core.persistence.models import WikiSymbol
     from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
 
@@ -114,9 +160,16 @@ async def _resolve_skeleton(
         from repowise.core.ingestion.document_extractors import is_extracted_document
 
         if is_extracted_document(repo_path / file_target):
-            result_data["skeleton"] = {
-                "error": "Source skeletons are not available for extracted documents."
-            }
+            from repowise.core.ingestion.source_reader import read_source
+
+            raw = read_source(repo_path, file_target, allow_extracted=True)
+            if raw is None:
+                result_data["skeleton"] = {
+                    "error": "Source file could not be read; it may have moved since indexing."
+                }
+                return
+            source = raw.decode("utf-8", errors="replace")
+            result_data["skeleton"] = _extracted_document_outline(source, file_target)
             return
         source = abs_path.read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
@@ -133,11 +186,14 @@ async def _resolve_skeleton(
     focus_ids = set(symbol_id_variants(target)) if is_symbol_target else set()
     source_lines = source.splitlines()
     symbols = []
+    target_span: tuple[int, int] | None = None
     for r in rows:
         check = check_symbol_bounds(r, source)
         if check.approximate:
             continue
         focus = r.symbol_id in focus_ids
+        if focus:
+            target_span = (check.start_line, check.end_line)
         if focus and r.kind not in ("function", "method"):
             # Ceiling: a container body over the get_symbol outline threshold is
             # not inlined; the ranked skeleton shows its methods as signatures.
@@ -154,12 +210,10 @@ async def _resolve_skeleton(
                 focus=focus,
             )
         )
-    result = build_skeleton(
-        source,
-        symbols,
-        mode=mode,
-        hotspot=bool(result_data.get("hotspot")),
+    result, shown, listed = _render(
+        source, symbols, mode=mode, hotspot=bool(result_data.get("hotspot"))
     )
+    hidden = listed - len(shown)
     if result.mode == "raw" and (outline := _document_outline(source, file_target)):
         result_data["skeleton"] = outline
         return
@@ -186,10 +240,15 @@ async def _resolve_skeleton(
             )
         else:
             # No row for the symbol passed the bounds check, or it is a container
-            # over the ceiling, so its body is not guaranteed here.
+            # over the ceiling, so its body is not guaranteed here. A located one
+            # is a range to read; an unlocated one still needs the lookup.
+            where = (
+                f"read {file_target}:{target_span[0]}-{target_span[1]}"
+                if target_span
+                else f"call get_symbol('{target}')"
+            )
             result_data["skeleton"]["symbol_hint"] = (
-                f"Skeleton of the file defining '{name}'. For that "
-                f"symbol's full body call get_symbol('{target}')."
+                f"Skeleton of the file defining '{name}'. For that symbol's full body {where}."
             )
     if result.mode == "raw":
         result_data["skeleton"]["note"] = (
@@ -201,8 +260,69 @@ async def _resolve_skeleton(
         result_data["skeleton"]["note"] = (
             f"Skeleton is {round(result.pct_of_full, 1)}% of the full file."
         )
+    if hidden > 0:
+        result_data["skeleton"]["more"] = (
+            f"{len(shown)} of {listed} symbols, by PageRank then file order; the other "
+            f'{hidden} sit in the elided ranges. include=["skeleton+"] keeps every line '
+            "outside function bodies."
+        )
     if fold := _FOLD_RE.search(result.text):
         result_data["skeleton"]["fold_hint"] = (
-            f"get_symbol('{file_target}:{fold[1]}-{fold[2]}') returns the "
-            f"'({fold[1]}-{fold[2]})' fold; every fold reads the same way."
+            f"Read {file_target}:{fold[1]}-{fold[2]} for the '({fold[1]}-{fold[2]})' fold; "
+            "every fold reads the same way."
         )
+
+
+def _render(source: str, symbols: list[Any], *, mode: str, hotspot: bool) -> tuple[Any, list, int]:
+    """The skeleton to serve, the symbols it renders, and how many it could list.
+
+    Only smart is capped (skeleton+ is the explicit ask for more). A capped file
+    is a map with line ranges, read by range afterwards, so it keeps no bodies:
+    the body budget would refill the room the cap freed. A focus body stays.
+    """
+    from repowise.core.distill.skeleton import build_skeleton
+
+    result = build_skeleton(source, symbols, mode=mode, hotspot=hotspot)
+    if mode != "smart":
+        return result, symbols, len(symbols)
+    shown, listed = _top_symbols(symbols, len(source.splitlines()))
+    if listed <= len(shown):
+        return result, shown, listed
+    capped = build_skeleton(source, shown, mode=mode, hotspot=hotspot, token_budget=0)
+    # Short runs between picks render verbatim, so tiny symbols can show anyway:
+    # cap only when it is the smaller reply, ``more`` line included.
+    if len(capped.text) + _MORE_CHARS < len(result.text):
+        return capped, shown, listed
+    return result, symbols, len(symbols)
+
+
+def _top_symbols(symbols: list[Any], total_lines: int) -> tuple[list[Any], int]:
+    """The symbols a default skeleton renders, and how many it could list.
+
+    At most ``SKELETON_MAX_SYMBOLS``: the focus symbol first, then PageRank,
+    ties (no graph rank) in file order. A pick brings the containers holding
+    it, inside the same limit, so a method never renders without its class
+    line. Rows ``build_skeleton`` would drop (synthetic module nodes, bounds
+    past the end) are not counted.
+    """
+    listable = [
+        s
+        for s in symbols
+        if s.name != "__module__" and s.kind != "module" and 1 <= s.start_line <= total_lines
+    ]
+    if len(listable) <= SKELETON_MAX_SYMBOLS:
+        return symbols, len(listable)
+    ranked = sorted(listable, key=lambda s: (not s.focus, -s.importance, s.start_line))
+    picked: list[Any] = []
+    for sym in ranked:
+        needed = [sym] + [
+            h
+            for h in listable
+            if h.start_line < sym.start_line and sym.end_line <= h.end_line and h not in picked
+        ]
+        if sym in picked or len(picked) + len(needed) > SKELETON_MAX_SYMBOLS:
+            continue
+        picked += needed
+        if len(picked) == SKELETON_MAX_SYMBOLS:
+            break
+    return picked, len(listable)

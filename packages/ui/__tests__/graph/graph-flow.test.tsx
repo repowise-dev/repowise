@@ -62,7 +62,78 @@ const baseProps = {
 describe("GraphFlow shell", () => {
   it("renders the empty state when no nodes are layouted", () => {
     render(<GraphFlow {...baseProps} />);
-    expect(screen.getByText("No graph data")).toBeTruthy();
+    expect(screen.getByText("Nothing to draw in this scope")).toBeTruthy();
+  });
+
+  it("shows the empty state alone: no key, search or trace over nothing", () => {
+    // The key listed six stock communities and the toolbar offered search and
+    // trace over a canvas with nothing on it. The node filter stays, as the
+    // way back from an empty dead or hot view.
+    render(<GraphFlow {...baseProps} initialViewMode="full" fullGraph={{ nodes: [], links: [] } as never} />);
+    expect(screen.getByText("Try another scope or view above.")).toBeTruthy();
+    expect(screen.queryByText(/re-index/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Trace" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Search graph nodes" })).toBeNull();
+    expect(screen.queryByText(/^Community \d/)).toBeNull();
+    expect(screen.getByRole("radio", { name: /^Dead/ })).toBeTruthy();
+  });
+
+  it("keeps the third-party switch on a scope emptied by hiding third-party modules", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        fullGraph={{ nodes: [fileNode("external:requests", "python")], links: [] } as never}
+      />,
+    );
+    expect(screen.getByText("Nothing to draw in this scope")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show third-party modules" }));
+    expect(screen.getByTestId("sigma-canvas")).toBeTruthy();
+  });
+
+  it("closes an open flow panel with the canvas, so it does not reopen on refill", () => {
+    const flows = {
+      total_entry_points: 1,
+      flows: [
+        {
+          entry_point: "app.py::main",
+          entry_point_name: "main",
+          entry_point_score: 1,
+          trace: ["app.py::main"],
+          depth: 1,
+          crosses_community: false,
+          communities_visited: [0],
+        },
+      ],
+    };
+    const full = { nodes: [fileNode("app.py", "python")], links: [] } as never;
+    const { rerender } = render(
+      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={full} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Trace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Execution flows" }));
+    expect(screen.getByText("Execution Flows")).toBeTruthy();
+    rerender(
+      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={{ nodes: [], links: [] } as never} />,
+    );
+    rerender(<GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} fullGraph={full} />);
+    expect(screen.queryByText("Execution Flows")).toBeNull();
+  });
+
+  it("draws a small repo whose files link to nothing but third-party code", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        fullGraph={{
+          nodes: [fileNode("scanner.py", "python"), fileNode("Dockerfile", "dockerfile"), fileNode("external:requests", "python")],
+          links: [{ source: "scanner.py", target: "external:requests", imported_names: ["get"] }],
+        } as never}
+      />,
+    );
+    expect(screen.getByTestId("sigma-canvas")).toBeTruthy();
+    expect(screen.queryByText("Nothing to draw in this scope")).toBeNull();
+    expect(screen.getByText(/2 files/)).toBeTruthy();
   });
 
   it("says what it is drawing while the graph loads, under the header it keeps", () => {
@@ -81,7 +152,7 @@ describe("GraphFlow shell", () => {
     // The scope switcher stays usable while the wait runs.
     expect(screen.getByRole("button", { name: "Files" })).toBeTruthy();
     expect(screen.getByText("Every file, grouped.")).toBeTruthy();
-    expect(screen.queryByText("No graph data")).toBeNull();
+    expect(screen.queryByText("Nothing to draw in this scope")).toBeNull();
   });
 
   it("keeps a focused header control focused when the graph lands", () => {
@@ -99,9 +170,37 @@ describe("GraphFlow shell", () => {
         headerActions={header}
       />,
     );
-    expect(screen.getByText("No graph data")).toBeTruthy();
+    expect(screen.getByText("Nothing to draw in this scope")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Files" })).toBe(button);
     expect(document.activeElement).toBe(button);
+  });
+
+  it("keeps the toolbar mounted across the load and puts the banner below the map", () => {
+    const banner = <p>Showing the 1,500 most-connected files.</p>;
+    const { rerender } = render(
+      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} />,
+    );
+    // The toolbar is there from the first paint, so it never fills the title
+    // row late; the banner waits for the map it describes.
+    const search = screen.getByRole("textbox", { name: "Search graph nodes" });
+    expect(screen.queryByText("Showing the 1,500 most-connected files.")).toBeNull();
+    // Trace stays inert until there is a graph to trace: a panel opened early
+    // would land beside the map and squeeze it.
+    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(
+      <GraphFlow
+        {...baseProps}
+        viewMode="full"
+        fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
+        banner={banner}
+      />,
+    );
+    expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
+    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(false);
+    // Below the canvas, so arriving with the graph pushes nothing down.
+    const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
+    const caption = screen.getByText("Showing the 1,500 most-connected files.");
+    expect(canvas.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // Uses "language" as the controlled value because it is the one that is not
@@ -116,6 +215,7 @@ describe("GraphFlow shell", () => {
         initialViewMode="dead"
         colorMode="language"
         onColorModeChange={onColorModeChange}
+        deadCodeGraph={{ nodes: [fileNode("a.py", "python")], links: [] } as never}
       />,
     );
 
@@ -128,7 +228,12 @@ describe("GraphFlow shell", () => {
 
   it("tracks its own colorMode when uncontrolled (seeded by initialColorMode)", () => {
     render(
-      <GraphFlow {...baseProps} initialViewMode="dead" initialColorMode="language" />,
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="dead"
+        initialColorMode="language"
+        deadCodeGraph={{ nodes: [fileNode("a.py", "python")], links: [] } as never}
+      />,
     );
 
     expect(screen.getByText("Python")).toBeTruthy();
@@ -137,7 +242,13 @@ describe("GraphFlow shell", () => {
   });
 
   it("keeps the header row to Trace and Search: no layout, colour or fit glyphs", () => {
-    render(<GraphFlow {...baseProps} initialViewMode="full" />);
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        fullGraph={{ nodes: [fileNode("a.py", "python")], links: [] } as never}
+      />,
+    );
     expect(screen.getByRole("button", { name: "Trace" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBeTruthy();
     for (const gone of ["Hierarchical", "Force (FA2)", "Language", "Community", "Fit view"]) {
@@ -247,16 +358,22 @@ describe("GraphFlow shell", () => {
         },
       ],
     };
+    // The graph drawn first does not hold the trace head yet.
     const { rerender } = render(
-      <GraphFlow {...baseProps} initialViewMode="full" executionFlows={flows} />,
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        executionFlows={flows}
+        fullGraph={{ nodes: [fileNode("other.py", "python")], links: [] } as never}
+      />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Trace" }));
     fireEvent.click(screen.getByRole("button", { name: "Execution flows" }));
     fireEvent.click(screen.getByText("main"));
 
-    // The focus timer fires while the full graph is still loading — the
-    // trace head isn't in the (empty) graph yet, so nothing is focused.
+    // The focus timer fires before the graph holds the trace head, so
+    // nothing is focused.
     act(() => {
       vi.advanceTimersByTime(800);
     });
@@ -629,7 +746,7 @@ describe("GraphFlow drill-down honesty", () => {
         communities={communities as never}
       />,
     );
-    expect(screen.getByText("No graph data")).toBeTruthy();
+    expect(screen.getByText("Nothing to draw in this scope")).toBeTruthy();
   });
 
   it("drops the dead/hot captions inside a community the signal never filtered", () => {

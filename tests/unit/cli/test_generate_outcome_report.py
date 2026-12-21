@@ -160,3 +160,53 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     assert exc.value.exit_code == 1
     assert exc.value.reason == "all_pages_failed"
     assert "No page was written: every planned page failed." in rec.export_text()
+
+
+def test_the_kind_most_failed_pages_share_is_reported() -> None:
+    """all_pages_failed alone cannot say whether a key, a limit or the network failed it."""
+    from repowise.cli.platform import telemetry
+    from repowise.core.generation.models import STUB_FALLBACK_HINT
+
+    def failed(kind: str | None) -> SimpleNamespace:
+        hint = {STUB_FALLBACK_HINT: {"kind": kind, "message": "m"}} if kind else {}
+        return _page("module_page:m", **{STUB_FALLBACK_ERROR: "boom"}, **hint)
+
+    telemetry.drain_command_outcome()
+    command._record_page_failure_kind(
+        [failed("rate_limit"), failed("rate_limit"), failed("auth"), _page("module_page:ok")]
+    )
+    assert telemetry.drain_command_outcome() == {"page_failure_kind": "rate_limit"}
+
+    command._record_page_failure_kind([failed(None), failed("made_up")])
+    assert telemetry.drain_command_outcome() == {"page_failure_kind": "other"}
+
+    command._record_page_failure_kind([_page("module_page:ok")])
+    assert telemetry.drain_command_outcome() == {}
+
+
+def test_a_windows_nul_stdin_is_not_asked_the_cascade_question(monkeypatch) -> None:
+    """``< NUL`` passes isatty() on Windows, and the empty read failed the run."""
+    import io
+    import sys
+
+    from repowise.cli import _stdio
+
+    class _Nul(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", _Nul())
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+
+    _, interactive, _ = command._selection(
+        all_pages=False,
+        unwritten=False,
+        stale=False,
+        path_globs=(),
+        page_ids=(),
+        cascade=None,
+        yes=False,
+    )
+
+    assert interactive is False

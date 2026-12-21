@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.providers.llm.resolve import validate_base_url
-from repowise.server.deps import resolve_session_factory, verify_api_key
+from repowise.server.deps import RoutingRepoId, resolve_session_factory, verify_api_key
 from repowise.server.provider_config import (
     PROVIDER_CATALOG,
     _redact_key,
@@ -24,6 +25,7 @@ from repowise.server.provider_security import (
     enforce_base_url_ssrf,
     enforce_body_repo_scope,
     enforce_key_isolation,
+    refuse_scoped_server_write,
 )
 from repowise.server.schemas import (
     ProviderModelsResponse,
@@ -93,6 +95,45 @@ async def get_providers(request: Request, repo_id: str | None = None, detect: bo
 # while the repo has no model, and the first page ``generate`` writes saves the
 # provider, which ends the route, so a count cannot outlive what it sized.
 _generate_calls: dict[str, int] = {}
+# Only the first request waits for a count; later requests reuse its work.
+_CALLS_WAIT_S = 5.0
+_COUNT_CEILING_S = 60.0
+_generate_counts: dict[str, asyncio.Task[int | None]] = {}
+
+
+async def _count_generate_calls(factory: Any, repo_id: str, repo_path: str) -> int | None:
+    from repowise.core.generation.scope import generate_model_calls
+
+    deadline = asyncio.timeout(_COUNT_CEILING_S)
+    try:
+        async with get_session(factory) as session, deadline:
+            calls = await generate_model_calls(session, repo_id, repo_path)
+    except Exception as exc:
+        if isinstance(exc, TimeoutError) and deadline.expired():
+            # Retain the completed task only when this count hit its own ceiling.
+            logger.debug("providers: generate call count gave up after %ss", _COUNT_CEILING_S)
+            return None
+        logger.warning(
+            "providers: could not count generate's calls for %s", repo_id, exc_info=True
+        )
+        _generate_counts.pop(repo_id, None)
+        return None
+    _generate_calls[repo_id] = calls
+    return calls
+
+
+async def _generate_call_count(factory: Any, repo_id: str, repo_path: str) -> int | None:
+    task = _generate_counts.get(repo_id)
+    if task is None or task.cancelled() or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.ensure_future(_count_generate_calls(factory, repo_id, repo_path))
+        _generate_counts[repo_id] = task
+    elif not task.done():
+        return None
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), _CALLS_WAIT_S)
+    except TimeoutError:
+        logger.debug("providers: generate call count still running; route sent without minutes")
+        return None
 
 
 async def _plan_route(request: Request, repo_id: str | None, repo_path: str | None) -> dict | None:
@@ -103,7 +144,6 @@ async def _plan_route(request: Request, repo_id: str | None, repo_path: str | No
     """
     if not repo_id or not repo_path:
         return None
-    from repowise.core.generation.scope import generate_model_calls
     from repowise.core.providers.llm.subscription import detect_free_route, route_minutes
 
     try:
@@ -118,17 +158,20 @@ async def _plan_route(request: Request, repo_id: str | None, repo_path: str | No
         calls = _generate_calls.get(repo_id)
         if calls is None:
             factory = resolve_session_factory(request.app.state, repo_id)
-            async with get_session(factory) as session:
-                calls = await generate_model_calls(session, repo_id, repo_path)
-            _generate_calls[repo_id] = calls
-        route = route_minutes(route, calls)
+            calls = await _generate_call_count(factory, repo_id, repo_path)
+        if calls is not None:
+            route = route_minutes(route, calls)
     except Exception:
-        logger.debug("providers: could not count generate's calls for %s", repo_id, exc_info=True)
+        logger.warning(
+            "providers: could not count generate's calls for %s", repo_id, exc_info=True
+        )
     return {"provider": route.provider, "cli_name": route.cli_name, "minutes": route.minutes}
 
 
 @router.patch("/active", response_model=ProviderStatusResponse)
-async def set_active(body: SetActiveProviderRequest, request: Request):
+async def set_active(
+    body: SetActiveProviderRequest, request: Request, _repo_id: RoutingRepoId = None
+):
     """Set the active provider, model and base URL.
 
     With ``repo_id`` the choice is written to that repo's
@@ -168,7 +211,7 @@ async def add_provider_key(provider_id: str, body: SetApiKeyRequest, request: Re
     With ``repo_id`` in the body, the key is also written to that repo's
     ``.repowise/.env`` so a subsequent CLI run in the repo uses it.
     """
-    await enforce_body_repo_scope(request, body.repo_id)
+    refuse_scoped_server_write(request)
     repo_path = await _repo_path_for(request, body.repo_id)
     try:
         set_api_key(provider_id, body.api_key, repo_path=repo_path)
@@ -189,6 +232,7 @@ async def remove_provider_key(
     With ``?repo_id=``, the key is also cleared from that repo's
     ``.repowise/.env`` (the mirror written when it was added).
     """
+    refuse_scoped_server_write(request)
     repo_path = await _repo_path_for(request, repo_id)
     try:
         set_api_key(provider_id, None, repo_path=repo_path)

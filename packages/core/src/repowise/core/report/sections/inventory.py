@@ -42,6 +42,10 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     unowned = [c for c in comps if not c["owners"]["teams"] and c["file_count"]]
     owned = [c["name"] for c in comps if c["owners"]["teams"]]
     empty = [c["name"] for c in comps if not c["file_count"]]
+    # A component read from a catalog is declared; one derived from the layout
+    # (workspace services, module pages, directories) is inferred, as the
+    # component map says.
+    any_declared = any(c["source"] == "declared" for c in comps)
     comp_method = (
         f"owners: {method['owners']}; languages: {method['languages']}; "
         f"entry points: {method['entry_points']}; packages: {method['packages']}"
@@ -73,7 +77,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             quiet=owned,
             named={"no files": empty},
             method=comp_method,
-            basis="declared",
+            basis="declared" if any_declared else "inferred",
             data={"components": {c["name"]: c for c in comps}},
         ),
     ]
@@ -88,7 +92,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
                 ),
                 details=_details(comp),
                 method=comp_method,
-                basis="declared",
+                basis="declared" if comp["source"] == "declared" else "inferred",
                 data=comp,
             )
         )

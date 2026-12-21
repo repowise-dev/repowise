@@ -49,6 +49,7 @@ from repowise.server.mcp_server.tool_search_symbols import file_path_index
 from .concept_lift import definition_lifts, lift_named_rows
 from .ordering import _collapse_by_file
 from .ranking import (
+    _cap_and_order_document_hits,
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
@@ -334,7 +335,10 @@ async def _search_single_repo(
 
     output = _filter_by_kind(output, kind)
     _drop_internal_ranking_fields(output)
-    return _collapse_by_file(output)[:limit]
+    # The concept pool hybrid mode and every workspace repo serve from: capped
+    # here, so no mode lets document sections crowd out code.
+    window, _ = _cap_and_order_document_hits(_collapse_by_file(output), kind, limit)
+    return window[:limit]
 
 
 def _neg_score(key: str):
@@ -359,7 +363,9 @@ async def _federated_search(
     all_results = merge_ranked(
         (rows for _, rows in answered), _neg_score("rrf_score"), per_repo_cap=limit
     )
-    output = all_results[:limit]
+    # Each repo's list is capped already; the merge can still stack them.
+    output, _ = _cap_and_order_document_hits(all_results, kind, limit)
+    output = output[:limit]
 
     # Derive confidence from RRF position
     _assign_confidence(output, "rrf_score", "confidence_score")

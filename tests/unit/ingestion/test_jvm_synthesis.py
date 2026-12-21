@@ -138,6 +138,22 @@ class TestJvmCodegen:
         )
         assert "UserMapperImpl" in names, names
 
+    def test_generator_output_is_marked_synthesized(self, tmp_path: Path) -> None:
+        """Only the symbols a processor writes carry the flag, never the source's own."""
+        src = (
+            "import lombok.Builder;\nimport org.mapstruct.Mapper;\n"
+            "@Mapper interface UserMapper { String map(String s); }\n"
+            "@Builder class User { private String name; }\n"
+        )
+        f = tmp_path / "User.java"
+        f.write_text(src)
+        pf = parse_file(_fi("User.java", f, "java"), src.encode("utf-8"))
+        flags = {(s.name, s.kind): s.is_synthesized for s in pf.symbols}
+        assert flags["UserMapperImpl", "class"] and flags["UserBuilder", "class"], flags
+        assert flags["builder", "method"], flags
+        assert not flags["UserMapper", "interface"] and not flags["User", "class"], flags
+        assert not flags["map", "method"], flags
+
     def test_autovalue_emits_subclass(self, tmp_path: Path) -> None:
         names = _names(
             tmp_path, "Box.java", "java",

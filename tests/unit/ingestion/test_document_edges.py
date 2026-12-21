@@ -51,6 +51,12 @@ def test_link_resolves_relative_to_the_document(tmp_path: Path) -> None:
     }
 
 
+def test_reference_style_link_emits_an_edge(tmp_path: Path) -> None:
+    guide = "See [the parser][parser].\n\n[parser]: ../src/parser.py\n"
+    b = _build(tmp_path, {"docs/guide.md": guide, "src/parser.py": "X = 1\n"})
+    assert _doc_edges(b)["docs/guide.md", "src/parser.py"]["hint_source"] == "doc_link"
+
+
 def test_backticked_path_is_a_weaker_edge(tmp_path: Path) -> None:
     b = _build(tmp_path, {**_CODE, "README.md": "The helpers live in `src/util.py`.\n"})
     assert _doc_edges(b) == {

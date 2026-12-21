@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.report.render import _code, html_page, report_renderers
 
 from .model import section_cap
@@ -182,7 +183,7 @@ def _meta(doc: Mapping[str, Any]) -> list[str]:
     health = repo.get("health") or {}
     if health.get("score") is not None:
         band = f" ({health['band_label']})" if health.get("band_label") else ""
-        out.append(f"health {float(health['score']):.1f}/10{band}")
+        out.append(f"health {format_score(float(health['score']))}/10{band}")
     return out
 
 

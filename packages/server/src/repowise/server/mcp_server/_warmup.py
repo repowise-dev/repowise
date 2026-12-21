@@ -70,6 +70,18 @@ async def _filename_words(session: Any, repo_id: str) -> Any:
     return await _filename_index(session, repo_id)
 
 
+async def _name_documents(session: Any, repo_id: str) -> Any:
+    from repowise.server.mcp_server._name_documents import _name_doc_index
+
+    return await _name_doc_index(session, repo_id)
+
+
+async def _file_page_stems(session: Any, repo_id: str) -> Any:
+    from repowise.server.mcp_server._flow_path import file_page_stems
+
+    return await file_page_stems(session, repo_id)
+
+
 async def _projected(session: Any, repo_id: str) -> Any:
     from repowise.server.mcp_server._answer_pipeline.graph_expand import projected_graph
 
@@ -89,6 +101,8 @@ WARM_STEPS: tuple[tuple[str, Callable[[Any, str], Awaitable[Any]]], ...] = (
     ("graph_file_paths", _graph_paths),
     ("prose_symbol_text", _symbol_text),
     ("prose_filename_words", _filename_words),
+    ("name_documents", _name_documents),
+    ("file_page_stems", _file_page_stems),
     ("projected_graph", _projected),
     ("file_adjacency", _adjacency),
 )

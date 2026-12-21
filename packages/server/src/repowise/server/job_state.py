@@ -187,6 +187,10 @@ def _stamp_store_format(state: dict, repo_path: Path) -> None:
         # This is the full-index persist (concept tree included), so stamp the
         # terminal store-format version rather than clamping at the reindex gate.
         _stamp_store_version(state, package_version=_pkg_version, full_index=True)
+        from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+
+        # The full pipeline read every file with the installed extractors.
+        stamp_extractor_claims(state)
     except Exception:
         logger.debug("store_version_stamp_failed", repo_path=str(repo_path), exc_info=True)
 

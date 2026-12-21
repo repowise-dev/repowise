@@ -167,6 +167,12 @@ While `repowise serve` runs, a background job polls every registered repository
 every 15 minutes. New commits a webhook missed trigger an incremental update.
 No configuration is needed.
 
+When another process keeps the index current, such as an indexing worker in
+another container, set `REPOWISE_EXTERNAL_INDEXER=1` on the server. It then
+starts no index job of its own: the poll is off, a webhook push is stored
+without a sync, and the sync, full-resync, generate, index and dead-code
+analyze routes answer 409. Reads and triage writes keep working.
+
 ---
 
 ## 7. Server-owned clones
@@ -249,6 +255,12 @@ configured, decision extraction can call the model during a sync. Set
 One update runs at a time. A second update that finds the lock held records
 its commit and exits, and the running update rolls forward to it. A lock left
 by a crashed update is cleared.
+
+The lock also holds between containers or machines that share the index volume,
+such as a server and an indexing worker. The holder touches the lock file every
+15 seconds. A lock from another container or machine stands until the touches
+stop for two minutes. On the same machine, a crashed holder's lock is cleared at
+once.
 
 | File | Purpose |
 |------|---------|

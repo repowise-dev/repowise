@@ -15,7 +15,7 @@ from repowise.core.analysis.execution_graph import ExecutionGraphIndex
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.test_paths import paired_test_names
+from repowise.core.test_paths import can_pair_as_test, paired_test_names
 
 from .model import DEFAULT_CALL_DEPTH
 
@@ -139,7 +139,8 @@ def files_with_paired_tests(
 
     by_name: dict[str, list[str]] = {}
     for path in {*paths, *test_files}:
-        by_name.setdefault(path.rsplit("/", 1)[-1], []).append(path)
+        if can_pair_as_test(path, test_files):
+            by_name.setdefault(path.rsplit("/", 1)[-1], []).append(path)
 
     def named_pair_holds(test: str, path: str) -> bool:
         if graph is None:

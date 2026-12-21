@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..entry_candidacy import is_header
+from .extractors.synthetic_symbols.cpp_macros import _code_only
 from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -53,17 +55,18 @@ _CPP_MACRO_SCAN_EXTS: tuple[str, ...] = (
 )
 
 
-def _stamp_entry(graph: Any, parsed_files: dict, path: str) -> None:
+def _stamp_entry(graph: Any, parsed_files: dict, path: str, *, starts: bool = True) -> None:
     """Stamp an entry on both the graph node and ``FileInfo``.
 
     The node flag feeds dead code, ``FileInfo`` the entry-point list and tour.
     A test file only becomes a reachability root: a runner loads it, but no
-    reader enters the system there.
+    reader enters the system there. Nor does one whose start is empty
+    (*starts* False): a Go library built with ``func main() {}``.
     """
     node = graph.nodes.get(path) if graph is not None else None
     info = getattr(parsed_files.get(path), "file_info", None)
     is_test = bool((node or {}).get("is_test") or getattr(info, "is_test", False))
-    flag = "is_reachability_root" if is_test else "is_entry_point"
+    flag = "is_entry_point" if starts and not is_test else "is_reachability_root"
     if node is not None:
         node[flag] = True
     if info is not None:
@@ -124,7 +127,10 @@ def _warmup_jvm(ctx: ResolverContext) -> None:
     # H2 aliases, MyBatis type handlers, P6Spy).
     entry_fqns.update(resource_class_names(ctx))
 
-    root_paths = {path for fqn in entry_fqns for path in index.files_for_fqn(fqn)}
+    # A nested class (``Outer$Factory``) lives in its outer class's file.
+    root_paths = {
+        path for fqn in entry_fqns for path in index.files_for_fqn(fqn.partition("$")[0])
+    }
     # A bare name is a default-package class, which the index does not key.
     if bare := {n for n in entry_fqns if "." not in n}:
         root_paths.update(_default_package_definers(graph, index, bare))
@@ -326,7 +332,15 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::retain]]",
     "[[gnu::used]]",
     "JNI_OnLoad",
+    # Unreal Engine modules register themselves via static init; the primary
+    # game module macro marks where the game itself starts.
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+
+_CPP_ENTRY_MARKER_RE = re.compile("|".join(map(re.escape, _CPP_ENTRY_MARKERS)))
+_UE_PRIMARY_MODULE_RE = re.compile(r"\bIMPLEMENT_PRIMARY_GAME_MODULE\s*\(")
 
 
 def _mark_cpp_exported_symbols(
@@ -395,6 +409,13 @@ def _read_warmup_source(
     return source_text(path, abs_path, source_map, errors="replace")
 
 
+def _is_unreal_primary_game_module(path: str, src: str) -> bool:
+    """True when non-header *path* contains an active IMPLEMENT_PRIMARY_GAME_MODULE call."""
+    if "IMPLEMENT_PRIMARY_GAME_MODULE" not in src or is_header(path):
+        return False
+    return _UE_PRIMARY_MODULE_RE.search(_code_only(src)) is not None
+
+
 def _mark_cpp_entry_point_files(
     parsed_files: dict,
     graph: Any,
@@ -402,17 +423,16 @@ def _mark_cpp_entry_point_files(
 ) -> None:
     """Stamp TU file nodes carrying a registration marker as reachability roots."""
     for path, parsed in parsed_files.items():
-        lang = parsed.file_info.language
-        if lang not in ("cpp", "c"):
+        if parsed.file_info.language not in ("cpp", "c"):
             continue
         src = _read_warmup_source(path, parsed, source_map)
-        if src is None:
-            continue
-        if not any(tok in src for tok in _CPP_ENTRY_MARKERS):
+        if src is None or _CPP_ENTRY_MARKER_RE.search(src) is None:
             continue
         node = graph.nodes.get(path)
         if node is not None:
             node["is_reachability_root"] = True
+        if _is_unreal_primary_game_module(path, src):
+            _stamp_entry(graph, parsed_files, path)
 
 
 _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift
@@ -581,14 +601,15 @@ def _warmup_go(ctx: ResolverContext) -> None:
     TypeScript warmup does for a ``package.json``'s published files, for the
     per-symbol public API flag (``analysis.public_api``).
     """
-    from .resolvers.go_workspace import exported_go_files, get_or_build_go_index
+    from ..entry_candidacy import go_main_is_empty
+    from .resolvers.go_workspace import _read_text, exported_go_files, get_or_build_go_index
 
     index = get_or_build_go_index(ctx)
     graph = getattr(ctx, "graph", None)
     parsed = getattr(ctx, "parsed_files", None) or {}
     for pkg in index.packages.values():
         for path in pkg.main_files:
-            _stamp_entry(graph, parsed, path)
+            _stamp_entry(graph, parsed, path, starts=not go_main_is_empty(_read_text(ctx, path)))
     if graph is None:
         return
     for path in exported_go_files(index):

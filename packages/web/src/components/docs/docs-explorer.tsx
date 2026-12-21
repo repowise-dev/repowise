@@ -62,7 +62,8 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     isLoading: pageLoading,
     mutate: mutateSelectedPage,
   } = useSWR(
-    selectedPageId ? `page:${selectedPageId}` : null,
+    // The key usePage gives the same page, so both read one cache entry.
+    selectedPageId ? `page:${repoId}:${selectedPageId}` : null,
     () => getPageById(selectedPageId!, repoId),
     // No retry: the one expected failure is a ?page= id that no longer exists,
     // and retrying a 404 just delays the empty state.
@@ -325,8 +326,13 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   // The reader no longer waits on the page list — it has an id from the URL
   // and fetches its own page — so the only thing that blocks on the list is
   // knowing whether there is any documentation at all.
+  const noDocs = !isLoading && pages.length === 0;
+  const readerLoading = pageLoading || (!selectedPageId && isLoading);
+  // The reader shows a page, and with it the page's h1, only past its
+  // skeleton and with a page in hand. The bar carries the h1 otherwise.
+  const pageTitled = !noDocs && !readerLoading && !!selectedPage;
   let body: React.ReactNode;
-  if (!isLoading && pages.length === 0) {
+  if (noDocs) {
     body = (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
         <div className="w-full max-w-[720px] text-left">{docsStep.element}</div>
@@ -352,7 +358,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           repoId={repoId}
           // Reading-column skeleton while its own page is in flight, and while
           // the list is still deciding which page to open on.
-          isLoading={pageLoading || (!selectedPageId && isLoading)}
+          isLoading={readerLoading}
           // The id resolved to nothing. Guarded on `!pageLoading` so the
           // "no page for this one" line cannot flash over a request still in
           // flight, and on `!selectedPage` so it never shows over a page that
@@ -395,7 +401,12 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
         {/* Reading, searching and the one bulk model action stay in the bar;
             the rest is in More. The page's own model action and its freshness
             live in the reader's metadata row, under the title they act on. */}
-        <DocsHeader leading={treeToggle} menuGroups={menuGroups} menuBusy={isExporting}>
+        <DocsHeader
+          leading={treeToggle}
+          pageTitled={pageTitled}
+          menuGroups={menuGroups}
+          menuBusy={isExporting}
+        >
           {personaHasEffect && (
             <ReaderLevelControl
               persona={persona}

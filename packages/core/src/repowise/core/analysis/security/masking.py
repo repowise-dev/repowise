@@ -23,6 +23,9 @@ _RUST_CHAR_LITERAL = re.compile(r"'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-
 # backslash there is a character, not an escape.
 _NESTED_COMMENT_SUFFIXES = (".kt", ".kts", ".scala", ".sc", ".swift", ".rs", ".dart")
 _RAW_BACKTICK_SUFFIXES = (".go",)
+_MARKUP_SUFFIXES = (".xml", ".html", ".htm", ".cshtml", ".razor", ".vue", ".svelte", ".xaml", ".axaml")
+# Not a marker quoted in the script of a page (``const open = "<!--"``).
+_MARKUP_COMMENT = re.compile(r"""(?<!["'`])<!--.*?-->(?!["'`])""", re.S)
 
 
 def mask_dialect(file_path: str) -> dict[str, bool]:
@@ -32,6 +35,7 @@ def mask_dialect(file_path: str) -> dict[str, bool]:
         "nested_comments": lowered.endswith(_NESTED_COMMENT_SUFFIXES),
         "raw_backticks": lowered.endswith(_RAW_BACKTICK_SUFFIXES),
         "verbatim_strings": lowered.endswith(".cs"),
+        "markup_comments": lowered.endswith(_MARKUP_SUFFIXES),
         "lifetimes": lowered.endswith(".rs"),
     }
 
@@ -124,15 +128,18 @@ def mask_comments_and_strings(
     hash_comments: bool = True,
     verbatim_strings: bool = False,
     lifetimes: bool = False,
+    markup_comments: bool = False,
 ) -> str:
     """Blank common comments (and strings, unless *strings* is false), keeping offsets.
 
     Strings are still tracked when they are kept, so a ``#`` or ``//`` inside
     one does not open a comment. Newlines are never blanked. *nested_comments*,
-    *raw_backticks*, *verbatim_strings* and *lifetimes* come from
-    :func:`mask_dialect`; *hash_comments* false
+    *raw_backticks*, *verbatim_strings*, *lifetimes* and *markup_comments*
+    (``<!-- -->``) come from :func:`mask_dialect`; *hash_comments* false
     keeps a ``#`` line, which is code in C, Rust, C# or Swift (``#include``).
     """
+    if markup_comments:
+        source = _MARKUP_COMMENT.sub(lambda m: _NOT_NEWLINE.sub(" ", m.group()), source)
     out: list[str] = []
     copied = 0
 

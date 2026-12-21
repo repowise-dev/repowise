@@ -591,9 +591,8 @@ async def test_scoped_token_cannot_read_default_repo_omission_ref(located_ws):
     p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
     reset = auth.current_principal.set(p)
     try:
-        res = await get_symbol(f"repowise#{ref}")
-        assert res.get("content") != "secret backend payload"
-        assert "error" in res
+        with pytest.raises(LookupError, match="scope"):
+            await get_symbol(f"repowise#{ref}")
     finally:
         auth.current_principal.reset(reset)
 

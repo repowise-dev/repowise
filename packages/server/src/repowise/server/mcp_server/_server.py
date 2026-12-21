@@ -123,6 +123,10 @@ _EMBEDDER_REMEDIATION: dict[str, str] = {
         "runs from"
     ),
     "openrouter": "set OPENROUTER_API_KEY in the MCP server's environment (and `pip install openai`)",
+    "litellm": (
+        "set LITELLM_EMBEDDING_MODEL and the cloud's credentials (AWS_*, AZURE_API_*) in the "
+        f"MCP server's environment (and `pip install {install_spec('litellm')}`)"
+    ),
 }
 
 
@@ -816,6 +820,7 @@ class _RepowiseMCP(FastMCP):
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
         from repowise.server.mcp_server import _argument_shapes, _warmup
+        from repowise.server.mcp_server._enrichment import reload_if_changed
 
         _warmup.call_started()
         tool = self._tool_manager.get_tool(name)
@@ -825,6 +830,8 @@ class _RepowiseMCP(FastMCP):
             )
         else:
             _argument_shapes.clear()  # no earlier call's unknown keys on this one
+        # Before the access check, which reads the members the data names.
+        await reload_if_changed(_state._cross_repo_enricher, _state._registry)
         principal = self._request_principal()
         if principal is not None and _state._registry is not None:
             # Repo checks read ids synchronously; a shared store's are read

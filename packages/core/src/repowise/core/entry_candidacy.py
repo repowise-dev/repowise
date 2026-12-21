@@ -136,10 +136,23 @@ _ANY_MAIN_RE = re.compile(r"\bmain\s*\(")
 #: Cargo target directories besides ``src/bin`` (examples, benches, tests).
 _CARGO_AUX_DIRS: frozenset[str] = frozenset({"examples", "benches", "tests"})
 _GO_MAIN_RE = re.compile(r"^[ \t]*func\s+main\s*\(\s*\)", re.MULTILINE)
+# ``func main() {}``: a c-archive or c-shared library (a SQLite extension) must
+# declare one to build, and its code runs when the host calls an export.
+_GO_EMPTY_MAIN_RE = re.compile(
+    # A block comment cannot run past its own ``*/``, so a body that is not
+    # empty fails in one pass rather than after every split of its comments.
+    r"^[ \t]*func\s+main\s*\(\s*\)\s*\{(?:\s|//[^\n]*|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*\}",
+    re.MULTILINE,
+)
 _PYTHON_MAIN_GUARD_RE = re.compile(
     r"""^if\s+(?:__name__\s*==\s*['"]__main__['"]|['"]__main__['"]\s*==\s*__name__)\s*:""",
     re.MULTILINE,
 )
+
+
+def go_main_is_empty(text: str) -> bool:
+    """Whether a Go file's ``func main()`` has an empty body, so nothing starts there."""
+    return _GO_EMPTY_MAIN_RE.search(text) is not None
 
 
 def is_cargo_binary_path(path: str) -> bool:
@@ -165,7 +178,7 @@ def declared_program_start(
 ) -> bool | None:
     """Whether the source says this file starts a program.
 
-    ``True``: it does (a Go ``package main`` with ``func main()``, a Cargo
+    ``True``: it does (a Go ``package main`` with a non-empty ``func main()``, a Cargo
     binary root, a Python ``if __name__ == "__main__":`` guard, a Java
     ``main`` or Spring Boot start). ``False``: the language decides it from the
     source and this file does not, so a filename guess is contradicted (a
@@ -198,7 +211,7 @@ def declared_program_start(
         if package.group(1) != "main":
             return False
         if _GO_MAIN_RE.search(text):
-            return True
+            return not go_main_is_empty(text)
         return False if whole else None
     if language == "java":
         if declares_java_main(language, text) or boots_application(language, text):

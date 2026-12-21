@@ -41,6 +41,11 @@ _DEAD_CODE_EXEMPT_LANGUAGES: frozenset[str] = (
 # a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
 _UNJUDGED_INTERNAL_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
 
+# What a source-text pass still judges inside an exempt language, as
+# ``{language: (unit, confidence)}``: the pass reads its confidence from here
+# and the coverage statement names the unit, so no surface lists languages.
+_EXEMPT_LANGUAGE_UNITS: dict[str, tuple[str, float]] = {"cobol": ("paragraphs", 0.3)}
+
 # Extensions a JS tool's config file may take.
 _JS_TOOL_EXTS: tuple[str, ...] = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
 # A JS tool's config file: ``<tool>.config.<ext>`` and variants like
@@ -86,6 +91,8 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*schema*",
     "*seed*",
     *(f"*{suffix}" for suffix in DECLARATION_SUFFIXES),
+    # PEP 561 type stubs: type checkers load these by path, never imported at runtime.
+    "*.pyi",
     "*setup.py",
     "*setup.cfg",
     # JS tooling loads its config by file name: ``<tool>.config.<ext>`` (and
@@ -713,6 +720,76 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*/priv/*.exs",
 )
 
+# Type annotations a JVM framework finds the class by and instantiates. One
+# table for the export pass (prefix match, through ``_FRAMEWORK_DECORATORS``)
+# and the file pass (``jvm_reachability``, exact match).
+JVM_REGISTERING_TYPE_ANNOTATIONS: frozenset[str] = frozenset({
+    # Spring and Spring Boot
+    "Component", "Service", "Repository", "Controller", "RestController", "Configuration",
+    "ControllerAdvice", "RestControllerAdvice", "SpringBootApplication",
+    "SpringBootConfiguration", "EnableAutoConfiguration", "AutoConfiguration",
+    "ManagementContextConfiguration", "TestConfiguration", "TestComponent", "Configurable",
+    "Endpoint", "RestControllerEndpoint", "WebEndpoint", "ServletEndpoint",
+    "ControllerEndpoint", "EndpointWebExtension", "EndpointJmxExtension",
+    "JsonComponent", "JacksonComponent", "JsonMixin", "JacksonMixin",
+    "GrpcService", "GrpcAdvice", "RepositoryRestController", "RepositoryRestResource",
+    "BasePathAwareController", "FeignClient", "WebMvcTest", "DataJpaTest",
+    # Jakarta EE, CDI, JAX-RS, JAX-WS, WebSocket, JSF
+    "Entity", "MappedSuperclass", "Embeddable", "Converter", "StaticMetamodel",
+    "WebServlet", "WebFilter", "WebListener", "WebService", "WebServiceProvider", "Path",
+    "Provider", "ApplicationPath", "PreMatching", "ApplicationScoped", "RequestScoped",
+    "SessionScoped", "ConversationScoped", "ViewScoped", "Singleton", "Stateless",
+    "Stateful", "MessageDriven", "Dependent", "Interceptor", "Decorator",
+    "ServerEndpoint", "ClientEndpoint", "FacesConverter", "FacesValidator",
+    "FacesComponent", "FacesRenderer", "FacesBehavior", "FacesBehaviorRenderer",
+    "FlowScoped", "TransactionScoped", "ManagedBean",
+    # Quarkus, Micronaut
+    "QuarkusMain", "QuarkusTest", "QuarkusIntegrationTest", "NativeImageTest",
+    "RegisterForReflection", "OpenApiFilter", "ConfigMapping", "Startup", "Unremovable",
+    "MicronautApplication", "MicronautTest", "Factory", "Prototype", "EachBean",
+    "EachProperty", "ServerFilter", "ClientFilter",
+    # Plugin loaders: Google AutoService, Quartz jobs. Log4j's ``@Plugin`` and
+    # PF4J's ``@Extension`` stay out: the export pass matches by prefix, and
+    # those names start many unrelated annotations.
+    "AutoService", "DisallowConcurrentExecution",
+    "PersistJobDataAfterExecution",
+    # Dagger, Hilt, Metro, Anvil, Glide; MapStruct and MyBatis
+    "Module", "ContributesBinding", "ContributesTo", "ContributesIntoSet",
+    "ContributesIntoMap", "ContributesMultibinding", "BindingContainer", "GlideModule",
+    "Mapper",
+    # JMH runs these by reflection; ``Benchmark`` sits on the methods.
+    "State", "BenchmarkMode", "Benchmark",
+})
+
+# Type annotations matched by their whole name, on a class only
+# (``jvm_reachability.is_named_bean``). As a prefix each starts unrelated
+# annotations (``@NamedQuery``, ``@ModelAttribute``). A CDI ``@Named`` bean, or
+# one of the ``@Model`` stereotype, is held by the container and reached from
+# Faces pages by its name (``#{booking.next}``).
+JVM_WHOLE_NAME_REGISTERING_ANNOTATIONS: frozenset[str] = frozenset({"Named", "Model"})
+
+# Method annotations a JVM framework dispatches to. A class declaring such a
+# method is one the framework holds, so nothing names it in code.
+JVM_HANDLER_ANNOTATIONS: frozenset[str] = frozenset({
+    "EventListener", "TransactionalEventListener",
+    "ApplicationModuleListener", "Scheduled", "Schedule", "JmsListener", "KafkaListener",
+    "RabbitListener", "RabbitHandler", "SqsListener", "StreamListener", "PulsarListener",
+    "Incoming", "ConsumeEvent", "OnOpen", "OnMessage", "RequestMapping", "GetMapping",
+    "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "MessageMapping",
+    "SubscribeMapping", "QueryMapping", "MutationMapping", "SchemaMapping", "BatchMapping",
+    "ExceptionHandler", "ServerExceptionMapper", "ServerRequestFilter",
+    "ServerResponseFilter", "RouteFilter", "Route", "GET", "POST", "PUT", "DELETE", "PATCH",
+    "HEAD", "OPTIONS", "ReadOperation", "WriteOperation", "DeleteOperation", "XxlJob",
+    "JobWorker", "CommandHandler", "EventSourcingHandler", "QueryHandler", "ServiceActivator",
+})
+
+# A parameter annotation that makes the method an event observer (CDI ``@Observes``).
+JVM_OBSERVER_PARAMETER_RE = re.compile(r"@(?:[\w.]+\.)?Observes(?:Async)?\b")
+
+# Annotations whose bearing class registers the public types nested in it
+# (``JacksonComponentModule`` adds each nested serializer and deserializer).
+JVM_NESTED_TYPE_REGISTRARS: frozenset[str] = frozenset({"JsonComponent", "JacksonComponent"})
+
 # Decorator patterns that indicate framework usage (route handlers, fixtures, etc.)
 _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     "pytest.fixture",
@@ -765,55 +842,9 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     # Typer — same shape.
     "typer.command",
     "typer.callback",
-    # ---- JVM: Spring / Jakarta / Quarkus / Micronaut stereotypes ----
-    # Bare-name match against ``@Foo``; wired in by reflection.
-    "Component",
-    "Service",
-    "Repository",
-    "Controller",
-    "RestController",
-    "Configuration",
-    "ControllerAdvice",
-    "RestControllerAdvice",
-    "Mapper",  # MapStruct + MyBatis
-    "SpringBootApplication",
-    "SpringBootConfiguration",
-    "EnableAutoConfiguration",
-    "Configurable",
-    "Endpoint",
-    "RestControllerEndpoint",
-    "WebMvcTest",
-    "DataJpaTest",
-    "Entity",
-    "MappedSuperclass",
-    "Embeddable",
-    "Converter",  # JPA AttributeConverter
-    "QuarkusMain",
-    "QuarkusTest",
-    "QuarkusIntegrationTest",
-    "NativeImageTest",
-    "MicronautApplication",
-    "MicronautTest",
-    "Path",  # JAX-RS
-    "Provider",
-    "WebServlet",
-    "WebFilter",
-    "WebListener",
-    "WebService",  # JAX-WS
-    "WebServiceProvider",
-    "ApplicationScoped",
-    "RequestScoped",
-    "SessionScoped",
-    "Singleton",
-    "Stateless",
-    "Stateful",
-    "Dependent",
-    "Factory",
+    # ---- JVM: types a framework instantiates (see the table above) ----
+    *sorted(JVM_REGISTERING_TYPE_ANNOTATIONS),
     "Bean",
-    # JMH: the harness instantiates @State classes and runs @Benchmark
-    # methods (and every @BenchmarkMode class) by reflection.
-    "Benchmark",
-    "State",
     # ---- JVM: lifecycle / event / scheduling / messaging callbacks --
     "PostConstruct",
     "PreDestroy",
@@ -838,22 +869,12 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     "Modified",
     "PactTestFor",
     "Pact",
-    # Dagger / Hilt: the generated component loads modules and calls their
-    # provider methods (prefix match covers ``BindsInstance``).
-    "Module",
     "Provides",
     "Binds",
     # Metro / Anvil: the generated graph constructs a contributed binding and
     # loads a contributed binding container, so nothing names either.
-    "ContributesBinding",
-    "ContributesTo",
-    "ContributesIntoSet",
-    "ContributesIntoMap",
-    "ContributesMultibinding",
-    "BindingContainer",
     # Glide: its annotation processor generates ``GeneratedAppGlideModule``,
     # which instantiates the annotated class. Nothing in source names it.
-    "GlideModule",
     # Compose previews, rendered by the IDE (prefix match covers
     # ``PreviewLightDark``, ``PreviewScreenSizes`` and the other presets).
     "Preview",
@@ -879,7 +900,6 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     "JsonProperty",
     "Mojo",  # Maven plugin entry
     "Goal",
-    "RegisterForReflection",
     # ---- JVM: routing / HTTP-verb annotations -----------------------
     # Route handlers, invoked by the framework dispatcher.
     "RequestMapping",
@@ -979,8 +999,9 @@ _CONTAINER_USE_LANGUAGES: frozenset[str] = frozenset({"csharp", "vbnet"})
 _RUN_NOT_IMPORTED_LANGUAGES: frozenset[str] = frozenset({"dockerfile", "makefile", "shell"})
 
 # Files that run, build or ship what they name by path: CI workflows, build
-# files (``code_origin.is_build_file``), task files, package manifests and
-# shell scripts. A file named there is executed or packaged, which is a use,
+# files (``code_origin.is_build_file``), task files, package manifests, shell
+# scripts and server-rendered views. A file named there is executed, packaged
+# or served (a Razor view's ``<script src="~/js/site.js">``), which is a use,
 # not a mention.
 _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
     {
@@ -991,12 +1012,24 @@ _RUNNER_FILE_NAMES: frozenset[str] = frozenset(
         "pyproject.toml",
         "setup.cfg",
         "package.json",
+        "bundleconfig.json",  # ASP.NET's bundler: the scripts each bundle is built from
         ".gitlab-ci.yml",
         ".pre-commit-config.yaml",
     }
 )
 _RUNNER_DIRS: tuple[str, ...] = (".github/workflows/", ".circleci/", ".buildkite/")
-_RUNNER_SUFFIXES: tuple[str, ...] = (".sh", ".bash", ".ps1", ".bat", ".cmd", ".dockerfile")
+#: Razor views, and the comments in one: what they hold is not rendered.
+VIEW_SUFFIXES: tuple[str, ...] = (".cshtml", ".razor")
+VIEW_COMMENT = re.compile(rb"@\*(?:.*?\*@|.*)|<!--(?:.*?-->|.*)", re.DOTALL)
+_RUNNER_SUFFIXES: tuple[str, ...] = (
+    ".sh",
+    ".bash",
+    ".ps1",
+    ".bat",
+    ".cmd",
+    ".dockerfile",
+    *VIEW_SUFFIXES,
+)
 # Tool configs that load files they name under a load key (below): the JS
 # tool configs above and the changesets config.
 _TOOL_CONFIG_PATHS: tuple[str, ...] = ("/.changeset/config.json",)
@@ -1032,6 +1065,8 @@ def is_runner_file(path: str) -> bool:
         or name.endswith(_RUNNER_SUFFIXES)
         or any(f"/{d}" in f"/{path}" for d in _RUNNER_DIRS)
     )
+
+
 # Languages whose imports name a namespace, never a file, so a file no edge
 # reaches is not evidence that nothing uses it: a same-namespace ``new T()``
 # needs no ``using``, and one ``using`` stands for every file of the namespace.

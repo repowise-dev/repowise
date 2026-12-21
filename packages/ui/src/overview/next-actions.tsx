@@ -109,10 +109,12 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   titleCount: (count, setup) =>
     `Do next · ${formatNumber(count)}${setup ? ` · ${plural(setup, "setup step")}` : ""}`,
   timeFrame: "Time frame",
-  week: "This week",
-  weekHint: "What the last 7 days of commits changed",
-  quarter: "This quarter",
-  quarterHint: "What the last 90 days say is worth planning",
+  // Not "This week": the window ends at the last indexed commit, which on a
+  // quiet repository is weeks back. The summary under the title names its day.
+  week: "Week",
+  weekHint: "What the 7 days of commits up to the last indexed commit changed",
+  quarter: "Quarter",
+  quarterHint: "What the 90 days up to the last indexed commit say is worth planning",
   tier: (tier) => ACTION_TIER_LABELS[tier] ?? tier,
   allAnswered: "You have answered everything listed here. Answers are kept until the facts change.",
   showFewer: "Show fewer",
@@ -218,7 +220,7 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
     const tail =
       horizon === "week"
         ? `${other === 1 ? "is" : "are"} worth planning this quarter`
-        : "came up this week";
+        : `came up ${until ? `in the week to ${until}` : "this week"}`;
     return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.${setup}`;
   }
   const now = data.horizons[horizon].by_tier.act_now ?? 0;
