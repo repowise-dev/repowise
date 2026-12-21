@@ -288,6 +288,9 @@ class BriefingWindow(BaseModel):
 
 class BriefingChange(BaseModel):
     id: str
+    #: The change as its forge names it: ``#12``, ``!12`` (GitLab), ``PR 12``
+    #: (Azure DevOps), ``CL 12``, or a short sha; null for a row stored before refs.
+    ref: str | None = None
     title: str
     #: The change's summary headline, when a model wrote one.
     headline: str | None = None
@@ -320,6 +323,8 @@ class BriefingShape(BaseModel):
     files_added: list[dict[str, Any]]
     dependencies: list[dict[str, Any]]
     links: list[dict[str, Any]]
+    #: Every dependency change in the window; ``dependencies`` lists the first 20.
+    dependencies_total: int = 0
     #: Every new link in the window; ``links`` lists the first 20.
     links_total: int = 0
 
@@ -341,6 +346,14 @@ class BriefingCoverage(BaseModel):
     #: Changes whose structure could not be read; their facts are unknown.
     structure_failed: int = 0
     summaries: int
+    #: Production changes: the ones an interface check is for.
+    api_eligible: int = 0
+    #: Production changes whose interface comparison ran.
+    api_checked: int = 0
+    #: Checked changes with a file parsed on one side only, so not compared.
+    api_partial: int = 0
+    #: Every production change was checked, nothing pending or failed.
+    complete: bool = False
 
 
 class ChangeBriefingResponse(BaseModel):
@@ -350,10 +363,15 @@ class ChangeBriefingResponse(BaseModel):
     window: BriefingWindow
     depth: Literal["plain", "technical"]
     themes: list[BriefingTheme]
-    #: Public API the window removed or changed in a way not known to be safe.
+    #: Public API the window removed or changed in a way not known to be safe,
+    #: measured rows first. Each row adds ``ref`` (its change's forge ref),
+    #: ``qualified`` (``Class.method``) and ``certainty`` (``measured`` |
+    #: ``uncertain``: an effect on callers the comparison could not settle).
     might_break: list[dict[str, Any]]
     #: Every breaking row in the window; ``might_break`` lists the first 20.
     might_break_total: int = 0
+    #: The rows whose certainty is ``measured``.
+    might_break_measured: int = 0
     shape: BriefingShape
     #: Changes outside the themes.
     other_changes: int
@@ -362,8 +380,15 @@ class ChangeBriefingResponse(BaseModel):
     #: ``{component: directory}`` for every component of the repository, touched or not.
     roots: dict[str, str] = {}
     coverage: BriefingCoverage
-    #: Markdown, written by the repository's model; null until written or without one.
+    #: Markdown, written by the repository's model; null until written or without
+    #: one. Cites changes as ``[pr-12]``; ``refs`` names each as its forge does.
+    #: Its "Might break for you" agrees with the measured rows (or is written
+    #: from them) and ends with how many changes were checked.
     prose: str | None = None
+    #: ``{change_id: forge ref}`` for every change the prose cites or the themes
+    #: and might_break rows name.
+    refs: dict[str, str] = {}
     #: ``ready`` | ``writing`` | ``off`` (no model, offline or switched off) |
-    #: ``failed`` | ``none`` (no changes in the window).
+    #: ``failed`` (the call failed or its reply was rejected; tried again after
+    #: a wait, ``writing`` only once it is) | ``none`` (no changes in the window).
     prose_status: str

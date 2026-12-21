@@ -197,7 +197,9 @@ def _print_checklist(evidence: dict) -> None:
 
 
 _STRUCTURE_ROWS = {
-    "file": lambda r: f"file {r['status']}: {r['path']}" + (f" (from {r['from']})" if r.get("from") else ""),
+    "file": lambda r: (
+        f"file {r['status']}: {r['path']}" + (f" (from {r['from']})" if r.get("from") else "")
+    ),
     "dependency": lambda r: (
         f"dependency {r['change']}: {r['name']}{' (dev)' if r.get('dev') else ''}"
         f" [{r['ecosystem']}, {r['manifest']}]"
@@ -487,15 +489,20 @@ def _theme_lines(themes: list[dict], plain: bool) -> list[str]:
         for c in t["changes"]:
             # Plain reads the summary's headline where there is one.
             text = (c["headline"] or c["title"]) if plain else c["title"]
-            lines.append(f"     {c['id'][:19]}  {text}")
+            lines.append(f"     {(c.get('ref') or c['id'])[:19]}  {text}")
     return lines
 
 
 def _break_lines(rows: list[dict]) -> list[str]:
     lines = ["Might break for you:"]
     for r in rows:
-        what = "removed" if r.get("change") == "removed" else "changed"
-        lines.append(f"     {r['change_id'][:19]}  {r.get('symbol')} in {r.get('path')} {what}")
+        if r.get("change") == "removed":
+            what = "removed"
+        else:
+            what = "changed" if r.get("certainty") != "uncertain" else "changed, effect unknown"
+        name = r.get("qualified") or r.get("symbol")
+        ref = r.get("ref") or r["change_id"]
+        lines.append(f"     {ref[:19]}  {name} in {r.get('path')} {what}")
     return lines if rows else [*lines, "     Nothing measured changes a public interface."]
 
 
@@ -516,9 +523,13 @@ def brief_lines(out: dict) -> list[str]:
     deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
     lines.append(
         f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
-        f" renamed; dependencies {deps}; {shape['links_total']} new link(s) between components."
+        f" renamed; dependencies {deps}; {shape['links_total']} current connection(s) from added files to other components."
     )
     lines += _break_lines(out["might_break"])
+    if "api_eligible" in (out.get("coverage") or {}):
+        from repowise.core.changes.briefing import coverage_line
+
+        lines.append(f"     {coverage_line(out['coverage'])}")
     if out["other_changes"]:
         lines.append(f"{out['other_changes']} other change(s).")
     return lines + _coverage_lines(out.get("coverage") or {})
@@ -536,7 +547,7 @@ def _coverage_lines(coverage: dict) -> list[str]:
             f"The structure of {pending} larger change(s) is not read yet, "
             "so these counts may grow."
         )
-    if failed := coverage.get("structure_failed"):
+    if (failed := coverage.get("structure_failed")) and "api_eligible" not in coverage:
         lines.append(
             f"The structure of {failed} change(s) could not be read, so its facts are unknown."
         )
@@ -589,7 +600,9 @@ def changes_brief(
     from rich.markup import escape
 
     if out["prose"]:  # the model's write-up covers the same ground
-        console.print(Markdown(out["prose"]))
+        from repowise.core.changes.briefing import show_refs
+
+        console.print(Markdown(show_refs(out["prose"], out.get("refs") or {})))
         return
     for line in brief_lines(out):
         console.print(escape(line))
