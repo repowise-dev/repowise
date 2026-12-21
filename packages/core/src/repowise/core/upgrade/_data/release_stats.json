@@ -182,21 +182,21 @@
   "0.65.0": {
     "since": "0.64.1",
     "days": 10,
-    "prs": 248,
-    "contributors": 54,
-    "first_time_contributors": 28,
-    "files_changed": 1260,
-    "lines_added": 89897,
-    "lines_removed": 6421,
+    "prs": 282,
+    "contributors": 63,
+    "first_time_contributors": 34,
+    "files_changed": 1365,
+    "lines_added": 97849,
+    "lines_removed": 7044,
     "types": {
-      "fixes": 172,
-      "features": 57,
+      "fixes": 201,
+      "features": 62,
       "perf": 2,
       "refactors": 4,
       "docs": 4
     },
-    "test_files_touched": 431,
-    "test_files_new": 93,
-    "issues_closed": 85
+    "test_files_touched": 482,
+    "test_files_new": 105,
+    "issues_closed": 108
   }
 }
