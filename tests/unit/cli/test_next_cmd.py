@@ -555,15 +555,9 @@ def test_status_offers_the_agent_pass_once(tmp_path: Path) -> None:
     ("calls", "scope", "title", "command"),
     [
         (0, None, "Connect your coding agent", "$ repowise agents add"),
-        (
-            2,
-            {"content_provenance": "template"},
-            "Write the docs with a model",
-            "$ repowise generate --dry-run",
-        ),
         (2, {"content_provenance": "none"}, "Build the documentation", "$ repowise update --full"),
     ],
-    ids=["no-agent-call", "built-from-code", "index-only"],
+    ids=["no-agent-call", "index-only"],
 )
 def test_the_onboarding_step_leads_by_name(
     canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls, scope, title, command
@@ -579,10 +573,10 @@ def test_the_onboarding_step_leads_by_name(
     assert out.index(command) < out.index("1 thing worth doing")
 
 
-def test_the_docs_step_that_leads_is_not_listed_again(
+def test_a_keyless_index_is_not_asked_to_write_the_docs_first(
     canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Pricing the docs leads; the docs row it stands for is not listed a second time."""
+    """Pages built from code are a finished setup: the model offer is a listed row, not a lead."""
     import repowise.core.index_scope as index_scope
 
     monkeypatch.setattr(
@@ -595,17 +589,15 @@ def test_the_docs_step_that_leads_is_not_listed_again(
         rule="docs_model_ready",
         command="repowise generate --provider claude_cli",
     )
-    rows = [docs, _action(1, "improve_signal", "Add a test coverage report")]
-    rows += [_action(i, "plan", f"Task number {i}") for i in range(2, 9)]
-    canned(_view(rows, rows))
+    docs["rung"] = 7
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`"), docs]
+    canned(_view(work, work, setup={"agent_calls": 2, "completed": False}))
 
-    out = _run(str(tmp_path)).output
-    assert out.startswith("Finish setup first\n  - Write the docs with a model\n")
-    assert out.count("Write the docs with a model") == 1
-    assert "$ repowise generate --dry-run" in out
-    assert "--provider claude_cli" not in out
-    # The header counts the docs row, so the footer counts the step that stands for it.
-    assert "Showing 6 of 9. --all shows up to 20." in out
+    out = _run(str(tmp_path), "--all").output
+    assert not out.startswith("Finish setup first")
+    assert "repowise generate --dry-run" not in out
+    # A tuning row alone never offers the setup pass.
+    assert "repowise next --prompt setup" not in out
 
 
 def test_nothing_leads_once_setup_is_done(canned, tmp_path: Path) -> None:
