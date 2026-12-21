@@ -402,9 +402,12 @@ def _type_argument_count(line: str, at: int) -> int:
 
 
 def _scope_segments(symbol: Symbol) -> tuple[str, ...]:
-    """The scope segments a type or namespace block opens: ``Box`1``; ``A``, ``B`` for ``A.B``."""
+    """The scope segments a type or namespace block opens: ``Box`1``, or ``ns:A``, ``ns:B``.
+
+    A namespace segment is marked, so it never reads as a type of that name.
+    """
     if symbol.kind == "module":
-        return tuple(symbol.name.split("."))
+        return tuple(f"ns:{part}" for part in symbol.name.split("."))
     arity = symbol.type_parameter_count or 0
     return (f"{symbol.name}`{arity}" if arity else symbol.name,)
 
@@ -2027,14 +2030,15 @@ class LanguageStrategiesMixin:
         candidates = by_name.get(call.target_name)
         if not candidates:
             return "flat", None
-        arity = self._csharp_written_arity(file_path, call)
+        arity = self._constructed_arity(file_path, call)
         named = [
             (t, outer)
             for t, outer, _ in candidates
             if arity is None or (t.type_parameter_count or 0) == arity
         ]
         if not named:
-            return "flat", None
+            # The file declares the name, but none with the arity written here.
+            return "elsewhere", None
         around = [e for e in scopes if e[0].start_line <= call.line <= e[0].end_line]
         verdict, found = _scope_lookup(named, around)
         if found is None:
@@ -2132,7 +2136,9 @@ class LanguageStrategiesMixin:
     def _constructed_arity(self, file_path: str, call: CallSite) -> int | None:
         """How many type arguments *call*'s line writes after ``new Name``, None for no ``new``.
 
-        A site records neither ``new`` nor its type arguments, and a bare
+        Counted at the site's own name where its bytes are read, so a second
+        ``new`` on the line has its own count. A site records neither ``new``
+        nor its type arguments, and a bare
         ``Foo()`` may be a local function or a ``using static`` method no
         tier indexed.
         """
@@ -2141,7 +2147,8 @@ class LanguageStrategiesMixin:
         match = re.search(rf"\bnew\s+{re.escape(call.target_name)}\b\s*", line)
         if match is None:
             return None
-        return _type_argument_count(line, match.end())
+        written = self._csharp_written_arity(file_path, call)
+        return _type_argument_count(line, match.end()) if written is None else written
 
     def _csharp_type_in_scope(
         self, file_path: str, name: str, arity: int

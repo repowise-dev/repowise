@@ -244,6 +244,12 @@ SCOPE_CASES = {
         "class C {\n    void M() { var x = new X(1); }\n}\n",
         {"N.cs::X::X#1"},
     ),
+    # A namespace named like the base class holds no inherited types.
+    "a_namespace_named_like_a_base_class": (
+        "namespace Order {\n    class Line {}\n}\nclass Other {\n    class Line {}\n}\n"
+        "class Order {}\nclass C : Order\n{\n    void M() { var l = new Line(); }\n}\n",
+        set(),
+    ),
 }
 
 
@@ -252,3 +258,17 @@ def test_the_scope_a_construction_names(tmp_path: Path, case: str) -> None:
     source, expected = SCOPE_CASES[case]
     edges = _edges(tmp_path, source)
     assert {callee for caller, callee in edges if caller.endswith("::M")} == expected
+
+
+def test_a_type_with_other_type_arguments_is_not_taken(tmp_path: Path) -> None:
+    # This file declares only ``Box<T>``: ``new Box()`` means the namespace's ``Box``.
+    (tmp_path / "B.cs").write_text("namespace A;\npublic class Box { }\n", encoding="utf-8")
+    source = (
+        "namespace A;\nclass O\n{\n    class Box<T> { }\n"
+        "    void M() { var b = new Box(); var c = new Box<int>(); }\n}\n"
+    )
+    edges = _edges(tmp_path, source)
+    assert {callee for caller, callee in edges if caller == "N.cs::O::M"} == {
+        "B.cs::Box",
+        "N.cs::O::Box",
+    }
