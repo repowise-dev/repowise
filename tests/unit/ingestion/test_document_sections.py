@@ -750,3 +750,67 @@ async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypa
     assert step.when(ctx)
     await step.run(ctx)
     assert seen == [(store, [page])]
+
+
+def test_is_low_value_document_matches_name_only():
+    from repowise.core.code_origin import is_low_value_document
+
+    for path in (
+        "CODE_OF_CONDUCT.md",
+        "docs/CODE_OF_CONDUCT.en.md",
+        "CHANGES.md",
+        "CHANGELOG",
+        "docs/history.txt",
+        "NEWS.rst",
+        "docs/News.md",
+    ):
+        assert is_low_value_document(path), path
+    for path in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "docs/guide.md", "changelogged.md"):
+        assert not is_low_value_document(path), path
+
+
+async def test_sync_skips_conduct_and_changelog_but_sections_neighbours(tmp_path):
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sf = create_session_factory(engine)
+    fts = FullTextSearch(engine)
+    await fts.ensure_index()
+
+    async with get_session(sf) as session:
+        session.add(Repository(id="repo-1", name="test-repo", local_path=str(tmp_path)))
+        await session.commit()
+
+    def write(rel: str, text: str) -> None:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    write("CODE_OF_CONDUCT.md", "# Code of Conduct\n\nBe kind.\n\n## Enforcement\n\nEnforcement rules.\n")
+    write("docs/CHANGELOG.md", "# Changelog\n\n## 1.0\n\nRelease notes.\n")
+    write("docs/routing.md", "# Routing\n\nHow routing works.\n\n## Rules\n\nRouting rules apply to all requests.\n")
+
+    class FakeFileInfo:
+        def __init__(self, path):
+            self.path = path
+            self.extractor_name = None
+            self.extractor_version = None
+
+    class FakeParsedFile:
+        def __init__(self, path):
+            self.file_info = FakeFileInfo(path)
+            self.symbols = ()
+
+    rels = ["CODE_OF_CONDUCT.md", "docs/CHANGELOG.md", "docs/routing.md"]
+    parsed_files = {rel: FakeParsedFile(rel) for rel in rels}
+    source_map = {rel: (tmp_path / rel).read_bytes() for rel in rels}
+
+    async with get_session(sf) as session:
+        new_pages, obsolete_ids = await sync_document_sections_sql(
+            session, "repo-1", tmp_path, parsed_files, source_map
+        )
+        await session.commit()
+
+    assert obsolete_ids == []
+    assert new_pages and all(p.target_path == "docs/routing.md" for p in new_pages)
+    await engine.dispose()
