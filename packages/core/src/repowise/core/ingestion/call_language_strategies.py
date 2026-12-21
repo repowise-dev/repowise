@@ -25,7 +25,7 @@ from .languages.csharp_same_namespace import _BCL_COMMON_TYPES, _USING_ALIAS_RE,
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
-from .models import CallSite, HeritageRelation, ParsedFile, Symbol
+from .models import CallSite, HeritageRelation, NamedBinding, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .resolvers.dotnet.namespace_map import (
     declared_namespaces,
@@ -2358,6 +2358,38 @@ class LanguageStrategiesMixin:
         if receiver in self._receivers_in_scope(file_path, caller):
             return False
         return not self._call_in_lambda(file_path, call, caller)
+
+    def _imported_extension_by_receiver(
+        self, file_path: str, call: CallSite, binding: NamedBinding, published: str
+    ) -> str | None:
+        """The declaration of an imported Kotlin name this bare call has a receiver for.
+
+        ``import okio.internal.commonIndexOf`` resolves to every file of the
+        package that declares it. Each receiver's first declaration is a
+        candidate (an ``expect`` and its ``actual`` share one) and the implicit
+        ``this`` picks: None when more than one fits or none does.
+        """
+        if call.receiver_name or self._language_of(file_path) != "kotlin":
+            return published
+        by_receiver = self._declarations_by_receiver(binding, call.target_name)
+        if len(by_receiver) < 2:
+            return published
+        fits = [
+            sym_id
+            for sym_id in by_receiver.values()
+            if not self._lacks_extension_receiver(file_path, call, sym_id)
+        ]
+        return fits[0] if len(fits) == 1 else None
+
+    def _declarations_by_receiver(self, binding: NamedBinding, name: str) -> dict[str | None, str]:
+        """Each receiver's first declaration of *name* among the files *binding* resolved to."""
+        by_receiver: dict[str | None, str] = {}
+        for path in binding.candidate_files:
+            sym_id = self._imported_symbol(replace(binding, source_file=path), name)
+            if sym_id is None or (symbol := self._symbols_by_id.get(sym_id)) is None:
+                continue
+            by_receiver.setdefault(self._kotlin_receiver(symbol), sym_id)
+        return by_receiver
 
     def _extension_receiver(self, callee_id: str) -> str | None:
         """The repo class a Kotlin extension needs as ``this``.
