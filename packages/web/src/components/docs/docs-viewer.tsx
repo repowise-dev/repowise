@@ -15,6 +15,7 @@ import { Badge } from "@repowise-dev/ui/ui/badge";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { VersionHistoryWrapper } from "@/components/wiki/version-history";
 import { SecurityPanelWrapper } from "@/components/wiki/security-panel";
+import { fileBrowserPath } from "@/components/files/file-browser-path";
 import { useGraphMetrics, useCallersCallees } from "@/lib/hooks/use-graph";
 import type { ReaderPersona } from "@repowise-dev/ui/docs/reader-persona";
 import type { DocPage, DocPageSummary } from "@repowise-dev/types/docs";
@@ -353,7 +354,7 @@ export function DocsViewer({
   // loaded list (which itself opens the unified reader via redirect).
   const onNavigatePageId = useCallback(
     (pageId: string) => {
-      window.location.href = `/repos/${repoId}/wiki/${encodeURIComponent(pageId)}`;
+      window.location.href = fileBrowserPath(`/repos/${repoId}/wiki/${encodeURIComponent(pageId)}`);
     },
     [repoId],
   );
