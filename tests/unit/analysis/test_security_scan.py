@@ -2431,6 +2431,16 @@ class TestTaggedTemplateSql:
             "await tx.sql`UPDATE t SET a = ${a}`;\n",
             "await tx?.sql `UPDATE t SET a = ${a}`;\n",
             "const r = await prisma.$queryRaw`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A call or element-access result as the tag.
+            "await this.getSql(tx)`UPDATE t SET a = ${a} WHERE id = ${id}`;\n",
+            "const rows = await getSql(tx) `SELECT * FROM t WHERE id = ${id}`;\n",
+            "const rows = await this.pool(tx).sql<Row[]>`SELECT * FROM t WHERE id = ${id}`;\n",
+            'await tags["sql"]`SELECT * FROM t WHERE id = ${id}`;\n',
+            "await this.sql!`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await this.getSql(tx)!.sql`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await db.sql<Map<string, number>>`SELECT * FROM t WHERE id = ${id}`;\n",
+            # The tag's last line, when the call is split across lines.
+            ")`UPDATE t SET a = ${a}`;\n",
         ],
     )
     def test_a_tagged_template_is_not_reported(self, source: str) -> None:
@@ -2446,6 +2456,18 @@ class TestTaggedTemplateSql:
             "prisma.$queryRawUnsafe(`SELECT * FROM t WHERE a = ${a}`);\n",
             # A tagged query earlier on the line does not cover an untagged one.
             "f(sql`SELECT 1 FROM t WHERE a = ${a}`, db.query(`SELECT * FROM t WHERE b = ${b}`));\n",
+            # A call or element result next to the template, not its tag.
+            "db.query(getSql(tx), `SELECT * FROM t WHERE id = ${id}`);\n",
+            "const q = parts[0] + `SELECT * FROM t WHERE id = ${id}`;\n",
+            "  return !`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A ``)`` closing a condition, not a call.
+            "if (ready) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            "for (const a of f(b)) `UPDATE t SET a = ${a}`;\n",
+            "for await (const id of ids) `SELECT * FROM t WHERE id = ${id}`;\n",
+            'if (s.endsWith(")")) `SELECT * FROM t WHERE id = ${id}`.split(";").forEach(run);\n',
+            "if (s.includes('(')) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            # A ``return`` far enough back that the read window cuts the word.
+            "  return" + " " * 300 + "`UPDATE t SET a = ${a}`;\n",
         ],
     )
     def test_an_untagged_template_is_still_reported(self, source: str) -> None:
