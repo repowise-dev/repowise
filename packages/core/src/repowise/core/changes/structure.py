@@ -925,45 +925,46 @@ class _Walk:
         """When the main line last gained *row*'s symbol at *path*, and since
         when it was checked to lack it before; ``None`` when not known."""
         name, local = row["symbol"], _local(row["symbol_id"])
-        if not _PLAIN_NAME.fullmatch(name):
-            return None
-        # Every version where a line naming it was added or removed: a
-        # declaration cannot come or go without one, so between them the
-        # symbol's presence holds.
-        named = self._versions(path, self.base_sha, f"-G{name.replace('$', '[$]')}")
-        if not named:
-            return None
-        self._fetch(path, [sha for sha, _ in named])
-        gained = None
-        for i, (sha, at) in enumerate(named):  # newest first
-            pf = self._parsed(sha, path)
-            if pf is False or (pf is not None and pf.parse_errors):
-                return None
-            if pf is None or local not in {_local(s.id) for s in pf.symbols or ()}:
-                if i == 0:
-                    return None  # the base declares it: this history missed a step
-                break
-            gained = (sha, at)
-        else:
-            if len(named) > MAX_HISTORY_VERSIONS:
-                return None  # declared in every version read: the gain is older
+        gained = self._last_gain(path, name, local) if _PLAIN_NAME.fullmatch(name) else None
         if gained is None:
             return None
-        parents = _git_lines(self.root, ["rev-list", "--parents", "-n", "1", gained[0]])
+        sha, at = gained
+        parents = _git_lines(self.root, ["rev-list", "--parents", "-n", "1", sha])
         if parents is None:
             return None
         parent = (parents[0].split()[1:2] or [None])[0]
         if parent is None:
             # The first commit: nothing came before it, unless the clone is
             # shallow and this is only where its history was cut.
-            return None if self.shallow else {"commit": gained[0], "gained": gained[1], "since": 0}
+            return None if self.shallow else {"commit": sha, "gained": at, "since": 0}
         since = self._lacked_since(path, parent, name, local)
-        if since is None or not self._made_there(parent, gained[0], name):
+        if since is None or not self._made_there(parent, sha, name):
             # Read, but the symbol may have been reachable before the gain:
             # known to be absent from no time at all, which says "the reader
             # may have had it" (and overrules a birth read any other way).
-            since = gained[1]
-        return {"commit": gained[0], "gained": gained[1], "since": since}
+            since = at
+        return {"commit": sha, "gained": at, "since": since}
+
+    def _last_gain(self, path: str, name: str, local: str) -> tuple[str, int] | None:
+        """The newest version of the run that declares the symbol up to the
+        base, read over every version where a line naming it was added or
+        removed: a declaration cannot come or go without one, so between
+        them its presence holds. ``None`` when that cannot be read cleanly."""
+        named = self._versions(path, self.base_sha, f"-G{name.replace('$', '[$]')}")
+        if not named:
+            return None
+        self._fetch(path, [sha for sha, _ in named])
+        gained = None
+        for sha, at in named:  # newest first
+            here = _declares(self._parsed(sha, path), local)
+            if here is None:
+                return None  # a version that did not parse cleanly says nothing
+            if not here:
+                # The base declares it: a newest version without it missed a step.
+                return gained
+            gained = (sha, at)
+        # Declared in every version read: the gain is older, unless that was all.
+        return gained if len(named) <= MAX_HISTORY_VERSIONS else None
 
     def _versions(self, path: str, tip: str, *pick: str) -> list[tuple[str, int]] | None:
         args = [*_MAIN_LINE, "--format=%H %ct", f"-n{MAX_HISTORY_VERSIONS + 1}", *pick, tip]
@@ -1019,19 +1020,36 @@ class _Walk:
         return since
 
 
+def _declares(pf: Any, local: str) -> bool | None:
+    """Whether a version of the file (``None``: not there) declares the
+    symbol; ``None`` when it did not parse cleanly."""
+    if pf is None:
+        return False
+    if pf is False or pf.parse_errors:
+        return None
+    return local in {_local(s.id) for s in pf.symbols or ()}
+
+
 def _lacks(pf: Any, name: str, local: str, cls: str | None) -> bool:
     """Whether a version of the file (``None``: not there) cleanly lacks the
     symbol and any other way to reach it: no wildcard import, no import,
     export or export alias of the name, and for a member, no bases on its
     class and no import of the class."""
-    if pf is None:
-        return True
-    if pf is False or pf.parse_errors or local in {_local(s.id) for s in pf.symbols or ()}:
+    if _declares(pf, local) is not False:
         return False
+    return pf is None or not _reachable(pf, name, cls)
+
+
+def _reachable(pf: Any, name: str, cls: str | None) -> bool:
+    """Whether a version that does not declare the symbol could still reach
+    it: a wildcard import, an import of the name (or its class), an export or
+    export alias of a top-level name, or bases on a member's class."""
     bound = {b.local_name for imp in pf.imports or () for b in imp.bindings or ()}
-    if "*" in bound or (cls or name) in bound or (cls is None and _still_bound(pf, name)):
-        return False
-    return cls is None or not any(h.child_name == cls for h in pf.heritage or ())
+    if "*" in bound or (cls or name) in bound:
+        return True
+    if cls is None:
+        return _still_bound(pf, name)
+    return any(h.child_name == cls for h in pf.heritage or ())
 
 
 __all__ = [
