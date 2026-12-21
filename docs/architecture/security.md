@@ -125,7 +125,7 @@ summarises.
   is usually a fake shaped like a real key, so it is listed without failing a
   gate at the default `high`. The origin alone decides, so a key in a root
   README or a bare `fixtures/` folder keeps its severity, as it does in every
-  other origin.
+  other origin. A Stripe test-mode key is `low` wherever it sits (see below).
 - **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in
   vendored and generated code. A keyword secret is also `low` in data code and
   in a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not
@@ -141,8 +141,16 @@ summarises.
 - **Values that may be a name.** A keyword secret made of words is `low` when the
   words repeat its own name or name a credential
   (`API_TOKEN = "productionAccessKey"`), or when its name says it holds an
-  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`). So is a vendor's public
-  client key (`phc_`, `pk_live_`, `pk.eyJ`).
+  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`).
+- **Public client keys and test-mode keys.** A keyword secret or a
+  `public_env_secret` whose value is a key a vendor issues for client code is
+  `low`: a PostHog project key (`phc_`), a publishable Stripe key (`pk_live_`,
+  `pk_test_`), a Mapbox public token (`pk.eyJ`), a Supabase anon key (a JWT
+  Supabase issued whose `role` claim is `anon`) and a reCAPTCHA site key (`6L`
+  plus 38 characters) assigned to a name that says `captcha` and has no
+  `secret`, `priv` or `server` in it, since the secret key has the same shape. A Stripe test-mode key
+  (`sk_test_`, `rk_test_`) is `low` too: it opens test data only. A Chrome extension manifest's `"key"`
+  is the extension's public key and never fires.
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a
   keystore committed to the repository (on disk and not gitignored).
 - **Client-side Google API keys.** A `google_api_key` is `low` in a Firebase

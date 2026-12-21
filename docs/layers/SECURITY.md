@@ -49,7 +49,8 @@ such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
 heuristic secret kinds and every code kind. A provider key format
 (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
 in a test, docs page or sample (by code origin alone) is `med`: listed, but
-below the default gate. Everywhere else it keeps its severity. A keyword secret
+below the default gate, unless it is a Stripe test-mode key, which is `low`
+everywhere. Elsewhere it keeps its severity. A keyword secret
 (`hardcoded_password`, `hardcoded_secret`) in vendored or generated code, a data
 folder, or a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file is `low`, and so are the other
 heuristic kinds in vendored or generated code. A non-secret finding in a script, tool,
@@ -57,7 +58,9 @@ build file, benchmark or migration is `low` too, and so is an `exec_call` whose
 command is written out in full. A `google_api_key` in an app's client
 config or client code (a Firebase config, mobile or page source, a Maps
 JavaScript URL) is `low`, because such a key ships to every user of the app by
-design. Restrict it by app or referrer rather than rotating it. The full list
+design. Restrict it by app or referrer rather than rotating it. Other public
+client keys are `low` too (PostHog `phc_`, publishable Stripe `pk_`, a Supabase
+anon key, a reCAPTCHA site key), as is a Stripe test-mode key. The full list
 of exceptions is in
 [architecture/security.md](../architecture/security.md#severity-exceptions).
 
@@ -74,7 +77,7 @@ of exceptions is in
 | `github_token` | high | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` tokens |
 | `slack_token` | high | `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-` tokens |
 | `google_api_key` | high | `AIza` + 35 chars |
-| `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. Publishable `pk_` keys do not fire |
+| `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. A test-mode `sk_test_`/`rk_test_` key is `low`. Publishable `pk_` keys do not fire |
 | `gitlab_token` | high | `glpat-` and the other GitLab token prefixes, and runner registration tokens |
 | `azure_devops_pat` | high | the 84-char Azure DevOps PAT |
 | `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`) |

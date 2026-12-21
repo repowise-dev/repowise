@@ -1511,6 +1511,109 @@ class TestVendorShapeEdges:
         assert [f["severity"] for f in found] == ["high"]
 
 
+def _jwt(role: str, iss: object = "supabase") -> str:
+    """A Supabase-shaped JWT with *role* in its payload and a made-up signature."""
+    import base64
+    import json
+
+    def part(claims: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+
+    payload = {"iss": iss, "ref": "qzxnrtvywmpklbhgacde", "role": role, "exp": 2000000000}
+    return f"{part({'alg': 'HS256', 'typ': 'JWT'})}.{part(payload)}.Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo"
+
+
+# Built from parts so no complete key sits in one literal for push protection.
+_STRIPE_BODY = "4eC39HqLyjWDarjtT1zdp7dc"
+_RECAPTCHA = "6L" + "cXq8RkT2mWx9pL4vN7bY3Zq8RkT2mWx9pL4vN7"
+
+
+class TestPublicClientKeys:
+    """A key a vendor issues for client code, or one that opens only test mode, is listed low."""
+
+    @staticmethod
+    def _found(path: str, source: str) -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "kind"),
+        [
+            ("src/pay.ts", 'const stripe = "sk_' + "test_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const STRIPE_SECRET = "rk_' + "test_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const STRIPE_API_KEY = "pk_' + "live_" + _STRIPE_BODY + '";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'const RECAPTCHA_API_KEY = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("anon")}";\n', "hardcoded_secret"),
+            ("web/.env", "NEXT_PUBLIC_POSTHOG_API_KEY=phc_" + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo\n", "public_env_secret"),
+            ("web/.env", f"VITE_SUPABASE_API_KEY={_jwt('anon')}\n", "public_env_secret"),
+        ],
+    )
+    def test_a_public_or_test_mode_key_is_low(self, path: str, source: str, kind: str) -> None:
+        assert self._found(path, source) == [(kind, "low")]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "kind"),
+        [
+            ("src/pay.ts", 'const stripe = "sk_' + "live_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const stripe = "rk_' + "live_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            # A reCAPTCHA secret key has the site key's shape: its name decides.
+            ("src/captcha.ts", f'const RECAPTCHA_SECRET = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'const recaptchaServerApiKey = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'RECAPTCHASECRET = "{_RECAPTCHA}"\n', "hardcoded_secret"),
+            # The shape alone is no reCAPTCHA key: the name must say captcha.
+            ("src/db.ts", f'const DB_PASSWORD = "{_RECAPTCHA}";\n', "hardcoded_password"),
+            ("web/.env", f"NEXT_PUBLIC_RECAPTCHA_SECRET={_RECAPTCHA}\n", "public_env_secret"),
+            ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("service_role")}";\n', "hardcoded_secret"),
+            ("web/.env", "NEXT_PUBLIC_STRIPE_SECRET=sk_" + "live_" + _STRIPE_BODY + "\n", "stripe_key"),
+        ],
+    )
+    def test_a_live_secret_stays_high(self, path: str, source: str, kind: str) -> None:
+        assert self._found(path, source) == [(kind, "high")]
+
+    @pytest.mark.parametrize(
+        ("path", "mode", "severity"),
+        [
+            # A test-mode key is low in a test too, below the med a test file gives a provider key.
+            ("tests/test_pay.py", "test_", "low"),
+            ("tests/test_pay.py", "live_", "med"),
+            ("src/pay.py", "live_", "high"),
+        ],
+    )
+    def test_a_test_mode_key_in_a_test_is_low_and_a_live_one_med(
+        self, path: str, mode: str, severity: str
+    ) -> None:
+        source = 'STRIPE = "sk_' + mode + _STRIPE_BODY + '"\n'
+        assert self._found(path, source) == [("stripe_key", severity)]
+
+    def test_a_public_client_key_in_a_test_is_low(self) -> None:
+        source = f'SUPABASE_API_KEY = "{_jwt("anon")}"\n'
+        assert self._found("tests/test_db.py", source) == [("hardcoded_secret", "low")]
+
+    @pytest.mark.parametrize(
+        ("role", "iss"), [("authenticated", "supabase"), ("service_role", "supabase"), ("anon", "acme")]
+    )
+    def test_any_other_jwt_stays_high(self, role: str, iss: str) -> None:
+        source = f'const API_TOKEN = "{_jwt(role, iss)}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_jwt_whose_payload_is_not_claims_stays_high(self) -> None:
+        import base64
+
+        nested = base64.urlsafe_b64encode(b'{"a":' + b"[" * 1400).rstrip(b"=").decode()
+        for payload in ("eyJ" + "_-_-_-_-", nested if nested.startswith("eyJ") else "eyJ" + nested):
+            source = f'const API_TOKEN = "eyJhbGciOiJIUzI1NiJ9.{payload}.Zq8RkT2mWx9pL4vN7bY3";\n'
+            assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_an_anon_jwt_with_an_odd_issuer_claim_stays_high(self) -> None:
+        source = f'const API_TOKEN = "{_jwt("anon", ["supabase"])}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_chrome_extension_manifest_key_is_not_a_secret(self) -> None:
+        # The manifest's ``key`` is the extension's public key, read by Chrome to fix its id.
+        body = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu7VJTUt9Us8cKjMzEfYyjiWA4R4"
+        source = '{\n  "manifest_version": 3,\n  "key": "' + body + '"\n}\n'
+        assert self._found("extension/manifest.json", source) == []
+
+
 # Built from parts so no complete token sits in one literal for push protection.
 _BODY = "UI4mA8hloA54innhNWni"
 _GLPAT = "glpat" + "-" + _BODY
