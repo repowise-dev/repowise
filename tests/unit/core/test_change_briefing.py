@@ -175,6 +175,38 @@ def test_a_measured_section_under_another_heading_is_still_dropped(heading):
     assert "Client.connect" in _section(held, br.MIGHT_BREAK)
 
 
+@pytest.mark.parametrize(
+    "heading", ["# Breaking changes", "### Compatibility", "### Shape of the code"]
+)
+def test_a_measured_topic_under_a_heading_inside_a_section_is_dropped(heading):
+    reply = (
+        "## What is different now\n\n### Search\n- finds sections [pr-7]\n\n"
+        f"{heading}\n- nothing breaks [pr-7]\n\n### Access\n- tokens checked\n\n"
+        "## The short version\n- x"
+    )
+    held = br.hold_prose(reply, {"pr-7"}, [_REMOVED])
+    assert "nothing breaks" not in held and heading not in held
+    # Theme subheadings and what follows the dropped block stay.
+    assert "### Search\n- finds sections [pr-7]" in held and "### Access\n- tokens checked" in held
+
+
+def test_the_prose_key_moves_with_what_its_measured_sections_say():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, Shape, WindowFacts
+
+    when = datetime(2026, 3, 10, tzinfo=UTC)
+    row = SimpleNamespace(change_id="pr-1", category="fix", forge_ref="#1", files_json="[]")
+
+    def key(shape: Shape) -> str:
+        change = ChangeFacts("pr-1", "t", when, {"core": 5}, shape=shape)
+        return br.window_key(WindowFacts([row], [change], {}, {}, {}, Coverage(1, 1, 0)), "plain")
+
+    removed = {**_REMOVED, "change_id": "pr-1"}
+    base = key(Shape(api=[removed], dependencies=[]))
+    assert key(Shape(api=[removed], dependencies=None)) != base  # an unread manifest
+    assert key(Shape(api=[{**removed, "reason": "moved"}], dependencies=[])) != base
+    assert key(Shape(api=[removed], dependencies=[])) == base  # same data, same key
+
+
 def test_the_shape_line_says_unmeasured_never_none():
     shape = {"files": {"added": 1}, "dependencies_total": 0, "links_total": 0, "read": 3}
     line = br.shape_line({**shape, "dependencies_unread": 3, "links_unread": 3}, 10)

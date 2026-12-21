@@ -871,16 +871,22 @@ def hold_prose(
     mind", so no wording of the model's can drop, understate or contradict a
     measured fact. A line saying how much was checked (*cov*) follows the breaks.
 
-    Only the sections the model is asked for are kept (:data:`_MODEL_SECTIONS`).
-    Ceiling: claims about breaks inside them (the short version, a ``###``)
-    are not parsed; the prompt forbids them and the measured section is always there.
+    Only the sections the model is asked for are kept (:data:`_MODEL_SECTIONS`),
+    without any heading inside them at another level that takes up what the
+    facts say (:func:`_without_measured_topics`). Ceiling: a claim about breaks
+    in a bullet is not parsed; the prompt forbids it and the measured section
+    is always there.
     """
     text = _briefing_text(text)
     if text is None:
         return None
     text = text.replace(" — ", ", ").replace("—", ", ")
     text = _CITATION.sub(lambda m: m.group(0) if m.group(1) in known else "", text)
-    parts = [p.rstrip() for p in _sections(text) if any(_is(p, h) for h in _MODEL_SECTIONS)]
+    parts = [
+        _without_measured_topics(p).rstrip()
+        for p in _sections(text)
+        if any(_is(p, h) for h in _MODEL_SECTIONS)
+    ]
     measured = []
     if shape is not None:
         changes = cov.get("changes") if cov is not None else None
@@ -890,6 +896,28 @@ def hold_prose(
     at = next((i for i, p in enumerate(parts) if _is(p, KEEP_IN_MIND)), len(parts))
     parts[at:at] = measured
     return "\n\n".join(parts)
+
+
+#: A heading inside a kept section: a theme (``### Search``) stays, a new
+#: top-level one (``# ...``) or one on what the facts write does not.
+_SUBHEADING = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
+_MEASURED_TOPIC = re.compile(r"break|compatib|shape of", re.IGNORECASE)
+
+
+def _without_measured_topics(section: str) -> str:
+    """*section* without the blocks under a heading (``#``, ``###``...) that is
+    no theme: a top-level heading, or one about breaks, compatibility or the
+    code's shape, which only the measured sections speak to."""
+    head, _, body = section.partition("\n")
+    marks = list(_SUBHEADING.finditer(body))
+    if not marks:
+        return section
+    kept = [body[: marks[0].start()]]
+    for m, nxt in zip(marks, [*marks[1:], None], strict=True):
+        block = body[m.start() : nxt.start() if nxt else len(body)]
+        if len(m.group(1)) > 2 and not _MEASURED_TOPIC.search(m.group(2)):
+            kept.append(block)
+    return head + "\n" + "".join(kept)
 
 
 def _briefing_text(text: str | None) -> str | None:
