@@ -198,7 +198,7 @@ walk, the flow reports which origins it declined.
 In all seven Go and TypeScript cells, no tool in the five-tool comparison that
 finds as much of the call graph gets more of it right. Two tools post higher
 precision in some cells by drawing much smaller graphs. Recall leads in three of
-the seven cells, and most misses are dynamic dispatch. Dart, Kotlin, C#, C++,
+the seven cells. On syft, most misses are interface dispatch. Dart, Kotlin, C#, C++,
 Rust and Python (against jedi, a static analyser) are measured in the same table.
 
 Per-language figures, the five-tool table and sample sizes:
