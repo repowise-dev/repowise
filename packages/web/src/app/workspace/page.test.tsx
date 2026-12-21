@@ -148,6 +148,18 @@ describe("the workspace page", () => {
     );
   });
 
+  it("still counts an index whose re-sync failed as indexed", async () => {
+    mocks.getWorkspace.mockResolvedValue({
+      workspace_name: "estate",
+      repos: [{ ...repo("a"), file_count: 10, index_behind: false }],
+    });
+    mocks.listJobs.mockResolvedValue([
+      { id: "j", repository_id: "a", status: "failed", error_message: "boom" },
+    ]);
+    render(await WorkspaceDashboardPage());
+    expect(screen.getByText(/· all indexed and current$/)).toBeTruthy();
+  });
+
   it("shows a failed index with its reason", async () => {
     mocks.getWorkspace.mockResolvedValue({ workspace_name: "estate", repos: [repo("a")] });
     mocks.listJobs.mockResolvedValue([

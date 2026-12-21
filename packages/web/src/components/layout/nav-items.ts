@@ -101,13 +101,16 @@ export function globalNav(isWorkspace: boolean): NavItem[] {
 }
 
 /**
- * The workspace group's own rows. The overview is the home row above it, and
- * workspace setup is the one Setup entry (see `useSetupEntry`), so neither
- * repeats here. `WORKSPACE_NAV` keeps both, for view ids.
+ * The workspace group's own rows. The overview is the home row above it, so
+ * it does not repeat here. Workspace setup shows here only while the Setup
+ * entry above is a repository's: with none active that entry is Workspace
+ * setup itself (see `useSetupEntry`). `WORKSPACE_NAV` keeps both, for view ids.
  */
-export const WORKSPACE_GROUP_NAV: NavItem[] = WORKSPACE_NAV.filter(
-  (item) => item.labelKey !== "overview" && item.labelKey !== "setup",
-);
+export function workspaceGroupNav(setupEntryLabelKey: string): NavItem[] {
+  return WORKSPACE_NAV.filter((item) => item.labelKey !== "overview")
+    .filter((item) => item.labelKey !== "setup" || setupEntryLabelKey === "repoSetup")
+    .map((item) => (item.labelKey === "setup" ? { ...item, labelKey: "workspaceSetup" } : item));
+}
 
 export function repoNavGroups(repoId: string): NavGroup[] {
   const base = `/repos/${repoId}`;

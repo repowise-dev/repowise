@@ -116,4 +116,15 @@ describe("Setup entry in a workspace", () => {
     );
     mocks.pathname = "/repos/r1/overview";
   });
+
+  it("keeps Workspace setup in the workspace group while the entry above is a repository's", async () => {
+    mocks.pathname = "/repos/r1/overview";
+    wrap(<Sidebar repos={[repo("indexed")]} workspace={ws} />);
+    await screen.findByRole("link", OPEN);
+    // Off a workspace page the group starts folded.
+    fireEvent.click(screen.getByRole("button", { name: /^Workspace$/ }));
+    expect(screen.getByRole("link", { name: "Workspace setup" }).getAttribute("href")).toBe(
+      "/workspace/setup",
+    );
+  });
 });

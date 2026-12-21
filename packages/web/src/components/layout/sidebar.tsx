@@ -15,8 +15,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import {
-  WORKSPACE_GROUP_NAV,
   globalNav,
+  workspaceGroupNav,
   repoNavGroups,
   isSidebarItemActive,
   type NavItem,
@@ -208,7 +208,7 @@ export function Sidebar({
                 >
                   {/* Collapsed off a workspace page, the rail keeps only the
                       home row above; the group's own pages show on its routes. */}
-                  {(isIconOnly && !isWorkspaceRoute ? [] : WORKSPACE_GROUP_NAV).map((item) => (
+                  {(isIconOnly && !isWorkspaceRoute ? [] : workspaceGroupNav(setup.labelKey)).map((item) => (
                     <SidebarNavItem
                       key={item.href}
                       item={item}

@@ -28,8 +28,8 @@ import { SetupProgressMark, useSetupEntry } from "@/components/setup/setup-entry
 import { ThemeToggle } from "@repowise-dev/ui/shared/theme-toggle";
 import { cn } from "@/lib/utils/cn";
 import {
-  WORKSPACE_GROUP_NAV,
   globalNav,
+  workspaceGroupNav,
   isSidebarItemActive,
   repoNavGroups,
 } from "./nav-items";
@@ -166,7 +166,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                   {/* Children of the Workspace group, same as on desktop:
                       indented, ruled, and at the nested size. */}
                   <nav className="ml-3.5 space-y-0.5 border-l border-[var(--color-border-default)] pl-3">
-                    {WORKSPACE_GROUP_NAV.map((item) => {
+                    {workspaceGroupNav(setup.labelKey).map((item) => {
                       const Icon = item.icon;
                       const isActive = (item as { exact?: boolean }).exact
                         ? pathname === item.href

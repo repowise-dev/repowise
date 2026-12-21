@@ -457,7 +457,11 @@ function DetailsSection({
  * checkout and matched.
  */
 function statusLine(t: Translator, repos: number, files: number, rows: RepoRow[]): string {
-  const indexed = rows.filter((r) => r.status === "indexed" && !r.activity).length;
+  // Indexed means an index exists: a re-sync running or failing on top of one
+  // does not unindex it. A first index still running or failed does not count.
+  const indexed = rows.filter(
+    (r) => r.status === "indexed" && !(r.activity && r.fileCount === 0),
+  ).length;
   const behind = rows.filter((r) => r.status === "indexed" && r.indexBehind === true).length;
   const allCurrent =
     indexed === repos && rows.every((r) => r.indexBehind === false);
