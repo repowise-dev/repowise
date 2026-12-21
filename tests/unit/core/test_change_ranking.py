@@ -277,3 +277,15 @@ def test_a_birth_needs_a_full_read_of_what_came_before():
     shapes = {"pr-1": old, "pr-2": rk.Shape(api=[row("e.py::k")])}
     rows = [_window_change("pr-2", 2), _window_change("pr-1", 1)]
     assert _sure(shapes, rows)["pr-2"] == [("e.py::k", "measured")]
+
+
+def test_a_member_of_a_class_removed_earlier_in_the_window_is_no_birth():
+    # pr-1 removed the class (its members fold into that one row); pr-2 brings
+    # it back; pr-3 breaks a member the window's starting reader already had.
+    shapes = {
+        "pr-1": rk.Shape(api=[_api_row("a.py::Foo")]),
+        "pr-2": rk.Shape(api=[], api_added=["a.py::Foo", "a.py::Foo::bar"]),
+        "pr-3": rk.Shape(api=[_api_row("a.py::Foo::bar")]),
+    }
+    rows = [_window_change("pr-3", 3), _window_change("pr-2", 2), _window_change("pr-1", 1)]
+    assert _sure(shapes, rows)["pr-3"] == [("a.py::Foo::bar", "measured")]

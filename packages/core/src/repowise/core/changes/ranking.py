@@ -462,7 +462,8 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
       existed before, and a later re-add is no birth;
     * an add in a file an earlier change touched without a full read (not
       read, failed, partly compared) is not trusted: it may have removed it;
-      and after a change whose file list was cut short, no add is;
+      and after such a change whose stored file list was cut short, no add
+      is (a read change compares its files from git, not from that list);
     * changes that share a merge time (split out of one merge, or landed in
       the same second) have no order between them, so their adds count for
       neither each other nor later changes.
@@ -501,7 +502,8 @@ class _Births:
     """What :func:`mark_born` knows so far, walking the window oldest first."""
 
     born: set[str] = field(default_factory=set)
-    #: Symbols an earlier change removed or changed: they were there before.
+    #: Symbols an earlier change removed or changed: they were there before,
+    #: and so were the members of a class among them (its row stands for them).
     existed: set[str] = field(default_factory=set)
     #: Files an earlier change touched without a full read.
     unread: set[str] = field(default_factory=set)
@@ -522,13 +524,17 @@ class _Births:
             shape, api=[_born_row(r) if r.get("symbol_id") in self.born else r for r in api]
         )
 
+    def _existed(self, sid: str) -> bool:
+        parts = sid.split("::")
+        return any("::".join(parts[:n]) in self.existed for n in range(2, len(parts) + 1))
+
     def learn(self, shape: Shape) -> None:
         if self.blind:
             return
         self.born.update(
             sid
             for sid in shape.api_added or ()
-            if sid not in self.existed and sid.split("::", 1)[0] not in self.unread
+            if not self._existed(sid) and sid.split("::", 1)[0] not in self.unread
         )
 
 
