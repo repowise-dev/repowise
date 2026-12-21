@@ -38,7 +38,7 @@ describe("RepoRows", () => {
     render(<RepoRows repos={[row()]} />);
 
     expect(screen.queryByText("Index behind HEAD")).toBeNull();
-    expect(screen.queryByText("Not indexed yet")).toBeNull();
+    expect(screen.queryByText("Ready to index")).toBeNull();
   });
 
   it("marks a repo whose index is behind the checkout", () => {
@@ -94,9 +94,87 @@ describe("RepoRows", () => {
       <RepoRows repos={[row({ status: "needs_index", health: null, fileCount: 0 })]} />,
     );
 
-    expect(screen.getByText("Not indexed yet")).toBeTruthy();
-    expect(screen.getByText(/Run an index to see/)).toBeTruthy();
+    expect(screen.getByText("Ready to index")).toBeTruthy();
+    expect(screen.getByText(/Index it to see/)).toBeTruthy();
     expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
+  it("renders a row with nowhere to go as text, not a link back to this page", () => {
+    const { container } = render(
+      <RepoRows
+        repos={[row({ status: "needs_index", href: null, health: null })]}
+        actionsFor={() => <button type="button">Index now</button>}
+      />,
+    );
+
+    expect(container.querySelector("a")).toBeNull();
+    expect(screen.getByText("repowise")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Index now" })).toBeTruthy();
+  });
+
+  it("tells a missing directory to restore or remove it, never to index it", () => {
+    render(<RepoRows repos={[row({ status: "missing_dir", href: null, health: null })]} />);
+
+    expect(screen.getByText("Directory unavailable")).toBeTruthy();
+    expect(screen.getByText(/Restore the checkout there, or remove the repository/)).toBeTruthy();
+    expect(screen.queryByText(/Index it/)).toBeNull();
+  });
+
+  it("says a first index is running instead of quoting zeros", () => {
+    render(
+      <RepoRows
+        repos={[row({ fileCount: 0, health: null, activity: { kind: "indexing" } })]}
+      />,
+    );
+
+    expect(screen.getByText("Indexing")).toBeTruthy();
+    expect(screen.getByText(/First index running/)).toBeTruthy();
+    expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
+  it("keeps a failed index's reason beside the figures it still has", () => {
+    render(
+      <RepoRows
+        repos={[row({ activity: { kind: "failed", reason: "disk full" }, indexBehind: true })]}
+      />,
+    );
+
+    expect(screen.getByText("Index failed")).toBeTruthy();
+    expect(screen.getByText("The last index failed: disk full")).toBeTruthy();
+    expect(screen.getByText(/3,600 files/)).toBeTruthy();
+    // One marker per row: the failure outranks the stale index.
+    expect(screen.queryByText("Index behind HEAD")).toBeNull();
+  });
+
+  it("quotes no zeros for a first index that failed", () => {
+    render(
+      <RepoRows
+        repos={[row({ fileCount: 0, health: null, activity: { kind: "failed", reason: null } })]}
+      />,
+    );
+
+    expect(screen.getByText("The last index failed.")).toBeTruthy();
+    expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
+  it("names the commit an index was built from beside its sync time", () => {
+    render(
+      <RepoRows repos={[row({ updatedAt: "2026-12-01T00:00:00Z", indexedCommit: "abc1234" })]} />,
+    );
+
+    expect(screen.getByText(/at abc1234/)).toBeTruthy();
+  });
+
+  it("takes its words from the host", () => {
+    render(
+      <RepoRows
+        repos={[row({ indexBehind: true })]}
+        copy={{ markBehind: "索引落后于 HEAD", files: (n) => `${n} 个文件` }}
+      />,
+    );
+
+    expect(screen.getByText("索引落后于 HEAD")).toBeTruthy();
+    expect(screen.getByText(/3,600 个文件/)).toBeTruthy();
   });
 
   it("renders row actions outside the row link", () => {

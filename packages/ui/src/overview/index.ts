@@ -21,7 +21,8 @@ export { remoteWebUrl } from "../lib/github";
 export type { RepoAvatarProps } from "./repo-avatar";
 
 export { RepoRows } from "./repo-rows";
-export type { RepoRow, RepoRowsProps } from "./repo-rows";
+export { REPO_ROWS_COPY } from "./repo-rows";
+export type { RepoRow, RepoRowActivity, RepoRowsCopy, RepoRowsProps } from "./repo-rows";
 
 export { HealthLede } from "./health-lede";
 export type { HealthLedeCopy, HealthLedeProps } from "./health-lede";
