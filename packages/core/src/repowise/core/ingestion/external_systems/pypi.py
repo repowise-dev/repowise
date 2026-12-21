@@ -45,6 +45,8 @@ _REQ_LINE = re.compile(
 def _requirement_version(raw: str) -> str | None:
     """The whole specifier in one spelling; None for a bare name or a ``name @ url`` entry."""
     spec = raw.strip()
+    # A line-continuation backslash is not part of the version.
+    spec = spec.rstrip("\\").rstrip()
     # A pip option after the requirement (``--hash=...``) is not part of the version.
     spec = re.split(r"\s+-{1,2}\S", spec, maxsplit=1)[0]
     spec = re.sub(r"\s+", "", spec)

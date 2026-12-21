@@ -163,6 +163,7 @@ def test_requirement_versions_keep_spaces_markers_and_pip_options(tmp_path):
         "django == 4.2\n"
         "rich >=13, <15 ; python_version > '3'\n"
         "urllib3==2.0 --hash=sha256:abc\n"
+        "flask == 3.0.0 \\\n"
         "name @ https://example.com/pkg.tar.gz\n",
     )
     versions = {r.name: r.version for r in pypi.parse(p, tmp_path)}
@@ -170,6 +171,7 @@ def test_requirement_versions_keep_spaces_markers_and_pip_options(tmp_path):
     assert versions["django"] == "==4.2"
     assert versions["rich"] == ">=13,<15"
     assert versions["urllib3"] == "==2.0"
+    assert versions["flask"] == "==3.0.0"
     assert versions["name"] is None
 
 
