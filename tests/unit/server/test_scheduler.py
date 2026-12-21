@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
@@ -262,3 +263,85 @@ async def test_polling_fallback_polls_a_mirrored_repo_once(
     assert execute_job.await_args.kwargs["session_factory_override"] is per_repo_session_factory
     async with get_session(session_factory) as session:
         assert (await session.execute(select(GenerationJob))).scalars().all() == []
+
+
+async def test_an_unreadable_workspace_database_does_not_stop_polling(
+    session_factory, per_repo_session_factory, tmp_path, caplog
+) -> None:
+    """One unreadable member database must not stop polling the rest (#7759).
+
+    The workspace routing table lists a corrupt SQLite file first. Both a
+    healthy workspace member and the primary repository have a commit ahead
+    of ``last_sync_commit``; both must still get a sync job.
+    """
+    primary_path = tmp_path / "primary"
+    (primary_path / ".repowise").mkdir(parents=True)
+    (primary_path / ".repowise" / "state.json").write_text(
+        json.dumps({"last_sync_commit": "old-sha"}), encoding="utf-8"
+    )
+    secondary_path = tmp_path / "secondary"
+    (secondary_path / ".repowise").mkdir(parents=True)
+    (secondary_path / ".repowise" / "state.json").write_text(
+        json.dumps({"last_sync_commit": "old-sha"}), encoding="utf-8"
+    )
+
+    async with get_session(session_factory) as session:
+        primary = await crud.upsert_repository(
+            session, name="primary", local_path=str(primary_path)
+        )
+        primary_id = primary.id
+    async with get_session(per_repo_session_factory) as session:
+        secondary = await crud.upsert_repository(
+            session, name="secondary", local_path=str(secondary_path)
+        )
+        secondary_id = secondary.id
+
+    broken_db = tmp_path / "broken" / ".repowise" / "wiki.db"
+    broken_db.parent.mkdir(parents=True)
+    broken_db.write_bytes(b"not a database at all")
+    broken_engine = create_async_engine(f"sqlite+aiosqlite:///{broken_db.as_posix()}")
+    broken_factory = async_sessionmaker(broken_engine, expire_on_commit=False, class_=AsyncSession)
+    app_state = SimpleNamespace(
+        background_tasks=set(),
+        workspace_sessions={
+            "broken": broken_factory,
+            secondary_id: per_repo_session_factory,
+        },
+    )
+    scheduler = setup_scheduler(session_factory, app_state=app_state)
+    polling_job = next(job for job in scheduler.get_jobs() if job.id == "polling_fallback")
+    execute_job = AsyncMock()
+    try:
+        with (
+            caplog.at_level(logging.ERROR, logger="repowise.server.scheduler"),
+            _patch_git_head(),
+            patch("repowise.server.job_executor.execute_job", execute_job),
+        ):
+            await polling_job.func()
+            if app_state.background_tasks:
+                await asyncio.gather(*app_state.background_tasks)
+    finally:
+        await broken_engine.dispose()
+
+    failed = [record for record in caplog.records if record.msg == "polling_fallback_failed"]
+    assert failed
+    assert (
+        any(broken_db.as_posix() in str(getattr(record, "db", "")) for record in failed)
+        or "not a database" in caplog.text
+    )
+
+    async with get_session(per_repo_session_factory) as session:
+        secondary_job = (await session.execute(select(GenerationJob))).scalar_one()
+    assert (secondary_job.repository_id, secondary_job.status) == (secondary_id, "pending")
+    async with get_session(session_factory) as session:
+        primary_job = (
+            await session.execute(
+                select(GenerationJob).where(GenerationJob.repository_id == primary_id)
+            )
+        ).scalar_one()
+    assert primary_job.status == "pending"
+    overrides = [
+        call.kwargs.get("session_factory_override") for call in execute_job.await_args_list
+    ]
+    assert per_repo_session_factory in overrides
+    assert session_factory in overrides
