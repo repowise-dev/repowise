@@ -162,3 +162,28 @@ def test_self_contained_span_with_local_type_is_kept():
     holding = [x for x in _extractions(fn) if x.start_line <= type_line and last_use <= x.end_line]
     assert holding, _extractions(fn)
     assert all("cell" not in x.params and "cell" not in x.returns for x in holding)
+
+
+def test_qualified_type_and_func_type_param_names_are_not_reads():
+    fn = _f(
+        """
+        func f() int {
+            Client := 1
+            n := 2
+            var c http.Client
+            var cb func(n int) int
+            type wrap struct {
+                fn func(n int) http.Client
+            }
+            _ = c
+            _ = cb
+            _ = wrap{}
+            return Client + n
+        }
+        """
+    )
+    uses = {(u.name, u.line) for b in fn.def_use.blocks.values() for u in b.uses if not u.echo}
+    assert ("Client", 5) not in uses
+    assert ("n", 6) not in uses
+    assert ("n", 8) not in uses
+    assert ("Client", 8) not in uses
