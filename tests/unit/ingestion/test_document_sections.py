@@ -543,6 +543,16 @@ def test_longer_fence_is_not_closed_by_a_shorter_one():
     assert slugs == ["usage", "after"]
 
 
+def test_fence_opened_in_a_list_item_does_not_swallow_later_headings():
+    doc = (
+        "# Usage\n\nScroll offsets work like this in the preview window.\n\n"
+        "- Offsets\n    - ```\n      # not a heading\n      ```\n\n"
+        "## After\n\nThis heading follows the list fence and must still split here.\n"
+    )
+    slugs = [s.slug for s in split_document_into_sections("README.md", doc)]
+    assert slugs == ["usage", "after"]
+
+
 async def _section_db(tmp_path):
     engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/sections.db")
     async with engine.begin() as conn:
