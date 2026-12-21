@@ -48,7 +48,11 @@ sample material (decided by the file's code origin, or a test-like directory
 such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
 heuristic secret kinds and every code kind. A provider key format
 (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
-keeps its severity wherever it sits. A non-secret finding in a script, tool,
+in a test, docs page or sample (by code origin alone) is `med`: listed, but
+below the default gate. Everywhere else it keeps its severity. A keyword secret
+(`hardcoded_password`, `hardcoded_secret`) in vendored or generated code, a data
+folder, or a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file is `low`, and so are the other
+heuristic kinds in vendored or generated code. A non-secret finding in a script, tool,
 build file, benchmark or migration is `low` too, and so is an `exec_call` whose
 command is written out in full. A `google_api_key` in an app's client
 config or client code (a Firebase config, mobile or page source, a Maps
@@ -283,8 +287,8 @@ It judges what the change adds:
   with the commit that added it.
 
 `--fail-on` sets the lowest failing severity (`high` by default, then `med`,
-`low`). Findings in test paths are `low`, so under the default they warn
-without failing. Exit codes: `0` passed, `1` failed, `2` could not evaluate
+`low`). Findings in test paths are `low`, and a provider key format in a
+test is `med`, so under the default they warn without failing. Exit codes: `0` passed, `1` failed, `2` could not evaluate
 (not a git repo, unknown revision, missing merge-base or commits in a shallow
 clone, unreadable baseline). A git error is never read as a clean change.
 

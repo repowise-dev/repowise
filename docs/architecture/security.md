@@ -79,7 +79,7 @@ prefix, is written by hand. That covers a placeholder word (`test`, `mock`,
 times, a counting run of six (`123456`, `abcdef`), lowercase letters only, or
 too few distinct characters for its length. An issued key is random over its
 alphabet, so none of these happens to one at any useful rate. A real-format key
-keeps its severity in test files, as in every other origin.
+in a test, docs page or sample is `med` (see below).
 
 ## Baseline keys
 
@@ -118,8 +118,19 @@ summarises.
   `examples`, is recorded at `low`, as is a key file named as a test or demo
   key (`test-auth-1.key.pem`, `example.com-key.pem`). For secrets this covers
   only the heuristic kinds (`hardcoded_password`, `hardcoded_secret`,
-  `git_url_credentials`, `private_key_pem`). A provider key format keeps its
-  severity wherever it sits.
+  `git_url_credentials`, `private_key_pem`).
+- **Provider key formats in tests, docs and samples.** A provider key format
+  (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
+  is `med` when the file's code origin is `test` or `docs_example`: such a value
+  is usually a fake shaped like a real key, so it is listed without failing a
+  gate at the default `high`. The origin alone decides, so a key in a root
+  README or a bare `fixtures/` folder keeps its severity, as it does in every
+  other origin.
+- **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in
+  vendored and generated code. A keyword secret is also `low` in data code and
+  in a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not
+  code. A PEM key there keeps its severity: in a JSON file that is a service
+  account's key file.
 - **Scripts, tools, build files, benchmarks and migrations.** A non-secret
   finding there is `low`. A secret keeps its severity.
 - **Keys named as fakes.** A PEM key is `low` when the name it is assigned to says
