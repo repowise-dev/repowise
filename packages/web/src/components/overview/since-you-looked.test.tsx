@@ -339,8 +339,36 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText(/Still being prepared after two minutes/)).toBeTruthy();
-    expect(screen.getByText(/History was rewritten or re-indexed since your last visit/)).toBeTruthy();
+    expect(screen.getByText(/History was rewritten since your last visit/)).toBeTruthy();
     expect(screen.queryByText(/is writing a summary/)).toBeNull();
+  });
+
+  it.each([
+    [{ read: 0 }, "The structure of none of the 12 changes was read."],
+    [{ files: { added: 0, removed: 0, renamed: 0 }, read: 5 }, "No structural change measured in the 5 of 12 changes read for structure (dependency version changes are not counted)."],
+    [{ dependencies: [{ change: "added", name: "httpx" }], dependencies_total: 1, read: 5, dependencies_unread: 2 }, "In the 5 of 12 changes read for structure: 2 files added, 1 dependency added or removed (not measured in 2 of the 5 read)"],
+  ])("says the shape for what was read (%#)", async (shape, text) => {
+    const base = briefing().shape;
+    seen({ briefing: briefing({ shape: { ...base, ...(shape.read === 0 ? { files: { added: 0, removed: 0, renamed: 0 } } : {}), ...shape } as ChangeBriefingResponse["shape"] }) });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
+
+  it("says a rebuilt index lost the reader's place, and scopes the shape to the changes read", async () => {
+    seen({
+      briefing: briefing({
+        window: { ...briefing().window, history_reset: true, history_rebuilt: true },
+        shape: { ...briefing().shape, read: 5, dependencies_unread: 5, links_unread: 2 },
+      }),
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/The index was rebuilt since your last visit/)).toBeTruthy();
+    expect(screen.queryByText(/History was rewritten/)).toBeNull();
+    expect(
+      screen.getByText(
+        "In the 5 of 12 changes read for structure: 2 files added, dependencies not measured, connections of the files added not measured in 2 of the 5 changes read",
+      ),
+    ).toBeTruthy();
   });
 
   it("notes quietly what is still being prepared", async () => {

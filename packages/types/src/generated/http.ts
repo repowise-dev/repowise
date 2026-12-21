@@ -537,7 +537,10 @@ export interface BriefingRanked {
   highlight: boolean;
 }
 
-/** What the window did to the code's shape, measured; each row names its change. */
+/**
+ * What the changes read for structure did to the code's shape, measured;
+ * each row names its change. Counts cover the ``read`` changes only.
+ */
 export interface BriefingShape {
   files: Record<string, number>;
   files_added: Record<string, unknown>[];
@@ -545,6 +548,9 @@ export interface BriefingShape {
   links: Record<string, unknown>[];
   dependencies_total?: number;
   links_total?: number;
+  read?: number;
+  dependencies_unread?: number;
+  links_unread?: number;
 }
 
 /** One of the window's top-ranked components and the changes behind it. */
@@ -570,6 +576,7 @@ export interface BriefingWindow {
   until?: string | null;
   cursor?: string | null;
   history_reset?: boolean;
+  history_rebuilt?: boolean;
   history_from?: string | null;
   changes: number;
   production_changes: number;

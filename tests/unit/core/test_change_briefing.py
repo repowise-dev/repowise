@@ -94,7 +94,7 @@ def test_prose_is_held_to_its_rules():
     filled = br.hold_prose(
         "## What is different now\n- a b c\n\n## The short version\n- x", {"pr-7"}, [_REMOVED]
     )
-    assert "public Client.connect in c.py removed [pr-7]" in filled
+    assert "public declaration Client.connect in c.py removed [pr-7]" in filled
     assert br.NOTHING_BREAKS not in filled and filled.count(br.MIGHT_BREAK) == 1
 
 
@@ -121,20 +121,115 @@ def test_a_break_cited_on_an_unrelated_change_is_replaced():
     )
 
 
-def test_a_model_section_that_agrees_with_the_facts_is_kept():
-    reply = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\nOne connection call was removed [pr-7].\n\n## Keep in mind\n- y"
-    held = br.hold_prose(
-        reply,
-        {"pr-7"},
-        [_REMOVED, _UNKNOWN],
-        depth="plain",
-        cov=_COV,
-        shape={"files": {"added": 2}, "dependencies": [], "links_total": 3},
+def test_the_measured_sections_are_never_the_models():
+    # Acceptance (round 2): the model cites every right change and still denies the break.
+    denial = "Both changes keep compatibility for existing callers [pr-7] [pr-9]."
+    shape = {"files": {"added": 2}, "dependencies": [], "links_total": 3, "read": 2}
+    reply = (
+        "## What is different now\n- a b c\n\n## The short version\n- x\n\n"
+        f"{br.SHAPE}\n\n90 files were added [pr-7].\n\n{br.MIGHT_BREAK}\n\n{denial}\n\n"
+        "## Keep in mind\n- y"
     )
-    assert "One connection call was removed [pr-7]." in held
-    # Plain: the shape is one measured line, before "Might break", the order kept.
-    assert held.index(br.SHAPE) < held.index(br.MIGHT_BREAK) < held.index("## Keep in mind")
-    assert "2 new files, 0 dependency changes, 3 current connections from the files added" in held
+    second = {**_REMOVED, "symbol": "close", "symbol_id": "c.py::Client::close"}
+    for depth in br.DEPTHS:
+        held = br.hold_prose(
+            reply,
+            {"pr-7", "pr-9"},
+            [_REMOVED, second, _UNKNOWN],
+            depth=depth,
+            cov={**_COV, "changes": 9},
+            shape=shape,
+        )
+        assert denial not in held and "90 files" not in held
+        assert held.count(br.SHAPE) == 1 and held.count(br.MIGHT_BREAK) == 1
+        # The order is kept: shape, then what might break, before "Keep in mind".
+        assert held.index(br.SHAPE) < held.index(br.MIGHT_BREAK) < held.index("## Keep in mind")
+        # Scoped to the changes read for structure, never a window total.
+        assert "In the 2 of 9 changes read for structure: 2 new production files" in held
+        assert "no dependency added or removed (version changes are not counted)" in held
+        body = _section(held, br.MIGHT_BREAK)
+        # Two removals in one change: both kept, the possible one said as not confirmed.
+        assert "[pr-8]" in body and "not confirmed" in body
+        if depth == "technical":
+            assert "Client.connect" in body and "Client.close" in body
+        else:
+            assert "2 public declarations were removed" in body
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## What might break",
+        "## Breaking changes",
+        "## Shape of the changes",
+        "## Structural changes",
+    ],
+)
+def test_a_measured_section_under_another_heading_is_still_dropped(heading):
+    reply = (
+        "## What is different now\n- a b c\n\n## The short version\n- x\n\n"
+        f"{heading}\n\nNothing here breaks anyone [pr-7].\n\n## Keep in mind\n- y"
+    )
+    held = br.hold_prose(reply, {"pr-7"}, [_REMOVED], cov=_COV, shape={"files": {}})
+    assert "Nothing here breaks anyone" not in held and heading not in held
+    assert "Client.connect" in _section(held, br.MIGHT_BREAK)
+
+
+@pytest.mark.parametrize(
+    "heading", ["# Breaking changes", "### Compatibility", "### Shape of the code"]
+)
+def test_a_measured_topic_under_a_heading_inside_a_section_is_dropped(heading):
+    reply = (
+        "## What is different now\n\n### Search\n- finds sections [pr-7]\n\n"
+        f"{heading}\n- nothing breaks [pr-7]\n\n### Access\n- tokens checked\n\n"
+        "### Circuit breakers and breakpoints\n- retries back off\n\n"
+        "## The short version\n- x"
+    )
+    held = br.hold_prose(reply, {"pr-7"}, [_REMOVED])
+    assert "nothing breaks" not in held and heading not in held
+    # Theme subheadings and what follows the dropped block stay.
+    assert "### Search\n- finds sections [pr-7]" in held and "### Access\n- tokens checked" in held
+    # A theme whose words only contain "break" is no break section.
+    assert "### Circuit breakers and breakpoints\n- retries back off" in held
+
+
+def test_the_prose_key_moves_with_what_its_measured_sections_say():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, Shape, WindowFacts
+
+    when = datetime(2026, 3, 10, tzinfo=UTC)
+    row = SimpleNamespace(change_id="pr-1", category="fix", forge_ref="#1", files_json="[]")
+
+    def key(shape: Shape) -> str:
+        change = ChangeFacts("pr-1", "t", when, {"core": 5}, shape=shape)
+        return br.window_key(WindowFacts([row], [change], {}, {}, {}, Coverage(1, 1, 0)), "plain")
+
+    removed = {**_REMOVED, "change_id": "pr-1"}
+    base = key(Shape(api=[removed], dependencies=[]))
+    assert key(Shape(api=[removed], dependencies=None)) != base  # an unread manifest
+    assert key(Shape(api=[{**removed, "reason": "moved"}], dependencies=[])) != base
+    assert key(Shape(api=[removed], dependencies=[])) == base  # same data, same key
+
+
+def test_the_shape_line_says_unmeasured_never_none():
+    shape = {"files": {"added": 1}, "dependencies_total": 0, "links_total": 0, "read": 3}
+    line = br.shape_line({**shape, "dependencies_unread": 3, "links_unread": 3}, 10)
+    assert (
+        "dependencies not measured" in line
+        and "connections of the files added not measured" in line
+    )
+    assert "0 dependenc" not in line and "no dependency" not in line
+    line = br.shape_line({**shape, "dependencies_unread": 1}, 3)
+    assert line.startswith("1 new production file,")  # all read: no scope
+    assert "(not measured in 1 of the 3 read)" in line
+    assert (
+        br.shape_line({"files": {}, "read": 0}, 5)
+        == "The structure of none of the 5 changes was read."
+    )
+    # Nothing found: still scoped, and version bumps still said as not counted.
+    assert br.shape_line({"files": {}, "read": 2}, 5) == (
+        "No structural change measured in the 2 of 5 changes read for structure"
+        " (dependency version changes are not counted)."
+    )
 
 
 @pytest.mark.parametrize(
@@ -146,7 +241,10 @@ def test_a_reply_that_is_no_briefing_is_rejected(reply):
 
 def test_an_unknown_signature_effect_is_uncertain_never_incompatible():
     assert br.certainty(_UNKNOWN) == UNCERTAIN and br.certainty(_REMOVED) == MEASURED
-    assert "effect on callers unknown" in br._fact_text(_UNKNOWN)
+    assert "possible change, not confirmed" in br._fact_text(_UNKNOWN)
+    assert "public" not in br._fact_text(_UNKNOWN)
+    moved = {**_REMOVED, "certainty": UNCERTAIN, "reason": "moved to d.py"}
+    assert "possible removal, not confirmed: moved to d.py" in br._fact_text(moved)
     # Uncertain rows alone are no break: "nothing measured" stays true.
     assert br.NOTHING_BREAKS in br.measured_breaks([_UNKNOWN], "technical")
     assert br.qualified("a/b.py::Client::send") == "Client.send"
@@ -292,7 +390,14 @@ async def test_prose_is_written_once_per_window_and_depth(seeded, monkeypatch):
     assert br.MIGHT_BREAK in got["prose"]
     system, material = provider.calls[0]
     assert "engineer" in system
-    assert "[pr-7]" in material and "public a in src/a.py changed incompatibly" in material
+    assert "[pr-7]" in material
+    # The model is not handed the break rows: its prose cannot restate or deny them,
+    # and the section written from them is in the prose all the same.
+    assert "public declaration" not in material
+    assert (
+        "public declaration a in src/a.py changed incompatibly: added the required `y` [pr-7]"
+        in got["prose"]
+    )
     assert provider.operations == [br.OPERATION]
     again = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=0)
     assert again["prose"] == got["prose"] and len(provider.calls) == 1
@@ -480,7 +585,9 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
     text = br.material(facts, [], "plain")
     assert "Numbers: 3 changes, 2 to production code" in text and "1 of the 2" in text
     assert "Kinds: fix 2, feature 1." in text
-    assert "checked for 1 of 2 production changes" in text
+    assert "Checked 1 of 2 production changes" in text
+    # The structural totals the model reads carry their scope.
+    assert "totals: In the 1 of 3 changes read for structure:" in text
     assert "[pr-1] (fix) notes | edited docs/UPGRADING.md" in text
     others = text.split("### Other changes", 1)[1]
     assert others.index("[pr-3]") < others.index("[pr-2]")  # largest first, not newest
@@ -512,15 +619,17 @@ def test_held_prose_closes_the_remaining_gaps():
     # A second "Might break" the model wrote is dropped.
     twice = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\n{br.NOTHING_BREAKS}\n\n{br.MIGHT_BREAK}\n\n- `a` removed [pr-9]"
     assert br.hold_prose(twice, {"pr-9"}).count(br.MIGHT_BREAK) == 1
-    # Technical shape citing a change with no structural fact becomes the measured line.
-    shape = {"files": {"added": 1, "removed": 2}, "dependencies": [], "links_total": 0}
-    tech = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.SHAPE}\n\nA new auth layer [pr-9]."
-    held = br.hold_prose(tech, {"pr-9"}, shape=shape, structural={"pr-7"})
-    assert "auth layer" not in held and "1 new files, 2 removed" in held
-    uncited = br.hold_prose(tech.replace(" [pr-9]", ""), set(), shape=shape, structural={"pr-7"})
-    assert "auth layer" not in uncited  # an uncited claim ties to no measured fact
-    kept = br.hold_prose(tech.replace("pr-9", "pr-7"), {"pr-7"}, shape=shape, structural={"pr-7"})
-    assert "A new auth layer [pr-7]." in kept
+    # Technical: the shape is the measured line and the files added, whatever the model wrote.
+    shape = {
+        "files": {"added": 1, "removed": 2},
+        "files_added": [{"path": "src/auth.py", "change_id": "pr-7"}],
+        "dependencies": [],
+        "links_total": 0,
+    }
+    tech = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.SHAPE}\n\nA new auth layer [pr-7]."
+    held = br.hold_prose(tech, {"pr-7"}, shape=shape)
+    assert "auth layer" not in held and "1 new production file, 2 removed" in held
+    assert "Added: `src/auth.py` [pr-7]." in held
 
 
 @pytest.mark.parametrize(
@@ -591,6 +700,17 @@ def test_a_partly_compared_change_leaves_coverage_incomplete():
     cov = br.coverage(facts)
     assert (cov["api_checked"], cov["api_partial"], cov["complete"]) == (1, 1, False)
     assert "some files could not be compared" in br.coverage_line(cov)
+    # Kept prose is keyed by it: a window compared in full later is a new briefing.
+    from repowise.core.changes.ranking import Shape
+
+    def key(partial: bool) -> str:
+        row = SimpleNamespace(change_id="pr-1", category="fix", forge_ref="#1", files_json="[]")
+        change = ChangeFacts(
+            "pr-1", "t", when, {"core": 5}, shape=Shape(api=[], api_partial=partial)
+        )
+        return br.window_key(WindowFacts([row], [change], {}, {}, {}, Coverage(1, 1, 0)), "plain")
+
+    assert key(True) != key(False)
 
 
 def test_a_summary_run_just_spawned_counts_as_running(tmp_path, monkeypatch):
@@ -630,18 +750,25 @@ async def test_a_window_briefing_is_what_a_request_serves_and_its_prose_is_the_o
     monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
     built = await br.window_briefing(factory, repo_id, root, br.Request(depth="technical"))
     assert built.briefing["coverage"]["structure_pending"] == 0  # structure read and kept
-    served = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=None, prose=False)
+    served = await br.briefing(
+        factory, repo_id, root, br.Request(depth="technical"), wait=None, prose=False
+    )
     assert {**served, "prose_status": "none"} == built.briefing
     assert built.ids == {"pr-7", "pr-6"} and [r["change_id"] for r in built.breaks] == ["pr-7"]
 
     provider = _Provider("## What is different now\n- a b c\n\n## The short version\n- web [pr-7]")
-    provider._cost_tracker = SimpleNamespace(_operation=None, record_as=br.contextlib.contextmanager(
-        lambda op: (yield setattr(provider._cost_tracker, "_operation", op))
-    ))
+    provider._cost_tracker = SimpleNamespace(
+        _operation=None,
+        record_as=br.contextlib.contextmanager(
+            lambda op: (yield setattr(provider._cost_tracker, "_operation", op))
+        ),
+    )
     text = await br.prose_from(provider, built)
     assert "[pr-7]" in text and br.MIGHT_BREAK in text
     assert provider.operations == [br.OPERATION]
-    cut = _Provider("## What is different now\n- a b c\n\n## The short version\n- x", stop_reason="max_tokens")
+    cut = _Provider(
+        "## What is different now\n- a b c\n\n## The short version\n- x", stop_reason="max_tokens"
+    )
     assert await br.prose_from(cut, built) is None and len(cut.calls) == 1  # called, then refused
     # Stored as JSON and read back elsewhere, it writes the same prose.
     import json as _json
@@ -650,8 +777,18 @@ async def test_a_window_briefing_is_what_a_request_serves_and_its_prose_is_the_o
     assert again == built and again.refs == {"pr-7": "#7", "pr-6": "#6"}
     assert await br.prose_from(_Provider(provider.reply), again) == text
     # Pending structure or another prompt version: no call at all.
-    pending = br.WindowBriefing.from_dict({**built.to_dict(), "briefing": {**built.briefing, "coverage": {**built.briefing["coverage"], "structure_pending": 1}}})
-    stale = br.WindowBriefing.from_dict({**built.to_dict(), "prompt_version": br.PROMPT_VERSION - 1})
+    pending = br.WindowBriefing.from_dict(
+        {
+            **built.to_dict(),
+            "briefing": {
+                **built.briefing,
+                "coverage": {**built.briefing["coverage"], "structure_pending": 1},
+            },
+        }
+    )
+    stale = br.WindowBriefing.from_dict(
+        {**built.to_dict(), "prompt_version": br.PROMPT_VERSION - 1}
+    )
     idle = _Provider(provider.reply)
     assert await br.prose_from(idle, pending) is None and await br.prose_from(idle, stale) is None
     assert idle.calls == []
