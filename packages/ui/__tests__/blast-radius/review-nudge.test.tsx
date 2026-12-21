@@ -40,7 +40,7 @@ describe("ReviewNudge", () => {
 
   it("names the change in the link's label and counts its files", () => {
     render(<ReviewNudge data={branch("feat/x")} href={(c) => `/review?change=${c}`} />);
-    expect(screen.getByRole("link", { name: "Review feat/x" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review changes: feat/x" })).toBeInTheDocument();
     expect(screen.getByText("· 2 files")).toBeInTheDocument();
     expect(screen.getByText("· Current branch")).toBeInTheDocument();
   });
@@ -55,7 +55,7 @@ describe("ReviewNudge", () => {
     expect(screen.getByText("5 uncommitted files")).toBeInTheDocument();
     expect(screen.getByText("· Working tree")).toBeInTheDocument();
     expect(screen.queryByText(/Your change/)).toBeNull();
-    expect(screen.getByRole("link", { name: "Review 5 uncommitted files" })).toHaveAttribute("href", "/review?change=wip");
+    expect(screen.getByRole("link", { name: "Review changes: 5 uncommitted files" })).toHaveAttribute("href", "/review?change=wip");
   });
 
   it("renders nothing with no change in progress", () => {

@@ -3,15 +3,14 @@ import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 
 /**
- * Skeleton in the Overview's reading order: identity header, the current
- * change row, the snapshot (score beside its figures), "Do next" with its
- * time frames and three rows, then the briefing and the ask box.
+ * Skeleton in the Overview's reading order: identity header, the snapshot
+ * (score beside its figures), "Do next" with its time frames and three rows,
+ * then the briefing and the ask box. The current-change row has no
+ * placeholder: most loads have none, and a reserved row would collapse.
  *
  * Shapes and widths track the real page deliberately: a skeleton that does not
  * match causes a visible reflow the moment content lands, which reads as
- * slower than showing nothing. The current-change row keeps its place so the
- * snapshot does not jump when it arrives. (The owl stays reserved for brand
- * moments.)
+ * slower than showing nothing. (The owl stays reserved for brand moments.)
  */
 export default async function OverviewLoading() {
   const t = await getTranslations("loading");
@@ -19,17 +18,15 @@ export default async function OverviewLoading() {
     <SkeletonRegion label={t("overview")}>
       <PageFrame>
         {/* Identity header: mark, name, meta row, sync */}
-        <div className="flex gap-4">
+        {/* Stacks on a phone, as the header does: sync drops under the meta row. */}
+        <div className="flex flex-col gap-4 sm:flex-row">
           <Skeleton className="hidden h-10 w-10 rounded-xl sm:block" />
-          <div className="flex-1 space-y-2.5">
-            <Skeleton className="h-7 w-48" />
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <Skeleton className="h-7 w-48 max-w-full" />
             <Skeleton className="h-3 w-[32rem] max-w-full" />
           </div>
           <Skeleton className="h-8 w-20" />
         </div>
-
-        {/* Current change */}
-        <Skeleton className="h-10 w-full rounded-lg" />
 
         {/* Snapshot: the score beside its figures */}
         <div className="grid grid-cols-1 gap-8 border-t border-[var(--color-border-default)] pt-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12">

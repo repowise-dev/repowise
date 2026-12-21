@@ -21,14 +21,16 @@ vi.mock("framer-motion", () => ({
   },
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  motionPref.reduced = false;
+});
 
 describe("PageTransition", () => {
   it("moves nothing when the reader asks for reduced motion", () => {
     motionPref.reduced = true;
     render(<PageTransition>Page</PageTransition>);
     expect(lastMotion.props).toEqual({ initial: false, exit: { opacity: 1 }, transition: { duration: 0 } });
-    motionPref.reduced = false;
   });
 
   it("locks the chat workspace to the available viewport", () => {

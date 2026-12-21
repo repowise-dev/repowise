@@ -166,7 +166,7 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   dismiss: "Dismiss",
   dismissed: "Dismissed. It returns if the facts change.",
   effort: (effort) => `${EFFORT_LABEL[effort]} effort`,
-  worthCheck: "inferred",
+  worthCheck: "worth a check",
   inferred: "(inferred)",
   openRow: (title) => `Open ${title}`,
   moreFor: (title) => `More for ${title}`,

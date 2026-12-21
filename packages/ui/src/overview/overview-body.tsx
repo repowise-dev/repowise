@@ -41,9 +41,16 @@ const SNAPSHOT_DOOR: Record<string, SnapshotFigure["key"] | "score"> = {
   tests: "tests",
 };
 
-/** The only further door Explore keeps: chat, for a host with no ask box.
- *  Every other page is one click away in the sidebar. */
-const FURTHER_DOORS = new Set(["chat"]);
+/**
+ * The further doors Explore keeps, each only while the page has no other way
+ * there: chat for a host with no ask box, Docs while the snapshot shows no
+ * documentation figure. Every other page is one click away in the sidebar.
+ */
+function furtherDoor(key: string, hasAsk: boolean, inSnapshot: Set<string>): boolean {
+  if (key === "chat") return !hasAsk;
+  if (key === "docs") return !inSnapshot.has("docs");
+  return false;
+}
 
 export interface OverviewBodySlots {
   /** The identity header. Each host builds its own: OSS carries reindex
@@ -208,7 +215,9 @@ export function OverviewBody({
     const door = SNAPSHOT_DOOR[card.key];
     return !door || !inSnapshot.has(door);
   });
-  const moreDoors = buildExplore(summary, routes, c.model).filter((e) => FURTHER_DOORS.has(e.key));
+  const moreDoors = buildExplore(summary, routes, c.model).filter((e) =>
+    furtherDoor(e.key, Boolean(slots.ask), inSnapshot),
+  );
 
   // The week's biggest single cleanup stays on the Commits page; the Overview
   // line carries the scores and findings only.

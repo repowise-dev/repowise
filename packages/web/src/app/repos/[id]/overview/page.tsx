@@ -7,6 +7,8 @@ import { getOverviewSummary } from "@/lib/api/overview";
 import { ApiClientError } from "@/lib/api/client";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { getActions } from "@/lib/api/actions";
+import { listBlastRadiusChanges } from "@/lib/api/blast-radius";
+import type { ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius";
 import { getProviders } from "@/lib/api/providers";
 import { getCommitHealthSummary } from "@/lib/api/git";
 import { NextStepHost } from "@/components/overview/next-step-host";
@@ -39,6 +41,19 @@ interface Props {
   params: Promise<{ id: string }>;
   /** A deep link into "Do next": `?horizon=quarter&actions=all#do-next`. */
   searchParams?: Promise<{ horizon?: string | string[]; actions?: string | string[] }>;
+}
+
+/**
+ * The current-change list, if it answers within the page's budget. A warm list
+ * takes a few hundred milliseconds; a cold one (seconds) falls back to the
+ * client's read after paint. Answering here means the row is in the first
+ * paint or absent from it, so the snapshot under it never jumps.
+ */
+const CURRENT_CHANGE_BUDGET_MS = 600;
+
+async function currentChangeWithin(id: string): Promise<ChangeCandidatesResponse | null | undefined> {
+  const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), CURRENT_CHANGE_BUDGET_MS));
+  return Promise.race([listBlastRadiusChanges(id, { warm: false }).catch(() => null), timeout]);
 }
 
 /** Marks an actions read that failed, as distinct from a server without actions. */
@@ -118,7 +133,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
   // only buy a slower first paint and worse indexability.
   const now = new Date();
   const since = new Date(weekStart(now)).toISOString();
-  const [summary, providers, actions, week] = await Promise.all([
+  const [summary, providers, actions, week, changes] = await Promise.all([
     // Only a 404 means the repo is gone; any other failure reaches the route
     // error boundary instead of reading as "not found".
     getOverviewSummary(id).catch((err: unknown) => {
@@ -134,6 +149,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
     // The change line's findings: the Commits page's summary for
     // its "week" window, the same window the line's health trend reads.
     safeFetch(() => getCommitHealthSummary(id, { since })),
+    currentChangeWithin(id),
   ]);
   if (!summary) notFound();
 
@@ -253,7 +269,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
           </>
         ),
         // The change in progress leads, right under the identity.
-        currentChange: <ReviewNudgeHost repoId={id} />,
+        currentChange: <ReviewNudgeHost repoId={id} initial={changes} />,
         // Asking comes after "Do next" and the briefing, once the reader has met something to ask about.
         ask: <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />,
         // A returning reader gets what changed since their last visit in

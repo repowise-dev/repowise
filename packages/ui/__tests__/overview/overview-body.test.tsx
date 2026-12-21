@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { PeriodHealthSummaryResponse, WinsResponse } from "@repowise-dev/types/history";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 
@@ -214,6 +214,59 @@ describe("OverviewBody", () => {
     expect(screen.getByRole("link", { name: /^Refactoring/ })).toHaveTextContent("9 open opportunities");
     // The sidebar already lists every page, so Explore keeps no line of further doors.
     expect(screen.queryByText("Also")).toBeNull();
+  });
+
+  it("offers chat as the one further door only to a host with no ask box", () => {
+    const { unmount } = render(<OverviewBody summary={summary()} routes={{ base: "/r", chat: "/r/chat" }} now={NOW} />);
+    expect(screen.getByRole("link", { name: "Chat" })).toHaveAttribute("href", "/r/chat");
+    unmount();
+    render(
+      <OverviewBody summary={summary()} routes={{ base: "/r", chat: "/r/chat" }} now={NOW} slots={{ ask: <p>ASK</p> }} />,
+    );
+    expect(screen.queryByRole("link", { name: "Chat" })).toBeNull();
+  });
+
+  it("keeps a host's deprecated beforeExplore slot, now last", () => {
+    const { container } = render(
+      <OverviewBody
+        summary={summary()}
+        routes={{ base: "/r" }}
+        now={NOW}
+        slots={{ header: <p>HEADER</p>, afterReads: <p>CONNECT</p>, beforeExplore: <p>COVERAGE PANEL</p> }}
+      />,
+    );
+    const text = container.textContent ?? "";
+    const order = ["HEADER", "CONNECT", "Code health", "Explore this codebase", "COVERAGE PANEL"].map((s) => text.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("keeps the Docs door while the snapshot has no documentation figure", () => {
+    const noDocs = {
+      ...summary(),
+      stats: { ...summary().stats, doc_page_count: 0, doc_prose_page_count: 0 },
+      sync: { ...summary().sync, page_count: 0 },
+    } as unknown as OverviewSummaryResponse;
+    render(<OverviewBody summary={noDocs} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.queryByRole("link", { name: /^Documentation pages/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/r/docs");
+  });
+
+  it("links the inventory to Code Health's ranked fixes", () => {
+    render(
+      <OverviewBody
+        summary={{
+          ...summary(),
+          attention_summary: { total: 1, areas: [] },
+          attention: [{ id: "health-a.py", type: "hotspot", title: "x", target: "a.py", severity: "high", score: 1 }],
+        } as unknown as OverviewSummaryResponse}
+        routes={{ base: "/r" }}
+        now={NOW}
+        slots={{ actions: <p>DO NEXT</p> }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "All findings by area" }));
+    expect(screen.getByRole("link", { name: /View ranked health fixes/ })).toHaveAttribute("href", "/r/code-health#fix-first");
   });
 
   it("keeps an Explore door when the snapshot figure that would open it is absent", () => {

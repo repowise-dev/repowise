@@ -37,7 +37,8 @@ export const REVIEW_NUDGE_COPY: ReviewNudgeCopy = {
   currentBranch: "Current branch",
   files: (count) => `${count} ${count === 1 ? "file" : "files"}`,
   review: "Review changes",
-  reviewLabel: (name) => `Review ${name}`,
+  // Starts with the visible "Review changes", so the name contains the label.
+  reviewLabel: (name) => `Review changes: ${name}`,
 };
 
 /**
