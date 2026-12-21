@@ -86,6 +86,66 @@ def test_save_codex_mcp_config_aborts_when_merge_would_duplicate_quoted_key(
     assert config_path.read_text(encoding="utf-8") == original
 
 
+def test_save_codex_mcp_config_keeps_a_stored_bare_command(tmp_path: Path, monkeypatch) -> None:
+    config_path = tmp_path / ".codex" / "config.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        '[mcp_servers.repowise]\ncommand = "repowise"\nargs = ["mcp"]\n',
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_codex_mcp_config(tmp_path)
+
+    saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["mcp_servers"]["repowise"]["command"] == "repowise"
+
+
+def test_save_codex_mcp_config_keeps_a_live_absolute_command(tmp_path: Path, monkeypatch) -> None:
+    live = tmp_path / "user-install" / "repowise"
+    live.parent.mkdir(parents=True)
+    live.write_text("", encoding="utf-8")
+    config_path = tmp_path / ".codex" / "config.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        f'[mcp_servers.repowise]\ncommand = "{live.as_posix()}"\nargs = ["mcp"]\n',
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_codex_mcp_config(tmp_path)
+
+    saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["mcp_servers"]["repowise"]["command"] == live.as_posix()
+
+
+def test_save_codex_mcp_config_replaces_a_dead_absolute_command(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / ".codex" / "config.toml"
+    config_path.parent.mkdir(parents=True)
+    dead = (tmp_path / "gone" / "repowise").as_posix()
+    config_path.write_text(
+        f'[mcp_servers.repowise]\ncommand = "{dead}"\nargs = ["mcp"]\n',
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_codex_mcp_config(tmp_path)
+
+    saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["mcp_servers"]["repowise"]["command"] == generated
+
+
 def test_generate_codex_hooks_config_uses_supported_events_only() -> None:
     config = mcp_config.generate_codex_hooks_config()
     hooks = config["hooks"]
@@ -512,6 +572,72 @@ def test_rewrite_replaces_an_older_description(tmp_path: Path) -> None:
 
     repowise = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]["repowise"]
     assert repowise == {**current, "env": {"K": "v"}}
+
+
+def test_save_root_mcp_config_keeps_a_stored_bare_command(tmp_path: Path, monkeypatch) -> None:
+    config_path = tmp_path / ".mcp.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "repowise": {
+                        "command": "repowise",
+                        "args": ["mcp", "old"],
+                        "env": {"DEEPSEEK_API_KEY": "dk-secret"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_root_mcp_config(tmp_path)
+
+    repowise = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]["repowise"]
+    assert repowise["command"] == "repowise"
+    assert repowise["env"] == {"DEEPSEEK_API_KEY": "dk-secret"}
+
+
+def test_save_root_mcp_config_keeps_a_live_absolute_command(tmp_path: Path, monkeypatch) -> None:
+    live = tmp_path / "user-install" / "repowise"
+    live.parent.mkdir(parents=True)
+    live.write_text("", encoding="utf-8")
+    config_path = tmp_path / ".mcp.json"
+    config_path.write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": live.as_posix(), "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_root_mcp_config(tmp_path)
+
+    repowise = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]["repowise"]
+    assert repowise["command"] == live.as_posix()
+
+
+def test_save_root_mcp_config_replaces_a_dead_absolute_command(tmp_path: Path, monkeypatch) -> None:
+    config_path = tmp_path / ".mcp.json"
+    dead = (tmp_path / "gone" / "repowise").as_posix()
+    config_path.write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": dead, "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    mcp_config.save_root_mcp_config(tmp_path)
+
+    repowise = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]["repowise"]
+    assert repowise["command"] == generated
 
 
 def test_vscode_extension_writes_the_cli_description() -> None:

@@ -397,6 +397,8 @@ def merge_json_object_member(
     container_key: str | tuple[str, ...],
     member: str,
     new_value: dict,
+    *,
+    keep_command: bool = True,
 ) -> FileAction:
     """Surgically upsert one ``member`` into the ``container_key`` object of a
     strict-JSON file, preserving every byte outside that member.
@@ -413,6 +415,9 @@ def merge_json_object_member(
     the path as far as the file already has it and inserts the rest as one
     nested member at the deepest object it reached, so a nested write is the
     same minimal edit as a top-level one.
+
+    *keep_command* is passed to :func:`~.server_entry.merge_server_entry`;
+    per-user files pass false so they keep re-pinning the running install.
 
     Returns the :class:`FileAction` performed. Raises ``click.ClickException``
     (via :func:`load_json_object`) when the file exists but is not strict
@@ -471,9 +476,10 @@ def merge_json_object_member(
             # BYOK env survives re-registration (mirrors merge_server_entries,
             # issue #307). Then re-indent to the container's member indent and
             # re-render, which is byte-identical to what an insert produces.
+            from .server_entry import merge_server_entry
+
             existing_entry = json.loads(original[vstart:vend])
-            merged_entry = dict(existing_entry)
-            merged_entry.update(new_value)
+            merged_entry = merge_server_entry(existing_entry, new_value, keep_command=keep_command)
             rendered = _render_member(member, merged_entry, member_indent)
             _, value_with_indent = rendered.split(": ", 1)
             edited = original[:vstart] + value_with_indent + original[vend:]
@@ -538,21 +544,24 @@ def remove_json_object_member(config_path: Path, container_key: str, member: str
     return FileAction.REMOVED
 
 
-def merge_server_entries(servers: dict, new_entry: dict) -> dict:
+def merge_server_entries(servers: dict, new_entry: dict, *, keep_command: bool = True) -> dict:
     """Deep-merge *new_entry* server definitions into *servers* in place.
 
-    Generated ``command``/``args``/``description`` overwrite the stored values
-    so a path or command change takes effect, but any other key the user added
-    to the entry survives — most importantly an ``env`` block carrying BYOK
-    provider keys. A shallow ``servers.update()`` would replace the whole entry
-    and wipe ``env`` on every re-registration (issue #307).
+    Generated keys overwrite the stored values, except with *keep_command* a
+    stored ``command`` that still launches (a bare ``repowise`` or an existing
+    absolute path to repowise) is kept so a refresh from a throwaway venv does
+    not pin a repo-shared config to a path that will disappear. Per-user files
+    pass false so they keep re-pinning the running install. Any other key the
+    user added to the entry survives, most importantly an ``env`` block
+    carrying BYOK provider keys. A shallow ``servers.update()`` would replace
+    the whole entry and wipe ``env`` on every re-registration (issue #307).
     """
+    from .server_entry import merge_server_entry
+
     for name, entry in new_entry.items():
         current = servers.get(name)
         if isinstance(current, dict) and isinstance(entry, dict):
-            merged_entry = dict(current)
-            merged_entry.update(entry)
-            servers[name] = merged_entry
+            servers[name] = merge_server_entry(current, entry, keep_command=keep_command)
         else:
             servers[name] = entry
     return servers

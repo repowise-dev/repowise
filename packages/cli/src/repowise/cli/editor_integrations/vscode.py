@@ -76,6 +76,10 @@ def _write_mcp(console_obj: Any, repo_path: Path, written: list[Path]) -> None:
     try:
         mcp = vscode_target.write_mcp_config(repo_path)
         _record_file_write(console_obj, mcp, "VS Code MCP configured", written)
+        if mcp.action in (FileAction.CREATED, FileAction.UPDATED):
+            warning = vscode_target.venv_warning(repo_path)
+            if warning:
+                console_obj.print(f"  [{WARN}]{warning}[/]")
     except RemoteServerEntryError:
         console_obj.print(f"  [{WARN}].vscode/mcp.json left unchanged: {RENAME_HINT}.[/]")
     except ValueError:

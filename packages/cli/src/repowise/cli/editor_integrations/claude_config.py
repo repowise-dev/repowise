@@ -184,7 +184,11 @@ def _register_global(
     )
     if entry is None:
         return None
-    return config_path if merge_mcp_entry(config_path, {"repowise": entry}) else None
+    return (
+        config_path
+        if merge_mcp_entry(config_path, {"repowise": entry}, keep_command=False)
+        else None
+    )
 
 
 def register_with_claude_desktop(repo_path: Path, *, retarget: bool = False) -> Path | None:
@@ -292,7 +296,9 @@ def _upsert_user_entry(config_path: Path, entry: dict) -> bool:
 
     try:
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        action = merge_json_object_member(config_path, "mcpServers", "repowise", entry)
+        action = merge_json_object_member(
+            config_path, "mcpServers", "repowise", entry, keep_command=False
+        )
     except (OSError, ValueError, TypeError, click.ClickException):
         # ValueError/TypeError: a stored member that is not an object.
         return False

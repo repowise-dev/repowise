@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import partial
 from pathlib import Path
 
 from repowise.core.agents import identity
@@ -270,11 +271,12 @@ HOSTED = HostedSupport(
 LOCAL_TYPE = "local"
 
 
-def _merge_entry(stored: object, generated: dict) -> dict:
+def _merge_entry(stored: object, generated: dict, *, keep_command: bool = True) -> dict:
     """Overlay *generated* onto whatever the user already had.
 
-    Same rule as ``merge_server_entries``: generated keys win so a moved install
-    or a renamed repo takes effect, and every other key the user added -- an
+    Same rule as ``merge_server_entries``: generated keys win so a moved repo
+    takes effect, while *keep_command* preserves a stored command that still
+    launches in repo-shared files. Every other key the user added -- an
     ``environment`` block carrying provider keys, most importantly -- survives.
 
     ``enabled`` is the one exception and it runs the other way. It is not a
@@ -287,17 +289,18 @@ def _merge_entry(stored: object, generated: dict) -> dict:
     """
     if not isinstance(stored, dict):
         return {**generated, "enabled": True}
-    merged = dict(stored)
-    merged.update(generated)
+    from ..formats.server_entry import merge_server_entry
+
+    merged = merge_server_entry(stored, generated, keep_command=keep_command)
     if "enabled" not in merged:
         merged["enabled"] = True
     return merged
 
 
-def _merge_servers(servers: dict, new_entries: dict) -> None:
+def _merge_servers(servers: dict, new_entries: dict, *, keep_command: bool = True) -> None:
     """:func:`_merge_entry` over a server map, the shape the shared writer takes."""
     for name, generated in new_entries.items():
-        servers[name] = _merge_entry(servers.get(name), generated)
+        servers[name] = _merge_entry(servers.get(name), generated, keep_command=keep_command)
 
 
 def write_server(
@@ -344,7 +347,7 @@ def write_server(
         spec,
         local_type=LOCAL_TYPE,
         local_elsewhere=local_elsewhere,
-        merge=_merge_servers,
+        merge=partial(_merge_servers, keep_command=scope is Scope.PROJECT),
     )
 
 
