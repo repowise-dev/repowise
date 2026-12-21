@@ -61,7 +61,7 @@ describe("ZoomSincePanel", () => {
   it("lists the lit components; a placed one selects its card, an unplaced one says so", () => {
     const onPick = vi.fn();
     render(<ZoomSincePanel since={since()} onPick={onPick} />);
-    expect(screen.getByText(/5 changes merged in the 7 days up to/)).toBeTruthy();
+    expect(screen.getByText(/^5 changes · .* · 7 days up to/)).toBeTruthy();
     // Only the placed component is lit, so the note counts one.
     expect(screen.getByText(/The component that changed most is lit, everything else is faint\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Static" }));

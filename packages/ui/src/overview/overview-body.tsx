@@ -19,7 +19,7 @@ import {
 } from "./overview-model";
 import { OverviewSection, SectionLink } from "./section";
 import { buildSnapshotFigures, Snapshot, type SnapshotCopy, type SnapshotPrompts } from "./snapshot";
-import { weekChange, WeekChangeLine, type WeekChangeCopy } from "./week-change";
+import { weekChange, WeekChangeLine, type WeekChange, type WeekChangeCopy } from "./week-change";
 
 /** Hotspot rows shown before deferring to Code Health. */
 const HOTSPOT_ROWS = 5;
@@ -42,8 +42,10 @@ export interface OverviewBodySlots {
   /** What changed, under the snapshot. Called with the seven-day line the
    *  page would render, so a host can keep it, replace it or show it beside
    *  its own (OSS: the "since you looked" briefing replaces it for a
-   *  returning reader). Omitted, the line renders alone. */
-  change?: ((weekLine: React.ReactNode) => React.ReactNode) | undefined;
+   *  returning reader). Omitted, the line renders alone. The second
+   *  argument is the line's data, so a host can fold the figures into its
+   *  own block instead of stacking two "last 7 days" blocks. */
+  change?: ((weekLine: React.ReactNode, week: WeekChange) => React.ReactNode) | undefined;
   /** The one next setup step (connect an agent, write docs with a model),
    *  directly under the change line. The host renders nothing once every
    *  step is done. */
@@ -74,7 +76,7 @@ export interface OverviewBodyProps {
    * alone.
    */
   week?: PeriodHealthSummaryResponse | null | undefined;
-  /** The same window's wins (`/wins`), for the change line's named cleanup. */
+  /** @deprecated Ignored: the week's biggest cleanup is named on the Commits page, not the Overview. */
   weekWins?: WinsResponse | null | undefined;
   /** Optional setup steps shown on the figure each would fill. */
   snapshotPrompts?: SnapshotPrompts | undefined;
@@ -148,7 +150,6 @@ export function OverviewBody({
   summary,
   routes,
   week,
-  weekWins,
   snapshotPrompts,
   now,
   today,
@@ -173,9 +174,12 @@ export function OverviewBody({
     (e) => !carded.has(e.key) && !IN_SNAPSHOT.has(e.key),
   );
 
+  // The week's biggest single cleanup stays on the Commits page; the Overview
+  // line carries the scores and findings only.
+  const weekData = weekChange(summary, week, null, now ?? newestSnapshot(summary));
   const weekLine = (
     <WeekChangeLine
-      change={weekChange(summary, week, weekWins, now ?? newestSnapshot(summary))}
+      change={weekData}
       winHref={(sha) => `${base}/commits?commit=${sha}`}
       LinkComponent={LinkComponent}
       copy={c.week}
@@ -196,7 +200,7 @@ export function OverviewBody({
           LinkComponent={LinkComponent}
           copy={c.snapshot}
         />
-        {slots.change ? slots.change(weekLine) : weekLine}
+        {slots.change ? slots.change(weekLine, weekData) : weekLine}
       </div>
 
       {slots.nextStep}

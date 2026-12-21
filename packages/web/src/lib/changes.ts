@@ -12,6 +12,11 @@ export function changeLabel(c: Pick<ChangeListItem, "forge_ref" | "id">): string
   return c.forge_ref ?? (c.id.length > 19 ? c.id.slice(0, 19) : c.id);
 }
 
+/** The fragment that names one interface row on a change page (`#api:<symbol_id>`). */
+export function apiAnchor(symbolId: string): string {
+  return `api:${symbolId}`;
+}
+
 export type CommitsView = "changes" | "commits";
 
 /**

@@ -71,6 +71,15 @@ def _stamp_health_analyzer(state: dict) -> None:
     state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
 
 
+def stored_health_analyzer(repo_path: Path) -> int | None:
+    """The analyzer version that wrote the repo's current health rows, or None when unrecorded."""
+    try:
+        stored = _load_state(repo_path).get("health_analyzer_version")
+    except (OSError, ValueError):  # unreadable state: the version is unknown, not an error
+        return None
+    return stored if isinstance(stored, int) else None
+
+
 def newer_health_analyzer(repo_path: Path) -> int | None:
     """The stored ``health_analyzer_version`` when it is newer than this process's.
 

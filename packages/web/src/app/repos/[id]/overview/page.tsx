@@ -9,7 +9,6 @@ import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { getActions } from "@/lib/api/actions";
 import { getProviders } from "@/lib/api/providers";
 import { getCommitHealthSummary } from "@/lib/api/git";
-import { getWins } from "@/lib/api/history";
 import { NextStepHost } from "@/components/overview/next-step-host";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
@@ -119,7 +118,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
   // only buy a slower first paint and worse indexability.
   const now = new Date();
   const since = new Date(weekStart(now)).toISOString();
-  const [summary, providers, actions, week, weekWins] = await Promise.all([
+  const [summary, providers, actions, week] = await Promise.all([
     // Only a 404 means the repo is gone; any other failure reaches the route
     // error boundary instead of reading as "not found".
     getOverviewSummary(id).catch((err: unknown) => {
@@ -135,8 +134,6 @@ export default async function OverviewPage({ params, searchParams }: Props) {
     // The change line's findings: the Commits page's summary for
     // its "week" window, the same window the line's health trend reads.
     safeFetch(() => getCommitHealthSummary(id, { since })),
-    // Its biggest single cleanup, named as the Commits page names it.
-    safeFetch(() => getWins(id, { since, top: 1 })),
   ]);
   if (!summary) notFound();
 
@@ -224,7 +221,6 @@ export default async function OverviewPage({ params, searchParams }: Props) {
       summary={summary}
       routes={routes}
       week={week}
-      weekWins={weekWins}
       snapshotPrompts={{
         // Optional steps on the figure each would fill; Setup's rows carry their ids as anchors.
         tests: { label: tOverview("snapshot.addCoverage"), href: `${base}/settings/setup#coverage` },
@@ -265,7 +261,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
         ),
         // A returning reader gets what changed since their last visit in
         // place of the seven-day line; a first visit keeps the line too.
-        change: (weekLine) => <SinceYouLooked repoId={id} weekLine={weekLine} />,
+        change: (weekLine, weekData) => <SinceYouLooked repoId={id} weekLine={weekLine} week={weekData} />,
         nextStep: (
           <NextStepHost repoId={id} />
         ),
