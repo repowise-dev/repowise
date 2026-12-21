@@ -19,8 +19,11 @@ export interface WorkspaceNextActionsProps {
   data: WorkspaceActionsResponse;
   /** Where one repository's action points, given that repository's id. */
   hrefFor: (repoId: string, action: NextAction) => string | null;
-  /** The repository's own Overview, where its full list lives. */
-  repoHref: (repoId: string) => string;
+  /**
+   * Where one repository's full list lives, opened on the time frame shown
+   * here. The local app points it at the Overview's "Do next", expanded.
+   */
+  repoHref: (repoId: string, horizon: ActionHorizonKey) => string;
   /** A file's page in a given repository. */
   fileHref?: ((repoId: string, path: string) => string | null) | undefined;
   /** Where cross-repository contract changes are listed. */
@@ -30,14 +33,101 @@ export interface WorkspaceNextActionsProps {
     | ((repoId: string, action: NextAction, flavor: AiPromptFlavor) => Promise<string>)
     | undefined;
   LinkComponent?: ElementType | undefined;
+  /** The list's own words. English by default; the actions' text is the server's. */
+  copy?: Partial<WorkspaceNextActionsCopy> | undefined;
 }
+
+export interface WorkspaceNextActionsCopy {
+  title: string;
+  timeFrame: string;
+  week: string;
+  weekHint: string;
+  quarter: string;
+  quarterHint: string;
+  /** Work found: `places` counts the repositories with work, plus one for cross-repo work. */
+  statusWork: (total: number, places: number, horizon: ActionHorizonKey) => string;
+  /** Nothing found, and every repository was checked. */
+  statusClear: (checked: number, horizon: ActionHorizonKey) => string;
+  /** Nothing found in the repositories checked, with some not checked. */
+  statusPartial: (checked: number, notChecked: number, horizon: ActionHorizonKey) => string;
+  /** No repository could be checked at all. */
+  statusNoneChecked: string;
+  hintWork: (total: number, horizon: ActionHorizonKey) => string;
+  hintClear: (horizon: ActionHorizonKey) => string;
+  hintPartial: (checked: number, repos: number) => string;
+  hintNoneChecked: string;
+  /** Joins the folded count to the lead item's title. */
+  top: string;
+  acrossRepositories: string;
+  leadAcross: string;
+  leadIn: (alias: string) => string;
+  allIn: (count: number, alias: string) => string;
+  /** For a repository with more work than its Overview lists: names where it goes, not a count it cannot show. */
+  openIn: (alias: string) => string;
+  clearNote: string;
+  /** `list` is "alias (reason), alias (reason)". */
+  notIncluded: (list: string) => string;
+}
+
+const windowOf = (h: ActionHorizonKey) => (h === "week" ? "this week" : "this quarter");
+
+export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
+  title: "Do next",
+  timeFrame: "Time frame",
+  week: "Week",
+  weekHint: "What each repository's 7 days of commits up to its last indexed commit changed",
+  quarter: "Quarter",
+  quarterHint: "What the 90 days up to each repository's last indexed commit say is worth planning",
+  statusWork: (total, places, h) =>
+    `${plural(total, "thing")} worth doing ${windowOf(h)}, across ${plural(places, "place")}.`,
+  statusClear: (checked, h) =>
+    `Nothing stands out ${windowOf(h)} in ${plural(checked, "repository", "repositories")}.`,
+  statusPartial: (checked, notChecked, h) =>
+    `Nothing stands out ${windowOf(h)} in the ${plural(checked, "repository", "repositories")} checked. ${formatNumber(notChecked)} not checked.`,
+  statusNoneChecked: "No repository could be checked, so there is nothing to recommend yet.",
+  hintWork: (total, h) => `${plural(total, "thing")} ${windowOf(h)}`,
+  hintClear: (h) => `Nothing stands out ${windowOf(h)}`,
+  hintPartial: (checked, repos) =>
+    `${formatNumber(checked)} of ${plural(repos, "repository", "repositories")} checked`,
+  hintNoneChecked: "No repository checked",
+  top: " · top: ",
+  acrossRepositories: "Across repositories",
+  leadAcross: "across repositories",
+  leadIn: (alias) => `in ${alias}`,
+  allIn: (count, alias) => `All ${formatNumber(count)} in ${alias}`,
+  openIn: (alias) => `Open Do next in ${alias}`,
+  clearNote: "Each repository's own Overview lists what it checked and why nothing came up.",
+  notIncluded: (list) => `Not included: ${list}.`,
+};
+
+/**
+ * Which repositories the list covers. A clean result is a claim about the
+ * code only when every repository was checked; with some unavailable it is a
+ * claim about the ones that were, and with none it is no claim at all.
+ */
+export function actionsCoverage(data: WorkspaceActionsResponse): {
+  checked: number;
+  notChecked: WorkspaceRepoActions[];
+} {
+  return {
+    checked: data.repos.filter((r) => r.status === "available").length,
+    notChecked: data.repos.filter((r) => r.status === "unavailable"),
+  };
+}
+
+/**
+ * Rows a repository's Overview lists per time frame (the server's cap). "All
+ * 265" would open on "Listing 20 of 265", so past this the link names its
+ * destination instead of a count. Ceiling: raise with the server's cap.
+ */
+const REPO_LIST_CAP = 20;
 
 function work(repo: WorkspaceRepoActions, horizon: ActionHorizonKey): number {
   return repo.horizons[horizon]?.total ?? 0;
 }
 
-function plural(n: number, noun: string): string {
-  return `${formatNumber(n)} ${noun}${n === 1 ? "" : "s"}`;
+function plural(n: number, noun: string, nouns = `${noun}s`): string {
+  return `${formatNumber(n)} ${n === 1 ? noun : nouns}`;
 }
 
 /**
@@ -54,7 +144,9 @@ export function WorkspaceNextActions({
   contractsHref,
   loadPrompt,
   LinkComponent,
+  copy,
 }: WorkspaceNextActionsProps) {
+  const c = { ...WORKSPACE_NEXT_ACTIONS_COPY, ...copy };
   const [horizon, setHorizon] = useState<ActionHorizonKey>(
     data.repos.some((r) => work(r, "week") > 0) ? "week" : "quarter",
   );
@@ -78,27 +170,27 @@ export function WorkspaceNextActions({
         work(b, horizon) - work(a, horizon),
     );
   const total = withWork.reduce((n, r) => n + work(r, horizon), 0) + data.cross_repo.length;
-  const unavailable = data.repos.filter((r) => r.status === "unavailable");
-  const window = horizon === "week" ? "this week" : "this quarter";
+  const { checked, notChecked: unavailable } = actionsCoverage(data);
+  const places = withWork.length + (data.cross_repo.length ? 1 : 0);
 
+  // Nothing found is only "clear" when every repository was checked.
   const status =
-    total === 0
-      ? `Nothing stands out ${window} in ${formatNumber(available.length)} ${
-          available.length === 1 ? "repository" : "repositories"
-        }.`
-      : `${plural(total, "thing")} worth doing ${window}, across ${plural(
-          withWork.length + (data.cross_repo.length ? 1 : 0),
-          "place",
-        )}.`;
+    total > 0
+      ? c.statusWork(total, places, horizon)
+      : checked === 0
+        ? c.statusNoneChecked
+        : unavailable.length > 0
+          ? c.statusPartial(checked, unavailable.length, horizon)
+          : c.statusClear(checked, horizon);
 
   // The item the open list leads with, so the folded heading still names it.
   const leadCross = data.cross_repo[0];
   const leadRepo = withWork[0];
   const leadAction = leadRepo?.horizons[horizon]?.actions[0];
   const lead = leadCross
-    ? { title: leadCross.title, where: "across repositories" }
+    ? { title: leadCross.title, where: c.leadAcross }
     : leadAction && leadRepo
-      ? { title: leadAction.title, where: `in ${leadRepo.alias}` }
+      ? { title: leadAction.title, where: c.leadIn(leadRepo.alias) }
       : null;
 
   return (
@@ -107,20 +199,18 @@ export function WorkspaceNextActions({
     // The heading keeps the count and the lead item, so nothing is hidden
     // without saying what is behind it.
     <OverviewSection
-      title="Do next"
+      title={c.title}
       collapsible
       defaultOpen={false}
       // Folded-only: once open, the status line and the first row say the same.
       hint={
         <span className="[overflow-wrap:anywhere] group-open/section:hidden">
-          {total === 0 ? (
-            `Nothing stands out ${window}`
-          ) : (
+          {total > 0 ? (
             <>
-              {`${plural(total, "thing")} ${window}`}
+              {c.hintWork(total, horizon)}
               {lead && (
                 <>
-                  {" · top: "}
+                  {c.top}
                   <span className="text-[var(--color-text-secondary)]">
                     {renderActionTitle(lead.title)}
                   </span>
@@ -128,6 +218,12 @@ export function WorkspaceNextActions({
                 </>
               )}
             </>
+          ) : checked === 0 ? (
+            c.hintNoneChecked
+          ) : unavailable.length > 0 ? (
+            c.hintPartial(checked, data.repos.length)
+          ) : (
+            c.hintClear(horizon)
           )}
         </span>
       }
@@ -137,11 +233,11 @@ export function WorkspaceNextActions({
           {status}
         </p>
         <Segmented
-          label="Time frame"
+          label={c.timeFrame}
           value={horizon}
           options={[
-            { value: "week", label: "Week", hint: "What each repository's 7 days of commits up to its last indexed commit changed" },
-            { value: "quarter", label: "Quarter", hint: "What the 90 days up to each repository's last indexed commit say is worth planning" },
+            { value: "week", label: c.week, hint: c.weekHint },
+            { value: "quarter", label: c.quarter, hint: c.quarterHint },
           ]}
           onChange={setHorizon}
         />
@@ -150,7 +246,7 @@ export function WorkspaceNextActions({
         {data.cross_repo.length > 0 && (
           <div className="flex flex-col">
             <h3 className="pb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-              Across repositories
+              {c.acrossRepositories}
             </h3>
             <ul className="flex flex-col divide-y divide-[var(--color-border-default)]">
               {data.cross_repo.map((c) => (
@@ -182,10 +278,12 @@ export function WorkspaceNextActions({
                   {repo.alias}
                 </h3>
                 <Link
-                  href={repoHref(repoId)}
+                  href={repoHref(repoId, horizon)}
                   className="rounded text-xs text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
-                  {`All ${formatNumber(work(repo, horizon))} in ${repo.alias}`}
+                  {work(repo, horizon) <= REPO_LIST_CAP
+                    ? c.allIn(work(repo, horizon), repo.alias)
+                    : c.openIn(repo.alias)}
                 </Link>
               </div>
               <ul className="flex flex-col divide-y divide-[var(--color-border-default)]">
@@ -207,15 +305,17 @@ export function WorkspaceNextActions({
           );
         })}
 
-        {total === 0 && (
-          <p className="text-sm text-[var(--color-text-secondary)]">
-            Each repository's own Overview lists what it checked and why nothing came up.
-          </p>
+        {total === 0 && checked > 0 && unavailable.length === 0 && (
+          <p className="text-sm text-[var(--color-text-secondary)]">{c.clearNote}</p>
         )}
 
         {unavailable.length > 0 && (
           <p className="text-xs text-[var(--color-text-tertiary)]">
-            {`Not included: ${unavailable.map((r) => `${r.alias} (${r.reason.replace(/\.$/, "").toLowerCase()})`).join(", ")}.`}
+            {c.notIncluded(
+              unavailable
+                .map((r) => `${r.alias} (${r.reason.replace(/\.$/, "").toLowerCase()})`)
+                .join(", "),
+            )}
           </p>
         )}
       </div>

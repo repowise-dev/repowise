@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.changes import briefing as br
+from repowise.core.changes.structure import MEASURED, UNCERTAIN
 
 
 def _git(root: Path, *args: str) -> str:
@@ -32,27 +33,127 @@ class _Provider:
     provider_name = "fake"
     model_name = "fake-1"
 
-    def __init__(self, reply: str) -> None:
+    def __init__(self, reply: str | Exception, stop_reason: str = "end_turn") -> None:
         self.reply = reply
+        self.stop_reason = stop_reason
         self.calls: list[tuple[str, str]] = []
 
     async def generate(self, system, user, **kw):
         self.calls.append((system, user))
-        return SimpleNamespace(content=self.reply)
+        # The call is spent under the briefing's own label.
+        self.operations = [*getattr(self, "operations", []), self._cost_tracker._operation]
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return SimpleNamespace(content=self.reply, stop_reason=self.stop_reason)
+
+
+def _use(monkeypatch, provider: _Provider) -> None:
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
+    monkeypatch.setattr(
+        "repowise.core.changes.summary.build_provider",
+        lambda _root, tracker: setattr(provider, "_cost_tracker", tracker) or provider,
+    )
+
+
+_REMOVED = {
+    "kind": "api",
+    "change_id": "pr-7",
+    "change": "removed",
+    "symbol": "connect",
+    "symbol_id": "c.py::Client::connect",
+    "path": "c.py",
+}
+_UNKNOWN = {
+    "kind": "api",
+    "change_id": "pr-8",
+    "change": "signature",
+    "effect": "unknown",
+    "symbol": "get",
+    "symbol_id": "g.py::get",
+    "path": "g.py",
+}
+_COV = {"api_checked": 30, "api_eligible": 487, "complete": False, "structure_failed": 0}
+
+
+def _section(text: str, heading: str) -> str:
+    return text.split(heading, 1)[1].split("\n## ", 1)[0]
 
 
 def test_prose_is_held_to_its_rules():
-    text = br.clean_prose("## The short version\n- Ranges work — at last [pr-7] [pr-99]", {"pr-7"})
+    text = br.hold_prose(
+        "## What is different now\n- a b c\n\n## The short version\n- Ranges work — at last [pr-7] [pr-99]",
+        {"pr-7"},
+    )
     assert "—" not in text
     assert "[pr-7]" in text and "[pr-99]" not in text
     # A briefing always says what might break, even when the model left it out.
-    assert text.endswith(f"{br.MIGHT_BREAK}\n\n{br.NOTHING_BREAKS}")
-    kept = br.clean_prose(f"{br.MIGHT_BREAK}\n\n- `a` changed [pr-7]", {"pr-7"})
-    assert kept.count(br.MIGHT_BREAK) == 1
+    assert br.NOTHING_BREAKS in _section(text, br.MIGHT_BREAK)
     # Left out by the model while measured facts exist: the facts are listed, never "nothing".
-    row = {"kind": "api", "change_id": "pr-7", "change": "removed", "symbol": "get", "path": "api.py"}
-    filled = br.clean_prose("## The short version\n- x", {"pr-7"}, [row])
-    assert "public get in api.py removed [pr-7]" in filled and br.NOTHING_BREAKS not in filled
+    filled = br.hold_prose(
+        "## What is different now\n- a b c\n\n## The short version\n- x", {"pr-7"}, [_REMOVED]
+    )
+    assert "public Client.connect in c.py removed [pr-7]" in filled
+    assert br.NOTHING_BREAKS not in filled and filled.count(br.MIGHT_BREAK) == 1
+
+
+def test_the_model_cannot_talk_a_measured_break_away():
+    reply = f"## What is different now\n- a b c\n\n## The short version\n- x [pr-7]\n\n{br.MIGHT_BREAK}\n\n{br.NOTHING_BREAKS}"
+    held = br.hold_prose(reply, {"pr-7"}, [_REMOVED], cov=_COV)
+    body = _section(held, br.MIGHT_BREAK)
+    assert "Client.connect" in body and br.NOTHING_BREAKS not in body
+    # The scope of the check is said under it, always.
+    assert "Checked 30 of 487 production changes" in body
+
+
+def test_a_break_cited_on_an_unrelated_change_is_replaced():
+    # pr-9 is a real change of the window, but nothing measured breaks in it.
+    reply = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\n- `send` now needs a token [pr-9] [pr-7]"
+    body = _section(br.hold_prose(reply, {"pr-7", "pr-9"}, [_REMOVED]), br.MIGHT_BREAK)
+    assert "[pr-9]" not in body and "Client.connect" in body
+    # Nothing measured: any break the model claims is dropped.
+    reply = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\n- `send` was removed [pr-9]"
+    assert "[pr-9]" not in _section(br.hold_prose(reply, {"pr-9"}, []), br.MIGHT_BREAK)
+    # A citation of a change the model was not given is dropped everywhere.
+    assert "[pr-5]" not in br.hold_prose(
+        "## What is different now\n- a b c\n\n## The short version\n- y [pr-5]", {"pr-7"}
+    )
+
+
+def test_a_model_section_that_agrees_with_the_facts_is_kept():
+    reply = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\nOne connection call was removed [pr-7].\n\n## Keep in mind\n- y"
+    held = br.hold_prose(
+        reply,
+        {"pr-7"},
+        [_REMOVED, _UNKNOWN],
+        depth="plain",
+        cov=_COV,
+        shape={"files": {"added": 2}, "dependencies": [], "links_total": 3},
+    )
+    assert "One connection call was removed [pr-7]." in held
+    # Plain: the shape is one measured line, before "Might break", the order kept.
+    assert held.index(br.SHAPE) < held.index(br.MIGHT_BREAK) < held.index("## Keep in mind")
+    assert "2 new files, 0 dependency changes, 3 current connections from the files added" in held
+
+
+@pytest.mark.parametrize(
+    "reply", ["", "   \n ", "Sorry, I can't help with that.", '{"briefing": "x"}']
+)
+def test_a_reply_that_is_no_briefing_is_rejected(reply):
+    assert br.hold_prose(reply, {"pr-7"}, [_REMOVED]) is None
+
+
+def test_an_unknown_signature_effect_is_uncertain_never_incompatible():
+    assert br.certainty(_UNKNOWN) == UNCERTAIN and br.certainty(_REMOVED) == MEASURED
+    assert "effect on callers unknown" in br._fact_text(_UNKNOWN)
+    # Uncertain rows alone are no break: "nothing measured" stays true.
+    assert br.NOTHING_BREAKS in br.measured_breaks([_UNKNOWN], "technical")
+    assert br.qualified("a/b.py::Client::send") == "Client.send"
+
+
+def test_refs_show_each_citation_as_its_forge_names_it():
+    refs = {"pr-7": "#7", "mr-3": "!3"}
+    assert br.cited_refs("a [pr-7] b [mr-3] c [pr-9]", refs) == refs
+    assert br.show_refs("a [pr-7] b [mr-3]", refs) == "a (#7) b (!3)"
 
 
 @pytest.fixture
@@ -79,7 +180,7 @@ def _row(cid: str, sha: str, when: datetime, files: list[dict]) -> dict:
         "identity_value": cid.split("-")[-1],
         "shape": "squash",
         "forge": "github",
-        "forge_ref": None,
+        "forge_ref": f"#{cid.split('-')[-1]}",
         "title": f"title of {cid}",
         "merged_at": when,
         "head_sha": sha,
@@ -109,12 +210,27 @@ async def seeded(tmp_path, repo):
     root, seed, head = repo
     newest = datetime(2026, 3, 10, tzinfo=UTC)
     rows = [
-        _row("pr-7", head, newest, [
-            {"path": "src/a.py", "added": 1, "deleted": 1},
-            {"path": "src/web.py", "added": 2, "deleted": 0},
-        ]),
-        _row("pr-6", seed, newest - timedelta(days=3), [{"path": "tests/test_a.py", "added": 9, "deleted": 0}]),
-        _row("pr-1", seed, newest - timedelta(days=20), [{"path": "src/a.py", "added": 2, "deleted": 0}]),
+        _row(
+            "pr-7",
+            head,
+            newest,
+            [
+                {"path": "src/a.py", "added": 1, "deleted": 1},
+                {"path": "src/web.py", "added": 2, "deleted": 0},
+            ],
+        ),
+        _row(
+            "pr-6",
+            seed,
+            newest - timedelta(days=3),
+            [{"path": "tests/test_a.py", "added": 9, "deleted": 0}],
+        ),
+        _row(
+            "pr-1",
+            seed,
+            newest - timedelta(days=20),
+            [{"path": "src/a.py", "added": 2, "deleted": 0}],
+        ),
     ]
     engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
     await init_db(engine)
@@ -160,7 +276,9 @@ async def test_a_window_is_ranked_and_its_shapes_read_once(seeded, monkeypatch):
 @pytest.mark.asyncio
 async def test_prose_is_written_once_per_window_and_depth(seeded, monkeypatch):
     factory, repo_id, root, newest = seeded
-    provider = _Provider("## The short version\n- A web entry point [pr-7] [pr-404]")
+    provider = _Provider(
+        "## What is different now\n- a b c\n\n## The short version\n- A web entry point [pr-7] [pr-404]"
+    )
     monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
     monkeypatch.setattr(
         "repowise.core.changes.summary.build_provider",
@@ -173,6 +291,7 @@ async def test_prose_is_written_once_per_window_and_depth(seeded, monkeypatch):
     system, material = provider.calls[0]
     assert "engineer" in system
     assert "[pr-7]" in material and "public a in src/a.py changed incompatibly" in material
+    assert provider.operations == [br.OPERATION]
     again = await br.briefing(factory, repo_id, root, br.Request(depth="technical"), wait=0)
     assert again["prose"] == got["prose"] and len(provider.calls) == 1
     await br.briefing(factory, repo_id, root, br.Request(depth="plain"), wait=None)
@@ -210,7 +329,7 @@ async def test_no_changes_is_no_briefing_and_bad_input_is_refused(tmp_path):
 @pytest.mark.asyncio
 async def test_prose_waits_for_structure_a_running_index_kept_from_being_kept(seeded, monkeypatch):
     factory, repo_id, root, _newest = seeded
-    provider = _Provider("## The short version\n- x [pr-7]")
+    provider = _Provider("## What is different now\n- a b c\n\n## The short version\n- x [pr-7]")
     monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
     monkeypatch.setattr(
         "repowise.core.changes.summary.build_provider",
@@ -243,3 +362,259 @@ async def test_a_failed_structure_read_is_kept_as_unknown_and_not_read_again(see
     assert got["might_break"] == [] and got["themes"][0]["signals"]["lines"] == 4
     await br.briefing(factory, repo_id, root, br.Request(), wait=None)
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_coverage_refs_and_certainty_reach_the_briefing(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    cov = got["coverage"]
+    assert (cov["api_checked"], cov["api_eligible"], cov["complete"]) == (1, 1, True)
+    assert got["themes"][0]["changes"][0]["ref"] == "#7"
+    row = got["might_break"][0]
+    assert row["ref"] == "#7" and row["qualified"] == "a" and row["certainty"] == MEASURED
+    assert got["might_break_measured"] == 1 and got["refs"] == {"pr-7": "#7"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_or_rejected_reply_keeps_the_facts_and_stops_writing(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    br._FAILED.clear()
+    for provider in (
+        _Provider(RuntimeError("model down")),
+        _Provider("  \n "),
+        _Provider(
+            "## What is different now\n- a b c\n\n## The short version\n- cut off mid",
+            stop_reason="max_tokens",
+        ),
+    ):
+        _use(monkeypatch, provider)
+        got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+        assert got["prose"] is None and got["prose_status"] == "failed"
+        assert [r["symbol"] for r in got["might_break"]] == ["a"]  # the measured briefing stays
+        # Polling the failed key starts no task, says "failed" and pays nothing.
+        again = await br.briefing(factory, repo_id, root, br.Request(), wait=0)
+        assert again["prose_status"] == "failed" and len(provider.calls) == 1
+        br._FAILED.clear()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_view_never_calls_the_model(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    provider = _Provider("## What is different now\n- a b c\n\n## The short version\n- x [pr-7]")
+    _use(monkeypatch, provider)
+    got = await br.briefing(
+        factory, repo_id, root, br.Request(depth="technical"), wait=None, prose=False
+    )
+    assert got["prose"] is None and provider.calls == []
+    assert got["coverage"]["structure_pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_prose_waits_for_a_running_summary_run(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    provider = _Provider("## What is different now\n- a b c\n\n## The short version\n- x [pr-7]")
+    _use(monkeypatch, provider)
+    monkeypatch.setattr("repowise.core.update_lock.read_change_summary_lock", lambda _p: {"pid": 1})
+    got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    assert got["prose"] is None and got["prose_status"] == "writing" and provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_prose_under_an_older_prompt_is_dropped_when_a_new_one_is_kept(seeded, monkeypatch):
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud import keep_change_briefing
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import ChangeBriefing
+
+    factory, repo_id, root, _newest = seeded
+    async with get_session(factory) as session:
+        await keep_change_briefing(
+            session, repo_id, "old", "plain", br.PROMPT_VERSION - 1, "x", provider="", model=""
+        )
+    _use(
+        monkeypatch,
+        _Provider("## What is different now\n- a b c\n\n## The short version\n- x [pr-7]"),
+    )
+    got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    assert got["prose_status"] == "ready"
+    async with get_session(factory) as session:
+        versions = (await session.scalars(select(ChangeBriefing.prompt_version))).all()
+    assert versions == [br.PROMPT_VERSION]
+
+
+def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, Shape, WindowFacts
+
+    when = datetime(2026, 3, 10, tzinfo=UTC)
+    rows = [
+        SimpleNamespace(
+            change_id="pr-1",
+            category="fix",
+            forge_ref="#1",
+            files_json=json.dumps([{"path": "docs/UPGRADING.md"}]),
+        ),
+        SimpleNamespace(
+            change_id="pr-2",
+            category="feature",
+            forge_ref="#2",
+            files_json=json.dumps([{"path": "src/a.py"}]),
+        ),
+        SimpleNamespace(
+            change_id="pr-3",
+            category="fix",
+            forge_ref="#3",
+            files_json=json.dumps([{"path": "src/b.py"}]),
+        ),
+    ]
+    changes = [
+        ChangeFacts("pr-1", "notes", when, {}, shape=None),
+        ChangeFacts("pr-2", "small", when, {"(outside components)": 3}, shape=Shape(api=[])),
+        ChangeFacts("pr-3", "big", when, {"(outside components)": 900}, shape=None),
+    ]
+    facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0))
+    text = br.material(facts, [], "plain")
+    assert "Numbers: 3 changes, 2 to production code" in text and "1 of the 2" in text
+    assert "Kinds: fix 2, feature 1." in text
+    assert "checked for 1 of 2 production changes" in text
+    assert "[pr-1] (fix) notes | edited docs/UPGRADING.md" in text
+    others = text.split("### Other changes", 1)[1]
+    assert others.index("[pr-3]") < others.index("[pr-2]")  # largest first, not newest
+
+
+def test_the_upgrade_notes_a_change_added_are_read_for_the_model(tmp_path):
+    root = tmp_path / "r"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    (root / "UPGRADING.md").write_text("# Upgrading\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "seed")
+    (root / "UPGRADING.md").write_text("# Upgrading\nRun `update` once.\n", encoding="utf-8")
+    (root / "migrations").mkdir()
+    (root / "migrations" / "0002.py").write_text("op.add_column()\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "docs: upgrade notes")
+    head = _git(root, "rev-parse", "HEAD")
+    text = br.notice_text(root, head, ["UPGRADING.md", "migrations/0002.py"])
+    assert text == "Run `update` once."  # notes only, not migration code
+    assert br.notice_text(root, "0" * 40, ["UPGRADING.md"]) == ""  # unreadable: nothing
+
+
+def test_held_prose_closes_the_remaining_gaps():
+    # No measured break: a claim without a citation is still replaced.
+    reply = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\nSeveral public functions were removed."
+    assert _section(br.hold_prose(reply, set()), br.MIGHT_BREAK).strip() == br.NOTHING_BREAKS
+    # A second "Might break" the model wrote is dropped.
+    twice = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.MIGHT_BREAK}\n\n{br.NOTHING_BREAKS}\n\n{br.MIGHT_BREAK}\n\n- `a` removed [pr-9]"
+    assert br.hold_prose(twice, {"pr-9"}).count(br.MIGHT_BREAK) == 1
+    # Technical shape citing a change with no structural fact becomes the measured line.
+    shape = {"files": {"added": 1, "removed": 2}, "dependencies": [], "links_total": 0}
+    tech = f"## What is different now\n- a b c\n\n## The short version\n- x\n\n{br.SHAPE}\n\nA new auth layer [pr-9]."
+    held = br.hold_prose(tech, {"pr-9"}, shape=shape, structural={"pr-7"})
+    assert "auth layer" not in held and "1 new files, 2 removed" in held
+    uncited = br.hold_prose(tech.replace(" [pr-9]", ""), set(), shape=shape, structural={"pr-7"})
+    assert "auth layer" not in uncited  # an uncited claim ties to no measured fact
+    kept = br.hold_prose(tech.replace("pr-9", "pr-7"), {"pr-7"}, shape=shape, structural={"pr-7"})
+    assert "A new auth layer [pr-7]." in kept
+
+
+@pytest.mark.parametrize(
+    ("path", "notice"),
+    [
+        ("docs/reference/UPGRADING.md", True),
+        ("CHANGELOG.md", True),
+        ("CHANGES.rst", True),
+        ("NEWS", True),
+        ("alembic/versions/0167_x.py", True),
+        ("packages/server/routers/changes.py", False),
+        ("src/cli/migrate.py", False),
+        ("src/history.py", False),
+    ],
+)
+def test_notes_are_told_from_code_by_name(path, notice):
+    assert bool(br._NOTICE.search(path)) is notice
+
+
+def test_a_citation_without_a_ref_keeps_its_id():
+    assert br.show_refs("x [pr-7] y [pr-8]", {"pr-7": "#7"}) == "x (#7) y (pr-8)"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "## The short version\n\n## What is different now\n",
+        '{"md": "## The short version\\n- a b c\\n## What is different now\\n- a b c"}',
+        "## The short version\n- one two three\n",
+    ],
+)
+def test_a_reply_without_filled_sections_is_rejected(reply):
+    assert br.hold_prose(reply, {"pr-7"}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_raising_provider_still_cools_down(seeded, monkeypatch):
+    factory, repo_id, root, _newest = seeded
+    br._FAILED.clear()
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
+    calls = []
+
+    def broken(_root, _tracker):
+        calls.append(1)
+        raise RuntimeError("bad config")
+
+    monkeypatch.setattr("repowise.core.changes.summary.build_provider", broken)
+    got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
+    assert got["prose_status"] == "failed"
+    again = await br.briefing(factory, repo_id, root, br.Request(), wait=0)
+    assert again["prose_status"] == "failed" and len(calls) == 1
+    br._FAILED.clear()
+
+
+def test_a_partly_compared_change_leaves_coverage_incomplete():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, WindowFacts
+
+    when = datetime(2026, 3, 10, tzinfo=UTC)
+    shape = SimpleNamespace(failed=False, api=[], api_partial=True)
+    facts = WindowFacts(
+        [SimpleNamespace(change_id="pr-1")],
+        [ChangeFacts("pr-1", "t", when, {"core": 5}, shape=shape)],
+        {},
+        {},
+        {},
+        Coverage(1, 1, 0),
+    )
+    cov = br.coverage(facts)
+    assert (cov["api_checked"], cov["api_partial"], cov["complete"]) == (1, 1, False)
+    assert "some files could not be compared" in br.coverage_line(cov)
+
+
+def test_a_summary_run_just_spawned_counts_as_running(tmp_path, monkeypatch):
+    from repowise.core.changes import summary_job
+
+    monkeypatch.setattr(summary_job, "background_enabled", lambda: True)
+    monkeypatch.setattr("repowise.core.spawn.spawn_detached", lambda *a, **k: None)
+    assert not summary_job.just_started(tmp_path)
+    assert summary_job.start(tmp_path, "r")
+    assert summary_job.just_started(tmp_path) and br._held(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_view_never_waits_on_a_readers_model_call(seeded, monkeypatch):
+    import asyncio
+
+    factory, repo_id, root, _newest = seeded
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    await br.briefing(factory, repo_id, root, br.Request(), wait=None)  # structure kept
+    never = asyncio.get_running_loop().create_future()
+    br._TASKS[(repo_id, "7d", "", "technical")] = asyncio.ensure_future(never)
+    try:
+        got = await br.briefing(
+            factory, repo_id, root, br.Request(depth="technical"), wait=5, prose=False
+        )
+        assert got["coverage"]["structure_pending"] == 0  # answered, not stuck on the prose task
+    finally:
+        never.cancel()
+        br._TASKS.clear()
