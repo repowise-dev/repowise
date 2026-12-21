@@ -46,6 +46,25 @@ function move(now: number | null | undefined, before: number | null | undefined)
 }
 
 /**
+ * Whether the health scoring changed since a point scored by `beforeVersion`.
+ * The scores compared are the live headline and that point: the headline's
+ * own version when the server says it, else the newest point's. Unknown on
+ * either side reads as unchanged.
+ *
+ * Ceiling: a scoring change that did not bump the analyzer version (which
+ * files count as hotspots, say) still reads as a move.
+ */
+function scoringChangedSince(summary: OverviewSummaryResponse, beforeVersion: number | null | undefined): boolean {
+  if (beforeVersion == null) return false;
+  const newest = summary.health.history
+    .filter((p) => p.taken_at != null)
+    .sort((a, b) => Date.parse(a.taken_at ?? "") - Date.parse(b.taken_at ?? ""))
+    .at(-1);
+  const current = summary.health.analyzer_version ?? newest?.analyzer_version;
+  return current != null && beforeVersion !== current;
+}
+
+/**
  * What moved over the last seven days.
  *
  * Health and hotspot health compare the live score with the stored daily
@@ -69,17 +88,7 @@ export function weekChange(
     .at(-1);
   const read = period ? readPeriodHealth(period) : null;
   const top = wins?.findings_resolved.top_commits?.[0];
-  // Ceiling: a scoring change that did not bump the analyzer version (which
-  // files count as hotspots, say) still reads as a move here.
-  const newest = summary.health.history
-    .filter((p) => p.taken_at != null)
-    .sort((a, b) => Date.parse(a.taken_at ?? "") - Date.parse(b.taken_at ?? ""))
-    .at(-1);
-  // The scores compared are the live headline and the point a week back: the
-  // headline's own version when the server says it, else the newest point's.
-  const current = summary.health.analyzer_version ?? newest?.analyzer_version;
-  const scoringChanged =
-    before?.analyzer_version != null && current != null && before.analyzer_version !== current;
+  const scoringChanged = scoringChangedSince(summary, before?.analyzer_version);
   const scoreOnly = (now: number | null | undefined): ScoreMove | null => (now == null ? null : { now, delta: null });
   return {
     until: now,

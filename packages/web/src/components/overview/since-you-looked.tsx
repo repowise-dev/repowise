@@ -185,29 +185,7 @@ export function BriefingPanel({
   const modelOff = current?.prose_status === "off";
   // Technical picked before the answer said there is no model reads as Plain.
   const shownDepth = modelOff ? "plain" : depth;
-  const controls = (
-    <div className="flex flex-wrap items-center gap-2">
-      <Segmented<BriefingWindowKind>
-        label={t("windowLabel")}
-        value={kind}
-        onChange={onKind}
-        options={[
-          { value: "since", label: t("windowSince"), disabledReason: marker ? undefined : t("windowSinceFirst") },
-          { value: "7d", label: t("window7d") },
-          { value: "30d", label: t("window30d") },
-        ]}
-      />
-      <Segmented<BriefingDepth>
-        label={t("depthLabel")}
-        value={shownDepth}
-        onChange={onDepth}
-        options={[
-          { value: "plain", label: t("depthPlain") },
-          { value: "technical", label: t("depthTechnical"), disabledReason: modelOff ? t("depthNeedsModel") : undefined },
-        ]}
-      />
-    </div>
-  );
+  const controls = <BriefingControls kind={kind} depth={shownDepth} marker={marker} modelOff={modelOff} onKind={onKind} onDepth={onDepth} />;
   return (
     <OverviewSection
       title={t("title")}
@@ -275,6 +253,48 @@ export function windowSummary(b: Briefing, marker: string | null, t: T): string 
     breaks: breaksText(b, t),
     range,
   });
+}
+
+/** The window picker and the depth toggle; Since last visit and Technical say why when they cannot act. */
+function BriefingControls({
+  kind,
+  depth,
+  marker,
+  modelOff,
+  onKind,
+  onDepth,
+}: {
+  kind: BriefingWindowKind;
+  depth: BriefingDepth;
+  marker: string | null;
+  modelOff: boolean;
+  onKind: (kind: BriefingWindowKind) => void;
+  onDepth: (depth: BriefingDepth) => void;
+}) {
+  const t = useTranslations("overview.since");
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Segmented<BriefingWindowKind>
+        label={t("windowLabel")}
+        value={kind}
+        onChange={onKind}
+        options={[
+          { value: "since", label: t("windowSince"), disabledReason: marker ? undefined : t("windowSinceFirst") },
+          { value: "7d", label: t("window7d") },
+          { value: "30d", label: t("window30d") },
+        ]}
+      />
+      <Segmented<BriefingDepth>
+        label={t("depthLabel")}
+        value={depth}
+        onChange={onDepth}
+        options={[
+          { value: "plain", label: t("depthPlain") },
+          { value: "technical", label: t("depthTechnical"), disabledReason: modelOff ? t("depthNeedsModel") : undefined },
+        ]}
+      />
+    </div>
+  );
 }
 
 /**
