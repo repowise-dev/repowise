@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -25,7 +25,7 @@ from .languages.csharp_same_namespace import _BCL_COMMON_TYPES, _USING_ALIAS_RE,
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
-from .models import CallSite, ParsedFile, Symbol
+from .models import CallSite, HeritageRelation, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .resolvers.dotnet.namespace_map import (
     declared_namespaces,
@@ -407,6 +407,61 @@ def _scope_segments(symbol: Symbol) -> tuple[str, ...]:
         return tuple(symbol.name.split("."))
     arity = symbol.type_parameter_count or 0
     return (f"{symbol.name}`{arity}" if arity else symbol.name,)
+
+
+def _nested_scopes(
+    symbols: Iterable[Symbol], heritage: Iterable[HeritageRelation]
+) -> list[tuple[Symbol, tuple[str, ...], frozenset[str]]]:
+    """Each type and namespace block in source order, the segments around it, its bases.
+
+    Nesting is read from line spans: a scope holds the next one only when
+    its span holds that one's whole span, so ``} class B {`` is a sibling.
+    """
+    bases: dict[tuple[str, int], set[str]] = defaultdict(set)
+    for relation in heritage:
+        bases[(relation.child_name, relation.line)].add(bare_type_name(relation.parent_name))
+    ordered = sorted(
+        (s for s in symbols if s.kind in _TYPE_KINDS or s.kind == "module"),
+        key=lambda s: (s.start_line, -s.end_line),
+    )
+    scopes: list[tuple[Symbol, tuple[str, ...], frozenset[str]]] = []
+    open_scopes: list[tuple[Symbol, tuple[str, ...]]] = []
+    for symbol in ordered:
+        while open_scopes and not _spans_within(symbol, open_scopes[-1][0]):
+            open_scopes.pop()
+        outer = open_scopes[-1][1] + _scope_segments(open_scopes[-1][0]) if open_scopes else ()
+        inherited = frozenset(bases.get((symbol.name, symbol.start_line), ()))
+        scopes.append((symbol, outer, inherited))
+        open_scopes.append((symbol, outer))
+    return scopes
+
+
+def _spans_within(inner: Symbol, outer: Symbol) -> bool:
+    return outer.start_line <= inner.start_line and inner.end_line <= outer.end_line
+
+
+def _scope_lookup(
+    named: list[tuple[Symbol, tuple[str, ...]]],
+    around: list[tuple[Symbol, tuple[str, ...], frozenset[str]]],
+) -> tuple[str, Symbol | None]:
+    """Walk out from the innermost scope of *around* to the first holding one of *named*.
+
+    ``("handled", type)`` names it, ``("handled", None)`` refuses (two at
+    that scope, or one whose id a declaration elsewhere shares), and with
+    none in scope ``"elsewhere"`` (two or more out of scope) or ``"flat"``.
+    """
+    # Outermost first, one segment per type and per dotted namespace part.
+    here = around[-1][1] + _scope_segments(around[-1][0]) if around else ()
+    for depth in range(len(here), -1, -1):
+        visible = _declared_in(named, around, here[:depth])
+        if not visible:
+            continue
+        ((found_id, found_outer), found), *rest = visible.items()
+        shared = any(t.id == found_id and outer != found_outer for t, outer in named)
+        # Two levels deep, two types can share one id and its one node.
+        return "handled", None if rest or shared else found
+    declarations = {(t.id, outer) for t, outer in named}
+    return ("elsewhere" if len(declarations) > 1 else "flat"), None
 
 
 def _declared_in(
@@ -1964,20 +2019,10 @@ class LanguageStrategiesMixin:
         if not named:
             return "flat", None
         around = [e for e in scopes if e[0].start_line <= call.line <= e[0].end_line]
-        # Outermost first, one segment per type and per dotted namespace part.
-        here = around[-1][1] + _scope_segments(around[-1][0]) if around else ()
-        for depth in range(len(here), -1, -1):
-            visible = _declared_in(named, around, here[:depth])
-            if not visible:
-                continue
-            if len(visible) > 1:
-                return "handled", None
-            ((found_id, found_outer), found), *_ = visible.items()
-            if any(t.id == found_id and outer != found_outer for t, outer in named):
-                return "handled", None  # two levels deep, two types share one id and node
-            return "handled", self._csharp_scoped_type_call(file_path, found, caller_id, call)
-        declarations = {(t.id, outer) for t, outer in named}
-        return ("elsewhere" if len(declarations) > 1 else "flat"), None
+        verdict, found = _scope_lookup(named, around)
+        if found is None:
+            return verdict, None
+        return verdict, self._csharp_scoped_type_call(file_path, found, caller_id, call)
 
     def _csharp_scopes(
         self, file_path: str
@@ -1988,33 +2033,15 @@ class LanguageStrategiesMixin:
     ]:
         """*file_path*'s scopes in source order, its types by name, its members by overload id.
 
-        A scope is a type or namespace block. Each comes with the scope segments around it and the bare names
-        of the types it inherits from.
+        A scope is a type or namespace block, with the scope segments around
+        it and the bare names of the types it inherits from.
         """
         found = self._csharp_type_nesting.get(file_path)
         if found is not None:
             return found
         parsed = self._parsed_files.get(file_path)
         symbols = parsed.symbols if parsed else ()
-        bases: dict[tuple[str, int], set[str]] = defaultdict(set)
-        for relation in parsed.heritage if parsed else ():
-            bases[(relation.child_name, relation.line)].add(bare_type_name(relation.parent_name))
-        ordered = sorted(
-            (s for s in symbols if s.kind in _TYPE_KINDS or s.kind == "module"),
-            key=lambda s: (s.start_line, -s.end_line),
-        )
-        scopes: list[tuple[Symbol, tuple[str, ...], frozenset[str]]] = []
-        open_scopes: list[tuple[Symbol, tuple[str, ...]]] = []
-        for symbol in ordered:
-            while open_scopes and not (
-                open_scopes[-1][0].start_line <= symbol.start_line
-                and symbol.end_line <= open_scopes[-1][0].end_line
-            ):
-                open_scopes.pop()
-            outer = open_scopes[-1][1] + _scope_segments(open_scopes[-1][0]) if open_scopes else ()
-            inherited = frozenset(bases.get((symbol.name, symbol.start_line), ()))
-            scopes.append((symbol, outer, inherited))
-            open_scopes.append((symbol, outer))
+        scopes = _nested_scopes(symbols, parsed.heritage if parsed else ())
         by_name: dict[str, list[tuple[Symbol, tuple[str, ...], frozenset[str]]]] = defaultdict(list)
         for entry in scopes:
             if entry[0].kind in _TYPE_KINDS:
