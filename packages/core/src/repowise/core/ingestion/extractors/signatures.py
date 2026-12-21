@@ -127,10 +127,11 @@ def build_signature(
         ):
             # Java/C#: the declared type is the return type; there is no method keyword.
             return f"{name}{params_text}{_ret(declared_type_fields)}"
-        # Go method: include receiver text and result type.
+        # Go method: include receiver text and result type. A PHP method lands
+        # here too and names its declared type ``return_type``.
         recv_text = node_text(recv_node, src) if recv_node else ""
         recv_prefix = f"{recv_text} " if recv_text else ""
-        return f"func {recv_prefix}{name}{params_text}{_ret(('result',))}"
+        return f"func {recv_prefix}{name}{params_text}{_ret(('result', 'return_type'))}"
     if node_type in ("struct_item", "struct_specifier"):
         return f"struct {name}"
     if node_type in ("enum_item", "enum_specifier"):
