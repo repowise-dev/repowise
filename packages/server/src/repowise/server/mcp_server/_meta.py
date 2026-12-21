@@ -799,6 +799,7 @@ def build_meta(
         "cached":          bool,   # only included when True
         "index_age_days":  int,    # days since last `repowise update`
         "indexed_commit":  str,    # short SHA the index was built against
+        "shallow":         bool,   # only when the index saw a shallow clone
         "stale_warning":   str,    # only when age > threshold
         ...extras
       }
@@ -824,6 +825,8 @@ def build_meta(
     if repository is not None:
         root = served_root(repository)
         out.update(freshness_from_repo(repository, targets=targets, root=root))
+        if getattr(repository, "shallow", None) is True:
+            out["shallow"] = True
         scope = index_scope_for_response(root)
         # A complete digest restates the default; only a gap is news.
         if scope is not None and (

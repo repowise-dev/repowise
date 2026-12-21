@@ -83,6 +83,7 @@ async def persist_git(
             repo_id,
             total_commit_count=totals.total_commit_count,
             total_merge_commit_count=getattr(totals, "total_merge_commit_count", None),
+            shallow=getattr(totals, "shallow", None),
             first_commit_at=totals.first_commit_at,
             total_contributor_count=totals.total_contributor_count,
             first_commit_author=totals.first_commit_author,

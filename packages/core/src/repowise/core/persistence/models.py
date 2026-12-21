@@ -106,6 +106,9 @@ class Repository(Base):
     # ``total_commit_count`` is non-merge commits reachable from HEAD, the one
     # meaning "commits" has everywhere; merges are counted here instead.
     total_merge_commit_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # True when the indexing checkout had truncated history. NULL for older
+    # indexes and when Git could not determine whether the checkout was shallow.
+    shallow: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     first_commit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # All-time unique authors (mailmap-folded) and the founding author's name.
     # Contributor count shares the #730 bug when read off the bounded sample;
