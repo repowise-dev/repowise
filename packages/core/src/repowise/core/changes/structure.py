@@ -841,26 +841,26 @@ def api_history(
     *rows*: the main-line commit that last gained the symbol at its path, up
     to the change's base, when (epoch seconds), and since when the file was
     checked to lack it before that (``0``: since the file began). A window
-    whose own changes include that commit, and which starts at or after
+    whose own changes include that commit, and which starts after
     ``since``, began without the symbol: its removal or change breaks
     nobody who was there at the start, whichever of the window's changes
     were read. Blocking (git reads and parsing).
 
-    Read only for a change on the main line (its head's commit time is the
-    *landed* time it stores): one split out of a merge has a base on another
-    branch, whose history is not the main line's.
+    Read only for a change on HEAD's first-parent line whose head commit time
+    is the *landed* time it stores: one split out of a merge has a base on
+    another branch, whose history is not the main line's.
 
-    A row reads not known (left out, so it keeps its certainty) when:
+    A row reads not known (left out, so it keeps its certainty) when the
+    versions where a line naming it changed (``git log -G``) are more than
+    :data:`MAX_HISTORY_VERSIONS` and all declare it, one does not parse
+    cleanly, the newest does not declare it, or git fails.
 
-    * the versions where a line naming it changed (``git log -G``) are more
-      than :data:`MAX_HISTORY_VERSIONS`, one does not parse cleanly, or the
-      newest does not declare it;
-    * the commit that gained it may have brought it in: a file it changed
-      named it before (a move, an import, a whole-file rename);
-    * the file's version just before the gain does not cleanly lack it: it
-      did not parse, bound the name by import or a wildcard import, or (for
-      a member) its class had bases or was imported. Older versions are
-      checked the same way, and the first that fails ends ``since`` there.
+    ``since`` is the gain's own time (absent from no time at all: the reader
+    may have had it) when the symbol may have been reachable just before the
+    gain: a file the gain changed named it before (a move, an import, a
+    whole-file rename), or the file's version before the gain does not
+    cleanly lack it (:func:`_lacks`). Older versions are checked the same
+    way, and the first that fails ends ``since`` there.
 
     Ceilings: a symbol whose id changed without a line naming it (its class
     renamed) reads not known; presence is by declaration, so a name made
@@ -873,6 +873,11 @@ def api_history(
     head = _git_lines(root, ["log", "-1", "--format=%ct", pair.head_sha])
     shallow = _git_lines(root, ["rev-parse", "--is-shallow-repository"])
     if not head or int(head[0]) != int(landed) or shallow is None:
+        return {}
+    # And on HEAD's first-parent line: a change split out of a merge takes the
+    # merge's time, which its own commit can share to the second.
+    line = _git_lines(root, ["rev-list", "--first-parent", f"--since={int(landed) - 1}", "HEAD"])
+    if line is None or pair.head_sha not in line:
         return {}
     # A shallow clone's oldest commit has no parent but is no first commit.
     walk = _Walk(root, pair.base_sha, shallow != ["false"])
@@ -952,11 +957,12 @@ class _Walk:
             # The first commit: nothing came before it, unless the clone is
             # shallow and this is only where its history was cut.
             return None if self.shallow else {"commit": gained[0], "gained": gained[1], "since": 0}
-        if not self._made_there(parent, gained[0], name):
-            return None
         since = self._lacked_since(path, parent, name, local)
-        if since is None:
-            return None
+        if since is None or not self._made_there(parent, gained[0], name):
+            # Read, but the symbol may have been reachable before the gain:
+            # known to be absent from no time at all, which says "the reader
+            # may have had it" (and overrules a birth read any other way).
+            since = gained[1]
         return {"commit": gained[0], "gained": gained[1], "since": since}
 
     def _versions(self, path: str, tip: str, *pick: str) -> list[tuple[str, int]] | None:
@@ -1015,14 +1021,15 @@ class _Walk:
 
 def _lacks(pf: Any, name: str, local: str, cls: str | None) -> bool:
     """Whether a version of the file (``None``: not there) cleanly lacks the
-    symbol and any other way to reach it: no wildcard import, no import of the
-    name, and for a member, no bases on its class and no import of the class."""
+    symbol and any other way to reach it: no wildcard import, no import,
+    export or export alias of the name, and for a member, no bases on its
+    class and no import of the class."""
     if pf is None:
         return True
     if pf is False or pf.parse_errors or local in {_local(s.id) for s in pf.symbols or ()}:
         return False
     bound = {b.local_name for imp in pf.imports or () for b in imp.bindings or ()}
-    if "*" in bound or (cls or name) in bound:
+    if "*" in bound or (cls or name) in bound or (cls is None and _still_bound(pf, name)):
         return False
     return cls is None or not any(h.child_name == cls for h in pf.heritage or ())
 

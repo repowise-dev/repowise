@@ -468,8 +468,11 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
       the window's own changes, and the file was checked to lack it from
       before the window's oldest change. This holds whichever changes of the
       window were read, so an addition by a small change outside the read set
-      still counts. A history whose gain came before the window's start also
-      overrules a birth read from ``api_added`` (the reader had it);
+      still counts. A row with a history is decided by it (a gain before the
+      window, or one whose file may have reached the symbol before, keeps it
+      measured), unless its gain is inside the window but no change of the
+      window names its commit (inside a merged branch): then ``api_added``
+      decides;
     * an earlier change of the window brought it into being (``api_added``),
       read from the window's changes as below.
 
@@ -492,7 +495,11 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
     out of a merge alone), the reason a birth is a mark. The window's start
     is its oldest change's merge time: a window by cursor that holds a
     backdated change starts earlier, and a gain the reader saw before the
-    cursor is no change of the window, so neither reads born.
+    cursor is no change of the window, so neither reads born. But a cursor
+    window can hold a change older than the reader's cursor head that was
+    first stored after it (a rebuild with a deeper commit limit): its gain
+    reads inside the window though the reader had it. Checking the gain
+    against the cursor head's ancestry is the upgrade path.
     """
     from collections import Counter
 
@@ -547,22 +554,24 @@ class _Births:
     def mark(self, shape: Shape) -> Shape:
         api = shape.api or []
         self.existed.update(r.get("symbol_id") for r in api)
-        history = shape.api_history or {}
-        had = {sid for sid, h in history.items() if self._seen_gain(h)}
-        born = (self.born - had) | {sid for sid, h in history.items() if self._gained_inside(h)}
+        # A history decides its row, unless its gain is one inside the window
+        # that no change of the window names (a commit inside a merged branch):
+        # that proves neither way, and the window's own reading stands.
+        history = {sid: h for sid, h in (shape.api_history or {}).items() if isinstance(h, Mapping)}
+        open_ = {sid for sid, h in history.items() if self._unplaced(h)}
+        born = {sid for sid in self.born if sid not in history or sid in open_}
+        born |= {sid for sid, h in history.items() if self._gained_inside(h)}
         if not any(r.get("symbol_id") in born for r in api):
             return shape
         return replace(shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in api])
 
-    def _seen_gain(self, h: Mapping[str, Any]) -> bool:
-        """Whether the reader had the symbol: the main line gained it before
-        the window's start, in no change of the window. A later gain that no
-        head of the window names (a commit inside a merged branch, or one the
-        reader saw before a cursor) proves neither way."""
+    def _unplaced(self, h: Mapping[str, Any]) -> bool:
+        """Whether the gain falls inside the window but no change of it names
+        its commit."""
         return (
             self.start is not None
             and h.get("commit") not in self.heads
-            and int(h.get("gained", self.start)) < self.start
+            and int(h.get("gained", 0)) >= self.start
         )
 
     def _gained_inside(self, h: Mapping[str, Any]) -> bool:

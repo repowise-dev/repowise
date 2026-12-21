@@ -747,8 +747,9 @@ def _history(root: Path, head: str, *sids: str, landed: int | None = None) -> di
 
 def test_a_symbol_brought_in_from_elsewhere_has_no_history_that_says_born(tmp_path):
     # Moved in from another file (one with a non-ASCII name, which git quotes
-    # unless asked not to), bound by a wildcard import before, or added to a
-    # class that inherited until just before: the reader may have had it.
+    # unless asked not to), bound by a wildcard import or exported under an
+    # alias before, or added to a class that inherited until just before: the
+    # reader may have had it, so its absence is known from no time at all.
     root, shas = _history_repo(
         tmp_path,
         [
@@ -756,21 +757,43 @@ def test_a_symbol_brought_in_from_elsewhere_has_no_history_that_says_born(tmp_pa
                 "src/café.py": "def foo():\n    return 1\n",
                 "w.py": "from impl import *\n",
                 "k.py": "from base import Base\n\n\nclass K(Base):\n    pass\n",
+                "api.ts": "function impl() {}\nexport { impl as baz };\n",
             },
             {"src/café.py": "X = 1\n", "b.py": "def foo():\n    return 1\n"},
             {"w.py": "def bar():\n    return 1\n", "k.py": "class K:\n    pass\n"},
             {"k.py": "class K:\n    def run(self):\n        return 2\n"},
-            {"c.py": "def fresh():\n    return 3\n"},
+            {"c.py": "def fresh():\n    return 3\n", "api.ts": "export function baz() {}\n"},
             {"e.py": "X = 0\n"},
         ],
     )
-    got = _history(root, shas[-1], "b.py::foo", "w.py::bar", "k.py::K::run", "c.py::fresh")
+    sids = ("b.py::foo", "w.py::bar", "api.ts::baz", "k.py::K::run", "c.py::fresh")
+    got = _history(root, shas[-1], *sids)
+    for sid in ("b.py::foo", "w.py::bar", "api.ts::baz"):
+        assert got[sid]["since"] == got[sid]["gained"], sid
+    day = 86400
+    assert got["c.py::fresh"] == {"commit": shas[4], "gained": 1767225600 + 4 * day, "since": 0}
     # `run`'s file lacked it cleanly only from step 3 on (step 1 inherited).
-    assert set(got) == {"k.py::K::run", "c.py::fresh"}
-    assert got["c.py::fresh"] == {"commit": shas[4], "gained": 1767225600 + 4 * 86400, "since": 0}
-    assert got["k.py::K::run"]["since"] == 1767225600 + 2 * 86400
+    assert got["k.py::K::run"]["since"] == 1767225600 + 2 * day
     # A change whose head is not where it landed (split out of a merge) reads none.
     assert _history(root, shas[-1], "c.py::fresh", landed=1) == {}
+
+
+def test_a_declaration_lost_without_its_name_count_changing_still_ends_its_run(tmp_path):
+    # `def foo` became `# foo`: the name's count holds, so `git log -S` would
+    # skip the loss and take step 1 as the last gain. Every line naming it
+    # counts, so the gain is step 3's, and step 2's comment means the reader
+    # may have had it (the name was in the file just before).
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "# foo\n"},
+            {"a.py": "# foo\n\n\ndef foo():\n    return 2\n"},
+            {"z.py": "Y = 2\n"},
+        ],
+    )
+    got = _history(root, shas[-1], "a.py::foo")["a.py::foo"]
+    assert got["commit"] == shas[2] and got["since"] == got["gained"]
 
 
 def test_a_declaration_whose_name_was_already_in_the_file_still_reads_its_history(tmp_path):

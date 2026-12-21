@@ -359,3 +359,15 @@ def test_a_history_the_reader_saw_overrules_a_birth_read_from_the_window():
     )
     shapes["pr-3"] = later
     assert _sure(shapes, rows)["pr-3"] == [("a.py::f", "uncertain")]
+    # A history that read the gain but found the symbol reachable just before
+    # it (a wildcard import, a class that inherited) keeps the row measured,
+    # whatever the window's own changes say they added.
+    shapes["pr-3"] = rk.Shape(
+        api=[_api_row("a.py::f")],
+        api_history={"a.py::f": {"commit": "c2", "gained": 10**10, "since": 10**10}},
+    )
+    rows[1].head_sha = "c2"
+    assert _sure(shapes, rows)["pr-3"] == [("a.py::f", "measured")]
+    # A record kept in another shape (not a mapping) is ignored.
+    shapes["pr-3"] = rk.Shape(api=[_api_row("a.py::f")], api_history={"a.py::f": [1]})
+    assert _sure(shapes, rows)["pr-3"] == [("a.py::f", "uncertain")]
