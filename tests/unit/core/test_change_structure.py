@@ -119,11 +119,20 @@ async def test_public_api_changes_count_only_in_production_code(tmp_path, repo):
     finally:
         await engine.dispose()
     item = evidence.item("structure")
-    api = {(r["symbol"], r["change"]) for r in item.details if r["kind"] == "api"}
-    # The private function and the test helper are gone too, but neither is API,
-    # and `shared` moved to another of the change's files.
-    assert api == {("public", "signature"), ("gone", "removed")}
-    assert item.status == "attention" and item.value["api"] == 2
+    api = {
+        (r["symbol"], r["change"], r["certainty"], r["reason"])
+        for r in item.details
+        if r["kind"] == "api"
+    }
+    # The private function and the test helper are gone too, but neither is API.
+    # `shared` moved to another of the change's files: the code lives on, only
+    # an import of its old path breaks, so the row stays and reads uncertain.
+    assert api == {
+        ("public", "signature", "measured", "added the required `b`"),
+        ("gone", "removed", "measured", None),
+        ("shared", "removed", "uncertain", "moved to src/lib/api.py"),
+    }
+    assert item.status == "attention" and item.value["api"] == 3
     # The contract lane now compares signatures for the checklist too.
     assert evidence.item("contracts").value["breaking_symbols"] == 0
 
@@ -219,9 +228,11 @@ def test_a_move_pairs_on_the_qualified_name_not_the_bare_one():
     ]
     inputs = st.ApiInputs({"links": []}, base, head, st.public_ids(base), ("a.py", "b.py", "c.py"))
     rows = st.api_rows(st.api_impact(inputs), inputs)
-    # `helper` moved to c.py; `Server::connect` surviving does not hide `Client::connect`.
-    assert [(r["symbol_id"], r["change"], r["callers"]) for r in rows] == [
-        ("a.py::Client::connect", "removed", None)
+    # `Server::connect` surviving does not hide `Client::connect`; `helper`
+    # moved to c.py, so only its old import path breaks.
+    assert [(r["symbol_id"], r["change"], r["certainty"], r["reason"]) for r in rows] == [
+        ("a.py::Client::connect", "removed", "measured", None),
+        ("a.py::helper", "removed", "uncertain", "moved to c.py"),
     ]
 
 
@@ -250,3 +261,229 @@ def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
     item = _structure(EvidenceInputs(structure=facts)).to_dict()
     assert item["status"] == "unknown"
     assert {"kind": "note", "fact": "api", "reason": "1 production file(s) could not be parsed"} in item["details"]
+
+
+# -- might-break precision: what still reaches the old symbol, and how sure a row is
+
+
+def _sides(base: dict[str, str], head: dict[str, str], closed: frozenset[str] = frozenset()):
+    """``(impact, inputs)`` from real parses of both sides."""
+    b = st._parse({p: t.encode() for p, t in base.items()})
+    h = st._parse({p: t.encode() for p, t in head.items()})
+    inputs = st.ApiInputs(
+        {"links": []}, b, h, st.public_ids(b), tuple(sorted({*base, *head})), (), closed, head
+    )
+    return st.api_impact(inputs), inputs
+
+
+def _api(base: dict[str, str], head: dict[str, str], **kw) -> list[tuple]:
+    impact, inputs = _sides(base, head, **kw)
+    return [
+        (r["qualified"], r["change"], r["certainty"], r["reason"])
+        for r in st.api_rows(impact, inputs)
+    ]
+
+
+def test_a_method_moved_up_to_a_base_class_is_no_removal():
+    base = {
+        "forges/gitlab.py": (
+            "class GitLabClient:\n"
+            "    def request(self, path):\n        return path\n\n"
+            "    def close(self):\n        return None\n"
+        )
+    }
+    head = {
+        "forges/rest.py": (
+            "class ForgeApi:\n    def request(self, path):\n        return path\n\n\n"
+            "class Paged(ForgeApi):\n    def close(self):\n        return None\n"
+        ),
+        "forges/gitlab.py": "from forges.rest import Paged\n\n\nclass GitLabClient(rest.Paged):\n    pass\n",
+    }
+    # `request` two hops up, `close` one; the module prefix on the base is read through.
+    assert _api(base, head) == []
+
+
+def test_a_same_named_function_in_an_unrelated_edited_module_hides_no_removal():
+    base = {
+        "old_client.py": "def connect(url):\n    return url\n",
+        "server.py": "def connect(port):\n    return port\n",
+    }
+    head = {"server.py": "def connect(port):\n    return port + 1\n"}
+    assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_module_moved_without_a_compatibility_export_warns_about_the_import():
+    base = {"pkg/old.py": "def connect(url):\n    return url\n", "pkg/__init__.py": ""}
+    head = {"pkg/new.py": "def connect(url):\n    return url\n", "pkg/__init__.py": ""}
+    assert _api(base, head) == [("connect", "removed", "uncertain", "moved to pkg/new.py")]
+    # The package face re-exports it from the new home: the public path holds.
+    head["pkg/__init__.py"] = "from pkg.new import connect\n"
+    assert _api(base, head) == []
+
+
+def test_an_alias_that_keeps_the_old_name_is_no_removal():
+    base = {"release.py": "def parse_release(text):\n    return text\n"}
+    head = {
+        "release.py": "from versions import release_parts as parse_release\n\n\ndef other():\n    return parse_release('1')\n"
+    }
+    assert _api(base, head) == []
+
+
+def test_a_method_that_became_an_attribute_is_no_removal():
+    base = {"db.py": "class Results:\n    @property\n    def columns(self):\n        return []\n"}
+    head = {
+        "db.py": "class Results:\n    def __init__(self, columns):\n        self.columns = columns\n"
+    }
+    assert _api(base, head) == []
+
+
+def test_a_removed_class_carries_its_members_in_one_row():
+    base = {
+        "rows.py": "class Row:\n    def __init__(self, data):\n        self.data = data\n\n    def keys(self):\n        return []\n"
+    }
+    head = {"rows.py": "X = 1\n"}
+    assert _api(base, head) == [("Row", "removed", "measured", None)]
+
+
+def test_a_framework_handler_signature_is_uncertain_and_a_plain_one_measured():
+    base = {
+        "routes.py": "@router.get('/pages')\ndef pages(session):\n    return session\n\n\ndef helper(a):\n    return a\n"
+    }
+    head = {
+        "routes.py": "@router.get('/pages')\ndef pages(repo_id, session):\n    return session\n\n\ndef helper(repo_id, a):\n    return a\n"
+    }
+    rows = {q: c for q, _, c, _ in _api(base, head)}
+    assert rows == {"pages": "uncertain", "helper": "measured"}
+
+
+def test_an_unknown_signature_effect_reads_uncertain_never_breaking():
+    from types import SimpleNamespace
+
+    _, inputs = _sides({"a.py": "def f(x):\n    return x\n"}, {"a.py": "def f(x):\n    return x\n"})
+    change = SimpleNamespace(
+        change="signature",
+        file="a.py",
+        name="f",
+        symbol_id="a.py::f",
+        kind="function",
+        signature_effect="unknown",
+        signature_reason=None,
+        outside_production_callers_total=0,
+    )
+    rows = st.api_rows(SimpleNamespace(changes=[change]), inputs)
+    assert [(r["effect"], r["certainty"]) for r in rows] == [("unknown", "uncertain")]
+
+
+def test_code_no_outside_consumer_can_import_has_no_public_api():
+    base = {
+        "internal/lock.go": "package internal\n\nfunc Lock(f string) error {\n\treturn nil\n}\n"
+    }
+    head = {
+        "internal/lock.go": "package internal\n\nfunc Lock(ctx int, f string) error {\n\treturn nil\n}\n"
+    }
+    assert _api(base, head, closed=frozenset(base)) == []
+    assert [c for _, _, c, _ in _api(base, head)] == ["measured"]
+
+
+def test_closed_paths_read_private_packages_go_internal_and_underscore_modules():
+    manifests = {
+        "package.json": b'{"private": true}',
+        "packages/lib/package.json": b'{"name": "lib"}',
+    }
+
+    class _Source:
+        def read(self, sha, paths):
+            return {p: manifests[p] for p in paths if p in manifests}
+
+    paths = [
+        "packages/web/src/a.tsx",  # under the private root
+        "packages/lib/src/b.ts",  # a published package nearer than the root
+        "internal/lock.go",
+        "cmd/main.go",
+        "pkg/_impl/core.py",
+        "pkg/_util.py",
+        "pkg/__init__.py",
+        "pkg/api.py",
+    ]
+    assert st.closed_paths(_Source(), "head", paths) == {
+        "packages/web/src/a.tsx",
+        "internal/lock.go",
+        "pkg/_impl/core.py",
+        "pkg/_util.py",
+    }
+
+
+def test_a_missing_head_blob_reads_unknown_and_invents_no_removal():
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.change_health.sources import FileChange
+
+    base = {"a.py": b"def keep():\n    return 1\n"}
+
+    class _Source:
+        def read(self, sha, paths):
+            return {p: base[p] for p in paths if p in base} if sha == "b" else {}
+
+    pair = SimpleNamespace(
+        base_sha="b",
+        head_sha="h",
+        working_tree=False,
+        changes=[FileChange(head_path="a.py", base_path="a.py", status="modified")],
+        rename_map=lambda: {},
+    )
+    got_base, got_head, unparsed, _ = st._parsed_sides(_Source(), pair, ["a.py"])
+    assert (got_base, got_head, unparsed) == ([], [], ["a.py"])
+
+
+def test_an_unreadable_or_invalid_manifest_leaves_dependencies_unknown():
+    from types import SimpleNamespace
+
+    base = {"package.json": b'{"dependencies": {"left-pad": "1"}}'}
+    entries = [
+        SimpleNamespace(
+            base_path="package.json",
+            head_path="package.json",
+            path="package.json",
+            status="modified",
+        )
+    ]
+
+    class _Source:
+        def __init__(self, head):
+            self.head = head
+
+        def read(self, sha, paths):
+            side = base if sha == "base" else self.head
+            return {p: side[p] for p in paths if p in side}
+
+    with pytest.raises(ValueError, match="could not be read"):
+        st.dependency_rows(_Source({}), "base", "head", entries)
+    with pytest.raises(ValueError, match="does not parse"):
+        st.dependency_rows(
+            _Source({"package.json": b'{"dependencies": {'}), "base", "head", entries
+        )
+
+
+def test_a_private_symbol_named_like_a_public_class_hides_none_of_its_members():
+    from types import SimpleNamespace
+
+    def sym(sid, vis, parent=None):
+        return SimpleNamespace(
+            id=sid, name=sid.rsplit("::", 1)[-1], visibility=vis, parent_name=parent
+        )
+
+    pf = SimpleNamespace(
+        symbols=[
+            sym("a.py::Client", "public"),
+            sym("a.py::Client::send", "public", "Client"),
+            sym("a.py::Other::Client", "private", "Other"),
+        ]
+    )
+    assert "a.py::Client::send" in st.public_ids([pf])
+
+
+def test_certainty_is_derived_for_a_row_kept_before_it_was_written():
+    assert st.certainty_of({"change": "removed"}) == "measured"
+    assert st.certainty_of({"change": "signature", "effect": "breaking"}) == "measured"
+    assert st.certainty_of({"change": "signature", "effect": "unknown"}) == "uncertain"
+    assert st.certainty_of({"change": "removed", "certainty": "uncertain"}) == "uncertain"

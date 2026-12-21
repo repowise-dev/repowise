@@ -9,7 +9,8 @@ is ranked against the others in the same window instead, on four signals:
 * production lines changed in it (files whose ``code_origin`` is production);
 * what the changes did to its shape: production files added, new links
   between components, dependencies declared or dropped (:mod:`.structure`);
-* public API removed or changed in a way not known to be safe;
+* public API measured removed or changed in a breaking way (a row whose
+  ``certainty`` is ``measured``; an unconfirmed one never lifts a component);
 * changes whose summary says something a user would notice, when summaries
   exist (a headline not marked ``Docs:``, ``Tests:`` or ``Internal:``).
 
@@ -38,6 +39,8 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+
+from repowise.core.changes.structure import MEASURED, certainty_of
 
 logger = structlog.get_logger(__name__)
 
@@ -132,6 +135,10 @@ def _component_rows(shape: Shape, component_of: Mapping[str, str]) -> Iterable[t
         yield component_of.get(row["to"], row["to_component"]), "links"
     for fact, signal, key in _PLACED_FACTS:
         for row in getattr(shape, fact) or ():
+            # A break nothing confirmed (a move, an unknown effect) never lifts
+            # a component: only a measured one counts.
+            if fact == "api" and certainty_of(row) != MEASURED:
+                continue
             yield component_of.get(row.get(key) or "", OUTSIDE), signal
 
 
@@ -267,7 +274,7 @@ def structure_targets(
 
 
 #: Bumped when the structure rules change; shapes kept under an older one are read again.
-SHAPE_VERSION = 1
+SHAPE_VERSION = 2
 
 
 def shape_dict(shape: Shape) -> dict[str, Any]:

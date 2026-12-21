@@ -146,3 +146,27 @@ def test_production_code_no_component_covers_still_ranks():
     assert lines == {rk.OUTSIDE: 1000, "x": 5}
     ranked = rk.rank_components([_change("pr-1", lines)], {})
     assert ranked[0].name == rk.OUTSIDE
+
+
+def test_only_a_measured_break_lifts_a_component():
+    owner = {"api/routes.py": "api"}
+    plain = [_change("pr-1", {"core": 400}), _change("pr-2", {"api": 40})]
+    unsure = rk.Shape(
+        api=[
+            {"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "uncertain"},
+            {"kind": "api", "change": "signature", "effect": "unknown", "path": "api/routes.py"},
+        ]
+    )
+    ranked = {
+        r.name: r
+        for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=unsure)], owner)
+    }
+    assert "breaking" not in ranked["api"].signals
+    sure = rk.Shape(
+        api=[{"kind": "api", "change": "removed", "path": "api/routes.py", "certainty": "measured"}]
+    )
+    lifted = {
+        r.name: r
+        for r in rk.rank_components([plain[0], _change("pr-2", {"api": 40}, shape=sure)], owner)
+    }
+    assert lifted["api"].signals["breaking"] == 1 and lifted["api"].score > ranked["api"].score
