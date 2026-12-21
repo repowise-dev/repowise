@@ -12,7 +12,6 @@ its class, and what did not map. The steps live in
 
 from __future__ import annotations
 
-import logging
 import os
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
@@ -314,8 +313,10 @@ def evidence_add(
         _refuse(exc, fmt, unset)
     if payload["stored"]:
         from repowise.cli.commands.next_cmd import next_pointer, pointer_line
+        from repowise.cli.editor_setup import refresh_agent_files
 
-        _refresh_agent_files(repo_path, notices)
+        # The speed-work line appears with the first stored run, not at the next update.
+        refresh_agent_files(repo_path, notices)
         payload["next"] = next_pointer(repo_path)
         line = pointer_line(payload["next"])
         if line and fmt != "json":
@@ -464,32 +465,6 @@ def _read_run(
         max_file_mb=max_file_mb,
         runtime_root=runtime_root,
     )
-
-
-def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
-    """Re-render the managed CLAUDE.md / AGENTS.md sections, best-effort, so
-    their speed-work line appears with the first stored run instead of at the
-    next ``repowise update``.
-
-    Only a file that already carries repowise's section is refreshed: a run is
-    not the place to create one. Setup decides which agent files a repo has
-    (none after ``init --no-editor-setup``), and a new untracked file would
-    also make the tree read dirty for the next measurement.
-    """
-    try:
-        from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
-        from repowise.cli.editor_integrations.codex import CodexSetup
-        from repowise.cli.editor_setup import refresh_editor_project_files
-
-        # The agent instruction files only: no editor config, no hooks. Each
-        # refresh skips a file that has no repowise section.
-        refresh_editor_project_files(
-            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
-        )
-    except Exception:  # the run is stored; a stale agent file never fails the add
-        logging.getLogger(__name__).debug(
-            "evidence add: agent file refresh skipped", exc_info=True
-        )
 
 
 def _unreadable(exc: OSError) -> click.BadParameter:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +53,10 @@ _FRAMEWORK_BOMS = (
     ),
 )
 
+_DEPLOY_PLUGIN = "maven-deploy-plugin"
+# Plugins that upload a module in place of maven-deploy-plugin, which such a build often skips.
+_UPLOAD_PLUGINS = frozenset({"central-publishing-maven-plugin", "nexus-staging-maven-plugin"})
+
 
 @dataclass(frozen=True)
 class MavenDependency:
@@ -93,6 +98,8 @@ class MavenProject:
     #: ``groupId:artifactId`` of every plugin this POM itself configures and of
     #: what those plugins load. Not inherited: the POM that writes one uses it.
     build_tools: tuple[str, ...] = ()
+    #: Whether the effective POM turns ``maven-deploy-plugin`` off and nothing read here leaves that open.
+    skips_deploy: bool = False
 
     @property
     def coordinate(self) -> str:
@@ -147,6 +154,16 @@ class _ExternalParent:
 
 
 @dataclass
+class _DeploySkip:
+    #: ``plugins`` and ``pluginManagement`` to (``<skip>``, whether child POMs inherit it).
+    values: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    #: Properties a profile sets, or a POM leaves empty.
+    open_properties: set[str] = field(default_factory=set)
+    #: A POM holds an upload plugin, or a setting of the deploy plugin that can undo the skip.
+    is_open: bool = False
+
+
+@dataclass
 class _RawPom:
     path: Path
     relative_path: str
@@ -169,6 +186,7 @@ class _RawPom:
     compiler: dict[str, tuple[str, int]] = field(default_factory=dict)
     #: (groupId, artifactId) of each configured plugin and its own dependencies.
     build_tools: list[tuple[str, str]] = field(default_factory=list)
+    deploy: _DeploySkip = field(default_factory=_DeploySkip)
 
 
 @dataclass
@@ -183,6 +201,7 @@ class _EffectivePom:
     #: Compiler setting to (value, file, line), the child's over its parents'.
     compiler: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     external_parent: _ExternalParent | None = None
+    deploy: _DeploySkip = field(default_factory=_DeploySkip)
 
 
 def _strip_ns(tag: str) -> str:
@@ -263,17 +282,72 @@ def _compiler_settings(
 
     ``<build><plugins>`` wins over ``<build><pluginManagement>`` in the same POM.
     """
-    build = _find(root, "build")
-    if build is None:
-        return {}
-    management = _find(build, "pluginManagement")
     settings: dict[str, tuple[str, int]] = {}
-    for holder in (management, build):
-        plugins = _find(holder, "plugins") if holder is not None else None
-        for plugin in plugins if plugins is not None else ():
-            if _find_text(plugin, "artifactId") == "maven-compiler-plugin":
-                settings.update(_compiler_configuration(plugin, lines))
+    for _holder, plugin in _build_plugins(root):
+        if _find_text(plugin, "artifactId") == "maven-compiler-plugin":
+            settings.update(_compiler_configuration(plugin, lines))
     return settings
+
+
+def _children(element: ET.Element | None, local_name: str) -> list[ET.Element]:
+    child = _find(element, local_name) if element is not None else None
+    return list(child) if child is not None else []
+
+
+def _build_plugins(element: ET.Element) -> Iterator[tuple[str, ET.Element]]:
+    """Each plugin of a POM or a profile with its holder, ``pluginManagement`` first."""
+    build = _find(element, "build")
+    management = _find(build, "pluginManagement") if build is not None else None
+    for name, holder in (("pluginManagement", management), ("plugins", build)):
+        for plugin in _children(holder, "plugins"):
+            yield name, plugin
+
+
+def _deploy_skip(root: ET.Element) -> _DeploySkip:
+    deploy = _DeploySkip()
+    for holder, plugin in _build_plugins(root):
+        artifact = _find_text(plugin, "artifactId")
+        if artifact in _UPLOAD_PLUGINS:
+            deploy.is_open = True
+        elif artifact == _DEPLOY_PLUGIN:
+            configuration = _find(plugin, "configuration")
+            value = _find_text(configuration, "skip") if configuration is not None else ""
+            inherited = _find(plugin, "inherited")
+            passes = inherited is None or (inherited.text or "").strip().lower() == "true"
+            deploy.values[holder] = (value, passes)
+            # An attribute is combine.self or combine.children, which can drop a parent's skip.
+            combined = any(element.attrib for element in plugin.iter())
+            deploy.is_open |= combined or _find(plugin, "executions") is not None
+    empty = (p for p in _children(root, "properties") if not (p.text or "").strip())
+    deploy.open_properties.update(_strip_ns(p.tag) for p in empty)
+    for profile in _children(root, "profiles"):
+        artifacts = {_find_text(plugin, "artifactId") for _, plugin in _build_plugins(profile)}
+        deploy.is_open |= not artifacts.isdisjoint({_DEPLOY_PLUGIN, *_UPLOAD_PLUGINS})
+        deploy.open_properties.update(_strip_ns(p.tag) for p in _children(profile, "properties"))
+    return deploy
+
+
+def _inherited_deploy_skip(parent: _EffectivePom | None, raw: _RawPom) -> _DeploySkip:
+    if parent is None:
+        return raw.deploy
+    values = {holder: entry for holder, entry in parent.deploy.values.items() if entry[1]}
+    for holder, (value, inherited) in raw.deploy.values.items():
+        values[holder] = (value or values.get(holder, ("", True))[0], inherited)
+    return _DeploySkip(
+        values,
+        parent.deploy.open_properties | raw.deploy.open_properties,
+        parent.deploy.is_open or raw.deploy.is_open,
+    )
+
+
+def _skips_deploy(deploy: _DeploySkip, raw_properties: dict[str, str]) -> bool:
+    if deploy.is_open:
+        return False
+    # Maven adds pluginManagement after inheritance, so a parent's plugins win over it.
+    configured = (deploy.values.get(holder, ("",))[0] for holder in ("plugins", "pluginManagement"))
+    value = next(filter(None, configured), "${maven.deploy.skip}")
+    settled = {k: v for k, v in raw_properties.items() if k not in deploy.open_properties}
+    return _resolve(value, settled).lower() == "true"
 
 
 def _compiler_configuration(
@@ -389,6 +463,7 @@ def _parse_raw(
         property_lines=property_lines,
         compiler=_compiler_settings(root, lines),
         build_tools=_build_tools(root),
+        deploy=_deploy_skip(root),
     )
 
 
@@ -746,6 +821,7 @@ def load_maven_reactor(
         raw_properties.update(raw.properties)
         properties = dict(raw_properties)
         property_origins, compiler = _inherited_origins(parent, raw)
+        deploy = _inherited_deploy_skip(parent, raw)
 
         parent_group = parent.project.group_id if parent is not None else raw.parent_group_id
         parent_artifact = (
@@ -908,6 +984,7 @@ def load_maven_reactor(
                     for group, artifact in raw.build_tools
                 )
             ),
+            skips_deploy=_skips_deploy(deploy, raw_properties),
         )
         if not group_id or not artifact_id or project.has_unresolved_coordinate:
             diagnostics.append(
@@ -934,6 +1011,7 @@ def load_maven_reactor(
             property_origins=property_origins,
             compiler=compiler,
             external_parent=scope.external_parent,
+            deploy=deploy,
         )
         return cache[path]
 

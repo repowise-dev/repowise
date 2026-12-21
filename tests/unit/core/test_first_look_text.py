@@ -368,6 +368,13 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
     assert not describes_section("Two import cycles tie modules together.")
 
 
+def test_a_functions_importers_are_its_files() -> None:
+    """No file imports a function on its own: the count reads as its file's."""
+    text = item_text(_item("health", "finding", "src/big.py"))
+    assert "its file is imported by 75 files" in text
+    assert "import it" not in text
+
+
 def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
     text = item_text(_item("health", "lowest_health_file", "src/big.py"))
     assert "`repowise health --file src/big.py`" in text
@@ -394,3 +401,13 @@ def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() ->
     # own section's prompt was asked for.
     assert owner.id not in prompt
     assert owner.id in render_report_prompt(report, standing=True)
+
+
+def test_bus_factor_wording_says_what_the_figure_measures() -> None:
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([owner], {"ownership": {"components": 4}})
+    intro = template_prose(report)["sections"]["ownership"]
+    # Bus factor 1: one primary owner holds over half the owned files, not all of them.
+    assert intro.startswith("In 1 of 4 components, one person is the primary owner of over half the owned")
+    assert "rests on one person" not in intro and "rest on one person" not in intro
+    assert item_text(owner).startswith("In 1 of 4 components, one person is the primary owner")

@@ -8,9 +8,7 @@
 
 一个人在笔记本上免费使用。开源版本包含全部引擎能力，商业层是在此之上、面向整个组织的运行方式。协议是 [AGPL-3.0](LICENSE)。不想在本机跑的话，[repowise.dev](https://www.repowise.dev/?src=oss_readme_section) 可以托管，私有仓库也包括在内。
 
-<p align="center">
-<img src=".github/assets/readme/zh-architecture.png" alt="中文界面下的架构地图：文件按依赖最多的社区分组，社区之间的强连接画成一条带，悬停或选中文件即可看到它导入了什么、又被谁导入。" width="100%" />
-</p>
+<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/hero.webp" alt="编程智能体向 Repowise 提一个问题，一次调用就拿回文件和行号。接着本地仪表盘依次展示架构地图和导入 cn.ts 的所有文件、一次真实提交的变更风险和依赖它的 61 个文件、标出优先处理项的代码健康地图、Production 页面上一次性能剖析里每个函数的实测开销，以及横跨三个仓库的服务工作区地图。" width="100%" /></a>
 
 <p align="center"><sub>智能体查询的是本地索引，仪表盘和 CLI 读的是同一份。没有 API key，也没有上传数据。</sub></p>
 
@@ -38,6 +36,8 @@
 - 改这里会碰到什么：符号级的影响范围，包括调用方、历史上会一起改但这次 diff 里没有的文件，以及能覆盖到的测试。[变更风险](docs/layers/CHANGE_RISK.md)
 - 这条 PR 有多险：按本仓库自己近期的提交来排位，并给出智能体可以执行的指示。命令是 `repowise risk main..HEAD`。
 - 该跑哪些测试：有覆盖率报告就用实测，没有就从依赖图推断。[测试](docs/layers/TEST_INTELLIGENCE.md)
+
+<img src=".github/assets/pr-bot/pr-bot.gif" alt="Repowise PR 机器人在真实 PR 上的工作过程。Repowise review 检查显示 2 个需要看的点，一条汇总评论给出结论、改动文件的健康分、覆盖率和评审人，问题直接标在对应的那一行并附上核对依据，回复修复后机器人确认并关闭讨论，检查随即变为 Safe to merge，最后是 repowise.dev 上这条 PR 的分析页面，列出调用方、测试、健康分和影响范围。" width="100%" />
 
 ### 持续改进
 

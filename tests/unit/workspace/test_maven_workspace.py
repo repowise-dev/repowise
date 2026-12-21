@@ -859,3 +859,21 @@ def test_a_module_publishes_when_the_build_of_another_repo_fetches_it(
     packages, _ = find_workspace_packages({a: tmp_path / a for a in ("lib", "twin", "app")})
 
     assert {p.name.removeprefix("com.acme:") for p in packages} == published
+
+
+def test_a_fetched_module_publishes_although_its_poms_skip_deploy(tmp_path: Path) -> None:
+    skip = (
+        "<distributionManagement><repository><id>r</id><url>file:///r</url></repository>"
+        "</distributionManagement><build><plugins><plugin>"
+        "<artifactId>maven-deploy-plugin</artifactId><configuration><skip>true</skip></configuration>"
+        "</plugin></plugins></build>"
+    )
+    lib = f"<packaging>pom</packaging><modules><module>a</module><module>b</module></modules>{skip}"
+    _write(tmp_path / "lib", "pom.xml", _project("com.acme", "lib", dependencies=lib))
+    for name in ("a", "b"):
+        _write(tmp_path / "lib", f"{name}/pom.xml", _module(name))
+    _write(tmp_path / "app", "pom.xml", _project("com.shop", "app", dependencies=_app(_on("a"))))
+
+    packages, _ = find_workspace_packages({a: tmp_path / a for a in ("lib", "app")})
+
+    assert [p.name for p in packages] == ["com.acme:a"]

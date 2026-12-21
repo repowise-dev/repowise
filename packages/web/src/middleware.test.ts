@@ -43,6 +43,23 @@ describe("middleware on /", () => {
     vi.unstubAllEnvs();
   });
 
+  it("names the reader's Host on its API reads", async () => {
+    api({ is_workspace: false }, [{ id: "r1" }]);
+    await middleware(
+      new NextRequest("http://localhost:3000/", { headers: { host: "rebound.example:3000" } }),
+    );
+    const hosts = vi
+      .mocked(fetch)
+      .mock.calls.map(([, init]) => new Headers(init?.headers).get("x-forwarded-host"));
+    expect(new Set(hosts)).toEqual(new Set(["rebound.example:3000"]));
+    api({ is_workspace: false }, [{ id: "r1" }]);
+    await home();
+    const own = vi
+      .mocked(fetch)
+      .mock.calls.map(([, init]) => new Headers(init?.headers).get("x-forwarded-host"));
+    expect(new Set(own)).toEqual(new Set(["localhost:3000"]));
+  });
+
   it("leaves several repositories, or an API it cannot reach, to the page", async () => {
     api({ is_workspace: false }, [{ id: "r1" }, { id: "r2" }]);
     expect((await home()).headers.get("location")).toBeNull();

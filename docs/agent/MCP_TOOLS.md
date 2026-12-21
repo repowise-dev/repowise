@@ -142,7 +142,7 @@ A parameter or `include` value marked "Accepted, not advertised" below is left o
 | I am new to this repo. What is the shape of it? | `get_overview` |
 | What is in this file, who calls this function, who owns it? | `get_context` |
 | Show me this file's structure without reading all of it | `get_context(include=["skeleton"])` |
-| Give me the body of this one symbol | `get_symbol` |
+| Give me the body of this one symbol | Read the `path:start-end` a reply names; `get_symbol` for an omission ref |
 | Find the symbol, file or page matching this name or topic | `search_codebase` |
 | Is this file risky to touch? What has broken here before? | `get_risk` |
 | What could my set of changed files break, and which tests should run? | `get_risk(changed_files=[...])` |
@@ -166,13 +166,14 @@ Every `repo` parameter takes a workspace repo alias and defaults to the default 
 
 ## `get_answer`
 
-Answers a how, where or why question in one call: hybrid retrieval over the wiki and symbol index, then a cited answer. Call it first for any question. Skip it when you know the exact file or symbol (use `get_context` or `get_symbol`).
+Answers a how, where or why question in one call: hybrid retrieval over the wiki and symbol index, then a cited answer. Call it first for any question. Skip it when you know the exact file or symbol (use `get_context`, or read its line range).
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `question` | string | required | The question, in plain language |
 | `scope` | string | none | Path prefix to restrict retrieval, e.g. `"src/auth/"` |
 | `include` | list[string] | none | `evidence` (full evidence, larger budget, ignored without an LLM provider), `diagnostics` (adds `retrieval_quality`) |
+| `identifiers` | list[string] | none | Up to 12 names you believe are involved (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments` |
 | `repo` | string | default repo | `"all"` not supported |
 
 **Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
@@ -191,7 +192,7 @@ get_answer(question="How does the authentication flow work?")
 
 ## `get_context`
 
-A triage card per file, module or symbol: summary, symbols with signatures, hotspot and fix-history cues, ownership, decisions. Relationships, not source. Use it before reading or editing, batching every target in one call. Use `include=["skeleton"]` or read the file rather than calling `get_symbol` per signature.
+A triage card per file, module or symbol: summary, symbols with signatures, hotspot and fix-history cues, ownership, decisions. Relationships, not source. Use it before reading or editing, batching every target in one call. Use `include=["skeleton"]` or read the file rather than one call per signature.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -210,7 +211,7 @@ Target kinds:
 - `change:<id>` (`change:pr-123` or a commit sha): one [Change Record](../reference/CLI_REFERENCE.md#repowise-changes).
 - `package:<name>` (`package:requests`, `package:npm:lodash`): where a package is imported ([PACKAGE_USAGE.md](../reference/PACKAGE_USAGE.md)).
 
-**Returns** `targets` (one card each), plus `dropped_targets` and `recovery` when the budget forced targets out ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_context)). Pass a symbol row's `symbol_id` to `get_symbol`. Before concluding nothing calls a symbol, read the `*_basis` beside an empty `callers` list. `references` gives a rename's edit set.
+**Returns** `targets` (one card each), plus `dropped_targets` and `recovery` when the budget forced targets out ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_context)). A symbol row's line range is what to read for its body. Before concluding nothing calls a symbol, read the `*_basis` beside an empty `callers` list. `references` gives a rename's edit set.
 
 ```
 get_context(targets=["src/auth/middleware.ts", "src/api/routes.ts"], include=["callers"])
@@ -221,7 +222,7 @@ get_context(targets=["src/big_module.py"], include=["skeleton"])
 
 ## `get_symbol`
 
-Verified, line-numbered source for one symbol, a live line range, or an omission ref. A follow-up read, not an entry point: use it on an id another response gave you, an elided body, or truncated output. `get_answer` already ships `symbol_bodies`.
+Verified, line-numbered source for one symbol, a live line range, or an omission ref. A follow-up read, not an entry point: use it on an omission ref or an id another response gave you. A `path:start-end` a reply names (`next_actions`, a skeleton fold, a continuation) is a range to read with your own file tools. `get_answer` already ships `symbol_bodies`.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -322,7 +323,7 @@ get_change_risk(revspec="main..HEAD", per_commit=True)
 
 ## `get_why`
 
-Why code is shaped as it is: decision records, falling back to git archaeology and mined rationale comments when no decision governs a path. Call it before a refactor or before diverging from a pattern.
+Why code is shaped as it is: decision records, plus git archaeology and mined rationale comments with `include=["history"]` when no decision governs a path. Call it before a refactor or before diverging from a pattern.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -332,7 +333,7 @@ Why code is shaped as it is: decision records, falling back to git archaeology a
 | `reference` | object | none | An evidence reference this tool emitted, unchanged. Accepted, not advertised |
 | `repo` | string | default repo | Or `"all"`, only with a `query` |
 
-A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`.
+A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`. While no decision is in force, the first answer of a session carries `seed`, a note asking the agent to offer the user `repowise decision discover` once (not under `read_only`, and not before setup is done).
 
 **Returns** `decisions` (binding), `candidates` (hints, not rules), `history`, `answer_basis` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_why)).
 
@@ -369,7 +370,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `targets` | list[string] | none (dashboard) | File paths or `module:<name>`; misses go to `unresolved` |
-| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
+| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group), `backlog` (Fix first's later items in place of its queue) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
 | `only` | list[string] | none | Keep these top-level keys; identity, totals and recovery always survive |
 | `limit` | int | `20` | Rows per ranked list, max 50; `0` for none |
 | `cursor` | int | `0` | Offset into a ranked list (or `fix_first` when named in `only`); `recovery` names the next call |
@@ -393,7 +394,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | `repo` | string | default repo | `"all"` not supported |
 
 - Pass only one of `fix_id`, `finding_id`, `plan_id`, `opportunity_id`. Two return `mode: "conflict"`.
-- `fix_first` shows five items unless `limit` comes with `only=["fix_first"]`, which pages up to 25.
+- `fix_first` shows five items unless `limit` comes with `only=["fix_first"]`, which pages up to 25. Its items are the due queue (`now`, `next`); `later` items are the backlog, listed by `include=["backlog"]` (`backlog_call`).
 - Pair `include` with `only` to keep one block, e.g. `get_health(include=["refactoring"], only=["refactoring_opportunities"])`.
 
 **Returns** `mode`, `fix_first`, `kpis`, `gap_analysis`, `worst_files`, `high_leverage_files`, `top_findings`, `unresolved` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_health)). A `fix_first` lead carries `first_step` and `verify`, so you can start it without a `fix_id` call.

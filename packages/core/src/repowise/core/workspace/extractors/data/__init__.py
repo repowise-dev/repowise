@@ -83,7 +83,10 @@ class DataExtractor(DialectExtractor):
 
         The engine test reads the files again only when the repo has a table.
         """
-        contracts = super().extract(repo_path, repo_alias, exclude, files)
+        from repowise.core.workspace.config import sql_dialects
+
+        dialect = sql_dialects({"repo": repo_path})["repo"] or ""
+        contracts = super().extract(repo_path, repo_alias, exclude, files, sql_dialect=dialect)
         if not contracts:
             return contracts
         selected = select_files(repo_path, self.source_extensions(), exclude, files)

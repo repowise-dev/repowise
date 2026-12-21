@@ -418,8 +418,9 @@ async def persist_knowledge_graph(ctx: IncrementalPersist) -> None:
 
 
 async def refresh_externals(ctx: IncrementalPersist) -> None:
-    # Refresh external systems (C4 L1) when a dependency manifest changed —
-    # otherwise the architecture panel serves the init-time dep list forever.
+    # Refresh external systems (C4 L1) when a dependency manifest or a file it
+    # takes versions from changed — otherwise the architecture panel serves the
+    # init-time dep list forever.
     # Gated + no LLM (see refresh_external_systems).
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(
@@ -453,6 +454,19 @@ async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
     # Mined git archaeology records are kept here even on a history-window
     # change: this path never re-mines them, so purging would only lose them.
     # The docs update replaces them when it re-mines (see ``upsert_decisions``).
+
+
+async def follow_adr_files(ctx: IncrementalPersist) -> None:
+    # The full decision persist runs this in its lifecycle pass; the post-commit
+    # hook's updates never reach that, and a deleted ADR must not stay in force.
+    from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
+
+    await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
+
+
+def _files_came_or_went(ctx: IncrementalPersist) -> bool:
+    """Whether a file was added, deleted or renamed: only then can an ADR move."""
+    return any(fd.status != "modified" for fd in ctx.file_diffs or [])
 
 
 def _left_index(ctx: IncrementalPersist) -> set[str]:
@@ -646,6 +660,8 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         range_scoped=True,
     ),
     Step("Decision purge", purge_retired_decisions),
+    # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
+    Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
     Step("Document sections persist", persist_document_sections, guarded=False),
@@ -1023,6 +1039,11 @@ async def _write(ctx: IncrementalPersist) -> None:
             await refresh_commit_health_after_update(
                 sf, ctx.repo_id, str(ctx.repo_path), background=True
             )
+        # The new changes' summaries, written by a detached process once this
+        # run releases its locks; nothing when no model is configured.
+        from repowise.core.changes.summary import start_after_update
+
+        await start_after_update(sf, ctx.repo_id, ctx.repo_path)
 
         from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 

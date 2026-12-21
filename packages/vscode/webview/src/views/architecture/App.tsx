@@ -101,14 +101,21 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
 
   return (
     <div className="flex h-full flex-col">
+      {/* A failed slice is reported above the map rather than in place of it,
+          so the scope switcher and the way out of a community stay. It sits
+          outside GraphFlow because the banner slot is drawn below the canvas,
+          where a short panel can hide it. */}
+      {data.error && (
+        <div className="shrink-0">
+          <ApiError title="Could not load the architecture map." message={data.error} />
+        </div>
+      )}
       <GraphFlow
         description={DESCRIPTION[map.scope]}
         headerActions={
           <HeaderControls map={map} narrowingCommunities={data.narrowingCommunities.data} />
         }
-        // A failed slice is reported above the canvas rather than in place of
-        // it, so the scope switcher and the way out of a community stay.
-        banner={<MapBanner error={data.error}>{truncation}</MapBanner>}
+        banner={truncation}
         fullGraph={data.fullGraph.data}
         isLoadingFullGraph={data.fullGraph.isLoading}
         constellationGraph={data.constellationGraph.data}
@@ -163,12 +170,6 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
       />
     </div>
   );
-}
-
-/** The load error when a drawn slice failed, otherwise the usual notice. */
-function MapBanner({ error, children }: { error: string | null; children: ReactNode }) {
-  if (error) return <ApiError title="Could not load the architecture map." message={error} />;
-  return <>{children}</>;
 }
 
 /**

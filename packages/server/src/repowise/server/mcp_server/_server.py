@@ -777,6 +777,27 @@ class _RepowiseMCP(FastMCP):
 
         return gate(super().sse_app(mount_path), self.settings.sse_path)
 
+    async def run_sse_async(self, mount_path: str | None = None) -> None:  # type: ignore[override]
+        await self._serve_http(self.sse_app(mount_path))
+
+    async def run_streamable_http_async(self) -> None:  # type: ignore[override]
+        await self._serve_http(self.streamable_http_app())
+
+    async def _serve_http(self, app: Any) -> None:
+        """The SDK's uvicorn run, with proxy headers off: the keyless gate
+        decides from the socket peer (``deps.client_is_local``), and uvicorn's
+        default rewrites a loopback peer from ``X-Forwarded-For``."""
+        import uvicorn
+
+        config = uvicorn.Config(
+            app,
+            host=self.settings.host,
+            port=self.settings.port,
+            log_level=self.settings.log_level.lower(),
+            proxy_headers=False,
+        )
+        await uvicorn.Server(config).serve()
+
     def _request_principal(self) -> Any:
         try:
             request = self._mcp_server.request_context.request
@@ -1252,8 +1273,8 @@ def _warn_on_open_bind(transport: str, host: str) -> None:
     if host in ("0.0.0.0", "::") and not os.environ.get("REPOWISE_API_KEY"):
         _log.warning(
             "SECURITY WARNING: MCP server (%s) is binding to %s without "
-            "REPOWISE_API_KEY. All tools are unauthenticated and "
-            "network-accessible. Set REPOWISE_API_KEY or bind to 127.0.0.1.",
+            "REPOWISE_API_KEY: requests from other machines will be refused. "
+            "Set REPOWISE_API_KEY to allow them, or bind to 127.0.0.1.",
             transport,
             host,
         )

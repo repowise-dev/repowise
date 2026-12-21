@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
@@ -572,8 +572,8 @@ async def delete_repository(session: AsyncSession, repo_id: str) -> bool:
 
     Returns True if deleted, False if not found.
 
-    NOTE: The caller should clean up the FTS index *before* calling this,
-    since the CASCADE will delete Page rows and we lose the page IDs.
+    Collect page IDs before the cascade and remove any separate search
+    entries after the caller commits the deletion.
 
     ``PageVersion`` is swept explicitly first. Its ``page_id`` foreign key is
     declared without ``ondelete="CASCADE"``, so the cascade that removes the
@@ -631,6 +631,38 @@ async def upsert_generation_job(
 async def get_generation_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
     """Return a GenerationJob by primary key, or None."""
     return await session.get(GenerationJob, job_id)
+
+
+async def claim_pending_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
+    """Mark a pending job running and return it to the winning worker."""
+    now = _now_utc()
+    return await session.scalar(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status == "pending")
+        .values(
+            status="running",
+            updated_at=now,
+            started_at=func.coalesce(GenerationJob.started_at, now),
+        )
+        .returning(GenerationJob)
+    )
+
+
+async def finish_job_if_status(
+    session: AsyncSession,
+    job_id: str,
+    *,
+    expected_statuses: tuple[str, ...],
+    status: str,
+    reason: str,
+) -> None:
+    """Write a background job's terminal status if the row is still in scope."""
+    now = _now_utc()
+    await session.execute(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status.in_(expected_statuses))
+        .values(status=status, updated_at=now, finished_at=now, error_message=reason)
+    )
 
 
 async def update_job_status(

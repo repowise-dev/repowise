@@ -94,20 +94,21 @@ is documented field by field in
 
 **What is collected:** seven event types, `command_run` (once per CLI
 command), `mcp_tool_call` (once per MCP tool call), `view_opened` (once per
-local web UI view), `update_notice_shown` (once per newer release named by
-the MCP server or the web banner, carrying only where it was shown), and three
-setup events, `plugin_added`, `source_synced` and `provider_configured`, each
-carrying only fixed labels (a first-party plugin, source or provider name, else
-`other`, and how the step ended). Each carries an anonymous envelope (`anon_id`,
-`session_id`, `cli_version`, `os`, `arch`, `python_version` at major.minor
-only, `is_ci`) and a `client` label naming the host that ran Repowise
-(`vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci`, `terminal`, or for an MCP
-call the supported agent its announced name maps to, else `unknown`). `command_run` adds the
-command name, a known subcommand name, flag **names** only, a status enum, an
+local web UI view), `update_notice_shown` (each time a newer release is named
+by the MCP server, once per server process, or the web banner, carrying only
+where it was shown), and three setup events, `plugin_added`, `source_synced`
+and `provider_configured`, each carrying only fixed labels (a first-party
+plugin, source or provider name, else `other`, and how the step ended). Each
+carries an anonymous envelope (`anon_id`, `session_id`, `cli_version`, `os`,
+`arch`, `python_version` at major.minor only, `is_ci`) and a `client` label
+naming the host that ran Repowise (`vscode_ext`, `claude_code`, `codex`,
+`cursor`, `vscode`, `ci`, `terminal`, or for an MCP call the supported agent
+its announced name maps to, else `unknown`). `command_run` adds the command
+name, a known subcommand name, flag **names** only, a status enum, an
 exception **class name**, a duration, and command-specific fixed labels,
 booleans and ranges (for `init` / `update`: file-count range, top language,
-docs mode, provider and model, embedder, pages range). `mcp_tool_call` adds the
-MCP tool name, status, duration, fixed labels such as confidence and error
+docs mode, provider and model, embedder, pages range). `mcp_tool_call` adds
+the MCP tool name, status, duration, fixed labels such as confidence and error
 reason, a results range, the response size as a count, and stage timings.
 `view_opened` adds the fixed id of the view. Every field is listed in
 TELEMETRY.md.

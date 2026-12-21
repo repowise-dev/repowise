@@ -873,6 +873,15 @@ describe("empty and failed lanes", () => {
     expect(screen.getByText(/No background records/)).toBeInTheDocument();
   });
 
+  it("takes the host's words for an empty section, keeping the default elsewhere", () => {
+    const text = "Nothing is in force yet. Accept a candidate below.";
+    renderLanes("in_force", { decisions: [], emptyText: { in_force: text } });
+    expect(screen.getByText(text)).toBeInTheDocument();
+
+    renderLanes("candidates", { decisions: [], emptyText: { in_force: text } });
+    expect(screen.getByText(/No background records/)).toBeInTheDocument();
+  });
+
   it("says nothing while the first page is still loading", () => {
     renderLanes("candidates", { decisions: undefined, isLoading: true });
 

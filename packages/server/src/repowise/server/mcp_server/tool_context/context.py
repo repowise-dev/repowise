@@ -176,7 +176,7 @@ async def get_context(
     Returns summary, signatures with lines, hotspot, fix_history and
     decision titles; either risk cue means get_risk. Batch targets in one
     call. Whole file, body-elided and line-verified: include=["skeleton"]
-    in ONE call, or Read it; do not call get_symbol per signature. Rename:
+    in ONE call, or Read it; never one call per signature. Rename:
     include=["references"] is the whole edit set when `complete`. Which
     files in a directory lack tests: include=["files"] on it.
 
@@ -402,7 +402,11 @@ async def _resolve_cards(
         ownership="ownership" in include_set,
     )
     cards |= await _change_cards(
-        session, repository, [t for t in targets if is_change_target(t)], collector
+        session,
+        repository,
+        [t for t in targets if is_change_target(t)],
+        collector,
+        summary="full_doc" in include_set,
     )
     cards |= await _package_cards(
         session, repository, [t for t in targets if is_package_target(t)], ctx, collector
@@ -578,12 +582,17 @@ async def _package_cards(
 
 
 async def _change_cards(
-    session: Any, repository: Any, targets: list[str], collector: OmissionCollector
+    session: Any,
+    repository: Any,
+    targets: list[str],
+    collector: OmissionCollector,
+    *,
+    summary: bool = False,
 ) -> dict[str, Any]:
     """Cards for the batch's ``change:`` targets; a failure becomes each one's error."""
     if not targets:
         return {}
     try:
-        return await change_cards(session, repository, targets, collector)
+        return await change_cards(session, repository, targets, collector, summary=summary)
     except Exception as exc:
         return {t: exc for t in targets}

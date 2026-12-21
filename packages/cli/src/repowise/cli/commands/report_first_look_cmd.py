@@ -19,6 +19,7 @@ import click
 from repowise.cli.helpers import (
     err_console,
     repo_index_session,
+    resolve_command_target,
     run_async,
     silence_logs_for_machine_output_until_close,
 )
@@ -30,6 +31,34 @@ def _web_url(root: Path) -> str | None:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
 
     return live_web_url(root)
+
+
+_WORKSPACE_OPTIONS = [
+    click.option(
+        "--repo",
+        "repo_alias",
+        default=None,
+        help="Workspace repo alias to report on (defaults to the primary repo).",
+    ),
+    click.option(
+        "--no-workspace",
+        is_flag=True,
+        default=False,
+        help="Force single-repo mode even when invoked from a workspace.",
+    ),
+]
+
+
+def _report_root(path: str | None, repo_alias: str | None, no_workspace: bool) -> Path:
+    """The repo to read: at a workspace root, the primary repo or the --repo alias."""
+
+    target = resolve_command_target(
+        path=path,
+        no_workspace_flag=no_workspace,
+        repo_alias=repo_alias,
+    )
+    # The notice goes to stderr: markdown, prompt and since-last output is stdout.
+    return target.narrow(err_console, command="report")
 
 
 def first_look_estimate(provider: Any, model: str | None = None) -> str:
@@ -224,6 +253,8 @@ async def _run(root: Path, fmt: str, since_last: bool, prompt: bool = False) -> 
     help="Rewrite the report at HEAD with one call to the configured model. Prints the cost first.",
 )
 @click.option("--yes", "-y", is_flag=True, help="With --llm, skip the cost confirmation.")
+@_WORKSPACE_OPTIONS[0]
+@_WORKSPACE_OPTIONS[1]
 def first_look_command(
     path: str | None,
     fmt: str,
@@ -232,6 +263,8 @@ def first_look_command(
     prompt: bool,
     llm: bool,
     yes: bool,
+    repo_alias: str | None,
+    no_workspace: bool,
 ) -> None:
     """The repo report: what Repowise found, most urgent first, as the index has
     it now, with each item's status. Free unless --llm.
@@ -244,7 +277,7 @@ def first_look_command(
 
     if prompt and since_last:
         raise click.UsageError("--prompt and --since-last are separate views; pick one.")
-    root = Path(path or ".").resolve()
+    root = _report_root(path, repo_alias, no_workspace)
     if llm and not _rewrite_with_model(root, yes):
         return
     to_stdout = not out_path and (fmt != "html" or since_last or prompt)

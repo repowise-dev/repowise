@@ -47,9 +47,11 @@ dependencies = [
     "tree-sitter-dart>=0.1,<1",
     "tree-sitter-kotlin>=1,<2",
     "tree-sitter-ruby>=0.23,<1",
-    # 0.25 renames nodes the C# queries and extractors read (tuple patterns,
-    # extension blocks, file-scoped namespaces); lift the bound once they read both.
-    "tree-sitter-c-sharp>=0.23,<0.25",
+    # Ceiling 0.24: 0.24 parses C# 14 extension blocks as extension_declaration
+    # and 0.25 also renames tuple patterns and file-scoped namespaces; the C#
+    # queries and extractors read the 0.23 shapes. Lift the bound once they
+    # read both (#7660).
+    "tree-sitter-c-sharp>=0.23,<0.24",
     "tree-sitter-swift>=0.7.4,<0.8",
     "tree-sitter-scala>=0.23,<1",
     "tree-sitter-php>=0.23,<1",
@@ -115,6 +117,7 @@ dependencies = [
     # CLI
     "click>=8.1,<9",
     "rich>=13,<14",
+    "markdown-it-py>=3,<5",
     "watchdog>=4,<5",
     # Server
     "fastapi>=0.115,<1",

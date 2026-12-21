@@ -873,7 +873,8 @@ class _Profile:
         return path.is_file()
 
     def _ingest(self) -> dict[str, Any]:
-        from repowise.cli.commands.evidence_cmd import _refresh_agent_files, add_run
+        from repowise.cli.commands.evidence_cmd import add_run
+        from repowise.cli.editor_setup import refresh_agent_files
         from repowise.core.evidence.add import (
             EvidenceRefusedError,
             check_options,
@@ -921,7 +922,7 @@ class _Profile:
         except click.BadParameter as exc:
             self.fail("invalid_option", exc.format_message())
         if payload.get("stored"):
-            _refresh_agent_files(self.root, self.notices)
+            refresh_agent_files(self.root, self.notices)
         return payload
 
     def _measured(self, run_id: str | None) -> dict[str, Any] | None:

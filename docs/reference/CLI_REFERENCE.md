@@ -141,7 +141,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | off; the plan screen offers it when Codex is installed |
 | `--distill-hook` / `--no-distill-hook` | Claude Code hooks that compact what the agent sees: noisy commands run through `repowise distill`, and whole-file reads, many-file greps and re-reads come back shorter. See [DISTILL.md](../agent/DISTILL.md). `--no-distill-hook` also turns the repo off in config. | on |
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook. Undo with `repowise hook uninstall`. | on |
-| `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. | on |
+| `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. A run with no terminal writes the user-level entry and hooks only with `--yes`. | on |
 | `--save-key` / `--no-save-key` | Save the run's key to `.repowise/.env` (git-ignored, owner-only), so the MCP server, `serve` and `update` can call the model later. Off with `REPOWISE_NO_SAVE_KEY=1`. It adds a `.gitignore` line, so pair `--no-editor-setup` with `--no-save-key` to leave the repo untouched. | on |
 | `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with a configured provider (a signed-in Claude Code, Codex or OpenCode needs `--provider`). With `--no-prose` it replaces model-written docs unasked. | off |
 | `--all` | Folder of repos: index all (as do `--yes` and piped stdin). | picker |
@@ -266,7 +266,7 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 | `--unwritten` | Pages still on a stub ("finish writing the wiki"). | on, non-interactive |
 | `--all` | Every page. Rewrites written prose. | off |
 | `--stale` | Pages whose code changed since written. | off |
-| `--path <glob>` | Pages under a prefix or glob. Repeatable. | |
+| `--path <glob>` | Pages under a prefix or glob, matched like `.gitignore`: `*` stays within one directory (`src/*.py` skips `src/a/b.py`), `**` crosses directories, a name without a slash also matches deeper down (`/src` pins it to the root). Repeatable. | |
 | `--page <id>` | One page id. Repeatable. Structural ids error. | |
 | `--cascade none\|dependents\|full` | What happens to pages that summarize the rewritten ones: `none` marks them stale, `dependents` also regenerates the overview and layer pages, `full` regenerates all. Priced in the estimate. | `dependents` |
 | `--provider` / `--model` / `--reasoning` | LLM overrides. | |
@@ -532,6 +532,8 @@ repowise next --horizon quarter --all
 | `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root it covers each indexed member with steps left (`--repo` for one). | |
 | `--dismiss setup` | Stop offering the setup pass here. The steps stay in this list. | |
 | `--undismiss setup` | Offer the setup pass again. | |
+| `--dismiss decisions` | Stop agents offering to seed decisions here: drops that line from `CLAUDE.md` / `AGENTS.md` at once. `repowise decision discover` still works. | |
+| `--undismiss decisions` | Offer it again while no decision is in force. | |
 | `--format` | `table` or `json` (the whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
@@ -549,7 +551,11 @@ repowise next --horizon quarter --all
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
 `repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
-`done`, `ack`, `false-positive` or `snooze`.
+`done`, `ack`, `false-positive` or `snooze`. An `fl_` id is scoped to its repository
+(its remote, else its name), so two repositories never share one. Each item also
+carries `key`, its unscoped id, which `mark` accepts and under which an item's own
+answer is kept, so an id from an older report (schema 1) still finds its item and
+answers survive a remote being added or renamed.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done
@@ -853,6 +859,7 @@ risk and test-quality smells. Guide: [`docs/layers/CODE_HEALTH.md`](../layers/CO
 | `--verbose`, `-v` | Pipeline debug logs. | off |
 
 - By default it reads what `init` / `update` stored and writes nothing. `repowise status` shows `Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: <path>)`.
+- History markers (change entropy, co-change scatter, code age volatility, prior defects, many authors, hidden coupling and the rest read from git) are never rows in the findings list: the table counts them in its total and names them on one `History context` line (with `--file` or `--module`, by row), and JSON lists them under `history_context`, beside `findings`. MCP `get_health` and the web findings list hold them the same way.
 - With no runtime evidence stored, the report ends with a line pointing at `repowise evidence setup`. With evidence that ranks no function, a `Measured (ranks no function, status <status>)` block says why and what to run (JSON `measured_costs`: `{status, note, command}`).
 - Languages in preview for a layer get a dim line with the measured precision (refactoring, performance and dead code on Java, C#, C, C++, and dead code on Kotlin and Swift).
 
@@ -905,7 +912,7 @@ repowise decision add                   # interactive
 repowise decision add --title T --decision D  # no prompts, lands as background
 repowise decision add --agent SLUG --decision D --rationale R --affects PATH  # an agent's own record
 repowise decision candidates            # the background records; these govern nothing
-repowise decision discover              # a prompt for your agent: check the background records on the busiest files
+repowise decision discover              # a prompt for your agent: check the background records with the best evidence
 repowise decision discover --agreements # a prompt that moves working agreements into CLAUDE.md
 repowise decision confirm ID...         # put in force
 repowise decision reaffirm ID...        # renew an accepted decision after re-reading it
@@ -1436,11 +1443,12 @@ repowise packages check pypi:requests@2.31.0
 
 ### `repowise changes`
 
-List, show and export merged changes read from git at each index and update.
+List, show and export merged changes read from git at each index and update, and say what changed in a window.
 
 ```bash
 repowise changes list --needs-attention
 repowise changes show pr-123 --format in-toto
+repowise changes brief --window 30d --depth technical
 ```
 
 A change is one first-parent commit, identified by its Perforce changelist (from a git-p4 or p4-fusion mirror), PR or
@@ -1456,6 +1464,9 @@ MR number, Gerrit `Change-Id`, or sha, in that order.
 | `--needs-attention` | `list` | Changes whose kept checklist flags an item. Changes never opened or exported have no checklist and are skipped. | off |
 | `--limit` / `--offset` | `list` | Page size / skip. | `30` / `0` |
 | `--since` / `--until` | `export` | Merged on or after / before (UTC, `--until` exclusive). | |
+| `--window` | `brief` | `7d` or `30d` back from the newest change. | `7d` |
+| `--since` | `brief` | Changes merged since this time (UTC); overrides `--window`. | |
+| `--depth` | `brief` | `plain` or `technical`: who the model's prose is for. | `plain` |
 | `--format` | all | `table` or `json`. `show` adds `in-toto` (Statement v1). `export` is `json` (JSON Lines) or `csv`. | `table`; `export`: `json` |
 | `--evidence` / `--no-evidence` | `show` | Print the checklist. | on |
 | `--refresh` | `show`, `export` | Rebuild checklists. | off |
@@ -1880,7 +1891,7 @@ repowise workspace scan --yes
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--yes` / `-y` | Add all without prompting. | off |
-| `--exclude` | Skip paths matching this glob, relative to the workspace root (e.g. `'test-repos/*'`). Repeatable. | |
+| `--exclude` | Skip paths matching this glob, matched like `.gitignore`: `*` stays within one directory, `**` crosses directories, and a slash at the start or in the middle (e.g. `'/legacy'`, `'test-repos/*'`) ties the pattern to the workspace root. A trailing slash only means "directory": `legacy` and `legacy/` both match at any depth. **Changed:** before, `--exclude legacy` skipped only the top-level `legacy`; it now also skips nested repos of that name such as `svc/legacy`. Write `/legacy` to keep the old, top-level-only scope. Repeatable. | |
 | `--verbose`, `-v` | Debug logs. | off |
 
 ### `repowise workspace update`
@@ -2094,7 +2105,7 @@ repowise mcp --tools "+get_dependency_path,-get_dead_code"
 |------|--------------|---------|
 | `--transport` | `stdio` (editors), `streamable-http` (HTTP clients), or `sse` (legacy). | `stdio` |
 | `--port` | HTTP/SSE port. | `7338` |
-| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns that every tool is unauthenticated and network-accessible. | `REPOWISE_HOST`, else `127.0.0.1` |
+| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns, and requests from other machines are refused with `403`. | `REPOWISE_HOST`, else `127.0.0.1` |
 | `--tools` | A profile (`core`, `lean`, `standard`, `all`) optionally followed by `+name`/`-name`. `+`/`-` alone adjust the client's default, and a comma list is an allowlist. Overrides config. | `mcp.tools`, else `standard` on Claude Code and `core` on other clients |
 | `--all` | Every tool, including opt-in and workspace. | off |
 | `--no-workspace` | Nested repo ignores the enclosing workspace's default. | auto-detect |

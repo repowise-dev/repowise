@@ -606,6 +606,12 @@ def test_unambiguous_test_paths_need_more_than_a_test_shaped_name_under_src(
         ("src/api/client.test.ts", True),
         ("src/__mocks__/api.ts", True),
         ("pkg/server/handler_test.go", True),
+        # Storybook and Cypress scaffolding, wherever it sits (#4613)
+        ("src/Button.stories.tsx", True),
+        ("src/Checkout.story.js", True),
+        (".storybook/preview.ts", True),
+        ("cypress/support/commands.ts", True),
+        ("cypress/fixtures/user.json", True),
         # non-source files need a named test tree
         ("Foo.Specs/openapi.yaml", False),
         ("spec/support/openapi.yaml", False),
@@ -614,6 +620,12 @@ def test_unambiguous_test_paths_need_more_than_a_test_shaped_name_under_src(
         ("LoadTests/Runner.cs", False),
         ("src/api/test_routes.py", False),
         ("src/app/main.ts", False),
+        # bare stories.ts is an ordinary module name; the dot qualifier is what marks a story
+        ("src/stories.ts", False),
+        ("src/storybook/page.tsx", False),
+        ("src/story-book/page.tsx", False),
+        ("src/Button.design-stories.tsx", False),
+        ("src/Button.stories.json", False),
     ],
 )
 def test_skippable_test_paths_never_drop_a_possible_contract(path: str, expected: bool) -> None:
@@ -637,6 +649,11 @@ _ROOTS = read_pytest_roots(
         ("packages/ui/tests/test_a.py", "test"),
         ("pkg/tests/helpers/test_builders.py", "test"),
         ("conftest.py", "support"),
+        # Storybook story modules are support wherever they sit (#4613)
+        ("src/Button.stories.tsx", "support"),
+        ("src/design/Checkout.story.js", "support"),
+        ("packages/ui/cypress/support/commands.ts", "support"),
+        ("cypress/fixtures/user.json", "support"),
         # pytest config says nothing about other languages
         ("src/app/format.test.ts", "test"),
         ("pkg/server/handler_test.go", "test"),
@@ -803,3 +820,23 @@ def test_a_js_module_file_pairs_with_its_mjs_and_cjs_test_spellings(source: str)
     names = paired_test_names(source)
     assert {"util.test.mjs", "util.spec.mjs", "util.test.cjs", "util.spec.cjs"} <= names
     assert names_test_for(f"src/lib/util.test{source[-4:]}", source)
+
+
+@pytest.mark.parametrize(
+    ("test_path", "source"),
+    [
+        ("tests/Unit/RouterTest.php", "src/Router.php"),
+        ("Tests/AppTests/RouterTests.swift", "Sources/App/Router.swift"),
+        ("Tests/RouterTest.swift", "Sources/App/Router.swift"),
+        ("AppTests/RouterTests.m", "App/Router.m"),
+        ("AppTests/RouterTests.mm", "App/Router.mm"),
+        ("Acme.Tests/RouterTests.vb", "Acme/Router.vb"),
+        ("test/RouterSpec.hs", "src/Router.hs"),
+        ("tests/Unit/RouterRetryTest.php", "src/Router.php"),
+    ],
+)
+def test_a_class_named_test_pairs_in_every_language_that_names_one(test_path, source):
+    # The registry reads RouterTest.php, RouterTests.swift and RouterSpec.hs as
+    # tests, but only JVM, C# and Apex class names were paired with their source
+    assert is_test_path(test_path)
+    assert names_test_for(test_path, source)
