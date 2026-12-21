@@ -16,6 +16,9 @@ Measured on a hand-checked sample of this repository's index:
 * call edges from the origins in :data:`STRONG_CALL_ORIGINS` were all real
   calls; ``import_merged`` and ``global_unique`` were often wrong, and
   ``global_unique`` was wrong for every TypeScript edge checked.
+
+Java callers also count through :data:`JAVA_SAME_PACKAGE_ORIGINS`, the
+same-package forms of the import-scoped origins, which need no import there.
 """
 
 from __future__ import annotations
@@ -56,6 +59,21 @@ STRONG_CALL_ORIGINS = frozenset(
     }
 )
 
+#: Java's same-package forms of the import-scoped origins above. Inside a
+#: package no import is needed, so the binding is as exact as its import form.
+#: Counted for Java callers only: ``same_package`` is also written for Kotlin,
+#: Go, C# and Apex, which were not measured. ``receiver_framework_same_package``
+#: is absent because it rests on a framework rule, not a declaration.
+JAVA_SAME_PACKAGE_ORIGINS = frozenset(
+    {
+        "same_package",
+        "receiver_same_package",
+        "receiver_typed_same_package",
+        "receiver_field_same_package",
+        "return_type_same_package",
+    }
+)
+
 #: Test links the card shows, nearest first.
 MAX_TEST_LINKS = 3
 #: Assigned fields named in the fact row; the rest are counted.
@@ -74,6 +92,20 @@ def shows_call_origin(origin: str | None, target_path: str) -> bool:
     does not hold (icons, hooks, ``dynamic``), so the edge is wrong.
     """
     return not (origin == "global_unique" and _language(target_path) in TS_JS_LANGUAGES)
+
+
+def _is_strong_caller(source: str, origin: str | None) -> bool:
+    """Whether a ``calls`` edge from *source* with *origin* counts as a resolved caller."""
+    if origin in STRONG_CALL_ORIGINS:
+        return True
+    return origin in JAVA_SAME_PACKAGE_ORIGINS and _language(file_of_symbol(source)) == "java"
+
+
+def _counts_as_caller(source: str, origin: str | None, symbol_id: str, exclude_spec: Any) -> bool:
+    """A strong caller other than the symbol itself, outside the excluded files."""
+    if source == symbol_id or node_is_excluded(source, exclude_spec):
+        return False
+    return _is_strong_caller(source, origin)
 
 
 def _body_facts(fact: FunctionFact | None) -> list[str]:
@@ -115,7 +147,12 @@ async def _caller_fact(
     file the repo rules exclude is not counted.
     """
     rows = await session.execute(
-        select(GraphEdge.source_node_id, HealthFileMetric.code_origin, HealthFileMetric.is_test)
+        select(
+            GraphEdge.source_node_id,
+            GraphEdge.resolution_origin,
+            HealthFileMetric.code_origin,
+            HealthFileMetric.is_test,
+        )
         .outerjoin(
             GraphNode,
             (GraphNode.repository_id == GraphEdge.repository_id)
@@ -130,14 +167,16 @@ async def _caller_fact(
             GraphEdge.repository_id == repo_id,
             GraphEdge.target_node_id == symbol_id,
             GraphEdge.edge_type == "calls",
-            GraphEdge.resolution_origin.in_(sorted(STRONG_CALL_ORIGINS)),
+            GraphEdge.resolution_origin.in_(
+                sorted(STRONG_CALL_ORIGINS | JAVA_SAME_PACKAGE_ORIGINS)
+            ),
         )
     )
     from repowise.core.analysis.finding_registry import stored_origin
 
     origins: dict[str, str] = {}
-    for source, code_origin, is_test in rows.all():
-        if source == symbol_id or node_is_excluded(source, exclude_spec):
+    for source, edge_origin, code_origin, is_test in rows.all():
+        if not _counts_as_caller(source, edge_origin, symbol_id, exclude_spec):
             continue
         has_row = code_origin is not None or is_test is not None
         origins[source] = (
@@ -268,4 +307,10 @@ async def symbol_card_facts(
     return out
 
 
-__all__ = ["MAX_TEST_LINKS", "STRONG_CALL_ORIGINS", "shows_call_origin", "symbol_card_facts"]
+__all__ = [
+    "JAVA_SAME_PACKAGE_ORIGINS",
+    "MAX_TEST_LINKS",
+    "STRONG_CALL_ORIGINS",
+    "shows_call_origin",
+    "symbol_card_facts",
+]
