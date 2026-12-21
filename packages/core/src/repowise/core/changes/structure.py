@@ -432,17 +432,6 @@ UNCERTAIN = "uncertain"
 #: Symbol kinds that hold members, so a member row folds into theirs.
 _CONTAINERS = frozenset({"class", "interface", "trait", "struct", "enum", "impl"})
 
-#: Files a package's public names are re-exported through.
-_PACKAGE_FACES = (
-    "__init__.py",
-    "index.ts",
-    "index.tsx",
-    "index.js",
-    "index.mjs",
-    "mod.rs",
-    "lib.rs",
-)
-
 
 def certainty_of(row: Mapping[str, Any]) -> str:
     """A row's ``certainty``; a row kept before it was written derives it: a
@@ -602,17 +591,19 @@ def _still_bound(pf: Any, name: str) -> bool:
 
 
 def _re_exported(head: _Head, name: str, old: str, skip: str) -> bool:
-    """Whether a package face (``__init__.py``, ``index.ts`` ...) of the change,
+    """Whether a package face (a barrel: ``__init__.py``, ``index.ts`` ...) of the change,
     in the moved symbol's own package or one above it, binds *name*: a move
     behind it keeps the package's public path (``from pkg.old import x``
     still breaks; the package's own path is the one its users import)."""
+
+    from repowise.core.ingestion.barrels import BARREL_FILENAMES
 
     def folder(path: str) -> str:
         return path.rsplit("/", 1)[0] if "/" in path else ""
 
     home = folder(old)
     return any(
-        path.rsplit("/", 1)[-1] in _PACKAGE_FACES
+        path.rsplit("/", 1)[-1] in BARREL_FILENAMES
         and (folder(path) == "" or home == folder(path) or home.startswith(folder(path) + "/"))
         and _still_bound(pf, name)
         for path, pf in head.files.items()
