@@ -6,27 +6,20 @@ all of it when one file changed. A scan is a pure function of the bytes and the
 pattern, so its token set is cached under ``(kind, sha1 of the bytes)``; which
 tokens a pass then asks about still depends on the run.
 
-The fingerprint covers this module, the modules that define the patterns and
-the Python version. Best-effort like the drift extraction cache: any load or
-save error means a cold scan, and only entries used this run are kept.
+Kept by :mod:`repowise.core.file_facts`; the fingerprint covers this module and
+the modules that define the patterns.
 """
 
 from __future__ import annotations
 
 import hashlib
-import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
-import structlog
-
-from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
-from repowise.core.code_digest import code_digest
-
-log = structlog.get_logger(__name__)
+from repowise.core.file_facts import FileFacts, fact_fingerprint
 
 _CACHE_FILENAME = "dead_code_token_cache.pkl"
 # Every module whose code decides a scan's result: the patterns and blanking
@@ -44,68 +37,34 @@ Tokens = frozenset
 @lru_cache(maxsize=1)
 def _fingerprint() -> str | None:
     """Digest of what decides a scan besides the bytes; ``None`` disables the cache."""
-    try:
-        return f"{sys.version}|{code_digest(*_SCAN_SOURCES)}"
-    except OSError:
-        return None
+    return fact_fingerprint(*_SCAN_SOURCES)
 
 
-class TokenCache:
+class TokenCache(FileFacts[Tokens]):
     """``(kind, sha1 of bytes) -> tokens``, persisted in *cache_dir* when it exists."""
 
     def __init__(self, cache_dir: Path | None) -> None:
-        self._fingerprint = _fingerprint() if cache_dir is not None else None
-        self._path = (
-            cache_dir / _CACHE_FILENAME
-            if cache_dir is not None and self._fingerprint is not None and cache_dir.is_dir()
-            else None
+        keep = cache_dir is not None and cache_dir.is_dir()
+        super().__init__(
+            cache_dir if keep else None, _CACHE_FILENAME, _fingerprint() if keep else None
         )
-        self._stored: dict[tuple[str, bytes], Tokens] = {}
-        self._fresh: dict[tuple[str, bytes], Tokens] = {}
         # This run's answers keyed by the bytes themselves: a ``bytes`` caches
         # its hash, so a repeat scan of one blob costs a lookup, not a digest.
         self._memo: dict[tuple[str, bytes], Tokens] = {}
         # One object per distinct token, so the pickle stores each spelling once.
         self._interned: dict[bytes, bytes] = {}
-        if self._path is not None:
-            self._load()
-
-    def _load(self) -> None:
-        try:
-            # HMAC-verified before unpickling: the file lives inside the indexed repo.
-            payload = load_sealed_pickle(self._path, domain=_CACHE_FILENAME)
-            if payload.get("fingerprint") == self._fingerprint:
-                self._stored = payload.get("entries", {})
-        except FileNotFoundError:
-            return
-        except Exception as exc:
-            log.debug("dead_code_token_cache_load_failed", error=str(exc))
 
     def tokens(self, kind: str, blob: bytes, scan: Callable[[], Iterable]) -> Tokens:
         """*scan*'s tokens of *blob*, scanned once per distinct bytes and kind."""
         memo_key = (kind, blob)
         value = self._memo.get(memo_key)
-        if value is not None:
-            return value
-        key = (kind, hashlib.sha1(blob, usedforsecurity=False).digest())
-        value = self._stored.get(key)
         if value is None:
             interned = self._interned
-            value = frozenset(interned.setdefault(t, t) for t in scan())
-        self._memo[memo_key] = value
-        if self._path is not None:
-            self._fresh[key] = value
+            value = self._memo[memo_key] = self.fact(
+                (kind, hashlib.sha1(blob, usedforsecurity=False).digest()),
+                lambda: frozenset(interned.setdefault(t, t) for t in scan()),
+            )
         return value
-
-    def save(self) -> None:
-        """Persist the entries used this run; a cache without a directory keeps nothing."""
-        if self._path is None or self._fresh == self._stored:
-            return
-        try:
-            payload = {"fingerprint": self._fingerprint, "entries": self._fresh}
-            dump_sealed_pickle(self._path, payload, domain=_CACHE_FILENAME)
-        except Exception as exc:
-            log.debug("dead_code_token_cache_save_failed", error=str(exc))
 
 
 _ACTIVE: ContextVar[TokenCache | None] = ContextVar("dead_code_token_cache", default=None)
