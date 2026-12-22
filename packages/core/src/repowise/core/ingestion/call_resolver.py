@@ -95,6 +95,7 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
+from .call_receiver_typing.python import _CLS_REBOUND
 from .call_rust_paths import RustPathCallsMixin
 from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
@@ -190,8 +191,6 @@ _CSHARP_METHOD_TYPE_PARAMETERS = r"\b{name}\s*<(?P<params>[^<>()]*)>\s*\("
 _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
 # ``def m(cls, ...)``: a Python method whose first parameter is ``cls``.
 _PY_CLS_FIRST_PARAM = re.compile(r"\s*(?:async\s+)?def\s+\w+\s*(?:\[[^\]]*\])?\s*\(\s*cls\s*[,:)]")
-# ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
-_PY_CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
 # Where a metaclass's ``cls`` is the metaclass itself, not a class it makes.
 _PY_METACLASS_OWN_CLS = frozenset({"__new__", "__prepare__"})
 # One base naming a metaclass: ``type``, ``abc.ABCMeta``, ``EnumMeta``.
@@ -3356,7 +3355,7 @@ class CallResolver(
             return False
         if _PY_CLS_FIRST_PARAM.match(caller.signature) is None:
             return False
-        if self._python_body_binds(file_path, caller_id, _PY_CLS_REBOUND):
+        if self._python_body_binds(file_path, caller_id, _CLS_REBOUND):
             return False
         return caller.name in _PY_METACLASS_OWN_CLS or not self._python_metaclass(
             self._caller_class_id(caller_id)

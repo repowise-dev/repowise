@@ -37,7 +37,7 @@ from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 log = structlog.get_logger(__name__)
 
 _FILENAME = "resolved_imports.pkl"
-_VERSION = 6
+_VERSION = 7
 
 _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 
@@ -58,18 +58,24 @@ GO_CONTAINER_FIELD = "<container>"
 #: what types it. No symbol id spells it.
 GO_PACKAGE_VARIABLES = "<package>"
 
+#: The pseudo-class a Python file's functions are recorded under, each with what
+#: its body returns when that types a call in another file.
+PYTHON_BODY_RETURNS = "<returns>"
+
 
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
 
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
-    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`.
+    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`, and
+    a Python file's body-typed functions are fields of :data:`PYTHON_BODY_RETURNS`.
     """
     from repowise.core.ingestion.call_receiver_typing import (
         class_field_types,
         go_named_containers,
     )
+    from repowise.core.ingestion.call_receiver_typing.python import python_body_returns
     from repowise.core.ingestion.languages.go_selector_types import package_variable_types
 
     if source is None:
@@ -80,6 +86,8 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
     if parsed.file_info.language == "go" and (variables := package_variable_types(text)):
         out[GO_PACKAGE_VARIABLES] = variables
+    if returned := python_body_returns(parsed, text):
+        out[PYTHON_BODY_RETURNS] = returned
     return out
 
 

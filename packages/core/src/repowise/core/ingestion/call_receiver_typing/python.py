@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
+from collections.abc import Iterable
 
 from ..decorator_names import decorator_base, is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
-from ..models import NamedBinding, Symbol
+from ..models import NamedBinding, ParsedFile, Symbol
 from ..return_types import declared_return_type
 from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
@@ -22,6 +24,8 @@ _YIELD = re.compile(r"\byield\b")
 # first segment is the local name an import binds.
 _NAME_RETURNED = re.compile(r"\s*(([A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*)\s*(?:#.*)?")
 _CLS_RETURNED = re.compile(r"\s*cls\s*\(")
+# ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
+_CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
 _IMPORT_LINE = re.compile(r"^\s*(?:from\s+[\w.]+\s+)?import\s")
 # A statement no path runs past: a return or raise, alone or after a ``with``
 # header on its line.
@@ -88,6 +92,81 @@ def _returns_only_cls_calls(body: list[str]) -> bool:
     return bool(returned) and all(
         _CLS_RETURNED.match(expr) and not _has_trailing_alternative(expr) for expr in returned
     )
+
+
+def _own_body(symbol: Symbol, symbols: Iterable[Symbol]) -> list[int]:
+    """*symbol*'s lines, its signature's included, outside any def or class nested in it."""
+    nested = [
+        (s.start_line, s.end_line)
+        for s in symbols
+        if (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
+        and symbol.start_line < s.start_line <= symbol.end_line
+    ]
+    return [
+        n
+        for n in range(symbol.start_line, symbol.end_line + 1)
+        if not any(start <= n <= end for start, end in nested)
+    ]
+
+
+def _name_returned(expr: str) -> str | None:
+    """The name or dotted name *expr* is, or None for any other expression."""
+    name = _NAME_RETURNED.fullmatch(expr)
+    return None if name is None else name.group(1)
+
+
+def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
+    """``{function name: what its body returns}`` where another file's call is typed by it.
+
+    A classmethod returning ``cls(...)`` and a function handing on an imported
+    module, which ``PythonReturnTypes`` reads from the body, so a caller can
+    tell whether an edit changed one. Functions of one name share an entry.
+    Ceiling: an imported name the function also rebinds still reads as the import.
+    """
+    if parsed.file_info.language != "python":
+        return {}
+    lines = text.splitlines()
+    imported: dict[str, set[str]] = {}
+    for imp in parsed.imports:
+        imported.setdefault(imp.module_path, set()).add(imp.module_path)
+        for binding in imp.bindings:
+            source = f"{imp.module_path}:{binding.exported_name}"
+            imported.setdefault(binding.local_name, set()).add(source)
+    # Few functions return either, so only those have their body cut out.
+    telling = [
+        n
+        for n, line in enumerate(lines, 1)
+        if (ret := _RETURN.match(line))
+        and (_CLS_RETURNED.match(ret.group(1)) or _name_returned(ret.group(1)) in imported)
+    ]
+    out: dict[str, str] = {}
+    for symbol in parsed.symbols:
+        at = bisect_left(telling, symbol.start_line)
+        if (
+            symbol.kind not in _FUNCTION_KINDS
+            or at == len(telling)
+            or telling[at] > symbol.end_line
+        ):
+            continue
+        own = _own_body(symbol, parsed.symbols)
+        body = [lines[n - 1] for n in own if n <= len(lines)]
+        if not _ends_in_return(lines, own, symbol.start_line):
+            continue
+        if _returns_only_cls_calls(body):
+            if any(_CLS_REBOUND.search(line) for line in lines[symbol.start_line : symbol.end_line]):
+                continue
+            found = " ".join(["cls", *(decorator_base(d) for d in symbol.decorators)])
+        else:
+            names = {_name_returned(ret.group(1)) for line in body if (ret := _RETURN.match(line))}
+            if (
+                not names
+                or any(_YIELD.search(line) for line in body)
+                or not names <= imported.keys()
+            ):
+                continue
+            found = " ".join(sorted({source for name in names for source in imported[name]}))
+        out[symbol.name] = f"{out[symbol.name]}|{found}" if symbol.name in out else found
+    return out
 
 
 class PythonReturnTypes:
@@ -226,19 +305,9 @@ class PythonReturnTypes:
         return found
 
     def _own_body_lines(self, symbol: Symbol, path: str) -> list[int]:
-        """*symbol*'s lines, its signature's included, outside any def or class nested in it."""
+        """``_own_body`` of *symbol* in *path*."""
         parsed = self._parsed_files.get(path)
-        nested = [
-            (s.start_line, s.end_line)
-            for s in (parsed.symbols if parsed is not None else ())
-            if (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
-            and symbol.start_line < s.start_line <= symbol.end_line
-        ]
-        return [
-            n
-            for n in range(symbol.start_line, symbol.end_line + 1)
-            if not any(start <= n <= end for start, end in nested)
-        ]
+        return _own_body(symbol, parsed.symbols if parsed is not None else ())
 
     def _module_named(self, path: str, body: list[int], name: str, head: str) -> str | None:
         """The module file an import in *path* binds *name* to, as read in *body*.
