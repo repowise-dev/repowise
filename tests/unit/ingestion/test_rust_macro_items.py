@@ -16,7 +16,9 @@ mod imports and ``include!`` handled elsewhere.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
+from repowise.core.ingestion import FileTraverser, GraphBuilder
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 
@@ -150,3 +152,56 @@ def test_a_mod_declaration_inside_a_macro_block_yields_no_symbol() -> None:
     assert _named(syms, "worker") == []
     assert _find(syms, "inline", "module").start_line == 3
     assert _find(syms, "go", "method", parent="inline").start_line == 3
+
+
+def test_variants_of_one_name_in_two_blocks_get_their_own_ids():
+    source = """
+cfg_rt! {
+    #[cfg(unix)]
+    pub fn park() {}
+    #[cfg(not(unix))]
+    pub fn park() {}
+    pub fn spawn() {}
+}
+cfg_not_rt! { pub fn spawn() {} }
+cfg_a! { cfg_b! { fn deep() {} } cfg_c! { fn deep() {} } fn once() {} }
+#[cfg(loom)]
+mod sync { cfg_rt! { pub fn lock() {} } }
+"""
+    ids = sorted(s.id for s in _symbols(source))
+    assert ids == [
+        "src/lib.rs::deep#cfg(all(cfg_a!,cfg_b!))",
+        "src/lib.rs::deep#cfg(all(cfg_a!,cfg_c!))",
+        "src/lib.rs::once",
+        "src/lib.rs::park#cfg(all(cfg_rt!,not(unix)))",
+        "src/lib.rs::park#cfg(all(cfg_rt!,unix))",
+        "src/lib.rs::spawn#cfg(cfg_not_rt!)",
+        "src/lib.rs::spawn#cfg(cfg_rt!)",
+        "src/lib.rs::sync",
+        "src/lib.rs::sync::lock",
+    ]
+
+
+def test_a_qualified_cfg_if_is_not_expanded():
+    source = "cfg_if::cfg_if! { if #[cfg(unix)] { fn a() {} } else { fn a() {} } }\n"
+    assert _named(_symbols(source), "a") == []
+
+
+def test_a_call_reaches_every_block_variant(tmp_path):
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "lib.rs").write_text(
+        "cfg_rt! { pub fn spawn() {} }\ncfg_not_rt! { pub fn spawn() {} }\nfn go() { spawn(); }\n"
+    )
+    builder = GraphBuilder(repo_path=tmp_path)
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(_PARSER.parse_file(info, Path(info.abs_path).read_bytes()))
+    called = {
+        target
+        for source, target, data in builder.build().edges(data=True)
+        if data.get("edge_type") == "calls" and source == "src/lib.rs::go"
+    }
+    assert called and called <= {
+        "src/lib.rs::spawn#cfg(cfg_rt!)",
+        "src/lib.rs::spawn#cfg(cfg_not_rt!)",
+    }

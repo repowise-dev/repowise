@@ -16,6 +16,10 @@ interior is copied into one blanked buffer, so one re-parse covers them
 all. The blanked re-parse runs before calls are extracted, so calls inside
 those bodies attach to the new function, not the file.
 
+Each item's decorators lead with the blocks it sits in (``cfg_rt!``), so the
+variants two blocks declare of one name get their own ids, as ``#[cfg(..)]``
+variants do.
+
 Out of scope by design: ``macro_rules!`` definitions (templates with
 ``$var``), ``(...)``/``[...]`` calls such as ``vec![]``, and the ``cfg_if!``
 mod imports and ``include!`` handled elsewhere.
@@ -75,21 +79,39 @@ def rust_macro_item_symbols(root: Node, src: str, file_info: FileInfo) -> list[S
     if query is None:
         return []
     matches = _run_query(query, inner_root)
-    config = LANGUAGE_CONFIGS["rust"]
-    # ``mod x;`` declares a file, whose own symbols answer for it. A symbol here
-    # would hide the function a ``pub use x::x`` beside it re-exports.
-    declared = {
-        node.start_point[0] + 1
-        for captures in matches
-        for node in captures.get("symbol.def", ())
-        if node.type == "mod_item" and node.child_by_field_name("body") is None
-    }
     text = blanked.decode("utf-8", errors="replace")
-    return [
-        symbol
-        for symbol in _extract_symbols(matches, config, file_info, text)
-        if not (symbol.kind == "module" and symbol.start_line in declared)
-    ]
+    out: list[Symbol] = []
+    for names, wrapped in _by_enclosing_blocks(matches, blocks).items():
+        for symbol in _extract_symbols(wrapped, LANGUAGE_CONFIGS["rust"], file_info, text):
+            symbol.decorators = [*(f"{name}!" for name in names), *symbol.decorators]
+            out.append(symbol)
+    return out
+
+
+def _by_enclosing_blocks(
+    matches: list[dict], blocks: list[_Block]
+) -> dict[tuple[str, ...], list[dict]]:
+    """*matches* grouped by the names of the blocks around each item, outermost first.
+
+    An item in no block is the ``mod`` framing, which the file's own parse
+    already gave. ``mod x;`` declares a file, whose own symbols answer for it: a
+    symbol here would hide the function a ``pub use x::x`` beside it re-exports.
+    """
+    out: dict[tuple[str, ...], list[dict]] = {}
+    for captures in matches:
+        node = next(iter(captures.get("symbol.def", ())), None)
+        if node is None or (
+            node.type == "mod_item" and node.child_by_field_name("body") is None
+        ):
+            continue
+        names = tuple(
+            _last_segment(block.name)
+            for block in blocks
+            if block.tree.start_byte <= node.start_byte < block.tree.end_byte
+        )
+        if names:
+            out.setdefault(names, []).append(captures)
+    return out
 
 
 def _qualifying_blocks(root: Node, src: str) -> list[_Block]:
@@ -118,7 +140,7 @@ def _collect_blocks(node: Node, src: str, *, in_block: bool, out: list[_Block]) 
     if node.type == "macro_invocation" and _in_item_scope(node, in_block):
         tree = _token_tree(node)
         name = _macro_name(node, src)
-        if tree is not None and name not in _SKIP_MACROS and _is_brace_tree(tree, src):
+        if tree is not None and _last_segment(name) not in _SKIP_MACROS and _is_brace_tree(tree, src):
             out.append(_Block(name, tree, _framing_spans(node, tree), node))
             # Nested blocks inside this one expand too.
             _collect_nested(tree, src, out)
@@ -201,6 +223,11 @@ def _macro_name(node: Node, src: str) -> str:
         named = node.named_children
         macro = named[0] if named else None
     return node_text(macro, src).strip()
+
+
+def _last_segment(path: str) -> str:
+    """``cfg_if`` of ``cfg_if::cfg_if``."""
+    return path.rpartition("::")[2].strip()
 
 
 def _is_brace_tree(tree: Node, src: str) -> bool:
