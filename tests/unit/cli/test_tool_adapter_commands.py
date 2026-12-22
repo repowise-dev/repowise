@@ -1303,6 +1303,13 @@ MEASURED_PAYLOAD = {
 }
 
 
+def test_ask_prints_waits_instead_of_the_self_share(monkeypatch, repo):
+    row = {"symbol_id": "a.py::slow", "share": 0, "wait_share": 0.6534}
+    payload = {**MEASURED_PAYLOAD, "measured": {"rows": [row]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, payload).stdout
+    assert "a.py::slow waits 65%" in table
+
+
 def test_a_speed_answer_shows_the_measured_rows_it_names(monkeypatch, repo):
     """The answer says "rows in `measured`": both outputs carry them, with the run's verify line."""
     parsed = json.loads(_invoke(monkeypatch, ask_command, ["why slow?", "--format", "json"], repo,

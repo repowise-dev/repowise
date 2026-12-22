@@ -96,6 +96,15 @@ def _size(result: dict) -> int:
 
 
 @pytest.mark.asyncio
+async def test_health_keeps_function_waits_separate_from_self_and_run_waits(setup_mcp, session, materialized):
+    await _seed(session, materialized, [_hot(LOGIN, self_share=0, wait_share=0.26)])
+    block = await _measured()
+    assert block["rows"][0]["share"] == 0
+    assert block["rows"][0]["wait_share"] == 0.26
+    assert block["runs"][0]["wait_share"] == 0.3
+
+
+@pytest.mark.asyncio
 async def test_no_runtime_data_is_one_token_and_a_command(setup_mcp, materialized):
     assert await _measured() == {
         "basis": "unknown",
