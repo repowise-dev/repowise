@@ -178,6 +178,7 @@ Thank you to everyone who built this release with us.
 - The Files index, its totals and a file page's co-change partners list only files the repository still tracks (#6501).
 - The dashboard says the API is unreachable when it cannot reach it (#7368).
 - `repowise changes brief` says how many changes' structure is not read yet or could not be read, as the web briefing does, so its counts no longer read as final while an index runs (#7768).
+- While a change briefing is still being read, the Overview says breaks are not checked yet ("breaks not checked yet", "Not checked yet. The changes are still being read.") instead of "no breaks found in the changes checked", and the section shows that it is refreshing (#7876).
 - The changes report titles a plain `git merge` after the first commit it brings in, not "Merge branch" (#7655), and component snapshots and the new-hotspot event leave test files out (#7653).
 - File links and file tab switches keep the dashboard's Next.js base path (#7381).
 
@@ -223,6 +224,7 @@ Thank you to everyone who built this release with us.
 - `save_repo_config` keeps the file's mode and the umask (#7382), and the providers plan route bounds its call count and reuses a finished count (#5664).
 - The GitHub App install link `repowise publish` prints for a private repo opens the repowise-dev app's install page (#7529).
 - `repowise update` on a model-written wiki writes document sections, so Markdown added after `init`, an index built before sections existed and files a newly installed document extractor claims become searchable by section (#7779).
+- A database that holds several repositories (`REPOWISE_DB_URL`, the Docker default) indexes a second repository whose documents share a path and heading with the first, such as "Installation" in `README.md`, instead of failing its `init`, `update` and server index job with `UNIQUE constraint failed: wiki_pages.id`. A section whose id another repository holds is not stored for the second repository, so its search does not find it (#7878).
 - `repowise update` patches the graph again on repos with framework routes (Next.js pages and the like), so the graph snapshot is saved and an update no longer rebuilds the graph in full (#7769).
 - A failed `repowise reindex` to a new embedding model keeps the working vectors and the old config, and switches only once the first batch commits (#7677).
 - `repowise update` refreshes package versions when only `gradle.properties` or `Directory.Build.props` changed (#7685).
@@ -302,6 +304,7 @@ Thank you to everyone who built this release with us.
 - **A keyless server trusts only the socket peer** (#7767). A keyless `repowise serve` decides who is local from the socket peer, keeps its web UI on 127.0.0.1 when bound beyond loopback, answers only requests that name it by `localhost` or an IP address (server-rendered pages included), and its MCP HTTP transport serves this machine only, as the REST API does. Thanks to @BrookeYangRui and @3099404236 for the reports. See advisories GHSA-TBD.
 - **Repository-scoped tokens stay within their repositories on a shared server** (#7478, #7484). The server checks a token limited with `repos` in `tokens.yaml` against the repository a route, MCP tool or chat turn opens, and pages the web UI renders on the server use the signed-in caller's credential. Servers holding one repository, local use without a key, and callers with the full API key work as before. See advisory GHSA-TBD.
 - **A repository's config points keyless providers elsewhere only once confirmed** (#7420). A non-loopback `<provider>.base_url` from a repo's `.repowise/config.yaml` is used once confirmed on the machine with `repowise config set <provider>.base_url <url>`, for keyless providers and embedders too. On the LLM side, a key loaded from the repo's own `.repowise/.env` counts as the repo's, as on the embedder side.
+- The `litellm` extra requires litellm 1.101.0 or later, outside the range of an advisory for litellm's proxy semantic cache. repowise uses litellm only as a client and was not exposed (#7879).
 
 ### Performance
 
@@ -327,6 +330,10 @@ Thank you to everyone who built this release with us.
 
 - Claude Code plugin: skills read the `path:start-end` a reply names, `/repowise:decision` runs the discovery pass, and `/repowise:init` and `/repowise:reindex` list the `litellm` embedder (#7711, #7719, #7397).
 - Codex plugin 0.13.0 carries `REPOWISE_EMBEDDING_MAX_CHARS` in its MCP entry (#7434, #7706). Cursor plugin 1.0.1 skills point at a range to read (#7711).
+
+### Known issues
+
+- Several repositories in one database (`REPOWISE_DB_URL`, the Docker default) can overwrite each other's wiki pages when file paths match. Until this is fixed, give each repository its own database (#2532).
 
 ### Upgrading
 
