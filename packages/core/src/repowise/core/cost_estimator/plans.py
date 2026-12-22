@@ -18,7 +18,7 @@ from repowise.core.generation import GENERATION_LEVELS
 from repowise.core.generation.selection import SelectionInputs, select_pages
 from repowise.core.generation.selection.selector import near_clone_paths
 
-from .types import PageTypePlan
+from .types import ModuleSize, PageTypePlan
 
 log = structlog.get_logger(__name__)
 
@@ -92,11 +92,12 @@ def build_generation_plan(
     )
 
     counts = selection.counts()
-    counts["module_page"] = _written_module_pages(
+    module_sizes = _written_module_sizes(
         selection.module_groups,
         [p for p in code_files if p.file_info.path not in drop],
         graph_builder,
     )
+    counts["module_page"] = len(module_sizes)
 
     plans: list[PageTypePlan] = []
     # Preserve the level-ordered output the prior implementation
@@ -120,6 +121,7 @@ def build_generation_plan(
                     folder_coverage=(
                         selection.folder_coverage if page_type == "file_page" else []
                     ),
+                    sizes=module_sizes if page_type == "module_page" else [],
                 )
             )
 
@@ -145,11 +147,11 @@ def build_generation_plan(
     return plans
 
 
-def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builder: Any) -> int:
-    """How many of *groups* level 4 writes: one with no file that defines or imports
-    anything, and no parts, gets no page."""
+def _written_module_sizes(
+    groups: list[Any], code_files: list[Any], graph_builder: Any
+) -> list[ModuleSize]:
     from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
-    from repowise.core.generation.page_generator.levels import written_module_groups
+    from repowise.core.generation.page_generator.levels import written_module_sizes
 
     graph = graph_builder.graph()
     has_material = {
@@ -157,7 +159,8 @@ def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builde
         or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False))
         for p in code_files
     }
-    return len(written_module_groups(list(groups), has_material))
+    size_bytes = {p.file_info.path: p.file_info.size_bytes for p in code_files}
+    return written_module_sizes(list(groups), has_material, size_bytes)
 
 
 def _onboarding_plan(

@@ -5,6 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+@dataclass(frozen=True)
+class ModuleSize:
+    files: int
+    own_files: int
+    own_source_bytes: int
+
+
 @dataclass
 class PageTypePlan:
     """Count of pages to generate for a given page type."""
@@ -17,6 +24,7 @@ class PageTypePlan:
     # Of ``count``, the pages rendered from facts with no model call (an
     # onboarding slot marked deterministic). Structural types are free whole.
     free: int = 0
+    sizes: list[ModuleSize] = field(default_factory=list)
 
     @property
     def model_count(self) -> int:

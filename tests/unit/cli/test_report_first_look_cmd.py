@@ -287,7 +287,7 @@ def test_init_plan_line_only_when_the_call_will_run(tmp_path: Path) -> None:
 
     provider = SimpleNamespace(provider_name="anthropic", model_name="claude-haiku-5-5")
     line = first_look_plan_line(tmp_path, provider)
-    assert line == "Repo report about $0.003 with claude-haiku-5-5 (one model call)."
+    assert line == "Repo report about $0.004 with claude-haiku-5-5 (one model call)."
     config = tmp_path / ".repowise" / "config.yaml"
     config.parent.mkdir()
     config.write_text("report:\n  first_look:\n    llm: false\n", encoding="utf-8")

@@ -12,6 +12,11 @@ The estimator prefers SQLite telemetry when available
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .types import ModuleSize
+
 # (input_tokens, output_tokens) per page. Heuristics that bias slightly
 # high — better to over-estimate cost than surprise the user with a
 # bill that's an order of magnitude over the quote.
@@ -43,3 +48,31 @@ HEURISTIC_VARIANCE = 0.25
 def heuristic_tokens(page_type: str) -> tuple[int, int]:
     """Return ``(input, output)`` tokens for *page_type*; safe default."""
     return _TOKEN_HEURISTICS.get(page_type, (10_000, 3_000))
+
+
+_MODEL_PROFILES: dict[str, tuple[float, float]] = {
+    "claude-": (1.5, 1.75),
+    "gpt-5.6-luna": (1.0, 0.45),
+}
+
+
+def model_profile(model: str) -> tuple[float, float]:
+    name = model.rsplit("/", 1)[-1].lower()
+    matches = [prefix for prefix in _MODEL_PROFILES if name.startswith(prefix)]
+    if not matches:
+        return (1.0, 1.0)
+    return _MODEL_PROFILES[max(matches, key=len)]
+
+
+_FRAME_IN = 9_000
+
+
+def sized_tokens(page_type: str, size: ModuleSize) -> tuple[int, int]:
+    if page_type != "module_page":
+        return heuristic_tokens(page_type)
+    from repowise.core.generation.context.module_facts import module_budget
+
+    cap_in, flat_out = _TOKEN_HEURISTICS["module_page"]
+    excerpt_cap = module_budget(size.files, size.own_files, True).excerpt_tokens
+    inp = _FRAME_IN + min(excerpt_cap, size.own_source_bytes // 4)
+    return min(inp, cap_in), flat_out
