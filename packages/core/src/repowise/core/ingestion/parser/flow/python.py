@@ -178,6 +178,8 @@ class DefinitionReader(BodyReader):
                     self.unit.defs[number] = ("declared", scope.declared[name], None)
                 else:
                     self.unit.defs[number] = ref(i for i in scope.held[name] if i != number)
+            for number, name, seen in scope.late:
+                self.unit.defs[number] = ref((*self.unit.defs[number][1], *scope.held[name][seen:]))
 
     def _inside(self, scope: Scope, place: str) -> DefinitionReader:
         made = DefinitionReader(self.file, self.unit, scope, place)
@@ -394,6 +396,7 @@ class DefinitionReader(BodyReader):
         for i, param in enumerate(member.params):
             first = self._bind_receiver(member, name, scope) if i == 0 else None
             reader.bind_name(param.name, first or ("param", self.file.id_of(member.name), i))
+        scope.shared = _assigned_inside(node)
         reader.block(node.child_by_field_name("body"))
         reader.finish()
         value = unit.slice(_returned(scope)) if member.ret is None else None
@@ -410,6 +413,7 @@ class DefinitionReader(BodyReader):
             at = self.unit.define(first or ("given", param.mode, param.default, param.type))
             reader.bind_def(param.name, at)
             params.append((param.name, param.mode, param.type, param.default, ref((at,))))
+        scope.shared = _assigned_inside(node)
         reader.block(node.child_by_field_name("body"))
         self.unit.defs[number] = (
             "function",
@@ -420,6 +424,20 @@ class DefinitionReader(BodyReader):
             (*member.mods, "generator") if scope.yields else member.mods,
             scope.owner if scope.receiver else None,
         )
+
+
+def _assigned_inside(function: Any) -> frozenset[str]:
+    """The names that functions inside *function* declare ``nonlocal``."""
+    if b"nonlocal" not in function.text:
+        return frozenset()
+    found: set[str] = set()
+    pending = [function.child_by_field_name("body")]
+    while pending:
+        at = pending.pop()
+        if at.type == "nonlocal_statement":
+            found.update(map(text, named(at)))
+        pending += at.named_children
+    return frozenset(found)
 
 
 def _returned(scope: Scope) -> Expr:

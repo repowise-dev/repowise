@@ -522,3 +522,123 @@ def test_a_body_with_too_many_steps_is_not_read_to_its_end(
     many = "\n".join(f"    x{n} = F().f()" for n in range(60))
     found = one(f"class F:\n    def f(self): return self\ndef go():\n    F().«a»f()\n{many}\n    F().«b»f()\ndef other():\n    F().«c»f()\n")
     assert found == {"a": "F.f", "b": "?limit", "c": "F.f"}
+
+
+_TWO = """class A:
+    def go(self): ...
+class B:
+    def go(self): ...
+def helper(): ...
+"""
+
+
+def test_a_name_may_change_out_of_order(one) -> None:
+    found = one(_TWO + """
+def comprehension(items):
+    x = A()
+    [(x := B()) for i in items]
+    x.«comprehension»go()
+
+def ternary(flag):
+    x = A()
+    y = (x := B()) if flag else 0
+    x.«ternary»go()
+
+def both(flag):
+    if flag and (x := A()): x.«both»go()
+
+def lambda_():
+    x = A()
+    later = lambda: x.«lambda_»go()
+    x = B()
+    return later
+
+def nonlocal_():
+    x = A()
+    def change():
+        nonlocal x
+        x = B()
+    change()
+    x.«nonlocal_»go()
+
+held = None
+def global_(items):
+    global held
+    held = A()
+    for i in items:
+        held.«global_»go()
+        held = B()
+""")
+    either = "A.go B.go"
+    assert found == {
+        **dict.fromkeys(["comprehension", "ternary", "lambda_", "nonlocal_", "global_"], either),
+        "both": "A.go",
+    }
+
+
+def test_a_class_body_hides_its_names_from_what_runs_inside_it(one) -> None:
+    found = one(_TWO + """
+class K:
+    def helper(): ...
+    «body»helper()
+    made = [«comprehension»helper() for _ in range(3)]
+    first = [i for i in «iterable»helper()]
+    later = lambda: «lambda_»helper()
+""")
+    assert found == {
+        "body": "K.helper", "iterable": "K.helper", "comprehension": "helper", "lambda_": "helper",
+    }
+
+
+def test_super_starts_behind_the_class_it_names(one) -> None:
+    found = one("""class Base:
+    def go(self): ...
+class Middle(Base):
+    def go(self): ...
+class Leaf(Middle):
+    def go(self):
+        super().«own»go()
+        super(Leaf, self).«named»go()
+        super(Middle, self).«further»go()
+        super(unknown, self).«unread»go()
+""")
+    assert found == {
+        "own": "Middle.go", "named": "Middle.go", "further": "Base.go", "unread": "?receiver",
+    }
+
+
+def test_a_pattern_binds_its_names(one) -> None:
+    found = one(_TWO + """
+def go(pair: tuple[A, B], items):
+    match pair:
+        case first, second:
+            first.«first»go(); second.«second»go()
+    held = A()
+    for item in items:
+        held.«looped»go()
+        match item:
+            case [B() as held, *_]: pass
+""")
+    assert found["first"] == "A.go"
+    assert found["second"] == "B.go"
+    assert found["looped"] in ("A.go B.go", "?receiver")
+
+
+@pytest.mark.parametrize("test", [
+    " or ".join(f"isinstance(x{i}, A)" for i in range(300)),
+    "(" * 40 + "x" + "".join(f" {op} y{i})" for i, op in enumerate(["and", "or"] * 20)),
+])
+def test_a_long_test_is_read_once(one, monkeypatch, test) -> None:
+    from repowise.core.ingestion.parser.flow.python_expr import ExpressionReader
+
+    asked = []
+    assume = ExpressionReader.assume
+    monkeypatch.setattr(
+        ExpressionReader, "assume", lambda self, *a: asked.append(1) or assume(self, *a)
+    )
+    assert one(_TWO + f"def f(x):\n    if {test}:\n        A().«n»go()\n") == {"n": "A.go"}
+    assert len(asked) < 3_000
+
+
+def test_a_number_of_any_length_is_read(one) -> None:
+    assert one(_TWO + f"x = 1{'0' * 5_000}\nA().«n»go()\n") == {"n": "A.go"}

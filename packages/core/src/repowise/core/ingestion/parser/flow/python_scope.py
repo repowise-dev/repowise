@@ -14,6 +14,9 @@ from ...type_engine.facts import Expr
 
 #: A value that needs more definitions than this is not kept for other files.
 _MAX_SLICE = 300
+#: Where more definitions than this meet, they become one, so that a long run of
+#: branches does not list all of them again at every use.
+_MAX_MET = 16
 
 Ids = tuple[int, ...]
 
@@ -47,7 +50,7 @@ class State:
             del self.names[path]
 
 
-def join(states: Iterable[State]) -> State:
+def _join(states: Iterable[State]) -> State:
     """The state where *states* meet. One that has ended adds nothing."""
     every = list(states)
     arms = [s for s in every if s.live]
@@ -74,6 +77,22 @@ class Unit:
         self.defs: list[Expr] = []
         #: ``{start byte: (line, expression)}`` of each name called or handed over.
         self.sites: dict[int, tuple[int, Expr]] = {}
+        #: What ``name := value`` bound, in order.
+        self.walruses: list[tuple[str, int]] = []
+
+    def join(self, states: Iterable[State]) -> State:
+        """The state where *states* meet."""
+        met = _join(states)
+        for name, ids in met.names.items():
+            if len(ids) > _MAX_MET:
+                met.names[name] = (self.define(("use", ids)),)
+        return met
+
+    def keep_walruses(self, state: State, first: int) -> None:
+        """Add to *state* what the walruses since *first* may have bound."""
+        for name, number in self.walruses[first:]:
+            state.forget_paths(name)
+            state.names[name] = tuple(sorted({*state.names.get(name, ()), number}))
 
     def define(self, expr: Expr) -> int:
         self.defs.append(expr)
@@ -138,6 +157,13 @@ class Scope:
         self.overloads: dict[str, tuple[str, ...]] = {}
         #: How many comprehensions and lambdas are being read, whose names stay theirs.
         self.transient = 0
+        #: What a class body had bound when the outermost of those began: they do not see it.
+        self.unseen: dict[str, Ids] = {}
+        #: Names that a function inside assigns through ``nonlocal``, at any time.
+        self.shared: frozenset[str] = frozenset()
+        #: What a lambda reads from the function around it, as ``(definition, name, how
+        #: many definitions the name had)``: it runs later, so later ones count too.
+        self.late: list[tuple[int, str, int]] = []
         #: Names declared ``global`` or ``nonlocal``.
         self.elsewhere: dict[str, str] = {}
         #: The first parameter of a method, which stands for its object.

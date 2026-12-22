@@ -136,7 +136,12 @@ class PythonReader(Definitions):
         return ("y", own) if expr[2] else own
 
     def _read_super(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
-        return ("s", f"{self._path}|{expr[1]}", self.read(expr[2], env))
+        if expr[1] is not None:
+            return ("s", f"{self._path}|{expr[1]}", self.read(expr[2], env))
+        behind = self.read(expr[3], env)
+        if behind is None or behind[0] != "y" or (named := _named(behind)) is None:
+            return None
+        return ("s", named, self.read(expr[2], env))
 
     def _read_param(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         function = f"{self._path}{expr[1]}"

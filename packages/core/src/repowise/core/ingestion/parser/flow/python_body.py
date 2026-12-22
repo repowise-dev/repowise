@@ -7,7 +7,7 @@ from typing import Any
 
 from ...type_engine.facts import Expr
 from .python_expr import ExpressionReader, named, path_of, text
-from .python_scope import State, join, ref
+from .python_scope import State, ref
 
 _DEFINITIONS = frozenset({"function_definition", "class_definition"})
 _TYPE_VARIABLES = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})
@@ -83,8 +83,13 @@ class BodyReader(ExpressionReader):
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
         op = text(node.child_by_field_name("operator")).removesuffix("=")
         value: Expr = ("binary", op, self.read(left), self.read(right))
+        path = path_of(left)
         if left.type == "identifier":
             self.bind_name(text(left), value)
+        elif path is not None:
+            # What it holds now is what its class says.
+            self.state.forget_paths(path)
+            self.state.names.pop(path, None)
 
     def _do_type_alias_statement(self, node: Any) -> None:
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
@@ -159,7 +164,7 @@ class BodyReader(ExpressionReader):
             self.scope.state = no
         else:
             ends.append(self.state)
-        self.scope.state = join(ends)
+        self.scope.state = self.unit.join(ends)
 
     def _do_match_statement(self, node: Any) -> None:
         subjects = [self.read(s) for s in node.children_by_field_name("subject")]
@@ -173,6 +178,8 @@ class BodyReader(ExpressionReader):
             self.scope.state = before.copy()
             patterns = [c for c in named(case) if c.type == "case_pattern"]
             held = self.pattern(patterns[0], value) if len(patterns) == 1 else None
+            if len(patterns) > 1:  # ``case a, b:``
+                self._parts(patterns, value)
             path = path_of(written[0]) if len(written) == 1 else None
             if held is not None and path is not None:
                 self.state.bind(path, (self.unit.define(held),))
@@ -183,7 +190,7 @@ class BodyReader(ExpressionReader):
             elif patterns and not named(patterns[0]):
                 open_ended = False
             ends.append(self._arm(self.state, case.child_by_field_name("consequence")))
-        self.scope.state = join([*ends, before] if open_ended or not ends else ends)
+        self.scope.state = self.unit.join([*ends, before] if open_ended or not ends else ends)
 
     def pattern(self, node: Any, value: Expr) -> Expr:
         """Bind the names of a pattern matched on *value*, and what *value* is then."""
@@ -215,18 +222,24 @@ class BodyReader(ExpressionReader):
                 return None
             return ref(self.unit.define(arm) for arm in arms)
         if node.type in ("list_pattern", "tuple_pattern"):
-            for i, part in enumerate(inner):
-                self.pattern(part, ("part", value, i, len(inner)))
+            self._parts(inner, value)
             return None
         if node.type == "splat_pattern":
-            self.pattern(inner[0], None) if inner and inner[0].type != "identifier" else None
             if inner and inner[0].type == "identifier":
-                self.bind_name(text(inner[0]), None)
+                self.bind_name(text(inner[0]), value)
+            elif inner:
+                self.pattern(inner[0], None)
             return None
         for part in inner:
             if part.type.endswith("pattern"):
                 self.pattern(part, None)
         return None
+
+    def _parts(self, patterns: list[Any], value: Expr) -> None:
+        star = next((i for i, p in enumerate(patterns) if _is_splat(p)), None)
+        for i, part in enumerate(patterns):
+            at = i if star is None or i < star else i - len(patterns)
+            self.pattern(part, ("part", value, "*" if i == star else at, len(patterns)))
 
     def _dotted(self, node: Any) -> Expr:
         parts = named(node)
@@ -249,13 +262,16 @@ class BodyReader(ExpressionReader):
             elif self.scope.elsewhere.get(path) is None:
                 heads[path] = self.unit.define(None)
                 head.bind(path, (heads[path],))
+            else:  # whatever it is ever assigned
+                head.forget_paths(path)
+                head.names.pop(path, None)
         self.scope.breaks.append([])
         self.scope.continues.append([])
         return head, heads
 
     def _close_loop(self, before: State, heads: dict[str, int], end: State) -> list[State]:
         """Fill the definitions at the head. The states its ``break`` leave with."""
-        turn = join([end, *self.scope.continues.pop()])
+        turn = self.unit.join([end, *self.scope.continues.pop()])
         for name, number in heads.items():
             again = turn.names.get(name, ()) if turn.live else ()
             entered = before.names.get(name, ())
@@ -288,7 +304,7 @@ class BodyReader(ExpressionReader):
         other = node.child_by_field_name("alternative")
         if other is not None:
             self.block(other.child_by_field_name("body"))
-        self.scope.state = join([self.state, *breaks])
+        self.scope.state = self.unit.join([self.state, *breaks])
 
     def _end(self) -> None:
         self.scope.state = State(self.state.names, live=False)
@@ -358,7 +374,7 @@ class BodyReader(ExpressionReader):
                 end = self._arm(end, clause.child_by_field_name("body"))
             elif clause.type == "finally_clause":
                 final = clause
-        after = join([end, *ends])
+        after = self.unit.join([end, *ends])
         if final is not None:
             live = after.live
             self.scope.state = after if live else self._interrupted(before, first)
@@ -374,6 +390,9 @@ class BodyReader(ExpressionReader):
             new = [n for n in numbers if n >= first]
             if new:
                 after.bind(name, tuple(sorted({*before.names.get(name, ()), *new})))
+        for name in self.scope.elsewhere:
+            after.forget_paths(name)
+            after.names.pop(name, None)
         for path in [n for n in after.names if "." in n and self.state.names.get(n) != after.names[n]]:
             del after.names[path]
         return after
@@ -449,6 +468,21 @@ def _paths(target: Any) -> Iterator[str]:
 
 
 def _captures(pattern: Any) -> Iterator[Any]:
-    for inner in named(pattern):
-        if inner.type == "identifier" or (inner.type == "dotted_name" and len(named(inner)) == 1):
-            yield inner
+    """The names a ``case`` binds, and not the classes and keywords it writes."""
+    inner = named(pattern)
+    if pattern.type == "class_pattern":
+        inner = inner[1:]
+    elif pattern.type == "keyword_pattern":
+        inner = inner[-1:]
+    for one in inner:
+        if one.type == "identifier" or (one.type == "dotted_name" and len(named(one)) == 1):
+            yield one
+        elif one.type.endswith("pattern"):
+            yield from _captures(one)
+
+
+def _is_splat(pattern: Any) -> bool:
+    inner = named(pattern)
+    return pattern.type == "splat_pattern" or (
+        pattern.type == "case_pattern" and len(inner) == 1 and inner[0].type == "splat_pattern"
+    )

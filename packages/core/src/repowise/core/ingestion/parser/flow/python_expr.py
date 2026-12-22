@@ -10,7 +10,7 @@ from tree_sitter import Parser
 from ...type_engine.facts import Expr
 from ...type_engine.limits import MAX_NESTING
 from ..grammars import _get_language
-from .python_scope import Scope, State, Unit, join, ref
+from .python_scope import Scope, State, Unit, ref
 
 _COMPREHENSIONS = {
     "list_comprehension": "list",
@@ -38,6 +38,8 @@ _TYPE_TEXT = re.compile(r"[A-Za-z_][\w.]*(\s*[\[|].*)?", re.DOTALL)
 
 #: A string up to this long may pick an overload (``Literal["rb"]``), so its text is kept.
 _SHORT_TEXT = 24
+#: No index into a tuple has more digits.
+_MAX_DIGITS = 9
 
 
 def text(node: Any) -> str:
@@ -64,6 +66,12 @@ class ExpressionReader:
     def __init__(self, unit: Unit, scope: Scope) -> None:
         self.unit = unit
         self.scope = scope
+        #: ``{node id: (state before, state behind)}`` of each ``and``/``or`` read, and what
+        #: :meth:`assume` made of it.
+        self._read_tests: dict[int, tuple[State, State]] = {}
+        self._assumed: dict[tuple[int, bool], State] = {}
+        #: What the names held where the lambda being read is written.
+        self._around_lambda: dict[str, Any] | None = None
 
     @property
     def state(self) -> State:
@@ -79,8 +87,12 @@ class ExpressionReader:
             if name in scope.tparams:
                 return scope.tparams[name]
             # The names of a class are seen from its own body alone.
-            if scope.kind != "class" or scope is self.scope:
+            if scope.kind != "class" or (scope is self.scope and self._sees_class(name)):
+                if name in scope.shared and name in scope.held:
+                    return ref((self._captured(scope, name),))
                 if in_place and name in scope.state.names:
+                    if scope is self.scope and self._runs_later(name):
+                        return ref((self._late(name),))
                     return ref(scope.state.names[name])
                 where = scope.elsewhere.get(name)
                 if where == "global":
@@ -90,6 +102,26 @@ class ExpressionReader:
             in_place = in_place and scope.kind == "class"
             scope = scope.up
         return ("global", name)
+
+    def _sees_class(self, name: str) -> bool:
+        """Whether *name* is not hidden from a comprehension or lambda in a class body."""
+        unseen = self.scope.unseen.get(name) if self.scope.transient else None
+        return unseen is None or self.state.names.get(name) != unseen
+
+    def _runs_later(self, name: str) -> bool:
+        """Whether *name* is read in a lambda that takes it from the function around."""
+        around = self._around_lambda
+        return (
+            around is not None
+            and self.scope.kind == "function"
+            and name in self.scope.held
+            and around.get(name) == self.state.names[name]
+        )
+
+    def _late(self, name: str) -> int:
+        number = self.unit.define(ref(self.state.names[name]))
+        self.scope.late.append((number, name, len(self.scope.held[name])))
+        return number
 
     def _captured(self, scope: Scope, name: str) -> int:
         """The definition that stands for every value a captured *name* ever has."""
@@ -150,7 +182,7 @@ class ExpressionReader:
     def _literal(self, node: Any, kind: str) -> Expr:
         if kind == "integer":
             digits = text(node)
-            return ("lit", "int", int(digits)) if digits.isdigit() else ("lit", "int")
+            return ("lit", "int", int(digits)) if digits.isdecimal() and len(digits) <= _MAX_DIGITS else ("lit", "int")
         if kind in ("string", "concatenated_string"):
             for child in node.named_children:
                 self.read(child)
@@ -229,7 +261,9 @@ class ExpressionReader:
             scope = scope.up
         if scope is None or scope.receiver is None or scope.owner is None:
             return None
-        return ("super", scope.owner, args[1][1] if len(args) == 2 else self.name(scope.receiver))
+        if len(args) == 2:  # ``super(C, x)`` starts behind *C*, wherever it is written
+            return ("super", None, args[1][1], args[0][1])
+        return ("super", scope.owner, self.name(scope.receiver))
 
     def _arguments(self, node: Any) -> tuple[Any, ...]:
         if node.type != "argument_list":
@@ -323,14 +357,16 @@ class ExpressionReader:
         return ("dict", tuple(pairs))
 
     def _comprehension(self, node: Any, kind: str) -> Expr:
-        held = self.state
-        self.scope.state = held.copy()
-        self.scope.transient += 1
         body = node.child_by_field_name("body")
-        for clause in named(node):
+        clauses = [c for c in named(node) if c != body]
+        # The first iterable is read outside.
+        first_over = self._iterables(clauses[0])
+        held, walruses = self.state, len(self.unit.walruses)
+        self._enter_transient()
+        for clause in clauses:
             if clause.type == "for_in_clause":
                 waits = any(c.type == "async" for c in clause.children)
-                over = [self.read(c) for c in clause.children_by_field_name("right") if c.is_named]
+                over = first_over if clause is clauses[0] else self._iterables(clause)
                 each = ("each", over[0] if len(over) == 1 else ("tuple", tuple(over)), waits)
                 self.bind(clause.child_by_field_name("left"), each)
             elif clause.type == "if_clause":
@@ -344,12 +380,21 @@ class ExpressionReader:
             made = ("comp", kind, self.read(body))
         self.scope.state = held
         self.scope.transient -= 1
+        self.unit.keep_walruses(held, walruses)
         return made
 
-    def _read_lambda(self, node: Any) -> Expr:
-        held = self.state
-        self.scope.state = held.copy()
+    def _iterables(self, clause: Any) -> list[Expr]:
+        return [self.read(c) for c in clause.children_by_field_name("right") if c.is_named]
+
+    def _enter_transient(self) -> None:
+        if not self.scope.transient and self.scope.kind == "class":
+            self.scope.unseen = dict(self.state.names)
+        self.scope.state = self.state.copy()
         self.scope.transient += 1
+
+    def _read_lambda(self, node: Any) -> Expr:
+        held, walruses = self.state, len(self.unit.walruses)
+        self._enter_transient()
         params = []
         for param in named(node.child_by_field_name("parameters") or node):
             if node.child_by_field_name("parameters") is None:
@@ -364,16 +409,25 @@ class ExpressionReader:
             number = self.unit.define(("given", mode, default))
             self.bind_def(text(name), number)
             params.append((text(name), mode, ref((number,))))
+        outer = self._around_lambda
+        self._around_lambda = held.names if outer is None else outer
         body = self.read(node.child_by_field_name("body"))
+        self._around_lambda = outer
         self.scope.state = held
         self.scope.transient -= 1
+        del self.unit.walruses[walruses:]
         return ("lambda", tuple(params), body)
 
     def _read_named_expression(self, node: Any) -> Expr:
         value = self.read(node.child_by_field_name("value"))
         name = text(node.child_by_field_name("name"))
-        self.bind_name(name, value)
-        return ref(self.state.names[name])
+        number = self.unit.define(value)
+        # It belongs to the function around, also from inside a comprehension.
+        transient, self.scope.transient = self.scope.transient, 0
+        self.bind_def(name, number)
+        self.scope.transient = transient
+        self.unit.walruses.append((name, number))
+        return ref((number,))
 
     def _read_await(self, node: Any) -> Expr:
         return ("await", self.read(named(node)[0]))
@@ -413,27 +467,25 @@ class ExpressionReader:
         first, second = node.child_by_field_name("left"), node.child_by_field_name("right")
         op = node.child_by_field_name("operator").type
         left = self.read(first)
-        before = self.state
+        before, walruses = self.state, len(self.unit.walruses)
         self.scope.state = self.assume(first, op == "and")
-        first_new = len(self.unit.defs)
         right = self.read(second)
-        after = self.scope.state
+        self._read_tests[node.id] = (before.copy(), self.scope.state)
         self.scope.state = before
-        for name, ids in after.names.items():  # what the right side bound (``:=``)
-            new = tuple(i for i in ids if i >= first_new)
-            if new and "." not in name:
-                before.names[name] = tuple(sorted({*before.names.get(name, ()), *new}))
+        self.unit.keep_walruses(before, walruses)
         return ("bool", op, left, right)
 
     def _read_conditional_expression(self, node: Any) -> Expr:
         yes, test, no = named(node)
         self.read(test)
-        before = self.state
+        before, walruses = self.state, len(self.unit.walruses)
+        otherwise = self.assume(test, False)
         self.scope.state = self.assume(test, True)
         first = self.read(yes)
-        self.scope.state = self.assume_from(before, test, False)
+        self.scope.state = otherwise
         second = self.read(no)
         self.scope.state = before
+        self.unit.keep_walruses(before, walruses)
         return ("choice", first, second)
 
     # -- Tests -------------------------------------------------------------
@@ -452,17 +504,26 @@ class ExpressionReader:
         if test.type == "not_operator":
             return self.assume(test.child_by_field_name("argument"), not truth)
         if test.type == "boolean_operator":
-            first, second = test.child_by_field_name("left"), test.child_by_field_name("right")
-            both = (test.child_by_field_name("operator").type == "and") == truth
-            left = self.assume(first, truth)
-            if both:
-                return self.assume_from(left, second, truth)
-            # Either side decided it: the second one only where the first did not.
-            other = self.assume_from(self.assume(first, not truth), second, truth)
-            return join((left, other))
+            return self._assume_both(test, truth).copy()
         if test.type == "call":
             return self._assume_call(test, truth)
         return self.state.copy()
+
+    def _assume_both(self, test: Any, truth: bool) -> State:
+        """:meth:`assume` for ``and`` and ``or``, made once however often it is asked."""
+        made = self._assumed.get((test.id, truth))
+        if made is not None:
+            return made
+        if test.id not in self._read_tests:  # nested too deep to be read
+            return self.state
+        before, behind = self._read_tests[test.id]
+        made = self.assume_from(behind, test.child_by_field_name("right"), truth)
+        if (test.child_by_field_name("operator").type == "and") != truth:
+            # Either side decided it: the second one only where the first did not.
+            left = self.assume_from(before, test.child_by_field_name("left"), truth)
+            made = self.unit.join((left, made))
+        self._assumed[test.id, truth] = made
+        return made
 
     def _assume_call(self, test: Any, truth: bool) -> State:
         after = self.state.copy()
@@ -532,4 +593,5 @@ class _NoSites(Unit):
         super().__init__()
         self.defs = unit.defs
         self.sites = {}
+        self.walruses = unit.walruses
 
