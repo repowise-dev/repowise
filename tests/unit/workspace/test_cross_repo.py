@@ -76,7 +76,7 @@ class TestParseGitLog:
             ["-c", "user.name=A", "-c", "user.email=a@co.com", "commit", "-qm", "add"],
         ):
             subprocess.run(["git", *args], cwd=tmp_path, check=True)
-        assert ["app.py" in c.files for c in _parse_git_log(tmp_path)] == [True]
+        assert [c.files for c in _parse_git_log(tmp_path)] == [["app.py"]]
 
     def test_author_identity_bridges_email_variants(self) -> None:
         """Same human, different git configs → one identity."""
