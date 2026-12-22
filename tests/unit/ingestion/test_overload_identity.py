@@ -2502,6 +2502,25 @@ class TestJavaNamedArguments:
         assert ("app/Use.java::Use::useDollarAndUpperVar", sink_item) in edges
         assert ("app/Use.java::Use::useStringColonReceiver", sink_str) in edges
 
+    @pytest.mark.parametrize("other", ["String", "int", "Item[]", "java.util.List<Item>"])
+    def test_a_nested_call_whose_overloads_return_other_types_types_no_argument(
+        self, tmp_path: Path, other: str
+    ) -> None:
+        """``put(pick("a"))`` does not take the return type of ``pick(int)``."""
+        files = {
+            "app/Item.java": ("java", "package app;\npublic class Item { }\n"),
+            "app/Use.java": (
+                "java",
+                "package app;\npublic class Use {\n"
+                "  void put(Object o) { }\n  void put(Item item) { }\n"
+                f"  Item pick(int n) {{ return null; }}\n  {other} pick(String s) {{ return null; }}\n"
+                '  void use() { put(pick("a")); }\n'
+                "}\n",
+            ),
+        }
+        edges = _edges(tmp_path, files)
+        assert ("app/Use.java::Use::use", "app/Use.java::Use::put#1(Item)") not in edges
+
     def test_a_java_call_does_not_hide_a_kotlin_class_fields(self, tmp_path: Path) -> None:
         """A Java argument read through a Kotlin class leaves its fields typed for Kotlin callers."""
         files = {
