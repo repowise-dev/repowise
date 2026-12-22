@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -62,6 +64,19 @@ class TestParseGitLog:
             (tmp_path / "café.py").write_text("x = 1\n", encoding="utf-8")
             subprocess.run(["git", *args], cwd=tmp_path, check=True)
         assert [c.files for c in _parse_git_log(tmp_path)] == [["café.py"]]
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+    def test_a_name_that_is_not_utf8_does_not_lose_the_log(self, tmp_path: Path) -> None:
+        with open(os.path.join(os.fsencode(tmp_path), b"caf\xe9.py"), "w") as f:
+            f.write("x = 1\n")
+        (tmp_path / "app.py").write_text("y = 1\n", encoding="utf-8")
+        for args in (
+            ["init", "-q"],
+            ["add", "-A"],
+            ["-c", "user.name=A", "-c", "user.email=a@co.com", "commit", "-qm", "add"],
+        ):
+            subprocess.run(["git", *args], cwd=tmp_path, check=True)
+        assert ["app.py" in c.files for c in _parse_git_log(tmp_path)] == [True]
 
     def test_author_identity_bridges_email_variants(self) -> None:
         """Same human, different git configs → one identity."""
