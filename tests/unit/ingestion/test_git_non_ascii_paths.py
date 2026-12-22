@@ -51,6 +51,24 @@ def test_an_incremental_update_reads_the_name_as_it_is(repo):
     assert _partners(row) == ["util.py"]
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\x85"])
+def test_a_name_with_a_unicode_line_separator_stays_whole(repo, separator):
+    identity = ("-c", "user.name=Alice", "-c", "user.email=alice@example.com")
+    name = f"a{separator}b.py"
+    subprocess.run(["git", "mv", "café.py", name], cwd=repo, check=True)
+    subprocess.run(["git", *identity, "commit", "-q", "-m", "move"], cwd=repo, check=True)
+    for i in range(3):
+        (repo / name).write_text(f"x = -{i}\n", encoding="utf-8")
+        (repo / "util.py").write_text(f"y = -{i}\n", encoding="utf-8")
+        subprocess.run(["git", *identity, "commit", "-qam", f"rev {i}"], cwd=repo, check=True)
+    _, rows = asyncio.run(GitIndexer(str(repo)).index_repo("r"))
+    by_path = {row["file_path"]: row for row in rows}
+    assert set(by_path) == {name, "util.py"}
+    assert by_path[name]["commit_count_total"] >= 3
+    assert _partners(by_path[name]) == ["util.py"]
+    assert _partners(by_path["util.py"]) == [name]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
 def test_a_name_that_is_not_utf8_gets_no_row(repo):
     with open(os.path.join(os.fsencode(repo), b"caf\xe9.py"), "w") as f:

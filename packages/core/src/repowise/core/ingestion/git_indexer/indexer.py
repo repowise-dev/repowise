@@ -1644,8 +1644,9 @@ class GitIndexer:
         try:
             prefix = self._scope_prefix(repo)
             output = repo.git.ls_files("--", prefix) if prefix else repo.git.ls_files()
-            # A name that is not valid UTF-8 cannot be a row's key.
-            paths = [f for f in output.splitlines() if f.strip() and clean_git_text(f) == f]
+            # Not splitlines(): a name can hold U+2028. One that is not valid UTF-8
+            # cannot be a row's key.
+            paths = [f for f in output.split("\n") if f.strip() and clean_git_text(f) == f]
             if self._exclude.patterns:
                 paths = [p for p in paths if not self._exclude.match_file(p)]
             return paths
