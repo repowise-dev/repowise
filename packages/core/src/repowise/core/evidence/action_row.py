@@ -667,10 +667,6 @@ def _profile_words(row: Mapping[str, Any]) -> list[str]:
         # Ceiling: a hand-written v1 document's self is taken as given; it carries no
         # flag saying how it was counted, so it reads the same.
         parts.append(f"self with libraries {_pct(row['share'])} of the run{interval}")
-    if row.get("inclusive") is not None:
-        parts.append(f"with callees {_pct(row['inclusive'])}")
-    if row.get("samples") is not None and waits is None:
-        parts.append(_samples_words(row["samples"]))
     return parts
 
 
@@ -684,6 +680,10 @@ def _facts(row: Mapping[str, Any]) -> str:
         parts = _route_words(row)
     else:
         parts = _profile_words(row)
+    if row.get("inclusive") is not None:
+        parts.append(f"with callees {_pct(row['inclusive'])}")
+    if row.get("samples") is not None and row.get("wait_share") is None:
+        parts.append(_samples_words(row["samples"]))
     callers = row.get("callers_total")
     if callers is not None:
         parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
