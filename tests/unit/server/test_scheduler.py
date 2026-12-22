@@ -262,3 +262,37 @@ async def test_polling_fallback_polls_a_mirrored_repo_once(
     assert execute_job.await_args.kwargs["session_factory_override"] is per_repo_session_factory
     async with get_session(session_factory) as session:
         assert (await session.execute(select(GenerationJob))).scalars().all() == []
+
+
+def test_poll_preserves_the_first_index_docs_choice_only_until_a_baseline_exists():
+    from repowise.server.scheduler import _poll_config
+
+    last = GenerationJob(
+        status="failed", config_json=json.dumps({"mode": "initial_index", "generate_docs": False})
+    )
+    retry = _poll_config(last, None, "new")
+    assert retry["mode"] == "initial_index"
+    assert retry["generate_docs"] is False
+    assert retry["after"] == "new"
+    regular = _poll_config(last, "old", "new")
+    assert regular["mode"] == "sync"
+    assert "generate_docs" not in regular
+
+
+async def test_poll_skips_an_older_active_job_even_after_a_failed_initial_index(
+    session_factory, tmp_path
+):
+    async with get_session(session_factory) as session:
+        repo = await crud.upsert_repository(session, name="first", local_path=str(tmp_path))
+        await crud.upsert_generation_job(session, repository_id=repo.id, status="running")
+        await crud.upsert_generation_job(
+            session, repository_id=repo.id, status="failed", config={"mode": "initial_index"}
+        )
+
+    poll = setup_scheduler(session_factory).get_job("polling_fallback")
+    with _patch_git_head():
+        await poll.func()
+    async with get_session(session_factory) as session:
+        assert not await session.scalar(
+            select(GenerationJob.id).where(GenerationJob.status == "pending")
+        )

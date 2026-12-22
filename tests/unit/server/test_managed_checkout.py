@@ -102,6 +102,11 @@ async def _run_job(session_factory, app_state, repo_id: str, mode: str):
         return await get_generation_job(session, job_id)
 
 
+async def _indexed_commit(session_factory, repo_id: str) -> str | None:
+    async with session_factory() as session:
+        return await session.scalar(select(Repository.head_commit).where(Repository.id == repo_id))
+
+
 async def _indexed_files(session_factory, repo_id: str) -> set[str]:
     async with session_factory() as session:
         rows = await session.execute(
@@ -370,12 +375,14 @@ async def test_poll_indexes_the_commit_that_landed_during_publication(
     late = _git(checkout, "rev-parse", "HEAD")
     assert late != remote.first
     assert _state_commit(checkout) == remote.first
+    assert await _indexed_commit(session_factory, repo_id) == remote.first
     assert "payment.py" not in await _indexed_files(session_factory, repo_id)
 
     poll = setup_scheduler(session_factory, app_state=app.state).get_job("polling_fallback")
     await poll.func()
     await _drain(app.state)
     assert _state_commit(checkout) == late
+    assert await _indexed_commit(session_factory, repo_id) == late
     assert "payment.py" in await _indexed_files(session_factory, repo_id)
 
 
@@ -383,8 +390,8 @@ async def test_poll_indexes_the_commit_that_landed_during_publication(
 async def test_checkout_change_during_index_keeps_the_previous_graph(
     app, session_factory, remote, no_provider, mode
 ) -> None:
+    from repowise.core.pipeline._run.analysis import run_analysis_phase
     from repowise.core.update_lock import read_update_lock
-    from repowise.server.job_executor import run_pipeline
 
     checkout = _checkout(remote, managed=False)
     repo_id = await _register(session_factory, checkout)
@@ -392,12 +399,13 @@ async def test_checkout_change_during_index_keeps_the_previous_graph(
     assert first.status == "completed", first.error_message
     _commit(checkout, "b.py", "def b(): return 2\n")
 
-    async def read_then_commit(path, **kwargs):
-        result = await run_pipeline(path, **kwargs)
-        _commit(path, "c.py", "def c(): return 3\n")
-        return result
+    async def read_then_commit(run):
+        await run_analysis_phase(run)
+        _commit(checkout, "c.py", "def c(): return 3\n")
 
-    with patch("repowise.server.job_executor.run_pipeline", side_effect=read_then_commit):
+    with patch(
+        "repowise.core.pipeline._run.analysis.run_analysis_phase", side_effect=read_then_commit
+    ):
         job = await _run_job(session_factory, app.state, repo_id, mode)
 
     assert job.status == "failed"
@@ -405,3 +413,46 @@ async def test_checkout_change_during_index_keeps_the_previous_graph(
     assert _state_commit(checkout) == remote.first
     assert await _indexed_files(session_factory, repo_id) == {"a.py"}
     assert read_update_lock(checkout) is None
+
+
+async def test_poll_retries_a_rejected_first_index_before_generating_vectors(
+    app, session_factory, remote, no_provider
+) -> None:
+    checkout = _checkout(remote, managed=False)
+    repo_id = await _register(session_factory, checkout)
+
+    async def advance_checkout(run):
+        _commit(checkout, "b.py", "def b(): return 2\n")
+
+    with (
+        patch("repowise.server.job_executor._resolve_llm_client", return_value=(object(), None)),
+        patch(
+            "repowise.core.pipeline._run.analysis.run_analysis_phase", side_effect=advance_checkout
+        ),
+        patch("repowise.core.pipeline._run.generation.run_generation_phase") as generate,
+    ):
+        rejected = await _run_job(session_factory, app.state, repo_id, "initial_index")
+
+    assert rejected.status == "failed", rejected.error_message
+    assert "HEAD changed" in rejected.error_message
+    assert _state_commit(checkout) is None
+    poll = setup_scheduler(session_factory, app_state=app.state).get_job("polling_fallback")
+    await poll.func()
+    await _drain(app.state)
+
+    async with session_factory() as session:
+        retry = (
+            await session.scalars(
+                select(GenerationJob).where(
+                    GenerationJob.repository_id == repo_id, GenerationJob.id != rejected.id
+                )
+            )
+        ).one()
+        assert retry.status == "completed", retry.error_message
+        config = json.loads(retry.config_json)
+        assert config["mode"] == "initial_index"
+        assert config["docs_mode"] == "deterministic"
+
+    generate.assert_not_awaited()
+    assert _state_commit(checkout) == _git(checkout, "rev-parse", "HEAD")
+    assert "b.py" in await _indexed_files(session_factory, repo_id)

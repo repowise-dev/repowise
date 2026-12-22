@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 
-from repowise.server.job_state import _load_state, _read_head_sha
+from repowise.server.job_state import _load_state
 
 logger = structlog.get_logger(__name__)
 
@@ -21,6 +21,7 @@ async def _incremental_page_regen(
     progress: Any | None,
     repo_wiki_style: str = "comprehensive",
     *,
+    indexed_commit: str | None,
     vector_store: Any | None = None,
     prior_pages: dict[str, Any] | None = None,
     session_factory: Any | None = None,
@@ -41,6 +42,7 @@ async def _incremental_page_regen(
             result,
             job_config,
             stale_pages,
+            indexed_commit,
         )
         if plan is None:
             return []
@@ -211,6 +213,7 @@ def _plan_incremental_page_regen(
     result: Any,
     job_config: dict,
     stale_pages: dict[str, float],
+    indexed_commit: str | None,
 ) -> tuple[list[Any], dict[str, Any], int, int, int] | None:
     """Build an incremental regeneration plan without blocking the event loop.
 
@@ -223,10 +226,9 @@ def _plan_incremental_page_regen(
         logger.info("incremental_page_regen_skipped", reason="no_base_ref")
         return None
 
-    head = _read_head_sha(repo_path)
-    if not head:
+    if not indexed_commit:
         return None
-    if head == base_ref:
+    if indexed_commit == base_ref:
         logger.info("incremental_page_regen_skipped", reason="no_new_commits")
         return None
 
@@ -240,7 +242,7 @@ def _plan_incremental_page_regen(
         include_submodules=bool(state.get("include_submodules", False)),
         include_nested_repos=bool(state.get("include_nested_repos", False)),
     )
-    file_diffs = detector.get_changed_files(base_ref, head)
+    file_diffs = detector.get_changed_files(base_ref, indexed_commit)
     if not file_diffs:
         return None
 

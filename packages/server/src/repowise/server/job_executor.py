@@ -725,11 +725,10 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     docs = _DocsPlan.for_job(spec, run.llm_client)
     repo_path = Path(spec.repo_path)
     indexed_commit = await asyncio.to_thread(_read_head_sha, repo_path)
-    result = await _run_index_pipeline(run, docs)
-    incremental_pages = await _sync_incremental_pages(run, result)
-    # Check again at the persistence boundary after the pipeline's read phase.
-    await asyncio.to_thread(_verify_index_checkout, repo_path, indexed_commit)
-    swept_page_ids = await _persist_index_result(run, result, incremental_pages)
+    result = await _run_index_pipeline(run, docs, indexed_commit)
+    incremental_pages = await _sync_incremental_pages(run, result, indexed_commit)
+    await asyncio.to_thread(_refuse_older_analyzer, repo_path)
+    swept_page_ids = await _persist_index_result(run, result, incremental_pages, indexed_commit)
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
@@ -766,7 +765,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     )
 
 
-async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
+async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan, indexed_commit: str | None) -> Any:
     spec = run.spec
     if spec.is_initial_index:
         # First index of an API-registered repo: make sure the repo-local
@@ -780,8 +779,12 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
                 "run a full resync to write the wiki with a model.",
             )
 
-    return await run_pipeline(
+    async def verify_checkout() -> None:
+        await asyncio.to_thread(_verify_index_checkout, Path(spec.repo_path), indexed_commit)
+
+    result = await run_pipeline(
         Path(spec.repo_path),
+        before_generation=verify_checkout if docs.generate else None,
         generate_docs=docs.generate,
         llm_client=run.llm_client,
         vector_store=run.vector_store,
@@ -790,9 +793,12 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
         wiki_style=spec.wiki_style,
         mode=docs.pipeline_mode,
     )
+    if not docs.generate:
+        await verify_checkout()
+    return result
 
 
-async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
+async def _sync_incremental_pages(run: _JobRun, result: Any, indexed_commit: str | None) -> list:
     """Incremental page regeneration for sync mode.
 
     Sync indexes without docs, then regenerates only the pages affected by
@@ -814,6 +820,7 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
         spec.config,
         run.progress,
         repo_wiki_style=spec.wiki_style,
+        indexed_commit=indexed_commit,
         vector_store=run.vector_store,
         prior_pages=prior_pages,
         session_factory=run.session_factory,
@@ -821,11 +828,17 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
     )
 
 
-async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: list) -> Any:
+async def _persist_index_result(
+    run: _JobRun, result: Any, incremental_pages: list, indexed_commit: str | None
+) -> Any:
     """Write the pipeline result and any regenerated pages; return the swept page ids."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
         swept_page_ids = await persist_pipeline_result(result, session, repo_id)
+        if indexed_commit:
+            repo = await get_repository(session, repo_id)
+            if repo is not None:
+                repo.head_commit = indexed_commit
 
         if incremental_pages:
             from repowise.core.persistence import upsert_pages_from_generated
