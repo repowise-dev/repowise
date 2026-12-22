@@ -1,8 +1,8 @@
 """Which of several functions a call runs.
 
 Argument count and names first, then the conversion of each argument, then the better
-match. An argument whose type is not known fits every parameter and makes no candidate
-better, so where candidates differ there the choice is refused, not guessed.
+match. An argument whose type, or a part of it, is not known makes no candidate better,
+so where candidates differ there the choice is refused, not guessed.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Protocol
 from .facts import Param
 from .index import MemberInfo
 from .relate import FREE, SAME, Bindings, Relations
-from .types import NULL, Type, agrees, erase, mentions, parameters_in, substitute
+from .types import NULL, Type, agrees, erase, is_open, mentions, parameters_in, substitute
 from .values import Deferred, Group, Hit, Value, value_type
 
 
@@ -30,6 +30,9 @@ class LambdaReader(Protocol):
         self, lambda_: Deferred, params: tuple[Value, ...], returns: Type
     ) -> tuple[Type, bool]:
         """What the body gives with parameters of these types, and whether any value."""
+
+    def spend(self, steps: int) -> None:
+        """Count *steps* towards the limit of the body."""
 
 
 class Score(NamedTuple):
@@ -83,6 +86,7 @@ class Overloads:
     ) -> Choice | None:
         """The function of *hits* that takes *args*, or the several it could be. None
         when none does. *extension*: they extend the type *receiver*."""
+        self._reader.spend(len(hits))
         fitting = [
             made
             for hit in hits
@@ -92,14 +96,26 @@ class Overloads:
             return None
         if not extension:
             fitting = self._nearest(fitting)
-        best = [
-            c for c in fitting if not any(o is not c and self._better(o, c, args) for o in fitting)
-        ]
-        best = _written_out(best or fitting)
+        best = _written_out(self._unbeaten(fitting, args) or fitting)
         wanted = tuple(
             _shared([erase(c.wanted[i], c.member.id) for c in best]) for i in range(len(args))
         )
         return Choice(tuple(c.member for c in best), wanted, _shared(list(map(self._ret, best))))
+
+    def _unbeaten(self, fitting: list[Candidate], args: Sequence[Argument]) -> list[Candidate]:
+        """Those no other one is better than."""
+        unknown = [i for i, arg in enumerate(args) if _is_unknown(arg.value)]
+        # Two that want different types of an unknown argument are not compared.
+        rivals: dict[tuple[Type, ...], list[Candidate]] = {}
+        for c in fitting:
+            rivals.setdefault(tuple(c.wanted[i] for i in unknown), []).append(c)
+        best: list[Candidate] = []
+        for c in fitting:
+            others = rivals[tuple(c.wanted[i] for i in unknown)]
+            self._reader.spend(len(others))
+            if not any(o is not c and self._better(o, c, args) for o in others):
+                best.append(c)
+        return best
 
     def _ret(self, c: Candidate) -> Type:
         written = substitute(self._index.signature(c.member).ret, c.hit.bindings)
@@ -396,8 +412,6 @@ class Overloads:
         """Whether *a* is a better match than *b*."""
         won = False
         for i, arg in enumerate(args):
-            if arg.value is None and a.wanted[i] != b.wanted[i]:
-                return False
             way = self._better_argument(a, b, i, arg.value)
             if way < 0:
                 return False
@@ -466,6 +480,10 @@ class Overloads:
 
 def _is_lambda(value: Value) -> bool:
     return isinstance(value, Deferred) and value.expr[0] == "lambda"
+
+
+def _is_unknown(value: Value) -> bool:
+    return not isinstance(value, (Group, Deferred)) and is_open(value_type(value))
 
 
 def _written_out(best: list[Candidate]) -> list[Candidate]:

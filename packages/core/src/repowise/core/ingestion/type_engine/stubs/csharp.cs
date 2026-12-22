@@ -801,3 +801,54 @@ namespace System.Diagnostics
     public static class Debug { public static void Assert(bool condition); public static void Assert(bool condition, string message); public static void WriteLine(string message); public static void WriteLine(object value); public static void Fail(string message); }
     public class Process : IDisposable { public static Process GetCurrentProcess(); public static Process Start(string file); public int Id { get; } public int ExitCode { get; } public string ProcessName { get; } public void WaitForExit(); public void Kill(); public void Dispose(); }
 }
+
+namespace Microsoft.Extensions.DependencyInjection
+{
+    public class ServiceDescriptor { public Type ServiceType { get; } public Type ImplementationType { get; } public object ImplementationInstance { get; } }
+    public interface IServiceCollection : IList<ServiceDescriptor> { }
+    public class ServiceCollection : IServiceCollection { public ServiceCollection(); }
+    public class ServiceProvider : IServiceProvider, IDisposable, IAsyncDisposable { public object GetService(Type type); }
+    public interface IServiceScope : IDisposable { IServiceProvider ServiceProvider { get; } }
+    public class AsyncServiceScope : IServiceScope, IAsyncDisposable { public IServiceProvider ServiceProvider { get; } }
+    public interface IServiceScopeFactory { IServiceScope CreateScope(); }
+    public static class ServiceProviderServiceExtensions
+    {
+        public static T GetService<T>(this IServiceProvider provider);
+        public static T GetRequiredService<T>(this IServiceProvider provider);
+        public static object GetRequiredService(this IServiceProvider provider, Type type);
+        public static IEnumerable<T> GetServices<T>(this IServiceProvider provider);
+        public static T GetKeyedService<T>(this IServiceProvider provider, object key);
+        public static T GetRequiredKeyedService<T>(this IServiceProvider provider, object key);
+        public static IServiceScope CreateScope(this IServiceProvider provider);
+        public static AsyncServiceScope CreateAsyncScope(this IServiceProvider provider);
+        public static AsyncServiceScope CreateAsyncScope(this IServiceScopeFactory factory);
+    }
+    public static class ServiceCollectionServiceExtensions
+    {
+        public static ServiceProvider BuildServiceProvider(this IServiceCollection services);
+        public static ServiceProvider BuildServiceProvider(this IServiceCollection services, bool validateScopes);
+        public static IServiceCollection AddSingleton(this IServiceCollection services, Type service);
+        public static IServiceCollection AddSingleton(this IServiceCollection services, Type service, Type implementation);
+        public static IServiceCollection AddSingleton(this IServiceCollection services, Type service, Func<IServiceProvider, object> factory);
+        public static IServiceCollection AddSingleton<T>(this IServiceCollection services);
+        public static IServiceCollection AddSingleton<T>(this IServiceCollection services, Func<IServiceProvider, T> factory);
+        public static IServiceCollection AddSingleton<T, I>(this IServiceCollection services);
+        public static IServiceCollection AddSingleton<T, I>(this IServiceCollection services, Func<IServiceProvider, I> factory);
+        public static IServiceCollection AddScoped(this IServiceCollection services, Type service);
+        public static IServiceCollection AddScoped(this IServiceCollection services, Type service, Type implementation);
+        public static IServiceCollection AddScoped(this IServiceCollection services, Type service, Func<IServiceProvider, object> factory);
+        public static IServiceCollection AddScoped<T>(this IServiceCollection services);
+        public static IServiceCollection AddScoped<T>(this IServiceCollection services, Func<IServiceProvider, T> factory);
+        public static IServiceCollection AddScoped<T, I>(this IServiceCollection services);
+        public static IServiceCollection AddScoped<T, I>(this IServiceCollection services, Func<IServiceProvider, I> factory);
+        public static IServiceCollection AddTransient(this IServiceCollection services, Type service);
+        public static IServiceCollection AddTransient(this IServiceCollection services, Type service, Type implementation);
+        public static IServiceCollection AddTransient(this IServiceCollection services, Type service, Func<IServiceProvider, object> factory);
+        public static IServiceCollection AddTransient<T>(this IServiceCollection services);
+        public static IServiceCollection AddTransient<T>(this IServiceCollection services, Func<IServiceProvider, T> factory);
+        public static IServiceCollection AddTransient<T, I>(this IServiceCollection services);
+        public static IServiceCollection AddTransient<T, I>(this IServiceCollection services, Func<IServiceProvider, I> factory);
+        public static IServiceCollection AddSingleton<T>(this IServiceCollection services, T instance);
+        public static IServiceCollection AddSingleton(this IServiceCollection services, Type service, object instance);
+    }
+}

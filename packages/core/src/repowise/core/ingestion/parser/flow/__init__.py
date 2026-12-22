@@ -16,6 +16,7 @@ from tree_sitter import Parser
 
 from ...models import Symbol
 from ...type_engine.facts import FileFacts, Header, pack
+from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
 from .symbols import SymbolIds
@@ -42,6 +43,7 @@ def flow_facts(
     lower = LOWERERS.get(language)
     if lower is None:
         return None
+    make_room()
     try:
         return pack(lower(root, source, SymbolIds(symbols, dropped)))
     except Exception as exc:

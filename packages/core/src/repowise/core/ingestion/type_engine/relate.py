@@ -126,7 +126,7 @@ class Relations:
     def _upward(self, chain: tuple[Ancestor, ...], p: tuple[Any, ...]) -> int | None:
         """How far up *chain* a *p* is, one more where only its variance makes it one."""
         for found, _, depth in chain:
-            if found is None or found[0] != p[0] or not _same_name(found, p):
+            if found is None or found[0] != p[0] or not same_name(found, p):
                 continue
             if agrees(found, p):
                 return depth
@@ -156,7 +156,7 @@ class Relations:
             self.index.log.ask(("member", info.key, "implicit"))
             for member in info.members.get("implicit", ()):
                 params, given = self.index.signature(member)
-                if not params or given is None or given[0] != p[0] or not _same_name(given, p):
+                if not params or given is None or given[0] != p[0] or not same_name(given, p):
                     continue
                 taken = erase(params[0], info.key)
                 derives = by_target and taken is not None and taken[0] == "c"
@@ -209,7 +209,7 @@ class Relations:
         self.unify(wanted[2], given[2], owner, bound)
 
 
-def _same_name(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
+def same_name(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
     """Whether two types are one, where an outside one may be known by its last name."""
     if a[1] == b[1]:
         return True

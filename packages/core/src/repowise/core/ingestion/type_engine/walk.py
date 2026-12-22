@@ -7,6 +7,7 @@ the chosen parameter's types writes answers: a trial reads with ``recording`` of
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,14 +15,13 @@ from .facts import Body, Expr, member_of
 from .frontend import Place
 from .index import Index, MemberInfo
 from .overloads import Argument, Choice, Overloads
-from .relate import FREE, Relations
+from .relate import FREE, Relations, same_name
 from .types import NULL, Type, substitute
 from .values import (
     Deferred,
     Either,
     Group,
     Held,
-    Hint,
     Hit,
     Namespace,
     TypeName,
@@ -31,7 +31,7 @@ from .values import (
 
 #: Steps one body may take, trial readings of its lambdas included.
 MAX_STEPS = 200_000
-#: How deep expressions may nest.
+#: How deep expressions may nest. A deeper one is not read.
 MAX_DEPTH = 200
 
 #: Forms whose type comes from where they go.
@@ -111,7 +111,8 @@ class Walker:
         self._locals: dict[int, MemberInfo] = {}
 
     def walk(self, body: Body) -> dict[int, Answer]:
-        """The answer of each site; ``limit`` for those a body too large left open."""
+        """The answer of each site; ``limit`` for one in an expression nested too deep,
+        and for those a body with too many steps left open."""
         signature = self.index.signature(self.member)
         expected = signature.ret
         if "async" in self.member.decl.mods:
@@ -121,11 +122,10 @@ class Walker:
         self._bind_parameters(env, self.member, signature.params)
         if self.member.decl.kind in ("property", "indexer"):
             env.names["value"] = signature.ret
-        try:
+        with suppress(LimitError):
             self.read(body.root, env)
-        except (LimitError, RecursionError):
-            for site in range(len(body.sites)):
-                self.answers.setdefault(site, Answer(unknown="limit"))
+        for site in range(len(body.sites)):
+            self.answers.setdefault(site, Answer(unknown="limit"))
         return self.answers
 
     def _bind_primary(self, env: Env) -> None:
@@ -150,9 +150,9 @@ class Walker:
         """What *expr* is. *wanted* is the type its place asks for, if one does."""
         if expr is None:
             return None
-        self._steps += 1
-        if self._steps > MAX_STEPS or self._depth > MAX_DEPTH:
-            raise LimitError
+        self.spend(1)
+        if self._depth >= MAX_DEPTH:
+            return None
         self._depth += 1
         try:
             reader: Callable[[Any, Env, Type], Value] | None = getattr(
@@ -163,6 +163,11 @@ class Walker:
             return reader(expr, env, wanted)
         finally:
             self._depth -= 1
+
+    def spend(self, steps: int) -> None:
+        self._steps += steps
+        if self._steps > MAX_STEPS:
+            raise LimitError
 
     def value(self, expr: Expr, env: Env, wanted: Type = None) -> Type:
         """The type of *expr* as a value."""
@@ -246,8 +251,7 @@ class Walker:
         return self.lang.root
 
     def _read_await(self, expr: Any, env: Env, _wanted: Type) -> Value:
-        value = self.read(expr[1], env)
-        return value if isinstance(value, Hint) else self.lang.awaited(value_type(value))
+        return self.lang.awaited(self.value(expr[1], env))
 
     def _read_choice(self, expr: Any, env: Env, wanted: Type) -> Value:
         self.read(expr[1], env)
@@ -398,8 +402,6 @@ class Walker:
         self, receiver: Value, name: str, targs: tuple[Type, ...], env: Env, *, called: bool = False
     ) -> Value:
         """What ``receiver.name`` is."""
-        if isinstance(receiver, Hint):
-            return self._hinted(receiver, name, targs, env, called)
         if isinstance(receiver, Namespace):
             return self.lang.within(receiver.path, name, targs, env.at, self.index)
         #: Whether static members are what is asked for; None for either kind.
@@ -422,13 +424,6 @@ class Walker:
             return Held(t, None)
         # A property of a base nobody could read, likelier than a method named as a value.
         return None if unseen and not called else Group(name, (), t, targs, unseen)
-
-    def _hinted(
-        self, hint: Hint, name: str, targs: tuple[Type, ...], env: Env, called: bool
-    ) -> Value:
-        if self.index.members(hint.type, name).hits:
-            return self.member_value(hint.type, name, targs, env, called=called)
-        return Group(name, (), hint, targs, True) if called else hint
 
     def _found(
         self,
@@ -492,7 +487,7 @@ class Walker:
         value = self.read(expr, env)
         if isinstance(value, Either):
             return value.type
-        return None if isinstance(value, (TypeName, Namespace, Hint)) else value
+        return None if isinstance(value, (TypeName, Namespace)) else value
 
     def _settle(self, args: Iterable[Argument], wanted: Iterable[Type]) -> None:
         """Read the arguments left open, now that what each goes to is known."""
@@ -551,34 +546,38 @@ class Walker:
         if held.member is not None:
             # Its type is not read, but whatever it holds is what runs.
             self._answer_members(site, (held.member,))
-            return self._library_call(None, (), args)
-        return self._call_unknown(callee, args, env)
+            return self._unread_call(args)
+        return self._call_unknown(callee, args)
 
-    def _call_unknown(self, callee: Expr, args: list[Argument], env: Env) -> Value:
+    def _call_unknown(self, callee: Expr, args: list[Argument]) -> Value:
         """A call of something whose declaration was not found."""
         if callee is None or callee[0] not in ("name", "member"):
-            return self._library_call(None, (), args)
+            return self._unread_call(args)
         by_member = callee[0] == "member"
         universal = by_member and self.lang.is_universal(callee[2])
         unknown = Answer(unknown="receiver" if by_member else "name")
         self.answer(callee[-1], OUTSIDE if universal else unknown)
-        written = callee[3 if by_member else 2] if callee[-1] is not None else ()
-        return self._library_call(None, self._targs(written, env), args)
+        return self._unread_call(args)
 
     def _call_group(self, group: Group, site: int | None, written: Any, env: Env) -> Value:
         args = self._arguments(written, env)
-        hinted = isinstance(group.receiver, Hint)
         choice = self._choose(group.hits, args, group) if group.hits else None
-        choice = choice or self._choose_extension(group, args, env)
+        if choice is None:
+            choice, certain = self._choose_extension(group, args, env)
+            if choice is not None and not certain:
+                named = (m.decl.symbol_id for m in choice.members)
+                candidates = tuple(dict.fromkeys(s for s in named if s is not None))
+                self.answer(site, Answer(unknown="member", candidates=candidates))
+                return self._unread_call(args)
         if choice is not None:
             self._settle(args, choice.wanted)
             self._answer_members(site, choice.members)
             ret: Type = choice.ret
             return ret
-        if not group.hits and (group.unseen or hinted):
+        if not group.hits and group.unseen:
             universal = self.lang.is_universal(group.name)
             self.answer(site, OUTSIDE if universal else Answer(unknown="member"))
-            return self._library_call(group.receiver, group.targs, args)
+            return self._unread_call(args)
         self._settle(args, (None,) * len(args))
         symbols = tuple(h.member.decl.symbol_id for h in group.hits if not h.member.library)
         if symbols and not group.unseen and len(symbols) == len(group.hits):
@@ -587,70 +586,38 @@ class Walker:
             self.answer(site, Answer(unknown="member"))
         return None
 
-    def _choose_extension(self, group: Group, args: list[Argument], env: Env) -> Choice | None:
+    def _choose_extension(
+        self, group: Group, args: list[Argument], env: Env
+    ) -> tuple[Choice | None, bool]:
+        """The extension the call may run, and whether nothing else can be meant: a type
+        nobody read may have a member of the name itself."""
         holder = group.receiver
-        receiver = holder.type if isinstance(holder, (Hint, TypeName)) else value_type(holder)
+        receiver = holder.type if isinstance(holder, TypeName) else value_type(holder)
         if receiver is None:
-            return None
+            return None, True
         extensions = self.index.extensions(group.name, env.at)
-        if isinstance(holder, Hint):
-            extensions = tuple(m for m in extensions if self._is_specific(m))
         # Only a member written for the type itself is called on its name.
         on_type = isinstance(holder, TypeName)
         hits = [Hit(m, {}, 0) for m in extensions if m.extends_type == on_type]
-        return self._choose(hits, args, group, receiver) if hits else None
+        if not hits:
+            return None, True
+        if receiver[0] == "x":
+            own = [h for h in hits if self._extends_exactly(h.member, receiver)]
+            choice = self._choose(own, args, group, receiver) if own else None
+            if choice is not None:
+                return choice, True
+        return self._choose(hits, args, group, receiver), receiver[0] != "x"
 
-    def _is_specific(self, member: MemberInfo) -> bool:
-        """Whether an extension of the repo is written for one type, not for any."""
+    def _extends_exactly(self, member: MemberInfo, t: tuple[Any, ...]) -> bool:
+        """Whether *member* is written for the type *t* itself."""
         first = self.index.signature(member).params[0]
-        return (
-            not member.library and first is not None and first[0] == "c" and first != self.lang.root
-        )
+        written = self.index.bounds(first) if first is not None and first[0] == "v" else (first,)
+        return any(w is not None and w[0] == "x" and same_name(w, t) for w in written)
 
-    # -- Calls nobody declares ---------------------------------------------
-
-    def _library_call(
-        self, receiver: Value, targs: tuple[Type, ...], args: list[Argument]
-    ) -> Value:
-        """What a call into unread library code may give, its lambdas read with that."""
-        hint = self._hint(receiver, targs)
-        plain = True
-        for arg in args:
-            value = arg.value
-            if not isinstance(value, Deferred):
-                continue
-            if value.expr[0] != "lambda":
-                self._read_open(value, None)
-                continue
-            single = value.expr[1] is not None and len(value.expr[1]) == 1
-            inputs: tuple[Value, ...] = (hint,) if hint is not None and single else ()
-            result, has_value = self.lambda_result(value, inputs, None)
-            # ``Select(x => x.Name)`` gives another type than it was given.
-            plain = plain and self._keeps_type(value.expr, result, has_value, hint)
-        return hint if plain else None
-
-    def _keeps_type(self, expr: Any, result: Type, has_value: bool, hint: Hint | None) -> bool:
-        if not has_value:
-            return True
-        if result is None:
-            return bool(expr[3])
-        return result == self.lang.truth or (hint is not None and result == hint.type)
-
-    def _hint(self, receiver: Value, targs: tuple[Type, ...]) -> Hint | None:
-        """The one repo type a library call is generic over."""
-        if isinstance(receiver, Hint) and not targs:
-            return receiver
-        found: set[Type] = set(targs)
-        if not targs:
-            for t, info, _ in self.index.ancestors(value_type(receiver)).chain:
-                if t is not None and t[0] in ("c", "x") and (info is None or info.library):
-                    found.update(t[2])
-        ours = {t for t in found if t is not None and self._is_ours(t)}
-        return Hint(ours.pop()) if len(ours) == 1 else None
-
-    def _is_ours(self, t: tuple[Any, ...]) -> bool:
-        info = self.index.info(t)
-        return t[0] == "v" or (info is not None and not info.library)
+    def _unread_call(self, args: list[Argument]) -> Value:
+        """A call of something nobody read: what it gives is not known."""
+        self._settle(args, (None,) * len(args))
+        return None
 
     # -- Construction ------------------------------------------------------
 
@@ -777,7 +744,7 @@ class Walker:
         if written is not None:
             env.names[name] = declared
         else:
-            env.names[name] = read if isinstance(read, Hint) else value_type(read)
+            env.names[name] = value_type(read)
         return None
 
     def _read_destructure(self, expr: Any, env: Env, wanted: Type) -> Value:
@@ -813,17 +780,13 @@ class Walker:
 
     def _read_foreach(self, expr: Any, env: Env, _wanted: Type) -> Value:
         _, names, written, over, body = expr
-        source = self.read(over, env)
+        source = self.value(over, env)
         inner = env.inner()
-        elem: Value
-        if isinstance(source, Hint):
-            elem = source
-        else:
-            elem = self.lang.element(value_type(source), self.index)
+        elem = self.lang.element(source, self.index)
         if written is not None:
             elem = self.index.resolve(written, env.at)
         if isinstance(names, tuple):
-            self.bind_names(names, value_type(elem), inner)
+            self.bind_names(names, elem, inner)
         else:
             inner.names[names] = elem
         self.read(body, inner)

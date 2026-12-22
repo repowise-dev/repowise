@@ -224,6 +224,12 @@ class FileScope:
             name for chain, usings in self._levels_at(line) for name in (*chain, *usings.namespaces)
         )
 
+    def imports_unread(self, line: int) -> bool:
+        """Whether a namespace imported at *line* may hold types nobody has read."""
+        return any(
+            self._is_unknown(ns) for _, usings in self._levels_at(line) for ns in usings.namespaces
+        )
+
     def bind(self, written: str, scope: Scope) -> BoundType | None:
         """The non-repo type *written* names where only a type can stand."""
         found = self.lookup(written, scope, expression=False)

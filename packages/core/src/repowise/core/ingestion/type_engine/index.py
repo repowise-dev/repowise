@@ -310,10 +310,9 @@ class Index:
                     if at is None:
                         unseen = unknown = True
                         continue
-                    name = at[1] if at[0] == "c" else at
-                    if name in seen:
+                    if at in seen:
                         continue
-                    seen.add(name)
+                    seen.add(at)
                     info = self.info(at)
                     if at[0] == "v":
                         above += self.bounds(at)
@@ -333,11 +332,17 @@ class Index:
         return self._answers.get(key, compute, Ancestors((Ancestor(t, None, 0),), True))
 
     def as_ancestor(self, t: Type, key: str) -> tuple[Type, int] | None:
-        """*t* seen as the type *key* it is or derives from, and how far up that is."""
-        for found, _, depth in self.ancestors(t).chain:
-            if found is not None and found[0] == "c" and found[1] == key:
-                return found, depth
-        return None
+        """*t* seen as the type *key* it is or derives from, and how far up that is. An
+        argument is unknown where *t* is one with several (``IHandle<A>, IHandle<B>``)."""
+        held = [
+            (found, depth)
+            for found, _, depth in self.ancestors(t).chain
+            if found is not None and found[0] == "c" and found[1] == key
+        ]
+        if len(held) < 2:
+            return held[0] if held else None
+        given = zip(*(found[2] for found, _ in held), strict=True)
+        return ("c", key, tuple(g[0] if len(set(g)) == 1 else None for g in given)), held[0][1]
 
     def nested(self, t: Type, name: str, arity: int) -> tuple[TypeInfo, tuple[Type, ...]] | None:
         """The type *name* nested in *t* or an ancestor, and the outer type's arguments."""

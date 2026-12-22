@@ -52,8 +52,8 @@ Expr = tuple[Any, ...] | None
 
 UNREAD: TRef = ("unread",)
 
-#: A file whose bodies are larger than this, before packing, keeps its header alone.
-MAX_BODY_BYTES = 512 * 1024
+#: A body larger than this, before packing, is left out of its file's.
+MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
 class Param(NamedTuple):
@@ -147,8 +147,13 @@ def pack(facts: FileFacts) -> bytes:
     """*facts* as bytes, the header readable without the bodies."""
     header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)
-    bodies = zlib.compress(raw, 1) if len(raw) <= MAX_BODY_BYTES else b""
-    return len(header).to_bytes(4, "big") + header + bodies
+    if len(raw) > MAX_BODY_BYTES:
+        kept = [
+            b if len(pickle.dumps(tuple(b), 5)) <= MAX_BODY_BYTES else Body(None)
+            for b in facts.bodies
+        ]
+        raw = pickle.dumps(tuple(map(tuple, kept)), 5)
+    return len(header).to_bytes(4, "big") + header + zlib.compress(raw, 1)
 
 
 def _split(packed: bytes) -> tuple[bytes, bytes]:
@@ -178,12 +183,11 @@ def unpack_header(packed: bytes) -> Header:
     return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
 
 
-def unpack_bodies(packed: bytes) -> tuple[Body, ...] | None:
-    """The file's bodies, None where they were too large to keep."""
-    blob = _split(packed)[1]
-    if not blob:
-        return None
-    rows = pickle.loads(zlib.decompress(blob))  # repowise-security-ignore: pickle_loads
+def unpack_bodies(packed: bytes) -> tuple[Body, ...]:
+    """The file's bodies, one that was too large to keep without root and sites."""
+    rows = pickle.loads(
+        zlib.decompress(_split(packed)[1])
+    )  # repowise-security-ignore: pickle_loads
     return tuple(Body(*row) for row in rows)
 
 

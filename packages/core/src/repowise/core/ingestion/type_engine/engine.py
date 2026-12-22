@@ -13,12 +13,15 @@ from ..resolved_call import ResolvedCall
 from .facts import Header, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
+from .limits import make_room
 from .reads import ReadLog
 from .walk import Answer, Walker
 
 log = structlog.get_logger(__name__)
 
 _NOT_READ = Answer(unknown="too_large")
+#: Ways a call can end without the engine having made up its mind about it.
+_UNDECIDED = frozenset({"overload", "limit", "too_large", "error"})
 
 
 class TypeEngine:
@@ -30,10 +33,13 @@ class TypeEngine:
         library: Header,
         files: Iterable[tuple[str, bytes]],
         home_of: Callable[[str], str],
+        neighbours: Iterable[tuple[str, Header]] = (),
     ) -> None:
         self.reads = ReadLog()
         self.index = Index(lang, self.reads)
         self.index.add_file(LIBRARY, library, LIBRARY)
+        for path, header in neighbours:
+            self.index.add_file(path, header, home_of(path))
         self._packed = dict(sorted(files))
         self._members: dict[str, list[MemberInfo]] = {
             path: [
@@ -60,6 +66,10 @@ class TypeEngine:
     def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         return self.answers(file_path).get(call.start_byte, _NOT_READ).candidates
 
+    def undecided(self, file_path: str, call: CallSite) -> bool:
+        answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
+        return bool(answer.candidates) or answer.unknown in _UNDECIDED
+
     def answers(self, file_path: str) -> dict[int, Answer]:
         """What each called name of the file runs."""
         if self._held[0] != file_path:
@@ -70,9 +80,10 @@ class TypeEngine:
 
     def _read(self, path: str) -> dict[int, Answer]:
         packed = self._packed.get(path)
-        bodies = unpack_bodies(packed) if packed is not None else None
-        if bodies is None:
+        if packed is None:
             return {}
+        make_room()
+        bodies = unpack_bodies(packed)
         found: dict[int, Answer] = {}
         self.reads.reads.pop(path, None)
         self.reads.enter(path)
@@ -86,7 +97,7 @@ class TypeEngine:
                     log.warning("type_engine_body_failed", member=member.id, error=repr(exc))
                     answers = dict.fromkeys(range(len(body.sites)), Answer(unknown="error"))
                 for site, (start, _line) in enumerate(body.sites):
-                    found[start] = answers.get(site, Answer(unknown="unread"))
+                    found[start] = answers[site]
         finally:
             self.reads.leave()
         return found

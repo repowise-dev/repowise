@@ -104,6 +104,11 @@ def erase(t: Type, owner: str) -> Type:
     return _rebuild(t, lambda part: erase(part, owner))
 
 
+def is_open(t: Type) -> bool:
+    """Whether *t* or a part of it is unknown."""
+    return t is None or (not _is_fixed(t) and any(map(is_open, parts(t))))
+
+
 def agrees(a: Type, b: Type) -> bool:
     """Whether *a* and *b* are equal wherever both are known."""
     if a is None or b is None or a == b:

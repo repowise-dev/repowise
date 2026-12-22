@@ -122,11 +122,12 @@ def test_moving_a_body_changes_its_sites_alone() -> None:
     assert old[0].sites != new[0].sites
 
 
-def test_a_file_too_large_keeps_its_header(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(facts, "MAX_BODY_BYTES", 10)
-    flow = _parse(FORMS).flow
+def test_a_body_too_large_is_left_out_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(facts, "MAX_BODY_BYTES", 400)
+    long = " ".join(f"Go({n});" for n in range(100))
+    flow = _parse(f"class Shop {{ void Go(int n) {{ Go(n); }} void Big() {{ {long} }} }}").flow
     assert flow is not None
-    assert unpack_bodies(flow) is None
+    assert [len(body.sites) for body in unpack_bodies(flow)] == [1, 0]
     assert [t.name for t in unpack_header(flow).types] == ["Shop"]
 
 

@@ -10,6 +10,7 @@ from ...resolvers.dotnet.type_scope import AliasName, FileScope, Found, FoundInR
 from ..facts import Expr
 from ..frontend import LIBRARY, UNDECIDED, Place
 from ..index import Index, MemberInfo, TypeInfo
+from ..neighbours import NEIGHBOUR
 from ..types import NULL, Type
 from ..values import Namespace, TypeName, Value
 
@@ -161,8 +162,18 @@ class CSharp:
         self, same: list[TypeInfo], targs: tuple[Type, ...], at: Place, index: Index
     ) -> Value:
         """The type a name nothing imports still means where a single one has it: a
-        build file nobody could follow may import its namespace."""
+        build file nobody could follow may import its namespace. Not beside an unread
+        import, which may have the name itself."""
         if len(same) != 1 or same[0].outer is not None:
+            return None
+        scope = self._scope_of(at.path)
+        if NEIGHBOUR in same[0].mods:
+            # Its namespace is known without the one its project puts in front.
+            space = same[0].space
+            held = (f".{name}" for name in scope.namespaces_at(at.line))
+            if space and not any(name.endswith(f".{space}") for name in held):
+                return None
+        elif not same[0].library and scope.imports_unread(at.line):
             return None
         if not same[0].library and index.library_has(same[0].name):
             return None
@@ -234,16 +245,22 @@ class CSharp:
         if isinstance(found, FoundInRepo):
             space, owner, name = found.type
             name = name.partition("`")[0]
+            same = index.declared(name, len(targs))
             if space is None:
+                # Another language's type, whose full namespace is not known.
+                info = self._chosen([t for t in same if NEIGHBOUR in t.mods], at)
+            else:
+                info = self._chosen(
+                    [
+                        t
+                        for t in same
+                        if t.space == space
+                        and (t.outer.name if t.outer is not None else None) == owner
+                    ],
+                    at,
+                )
+            if info is None and space is None:
                 return TypeName(("x", name, targs))
-            info = self._chosen(
-                [
-                    t
-                    for t in index.declared(name, len(targs))
-                    if t.space == space and (t.outer.name if t.outer is not None else None) == owner
-                ],
-                at,
-            )
             if info is not None:
                 return TypeName(("c", info.key, self._outer_args(info, at) + targs))
         return None

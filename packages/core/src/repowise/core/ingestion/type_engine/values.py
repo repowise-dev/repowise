@@ -63,14 +63,6 @@ class Held:
 
 
 @dataclass(frozen=True, slots=True)
-class Hint:
-    """What an unread library call on a ``Repo<T>`` or ``Get<T>()`` may give. It counts
-    only where ``T`` has the member that is asked for."""
-
-    type: Type
-
-
-@dataclass(frozen=True, slots=True)
 class Deferred:
     """An argument whose type comes from the parameter it goes to."""
 
@@ -78,7 +70,7 @@ class Deferred:
     env: Env
 
 
-Value = Type | TypeName | Namespace | Either | Group | Held | Hint | Deferred
+Value = Type | TypeName | Namespace | Either | Group | Held | Deferred
 
 
 def value_type(value: Value) -> Type:

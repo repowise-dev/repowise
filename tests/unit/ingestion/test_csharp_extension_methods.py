@@ -209,9 +209,8 @@ class TestRefusals:
         }
         assert _resolve(tmp_path, files, "src/Consumer.cs")["Slug"] == "Ext"
 
-    def test_a_method_type_parameter_spelled_as_a_type(self, tmp_path: Path) -> None:
-        """``this TBuilder b`` extends the method's own parameter, which any class is,
-        a library ``TBuilder`` too."""
+    def test_refuses_a_method_type_parameter_spelled_as_a_type(self, tmp_path: Path) -> None:
+        """``this TBuilder b`` extends the method's own parameter, not a library ``TBuilder``."""
         files = {
             "src/Ext.cs": (
                 "namespace Acme;\npublic static class Ext {\n"
@@ -223,7 +222,7 @@ class TestRefusals:
                 "  public void Run(TBuilder b) { var z = b.Use(); }\n}\n"
             ),
         }
-        assert _resolve(tmp_path, files, "src/Consumer.cs")["Use"] == "Ext"
+        assert "Use" not in _resolve(tmp_path, files, "src/Consumer.cs")
 
     def test_an_inherited_instance_method_outranks_an_extension(self, tmp_path: Path) -> None:
         """C# prefers an inherited instance method, so the base's member answers."""
@@ -510,8 +509,8 @@ class TestLibraryReceivers:
         found = _resolve(tmp_path, files, "src/Consumer.cs")
         assert not any(name.startswith("Tag") for name in found)
 
-    def test_the_overload_that_takes_the_call_serves(self, tmp_path: Path) -> None:
-        """Nobody has read ``IFoo``. That the call compiles says it is an ``IBar``."""
+    def test_refuses_a_same_class_taker_on_another_type(self, tmp_path: Path) -> None:
+        """One holder, two library types: the overload that takes the call extends the other one."""
         files = {
             "src/Ext.cs": (
                 "namespace Acme;\npublic static class Ext {\n"
@@ -523,7 +522,8 @@ class TestLibraryReceivers:
                 "  public void Run(IFoo f) { f.Tag(1); }\n}\n"
             ),
         }
-        assert _resolve(tmp_path, files, "src/Consumer.cs") == {"Tag#2": "Ext"}
+        found = _resolve(tmp_path, files, "src/Consumer.cs")
+        assert not any(name.startswith("Tag") for name in found)
 
     def test_an_array_extension_does_not_compete(self, tmp_path: Path) -> None:
         files = {

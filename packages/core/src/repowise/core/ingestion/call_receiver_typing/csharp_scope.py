@@ -30,6 +30,7 @@ from ..resolvers.dotnet.usings import (
 from ..symbol_identity import outer_scope
 from ..type_engine.engine import TypeEngine
 from ..type_engine.languages.csharp import CSharp
+from ..type_engine.neighbours import neighbour_header
 from ._shared import _TYPE_KINDS
 
 if TYPE_CHECKING:
@@ -296,6 +297,16 @@ class CSharpScopes:
                 if parsed.file_info.language == "csharp" and parsed.flow is not None
             ),
             self._csharp_home,
+            (
+                (
+                    path,
+                    neighbour_header(
+                        parsed.symbols, frozenset(h.child_name for h in parsed.heritage)
+                    ),
+                )
+                for path, parsed in sorted(self._parsed_files.items())
+                if parsed.file_info.language in _DOTNET_LANGUAGES - {"csharp"}
+            ),
         )
 
     def _csharp_home(self, file_path: str) -> str:

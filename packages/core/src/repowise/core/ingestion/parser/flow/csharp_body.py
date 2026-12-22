@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ...type_engine.facts import UNREAD, Bound, Expr, Member, Param, TRef, plain
+from ...type_engine.limits import MAX_NESTING
 
 _KEYWORD_TYPES = {
     "bool": "Boolean",
@@ -252,14 +253,22 @@ class BodyReader(SyntaxReader):
     def __init__(self, source: bytes) -> None:
         super().__init__(source)
         self.sites: list[tuple[int, int]] = []
+        self._depth = 0
 
     def _site(self, name: Any) -> int:
         self.sites.append((name.start_byte, name.start_point[0] + 1))
         return len(self.sites) - 1
 
     def read(self, node: Any) -> Expr:
-        if node is None:
+        if node is None or self._depth >= MAX_NESTING:
             return None
+        self._depth += 1
+        try:
+            return self._form(node)
+        finally:
+            self._depth -= 1
+
+    def _form(self, node: Any) -> Expr:
         reader: Callable[[Any], Expr] | None = getattr(self, f"_{node.type}", None)
         if reader is not None:
             return reader(node)

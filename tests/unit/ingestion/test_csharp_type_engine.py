@@ -12,6 +12,7 @@ import pytest
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
+from repowise.core.ingestion.type_engine import walk
 
 _MARK = re.compile(r"/\*(\w+)\*/")
 
@@ -51,7 +52,8 @@ def _asked(files: dict[str, str]) -> dict[str, list[str]]:
         for mark in _MARK.finditer(text):
             answer = engine.answers(path)[len(text[: mark.end()].encode())]
             found[mark[1]] = [
-                f"{s.partition('::')[2].partition('#')[0].replace('::', '.')}@{lines[s]}" for s in answer.symbols
+                f"{s.partition('::')[2].partition('#')[0].replace('::', '.')}@{lines[s]}"
+                for s in answer.symbols
             ] or [f"?{answer.unknown}" if answer.unknown else "outside"]
     return found
 
@@ -351,3 +353,100 @@ class Use { void Run(Leaf l) { l.Same().Pick().End(); l.Turn().Value.Put(l); } }
         shuffled.shuffle(asked)
         resolver = CallResolver({p: parsed[p] for p in built}, {p: set() for p in built})
         assert _edges(resolver, {p: parsed[p] for p in asked}) == expected
+
+
+def test_what_an_unread_library_call_gives_is_unknown() -> None:
+    found = _one("""using Vendor.Data; using Vendor.Logging;
+public class Order { public void Reload() {} public void Dispose() {} }
+public class Shop {
+  Store<Order> _orders; Log<Order> _log;
+  public void Go(Order o, Services services) {
+    _orders.Add(o)./*added*/Reload();
+    var scope = _log.Begin("x"); scope./*scope*/Dispose();
+    services.Options<Order>()./*options*/Reload();
+  }
+}""")
+    assert found == {"added": ["?receiver"], "scope": ["?receiver"], "options": ["?receiver"]}
+
+
+def test_a_type_that_implements_an_interface_twice_is_both() -> None:
+    found = _one("""using System.Collections.Generic;
+public interface INote<T> {} public class A {} public class B {}
+public class Both : INote<A>, INote<B> {}
+public static class Ext {
+  public static void Second(this INote<B> n) {}
+  public static T Any<T>(this INote<T> n) => default;
+}
+public class Use { void Go(Both b) { b./*second*/Second(); b.Any()./*open*/ToString(); } }""")
+    assert found == {"second": ["Ext.Second@5"], "open": ["outside"]}
+
+
+def test_an_argument_known_in_part_does_not_choose() -> None:
+    found = _one("""using System.Collections.Generic;
+public class Msg {}
+public class Use {
+  static void Send(IEnumerable<Msg> a) {} static void Send(object a) {}
+  void Go() {
+    var y = Vendor.Make();
+    /*part*/Send(new[] { y }); /*known*/Send(new[] { new Msg() });
+  }
+}""")
+    assert found == {"part": ["?overload"], "known": ["Use.Send@4"]}
+
+
+def test_an_extension_for_any_type_loses_to_what_an_unread_type_may_have() -> None:
+    files = {
+        "A.cs": """using Vendor.Sql;
+public interface IOwn {}
+public static class Ext {
+  public static void Open(this object o) {} public static void Go<T>(this T t) {}
+  public static void Own(this IOwn o) {} public static void Mine(this Connection c) {}
+}
+public class Use {
+  void Run(Connection c) { c./*any*/Open(); c./*generic*/Go(); c./*other*/Own(); c./*exact*/Mine(); }
+}"""
+    }
+    assert _asked(files) == {
+        "any": ["?member"],
+        "generic": ["?member"],
+        "other": ["?member"],
+        "exact": ["Ext.Mine@5"],
+    }
+    parsed = {path: _parse(path, text) for path, text in files.items()}
+    resolver = CallResolver(parsed, {})
+    resolver.resolve_file("A.cs", parsed["A.cs"].calls)
+    (refused,) = resolver.refused_callees.values()
+    assert {s.rpartition("::")[2].partition("#")[0] for s in refused} == {"Open", "Go"}
+
+
+def test_a_type_of_a_namespace_nobody_imports_loses_to_an_unread_import() -> None:
+    client = "namespace Far; public class Client { public static void Run() {} }"
+    use = "namespace Near; public class S { void Go() { Client./*n*/Run(); } }"
+    assert _asked({"A.cs": client, "B.cs": use}) == {"n": ["Client.Run@1"]}
+    assert _asked({"A.cs": client, "B.cs": "using Vendor.Http; " + use}) == {"n": ["?receiver"]}
+
+
+@pytest.mark.parametrize("deep", [250, 1200])
+def test_an_expression_nested_too_deep_costs_its_own_calls_alone(deep: int) -> None:
+    text = f"""public class S {{
+  string F() => "";
+  void Go() {{ /*before*/F(); var s = {" + ".join(['"a"'] * deep)}; /*after*/F(); }}
+  void Other() {{ F({"F(" * deep}{")" * deep}); /*other*/F(); }}
+}}"""
+
+    def below(frames: int) -> dict[str, list[str]]:
+        return below(frames - 1) if frames else _one(text)
+
+    expected = {"before": ["S.F@2"], "after": ["S.F@2"], "other": ["S.F@2"]}
+    assert _one(text) == expected
+    assert below(600) == expected
+
+
+def test_a_body_with_too_many_steps_loses_what_comes_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The comparisons of an overload choice are steps too."""
+    monkeypatch.setattr(walk, "MAX_STEPS", 60)
+    many = " ".join(f"void V(N{n} x) {{}}" for n in range(50))
+    types = " ".join(f"class N{n} {{}}" for n in range(50))
+    text = f"class A {{ {many} void F() {{}} void Go() {{ /*a*/F(); /*b*/V(Z.Q()); /*c*/F(); }}"
+    found = _one(f"{text} void Next() {{ /*d*/F(); }} }} {types}")
+    assert found == {"a": ["A.F@1"], "b": ["?limit"], "c": ["?limit"], "d": ["A.F@1"]}
