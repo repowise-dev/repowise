@@ -284,6 +284,8 @@ class DeadCodeAnalyzer:
         self._guard_cache: dict[str, list[tuple[str, str, str]]] = {}
         # {base id: overload member ids}, built on first use.
         self._overload_units: dict[str, list[str]] | None = None
+        # What refused calls may run, built on first use.
+        self._refused_callees: frozenset[str] | None = None
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -880,6 +882,8 @@ class DeadCodeAnalyzer:
         """
         if not self.graph.has_node(node):
             return False
+        if node in self._possible_callees():
+            return True
         visiting = _visiting | {node}
         for pred in self.graph.predecessors(node):
             if (
@@ -892,6 +896,16 @@ class DeadCodeAnalyzer:
             if pred != node and pred not in visiting and self._has_inbound_use(pred, visiting):
                 return True
         return False
+
+    def _possible_callees(self) -> frozenset[str]:
+        """The members a call was refused between: one of them runs, so none is unused."""
+        if self._refused_callees is None:
+            self._refused_callees = frozenset(
+                callee
+                for _, callees in self.graph.nodes(data="refused_callees")
+                for callee in callees or ()
+            )
+        return self._refused_callees
 
     def _is_self_use(self, pred: str, node: str) -> bool:
         """Whether *pred* sits inside *node*'s own span, so its edge is no outside use.

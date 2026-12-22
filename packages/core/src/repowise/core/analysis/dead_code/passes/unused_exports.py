@@ -40,11 +40,13 @@ from ..risk_factors import (
 )
 from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
+    _TYPE_DECLARATION_KINDS,
     _is_compiler_invoked,
     _is_declaration_only,
     _nested_class_used,
     _non_importable_kinds,
 )
+from ..type_members import TypeMembers
 from ..vbnet_modules import vbnet_module_names
 
 if TYPE_CHECKING:
@@ -89,6 +91,7 @@ class UnusedExportPass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
+        self._members = TypeMembers(ctx)
 
     def run(
         self,
@@ -439,7 +442,12 @@ class UnusedExportPass:
         if unsatisfied_guard is None and self._used_beyond_own_reads(sym_id, sym):
             return True, None
 
-        if self._member_is_used(sym_id, sym.get("language")):
+        if self._member_is_used(sym_id, sym.get("language")) or (
+            # A nested type, whose constructor or static member is what a call reaches.
+            sym.get("language") in _CONTAINER_USE_LANGUAGES
+            and sym.get("kind") in _TYPE_DECLARATION_KINDS
+            and self._members.used(sym_id, str(file_ctx.node), sym_name)
+        ):
             return True, None
         return False, unsatisfied_guard
 
