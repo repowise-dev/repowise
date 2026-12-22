@@ -1208,6 +1208,16 @@ async def _route_answer(
     return payload
 
 
+async def test_a_route_with_a_wait_row_omits_the_self_only_explanation(monkeypatch):
+    view = _route_and_profile_view(inclusive=0.8)
+    row = view["measured"]["rows"][0]
+    row.update(share=0.0, wait_share=0.6534, inclusive=0.66)
+    payload = await _route_answer(monkeypatch, view, {("p", row["symbol_id"])})
+    assert "waits 65%" in payload["answer"]
+    assert "named rows explain" not in payload["answer"]
+    assert payload["measured"]["rows"][1]["wait_share"] == 0.6534
+
+
 async def test_a_route_answer_says_how_much_of_the_route_its_rows_explain(monkeypatch):
     """One clause, from one profile run: the handler's self time and the rows it
     drives over its own time with callees. The block itself does not grow."""
