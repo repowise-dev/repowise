@@ -37,6 +37,12 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
 - Error handling: a span or stage never changes which handler catches an error
   or what it sees. It is not offered when it would split a `try` from its
   handlers, write a value a handler or `finally` reads, or move a Go `defer`.
+- Control flow: a span holding a `return`, `throw`, `break`, `continue`,
+  `goto` or the label a `goto` lands on is not offered, since a helper cannot
+  leave its caller's function or loop, or jump into or out of itself.
+- Parameters: a value the span reads that is set before it is a parameter.
+  That includes the variable of a loop the span sits in, also when the loop
+  is labelled or inside a C# `using` or `lock` or a Java `synchronized` block.
 - Returns: a value the span writes is returned whenever any path can carry it
   to a later read, including past a later write in an `else` arm or a `try`
   body that may raise first.
@@ -52,12 +58,15 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   overlap it is offered, never a slightly smaller copy of it. Estimated gain
   never exceeds the share of decision points removed.
 - Async: a span that awaits (Python `await`, `async with`, `async for`;
-  TypeScript and JavaScript `await`, `for await`; Rust `.await`; C++
-  `co_await`) carries `needs_async: true`: the helper is async and its call is
-  awaited. An await inside a nested function, closure or Rust `async` block
-  does not count. When the function holding the span is not declared async (a
-  C++ coroutine), the step is a judgment call with reason
-  `async_helper_unexpressible`.
+  TypeScript and JavaScript `await`, `for await`; C# `await`, `await foreach`,
+  `await using`; Rust `.await`; C++ `co_await`) carries `needs_async: true`:
+  the helper is async and its call is awaited. Where no header is written out
+  (C#), a note names the form: `async Task`, or `async Task<T>` when the helper
+  returns a value, and the call keeps `.ConfigureAwait(false)` when every await
+  in the span has it. An await inside a nested function, closure, C# anonymous
+  delegate or Rust `async` block does not count. When the function holding the
+  span is not declared async (a C++ coroutine), the step is a judgment call
+  with reason `async_helper_unexpressible`.
 - Receivers: the plan says under `new_symbol` whether the helper must be a
   method on the same object (the span uses `self`, `this` or a Go receiver)
   and which of the object's fields the span assigns directly. A span that uses
@@ -67,7 +76,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   replaces the span, in the file's language, with parameter types where the
   code declares them. In TypeScript, an optional parameter is written
   `T | undefined`, and a type an earlier guard narrows (`if (!x) return;`) is
-  written narrowed, or a note asks for the narrowed type. Plan detail shows
+  written narrowed, or a note asks for the narrowed type. A helper lifted
+  from a generic Java method repeats the method's type parameters
+  (`<T extends Method>`) when its lines or types name one. Plan detail shows
   both with a copy button. Where the code names no type, the text reads
   `<type>`.
 - Staged plans: a Python, TypeScript or JavaScript function too complex for one
@@ -97,6 +108,49 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   needed". The plan and its file's opportunity rank after the work that
   finishes the job. The mark is set when the repository is indexed, so a plan
   ranked live is not marked.
+
+- Language refusals: a TypeScript span is not offered when the helper would
+  lose a narrowing the span relies on (`if (!tc.result) continue;` before
+  `tc.result.id`), or would assign an outer name without taking or returning
+  it. The finding records `narrowing_lost` or `outer_declaration` in
+  `details.extract_method_stage_refused`. A Rust span is not offered when its
+  helper would take both a value and a local holding a mutable borrow into it
+  (`files` built from `&mut theme.index`), recorded as `borrow_conflict`. A
+  Rust helper takes the names a format string captures (`"{name}"`) and the
+  outer name a shadowing `let` reads in its own initializer. A C# span is not
+  offered when it uses a `ref` or `out` name without returning it
+  (`by_ref_lost`), or when it awaits and its helper would take or return a
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`). A C or C++ span is not
+  offered when it takes `sizeof` of a local array the helper would receive as
+  a parameter, where the array is only a pointer (`array_decays`).
+- COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the
+  host `PERFORM`s, with no parameters or returns, since paragraphs share
+  WORKING-STORAGE. A span is whole statements at one nesting level with their
+  `END-` terminators, holds no period inside a scope (nor any period when the
+  paragraph has a `NEXT SENTENCE`), and has no `GO TO`, `ALTER`, `EXIT`,
+  `GOBACK`, `STOP RUN`, `NEXT SENTENCE`, `COPY`, statement the parser cannot
+  see into, or `EXEC CICS RETURN`, `XCTL` or `ABEND`. The new paragraph goes
+  in the host's section, after a procedure control can never run off: one
+  whose last sentence is an unconditional `GOBACK`, `STOP RUN`, `GO TO` or
+  `EXEC CICS RETURN` or `XCTL` without `RESP`, or one no fall-through chain,
+  jump, `HANDLE` or `WHENEVER` label or `COPY` reaches and no `PERFORM ...
+  THRU` range runs past. It never goes between a paragraph or section `X` and
+  its `X-EXIT` paragraph, or a later exit paragraph `X` jumps to, since a
+  `PERFORM X THRU` that exit would run it. The program's opening statements
+  count when they end in such a transfer. A program with `DECLARATIVES`,
+  `ENTRY` or `REPLACE`, or with no such place, gets no plan
+  (`no_safe_placement`). Text a procedure `COPY` brings in is not read, beyond
+  treating the header after it as an entry point. A paragraph whose decisions
+  only set fields (a screen's attributes, messages or input copies, where each
+  `IF` or `WHEN` guards a `MOVE`, `SET`, `INITIALIZE`, `STRING`, a `NUMVAL`
+  conversion or a `PERFORM` of such a paragraph) is refused as
+  `declarative_flat`, and so is a span that is one of three or more
+  near-identical blocks (`repeated_blocks`). Plans are `medium` confidence, since copybook text is
+  not read.
+- Payoff: a plan the index stops detecting is resolved, with a `payoff`
+  outcome. `applied` (Extract Method only) means the target lost at least half
+  the predicted complexity and a function the size of the extracted span
+  appeared beside it.
 
 ## Break Cycle imports
 
@@ -131,7 +185,8 @@ command.
 `impact_delta` credits the share of the source finding the plan removes; for
 Extract Method that is `ccn_removed / ccn`, `slice_nloc / nloc`, or the larger of
 the two for `brain_method`, capped at 1. Extract Method's `helper_naming.py` gives
-a helper the placeholder `extracted_helper`, numbered when the name is taken in
+a helper the placeholder `extracted_helper` (`extractedHelper` in camelCase
+languages, `ExtractedHelper` in C#), numbered when the name is taken in
 scope, and the plan asks the agent applying it to rename it.
 
 Plan ids come from `identity.py`: a `refac<version>_` prefix over a per-type stable

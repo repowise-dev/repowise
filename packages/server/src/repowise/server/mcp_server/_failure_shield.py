@@ -23,18 +23,18 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _code_drift, _state
 
 logger = logging.getLogger(__name__)
 
-# Ceiling on how long a tool call waits for the deferred `import lancedb` to
-# finish. The import is seconds, not minutes; the bound exists only so a
-# pathological environment degrades to a slow answer rather than a stuck one.
-_WARMUP_TIMEOUT_S = 60.0
-
-# _get_repo raises LookupError with these two message shapes; matching on the
-# message keeps _helpers.py free of any import back-reference to this module.
+# _get_repo raises LookupError with these message shapes, and a workspace
+# member's store with no row for its repository says "No repository ...";
+# matching on the message keeps _helpers.py free of any import back-reference
+# to this module. Any other LookupError (a KeyError or IndexError inside a
+# tool) is a bug, not an unknown repo, and is shaped as one.
 _NOT_INDEXED_MARKER = "No repositories found"
+_NO_REPOSITORY_ROW_PREFIX = "No repository "
+_UNKNOWN_REPO_PREFIX = "Repository not found"
 
 # SQLite's wording when the ORM selects a column or table the store does not
 # have. Matched on the message rather than on an exception class so this module
@@ -43,7 +43,12 @@ _STALE_INDEX_MARKERS = ("no such column", "no such table")
 
 
 def _shape_not_indexed() -> dict[str, Any]:
-    """Success-shaped response for a repo that has never been indexed."""
+    """Success-shaped response for a repo that has never been indexed, or
+    whose index store would not open."""
+    if _state._store_error is not None:
+        return _shape_store_unavailable(_state._store_error)
+    from repowise.core.setup_state import SETUP_RUNBOOK_URL
+
     return {
         "error": "This repository has no repowise index yet.",
         "remedy": (
@@ -52,24 +57,49 @@ def _shape_not_indexed() -> dict[str, Any]:
             "the documentation is built from code. Suggest --no-editor-setup "
             "too if this is a scratch clone, fixture, or worktree, so init "
             "leaves their global MCP config pointed where it is. Indexing is "
-            "the user's decision: suggest it once, do not run it yourself."
+            "the user's decision: suggest it once, do not run it yourself. "
+            f"For the whole setup, follow {SETUP_RUNBOOK_URL} with them."
         ),
         "guidance": (
             "Until an index exists, every repowise tool will return this "
-            "notice. Answer questions about this repo with your own "
-            "file-reading and searching tools, whatever they are called, "
-            "for the rest of the session."
+            "notice: answer questions about this repo with your own "
+            "file-reading and searching tools, whatever they are called. "
+            "Once the user has run init and restarted the repowise MCP server "
+            "(in Claude Code, /mcp reconnects it), call repowise again in "
+            "this session."
+        ),
+    }
+
+
+def _shape_store_unavailable(exc: Exception) -> dict[str, Any]:
+    """Success-shaped response for an index store that would not open at start."""
+    return {
+        "error": str(exc),
+        "remedy": (
+            "Fixing it is the user's step: tell them once, then restart the "
+            "MCP server so it opens the store."
+        ),
+        "guidance": (
+            "Until then every repowise tool will return this notice. Answer "
+            "questions about this repo with your own file-reading and "
+            "searching tools, whatever they are called, for the rest of the "
+            "session."
         ),
     }
 
 
 def _shape_unknown_repo(exc: Exception) -> dict[str, Any]:
     """Success-shaped response for an unknown repo alias/path/id."""
+    from repowise.server.mcp_server._tool_selection import tool_listed
+
+    omit = "the 'repo' argument to use the default repository."
     return {
         "error": str(exc),
+        # A single-repo server never lists list_repos.
         "remedy": (
-            "Call list_repos to see the valid repo aliases, or omit the "
-            "'repo' argument to use the default repository."
+            f"Call list_repos to see the valid repo aliases, or omit {omit}"
+            if tool_listed("list_repos")
+            else f"Omit {omit}"
         ),
     }
 
@@ -139,26 +169,33 @@ def _shape_stale_index(exc: Exception) -> dict[str, Any]:
     }
 
 
-def is_stale_server_import(exc: BaseException) -> bool:
-    """True when a lazy import of repowise's own code failed.
+def is_stale_server_error(exc: BaseException, *, rescan: bool = True) -> bool:
+    """True when the failure comes from old code loaded beside new code.
 
     A long-running server keeps the modules it loaded at start. When the
-    checkout moves under it, a module imported later comes from the new tree
+    install moves under it, a module imported later comes from the new code
     and can ask for a name the old in-memory module lacks (``ImportError``),
-    or the old code can ask for a module the new tree removed
-    (``ModuleNotFoundError``). Both resolve on restart. A third-party import
-    failure is a missing dependency instead, so it keeps the generic shape.
+    the old code can ask for a module the new code removed
+    (``ModuleNotFoundError``), or one side reads an attribute the other never
+    defined (``AttributeError``). A failed import of repowise's own code is
+    always this. Any other ``AttributeError``, ``NameError`` or ``ImportError``
+    counts only once the server has seen its code change on disk; otherwise
+    it is a bug or a missing dependency and keeps the generic shape.
+
+    *rescan* stats every loaded module file (tens of ms), so it is for worker
+    threads; on the event loop pass False and read the last poll's result.
     """
     name = getattr(exc, "name", None) or ""
-    return isinstance(exc, ImportError) and (name == "repowise" or name.startswith("repowise."))
+    if isinstance(exc, ImportError) and (name == "repowise" or name.startswith("repowise.")):
+        return True
+    if not isinstance(exc, _code_drift.MIXED_CODE_ERRORS):
+        return False
+    return _code_drift.check_now() if rescan else _code_drift.stale_line() is not None
 
 
 def stale_server_notice(exc: BaseException) -> str:
-    """Plain explanation and next step for :func:`is_stale_server_import`."""
-    return (
-        "The MCP server is running older repowise code than this checkout "
-        f"({exc}). Restart the MCP server (or the editor session) and retry."
-    )
+    """Plain explanation and next step for :func:`is_stale_server_error`."""
+    return f"{_code_drift.stale_line() or _code_drift.SERVER_STALE_LINE} ({exc})"
 
 
 def _shape_stale_server(exc: Exception) -> dict[str, Any]:
@@ -198,14 +235,17 @@ def _shape_internal_error(tool: str, exc: Exception) -> dict[str, Any]:
 def _exception_reason(exc: Exception) -> str:
     """The coarse telemetry reason for a shielded exception: a fixed slug."""
     if isinstance(exc, LookupError):
-        return "no_index" if _NOT_INDEXED_MARKER in str(exc) else "not_found"
+        if _NOT_INDEXED_MARKER in str(exc) or str(exc).startswith(_NO_REPOSITORY_ROW_PREFIX):
+            return "no_index"
+        if str(exc).startswith(_UNKNOWN_REPO_PREFIX):
+            return "not_found"
     # Workspace mode raises ValueError("Unknown repo '<alias>'. Available:
     # [...]") from the registry — same expected condition, different type.
     if isinstance(exc, ValueError) and str(exc).startswith("Unknown repo"):
         return "not_found"
     if _is_stale_index_error(exc):
         return "index_behind"
-    if is_stale_server_import(exc):
+    if is_stale_server_error(exc, rescan=False):
         return "server_stale"
     return "internal"
 
@@ -230,36 +270,8 @@ def _shape_exception(tool: str, exc: Exception, *, long_running: bool = True) ->
     from repowise.server.mcp_server._savings.interaction import note_error_reason
 
     reason = _exception_reason(exc)
-    note_error_reason(reason)
+    note_error_reason(reason, source="exception")
     return _SHAPES[reason](tool, exc, long_running)
-
-
-async def _await_import_warmup(tool: str) -> None:
-    """Hold a tool call until the deferred ``import lancedb`` has finished.
-
-    That import runs on a worker thread so the loop keeps answering while it
-    proceeds. But an import on a worker thread holds Python's import locks, and
-    every tool body lazily imports something: when the two overlap they block
-    each other and the *event loop itself* stops making progress. Nothing
-    recovers from that state, because the pending ``asyncio.wait_for`` bounds
-    that would otherwise cap the call need the loop in order to fire. The
-    observed symptom is the first tool call of a session never returning.
-
-    Waiting here, before any handler body runs, keeps the main thread out of
-    the import machinery for the duration, which is what breaks the cycle.
-    """
-    ready = _state._lancedb_ready
-    if ready is None or ready.is_set():
-        return
-    try:
-        await asyncio.wait_for(ready.wait(), timeout=_WARMUP_TIMEOUT_S)
-    except TimeoutError:
-        logger.warning(
-            "mcp tool %s proceeding after waiting %.0fs for the lancedb import; "
-            "vector search may be unavailable for this call",
-            tool,
-            _WARMUP_TIMEOUT_S,
-        )
 
 
 def shield(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -275,11 +287,20 @@ def shield(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        from repowise.server.mcp_server._argument_shapes import rejected_reply
+
+        # Arguments that failed validation never reach the tool body: the
+        # reply says which argument takes what (see _RepowiseMCP.call_tool).
+        rejected = rejected_reply()
+        if rejected is not None:
+            return rejected
         try:
-            await _await_import_warmup(tool)
             return await fn(*args, **kwargs)
         except Exception as exc:
             logger.warning("mcp tool %s shielded exception: %s", tool, exc, exc_info=True)
+            if isinstance(exc, _code_drift.MIXED_CODE_ERRORS):
+                # Off the loop: the shaping below reads the result.
+                await asyncio.to_thread(_code_drift.check_now)
             return _shape_exception(tool, exc)
 
     with contextlib.suppress(ValueError, TypeError):  # pragma: no cover - exotic callables

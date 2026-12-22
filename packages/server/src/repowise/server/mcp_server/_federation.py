@@ -24,7 +24,11 @@ from typing import Any, TypeVar
 
 from repowise.core.persistence.database import get_session
 from repowise.server.mcp_server import _state
-from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+from repowise.server.mcp_server._helpers import (
+    _get_repo,
+    _resolve_repo_context,
+    authorize_context,
+)
 from repowise.server.mcp_server._meta import freshness_from_repo, served_root
 
 _log = logging.getLogger("repowise.mcp")
@@ -73,7 +77,9 @@ async def _open(alias: str | None) -> Any:
     registry = _state._registry
     if registry is None:
         return await _resolve_repo_context(None)
-    return await registry.get(alias)
+    ctx = await registry.get(alias)
+    await authorize_context(ctx)
+    return ctx
 
 
 def _stale_entry(alias: str, repository: Any, root: str | None) -> dict[str, Any] | None:
@@ -82,7 +88,7 @@ def _stale_entry(alias: str, repository: Any, root: str | None) -> dict[str, Any
     Stale means ``_meta`` would warn for a repo-level answer: HEAD moved past the
     indexed commit with real file changes, or the index is very old with no git.
     """
-    fresh = freshness_from_repo(repository, targets=None, root=root)
+    fresh = freshness_from_repo(repository, targets=None, root=root, repo_level=True)
     if "stale_warning" not in fresh:
         return None
     entry: dict[str, Any] = {"repo": alias}

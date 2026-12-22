@@ -10,13 +10,8 @@ from repowise.core.ingestion.parser import ASTParser
 
 from ._helpers import _make_file_info
 
-grammar_pack = pytest.importorskip(
-    "tree_sitter_language_pack", reason="run `uv sync --all-packages`"
-)
-try:
-    grammar_pack.get_language("cobol")
-except Exception as exc:  # pragma: no cover - depends on first-use grammar cache/network
-    pytest.skip(f"COBOL grammar unavailable: {exc}", allow_module_level=True)
+# A fixture, not a module-level skip: every xdist worker collects the same tests.
+pytestmark = pytest.mark.usefixtures("cobol_grammar")
 
 
 MAIN_SOURCE = b"""       IDENTIFICATION DIVISION.
@@ -71,9 +66,7 @@ class TestCobolSymbols:
         assert ("CUSTOMER-NAME", "variable") in symbols
         assert not result.parse_errors
 
-    def test_level_88_condition_names_are_children_of_their_item(
-        self, parser: ASTParser
-    ) -> None:
+    def test_level_88_condition_names_are_children_of_their_item(self, parser: ASTParser) -> None:
         source = b"""       IDENTIFICATION DIVISION.
        PROGRAM-ID. FLAGS.
        DATA DIVISION.
@@ -121,17 +114,13 @@ class TestCobolSymbols:
         ).encode()
         warnings: list[dict] = []
         monkeypatch.setattr(parser_module, "_SYMBOL_COUNT_WARN_THRESHOLD", 5)
-        monkeypatch.setattr(
-            parser_module.log, "warning", lambda event, **kw: warnings.append(kw)
-        )
+        monkeypatch.setattr(parser_module.log, "warning", lambda event, **kw: warnings.append(kw))
         return parser.parse_file(_cobol("bloat.cbl"), source).symbols, warnings
 
     def test_level_88_children_do_not_count_toward_symbol_bloat(
         self, parser: ASTParser, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        conditions = "".join(
-            f"          88 COND-{i:03d} VALUE '{i % 10}'.\n" for i in range(12)
-        )
+        conditions = "".join(f"          88 COND-{i:03d} VALUE '{i % 10}'.\n" for i in range(12))
         symbols, warnings = self._parse_with_bloat_threshold(
             parser, monkeypatch, "       01 WS-CODE PIC X.\n" + conditions
         )
@@ -185,9 +174,7 @@ class TestCobolSymbols:
         assert by_name["NUM-BLANK"].parent_name == "WS-NUM-X"
         assert by_name["ENTRY-SET"].parent_name == "WS-ENTRY"
 
-    def test_condition_after_copy_or_section_start_stays_top_level(
-        self, parser: ASTParser
-    ) -> None:
+    def test_condition_after_copy_or_section_start_stays_top_level(self, parser: ASTParser) -> None:
         source = b"""       IDENTIFICATION DIVISION.
        PROGRAM-ID. EDGES.
        DATA DIVISION.
@@ -259,6 +246,103 @@ class TestCobolSymbols:
         assert calls["CLEANUP"].caller_symbol_id == paragraph.id
 
 
+class TestCobolXmlStatements:
+    def test_xml_generate_with_end_xml_preserves_subsequent_paragraphs(
+        self, parser: ASTParser
+    ) -> None:
+        source = b"""       IDENTIFICATION DIVISION.
+       PROGRAM-ID. XMLGEN.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 XML-DOC PIC X(100).
+       01 SRC-REC PIC X(10).
+       PROCEDURE DIVISION.
+       FIRST-PARA.
+           XML GENERATE XML-DOC FROM SRC-REC
+               COUNT IN WS-COUNT
+               ON EXCEPTION
+                   DISPLAY 'XML ERROR'
+           END-XML.
+           PERFORM CLEANUP.
+       SECOND-PARA.
+           DISPLAY 'SECOND'.
+       CLEANUP.
+           STOP RUN.
+"""
+        result = parser.parse_file(_cobol("xmlgen.cbl"), source)
+        para_names = {s.name for s in result.symbols if s.kind == "function"}
+        assert {"FIRST-PARA", "SECOND-PARA", "CLEANUP"}.issubset(para_names)
+        calls = {call.target_name for call in result.calls}
+        assert "CLEANUP" in calls
+
+    def test_xml_parse_period_terminated_preserves_subsequent_paragraphs(
+        self, parser: ASTParser
+    ) -> None:
+        source = b"""       IDENTIFICATION DIVISION.
+       PROGRAM-ID. XMLPARSE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 XML-DOC PIC X(100).
+       PROCEDURE DIVISION.
+       FIRST-PARA.
+           XML PARSE XML-DOC
+               PROCESSING PROCEDURE HANDLE-XML.
+       SECOND-PARA.
+           DISPLAY 'SECOND'.
+       HANDLE-XML.
+           STOP RUN.
+"""
+        result = parser.parse_file(_cobol("xmlparse.cbl"), source)
+        para_names = {s.name for s in result.symbols if s.kind == "function"}
+        assert {"FIRST-PARA", "SECOND-PARA", "HANDLE-XML"}.issubset(para_names)
+
+    def test_string_literal_containing_xml_keywords_is_not_masked(self, parser: ASTParser) -> None:
+        source = b"""       IDENTIFICATION DIVISION.
+       PROGRAM-ID. XMLFAIL.
+       PROCEDURE DIVISION.
+       FIRST-PARA.
+           DISPLAY 'XML PARSE FAILED'.
+           DISPLAY "XML GENERATE FAILED".
+           PERFORM CLEANUP.
+       SECOND-PARA.
+           DISPLAY 'SECOND'.
+       CLEANUP.
+           STOP RUN.
+"""
+        result = parser.parse_file(_cobol("xmlfail.cbl"), source)
+        para_names = {s.name for s in result.symbols if s.kind == "function"}
+        assert {"FIRST-PARA", "SECOND-PARA", "CLEANUP"}.issubset(para_names)
+        calls = {call.target_name for call in result.calls}
+        assert "CLEANUP" in calls
+
+    def test_xml_generate_with_string_containing_periods_or_end_xml(
+        self, parser: ASTParser
+    ) -> None:
+        source = b"""       IDENTIFICATION DIVISION.
+       PROGRAM-ID. XMLGENSTR.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 XML-DOC PIC X(100).
+       01 SRC-REC PIC X(10).
+       PROCEDURE DIVISION.
+       FIRST-PARA.
+           XML GENERATE XML-DOC FROM SRC-REC
+               ON EXCEPTION
+                   DISPLAY 'XML PARSE ERROR. PLEASE RETRY END-XML'
+           END-XML.
+           PERFORM CLEANUP.
+       SECOND-PARA.
+           DISPLAY 'SECOND'.
+       CLEANUP.
+           STOP RUN.
+"""
+        result = parser.parse_file(_cobol("xmlgenstr.cbl"), source)
+        para_names = {s.name for s in result.symbols if s.kind == "function"}
+        assert {"FIRST-PARA", "SECOND-PARA", "CLEANUP"}.issubset(para_names)
+        calls = {call.target_name for call in result.calls}
+        assert "CLEANUP" in calls
+
+
 class TestCobolCalls:
     def test_static_call_and_perform_resolve(self, parser: ASTParser) -> None:
         main = parser.parse_file(_cobol("main.cbl"), MAIN_SOURCE)
@@ -272,19 +356,47 @@ class TestCobolCalls:
         assert targets["worker.cbl::WORKER"] == "global_unique"
         assert targets["main.cbl::CLEANUP"] == "same_file"
 
-    def test_dynamic_call_target_is_deliberately_silent(self, parser: ASTParser) -> None:
-        source = b"""       IDENTIFICATION DIVISION.
-       PROGRAM-ID. DYNAMIC-CALLER.
+    def test_call_through_constant_or_moved_data_item_resolves(self, parser: ASTParser) -> None:
+        caller_source = b"""       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CALLER.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
-       01 PROGRAM-NAME PIC X(8).
+       01 WS-PGM PIC X(8) VALUE 'SUBPGM'.
+       01 WS-OTHER PIC X(8).
+       01 WS-INPUT PIC X(8).
        PROCEDURE DIVISION.
-       MAIN-PARAGRAPH.
-           CALL PROGRAM-NAME.
+       MAIN-PARA.
+           CALL WS-PGM USING WS-OTHER.
+           MOVE 'SUBPGM' TO WS-OTHER.
+           CALL WS-OTHER.
+           ACCEPT WS-INPUT.
+           CALL WS-INPUT.
            STOP RUN.
 """
-        result = parser.parse_file(_cobol("dynamic.cbl"), source)
-        assert result.calls == []
+        callee_source = b"""       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SUBPGM.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           GOBACK.
+"""
+        caller = parser.parse_file(_cobol("caller.cbl"), caller_source)
+        callee = parser.parse_file(_cobol("subpgm.cbl"), callee_source)
+        parsed = {"caller.cbl": caller, "subpgm.cbl": callee}
+        resolver = CallResolver(parsed, {path: set() for path in parsed})
+
+        resolved = resolver.resolve_file("caller.cbl", caller.calls)
+        targets = [(edge.callee_id, edge.origin) for edge in resolved]
+
+        assert targets == [
+            ("subpgm.cbl::SUBPGM", "global_unique"),
+            ("subpgm.cbl::SUBPGM", "global_unique"),
+        ]
+        dynamic_imports = [
+            (i.raw_statement, i.module_path)
+            for i in caller.imports
+            if i.module_path.startswith("call-dynamic:")
+        ]
+        assert dynamic_imports == [("CALL WS-INPUT", "call-dynamic:WS-INPUT")]
 
 
 class TestCobolCallScope:
@@ -295,7 +407,9 @@ class TestCobolCallScope:
         parsed = {path: parser.parse_file(_cobol(path), source) for path, source in files.items()}
         resolver = CallResolver(parsed, {path: imports.get(path, set()) for path in parsed})
         caller = next(iter(files))
-        return {(e.callee_id, e.origin) for e in resolver.resolve_file(caller, parsed[caller].calls)}
+        return {
+            (e.callee_id, e.origin) for e in resolver.resolve_file(caller, parsed[caller].calls)
+        }
 
     def test_a_perform_never_binds_to_another_programs_paragraph(self, parser: ASTParser) -> None:
         caller = b"""       IDENTIFICATION DIVISION.
@@ -412,7 +526,7 @@ class TestCobolFreeFormat:
             b"    PERFORM SHOW-PARA\n"
             b"    STOP RUN.\n"
             b"SHOW-PARA.\n"
-            b"    DISPLAY \"HI\". *> greet\n"
+            b'    DISPLAY "HI". *> greet\n'
         )
         parsed = parser.parse_file(_cobol("HELLO.cbl"), source)
         assert parsed.parse_errors == []
@@ -423,4 +537,3 @@ class TestCobolFreeFormat:
             "SHOW-PARA": "function",
         }
         assert [c.target_name for c in parsed.calls] == ["SHOW-PARA"]
-

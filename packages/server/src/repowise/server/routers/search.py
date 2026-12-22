@@ -7,6 +7,7 @@ and vector store so a single query covers the whole workspace. Pass
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -62,14 +63,26 @@ async def search(
     Behavior matrix:
       - Single-repo mode: uses the primary FTS / vector store as before.
       - Workspace mode + ``repo_id``: scopes to that repo's FTS / vector
-        store; falls back to the primary if the repo isn't loaded yet.
+        store; a repo with no vector store is searched by full text.
       - Workspace mode without ``repo_id``: fans out across every loaded
         repo's index and merges results by score.
     """
     if search_type == "fulltext" or not store_has_semantic_vectors(vector_store):
         results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
     else:
-        results = await _semantic(request, query, limit, repo_id=repo_id, primary_vs=vector_store)
+        from repowise.core.persistence.vector_store.numpy_store import (
+            VectorStoreUnreadableError,
+        )
+
+        try:
+            results = await _semantic(
+                request, query, limit, repo_id=repo_id, primary_vs=vector_store
+            )
+        except VectorStoreUnreadableError as exc:
+            # A store that cannot be read (or an old one that cannot be
+            # converted) leaves full-text search working, as in the MCP server.
+            logging.getLogger(__name__).warning("semantic_search_store_unreadable: %s", exc)
+            results = None
         if results is None:
             results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
 
@@ -135,12 +148,13 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
         if repo_id.startswith("ws:"):
             return []
         vs = await resolve_repo_vector_store(request.app.state, repo_id)
-        target = primary_vs if vs is None else vs
         # None, not [], so the caller can serve this repo lexically. An empty
-        # list here would be indistinguishable from "nothing matched".
-        if not store_has_semantic_vectors(target):
+        # list here would be indistinguishable from "nothing matched". A repo
+        # with no store of its own is never answered from the primary's: those
+        # pages belong to another repo.
+        if vs is None or not store_has_semantic_vectors(vs):
             return None
-        return await target.search(query, limit=limit)
+        return await vs.search(query, limit=limit)
 
     if ws_config is None:
         # Single-repo mode. Startup resolves the primary store from the same
@@ -148,7 +162,7 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
         return await primary_vs.search(query, limit=limit)
 
     # Fan-out: iterate over every workspace repo and try to load its
-    # persisted LanceDB store. Repos without one fall back to FTS so the
+    # persisted vector store. Repos without one fall back to FTS so the
     # user still gets some signal.
     ws_root = getattr(request.app.state, "workspace_root", None)
     if ws_root is None:
@@ -195,7 +209,7 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
                 per_repo = []
         # Fall back to FTS when no vector data is available — better
         # than silently returning nothing on workspaces that haven't
-        # built LanceDB indexes yet.
+        # built vector stores yet.
         if not per_repo and rid in workspace_fts:
             fts_inst = workspace_fts[rid]
             try:

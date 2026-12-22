@@ -55,12 +55,14 @@ from itertools import combinations
 from typing import Any
 
 from repowise.core.analysis.execution_graph import is_reliable_call_edge
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from ....code_origin import is_migration_path, is_vendored_or_generated_path
 from ....ingestion.lang_helpers.anonymous_classes import is_anonymous_scope
 from ....ingestion.symbol_identity import outer_scope
 from ....test_paths import is_test_related_path
 from ...dead_code.file_reachability import BARREL_FILENAMES
+from ..complexity.languages import get_language_map
 from ..effort import effort_bucket
 from .models import RefactoringContext, RefactoringSuggestion
 from .registry import RefactoringDetector, register
@@ -128,7 +130,12 @@ def _is_generated_path(path: str) -> bool:
 
 
 def _is_skippable_path(path: str, language: str | None = None) -> bool:
-    return is_test_related_path(path, language) or _is_generated_path(path)
+    lmap = get_language_map(language) if language else None
+    return (
+        (lmap is not None and lmap.file_is_one_program)
+        or is_test_related_path(path, language)
+        or _is_generated_path(path)
+    )
 
 
 def may_split(path: str, language: str | None, line_count: int, top_level_symbols: int) -> bool:
@@ -717,9 +724,9 @@ class SplitFileDetector(RefactoringDetector):
             if not parent:
                 return cur
             if is_anonymous_scope(data.get("language"), parent):
-                while parent and f"{file_path}::{parent}" not in defined:
+                while parent and make_symbol_id(file_path, parent) not in defined:
                     parent = outer_scope(parent)
-            pid = f"{file_path}::{parent}"
+            pid = make_symbol_id(file_path, parent)
             if pid not in defined or pid == cur:
                 return cur
             cur = pid

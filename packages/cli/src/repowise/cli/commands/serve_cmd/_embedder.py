@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import click
@@ -30,6 +31,14 @@ def _setup_embedder() -> None:
       3. Prompt the user interactively → save choice for next time.
     """
     if os.environ.get("REPOWISE_EMBEDDER") or _restore_saved_embedder():
+        return
+    if not sys.stdin.isatty():
+        # Nobody can answer: an agent or a script started serve. A prompt here
+        # reads EOF and aborts the whole server.
+        console.print(
+            "[dim]No embedder set, so chat and search are off. "
+            "Set REPOWISE_EMBEDDER or run serve in a terminal to choose one.[/dim]\n"
+        )
         return
 
     choice = _prompt_embedder_choice()
@@ -165,3 +174,29 @@ def _load_local_provider_config() -> None:
     embedding_model = cfg.get("embedding_model")
     if embedding_model and not os.environ.get("REPOWISE_EMBEDDING_MODEL"):
         os.environ["REPOWISE_EMBEDDING_MODEL"] = str(embedding_model)
+
+    # 4) The embedder's endpoint from config.yaml, so query vectors come from
+    # where the index was written.
+    _seed_embedder_base_url(cwd)
+
+
+def _seed_embedder_base_url(repo: Path) -> None:
+    """Set the embedder's ``*_BASE_URL`` from the repo's ``<name>.base_url``.
+
+    Read through :func:`embedder_kwargs`, so the same key guard applies as on
+    the CLI and MCP paths. A refused URL is said once and not seeded.
+    """
+    from repowise.core.providers.embedding.resolve import embedder_kwargs
+    from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+    name = (os.environ.get("REPOWISE_EMBEDDER") or "").strip().lower()
+    spec = PROVIDER_SPECS.get(name)
+    if spec is None or not spec.base_url_envs:
+        return
+    try:
+        url = embedder_kwargs(name, repo).get("base_url")
+    except ValueError as exc:
+        click.echo(f"Embedder endpoint not used: {exc}", err=True)
+        return
+    if url:
+        os.environ[spec.base_url_envs[0]] = url

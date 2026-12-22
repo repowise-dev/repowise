@@ -222,6 +222,19 @@ class GeneratedResponse:
         return self.input_tokens + self.output_tokens
 
 
+#: Window a local model is run with when nothing names one. On qwen3.5:4b a
+#: 16k window held 3.5 GB against 4.1 GB at 32k and 5.0 GB at 64k, and a page
+#: prompt cut to fit it still read as a whole page; on a CPU, prompt
+#: evaluation time grows with every token kept.
+LOCAL_CONTEXT_WINDOW = 16_384
+
+#: The key sent to a local OpenAI-compatible server (LM Studio, vLLM, Ollama)
+#: when none is set. They ignore it; the SDK refuses an empty one. Kept here,
+#: not in the OpenAI provider, so code that only needs the constant does not
+#: import the openai SDK.
+LOCAL_SERVER_API_KEY = "not-needed"
+
+
 class BaseProvider(ABC):
     """Abstract base class that all LLM providers must implement.
 
@@ -248,6 +261,10 @@ class BaseProvider(ABC):
     # timeout every MCP client imposes, so the extra headroom costs nothing but
     # a longer wait on calls that were going to fail regardless.
     interactive_timeout_s: float = 60.0
+
+    # True where ``auto`` already thinks least and ``low`` turns thinking on
+    # (Ollama): :func:`light_reasoning` then keeps ``auto``.
+    auto_reasoning_is_lightest: bool = False
 
     def __new__(cls, *args: Any, **kwargs: Any) -> BaseProvider:
         # Every provider is known to ``close_provider_clients``, so one that
@@ -332,6 +349,15 @@ class BaseProvider(ABC):
         """
 
         return ("auto",)
+
+    def context_window(self) -> int | None:
+        """Tokens (prompt plus answer) this model runs with; None means no practical limit.
+
+        Hosted models take far more than any page prompt, so the default is
+        None and page material keeps its full budgets. A local model reports
+        its window, and page material shrinks to fit it.
+        """
+        return None
 
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
         """Return model options available for interactive provider setup."""
@@ -584,6 +610,20 @@ def provider_retry_wait(retry_state: Any) -> float:
             wait = min(2.0**attempt + random.uniform(0, 1), _RATE_LIMIT_MAX_WAIT)
         return wait * _WAIT_SCALE
     return (min(2.0 ** (attempt - 1), 4.0) * random.uniform(0.5, 1.0) + 0.5) * _WAIT_SCALE
+
+
+def light_reasoning(provider: Any) -> ReasoningMode:
+    """``low`` where the provider and model offer it, else ``auto``: for short
+    prose calls that need no thinking. ``auto`` is accepted by every provider
+    (:func:`ensure_reasoning_supported`), so the call never fails on the mode.
+    A provider whose ``auto`` already thinks least keeps it."""
+    if getattr(provider, "auto_reasoning_is_lightest", False):
+        return "auto"
+    try:
+        modes = provider.supported_reasoning_modes()
+    except Exception:  # a probe that cannot answer (a CLI not installed) keeps the default
+        return "auto"
+    return "low" if "low" in modes else "auto"
 
 
 def ensure_reasoning_supported(

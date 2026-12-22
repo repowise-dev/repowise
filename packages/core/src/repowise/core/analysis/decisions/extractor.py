@@ -34,11 +34,21 @@ from repowise.core.analysis.decisions.policy import (
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
 from repowise.core.forges import detect_forge, get_forge
 
-from .adr import _ADR_STATUS_MAP, bullets, find_adr_files, read_front_matter, split_headings
+from .adr import (
+    _ADR_STATUS_MAP,
+    adr_sections,
+    bullets,
+    find_adr_files,
+    is_decision_prose,
+    is_numbered_adr,
+    read_front_matter,
+)
+from .adr_files import AdrFileBinder
 from .commit_mining import (
     _BATCH_MAX_TOKENS,
     _MAX_PR_BODIES,
     _attribute_to_commit,
+    drop_subject_restatements,
     git_commit_block,
     pr_candidates,
     pr_commit_block,
@@ -144,6 +154,15 @@ _MAX_SIGNAL_COMMITS = 20
 _MARKERS_PER_CALL = 5
 
 
+# "ADR-0007: " or "ADR 0004：" before an ADR's title.
+_ADR_TITLE_PREFIX_RE = re.compile(r"^ADR[-\s]*\d+[:：\s-]*", re.IGNORECASE)
+# A status's first word ends at whitespace or CJK punctuation; decoration
+# around it goes: "**Accepted**, 2026" -> "accepted", "已采用。" -> "已采用".
+# "Accepted/Rejected" stays one word and maps to nothing.
+_STATUS_SPLIT_RE = re.compile(r"[\s，。、；（(]+")
+_STATUS_EDGE_RE = re.compile(r"^[\W_]+|[\W_]+$")
+
+
 def _adr_title(front_matter_title: str, body: str) -> str:
     """The ADR's title: front matter, else its first H1, less any ``ADR-0007:`` prefix."""
     title = front_matter_title
@@ -151,7 +170,7 @@ def _adr_title(front_matter_title: str, body: str) -> str:
         m = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
         if m:
             title = m.group(1).strip()
-    return re.sub(r"^ADR[-\s]*\d+[:\s-]*", "", title, flags=re.IGNORECASE).strip() or title
+    return _ADR_TITLE_PREFIX_RE.sub("", title).strip() or title
 
 
 def _first_section(sections: dict[str, str], *headings: str) -> str:
@@ -168,8 +187,8 @@ def _adr_status(declared: str) -> str:
     An undeclared status stays ``proposed``: a committed ADR is the one
     artifact allowed to accept its own decision, so a draft must not.
     """
-    status_key = declared.strip().lower().split()[0] if declared.strip() else ""
-    return _ADR_STATUS_MAP.get(status_key, "proposed")
+    words = (_STATUS_EDGE_RE.sub("", w) for w in _STATUS_SPLIT_RE.split(declared.lower()))
+    return _ADR_STATUS_MAP.get(next((w for w in words if w), ""), "proposed")
 
 
 _TAG_KEYWORDS = {
@@ -220,9 +239,9 @@ def _pagerank(g: Any) -> dict[str, float]:
     if not 0 < node_count <= _PAGERANK_NODE_CEILING:
         return {}
     try:
-        import networkx as nx
+        from repowise.core.ingestion.graph._pagerank import pagerank
 
-        return nx.pagerank(g, max_iter=50, tol=1e-4)
+        return pagerank(g, max_iter=50, tol=1e-4)
     except Exception:
         return {}
 
@@ -250,6 +269,7 @@ class DecisionExtractor:
         parsed_files: list[Any] | None = None,
         source_map: dict[str, bytes] | None = None,
         policy: DecisionPolicy | None = None,
+        existing_pr_shas: set[str] | Sequence[str] | None = None,
     ) -> None:
         self._repo_path = Path(repo_path)
         self._provider = provider
@@ -261,6 +281,8 @@ class DecisionExtractor:
         # Ingestion's {rel_path: bytes} for the indexed set. When given, the
         # marker scan reads it instead of walking and re-reading the tree.
         self._source_map = source_map
+        self._existing_pr_shas = set(existing_pr_shas) if existing_pr_shas is not None else None
+        self._adr_binder: AdrFileBinder | None = None
 
     def _llm(self, source: str) -> Any | None:
         """The provider *source* may use, or None when its model stage is off.
@@ -435,7 +457,7 @@ class DecisionExtractor:
             response = await provider.generate(
                 _SYSTEM_PROMPT, prompt, max_tokens=_BATCH_MAX_TOKENS, temperature=0.2
             )
-            extracted = parse_decisions_reply(response)
+            extracted = drop_subject_restatements(parse_decisions_reply(response), batch, "message")
 
             # Enrich with commit metadata
             for d in extracted:
@@ -465,7 +487,9 @@ class DecisionExtractor:
     # Source 3: ADR auto-discovery (deterministic-first)
     # ------------------------------------------------------------------
 
-    async def discover_adrs(self) -> list[ExtractedDecision]:
+    async def discover_adrs(
+        self, restrict_to_files: Collection[str] | None = None
+    ) -> list[ExtractedDecision]:
         """Discover and parse Architecture Decision Records.
 
         Deterministic-first: ADRs follow the Nygard/MADR templates (optional
@@ -473,8 +497,9 @@ class DecisionExtractor:
         headings), so structured files are parsed without the LLM. Files that
         carry an ADR name but no recognizable structure fall back to the LLM
         prose miner when a provider is available. Highest source rank.
+        *restrict_to_files* keeps only the ADRs among those repo-relative paths.
         """
-        adr_paths = find_adr_files(self._repo_path)
+        adr_paths = find_adr_files(self._repo_path, restrict_to_files=restrict_to_files)
         if not adr_paths:
             return []
         provider = self._llm("adr")
@@ -487,10 +512,31 @@ class DecisionExtractor:
             rel, content = loaded
             parsed = self._parse_adr(content, rel)
             if parsed is not None:
+                # Only a parsed decision is the ADR's own words to bind from.
+                self._bind_adr_files(parsed)
                 decisions.append(parsed)
             elif provider:
                 decisions.extend(await self._mine_unstructured_adr(provider, rel, content))
 
+        return decisions
+
+    def _bind_adr_files(self, decision: ExtractedDecision) -> None:
+        """Scope an ADR record to the code files its decision text names.
+
+        Leaves the text-inferred modules alone when nothing binds.
+        """
+        if self._adr_binder is None:
+            self._adr_binder = AdrFileBinder(self._repo_path, self._parsed_files, self._source_map)
+        files = self._adr_binder.files_for(decision.decision, decision.evidence_file or "")
+        if files:
+            decision.affected_files = files
+            decision.affected_modules = self._infer_modules(files)
+
+    async def rescan_adrs(self, changed_files: Collection[str]) -> list[ExtractedDecision]:
+        """The ADRs among *changed_files*, re-read and gated as ``extract_all`` gates them."""
+        decisions, _rejected = self._apply_substring_gate(
+            await self.discover_adrs(restrict_to_files=changed_files)
+        )
         return decisions
 
     def _read_adr(self, path: Path) -> tuple[str, str] | None:
@@ -532,17 +578,22 @@ class DecisionExtractor:
         ``exact``.
         """
         status, title, body = read_front_matter(content)
-        sections = split_headings(body)
+        sections, lead = adr_sections(body)
         title = _adr_title(title, body)
+        status = status or sections.get("status", "")
 
         context = _first_section(sections, "context", "context and problem statement")
         decision_txt = _first_section(sections, "decision", "decision outcome")
         rationale = _first_section(sections, "rationale", "decision drivers")
 
-        # Require a Decision or Context section; anything less goes to the LLM
-        # fallback.
+        # No Decision or Context section: an ADR that states its decision as
+        # prose under the title. Only a file that declares a status, or an
+        # ADR-numbered one, counts, and only when the prose is not a list of
+        # links; anything less goes to the LLM fallback.
         if not (decision_txt or context):
-            return None
+            if not ((status or is_numbered_adr(rel_path)) and is_decision_prose(lead)):
+                return None
+            decision_txt = lead
 
         return ExtractedDecision(
             title=_truncate_title(title or rel_path, 200),
@@ -551,7 +602,7 @@ class DecisionExtractor:
             rationale=rationale.strip(),
             consequences=bullets(sections.get("consequences", "")),
             source="adr",
-            status=_adr_status(status or sections.get("status", "")),
+            status=_adr_status(status),
             confidence=0.90,
             evidence_file=rel_path,
             source_quote=(decision_txt or context).strip()[:500],
@@ -572,6 +623,15 @@ class DecisionExtractor:
         ranked, files_by_sha = self._pr_body_candidates()
         if not ranked:
             return []
+        if self._existing_pr_shas is None:
+            from repowise.core.persistence import load_mined_pr_shas
+
+            # Every production entry point uses this miner. Resolve persisted
+            # provenance here instead of relying on an optional caller argument.
+            self._existing_pr_shas = await load_mined_pr_shas(self._repo_path)
+            ranked, files_by_sha = self._pr_body_candidates()
+            if not ranked:
+                return []
         forge = get_forge(detect_forge(self._repo_path))
 
         async def _process_batch(batch: list[dict]) -> list[ExtractedDecision]:
@@ -588,7 +648,7 @@ class DecisionExtractor:
             response = await provider.generate(
                 _SYSTEM_PROMPT, prompt, max_tokens=_BATCH_MAX_TOKENS, temperature=0.2
             )
-            extracted = parse_decisions_reply(response)
+            extracted = drop_subject_restatements(parse_decisions_reply(response), batch, "subject")
             for d in extracted:
                 _attribute_to_commit(d, batch, "subject", files_by_sha, source_by_sha)
                 d.source = "pr"
@@ -604,7 +664,14 @@ class DecisionExtractor:
         if not self._git_meta_map:
             return [], {}
         candidates, files_by_sha = pr_candidates(self._git_meta_map)
-        return list(candidates.values())[:_MAX_PR_BODIES], files_by_sha
+        ordered = sorted(
+            candidates.values(),
+            key=lambda c: c.get("date", ""),
+            reverse=True,
+        )
+        if self._existing_pr_shas:
+            ordered = [c for c in ordered if c.get("sha") not in self._existing_pr_shas]
+        return ordered[:_MAX_PR_BODIES], files_by_sha
 
     # ------------------------------------------------------------------
     # Source 5: Comment archaeology (centrality-bounded)
@@ -632,7 +699,7 @@ class DecisionExtractor:
             prompt = COMMENT_ARCHAEOLOGY_PROMPT.format(comments_block=comments_block)
             # Not caught: _run_batches counts a failed batch.
             response = await provider.generate(
-                _SYSTEM_PROMPT, prompt, max_tokens=2500, temperature=0.2
+                _SYSTEM_PROMPT, prompt, max_tokens=_BATCH_MAX_TOKENS, temperature=0.2
             )
             extracted = parse_decisions_reply(response)
             for d in extracted:
@@ -660,10 +727,11 @@ class DecisionExtractor:
         return snippets
 
     def planned_model_calls(self, sources: Collection[str]) -> int:
-        """Model calls the named model-only sources would make; calls none.
+        """Upper bound on named model-only calls; makes no model or store calls.
 
-        Reads the same candidates the miners send, so the estimate and the run
-        cannot drift apart.
+        PR candidates narrow further on the first async mining call when no
+        existing-PR set was supplied: that call loads the store's provenance.
+        Once loaded, planning uses the same narrowed candidate set.
         """
         planned = {
             "git_archaeology": lambda: (len(self._git_archaeology_candidates()[0]), _GIT_BATCH),
@@ -700,7 +768,10 @@ class DecisionExtractor:
         """
         if self._graph is None:
             return []
-        scores = _centrality_scores(self._graph)
+        from repowise.core.ingestion.graph._metrics import without_non_code_edges
+
+        # A README linking to every file, or a co-change partner, is not a dependency vote.
+        scores = _centrality_scores(without_non_code_edges(self._graph))
         ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
         out: list[str] = []
         for node, _score in ranked:
@@ -876,9 +947,9 @@ class DecisionExtractor:
     def _rel_path(self, path: Path) -> str:
         """*path* relative to the repo root, or as given when it lies outside it."""
         try:
-            return str(path.relative_to(self._repo_path))
+            return path.relative_to(self._repo_path).as_posix()
         except ValueError:
-            return str(path)
+            return path.as_posix()
 
     def _read_source_text(self, rel_path: str) -> str | None:
         """Decode one file's text, preferring ingestion's in-memory bytes.
@@ -902,12 +973,26 @@ class DecisionExtractor:
         """Get 1-hop graph neighbors for a file."""
         if self._graph is None:
             return []
+        from repowise.core.ingestion.graph._metrics import without_non_code_edges
+
+        # A doc naming the file, or a file that changes with it, is not one the decision affects.
+        graph = without_non_code_edges(self._graph)
+
+        # Symbols and ``external:`` packages have no git metadata, so counting
+        # them as affected files marks every inline-marker record stale from
+        # the first index. Keep real file nodes only, like ``file_subgraph``.
+        def _is_file_node(node: str) -> bool:
+            try:
+                return graph.nodes[node].get("node_type") == "file"
+            except KeyError:
+                return False
+
         neighbors: set[str] = set()
-        if file_path in self._graph:
-            neighbors.update(self._graph.successors(file_path))
-            neighbors.update(self._graph.predecessors(file_path))
+        if file_path in graph:
+            neighbors.update(n for n in graph.successors(file_path) if _is_file_node(n))
+            neighbors.update(n for n in graph.predecessors(file_path) if _is_file_node(n))
         neighbors.discard(file_path)
-        return list(neighbors)[:20]  # Cap at 20
+        return sorted(neighbors)[:20]  # Cap at 20
 
     def _infer_modules(self, file_paths: list[str]) -> list[str]:
         """Infer the module paths a record governs from the files it names."""

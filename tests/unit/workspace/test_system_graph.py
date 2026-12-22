@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.core.workspace.contracts import Contract, ContractLink
+from repowise.core.workspace.config import ConformanceRule, ContractConfig, WorkspaceConfig
+from repowise.core.workspace.conformance import check_conformance
+from repowise.core.workspace.contracts import Contract, ContractLink, _build_manual_links
 from repowise.core.workspace.cross_repo import (
     CrossRepoCoChange,
     CrossRepoOverlay,
@@ -192,6 +194,83 @@ def test_parallel_links_aggregate_into_one_weighted_edge():
 # ---------------------------------------------------------------------------
 # Package + co-change edges
 # ---------------------------------------------------------------------------
+
+
+def test_manual_package_link_is_a_conformance_dependency():
+    config = WorkspaceConfig.from_dict({"contracts": {"manual_links": [{
+        "from_repo": "server",
+        "to_repo": "shared",
+        "contract_type": "package",
+        "contract_id": "package::shared",
+    }]}})
+    graph = build_system_graph(
+        [], _build_manual_links(config.contracts.manual_links), CrossRepoOverlay(), {}
+    )
+    [edge] = graph.edges
+    assert (edge.source, edge.target, edge.kind) == ("server", "shared", "package")
+    assert (edge.structural, edge.match_type, edge.family, edge.strategy) == (
+        True, "manual", "build", "manual"
+    )
+    [violation] = check_conformance(graph, [ConformanceRule(source="server", target="shared")])
+    assert (violation.source, violation.target, violation.edge_kind) == (
+        "server", "shared", "package"
+    )
+
+
+def test_manual_socket_link_keeps_its_edge_kind():
+    config = ContractConfig.from_dict({"manual_links": [{
+        "from_repo": "client",
+        "to_repo": "server",
+        "contract_type": "socket",
+        "contract_id": "socket::/game",
+    }]})
+    graph = build_system_graph([], _build_manual_links(config.manual_links), CrossRepoOverlay(), {})
+    [edge] = graph.edges
+    assert (edge.source, edge.target, edge.kind, edge.match_type) == (
+        "client", "server", "socket", "manual"
+    )
+
+
+def test_manual_provider_link_reverses_direction():
+    config = ContractConfig.from_dict({"manual_links": [{
+        "from_repo": "shared",
+        "to_repo": "server",
+        "contract_type": "package",
+        "contract_id": "package::shared",
+        "from_role": "provider",
+    }]})
+    graph = build_system_graph([], _build_manual_links(config.manual_links), CrossRepoOverlay(), {})
+    [edge] = graph.edges
+    assert (edge.source, edge.target, edge.kind) == ("server", "shared", "package")
+
+
+def test_manual_code_link_maps_to_package():
+    config = ContractConfig.from_dict({"manual_links": [{
+        "from_repo": "server",
+        "to_repo": "shared",
+        "contract_type": "code",
+        "contract_id": "code::shared::Thing",
+    }]})
+    graph = build_system_graph([], _build_manual_links(config.manual_links), CrossRepoOverlay(), {})
+    [edge] = graph.edges
+    assert (edge.source, edge.target, edge.kind) == ("server", "shared", "package")
+
+
+def test_manual_and_manifest_package_evidence_aggregate():
+    config = ContractConfig.from_dict({"manual_links": [{
+        "from_repo": "server",
+        "to_repo": "shared",
+        "contract_type": "package",
+        "contract_id": "package::shared",
+    }]})
+    overlay = CrossRepoOverlay(package_deps=[CrossRepoPackageDep(
+        source_repo="server", target_repo="shared", source_manifest="package.json",
+        kind="npm_local_path",
+    )])
+    graph = build_system_graph([], _build_manual_links(config.manual_links), overlay, {})
+    [edge] = graph.edges
+    assert (edge.weight, edge.match_type, edge.strategy) == (2, "exact", "manual")
+    assert set(edge.contract_refs) == {"package::shared", "npm_local_path:package.json"}
 
 
 def test_package_dep_edge_points_dependent_to_dependency():

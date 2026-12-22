@@ -76,6 +76,8 @@ class LanguageSpec:
     test_stem_prefixes: tuple[str, ...] = ()  # ("test_",)
     test_stem_suffixes: tuple[str, ...] = ()  # ("_test", "_spec")
     test_infixes: tuple[str, ...] = ()  # (".test.", ".spec.")
+    # Extensions only tests use, so the filename alone marks one (Perl's ``.t``).
+    test_extensions: frozenset[str] = frozenset()
     test_fixture_stems: tuple[str, ...] = ()  # ("conftest",)
 
     # Case-sensitive camel-boundary test suffixes, applied ONLY to this
@@ -117,9 +119,6 @@ class LanguageSpec:
     # Case-sensitive directory-segment suffixes that mark a test project
     # directory (.NET sibling test projects: "Foo.Tests/").
     test_dir_suffixes: tuple[str, ...] = ()
-
-    # Stems that anchor the tour's closing test-suite stop (conftest-likes).
-    suite_anchor_stems: tuple[str, ...] = ()
 
     # Declaration-descriptor filenames this language reserves
     # (module-info.java, package-info.java): real source files, but they

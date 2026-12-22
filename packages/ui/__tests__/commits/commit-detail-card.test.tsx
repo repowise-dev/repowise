@@ -93,7 +93,19 @@ describe("commit detail card", () => {
     render(<CommitDetailCard commit={commit} fixPercentile={89.4} />);
 
     expect(screen.getByText(/heavy fix record/)).toBeInTheDocument();
-    expect(screen.getByText(/89th percentile/)).toBeInTheDocument();
+    expect(screen.queryByText(/89th percentile/)).toBeNull();
+  });
+
+  it("says a commit with too little history before it is not ranked", () => {
+    render(
+      <CommitDetailCard
+        commit={{ ...commit, risk_percentile: null, review_priority: null }}
+        fixPercentile={89.4}
+      />,
+    );
+
+    expect(screen.getByText(/too few commits before it/)).toBeInTheDocument();
+    expect(screen.queryByText(/heavy fix record/)).toBeNull();
   });
 
   it("stays silent about the disagreement when the two rankings agree", () => {
@@ -230,6 +242,8 @@ describe("commit detail card", () => {
   });
 });
 
-function section(title: string): HTMLDetailsElement | null {
-  return screen.getByText(title).closest("details");
+/** A folded section's state, read off its heading's disclosure button. */
+function section(title: string): { open: boolean } | null {
+  const toggle = screen.getByText(title).closest("button");
+  return toggle ? { open: toggle.getAttribute("aria-expanded") === "true" } : null;
 }

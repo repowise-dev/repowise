@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import type { SWRResponse } from "swr";
 import type { KnowledgeMatrix, OwnersSummary } from "@repowise-dev/types/owners";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
-import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
+import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { OwnershipLede } from "@repowise-dev/ui/owners/ownership-lede";
 import { knowledgeCoverage } from "@repowise-dev/ui/owners/knowledge-coverage";
 import type { OffboardingScenario } from "@repowise-dev/ui/owners/offboarding-view";
@@ -55,7 +55,17 @@ export function ContributorsPanel({ tab, repoId, summary, scenario, onScenarioCh
   const loadError = (onRetry: () => void, message: string) => (
     <ApiError title={t("loadFailedTitle")} message={message} retryLabel={tCommon("retry")} onRetry={onRetry} />
   );
-  const ready = (render: (m: KnowledgeMatrix, s: OwnersSummary) => ReactNode, fallback = <TabFallback />) => {
+  // The matrix walks the whole history, so on a large repository the wait is
+  // long enough to say what it is for.
+  const waiting = (shape: ReactNode) => (
+    <SkeletonRegion className="space-y-2" label={t("loading")} showLabel>
+      {shape}
+    </SkeletonRegion>
+  );
+  const ready = (
+    render: (m: KnowledgeMatrix, s: OwnersSummary) => ReactNode,
+    fallback = waiting(<TabFallback />),
+  ) => {
     if (summary.error) return loadError(() => void summary.mutate(), t("loadFailed"));
     if (matrix.error) return loadError(() => void matrix.mutate(), t("matrixLoadFailed"));
     return matrix.data && s ? render(matrix.data, s) : fallback;
@@ -83,7 +93,7 @@ export function ContributorsPanel({ tab, repoId, summary, scenario, onScenarioCh
                 labels={labels}
               />
             ),
-          <Skeleton className="h-40 w-full rounded-lg" />,
+          waiting(<Skeleton className="h-40 w-full rounded-lg" />),
         )}
         <AllContributors repoId={repoId} automationCount={s?.automation_identities ?? 0} />
       </>

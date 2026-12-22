@@ -121,6 +121,7 @@ function buildComponents(
   LinkComponent: WikiLinkComponent,
   pathIndex: PathIndex,
   buildPathHref: ((pageId: string) => string) | undefined,
+  mermaidSecurity: "strict" | "loose" = "loose",
 ): Components {
   const Link = LinkComponent;
   return {
@@ -177,7 +178,7 @@ function buildComponents(
       const trimmed = code.replace(/\n$/, "");
 
       if (lang === "mermaid") {
-        return <MermaidDiagram chart={trimmed} securityLevel="loose" />;
+        return <MermaidDiagram chart={trimmed} securityLevel={mermaidSecurity} />;
       }
 
       return <ClientCodeBlock code={trimmed} language={lang} />;
@@ -293,6 +294,12 @@ function extractText(node: unknown): string {
 }
 
 interface WikiMarkdownProps {
+  /**
+   * The repository's own Markdown, not a generated page: diagrams render in
+   * Mermaid's strict mode, images show their alt text (`/file-content` serves
+   * text only) and fences without a language stay preformatted.
+   */
+  repositoryFile?: boolean;
   content: string;
   /**
    * Resolved forward links for this page (``page.metadata.wiki_links``).
@@ -313,6 +320,7 @@ interface WikiMarkdownProps {
 }
 
 export function WikiMarkdown({
+  repositoryFile = false,
   content,
   wikiLinks,
   buildHref,
@@ -337,8 +345,51 @@ export function WikiMarkdown({
     const buildPathHref = buildHref
       ? (pageId: string) => buildHref(pageId, "file")
       : undefined;
-    return buildComponents(resolveLink, LinkComponent, pathIndex, buildPathHref);
-  }, [wikiLinks, buildHref, LinkComponent, pathIndex]);
+    const renderers = buildComponents(
+      resolveLink,
+      LinkComponent,
+      pathIndex,
+      buildPathHref,
+      repositoryFile ? "strict" : "loose",
+    );
+    if (repositoryFile) {
+      // A fence with a language renders as a highlighted block through `code`.
+      // One without (ASCII diagrams, shell output) would otherwise lose its
+      // line breaks to the inline-code style.
+      renderers.pre = ({ node, children }) => {
+        const first = node?.children[0];
+        const classes = first?.type === "element" ? first.properties.className : undefined;
+        // Same test as `code`, so a fence `code` treats as inline (```{r})
+        // still gets a pre.
+        const hasLanguage =
+          Array.isArray(classes) && classes.some((c) => /^language-\w/.test(String(c)));
+        return hasLanguage ? (
+          <>{children}</>
+        ) : (
+          <pre className="my-4 overflow-x-auto rounded-lg bg-[var(--color-bg-inset)] p-4 text-sm [&>code]:text-[var(--color-text-primary)]">
+            {children}
+          </pre>
+        );
+      };
+      renderers.img = ({ alt }) => <>{alt}</>;
+      // A relative link or #anchor points into this repository, whose file
+      // pages mirror its paths, so it opens in place. Only external links
+      // get a new tab.
+      const External = renderers.a ?? "a";
+      renderers.a = ({ href, children }) =>
+        href && !/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) ? (
+          <a
+            href={href}
+            className="text-[var(--color-accent-primary)] underline underline-offset-2 hover:opacity-80 transition-opacity"
+          >
+            {children}
+          </a>
+        ) : (
+          <External href={href}>{children}</External>
+        );
+    }
+    return renderers;
+  }, [wikiLinks, buildHref, LinkComponent, pathIndex, repositoryFile]);
 
   // Parsing + reconciling a large markdown document is the dominant cost when a
   // page opens. Memoize the rendered tree on (content, components) so unrelated

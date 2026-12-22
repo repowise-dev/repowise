@@ -16,6 +16,7 @@ becomes an endpoint, a queue or a table.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Protocol
 
 from repowise.core.workspace.origins import ContractOrigin, origin_confidence
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 
     from .base import SourceFile
     from .calls import CallShape
+
+_log = logging.getLogger(__name__)
 
 
 class ContractDialect(Protocol):
@@ -68,7 +71,12 @@ def rows_gate(rows: Iterable[CallShape]) -> tuple[str, ...]:
 
 def runs_on(dialect: ContractDialect, ctx: ScanContext) -> bool:
     """Whether *dialect* reads *ctx*'s file: its extension, then its gate."""
-    return ctx.suffix in dialect.extensions and ctx.has_any(dialect.requires)
+    if ctx.suffix not in dialect.extensions:
+        return False
+    gate = getattr(dialect, "file_gate", None)
+    if gate is not None:
+        return gate(ctx)
+    return ctx.has_any(dialect.requires)
 
 
 def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contract]:
@@ -79,10 +87,21 @@ def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contra
 
 
 def run_dialect(dialect: ContractDialect, ctx: ScanContext) -> list[Contract]:
-    """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped."""
+    """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped.
+
+    A dialect that fails on one file gives no contracts for that file only:
+    the failure is logged and the run reads the other files.
+    """
     if not runs_on(dialect, ctx):
         return []
-    return without_comments(dialect.extract(ctx), ctx)
+    try:
+        found = dialect.extract(ctx)
+    except Exception:
+        _log.warning(
+            "%s dialect failed on %s; skipped that file", dialect.name, ctx.rel_path, exc_info=True
+        )
+        return []
+    return without_comments(found, ctx)
 
 
 class RepoPass(Protocol):
@@ -185,6 +204,8 @@ class DialectExtractor:
         exclude: Callable[[str], bool] | None = None,
         files: Sequence[SourceFile] | None = None,
         stats: dict[str, int] | None = None,
+        *,
+        sql_dialect: str | None = None,
     ) -> list[Contract]:
         """Scan *repo_path* (or the already-walked *files*) for contracts.
 
@@ -199,7 +220,9 @@ class DialectExtractor:
         for rel_path, suffix, content in select_files(
             repo_path, self.source_extensions(), exclude, files
         ):
-            ctx = ScanContext(repo_alias, rel_path, suffix, content)
+            ctx = ScanContext(
+                repo_alias, rel_path, suffix, content, repo_root=repo_path, sql_dialect=sql_dialect
+            )
             found: list[Contract] = []
             for dialect in self.dialects:
                 repo_pass = passes.get(id(dialect))

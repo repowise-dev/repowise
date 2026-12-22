@@ -6,6 +6,15 @@ TRAIT_IMPL edges with confidence scores.
 
 Resolution tiers (checked in order, first match wins):
 
+    A Java parent written with its package (confidence 0.95 in the child's file, else 0.90)
+        The one type of the repository that the JVM index gives for the full
+        name, or no edge: the tiers below do not run. Ceilings: a lowercase
+        type in scope (``a.B``) reads as a package; a member type nested two
+        deep or inherited, a full name two files declare, and a child its file
+        declares twice get no edge; a name with an annotation or a comment
+        inside reads by its simple name. A graph built with no repository path
+        has an empty JVM index, so no such parent gets an edge.
+
     Tier 1 — Same-file exact match (confidence 0.95)
         The parent name matches a class/interface/trait in the same file.
 
@@ -35,6 +44,9 @@ from typing import Any, TypeVar
 import structlog
 
 from .models import HeritageRelation, ParsedFile, symbol_id_language
+from .resolvers.java import java_package_of
+from .symbol_identity import make_symbol_id
+from .type_names import dotted_type_segments
 
 log = structlog.get_logger(__name__)
 
@@ -117,6 +129,7 @@ class HeritageResolver:
         import_targets: dict[str, set[str]],
         *,
         import_maps: Any | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         # Per-file class/interface/trait index: {file: {name: symbol_id}}
         self._file_types: dict[str, dict[str, str]] = {}
@@ -142,11 +155,14 @@ class HeritageResolver:
 
             import_maps = build_import_name_maps(parsed_files)
         self._import_names: dict[str, dict[str, str]] = import_maps.import_names
+        self._import_maps = import_maps
 
         # Lazy per-file merged view of imported files' type tables —
         # Tier-2b lookup; sorted-path merge order, first-wins (see
         # CallResolver for rationale).
         self._merged_import_types: dict[str, dict[str, str]] = {}
+
+        self._jvm_index = jvm_index
 
         # Keep reference for cross-language checks in Tier 3
         self._parsed_files = parsed_files
@@ -236,7 +252,7 @@ class HeritageResolver:
         # inside a `mod` anchors the mod's impl to the top-level one, as it did
         # before this change. Telling those apart needs the relation to carry
         # the scope it was declared in, which it does not.
-        composed = f"{file_path}::{rel.child_name}"
+        composed = make_symbol_id(file_path, rel.child_name)
         if (
             composed in self._file_type_ids.get(file_path, ())
             or rel.child_name in self._file_ambiguous_types.get(file_path, ())
@@ -247,6 +263,7 @@ class HeritageResolver:
         parent_name = rel.parent_name
         edge_type = _heritage_kind_to_edge_type(rel.kind)
 
+        parent_id = None
         # Apex has no imports: the parent is a type its project reaches, or none.
         if self._is_apex(file_path):
             index = self._apex_namespaces_index()
@@ -260,12 +277,25 @@ class HeritageResolver:
             } - {None}
             if len(found) != 1:
                 return None
-            apex_parent = found.pop()
+            parent_id = found.pop()
+        # A Java parent written with its package is that type of the repository, or none:
+        # never a type of its simple name, which may be the child.
+        elif (package := java_package_of(rel.written)) not in ("", rel.written):
+            index = self._jvm_index
+            # A file that declares the child's name twice cannot tell which one the
+            # relation belongs to, and a member type's parent would go to the other.
+            if index is None or rel.child_name in self._file_ambiguous_types.get(file_path, ()):
+                return None
+            path = dotted_type_segments(rel.written[len(package) + 1 :])
+            parent_id = index.type_id_in_package(package, *path)
+            if not parent_id:
+                return None
+        if parent_id:
             return ResolvedHeritage(
                 child_id=child_id,
-                parent_id=apex_parent,
+                parent_id=parent_id,
                 edge_type=edge_type,
-                confidence=0.95 if apex_parent.startswith(f"{file_path}::") else 0.90,
+                confidence=0.95 if parent_id.startswith(f"{file_path}::") else 0.90,
                 line=rel.line,
             )
 
@@ -278,17 +308,18 @@ class HeritageResolver:
                 line=rel.line,
             )
 
-        # Tier 2a: specific imported name
-        name_to_file = self._import_names.get(file_path, {})
-        if parent_name in name_to_file:
-            source_file = name_to_file[parent_name]
+        # Tier 2a: specific imported name. One only another function imports
+        # binds nothing here, so that import is read as a guess.
+        local = self._import_maps.local_binding(file_path, parent_name, rel.line)
+        source_file = self._import_maps.source_at(file_path, parent_name, rel.line)
+        if source_file is not None:
             source_types = self._file_types.get(source_file, {})
             if parent_name in source_types:
                 return ResolvedHeritage(
                     child_id=child_id,
                     parent_id=source_types[parent_name],
                     edge_type=edge_type,
-                    confidence=0.90,
+                    confidence=0.50 if local is not None and local[1] else 0.90,
                     line=rel.line,
                 )
 

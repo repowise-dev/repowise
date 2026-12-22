@@ -12,21 +12,43 @@ export function changeLabel(c: Pick<ChangeListItem, "forge_ref" | "id">): string
   return c.forge_ref ?? (c.id.length > 19 ? c.id.slice(0, 19) : c.id);
 }
 
-export type CommitsView = "changes" | "commits" | "events" | "review";
+/** The fragment that names one interface row on a change page (`#api:<symbol_id>`). */
+export function apiAnchor(symbolId: string): string {
+  return `api:${symbolId}`;
+}
+
+export type CommitsView = "changes" | "commits";
 
 /**
- * The Commits page in one view: `?view=changes` groups by merged change,
- * `?view=events` lists what moved between index runs, `?view=review` weighs
- * a change's blast radius before it lands.
+ * The Commits page in one view: the history by commit, or with
+ * `?view=changes` by merged change.
  */
 export function commitsViewHref(repoId: string, view: CommitsView): string {
   const base = `/repos/${repoId}/commits`;
   return view === "commits" ? base : `${base}?view=${view}`;
 }
 
-/** The view a `?view=` value asks for; anything else is the commit view. */
+/**
+ * The view a `?view=` value asks for; anything else is the commit view,
+ * including `?view=events` from older links.
+ */
 export function parseCommitsView(raw: string | string[] | undefined): CommitsView {
-  return raw === "changes" || raw === "events" || raw === "review" ? raw : "commits";
+  return raw === "changes" ? raw : "commits";
+}
+
+/** What a link into the Review page carries: files to analyze, or a change (`wip`, a branch, a sha). */
+export interface ReviewLink {
+  file?: string[] | undefined;
+  change?: string | undefined;
+}
+
+/** The Review page, optionally opened on files or on one change. */
+export function reviewHref(repoId: string, link: ReviewLink = {}): string {
+  const q = new URLSearchParams();
+  for (const f of link.file ?? []) q.append("file", f);
+  if (link.change) q.set("change", link.change);
+  const qs = q.toString();
+  return `/repos/${repoId}/review${qs ? `?${qs}` : ""}`;
 }
 
 /** Filters and paging of the by-change view, as its query parameters keep them. */
@@ -83,6 +105,8 @@ export function evidenceWord(t: ChangesTranslator, key: string, fallback: string
  */
 export interface EvidenceView {
   outcomes: EvidenceItem | undefined;
+  structure: EvidenceItem | undefined;
+  components: EvidenceItem | undefined;
   exceptions: EvidenceItem[];
   passed: EvidenceItem[];
 }
@@ -90,21 +114,26 @@ export interface EvidenceView {
 /**
  * Health leads from the change's own rollup and provenance sits in the
  * metadata line, so neither is listed (the server's attention count skips
- * health too, and provenance is never attention). Outcomes keep their own
- * section, but one needing attention (a revert) is also listed with the
- * exceptions, so the list's attention mark always has a row here.
+ * health too, and provenance is never attention). Outcomes and the change's
+ * shape keep their own sections, but one needing attention (a revert, a public
+ * API change) is also listed with the exceptions, so the list's attention mark
+ * always has a row here.
  */
+const OWN_SECTION = new Set(["outcomes", "structure"]);
+
 const NOT_LISTED = new Set(["health_delta", "provenance"]);
 
 export function splitEvidence(items: EvidenceItem[]): EvidenceView {
   const rest = items.filter((i) => !NOT_LISTED.has(i.kind));
   return {
     outcomes: items.find((i) => i.kind === "outcomes"),
+    structure: items.find((i) => i.kind === "structure"),
+    components: items.find((i) => i.kind === "components_touched"),
     exceptions: [
       ...rest.filter((i) => i.status === "attention"),
-      ...rest.filter((i) => i.status === "unknown" && i.kind !== "outcomes"),
+      ...rest.filter((i) => i.status === "unknown" && !OWN_SECTION.has(i.kind)),
     ],
-    passed: rest.filter((i) => i.status === "ok" && i.kind !== "outcomes"),
+    passed: rest.filter((i) => i.status === "ok" && !OWN_SECTION.has(i.kind)),
   };
 }
 

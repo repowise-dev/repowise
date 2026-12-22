@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { PeriodHealthSummaryResponse, WinsResponse } from "@repowise-dev/types/history";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 
 import { AttentionAreas } from "../../src/overview/attention-areas.js";
 import { HealthLede } from "../../src/overview/health-lede.js";
 import { OverviewBody } from "../../src/overview/overview-body.js";
 import { buildExplore, buildReads, inventoryRows } from "../../src/overview/overview-model.js";
+
+const NOW = new Date("2026-12-01T12:00:00Z");
 
 function summary(): OverviewSummaryResponse {
   return {
@@ -132,92 +135,280 @@ describe("OverviewBody", () => {
     expect(screen.getByRole("link", { name: /Decisions/ })).toHaveAttribute("href", "/r/decisions");
   });
 
-  it("orders ask, explore cards, Do next, wins, publish, then the folded inventory", () => {
+  it("orders the current change, the setup step, the snapshot, Do next, wins, the week, ask, the inventory, Explore, then optional setup", () => {
     const { container } = render(
       <OverviewBody
         summary={{
           ...summary(),
           attention_summary: { total: 1, areas: [] },
-          attention: [{ type: "hotspot", title: "x", target: "a.py", severity: "high", score: 1 }],
+          attention: [{ id: "health-a.py", type: "hotspot", title: "x", target: "a.py", severity: "high", score: 1 }],
         } as unknown as OverviewSummaryResponse}
         routes={{ base: "/r" }}
+        now={NOW}
         slots={{
+          startHere: <p>START HERE</p>,
+          currentChange: <p>CURRENT CHANGE</p>,
           ask: <p>ASK</p>,
           actions: <p>DO NEXT</p>,
           wins: <p>WINS</p>,
-          beforeExplore: <p>PUBLISH</p>,
+          nextStep: <p>NEXT STEP</p>,
+          trailing: <p>PUBLISH</p>,
         }}
       />,
     );
     const text = container.textContent ?? "";
-    const order = ["ASK", "Explore this codebase", "DO NEXT", "WINS", "PUBLISH", "Everything we found"].map(
-      (s) => text.indexOf(s),
-    );
+    const order = [
+      "CURRENT CHANGE",
+      "NEXT STEP",
+      "Code health",
+      "DO NEXT",
+      "WINS",
+      "Last 7 days",
+      "ASK",
+      "All findings by area",
+      "Explore this codebase",
+      "PUBLISH",
+    ].map((s) => text.indexOf(s));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // The report's Start here stays on the report page.
+    expect(text).not.toContain("START HERE");
   });
 
-  it("gives each main door a live figure read through its page's basis", () => {
+  it("shows each standing figure with its context and a door to its page, and leaves them out of Explore", () => {
     const withCounts = {
       ...summary(),
+      health: {
+        ...summary().health,
+        band: "good",
+        defect_accuracy: { k: 20, hits: 12, lift: 3.2, base_rate: 0.17, window_days: 180 },
+      },
       explore: {
         decisions: { total: 12, accepted: 7, candidates: 4, needs_review: 1 },
         refactoring: { opportunities_total: 9, files_total: 9 },
         ownership: { sole_owned_files: 41 },
-        security: { total: 10, source: 1, source_high: 1, elsewhere: 9 },
+        security: { total: 10, source: 3, source_high: 1, elsewhere: 7 },
         coverage: { line_coverage_pct: 81.25, ingested_at: null },
       },
     } as unknown as OverviewSummaryResponse;
-    render(<OverviewBody summary={withCounts} routes={{ base: "/r" }} />);
-    const map = screen.getByRole("link", { name: /Code health map/ });
-    expect(map).toHaveAttribute("href", "/r/code-health");
-    expect(map).toHaveTextContent("1,059");
-    expect(screen.getByRole("link", { name: /^Ownership/ })).toHaveTextContent("41sole-owned files");
-    expect(screen.getByRole("link", { name: /^Decisions/ })).toHaveTextContent(
-      "12recorded, of which 7 accepted and 4 awaiting review",
+    render(<OverviewBody summary={withCounts} routes={{ base: "/r", report: "/r/report" }} now={NOW} />);
+    const s = within(screen.getByRole("region", { name: "Where the codebase stands" }));
+    expect(s.getByText("8.0")).toBeInTheDocument();
+    expect(s.getByText("Good")).toBeInTheDocument();
+    expect(
+      s.getByText("In past history, the lowest-scoring files needed bug fixes 3.2× as often as the 17% baseline"),
+    ).toBeInTheDocument();
+    // Two doors with named destinations, not two "report" links.
+    expect(s.getByRole("link", { name: /Explore code health/ })).toHaveAttribute("href", "/r/code-health");
+    expect(s.getByRole("link", { name: /View repository report/ })).toHaveAttribute("href", "/r/report");
+    // Units in the labels, and each whole figure (caption included) is the link.
+    expect(s.getByRole("link", { name: /^Hotspot health/ })).toHaveTextContent("6.6/ 10");
+    expect(s.getByRole("link", { name: /^Security findings/ })).toHaveAttribute("href", "/r/security");
+    expect(s.getByRole("link", { name: /^Security findings/ })).toHaveTextContent("in your code, not tests · 1 high");
+    expect(s.getByRole("link", { name: /^Line coverage/ })).toHaveTextContent("81.3%");
+    expect(s.getByRole("link", { name: /^Single-author files/ })).toHaveTextContent("of 6,328 files");
+    expect(s.getByRole("link", { name: /^Documentation pages/ })).toHaveTextContent("200 with model-written prose");
+    // Explore keeps the doors the snapshot does not open.
+    expect(screen.queryByRole("link", { name: /Code health map/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Decisions/ })).toHaveTextContent("7 in force, 1 to review");
+    expect(screen.getByRole("link", { name: /^Refactoring/ })).toHaveTextContent("9 open opportunities");
+    // The sidebar already lists every page, so Explore keeps no line of further doors.
+    expect(screen.queryByText("Also")).toBeNull();
+  });
+
+  it("offers chat as the one further door only to a host with no ask box", () => {
+    const { unmount } = render(<OverviewBody summary={summary()} routes={{ base: "/r", chat: "/r/chat" }} now={NOW} />);
+    expect(screen.getByRole("link", { name: "Chat" })).toHaveAttribute("href", "/r/chat");
+    unmount();
+    render(
+      <OverviewBody summary={summary()} routes={{ base: "/r", chat: "/r/chat" }} now={NOW} slots={{ ask: <p>ASK</p> }} />,
     );
-    expect(screen.getByRole("link", { name: /^Refactoring/ })).toHaveTextContent("9open opportunities");
-    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveTextContent("81.3%line coverage");
-    // Docs and Commits are further doors now, once each.
-    expect(screen.getAllByRole("link", { name: /^Docs/ })).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "Commits" })).toHaveAttribute("href", "/r/commits");
-    expect(screen.getAllByRole("link", { name: /^Decisions/ })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "Chat" })).toBeNull();
   });
 
-  it("offers no command where the server cannot say whether a report exists", () => {
-    render(<OverviewBody summary={summary()} routes={{ base: "/r" }} />);
-    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveTextContent("Coverage and the tests");
-    expect(screen.queryByText("repowise coverage add")).toBeNull();
-  });
-
-  it("turns the Tests card into the ingest command when no report exists", () => {
-    const noReport = {
-      ...summary(),
-      explore: { decisions: null, refactoring: null, ownership: null, security: null, coverage: null },
-    } as unknown as OverviewSummaryResponse;
-    render(<OverviewBody summary={noReport} routes={{ base: "/r" }} />);
-    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveTextContent("No coverage report yet");
-    expect(screen.getByText("repowise coverage add")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy the command" })).toBeInTheDocument();
-  });
-
-  it("takes the host's tests route and coverage command, or drops the card", () => {
-    const noReport = {
-      ...summary(),
-      explore: { decisions: null, refactoring: null, ownership: null, security: null, coverage: null },
-    } as unknown as OverviewSummaryResponse;
-    const { unmount } = render(
+  it("keeps a host's deprecated beforeExplore slot, now last", () => {
+    const { container } = render(
       <OverviewBody
-        summary={noReport}
-        routes={{ base: "/r", tests: "/r/coverage", coverageCommand: "upload coverage.xml" }}
+        summary={summary()}
+        routes={{ base: "/r" }}
+        now={NOW}
+        slots={{ header: <p>HEADER</p>, afterReads: <p>CONNECT</p>, beforeExplore: <p>COVERAGE PANEL</p> }}
       />,
     );
-    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveAttribute("href", "/r/coverage");
-    expect(screen.getByText("upload coverage.xml")).toBeInTheDocument();
+    const text = container.textContent ?? "";
+    const order = ["HEADER", "CONNECT", "Code health", "Explore this codebase", "COVERAGE PANEL"].map((s) => text.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("keeps the Docs door while the snapshot has no documentation figure", () => {
+    const noDocs = {
+      ...summary(),
+      stats: { ...summary().stats, doc_page_count: 0, doc_prose_page_count: 0 },
+      sync: { ...summary().sync, page_count: 0 },
+    } as unknown as OverviewSummaryResponse;
+    render(<OverviewBody summary={noDocs} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.queryByRole("link", { name: /^Documentation pages/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/r/docs");
+  });
+
+  it("links the inventory to Code Health's ranked fixes", () => {
+    render(
+      <OverviewBody
+        summary={{
+          ...summary(),
+          attention_summary: { total: 1, areas: [] },
+          attention: [{ id: "health-a.py", type: "hotspot", title: "x", target: "a.py", severity: "high", score: 1 }],
+        } as unknown as OverviewSummaryResponse}
+        routes={{ base: "/r" }}
+        now={NOW}
+        slots={{ actions: <p>DO NEXT</p> }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "All findings by area" }));
+    expect(screen.getByRole("link", { name: /View ranked health fixes/ })).toHaveAttribute("href", "/r/code-health#fix-first");
+  });
+
+  it("keeps an Explore door when the snapshot figure that would open it is absent", () => {
+    const noOwnership = {
+      ...summary(),
+      explore: { decisions: null, refactoring: null, ownership: null, security: null, coverage: null },
+    } as unknown as OverviewSummaryResponse;
+    render(<OverviewBody summary={noOwnership} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.queryByRole("link", { name: /^Single-author files/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Ownership/ })).toHaveAttribute("href", "/r/owners");
+  });
+
+  it("puts optional steps on the figure they would fill, as a quiet link", () => {
+    const noReport = {
+      ...summary(),
+      explore: { decisions: null, refactoring: null, ownership: null, security: null, coverage: null },
+    } as unknown as OverviewSummaryResponse;
+    const prompts = {
+      tests: { label: "add one", href: "/r/setup#coverage" },
+      docs: { label: "write the rest", href: "/r/setup#model" },
+    };
+    const { unmount } = render(
+      <OverviewBody summary={noReport} routes={{ base: "/r" }} now={NOW} snapshotPrompts={prompts} />,
+    );
+    expect(screen.getByText(/No coverage report yet/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "add one" })).toHaveAttribute("href", "/r/setup#coverage");
+    expect(screen.getByRole("link", { name: "write the rest" })).toHaveAttribute("href", "/r/setup#model");
     unmount();
-    render(<OverviewBody summary={noReport} routes={{ base: "/r", tests: null }} />);
+    // No prompt without the host's step, and no tests figure without a tests page.
+    render(<OverviewBody summary={noReport} routes={{ base: "/r", tests: null }} now={NOW} />);
     expect(screen.queryByRole("link", { name: /^Tests/ })).toBeNull();
-    expect(screen.queryByText("repowise coverage add")).toBeNull();
+    expect(screen.queryByRole("link", { name: "write the rest" })).toBeNull();
+  });
+
+  it("renders a keyless index: pages built from the index, no backtest, no coverage figure", () => {
+    const keyless = {
+      ...summary(),
+      stats: { ...summary().stats, doc_prose_page_count: 0 },
+    } as unknown as OverviewSummaryResponse;
+    render(<OverviewBody summary={keyless} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.getByText("all built from the index")).toBeInTheDocument();
+    expect(screen.queryByText(/In past history/)).toBeNull();
+    // A server without the explore counts cannot say whether a report exists,
+    // so the snapshot has no coverage figure and Explore keeps the Tests door.
+    const snapshot = within(screen.getByRole("region", { name: "Where the codebase stands" }));
+    expect(snapshot.queryByRole("link", { name: /^Line coverage/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveAttribute("href", "/r/tests");
+  });
+});
+
+describe("the last 7 days", () => {
+  const period = {
+    total: 12,
+    improved: 3,
+    mixed: 1,
+    worsened: 1,
+    neutral: 7,
+    unscanned: 0,
+    findings_resolved: 5,
+    findings_improved: null,
+    findings_introduced: 2,
+    findings_worsened: 0,
+    net_findings: 3,
+  } as unknown as PeriodHealthSummaryResponse;
+  const wins = {
+    since: "2026-11-24T00:00:00Z",
+    findings_resolved: {
+      count: 5,
+      commits: 1,
+      top_commits: [{ sha: "abc123", subject: "Drop the legacy parser", author_name: "a", resolved: 4 }],
+    },
+    files_improved: { count: 0 },
+    refactorings_landed: { count: 0 },
+  } as unknown as WinsResponse;
+  const withHistory = (points: [string, number, number][]) =>
+    ({
+      ...summary(),
+      health: {
+        ...summary().health,
+        history: points.map(([taken_at, average_health, hotspot_health]) => ({ taken_at, average_health, hotspot_health })),
+      },
+    }) as unknown as OverviewSummaryResponse;
+
+  it("leads with the health move, resolved before added, and leaves the week's biggest cleanup to the Commits page", () => {
+    const s = withHistory([["2026-11-20T10:00:00Z", 7.74, 6.76], ["2026-11-30T10:00:00Z", 8.0, 6.7]]);
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={period} weekWins={wins} />);
+    expect(
+      screen.getByText(/Health 8\.0 \(\+0\.3\) · 5 findings resolved or improved, 2 added or worsened · hotspots 6.6 \(−0\.1\)/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Biggest single cleanup/)).toBeNull();
+  });
+
+  it("shows the scores alone, not as moves, when the scoring changed inside the week", () => {
+    const s = {
+      ...summary(),
+      health: {
+        ...summary().health,
+        history: [
+          { taken_at: "2026-11-20T10:00:00Z", average_health: 7.74, hotspot_health: 6.76, analyzer_version: 48 },
+          { taken_at: "2026-11-30T10:00:00Z", average_health: 8.0, hotspot_health: 5.4, analyzer_version: 49 },
+        ],
+      },
+    } as unknown as OverviewSummaryResponse;
+    const quiet = { ...period, findings_resolved: 0, findings_introduced: 0 } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={quiet} />);
+    expect(screen.getByText(/Health 8\.0 · .* · hotspots 6\.6 · scoring changed this week/)).toBeInTheDocument();
+    expect(screen.queryByText(/\(−|\(\+|no change/)).toBeNull();
+  });
+
+  it("says nothing changed when no score, finding or cleanup moved", () => {
+    const s = withHistory([["2026-11-20T10:00:00Z", 8.04, 6.66]]);
+    const quiet = { ...period, findings_resolved: 0, findings_introduced: 0 } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={quiet} />);
+    expect(screen.getByText("Nothing changed this week.")).toBeInTheDocument();
+  });
+
+  it("uses resolved-or-improved and added-or-worsened wording for improved-only and worsened-only windows", () => {
+    const s = withHistory([["2026-11-20T10:00:00Z", 8.04, 6.66]]);
+    const onlyImprovedAndWorsened = {
+      ...period,
+      findings_resolved: 0,
+      findings_improved: 2,
+      findings_introduced: 0,
+      findings_worsened: 1,
+    } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={onlyImprovedAndWorsened} />);
+    expect(screen.getByText(/2 findings resolved or improved, 1 added or worsened/)).toBeInTheDocument();
+  });
+
+  it("says when the trend is under a week old", () => {
+    const s = withHistory([["2026-11-30T10:00:00Z", 8.0, 6.7]]);
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.getByText("First week: changes show from next week.")).toBeInTheDocument();
+  });
+
+  it("names the week by its last day when the window ended before today", () => {
+    const s = withHistory([["2026-11-30T10:00:00Z", 8.0, 6.7]]);
+    const today = new Date(NOW.getTime() + 54 * 86_400_000);
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} today={today} />);
+    expect(screen.queryByText("Last 7 days")).not.toBeInTheDocument();
+    expect(screen.getByText(/^7 days to /)).toBeInTheDocument();
+    expect(screen.getByText("Nothing earlier to compare with.")).toBeInTheDocument();
   });
 });
 
@@ -248,9 +439,9 @@ describe("inventoryRows", () => {
     } as unknown as OverviewSummaryResponse);
     expect(rows.map((r) => [r.key, r.total, r.unit ?? null, r.detail])).toEqual([
       ["health", 321, "open findings", "server detail"],
-      ["security", 1, "in shipped source", "9 more in tests and docs"],
+      ["security", 1, "findings in shipped source", "9 more in tests and docs"],
       ["refactoring", 9, "open opportunities", "server detail"],
-      ["decisions", 5, "to review", "4 awaiting review, 1 drifting from the code"],
+      ["decisions", 1, "to review", ""],
       ["ownership", 41, "sole-owned files", "One author, no second reader"],
       ["doc_drift", 5, null, "server detail"],
     ]);

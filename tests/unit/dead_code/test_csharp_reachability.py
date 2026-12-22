@@ -386,8 +386,12 @@ def test_an_export_used_only_in_its_own_file_is_demoted_not_dropped(tmp_path: Pa
         "public class CreateRequest {}\npublic class Create { void F(CreateRequest r) {} }\n",
     )
     repo._symbol(
-        "App/Create.cs", "CreateRequest", kind="class", visibility="public",
-        start_line=1, end_line=1,
+        "App/Create.cs",
+        "CreateRequest",
+        kind="class",
+        visibility="public",
+        start_line=1,
+        end_line=1,
     )
     report = DeadCodeAnalyzer(
         repo.graph,
@@ -451,3 +455,156 @@ def test_a_called_extension_block_keeps_its_holder(tmp_path: Path) -> None:
 def test_an_extension_block_nobody_calls_is_still_reported(tmp_path: Path) -> None:
     findings = _extension_block_findings(tmp_path, "Console.WriteLine(name);")
     assert ("unused_export", "StringExtensions") in findings
+
+
+def _main_findings(tmp_path: Path, modifiers: str) -> set[tuple[str, str | None]]:
+    """Findings for an ``App`` project whose ``Program`` holds one ``Main``."""
+    from repowise.core.pipeline.incremental import build_repo_graph
+
+    files = {
+        "App/App.csproj": _csproj(refs=(r"..\Core\Core.csproj",)),
+        "App/Program.cs": (
+            "using Core;\n\nnamespace App\n{\n    public class Program\n    {\n"
+            f"        {modifiers} int Main(string[] args)\n"
+            "        {\n            return Util.One();\n        }\n    }\n}\n"
+        ),
+        "Core/Core.csproj": _csproj(),
+        "Core/Util.cs": (
+            "namespace Core\n{\n    public class Util\n    {\n"
+            "        public static int One() { return 1; }\n    }\n}\n"
+        ),
+    }
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _, sources, builder, _, _ = build_repo_graph(
+        tmp_path, [], collect_sources=True, log=lambda *a, **k: None, read_only=True
+    )
+    report = DeadCodeAnalyzer(
+        builder.graph(),
+        {},
+        parsed_files=builder._parsed_files,
+        source_map=sources,
+        repo_root=tmp_path,
+    ).analyze({"min_confidence": 0.0})
+    return {(f.kind.value, f.symbol_name or f.file_path) for f in report.findings}
+
+
+def test_a_project_with_a_static_main_is_a_program(tmp_path: Path) -> None:
+    findings = _main_findings(tmp_path, "static")
+    assert ("zombie_package", "App") not in findings
+    assert ("unused_export", "Program") not in findings
+
+
+def test_an_instance_main_does_not_make_a_program(tmp_path: Path) -> None:
+    findings = _main_findings(tmp_path, "public")
+    assert ("zombie_package", "App") in findings
+
+
+def test_a_view_names_a_component_of_a_module_its_project_does_not_reference(
+    tmp_path: Path,
+) -> None:
+    """MVC finds a view component in every loaded module; other names keep the scope."""
+    repo = _two_projects(tmp_path, referenced=False)
+    repo.file(
+        "Lib/MenuViewComponent.cs",
+        "namespace Lib;\npublic class MenuViewComponent {}\n",
+        types=("MenuViewComponent",),
+    )
+    view = (
+        '@await Component.InvokeAsync("menu")\n@await Email.InvokeAsync("Sidebar")\n'
+        "<p>@Widget Sidebar</p>\n"
+    )
+    (tmp_path / "App/Views").mkdir(parents=True)
+    (tmp_path / "App/Views/Home.cshtml").write_text(view)
+    repo.source_map["App/Views/Home.cshtml"] = view.encode()
+    repo.file(
+        "Lib/SidebarViewComponent.cs",
+        "namespace Lib;\npublic class SidebarViewComponent {}\n",
+        types=("SidebarViewComponent",),
+    )
+    named = repo.named()
+    assert "Lib/MenuViewComponent.cs" in named
+    # Matched without case; another object's InvokeAsync and plain text are no
+    # invocation, and other names keep the scope.
+    assert "Lib/SidebarViewComponent.cs" not in named
+    assert "Lib/Widget.cs" not in named
+
+
+def _polyfill_findings(tmp_path: Path) -> set[tuple[str, str]]:
+    """Dead-code findings of C# 14 polyfill files, as (kind, file)."""
+    from repowise.core.pipeline.incremental import build_repo_graph
+
+    files = {
+        "Lib/Lib.csproj": _csproj(),
+        "Lib/Parser.cs": (
+            "namespace Lib;\n\npublic class Parser\n{\n"
+            "    public bool Parse(string? text)\n    {\n"
+            "        ArgumentNullException.ThrowIfNull(text);\n"
+            "        return !text.IsBlank();\n    }\n}\n"
+        ),
+        "Lib/Polyfills/Guards.cs": (
+            "namespace Lib;\n\ninternal static class PolyfillStaticExtensions\n{\n"
+            "    extension(ArgumentNullException)\n    {\n"
+            "        public static void ThrowIfNull(object? argument, string? paramName = null)\n"
+            "        {\n            if (argument is null)\n            {\n"
+            "                throw new ArgumentNullException(paramName);\n            }\n"
+            "        }\n    }\n}\n"
+        ),
+        "Lib/Polyfills/Strings.cs": (
+            "namespace Lib;\n\ninternal static class PolyfillStringExtensions\n{\n"
+            "    extension(string text)\n    {\n"
+            "        public bool IsBlank() => string.IsNullOrWhiteSpace(text);\n"
+            "    }\n}\n"
+        ),
+        "Lib/Polyfills/Unused.cs": (
+            "namespace Lib;\n\ninternal static class UnusedExtensions\n{\n"
+            "    extension(int value)\n    {\n"
+            "        public int NobodyCallsThis() => value + 1;\n"
+            "    }\n}\n"
+        ),
+    }
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _, sources, builder, _, _ = build_repo_graph(
+        tmp_path, [], collect_sources=True, log=lambda *a, **k: None, read_only=True
+    )
+    report = DeadCodeAnalyzer(
+        builder.graph(),
+        {},
+        parsed_files=builder._parsed_files,
+        source_map=sources,
+        repo_root=tmp_path,
+    ).analyze({"min_confidence": 0.0})
+    return {
+        (f.kind.value, f.file_path)
+        for f in report.findings
+        if f.file_path.startswith("Lib/Polyfills/")
+    }
+
+
+def test_called_static_and_instance_extension_blocks_keep_their_files(tmp_path: Path) -> None:
+    # Holds on tree-sitter-c-sharp 0.23 and 0.24 alike (#7660).
+    findings = _polyfill_findings(tmp_path)
+    assert ("unreachable_file", "Lib/Polyfills/Guards.cs") not in findings
+    assert ("unreachable_file", "Lib/Polyfills/Strings.cs") not in findings
+
+
+def test_an_extension_block_file_nobody_calls_is_still_unreachable(tmp_path: Path) -> None:
+    assert ("unreachable_file", "Lib/Polyfills/Unused.cs") in _polyfill_findings(tmp_path)
+
+
+def test_a_static_extension_member_is_an_extension_method_by_its_receiver() -> None:
+    from repowise.core.analysis.dead_code.csharp_reachability import _is_extension_method
+
+    static_member = {
+        "kind": "method",
+        "signature": "ThrowIfNull(object? argument) -> void",
+        "extension_receiver": "ArgumentNullException",
+    }
+    plain_static = {"kind": "method", "signature": "ThrowIfNull(object? argument) -> void"}
+    assert _is_extension_method(static_member)
+    assert not _is_extension_method(plain_static)

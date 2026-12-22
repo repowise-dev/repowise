@@ -4,13 +4,15 @@
 
 <div align="center">
 
-<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/banner.webp" alt="repowise: codebase intelligence for you and your coding agent" width="100%" /></a>
+<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/banner.webp" alt="repowise: one index of your code and how it runs, for you and your coding agent" width="100%" /></a>
 
-<h1 align="center">Stop paying your agent to re-read your codebase.</h1>
+<h1 align="center">Your agent reads files. Repowise knows how your code actually runs.</h1>
 
-<p align="center">Repowise indexes your code, git history, tests and decisions once, on your machine.<br />
-Your coding agent asks the index instead of grepping and opening files, so it does about half the work.<br />
-You get the same answers in a dashboard: what calls this, what breaks, what to fix first, and why.</p>
+<p align="center">Coding agents open up to 99% fewer files and use 53% fewer input tokens with Repowise.<br />
+It gives them one index of your code that knows who calls each function, what tests it, why it was built that way, how fast it runs and where it fails in production.<br />
+Open source, runs on your machine.</p>
+
+<p align="center"><sub>Benchmarked across five models and more than 35 public repositories.</sub></p>
 
 <p align="center">
   <a href="#quickstart"><img src="https://img.shields.io/badge/SET_UP-in_one_line-0A0A0A?style=for-the-badge&labelColor=F59520" alt="Set up in one line" /></a>
@@ -19,17 +21,18 @@ You get the same answers in a dashboard: what calls this, what breaks, what to f
 
 <table align="center">
 <tr>
-<td align="center" width="260"><a href="docs/BENCHMARKS.md#2-what-changes-in-a-real-agent-loop"><b>Half the tool calls</b></a><br /><sub>your agent opens 3 files where it opened 7 · <em>31.6% less output</em></sub></td>
-<td align="center" width="260"><a href="docs/BENCHMARKS.md#4-command-output-compression"><b>Up to 99% less noise</b></a><br /><sub>from test runs, installs and git output · <em>every error line kept</em></sub></td>
-<td align="center" width="260"><a href="docs/BENCHMARKS.md#1-finding-the-right-files"><b>88% of the right files</b></a><br /><sub>found in one call · <em>next best tool: 61%</em></sub></td>
+<td align="center" width="200"><a href="docs/BENCHMARKS.md#per-model-agent-loop"><b>Up to 99% fewer files opened</b></a><br /><sub>fewer on every model tested · <em>up to 47% faster</em></sub></td>
+<td align="center" width="200"><a href="docs/BENCHMARKS.md#codescalebench"><b>53% fewer input tokens</b></a><br /><sub>33% lower cost · <em>large repos, same accuracy</em></sub></td>
+<td align="center" width="200"><a href="docs/BENCHMARKS.md#performance-evidence"><b>0 wrong matches</b></a><br /><sub>every measured row lands on its function, <em>or is skipped</em></sub></td>
+<td align="center" width="200"><a href="docs/BENCHMARKS.md#1-finding-the-right-files"><b>88% of the right files</b></a><br /><sub>found in <em>one call</em></sub></td>
 </tr>
 </table>
 
-<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/hero.webp" alt="Know the code, know what breaks, fix what matters. The local dashboard maps a repository's architecture, shows every file that imports the one you are about to change, ranks what to fix first on a code health map, connects services across repositories, and answers questions with charts." width="100%" /></a>
+<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/hero.webp" alt="A coding agent asks Repowise one question and gets the file and lines back in one call. Then the local dashboard shows the architecture map with every file that imports cn.ts, the change risk of a real commit with the 61 files that depend on it, the code health map with what needs attention first, a profiled run on the Production page with the measured cost of each function, and the workspace map of services across three repositories." width="100%" /></a>
 
 <p align="center"><sub>
 Graph, risk, health, tests and dead code make <strong>zero LLM calls</strong> · no API key to index ·
-28 languages · Claude Code, Codex, Cursor and any MCP host · free and open source
+31 languages · Claude Code, Codex, Cursor and any MCP host · free and open source
 </sub></p>
 
 <p align="center">
@@ -41,10 +44,11 @@ Graph, risk, health, tests and dead code make <strong>zero LLM calls</strong> ·
 
 <p align="center">
   <a href="#quickstart"><strong>Quickstart</strong></a> ·
+  <a href="#pick-what-you-came-for"><strong>Pick what you came for</strong></a> ·
+  <a href="#how-your-code-runs"><strong>How your code runs</strong></a> ·
   <a href="#your-agent-stops-guessing"><strong>For your agent</strong></a> ·
-  <a href="#what-it-does"><strong>What it does</strong></a> ·
-  <a href="#hosted"><strong>Hosted</strong></a> ·
   <a href="#measured-against-the-field"><strong>Benchmarks</strong></a> ·
+  <a href="#hosted"><strong>Hosted</strong></a> ·
   <a href="#for-teams-and-enterprises"><strong>Teams</strong></a> ·
   <a href="https://docs.repowise.dev"><strong>Docs</strong></a>
 </p>
@@ -68,17 +72,63 @@ The agent installs Repowise, indexes the repo with no API key, connects itself t
 the index, and asks you before anything costs money. To do it by hand:
 
 ```bash
-uv tool install repowise          # or: pipx install repowise / pip install repowise
+uv tool install repowise          # needs Python 3.11+ and Git. Or: pipx install repowise
 cd /path/to/your/repo
 repowise init --yes --no-prose    # graph, git, health, dead code, docs. No key, no spend.
-                                  # (add model-written docs any time with: repowise generate)
-repowise serve                    # dashboard + MCP server (needs Node 20+; first run downloads the UI)
+                                  # answers and docs: run repowise generate (one command, no re-index)
+                                  # local semantic search: ollama pull embeddinggemma && repowise reindex --embedder ollama
+repowise serve                    # local dashboard (needs Node 20+; first run downloads the UI)
 ```
+
+If `repowise` is not found after installing, run `uv tool update-shell` (or `pipx ensurepath`)
+and open a new shell.
+
+`serve` opens the dashboard in your browser. After a first index it starts with a short
+guided tour, and Setup lists the steps in the order `repowise next` takes them: map the
+code and keep it in sync, connect your agent, then written answers, coverage and the
+running system, with a row for each plugin your repository gives a reason for.
 
 Restart Claude Code or run `/mcp`, then ask *"What breaks if I change
 `src/auth.py`?"* or *"Use Repowise `get_overview` to summarize this repository."*
-`init` wires Claude Code for this repo and points the global repowise MCP entry
-here. [Full setup for every agent →](docs/start/QUICKSTART.md)
+`init` wires Claude Code for this repo and adds the global repowise MCP entry
+when there is none; it never moves one that serves another repo. [Full setup for every agent →](docs/start/QUICKSTART.md)
+
+---
+
+<a id="pick-what-you-came-for"></a>
+
+## Pick what you came for
+
+| You want to | Start here |
+|---|---|
+| **Spend fewer tokens.** Your agent asks the index instead of opening files. Up to 99% fewer files opened, and 53% fewer input tokens on large repos. | [For your agent ↓](#your-agent-stops-guessing) · [MCP tools](docs/agent/MCP_TOOLS.md) · [Benchmarks](docs/BENCHMARKS.md) |
+| **Understand a codebase you didn't write.** An architecture map and call graph, generated docs, owners, the decisions behind the code, hotspots and history. | [The graph](docs/layers/GRAPH.md) · [Docs](docs/layers/WIKI.md) · [Ownership](docs/layers/OWNERSHIP.md) · [Decisions](docs/layers/DECISIONS.md) · [Bug history](docs/layers/BUG_HISTORY.md) |
+| **Ship safer changes.** A change risk score with its drivers, the tests to run (97.5% correct), suspects after a regression (top 5 for 67% of 43 regressions) and the PR bot. | [Before you merge ↓](#know-whats-dangerous-before-you-merge) · [Change risk](docs/layers/CHANGE_RISK.md) · [Tests](docs/layers/TEST_INTELLIGENCE.md) · [Suspects](docs/layers/CHANGES.md#suspects) · [CI](docs/start/CI.md) |
+| **Keep the codebase healthy.** Health scores that find 2.3x as many later-buggy files as CodeScene in the same review budget, hotspots, dead code and refactoring plans. Fix what is actually slow or failing, from measured runs and production errors. | [What to fix ↓](#code-health) · [How your code runs ↓](#how-your-code-runs) · [Dead code](docs/layers/DEAD_CODE.md) · [Refactoring](docs/layers/REFACTORING.md) |
+| **Run it across a team.** | [Workspaces](docs/scale/WORKSPACES.md) · [Reports](docs/layers/REPORTS.md) · [Change Records](docs/layers/CHANGES.md) · [Self-host and enterprise ↓](#for-teams-and-enterprises) |
+
+---
+
+<a id="how-your-code-runs"></a>
+
+## How your code runs
+
+Repowise puts what a real run measured on the function that ran it. A row that
+does not join exactly is skipped and counted, never guessed.
+
+- **Speed.** `repowise perf profile -- <command>` profiles a run on Python, Go,
+  Node, Bun, Java, Rust, C, C++ or .NET. Measured hot functions lead Fix first, and
+  `perf measure` says whether your fix made it faster or slower, or left it within noise. On
+  our own code, a fix found this way made `repowise health` 1.7x faster.
+- **Production errors.** Errors from Sentry, OpenTelemetry or any error tracker's
+  export land on the function that raised them, at the error's own commit. On a
+  real FastAPI app, all 60 Sentry error groups were placed on a function. Messages,
+  users and request data are never stored.
+
+Your agent reads both in `get_answer`, `get_context` and `get_health`.
+[Runtime evidence →](docs/layers/RUNTIME_EVIDENCE.md) ·
+[Production errors →](docs/layers/RUNTIME_EVIDENCE.md#production-errors) ·
+[Measured accuracy →](docs/BENCHMARKS.md#performance-evidence)
 
 ---
 
@@ -90,11 +140,18 @@ Without an index, an agent rediscovers your codebase on every task: grep, open a
 file, open three more, grep again. Repowise answers those questions ahead of time,
 so the agent asks once and gets on with the work.
 
-In a measured run on `django/django`, an agent with Repowise made **3.8 tool calls
-instead of 7.2**, opened **3.0 files instead of 7.2** and wrote **31.6% less**, with
-answers just as good. That is the largest saving of the five context tools we
-tested. On a small local model the output cut reaches **47.9%**.
-[How it was measured →](docs/BENCHMARKS.md#2-what-changes-in-a-real-agent-loop)
+Across five models, an agent with Repowise opened **up to 99% fewer files**, wrote
+**up to 51% less** and answered **up to 47% faster** (Sonnet 4.6), with 71 of 72
+answers right. Every model opened fewer files.
+[Per model →](docs/BENCHMARKS.md#per-model-agent-loop)
+
+On CodeScaleBench's heavy understanding tasks over large repositories, Haiku 4.5
+with Repowise used **53% fewer input tokens** at **33% lower cost**, with the same
+accuracy. [How it was measured →](docs/BENCHMARKS.md#codescalebench)
+
+Side by side with four other context tools on `django/django`, Repowise saved the
+most: **3.8 tool calls instead of 7.2** and **31.6% less output**, with answers just
+as good. [How it was measured →](docs/BENCHMARKS.md#2-what-changes-in-a-real-agent-loop)
 
 - Your agent gets **ten task-shaped MCP tools**. Ask about several files at once
   and get callers, risk, tests, owners and the reasons behind the code in one answer.
@@ -115,7 +172,7 @@ tested. On a small local model the output cut reaches **47.9%**.
 
 ## What it does
 
-One index of your code, its history and its decisions, used three ways: to
+One index of your code, its history, its decisions and how it runs, used three ways: to
 understand the code, to change it safely, and to keep improving it.
 
 <table>
@@ -123,7 +180,7 @@ understand the code, to change it safely, and to keep improving it.
 <td width="50%" valign="top">
 <img src=".github/assets/readme/graph.webp" alt="Architecture map: every file grouped into communities, with a band for each strong link between them" width="100%" />
 <h3>See how it fits together</h3>
-A call graph across 28 languages, an architecture map you can explore, C4 views,
+A call graph across 31 languages, an architecture map you can explore, C4 views,
 and a generated wiki for every module and file.<br />
 <a href="docs/layers/GRAPH.md">The graph</a> · <a href="docs/layers/WIKI.md">Docs</a>
 </td>
@@ -177,7 +234,7 @@ the code it governs, plus docs checked against the code.<br />
 | You ask | Repowise gives you |
 |---|---|
 | *How does checkout work in this repo?* | A cited answer built from the call graph and the generated docs, in one call. [Search and answers](docs/layers/WIKI.md) |
-| *What calls this function, and what does it call?* | A call graph across 28 parsed languages, every edge stamped with how it was resolved and how far to trust it, plus traced execution flows from each entry point. [The graph](docs/layers/GRAPH.md) |
+| *What calls this function, and what does it call?* | A call graph across 31 parsed languages, every edge stamped with how it was resolved and how far to trust it, plus traced execution flows from each entry point. [The graph](docs/layers/GRAPH.md) |
 | *Can I get docs for this codebase?* | A wiki for every module and file, rendered from the code's structure with no key, or written by a model when you choose. It updates incrementally after each commit. [Docs](docs/layers/WIKI.md) |
 | *Which of our docs are wrong?* | Markdown checked against the tree: every reference to a file or symbol the code no longer has, with the line to edit. [Doc drift](docs/layers/DOC_DRIFT.md) |
 | *Why is it built this way?* | Decisions mined from ADRs, `# WHY:` comments, commit and PR history and your agent sessions, each tied to the code it governs and flagged when it goes stale. [Decisions](docs/layers/DECISIONS.md) |
@@ -201,9 +258,10 @@ the code it governs, plus docs checked against the code.<br />
 | You ask | Repowise gives you |
 |---|---|
 | *What should we fix first?* | A ranked queue weighing impact against effort, using churn, fan-in, coverage and bug history. [Fix first](docs/layers/CODE_HEALTH.md#fix-first) |
-| *Where is the debt?* | A 1 to 10 score for every file from 53 deterministic detectors, split into defect risk, maintainability and performance, validated against real bug history. [Code health](docs/layers/CODE_HEALTH.md) |
-| *Why is this slow?* | N+1 queries, I/O in loops, blocking calls inside async code and quadratic loops, traced across function and file boundaries. [Performance](docs/layers/PERFORMANCE.md) |
-| *How do I break this up safely?* | Concrete refactoring plans: Extract Method, Extract Class, Move Method, Split File, Break Cycle, with the exact symbols that move and what moves with them. Ready to hand to an agent. [Refactoring](docs/layers/REFACTORING.md) |
+| *Where is the debt?* | A 1 to 10 score for every file from 59 deterministic detectors, split into defect risk, maintainability and performance, validated against real bug history. [Code health](docs/layers/CODE_HEALTH.md) |
+| *Why is this slow?* | The functions a real run spent its time in, from a profile you take with `repowise perf profile`, each with a next step and the command that checks the fix. Static findings such as N+1 queries, I/O in loops and blocking calls inside async code are traced across function and file boundaries. [Runtime evidence](docs/layers/RUNTIME_EVIDENCE.md) · [Performance](docs/layers/PERFORMANCE.md) |
+| *Why does this fail in production?* | Error groups from Sentry, OpenTelemetry or any error tracker's export, each on the function that raised it at the error's own commit, with the tests that cover it. [Production errors](docs/layers/RUNTIME_EVIDENCE.md#production-errors) |
+| *How do I break this up safely?* | Concrete refactoring plans of seven types: Extract Method, Extract Class, Extract Helper, Move Method, Split File, Break Cycle and Performance Fix, with the exact symbols that move and what moves with them. Ready to hand to an agent. [Refactoring](docs/layers/REFACTORING.md) |
 | *What can we delete?* | Unreachable files, unused exports and unused packages, each with a confidence tier and the evidence behind it. [Dead code](docs/layers/DEAD_CODE.md) |
 | *Where do bugs keep landing?* | Bug-fix commits traced to files and symbols, and a warning when your agent edits a bug magnet. [Bug history](docs/layers/BUG_HISTORY.md) |
 | *Are our tests testing anything?* | Tests with no assertions, tests that only check their own mocks, and untested hotspots. [Test-quality smells](docs/layers/CODE_HEALTH.md#findings) |
@@ -238,21 +296,19 @@ the code it governs, plus docs checked against the code.<br />
 ---
 
 <a id="hosted"></a>
-<a id="foresight"></a>
 
-## Hosted, and Foresight
+## Hosted
 
 Everything above runs free on your own machine. [repowise.dev](https://www.repowise.dev/?src=oss_readme_section)
-runs it for you, private repos included, and is where **Foresight** arrives first:
-models trained on years of real commits and fixes that rank the files a fix will
-touch, name what a change forgot, and explain every answer, with no LLM.
-[What Foresight does →](docs/business/FORESIGHT.md)
+runs it for you: indexed in the cloud and current on every push, private repos
+included, one MCP endpoint for Claude, ChatGPT and Cursor, Jira and Confluence, team
+workspaces, and the [PR bot](#the-pr-bot) on every repository.
 
-<a href="https://www.repowise.dev/?src=oss_readme_section"><img src=".github/assets/hosted-foresight.webp" alt="Hosted at repowise.dev: everything in this README with nothing to run, private repos included, one MCP endpoint for Claude, ChatGPT and Cursor, the PR bot with free deterministic review and AI review for cents a pull request, Jira and Confluence, and team workspaces. Coming to repowise.dev: Foresight, models trained on how real codebases change that rank the files a fix will touch, flag what a change forgot, and explain every answer." width="100%" /></a>
+<a href="https://www.repowise.dev/?src=oss_readme_section"><img src=".github/assets/hosted.webp" alt="Hosted at repowise.dev: everything in this README with nothing to run, private repos included, one MCP endpoint for Claude, ChatGPT and Cursor, a shared dashboard, Jira and Confluence, and team workspaces. The PR bot at repowise.dev/bot: AI code review that knows your whole repo, with breaking callers, AI bug review and about 15 cents a reviewed PR, free checks on public repos." width="100%" /></a>
 
 <p align="center">
   <a href="https://www.repowise.dev/login?mode=signup&src=oss_readme_section"><img src="https://img.shields.io/badge/START_FREE-hosted-0A0A0A?style=for-the-badge&labelColor=F59520" alt="Start free on hosted repowise.dev" /></a>
-  <a href="https://www.repowise.dev/foresight?src=oss_readme_section"><img src="https://img.shields.io/badge/FORESIGHT-join_the_waitlist-0A0A0A?style=for-the-badge&labelColor=B9A3E3" alt="Join the Foresight waitlist" /></a>
+  <a href="https://www.repowise.dev/bot?src=oss_readme_section"><img src="https://img.shields.io/badge/PR_BOT-repowise.dev%2Fbot-0A0A0A?style=for-the-badge&labelColor=B9A3E3" alt="See the Repowise PR bot" /></a>
 </p>
 
 Already indexed locally? `repowise publish` puts the repo on repowise.dev in one
@@ -286,32 +342,28 @@ always gets the same answer.
 
 <a id="the-pr-bot"></a>
 
-**On every pull request.** The free **[Repowise PR Bot](https://github.com/apps/repowise-bot)**
-posts one comment, edited in place on every push, with the callers outside the PR,
-the tests and companion files it is missing, and its change risk. A green PR gets no
-comment at all.
+**On every pull request.** The **[Repowise PR bot](https://www.repowise.dev/bot?src=oss_readme_bot)**
+is AI code review that knows your whole repo. It checks each PR against the index:
 
-<img src=".github/assets/pr-bot/pr-page-blast-map-dark.png" alt="The dark Repowise per-PR analysis page showing change risk, repository health, changed contracts, outside callers, newly added findings, and a blast-radius treemap of the repository" width="100%" />
+- **Breaking callers:** every caller outside the PR that a changed function reaches.
+- **Coverage on changed lines:** the added lines no test runs, from your CI's report.
+- **Security on added lines:** secrets and risky calls, flagged on the line.
+- **Health before and after:** the touched files scored on both sides, and the dead
+  code a change leaves.
+- **Change risk and reviewers:** risk against your repo's history, the co-change
+  partners missing from the PR, and who owns the code.
+- **AI bug review:** bugs found on the diff line, each with a prompt for your agent.
 
-<sub>A real comment on a real PR: [repowise-dev/repowise#1204](https://github.com/repowise-dev/repowise/pull/1204) ·
-[its analysis page →](https://repowise.dev/pr/repowise-dev/repowise/1204) ·
-[install the PR bot →](https://github.com/apps/repowise-bot)</sub>
+One comment, kept current. A clean PR gets a short "safe to merge", and the
+**Repowise review** check can gate the merge. Checks are free on public repos. AI
+review runs on Pro or Teams at about 15 cents a reviewed PR, with no seat fee.
 
-<a id="change-evidence"></a>
+<img src=".github/assets/pr-bot/pr-bot.gif" alt="The Repowise PR bot on real pull requests. The Repowise review check reads 2 points to look at, one summary comment carries the verdict, changed-file health, coverage and reviewers, a point sits on the exact line with the check behind it, a fix reply is confirmed and resolved before the check reads Safe to merge, and the PR's analysis page on repowise.dev shows its callers, tests, health and reach." width="100%" />
 
-### Every change, with its evidence
-
-Each merged PR or commit becomes a **Change Record**: what it touched, who owns it,
-the tests that reach it, the contracts and decisions it crosses, and what happened
-after it landed. No forge API is called.
-
-| You ask | Repowise gives you |
-|---|---|
-| *What landed in this PR, and what backs it up?* | The change's evidence checklist, each item `ok`, `attention` or `unknown`, with an in-toto export. [Change Records](docs/layers/CHANGES.md) |
-| *Can CI hold changes to our payment code to a higher bar?* | Rules in `.repowise/policies.yaml`, matched to components by name, tag or criticality and evaluated by `repowise check`, with SARIF or JUnit output. [Change policy](docs/layers/POLICY.md) |
-| *Something broke. Which change do we read first?* | Recent changes ranked against an error, a stack trace or an issue. On 43 real regressions, the change a later revert or fix named was in the top 5 for 67% of them, against 28% for ranking by shared files. [Suspects](docs/layers/CHANGES.md#suspects) |
-| *Who owns this, and are they still working on it?* | Backstage-shaped components with owners from your catalog and CODEOWNERS, compared with the last 90 days of commits. [Components](docs/layers/COMPONENTS.md) |
-| *Can we show an auditor or an acquirer where we stand?* | Evidence packs: a repository assessment, a change report for a period and a component inventory, as JSON, Markdown, HTML or CSV. [Reports](docs/layers/REPORTS.md) |
+<sub>A real review on a real PR: [repowise-dev/repowise#7292](https://github.com/repowise-dev/repowise/pull/7292) ·
+[its analysis page →](https://repowise.dev/pr/repowise-dev/repowise/7292) ·
+[see the PR bot →](https://www.repowise.dev/bot?src=oss_readme_bot) ·
+[install on GitHub →](https://github.com/apps/repowise-bot)</sub>
 
 ---
 
@@ -319,17 +371,21 @@ after it landed. No forge API is called.
 
 ## Know exactly what to fix
 
-Every file gets a 1 to 10 score from **53 deterministic detectors**, read three ways:
-defect risk, maintainability and performance. Performance findings such as N+1
-queries and I/O in loops are traced across functions and files.
+Every file gets a 1 to 10 score from **59 deterministic detectors**, read three ways:
+defect risk, maintainability and performance.
+Of the 59 detectors, 22 move the health score ([how they count](docs/layers/CODE_HEALTH.md)).
+Performance findings such as N+1 queries and I/O in loops are traced across functions
+and files, and a measured run puts the functions that actually spent the time first
+([how your code runs ↑](#how-your-code-runs)).
 
 The score is checked against real bugs. On 21 open-source projects, ranking by
 Repowise found **2.3x as many later-buggy files as CodeScene** in the same review
 budget. It also checks itself on your repository after every index: *"16 of the 20
 lowest-health files had a bug fix in the last 6 months, 3.3x the 24% baseline."*
 
-Then it names the fix: **Extract Method**, **Extract Class**, **Move Method**,
-**Split File** or **Break Cycle**, with the exact symbols that move, ranked so a fix
+Then it names the fix, one of seven plan types: **Extract Method**, **Extract Class**,
+**Extract Helper**, **Move Method**, **Split File**, **Break Cycle** or **Performance
+Fix**, with the exact symbols that move, ranked so a fix
 on a central file comes before the same fix on a leaf. Each plan has a copy-to-agent
 button.
 
@@ -353,7 +409,7 @@ them. Change a backend contract and Repowise names the frontend calls that consu
 it, the services downstream, and the architecture rule the new dependency breaks,
 before it ships.
 
-| Workspace intelligence | What it answers |
+| Across repositories | What it answers |
 |---|---|
 | **Contract map** | Which services provide and consume each HTTP, gRPC, event, socket and data contract? Links keep their exact or candidate confidence and the source evidence. |
 | **Cross-repo blast radius** | If this provider changes, which downstream services are in structural reach, and which may drift through historical co-change? |
@@ -388,108 +444,26 @@ advertised surface, against answer keys we did not write.
 
 | | Result |
 |---|---|
-| **Work saved in an agent loop** | 3.8 tool calls instead of 7.2, 3.0 files opened instead of 7.2, **31.6% less output**. The best of five context tools. *n=43, p<0.0001* |
-| **Finding the right files** | **0.876** of the files a fix needed, against 0.610 for the next tool, on a sealed set. *n=42, p=0.00004* |
-| **Command output** | Up to **99.5%** smaller (`npm ci`), 89% for `git log`, 86% for `git diff`, no error line lost |
-| **Call graph the compiler agrees with** | **93.8% to 99.8%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
+| **Fewer files on every model** | **Up to 99% fewer files** opened, **up to 51% less output**, **up to 47% faster**, 71 of 72 answers right (Sonnet 4.6); 48 of 48 right on Opus 5.5. *Five models, 24 questions on code newer than the models* |
+| **Less work than other context tools** | **31.6% less output**, 3.8 tool calls instead of 7.2, 3.0 files opened instead of 7.2. The best of five context tools. *n=43, p<0.0001* |
+| **Finding the right files** | **88%** of the files a fix needed, against 61% for the next tool, on a sealed set. *n=42, p=0.00004* |
 | **Health that predicts bugs** | **2.3x** CodeScene's recall of later-buggy files at the same review budget. *2,770 files, p=0.003* |
+| **Performance evidence** | Measured time lands on the exact function with **0 wrong joins** on every gate. On our own code, `repowise health` runs **1.7x** faster and a production query **about 6x**. *1.7x from paired A/A runs, 6x from the same EXPLAIN before and after* |
+| **Command output** | Up to **99.5%** smaller (`npm ci`), 89% for `git log`, 86% for `git diff`, no error line lost |
+| **Call graph the compiler agrees with** | **94.2% to 100%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
 | **Scale** | **15 million lines** (dotnet/runtime) on one laptop. Building the call graph takes **75 MB**, 10x less than the next tool |
 
 **[Every result, in plain English, with the method →](docs/BENCHMARKS.md)** ·
 [The research it is built on →](docs/LINEAGE.md)
 
-<details>
-<summary><strong>How it compares on capability</strong></summary>
-
-No single product competes with all of this, so there is no single table. Rows marked
-*measured* are head-to-head numbers that link to
-**[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**, where the sample sizes, the tests and the
-rows we lose live. Unmarked rows are capability presence, not measurements.
-
-### As an agent context layer
-
-| | repowise | CodeGraph | Serena | DeepWiki |
-|---|---|---|---|---|
-| Self-hostable, open source | ✅ AGPL-3.0 | ✅ | ✅ | ❌ cloud only |
-| Private repo, no cloud | ✅ | ✅ | ✅ | ❌ OSS forks only |
-| MCP tools served | 10 default + 7 opt-in | 1 | 29 | 3 |
-| **Finds the gold files** *([measured](docs/BENCHMARKS.md#1-finding-the-right-files), n=42 sealed)* | ✅ **0.876** | 0.610 | not in this run | not measured |
-| **Output tokens vs a bare agent** *([measured](docs/BENCHMARKS.md#2-what-changes-in-a-real-agent-loop), n=43)* | ✅ **-31.6%** | -24.4% | -14.8% | not measured |
-| **Memory to build the graph** *([measured](docs/BENCHMARKS.md#what-it-costs-to-run), 5 tools, 35 repos)* | ✅ **75 MB**, lowest on 35 of 35 | 757 MB | not measured | n/a, cloud |
-| **Time to build the graph** *([measured](docs/BENCHMARKS.md#what-it-costs-to-run), same run)* | **2.77s**, fastest on 14 of 35 | **3.65s**, fastest on 16 | not measured | n/a, cloud |
-| **Time to build the full index, django** *([measured](docs/BENCHMARKS.md#what-it-costs-to-run))* | ⚠️ **366.8s**, slowest here | ✅ **16.4s** | not measured | n/a, cloud |
-| **Call-edge precision, judged by a compiler** *([measured](docs/BENCHMARKS.md#8-the-same-question-against-an-answer-key-we-do-not-control), 5 tools, 7 cells)* | ✅ **nothing that finds as much gets more of it right**, 7 of 7 | lower precision in 7 | not measured | not measured |
-| Generated documentation | ✅ | ❌ | ❌ | ✅ |
-| Proactive agent hooks | ✅ Claude + Codex | ❌ | ❌ | ❌ |
-| Generated `CLAUDE.md` / `AGENTS.md` | ✅ | ❌ | ❌ | ❌ |
-| Command-output distillation | ✅ reversible | ❌ | ❌ | ❌ |
-| Architectural decision records | ✅ | ❌ | ❌ | ❌ |
-| Multi-repo workspace intelligence | ✅ contracts, co-change, federated MCP | ❌ | ❌ | ❌ |
-
-**The two cost rows answer different questions.** Building the call graph, we are the
-lightest tool measured, about ten times lighter than the next, and roughly as fast as
-the fastest. Building the *whole* index, CodeGraph is **22x faster than we are**,
-because by then we have also built the git-history layer, the wiki, the decisions and
-the health pass. If a call graph is all you need, that is the right trade and you
-should take it. With model-written prose on, it is **135x**.
-
-<sub>Competitors measured at CodeGraph 1.5.0, Graphify 0.9.31, Serena 1.6.2.dev0 and
-code-review-graph 2.3.7 in August 2026. Repowise compiler-graded figures are from main
-on 2026-10-03; the other Repowise rows are from `081a59fa`, August 2026.</sub>
-
-### As a code health tool
-
-| | repowise | CodeScene |
-|---|---|---|
-| Self-hostable, open source | ✅ AGPL-3.0 | ⚠️ on-prem Docker, proprietary |
-| Code health score (1-10) | ✅ 53 detectors, 25 scoring | ✅ 25-30 |
-| Brain Method / LCOM4 / god class | ✅ | ✅ |
-| **Defects found at a 20% review budget** *([measured](docs/BENCHMARKS.md#5-code-health-predicts-defects), 2,770 files)* | ✅ **0.173** | 0.074 |
-| **Effort-aware ranking, Popt** *(measured, p=0.003)* | ✅ **0.607** | 0.462 |
-| **Precision at that budget** *(measured)* | 0.580 | ✅ **0.636**, a shorter list |
-| **Discrimination, ROC AUC** *(measured, paired)* | 0.731 | 0.705, *p=0.054, not significant* |
-| Business impact (resolution time) | ❌ *we could not replicate this on open data* | ✅ Code Red study |
-| Git intelligence (hotspots, ownership, co-change) | ✅ | ✅ |
-| Pre-merge change-risk scoring | ✅ 0-10 + directives | ✅ |
-| Concrete cross-file refactoring plans | ✅ graph-aware + blast radius | ⚠️ within-function only |
-| Test-coverage intelligence | ✅ LCOV/Cobertura/Clover/JaCoCo/Go | ❌ |
-| Dead code detection | ✅ | ❌ |
-| Serves it to an AI agent over MCP | ✅ | ✅ |
-
-CodeScene is the only other vendor in this category with a published empirical defect
-study, which is why it is the one we ran head to head. It flags about 27 files where
-we flag 132, so if you want a short list to act on, its threshold is the better fit.
-
-### Documentation generators
-
-DeepWiki, Google Code Wiki and Swimm generate documentation from a repository, which
-overlaps one of our layers. **We have not measured against them**, so there is no
-table here.
-
-### The PR bot, against LLM review bots
-
-| | Repowise PR Bot | CodeRabbit | Greptile |
-|---|---|---|---|
-| LLM calls per PR | ✅ **zero** | ❌ every review | ❌ every review |
-| Same diff, same review | ✅ deterministic | ❌ sampled output | ❌ sampled output |
-| Your code sent to a model provider | ✅ never | ❌ yes | ❌ yes |
-| Symbol-level blast radius | ✅ call graph | ❌ | ⚠️ prose, from context |
-| Co-change partners missing from the PR | ✅ git history | ❌ | ❌ |
-| Change risk vs the repo's own history | ✅ 0-10 + percentile | ❌ | ❌ |
-| Silent on a clean PR | ✅ by default | ⚠️ configurable | ⚠️ configurable |
-
-An LLM reviewer is a different product: it can read intent, and it can be wrong in a
-new way on every run. This one does set arithmetic over a call graph and a git
-history, so pushing the same diff twice gives the same review twice. Full side-by-side
-comparisons: **[repowise.dev/compare →](https://www.repowise.dev/compare)**
-
-</details>
+How it compares with other agent context tools and with CodeScene, capability by
+capability, measured rows marked: **[docs/BENCHMARKS.md#how-it-compares-on-capability →](docs/BENCHMARKS.md#how-it-compares-on-capability)**
 
 ---
 
 ## Supported languages
 
-**28 languages parsed to an AST, 42 on a five-rung ladder, framework-aware where an
+**31 languages parsed to an AST, 45 on a five-rung ladder, framework-aware where an
 ecosystem handler exists.** Every language ships in the open-source distribution.
 
 <p>
@@ -500,6 +474,7 @@ ecosystem handler exists.** Every language ships in the open-source distribution
   <img src="https://img.shields.io/badge/Svelte-FF3E00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte" />
   <img src="https://img.shields.io/badge/Vue-42B883?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue" />
   <img src="https://img.shields.io/badge/Astro-BC52EE?style=flat-square&logo=astro&logoColor=white" alt="Astro" />
+  <img src="https://img.shields.io/badge/ArkTS-0A59F7?style=flat-square&logoColor=white" alt="ArkTS" />
   <img src="https://img.shields.io/badge/Java-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java" />
   <img src="https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Go-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
@@ -523,6 +498,8 @@ ecosystem handler exists.** Every language ships in the open-source distribution
   <img src="https://img.shields.io/badge/Elixir-6E4A7E?style=flat-square&logo=elixir&logoColor=white" alt="Elixir" />
   <img src="https://img.shields.io/badge/F%23-378BBA?style=flat-square&logo=fsharp&logoColor=white" alt="F#" />
   <img src="https://img.shields.io/badge/Objective--C-438EFF?style=flat-square&logo=apple&logoColor=white" alt="Objective-C" />
+  <img src="https://img.shields.io/badge/Perl-39457E?style=flat-square&logo=perl&logoColor=white" alt="Perl" />
+  <img src="https://img.shields.io/badge/Tcl-4D4D4D?style=flat-square&logo=tcl&logoColor=white" alt="Tcl" />
   &nbsp;<strong>· Partial &nbsp;</strong>
   <img src="https://img.shields.io/badge/Luau-00A2FF?style=flat-square&logo=lua&logoColor=white" alt="Luau" />
   <img src="https://img.shields.io/badge/Razor-512BD4?style=flat-square&logo=blazor&logoColor=white" alt="Razor / Blazor" />
@@ -533,8 +510,8 @@ ecosystem handler exists.** Every language ships in the open-source distribution
 
 | Rung | Languages | What you get |
 |---|---|---|
-| **Full** (15) | Python · TypeScript · JavaScript · Svelte · Vue · Astro · Java · Kotlin · Go · Rust · C++ · C# · Scala · Ruby · Apex (Salesforce) | The whole pipeline: AST symbols, import resolution, a resolved call graph, heritage, docstrings, framework edges and code-health markers |
-| **Good** (11) | C · Swift · PHP · Dart · Object Pascal · COBOL · GDScript · VB.NET · Elixir · F# · Objective-C | All of the above except the full health suite, within the language-specific ceilings in the full matrix |
+| **Full** (16) | Python · TypeScript · JavaScript · Svelte · Vue · Astro · ArkTS · Java · Kotlin · Go · Rust · C++ · C# · Scala · Ruby · Apex (Salesforce) | The whole pipeline: AST symbols, import resolution, a resolved call graph, heritage, docstrings, framework edges and code-health markers |
+| **Good** (13) | C · Swift · PHP · Dart · Object Pascal · COBOL · GDScript · VB.NET · Elixir · F# · Objective-C · Perl · Tcl | All of the above except the full health suite, within the language-specific ceilings in the full matrix |
 | **Partial** (2) | Luau / Roblox · Razor / Blazor | Luau: AST symbols and `require()` resolution, Rojo and `.luaurc` aware. Razor: component symbols, `@code` and component-tag call edges, C# health markers; no import resolution yet |
 | **Lightweight** (6) | Clojure · Haskell · Lean 4 · Erlang · HTML · QML | A real file-to-file import graph, and no symbol-level claims |
 | **Structural** (8) | R · Zig · Julia · Elm · OCaml · Crystal · Nim · D | Git history: blame, hotspots, co-change, ownership, bug history |
@@ -560,7 +537,7 @@ languages moving up the ladder: **[roadmap →](ROADMAP.md#languages)**
 
 ## Supported agents and editors
 
-**Eight agents wired end to end · two at the Full tier · every other MCP host one
+**Nine agents wired end to end · two at the Full tier · every other MCP host one
 paste away.**
 
 <p>
@@ -577,12 +554,16 @@ paste away.**
   <img src="https://img.shields.io/badge/GitHub_Copilot_CLI-000000?style=flat-square&logo=githubcopilot&logoColor=white" alt="GitHub Copilot CLI" />
   <img src="https://img.shields.io/badge/Kiro-790ECB?style=flat-square&logoColor=white" alt="Kiro" />
 </p>
+<p>
+  <strong>Basic tier &nbsp;</strong>
+  <img src="https://img.shields.io/badge/Windsurf-0B100F?style=flat-square&logo=windsurf&logoColor=white" alt="Windsurf" />
+</p>
 
 **Full** is every surface Repowise has: MCP tools, skills, slash commands, a managed
 instructions file, hook-level interception of tool calls, and transcript mining after
 the session. **Good** is MCP tools plus an instructions file or skills, without transcript mining
 (hooks only where the matrix says). **Basic** is the MCP config alone. Anything else that speaks MCP is one snippet away:
-`repowise agents print-config claude-code` prints a server entry for Cline, Windsurf,
+`repowise agents print-config claude-code` prints a server entry for Cline,
 Zed, Gemini CLI or any host that reads `mcpServers`.
 [Integration matrix →](docs/agent/INTEGRATIONS.md)
 
@@ -593,20 +574,14 @@ hover, and refactoring plans as CodeLens. One install also registers the MCP ser
 so the same index serves you and your agent. Install from the Marketplace or Open VSX
 and run **Repowise: Set Up This Repository**. [VS Code guide →](docs/agent/VSCODE.md)
 
-<img src=".github/assets/lens.gif" alt="Lens in Claude Code on Django: Claude edits query.py, which turns amber on the map while the 12 files that import it light up in plum; a second edit to django/conf/__init__.py lights its 248 importers, and Flow lists what to check before accepting" width="100%" />
-
-**In Claude Code**, Lens ships inside the Repowise plugin and shows you what the index
-knows while Claude works: the file it is on and how many files depend on it, a change
-review after a turn that edits files (code health, tests to run, other branches on the
-same files), and `/lens`, a pane with Flow (what to check before accepting each turn),
-a map of the repo lit by what Claude searched, opened and edited and what its edits
-reach, Ask, and a session recap. Nothing reaches Claude unless you press a button, and
-Lens makes no model calls of its own. It needs Claude Code 2.1.287 or later, and the
-map needs `repowise serve --no-ui` running. [Lens guide →](docs/agent/LENS.md)
-
 ---
 
 ## The ten MCP tools
+
+Claude Code lists all ten. Clients that send every tool schema with every request
+(Codex, Cursor, VS Code and Copilot, and the rest) list the five core tools by default,
+which keeps each request small; `repowise config set mcp.tools standard` lists all ten
+there too. `repowise init` and `repowise agents add` print what each connected agent lists.
 
 Every response carries a `_meta` envelope with the indexed commit, the index age and a
 stale warning when the index has fallen behind your checkout, so your agent always
@@ -654,9 +629,25 @@ tool, code-search layer for agents, docs generator and test-impact service.
 | **Self-hosted, commercial** | your VPC or an air-gapped network | nothing at all in air-gapped mode |
 | **Hosted** ([repowise.dev](https://www.repowise.dev)) | our managed indexer | your code goes to the platform |
 
-Graph, git, health, change risk, tests, dead code and PR review make **zero LLM
-calls**, and raw source is never stored. Prose is optional and runs on your own
+Graph, git, health, change risk, tests, dead code and the PR bot's checks make **zero
+LLM calls**, and raw source is never stored. AI review on pull requests is opt-in. Prose is optional and runs on your own
 provider or fully offline through Ollama.
+
+<a id="change-evidence"></a>
+
+### Every change, with its evidence
+
+Each merged PR or commit becomes a **Change Record**: what it touched, who owns it,
+the tests that reach it, the contracts and decisions it crosses, and what happened
+after it landed. No forge API is called.
+
+| You ask | Repowise gives you |
+|---|---|
+| *What landed in this PR, and what backs it up?* | The change's evidence checklist, each item `ok`, `attention` or `unknown`, with an in-toto export. [Change Records](docs/layers/CHANGES.md) |
+| *Can CI hold changes to our payment code to a higher bar?* | Rules in `.repowise/policies.yaml`, matched to components by name, tag or criticality and evaluated by `repowise check`, with SARIF or JUnit output. [Change policy](docs/layers/REPORTS.md#change-policy) |
+| *Something broke. Which change do we read first?* | Recent changes ranked against an error, a stack trace or an issue. On 43 real regressions, the change a later revert or fix named was in the top 5 for 67% of them, against 28% for ranking by shared files. [Suspects](docs/layers/CHANGES.md#suspects) |
+| *Who owns this, and are they still working on it?* | Backstage-shaped components with owners from your catalog and CODEOWNERS, compared with the last 90 days of commits. [Components](docs/layers/REPORTS.md#components-and-ownership) |
+| *Can we show an auditor or an acquirer where we stand?* | Evidence packs: a repository assessment, a change report for a period and a component inventory, as JSON, Markdown, HTML or CSV. [Reports](docs/layers/REPORTS.md) |
 
 **Evidence you can hand to someone else.**
 
@@ -687,9 +678,10 @@ your company under the AGPL creates no obligation to publish your own code.
 ## Privacy
 
 - **Deterministic or offline mode:** with `--no-prose`, code-derived content stays on
-  your infrastructure. The CLI reports **anonymous, opt-out** usage telemetry (command
-  names and coarse environment only); turn it off with `repowise telemetry disable`,
-  `DO_NOT_TRACK=1`, or by running fully offline.
+  your infrastructure. The CLI reports **anonymous, opt-out** usage telemetry (command,
+  MCP tool and client names, status, duration and coarse environment, never code,
+  paths or repo names; raw events deleted after 90 days); turn it off with
+  `repowise telemetry disable`, `REPOWISE_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or `REPOWISE_OFFLINE=1`.
   [What's collected →](docs/reference/TELEMETRY.md)
 - **Optional LLM features:** generated prose, decision extraction and refactoring code
   generation send code-derived prompts directly to the provider configured with your
@@ -709,8 +701,8 @@ Doing a security review? **[docs/business/SECURITY_COMPLIANCE.md →](docs/busin
 
 ```bash
 repowise init [PATH]      # index a codebase (plan screen; --yes --no-prose needs no key)
-repowise generate [PATH]  # write wiki pages with a model, on demand
-repowise serve [PATH]     # MCP server + local dashboard
+repowise generate [PATH]  # answers and docs with a model, on an existing index (no re-index)
+repowise serve            # local dashboard and API
 repowise update [PATH]    # incremental update (--workspace for every repo)
 repowise watch            # re-index on file change
 repowise search "<q>"     # hybrid search (fulltext / semantic / symbol / path)
@@ -729,6 +721,10 @@ repowise suspects         # recent changes ranked against a symptom
 repowise components       # declared and derived components, owners vs activity
 repowise packages where   # where a third-party package is imported
 repowise report           # assessment, change evidence and inventory packs
+repowise report repo      # what Repowise found, most urgent first
+repowise evidence setup   # coverage, test results, profiles and production errors here
+repowise perf profile -- <cmd>  # profile one real run, store it, save a baseline
+repowise perf measure -- <cmd>  # did a change make a command faster or slower?
 repowise dead-code        # unreachable code by confidence tier
 repowise doc-drift        # documentation the code no longer supports
 repowise security         # secrets and risky patterns, tree or full history
@@ -738,6 +734,7 @@ repowise distill pytest   # compact, errors-first, reversible command output
 repowise saved            # tokens and dollars saved by distillation
 repowise workspace add    # multi-repo workspace management
 repowise doctor           # check setup, API keys, index drift
+repowise plugins          # installed plugins; `plugins new <seam>` writes a starter plugin
 repowise publish          # put this repo on repowise.dev (indexed from GitHub; public repos free)
 repowise uninstall        # remove what repowise wrote, and say what it left
 ```
@@ -748,6 +745,35 @@ something not working: **[docs/start/TROUBLESHOOTING.md](docs/start/TROUBLESHOOT
 all docs: **[docs/README.md](docs/README.md)**
 
 </details>
+
+---
+
+## Extend it with plugins
+
+A repowise plugin is a Python package that feeds the engine what lives outside git:
+your issue tracker (a commit linked to a bug counts as a fix in defects, change risk
+and health), runtime evidence such as database statement statistics or Sentry errors, your team
+directory, sign-in for `repowise serve`, or a report format. Sentry errors, Postgres
+statement statistics and Linear issues are one install away, and GitHub and GitLab
+issues and OpenTelemetry traces are built in:
+
+```bash
+repowise plugins                 # the ones this repository gives a reason for, with the reason
+repowise plugins add sentry      # installs it where repowise runs, then lists the steps left
+```
+
+For anything else, start from a package that already works:
+
+```bash
+repowise plugins new issue-source --name mytracker   # its AGENTS.md lets your coding agent finish it
+```
+
+The [plugins page](docs/reference/PLUGINS.md) shows what each one gives, covers every extension point and lists
+[first-party](docs/reference/PLUGINS.md#plugins-from-this-repository) and
+[community plugins](docs/reference/PLUGINS.md#community-plugins). Find more under the
+`repowise-plugin` topic on GitHub or keyword on PyPI. These are different from the
+Claude Code plugin in the [Quickstart](docs/start/QUICKSTART.md#3-connect-your-agent),
+which adds slash commands and skills to your agent.
 
 ---
 
@@ -768,7 +794,7 @@ repository built by Repowise itself, re-indexed on every push:
 [refactoring backlog](https://repowise.dev/repo/repowise-dev/repowise/refactoring) you
 are welcome to pick from).
 
-Full guide, including how to add languages and LLM providers:
+Full guide, including how to add languages, LLM providers and plugins:
 [CONTRIBUTING.md](.github/CONTRIBUTING.md) · architecture:
 [docs/architecture/](docs/architecture/README.md)
 

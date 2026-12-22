@@ -20,6 +20,8 @@ from sqlalchemy import text
 
 from repowise.core.analysis.security_scan import (
     SecurityScanner,
+    _is_low_for_path,
+    _is_low_severity_path,
     _redaction,
     scan_source,
     scan_source_map,
@@ -144,6 +146,17 @@ class TestScanFile:
             ("exec (payload)\n", {"exec_call"}),
             ("eval(\n    payload\n)\n", {"eval_call"}),
             ("builtins.eval(payload)\n", {"eval_call"}),
+            ("__builtins__.eval(payload)\n", {"eval_call"}),
+            # A method named eval is not the builtin: PyTorch's mode switch,
+            # an object's own method, and one reached through a call.
+            ("model = Net().to(device).eval()\n", set()),
+            ("model.eval()\n", set()),
+            ("self.parser.eval(expr)\n", set()),
+            # Nor is a method named exec: a Qt dialog's, or a project wrapper's.
+            ("builtins.exec(payload)\n", {"exec_call"}),
+            ("obj.exec(payload)\n", set()),
+            ("app.exec()\n", set()),
+            ("super().exec(['devices'], capture_stdout=True)\n", set()),
             ("retrieval (payload)\n", set()),
             ("my_eval(payload)\n", set()),
             ("# eval(payload)\n", set()),
@@ -155,6 +168,27 @@ class TestScanFile:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         findings = asyncio.run(scanner.scan_file("calls.py", source, symbols=[]))
         assert {row["kind"] for row in findings if row["kind"].endswith("_call")} == expected
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            # An unclosed bracket keeps ast from parsing, so the lexical
+            # fallback reads these, and it applies the same eval rule.
+            ("x = (\neval(payload)\n", ["eval_call"]),
+            ("x = (\nbuiltins . eval(payload)\n", ["eval_call"]),
+            ("x = (\nmodel = Net().to(device).eval()\n", []),
+            ("x = (\nmodel . eval()\n", []),
+            ("x = (\nobj.exec(payload)\n", []),
+            ("x = (\nexec (payload)\n", ["exec_call"]),
+            ("x = (\n...\neval(payload)\n", ["eval_call"]),
+        ],
+    )
+    def test_python_fallback_eval_is_the_builtin_only(
+        self, source: str, expected: list[str]
+    ) -> None:
+        scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
+        findings = asyncio.run(scanner.scan_file("calls.py", source, symbols=[]))
+        assert [row["kind"] for row in findings if row["kind"].endswith("_call")] == expected
 
     @pytest.mark.parametrize(
         ("source", "expected"),
@@ -179,6 +213,36 @@ class TestScanFile:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         findings = asyncio.run(scanner.scan_file("calls.js", source, symbols=[]))
         assert {row["kind"] for row in findings if row["kind"].endswith("_call")} == expected
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            # PHP's eval is a construct called bare; after ->, ?-> or :: it is a
+            # method, such as Redis EVAL running a Lua script (#6294).
+            ("<?php\neval($code);\n", {"eval_call"}),
+            ("<?php\n$r = eval ('return 1;');\n", {"eval_call"}),
+            ("<?php\nreturn $this->redis->eval($script, [], 0);\n", set()),
+            ("<?php\n$c->eval('return 1');\n", set()),
+            ("<?php\n$c?->eval($script);\n", set()),
+            ("<?php\n$c -> eval($script);\n", set()),
+            ("<?php\nRedis::eval($script, [], 0);\n", set()),
+            ("<?php\n$r = $c->eval($s); eval($code);\n", {"eval_call"}),
+            # A decrement, then a comparison: ($n--) > eval($x) is a bare eval.
+            ("<?php\nif ($n-->eval($x)) {}\n", {"eval_call"}),
+            ("<?php\nif ($n-- > eval($x)) {}\n", {"eval_call"}),
+            # Three dashes lex as -- then ->: a method call after a decrement.
+            ("<?php\n$n--->eval($x);\n", set()),
+        ],
+    )
+    def test_php_method_eval_is_not_an_eval_call(self, source: str, expected: set[str]) -> None:
+        scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
+        findings = asyncio.run(scanner.scan_file("src/r.php", source, symbols=[]))
+        assert {row["kind"] for row in findings if row["kind"].endswith("_call")} == expected
+
+    def test_method_eval_outside_php_is_still_an_eval_call(self) -> None:
+        # Only PHP changes: in JavaScript a receiver's eval stays reported.
+        source = "this.redis.eval(script);\n"
+        assert [f["kind"] for f in scan_source("calls.js", source)] == ["eval_call"]
 
     @pytest.mark.parametrize(
         ("source", "expected"),
@@ -353,16 +417,16 @@ class TestScanFile:
         [
             ('AWS_ACCESS_KEY_ID = "AKIAQZXNRTVYWMPKLBHG"\n', "aws_access_key"),  # pragma: allowlist secret
             (
-                'GITHUB_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"\n',  # pragma: allowlist secret
+                'GITHUB_TOKEN = "ghp_ufWGsZlyNsY8bRY6ULvTHQXptCtMW8qEBKaa"\n',  # pragma: allowlist secret
                 "github_token",
             ),
             (
-                "GH_APP_TOKEN = 'ghu_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ'\n",  # pragma: allowlist secret
+                "GH_APP_TOKEN = 'ghu_ufWGsZlyNsY8bRY6ULvTHQXptCtMW8qEBKaa'\n",  # pragma: allowlist secret
                 "github_token",
             ),
             (
                 'GH_FINE_GRAINED = "github_pat_'
-                + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJabcdefghijklmnopqrstuvwxyzABCDEFGHIJabcdefghij"
+                + "JjO4J6Dt1O6FHwcIrAV3v1IMji06QVaYIRknhB91TdR0U39y7M2MXKkAYybSBnaT7uLLPy9WNaWniyeLTg"
                 + '"\n',
                 "github_token",
             ),
@@ -376,7 +440,7 @@ class TestScanFile:
                 # never appears contiguous in source: GitHub's push
                 # protection flags that Stripe prefix on sight, independent
                 # of body entropy.
-                'stripe.api_key = "' + "sk_" + "live_" + "A" * 24 + '"\n',
+                'stripe.api_key = "' + "sk_" + "live_" + "Oqor48DetCokfQ6aLJa4ODLR" + '"\n',
                 "stripe_key",
             ),
         ],
@@ -431,14 +495,15 @@ class TestScanFile:
         assert not any(f["kind"] == "private_key_pem" for f in findings)
 
     def test_vendor_key_shapes_are_gated_by_credential_value_rules(self) -> None:
-        """#2121's value gate must apply to the new vendor kinds too: a
-        low-severity path downgrades severity, same as the keyword kinds."""
+        """#2121's value gate must apply to the new vendor kinds too. A
+        provider key format in a test rates med, not low like the keyword
+        kinds."""
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         source = 'AWS_ACCESS_KEY_ID = "AKIAQZXNRTVYWMPKLBHG"\n'  # pragma: allowlist secret
         findings = asyncio.run(scanner.scan_file("tests/fixtures/keys.py", source, symbols=[]))
         hits = [f for f in findings if f["kind"] == "aws_access_key"]
         assert len(hits) == 1
-        assert hits[0]["severity"] == "low"
+        assert hits[0]["severity"] == "med"
 
     def test_single_line_subprocess_shell_true_is_flagged(self) -> None:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
@@ -644,11 +709,34 @@ class TestScanFile:
             ('reason = f"SELECT * inside a {kind}: the shape changes"\n', False),
             # Python source quoted inside a string, as a test fixture holds it.
             ("src = 'q = f\"SELECT * FROM t WHERE id = {uid}\"'\n", False),
+            # An earlier f-string on the same line must not swallow the SQL f-string.
+            ('q = f"{prefix}" + f"SELECT * FROM users WHERE id = {user_id}"\n', True),
+            ('q = f"{prefix}" + f"SELECT * FROM users"\n', False),
         ],
     )
     def test_fstring_sql_needs_a_value_written_into_a_query(self, source: str, expected: bool) -> None:
         findings = scan_source("db.py", source)
         assert bool([f for f in findings if f["kind"] == "fstring_sql"]) is expected
+
+    def test_match_fstring_sql_helper_branches(self) -> None:
+        from repowise.core.analysis.security.patterns import _PATTERNS
+        from repowise.core.analysis.security.scanner import _match_fstring_sql
+
+        pattern = next(p for p, k, _ in _PATTERNS if k == "fstring_sql")
+        # Case 1: Match starts in masked code (e.g. comment) -> returns None
+        line = '# f"SELECT * FROM users WHERE id = {user_id}"'
+        masked = " " * len(line)
+        assert _match_fstring_sql(pattern, line, masked, [line], 1) is None
+
+        # Case 2: No match in line -> returns None
+        line_no_match = "x = 42"
+        assert _match_fstring_sql(pattern, line_no_match, line_no_match, [line_no_match], 1) is None
+
+        # Case 3: Match valid in unmasked code -> returns Match
+        line_valid = 'q = f"{p}" + f"SELECT * FROM users WHERE id = {uid}"'
+        match = _match_fstring_sql(pattern, line_valid, line_valid, [line_valid], 1)
+        assert match is not None
+        assert "SELECT" in match.group()
 
     @pytest.mark.parametrize(
         ("line", "kind"),
@@ -979,9 +1067,9 @@ class TestScanSource:
     @pytest.mark.parametrize(
         ("source", "raw"),
         [
-            ("NEXT_PUBLIC_STRIPE_SECRET_KEY=sk_live_0123456789abcdef\n", "sk_live_0123456789abcdef"),  # pragma: allowlist secret
+            ("NEXT_PUBLIC_API_KEY=my_dummy_key\n", "my_dummy_key"),
             ('  "VITE_API_KEY": "abcdef0123456789",\n', "abcdef0123456789"),
-            ("export const NEXT_PUBLIC_AUTH_TOKEN = 'tok_9876543210';\n", "tok_9876543210"),
+            ("VITE_API_TOKEN=abc123\n", "abc123"),
         ],
     )
     def test_public_env_secret_value_is_redacted(self, source: str, raw: str) -> None:
@@ -1075,6 +1163,30 @@ class TestScanSource:
             ("os_system", 4),
             ("pickle_loads", 2),
         ]
+
+    def test_a_kind_turned_off_in_config_leaves_the_stored_scan(self, tmp_path) -> None:
+        (tmp_path / ".repowise").mkdir()
+        (tmp_path / ".repowise" / "config.yaml").write_text(
+            "security:\n  ignore_kinds: [os_system]\n", encoding="utf-8"
+        )
+        path, source = "app/run.py", "import os\nos.system(cmd)\npickle.loads(blob)\n"
+        info = SimpleNamespace(path=path, abs_path=str(tmp_path / path))
+        found, _ = scan_source_map(
+            [SimpleNamespace(file_info=info, symbols=[])], {path: source.encode()}
+        )
+        assert [f["kind"] for f in found[path]] == ["pickle_loads"]
+
+    def test_an_invalid_ignore_kinds_turns_nothing_off_in_the_stored_scan(self, tmp_path) -> None:
+        (tmp_path / ".repowise").mkdir()
+        (tmp_path / ".repowise" / "config.yaml").write_text(
+            "security:\n  ignore_kinds: [os_system, no_such_kind]\n", encoding="utf-8"
+        )
+        path, source = "app/run.py", "import os\nos.system(cmd)\n"
+        info = SimpleNamespace(path=path, abs_path=str(tmp_path / path))
+        found, _ = scan_source_map(
+            [SimpleNamespace(file_info=info, symbols=[])], {path: source.encode()}
+        )
+        assert [f["kind"] for f in found[path]] == ["os_system"]
 
     def test_a_fully_silenced_file_stores_nothing(self) -> None:
         source = "data = pickle.loads(blob)  # repowise-security-ignore\n"
@@ -1198,7 +1310,7 @@ class TestVendorShapeEdges:
     @pytest.mark.parametrize("prefix", ["sk_live_", "rk_live_", "sk_test_", "sk_prod_"])
     def test_stripe_secret_and_restricted_keys_fire(self, prefix: str) -> None:
         # Split so the contiguous prefix never sits in source for push protection.
-        key = prefix[:3] + prefix[3:] + "A" * 24
+        key = prefix[:3] + prefix[3:] + "sOliAkQOhcVa4da1pu5PHJTc"
         assert "stripe_key" in self._kinds(f'stripe_client = Stripe("{key}")\n')
 
     def test_stripe_publishable_key_does_not_fire(self) -> None:
@@ -1212,10 +1324,46 @@ class TestVendorShapeEdges:
             'const token = "auth_token_key";\n',
             'token = "{{ csrf_token }}"\n',
             'API_KEY = "${STRIPE_API_KEY}"\n',
+            'key = "glm4.rope.mrope_section"\n',
+            'api_key = "mistral3.rope.scaling.mscale"\n',
         ],
     )
     def test_key_names_and_templates_are_not_secrets(self, source: str) -> None:
         assert "hardcoded_secret" not in self._kinds(source)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            '  SECRETS$ADD_SECRET = "SECRETS$ADD_SECRET",\n',
+            '  SETTINGS$LLM_API_KEY = "SETTINGS$LLM_API_KEY",\n',
+            '  FEEDBACK$PASSWORD = "FEEDBACK$PASSWORD",\n',
+        ],
+    )
+    def test_an_enum_member_holding_its_own_dollar_joined_name_is_not_a_secret(
+        self, line: str
+    ) -> None:
+        # i18n key enums join a namespace to the key with ``$``.
+        source = "export enum I18nKey {\n" + line + "}\n"
+        kinds = set(self._kinds(source, "declaration.ts"))
+        assert not {"hardcoded_secret", "hardcoded_password"} & kinds
+
+    def test_a_dollar_name_holding_a_different_value_is_still_a_secret(self) -> None:
+        value = "Zq8" + "vR2mT9xLp4"
+        assert "hardcoded_secret" in self._kinds(f'const $api_key = "{value}";\n', "a.js")
+
+    @pytest.mark.parametrize(
+        ("source", "path"),
+        [('password = "pass$word"\n', "config.py"), ('$password = "pass$word";\n', "config.php")],
+    )
+    def test_a_dollar_inside_a_password_does_not_make_it_the_name(
+        self, source: str, path: str
+    ) -> None:
+        assert "hardcoded_password" in self._kinds(source, path)
+
+    @pytest.mark.parametrize("name", ["publicKeyToken", "$publicKeyToken", "ASSEMBLY$publicKeyToken"])
+    def test_an_excluded_key_name_stays_excluded_behind_a_dollar(self, name: str) -> None:
+        source = f'{name} = "b03f5f7f11d50a3a"\n'
+        assert "hardcoded_secret" not in self._kinds(source, "a.js")
 
     @pytest.mark.parametrize(
         "value",
@@ -1235,13 +1383,77 @@ class TestVendorShapeEdges:
     def test_uppercase_password_is_not_exempted(self) -> None:
         assert "hardcoded_password" in self._kinds('password = "SECRET_PHRASE"\n')
 
+    def test_a_password_holding_its_own_name_with_digits_is_reported(self) -> None:
+        from repowise.core.analysis.security.credentials import _is_secret_value
+
+        # Digits do not make a password value the constant's own name.
+        assert _is_secret_value("hardcoded_password", "password2", "ADMIN_PASSWORD2")
+        # A secret keeps the digit-tolerant own-name match (``S3_ACCESS_KEY``).
+        assert not _is_secret_value("hardcoded_secret", "s3_access_key", "S3_ACCESS_KEY")
+
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("Constants.java", 'public static final String S3_ACCESS_KEY = "s3_access_key";\n'),
+            ("Constants.java", 'public static final String S3_SECRET_KEY = "s3_secret_key";\n'),
+            ("config.py", 'OAUTH2_CLIENT_SECRET = "oauth2_client_secret"\n'),
+            (
+                "TenantConstants.java",
+                'public static final String PROPERTY_RO_SCHEMA_PASSWORD = "FINERACT_RO_SCHEMA_PASSWORD";\n',
+            ),
+            ("settings.py", 'DB_PASSWORD_ENV = "DB_PASSWORD"\n'),
+        ],
+    )
+    def test_config_key_names_are_not_credentials(self, path: str, source: str) -> None:
+        kinds = self._kinds(source, path)
+        assert "hardcoded_secret" not in kinds
+        assert "hardcoded_password" not in kinds
+
+    @pytest.mark.parametrize(
+        ("name", "kind"), [("DB_PASSWORD", "hardcoded_password"), ("API_KEY", "hardcoded_secret")]
+    )
+    @pytest.mark.parametrize(
+        "value",
+        ["a1b2c3d4_e5f6", "abc_1234_def", "PROD_PASSWORD_2024", "n0t_a_s3cret", "a1_b2_c3"],
+    )
+    def test_credential_shaped_identifiers_still_fire(self, name: str, kind: str, value: str) -> None:
+        assert self._kinds(f'{name} = "{value}"\n') == [kind]
+
+    @pytest.mark.parametrize("value", ["my_secret_password", "admin_pwd", "Summer_PASSWORD"])
+    def test_lowercase_password_shaped_values_still_fire(self, value: str) -> None:
+        assert self._kinds(f'password = "{value}"\n') == ["hardcoded_password"]
+
+    def test_git_url_password_with_digits_still_fires(self) -> None:
+        url = "https://u:" + "s3cr3t_p4ss" + "@github.com/acme/app.git"
+        assert self._kinds(f'REMOTE = "{url}"\n') == ["git_url_credentials"]
+
+    def test_env_password_literal_still_fires(self) -> None:
+        source = 'export FINERACT_HIKARI_PASSWORD="skdcnwauicn2ucnaecasdsajdnizucawencascdca"\n'
+        assert self._kinds(source, "fineract-war/setenv.sh") == ["hardcoded_password"]
+
     def test_vendor_key_is_not_exempted_by_uppercase_identifier(self) -> None:
-        key = "AKIA" + "BCDEFGHIJKLMNOPQ"
+        key = "AKIA" + "ZJGSBGUNMNQ3B24M"
         assert "aws_access_key" in self._kinds(f'API_KEY = "{key}"\n')
 
     def test_vendor_shape_and_keyword_report_one_finding(self) -> None:
-        source = 'GITHUB_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"\n'  # pragma: allowlist secret
+        source = 'GITHUB_TOKEN = "ghp_ufWGsZlyNsY8bRY6ULvTHQXptCtMW8qEBKaa"\n'  # pragma: allowlist secret
         assert self._kinds(source) == ["github_token"]
+
+    def test_public_env_secret_deduped_with_credential_kinds(self) -> None:
+        stripe = "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc"
+        ghp = "ghp_" + "Kq7mZ2xV9pL4rT8wN3bY6cH1jF5dS0gA2eUo"
+        assert self._kinds(f"NEXT_PUBLIC_STRIPE_SECRET={stripe}\n", "web/.env") == ["stripe_key"]
+        assert self._kinds(f"NEXT_PUBLIC_GITHUB_TOKEN={ghp}\n", "web/.env") == ["github_token"]
+        assert self._kinds('const NEXT_PUBLIC_API_SECRET = "Xk9mQ2vLp7zAbc123";\n', "web/env.ts") == [
+            "hardcoded_secret"
+        ]
+        assert self._kinds(f"NEXT_PUBLIC_STRIPE_SECRET={stripe}  # pragma: allowlist secret\n", "web/.env") == []
+        assert self._kinds("VITE_API_TOKEN=abc123\n", "web/.env") == ["public_env_secret"]
+        assert self._kinds("const k = process.env.NEXT_PUBLIC_API_KEY;\n", "web/app.ts") == [
+            "public_env_secret"
+        ]
+        multi = f'NEXT_PUBLIC_TOKEN="live"; STRIPE_KEY="{stripe}"\n'
+        assert sorted(self._kinds(multi, "web/.env")) == ["public_env_secret", "stripe_key"]
 
     def test_pem_key_with_escaped_newline_is_flagged(self) -> None:
         source = (
@@ -1260,11 +1472,152 @@ class TestVendorShapeEdges:
             source = f'      "integrity": "{integrity}",\n'
             assert "google_api_key" not in self._kinds(source, "package-lock.json")
 
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [
+            ("lib/firebase_options.dart", "    apiKey: '{key}',\n"),
+            ("android/app/google-services.json", '          "current_key": "{key}"\n'),
+            ("ios/Runner/GoogleService-Info.plist", "\t<string>{key}</string>\n"),
+            ("app/src/main/java/com/x/PlayerWebView.kt", '    const val API_KEY = "{key}"\n'),
+            (
+                "web/src/firebase.js",
+                '  apiKey: "{key}",\n  authDomain: "app.firebaseapp.com",\n  projectId: "app",\n',
+            ),
+            ("web/index.html", '<script src="https://maps.googleapis.com/maps/api/js?key={key}">\n'),
+        ],
+    )
+    def test_google_key_in_client_config_or_code_is_low(self, path: str, line: str) -> None:
+        # A public client key: restricted by app or referrer, never rotated.
+        key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
+        found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
+        assert [f["severity"] for f in found] == ["low"]
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [
+            ("server/config.py", 'GEMINI_API_KEY = "{key}"\n'),
+            ("api/src/llm.ts", 'const client = new Client("{key}");\n'),
+            ("src/main/java/com/x/Server.java", 'String key = "{key}";\n'),
+            # A server SDK's ``apiKey:`` option is no Firebase config.
+            ("server/gemini.ts", 'const ai = new GoogleGenAI({{ apiKey: "{key}" }});\n'),
+            ("web/app/page.tsx", 'const ai = new GoogleGenAI({{ apiKey: "{key}" }});\n'),
+            # One Firebase field name near a server key is not a web config.
+            ("api/upload.ts", 'const k = "{key}";\nconst storageBucket = "b";\n'),
+        ],
+    )
+    def test_google_key_in_server_code_stays_high(self, path: str, line: str) -> None:
+        key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
+        found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
+        assert [f["severity"] for f in found] == ["high"]
+
+
+def _jwt(role: str, iss: object = "supabase") -> str:
+    """A Supabase-shaped JWT with *role* in its payload and a made-up signature."""
+    import base64
+    import json
+
+    def part(claims: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+
+    payload = {"iss": iss, "ref": "qzxnrtvywmpklbhgacde", "role": role, "exp": 2000000000}
+    return f"{part({'alg': 'HS256', 'typ': 'JWT'})}.{part(payload)}.Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo"
+
+
+# Built from parts so no complete key sits in one literal for push protection.
+_STRIPE_BODY = "4eC39HqLyjWDarjtT1zdp7dc"
+_RECAPTCHA = "6L" + "cXq8RkT2mWx9pL4vN7bY3Zq8RkT2mWx9pL4vN7"
+
+
+class TestPublicClientKeys:
+    """A key a vendor issues for client code, or one that opens only test mode, is listed low."""
+
+    @staticmethod
+    def _found(path: str, source: str) -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "kind"),
+        [
+            ("src/pay.ts", 'const stripe = "sk_' + "test_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const STRIPE_SECRET = "rk_' + "test_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const STRIPE_API_KEY = "pk_' + "live_" + _STRIPE_BODY + '";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'const RECAPTCHA_API_KEY = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("anon")}";\n', "hardcoded_secret"),
+            ("web/.env", "NEXT_PUBLIC_POSTHOG_API_KEY=phc_" + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo\n", "public_env_secret"),
+            ("web/.env", f"VITE_SUPABASE_API_KEY={_jwt('anon')}\n", "public_env_secret"),
+        ],
+    )
+    def test_a_public_or_test_mode_key_is_low(self, path: str, source: str, kind: str) -> None:
+        assert self._found(path, source) == [(kind, "low")]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "kind"),
+        [
+            ("src/pay.ts", 'const stripe = "sk_' + "live_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const stripe = "rk_' + "live_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            # A reCAPTCHA secret key has the site key's shape: its name decides.
+            ("src/captcha.ts", f'const RECAPTCHA_SECRET = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'const recaptchaServerApiKey = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'RECAPTCHASECRET = "{_RECAPTCHA}"\n', "hardcoded_secret"),
+            # The shape alone is no reCAPTCHA key: the name must say captcha.
+            ("src/db.ts", f'const DB_PASSWORD = "{_RECAPTCHA}";\n', "hardcoded_password"),
+            ("web/.env", f"NEXT_PUBLIC_RECAPTCHA_SECRET={_RECAPTCHA}\n", "public_env_secret"),
+            ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("service_role")}";\n', "hardcoded_secret"),
+            ("web/.env", "NEXT_PUBLIC_STRIPE_SECRET=sk_" + "live_" + _STRIPE_BODY + "\n", "stripe_key"),
+        ],
+    )
+    def test_a_live_secret_stays_high(self, path: str, source: str, kind: str) -> None:
+        assert self._found(path, source) == [(kind, "high")]
+
+    @pytest.mark.parametrize(
+        ("path", "mode", "severity"),
+        [
+            # A test-mode key is low in a test too, below the med a test file gives a provider key.
+            ("tests/test_pay.py", "test_", "low"),
+            ("tests/test_pay.py", "live_", "med"),
+            ("src/pay.py", "live_", "high"),
+        ],
+    )
+    def test_a_test_mode_key_in_a_test_is_low_and_a_live_one_med(
+        self, path: str, mode: str, severity: str
+    ) -> None:
+        source = 'STRIPE = "sk_' + mode + _STRIPE_BODY + '"\n'
+        assert self._found(path, source) == [("stripe_key", severity)]
+
+    def test_a_public_client_key_in_a_test_is_low(self) -> None:
+        source = f'SUPABASE_API_KEY = "{_jwt("anon")}"\n'
+        assert self._found("tests/test_db.py", source) == [("hardcoded_secret", "low")]
+
+    @pytest.mark.parametrize(
+        ("role", "iss"), [("authenticated", "supabase"), ("service_role", "supabase"), ("anon", "acme")]
+    )
+    def test_any_other_jwt_stays_high(self, role: str, iss: str) -> None:
+        source = f'const API_TOKEN = "{_jwt(role, iss)}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_jwt_whose_payload_is_not_claims_stays_high(self) -> None:
+        import base64
+
+        nested = base64.urlsafe_b64encode(b'{"a":' + b"[" * 1400).rstrip(b"=").decode()
+        for payload in ("eyJ" + "_-_-_-_-", nested if nested.startswith("eyJ") else "eyJ" + nested):
+            source = f'const API_TOKEN = "eyJhbGciOiJIUzI1NiJ9.{payload}.Zq8RkT2mWx9pL4vN7bY3";\n'
+            assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_an_anon_jwt_with_an_odd_issuer_claim_stays_high(self) -> None:
+        source = f'const API_TOKEN = "{_jwt("anon", ["supabase"])}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_chrome_extension_manifest_key_is_not_a_secret(self) -> None:
+        # The manifest's ``key`` is the extension's public key, read by Chrome to fix its id.
+        body = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu7VJTUt9Us8cKjMzEfYyjiWA4R4"
+        source = '{\n  "manifest_version": 3,\n  "key": "' + body + '"\n}\n'
+        assert self._found("extension/manifest.json", source) == []
+
 
 # Built from parts so no complete token sits in one literal for push protection.
-_BODY = "0123456789abcdefghij"
+_BODY = "UI4mA8hloA54innhNWni"
 _GLPAT = "glpat" + "-" + _BODY
-_AZDO_PAT = "0123456789ABCDEFGHIJ" * 3 + _BODY[:16] + "AZDO" + "0123"
+_AZDO_PAT = "IqxfWADHkrGsVp72umSJE6QDxODCoRxGLE14QOdxc6oGS2srlQkyiXuZ7tK0" + _BODY[:16] + "AZDO" + "0123"
 
 
 class TestForgeSecretShapes:
@@ -1279,11 +1632,11 @@ class TestForgeSecretShapes:
         [
             _GLPAT,
             # The routable form: a longer payload, then a version and checksum.
-            "glpat" + "-" + _BODY + "_ABCDEFG" + ".01" + "2abcdef",
+            "glpat" + "-" + _BODY + "_rBhWYvJ" + ".01" + "2kq9xme",
             "gldt" + "-" + _BODY,
             "glrt" + "-" + _BODY,
-            "glptt" + "-" + "0123456789abcdef" * 2 + "01234567",
-            "gloas" + "-" + _BODY * 4,
+            "glptt" + "-" + "01cde5e2336e85f55dca980426b3ab7028f46a89",
+            "gloas" + "-" + "cG6aOc2v7ZO2ctQsZOcGpmjN1vQdpaJHvzdtgu5qM3p2y2FSCtJOw15pEhzU7AX0l9TWJWKf5SD84UKk",
             "glimt" + "-" + _BODY + "ABCDE",
             "glcbt" + "-" + "64" + "_" + _BODY,
             "GR1348941" + _BODY,
@@ -1468,6 +1821,9 @@ class TestSecretPrecision:
             ("aura/Pay/Pay.cmp", '<c:pay token="{#v.sessionToken}"/>\n'),
             ("classes/Api.cls", "String token = 'Bearer {!$Credential.OAuthToken}';\n"),
             ("classes/RegExps.cls", "static final String EXP_NUMBER_TOKEN = '(_D[0-9]+D_)';\n"),
+            ("src/tree.ts", "const TOKEN = '^(-?\\\\d{1,2}|null)$';\n"),
+            ("src/ids.py", 'SESSION_TOKEN = r"^tok_(\\w+|anon)_session$"\n'),
+            ("src/ids.py", 'API_KEY = "^(live|test)_key$"\n'),
         ],
     )
     def test_elided_or_templated_values_are_not_secrets(self, path: str, source: str) -> None:
@@ -1497,6 +1853,22 @@ class TestSecretPrecision:
             ("src/auth.ts", 'const token = "Basic ${btoa(user)}";\n'),
             ("README.md", '--spring.datasource.password="DB PASSWORD"\n'),
             ("README.md", 'DB_PASSWORD="YOUR DB PASSWORD"\n'),
+            ("a.ts", 'const REF_API_KEY = "@group:reference:api";\n'),
+            # An environment lookup read when the tool runs, in either case.
+            ("etc/sign.hcl", 'password = "@env:AC_PASSWORD"\n'),
+            ("etc/sign.hcl", 'password = "@env:ac_password"\n'),
+            ("etc/sign.hcl", 'password = "@env:AC_PASSWORD2"\n'),
+            ("etc/sign.hcl", 'password = "@env:AWS_S3_KEY"\n'),
+            # No letter or digit: a format string, not a key.
+            ("app/queries.py", 'next_token = "{},{},{}".format(a, b, c)\n'),
+            ("config.py", 'DB_PASSWORD = "secrets/db/password"\n'),
+            ("config.py", 'DB_PASSWORD = "/secrets/db/password"\n'),
+            # A shell variable, a XAML markup binding, a message sentence.
+            ("ci/sign.sh", 'configure --set-value key.password="$CI_KEYSTORE_PASSWORD"\n'),
+            ("Views/Main.xaml", '<b:Filter FilterToken="{Binding Text, ElementName=Box}"/>\n'),
+            ("Views/Grid.axaml", '<b:Filter FilterToken="{StaticResource SearchKey}"/>\n'),
+            ("tool/android.py", 'MISSING_PASSWORD = "Signing configuration password not set."\n'),
+            ("src/Auth.cs", 'const string BadToken = "The access token has expired, sign in again";\n'),
         ],
     )
     def test_additional_placeholders_are_not_secrets(self, path: str, source: str) -> None:
@@ -1507,10 +1879,29 @@ class TestSecretPrecision:
         [
             ('TOKEN = "xQzRmWpLkVnBtYcH"\n', "hardcoded_secret"),
             ('TOKEN = "Zx9[a]+Qw8Rt5Yu3"\n', "hardcoded_secret"),
+            ('TOKEN = "^Zx9Qw8Rt5Yu3$"\n', "hardcoded_secret"),
+            ('password = "Zx9\\dQw8Rt5"\n', "hardcoded_password"),
+            ('password = "Zx9\\s+Qw8Rt5"\n', "hardcoded_password"),
+            ('password = "Zx9\\s+Qw8Rt5$"\n', "hardcoded_password"),
+            ('password = "^(Zx9Qw8Rt5)$"\n', "hardcoded_password"),
             ('TOKEN = "Bearer eyJhbGciOiJIUzI1NiJ9abc"\n', "hardcoded_secret"),
             ('const val API_TOKEN = "productionAccessKey"\n', "hardcoded_secret"),
             ('password="Tr0ub4dor 3xyz"\n', "hardcoded_password"),
             ('password = "plain$password123"\n', "hardcoded_password"),
+            ('DB_PASSWORD = "admin:hunter@db"\n', "hardcoded_password"),
+            ('password = "correct.horse"\n', "hardcoded_password"),
+            ('DB_PASSWORD = "admin:hunter"\n', "hardcoded_password"),
+            ('password = "$ecretPass1"\n', "hardcoded_password"),
+            ('password = "{Zx9Qw8Rt5Yu3}"\n', "hardcoded_password"),
+            ('password = "@env:Zx9Qw8Rt5Yu"\n', "hardcoded_password"),
+            ('password = "@Zx9Qw8:Rt5Yu"\n', "hardcoded_password"),
+            ('password = "@ops:PASS9WORD"\n', "hardcoded_password"),
+            ('password = "@env:AB12CD34"\n', "hardcoded_password"),
+            ('password = "@ops:ADMIN123"\n', "hardcoded_password"),
+            ('next_token = "{1},{2},{3}"\n', "hardcoded_secret"),
+            ('password = "Zx9 Qw8 Rt5 Yu3"\n', "hardcoded_password"),
+            ('password = "correct horse battery staple"\n', "hardcoded_password"),
+            ('password = "Correct Horse Battery Staple Again"\n', "hardcoded_password"),
         ],
     )
     def test_credential_like_values_still_fire(self, source: str, kind: str) -> None:
@@ -1528,6 +1919,15 @@ class TestSecretPrecision:
     )
     def test_credential_shaped_values_still_fire(self, source: str) -> None:
         assert self._kinds(source) == {"hardcoded_secret"}
+
+    def test_windows_manifest_public_key_token_is_not_a_secret(self) -> None:
+        source = (
+            '<dependency><dependentAssembly>'
+            '<assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" '
+            'version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>'
+            '</dependentAssembly></dependency>\n'
+        )
+        assert self._kinds(source) == set()
 
     def test_doctest_example_is_not_a_password(self) -> None:
         source = (
@@ -1624,6 +2024,24 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         assert self._found("scripts/release.ts", source) == [("exec_call", "low")]
         assert self._found("src/run.ts", source) == [("exec_call", "high")]
 
+    def test_a_sink_in_a_data_folders_code_is_low_once_the_root_is_known(self, tmp_path) -> None:
+        """A data folder is read off disk, so the origin needs the repository root."""
+        for i in range(4):
+            item = tmp_path / "backend" / "data" / "problems" / f"p{i}"
+            item.mkdir(parents=True)
+            for n in range(12):
+                (item / f"case{n}.json").write_text("{}")
+            for name in ("python.py", "Solution.java", "go.go"):
+                (item / name).write_text("")
+        path = "backend/data/problems/p0/python.py"
+        source = "import os\nos.system(cmd)\n"
+        assert self._found(path, source) == [("os_system", "high")]
+        info = SimpleNamespace(path=path, abs_path=str(tmp_path / path))
+        found, _ = scan_source_map(
+            [SimpleNamespace(file_info=info, symbols=[])], {path: source.encode()}
+        )
+        assert [(f["kind"], f["severity"]) for f in found[path]] == [("os_system", "low")]
+
     def test_a_secret_in_a_script_stays_high(self) -> None:
         source = f'import os\nos.system(cmd)\nAWS = "{self.KEY}"\n'
         assert self._found("scripts/deploy.py", source) == [
@@ -1694,9 +2112,223 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         source = "eval(payload)  # nosec\n"
         assert self._found("src/app.py", source) == [("eval_call", "high")]
 
-    def test_a_secret_in_testdata_is_low(self) -> None:
-        source = f'var k = "{self.KEY}"\n'
-        assert self._found("pkg/testdata/creds.go", source) == [("aws_access_key", "low")]
+    _SIGNING = (
+        "android {{\n"
+        "    signingConfigs {{\n"
+        '        create("release") {{\n'
+        '            storeFile = file("{store}")\n'
+        '            storePassword = "Kx7#pQ2mZ9"\n'
+        '            keyAlias = "release"\n'
+        '            keyPassword = "Kx7#pQ2mZ9"\n'
+        "        }}\n"
+        "    }}\n"
+        "}}\n"
+    )
+
+    def _gradle(self, root: Path, store: str) -> list[tuple[str, str]]:
+        source = self._SIGNING.format(store=store)
+        found = scan_source("app/build.gradle.kts", source, repo_root=str(root))
+        return [(f["kind"], f["severity"]) for f in found if f["kind"] == "hardcoded_password"]
+
+    def test_a_password_beside_a_committed_keystore_is_low(self, tmp_path: Path) -> None:
+        """The keystore ships in the repository, so its password guards nothing."""
+        (tmp_path / "tools").mkdir()
+        (tmp_path / "tools" / "fallback.jks").write_bytes(b"\xfe\xed")
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "debug.keystore").write_bytes(b"\xfe\xed")
+        low = [("hardcoded_password", "low")] * 2
+        assert self._gradle(tmp_path, "$rootDir/tools/fallback.jks") == low
+        assert self._gradle(tmp_path, "${rootDir}/tools/fallback.jks") == low
+        assert self._gradle(tmp_path, "debug.keystore") == low
+
+    @pytest.mark.parametrize(
+        "store",
+        [
+            "$rootDir/tools/release.jks",  # not in the repository
+            "/home/ci/release.jks",  # outside it
+            "../../outside.jks",  # escapes the root
+            "$keystoreDir/release.jks",  # read at build time
+        ],
+    )
+    def test_a_password_for_a_keystore_kept_elsewhere_stays_high(
+        self, tmp_path: Path, store: str
+    ) -> None:
+        root = tmp_path / "repo"
+        (root / "app").mkdir(parents=True)
+        (tmp_path / "outside.jks").write_bytes(b"\xfe\xed")
+        assert self._gradle(root, store) == [("hardcoded_password", "high")] * 2
+
+    def test_a_committed_keystore_does_not_lower_a_password_in_another_block(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "debug.keystore").write_bytes(b"\xfe\xed")
+        source = (
+            'debug { storeFile = file("debug.keystore") }\n'
+            "release {\n"
+            '    storePassword = "Kx7#pQ2mZ9"\n'
+            "}\n"
+        )
+        found = scan_source("app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert [(f["kind"], f["severity"]) for f in found] == [("hardcoded_password", "high")]
+
+    def test_a_one_line_signing_block_ends_on_its_own_line(self, tmp_path: Path) -> None:
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "d.jks").write_bytes(b"\xfe\xed")
+        source = (
+            'signingConfigs.create("d") { storeFile = file("d.jks") }\n'
+            'val dbPassword = "Zq8!realProdPass"\n'
+        )
+        found = scan_source("app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert [(f["kind"], f["severity"]) for f in found] == [("hardcoded_password", "high")]
+
+    def test_a_block_closed_and_reopened_on_one_line_ends_the_committed_one(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "d.jks").write_bytes(b"\xfe\xed")
+        source = (
+            "if (ci) {\n"
+            '    storeFile = file("d.jks")\n'
+            "} else {\n"
+            '    storePassword = "Zq8!realProdPass"\n'
+            "}\n"
+        )
+        found = scan_source("app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert [(f["kind"], f["severity"]) for f in found] == [("hardcoded_password", "high")]
+
+    def test_a_password_on_the_store_file_line_is_low(self, tmp_path: Path) -> None:
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "d.jks").write_bytes(b"\xfe\xed")
+        source = 'create("d") { storeFile = file("d.jks"); storePassword = "Kx7#pQ2mZ9" }\n'
+        found = scan_source("app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert [(f["kind"], f["severity"]) for f in found] == [("hardcoded_password", "low")]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # The committed block closes and another opens on the password's line.
+            'create("d") {\n    storeFile = file("d.jks")\n} release { storePassword = "Zq8!realProd" }\n',
+            # A brace in a comment or a string does not keep the committed block open.
+            'create("d") {\n    storeFile = file("d.jks") // {\n    keyAlias = "{"\n}\n'
+            'release {\n    storePassword = "Zq8!realProd"\n}\n',
+        ],
+    )
+    def test_a_password_past_the_committed_block_stays_high(
+        self, tmp_path: Path, source: str
+    ) -> None:
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "d.jks").write_bytes(b"\xfe\xed")
+        found = scan_source("app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert [(f["kind"], f["severity"]) for f in found] == [("hardcoded_password", "high")]
+
+    def test_root_dir_is_the_gradle_root_not_the_repository(self, tmp_path: Path) -> None:
+        """A build in a subfolder reads ``$rootDir`` from its own settings file."""
+        android = tmp_path / "android"
+        (android / "app").mkdir(parents=True)
+        (android / "settings.gradle.kts").write_text("")
+        (tmp_path / "tools").mkdir()
+        (tmp_path / "tools" / "fallback.jks").write_bytes(b"\xfe\xed")
+        source = self._SIGNING.format(store="$rootDir/tools/fallback.jks")
+        found = scan_source("android/app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert {f["severity"] for f in found} == {"high"}
+        (android / "tools").mkdir()
+        (android / "tools" / "fallback.jks").write_bytes(b"\xfe\xed")
+        found = scan_source("android/app/build.gradle.kts", source, repo_root=str(tmp_path))
+        assert {f["severity"] for f in found} == {"low"}
+
+    def test_a_longer_property_name_is_not_project_dir(self, tmp_path: Path) -> None:
+        (tmp_path / "app" / "Name").mkdir(parents=True)
+        (tmp_path / "app" / "Name" / "d.jks").write_bytes(b"\xfe\xed")
+        assert self._gradle(tmp_path, "$projectDirName/d.jks") == [
+            ("hardcoded_password", "high")
+        ] * 2
+
+    def test_a_gitignored_keystore_on_disk_is_not_committed(self, tmp_path: Path) -> None:
+        """A developer's own release key sits on disk but git leaves it out."""
+        (tmp_path / ".gitignore").write_text("*.jks\n")
+        (tmp_path / "tools").mkdir()
+        (tmp_path / "tools" / "fallback.jks").write_bytes(b"\xfe\xed")
+        (tmp_path / "app").mkdir()
+        found = self._gradle(tmp_path, "$rootDir/tools/fallback.jks")
+        assert found == [("hardcoded_password", "high")] * 2
+
+    def test_a_password_in_a_sample_is_low_and_a_vendor_key_there_med(self) -> None:
+        """A sample's ``password = ...`` shows the reader how to log in; a provider-shaped
+        key there is listed below the default gate."""
+        source = f'password = "Kx7#pQ2mZ9"\naws = "{self.KEY}"\n'
+        for path in ("samples/demo/app.py", "sample/38-webhooks/src/app.py"):
+            assert self._found(path, source) == [
+                ("hardcoded_password", "low"),
+                ("aws_access_key", "med"),
+            ]
+        assert self._found("src/app.py", source) == [
+            ("hardcoded_password", "high"),
+            ("aws_access_key", "high"),
+        ]
+
+    def test_a_keyword_secret_in_a_sample_or_docs_page_is_low(self) -> None:
+        """A keyword's value is a heuristic match: in a sample or docs it is a demo one."""
+        line = 'client_secret = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("samples/demo/app.py", line) == [("hardcoded_secret", "low")]
+        assert self._found("docs/guide/setup.py", line) == [("hardcoded_secret", "low")]
+        assert self._found("src/app.py", line) == [("hardcoded_secret", "high")]
+
+    @pytest.mark.parametrize(
+        "path",
+        ["web/lib.min.js", "web/__generated__/api.ts", "seed/rows.CSV", "dump/export.ndjson", "notes.txt"],
+    )
+    def test_a_keyword_secret_in_vendored_generated_or_data_text_is_low(self, path: str) -> None:
+        """Someone else's text or a data record: a keyword's value there is not this repo's secret."""
+        line = f'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW", aws = "{self.KEY}"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "low"), ("aws_access_key", "high")]
+
+    def test_a_git_remote_password_in_vendored_code_is_low_but_not_in_a_data_file(self) -> None:
+        line = 'REMOTE = "https://deploy:Xk9!mQ2vLp7z@github.com/acme/app.git"\n'
+        assert self._found("web/lib.min.js", line) == [("git_url_credentials", "low")]
+        assert self._found("seed/remotes.txt", line) == [("git_url_credentials", "high")]
+
+    def test_a_data_folder_lowers_a_keyword_secret_but_not_a_pem_key(self) -> None:
+        assert _is_low_for_path("hardcoded_secret", False, "data", "bank/p1/solution.py")
+        assert not _is_low_for_path("private_key_pem", False, "data", "bank/creds.json")
+        assert _is_low_for_path("private_key_pem", False, "vendored", "third_party/x/key.py")
+
+    @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py"])
+    def test_a_keyword_secret_in_config_or_markup_keeps_its_severity(self, path: str) -> None:
+        line = 'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "high")]
+
+    def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
+        """A project's own README is production docs: a key pasted there is a leak."""
+        assert self._found("README.md", f'aws = "{self.KEY}"\n') == [("aws_access_key", "high")]
+
+    def test_a_history_path_is_judged_by_its_origin(self) -> None:
+        """Hosted passes gitleaks history paths with no origin: the path's origin decides."""
+        assert _is_low_severity_path("convert/testdata/model.json")
+        assert _is_low_severity_path("sample/38-webhooks/README.md")
+        assert not _is_low_severity_path("model/parsers/glm46.go")
+
+    def test_a_key_file_named_as_a_test_key_is_low(self) -> None:
+        assert _is_low_severity_path("smf/agent/test-auth-1.key.pem")
+        assert _is_low_severity_path("certs/example.com-key.pem")
+        assert not _is_low_severity_path("certs/server.key.pem")
+        assert not _is_low_severity_path("deploy/testing.pem")
+        assert not _is_low_severity_path("certs/test-api.pem")
+        assert not _is_low_severity_path("src/test_helpers_live.go.txt")
+
+    def test_a_password_in_a_test_class_by_content_is_low(self) -> None:
+        """An Apex ``@IsTest`` class is test code by origin, whatever its path says."""
+        source = '@IsTest\nprivate class LoginFlow {\n    String password = "Kx7#pQ2mZ9";\n}\n'
+        assert self._found("force-app/classes/LoginFlow.cls", source) == [
+            ("hardcoded_password", "low")
+        ]
+
+    def test_a_keyword_secret_in_testdata_is_low_and_a_vendor_key_med(self) -> None:
+        source = f'var k = "{self.KEY}"\nvar apiKey = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("pkg/testdata/creds.go", source) == [
+            ("aws_access_key", "med"),
+            ("hardcoded_secret", "low"),
+        ]
 
     def test_slack_prefix_inside_a_document_id_is_not_a_token(self) -> None:
         url = "https://docs.google.com/document/d/1W7KCxOxP-1Fy5EyF2lbJGE2WuKmu5v0suYqoHas1jRM"
@@ -1763,6 +2395,7 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         )
         assert masked_braces == "var u = $                          hole  ;\n"
 
+
 @pytest.mark.parametrize("prefix", ["$@", "@$"])
 @pytest.mark.parametrize("strings", [False, True])
 def test_verbatim_interpolation_trailing_backslash_preserves_following_code(prefix, strings):
@@ -1781,3 +2414,469 @@ def test_verbatim_interpolation_trailing_backslash_preserves_following_code(pref
         + "\nNext();\n"
     )
     assert len(masked) == len(source)
+
+
+@pytest.mark.parametrize("strings", [False, True])
+def test_csharp_plain_verbatim_string_preserves_following_code(strings: bool) -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+    from repowise.core.analysis.security.scanner import scan_source
+
+    literal = r'"C:\var\log\""quoted"""'
+    source = f"var logDir = @{literal}; DangerousCall(); // comment\nNext();\n"
+    masked = mask_comments_and_strings(
+        source, strings=strings, hash_comments=False, **mask_dialect("App.cs")
+    )
+    expected_literal = " " * len(literal) if strings else literal
+    assert masked == (
+        f"var logDir = @{expected_literal}; DangerousCall(); "
+        + " " * len("// comment")
+        + "\nNext();\n"
+    )
+    assert len(masked) == len(source)
+
+    secret_src = 'var logDir = @"C:\\var\\log\\";\nvar apiKey = "real_prod_key_123456";\n'
+    findings = scan_source("App.cs", secret_src)
+    assert any(f["kind"] == "hardcoded_secret" for f in findings)
+
+
+def test_objc_nsstring_literal_preserves_backslash_escape() -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+
+    source = 'NSString *s = @"hello \\"world\\"";\nint x = 42;\n'
+    masked = mask_comments_and_strings(
+        source, strings=True, hash_comments=False, **mask_dialect("main.m")
+    )
+    assert "int x = 42;" in masked
+    assert masked == 'NSString *s = @                 ;\nint x = 42;\n'
+
+
+def test_rust_lifetimes_and_labels_do_not_swallow_subsequent_code() -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+    from repowise.core.analysis.security.scanner import scan_source
+
+    source = (
+        "fn process<'a>(input: &'static str, extra: &'a str) -> char {\n"
+        "    'outer: loop {\n"
+        "        let quote = '\\'';\n"
+        '        let password = "real_secret_value_1234";\n'
+        "        return 'x';\n"
+        "    }\n"
+        "}\n"
+    )
+    masked = mask_comments_and_strings(
+        source, strings=True, hash_comments=False, **mask_dialect("src/lib.rs")
+    )
+    assert "let password = " in masked
+    assert "real_secret_value_1234" not in masked
+    assert "return    ;" in masked
+    assert len(masked) == len(source)
+
+    findings = scan_source("src/lib.rs", source)
+    assert any(f["kind"] == "hardcoded_password" for f in findings)
+
+
+class TestCompiledLanguageCalls:
+    """A compiled language has no eval or JavaScript of its own."""
+
+    @staticmethod
+    def _lines(path: str, source: str, kind: str) -> list[int]:
+        return [f["line"] for f in scan_source(path, source) if f["kind"] == kind]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "expected"),
+        [
+            # Declarations and definitions, and an expression library's member eval.
+            ("src/spline.h", "inline T eval(float t) const { return t; }\n", []),
+            ("src/spline.h", "val = coeff.eval(u);\nval = m_coeffs[k]->eval(u);\n", []),
+            ("src/bridge.cpp", "Variant Bridge::eval(const String &code, bool g) {\n", []),
+            ("src/bridge.h", "    Variant eval(const String &code, bool g = false);\n", []),
+            ("src/bridge.h", "static Variant\neval(const String &code);\n", []),
+            ("src/calc.go", "func (c *Calc) eval(s string) int {\n", []),
+            ("src/calc.go", "func eval(s string) int {\n", []),
+            ("src/Calc.cs", "var v = expr?.eval(x);\n", []),
+            # A free or namespace-qualified call can be an embedded interpreter.
+            ("src/py.cpp", "pybind11::object r = pybind11::eval(src, scope);\n", [1]),
+            ("src/py.cpp", "return eval(src);\n", [1]),
+            ("src/calc.go", "x := eval(s)\n", [1]),
+            ("src/run.cpp", "if (ok && eval(src)) {}\n", [1]),
+            ("src/run.cpp", "double y = 2 * eval(x);\nbool b = a > eval(x);\n", [1, 2]),
+            ("src/run.cpp", "public:\n    std::vector<int> eval(int n);\n", []),
+            ("src/run.cpp", "case 1: eval(x); break;\n", [1]),
+            ("src/run.cpp", "Interp::eval(src);\n", [1]),
+            ("src/lib.rs", "if eval(x) {\nmatch eval(x) {\nlet f = |v| eval(v);\n", [1, 2, 3]),
+            ("src/lib.rs", "Some(v) => eval(v),\n", [1]),
+            ("src/lib.rs", "pub fn eval(src: &str) -> i32 {\n", []),
+            ("src/calc.go", "go eval(s)\ndefer eval(s)\n", [1, 2]),
+            ("src/Run.cs", "var r = await eval(x);\nFoo(arg: eval(x));\n", [1, 2]),
+            # ``.inc`` is as often a PHP include, which has an eval.
+            ("lib/helpers.inc", "<?php\necho eval($code);\n", [2]),
+        ],
+    )
+    def test_eval_is_a_call_only_when_free_or_namespaced(
+        self, path: str, source: str, expected: list[int]
+    ) -> None:
+        assert self._lines(path, source, "eval_call") == expected
+
+    def test_member_eval_in_javascript_is_still_reported(self) -> None:
+        assert self._lines("web/run.js", "val = coeff.eval(u);\n", "eval_call") == [1]
+
+    @pytest.mark.parametrize("path", ["src/Layer.cs", "src/layer.cpp", "src/layer.go"])
+    def test_new_function_is_the_projects_own_type(self, path: str) -> None:
+        source = "return new Function(coordTransform, scale);\n"
+        assert self._lines(path, source, "new_function_call") == []
+
+    @pytest.mark.parametrize(
+        ("path", "source", "expected"),
+        [
+            ("core/crypto.h", "static Error md5(const uint8_t *src, int n, uint8_t r[16]);\n", []),
+            ("core/crypto.cpp", "Error CryptoCore::md5(const uint8_t *src, int n) {\n", []),
+            ("core/sha1.h", "    constexpr Sha1() = default;\n", []),
+            ("core/file.cpp", "CryptoCore::md5(data, size, hash);\n", [1]),
+            ("core/file.cpp", "ERR_FAIL_COND_V(CryptoCore::md5(d, n, h) != OK, ERR_BUG);\n", [1]),
+            ("src/Hash.cs", "using var h = System.Security.Cryptography.MD5.Create();\n", [1]),
+            ("src/Hash.cs", "var h = new SHA1Managed();\n", [1]),
+            ("core/file.c", "#include <openssl/md5.h>\nmd5(data, n, out);\n", [2]),
+        ],
+    )
+    def test_a_weak_hash_definition_is_not_a_use(
+        self, path: str, source: str, expected: list[int]
+    ) -> None:
+        assert self._lines(path, source, "weak_hash") == expected
+
+
+class TestTaggedTemplateSql:
+    """A tagged template binds its values; an untagged one sent to a query does not."""
+
+    @staticmethod
+    def _kinds(source: str, path: str = "db.ts") -> list[str]:
+        return [f["kind"] for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "const rows = await sql`SELECT * FROM users WHERE id = ${id}`;\n",
+            "const rows = await db.sql<User[]>`SELECT * FROM users WHERE id = ${id}`;\n",
+            "const q = Prisma.sql`SELECT * FROM t WHERE x = ${x}`;\n",
+            "await tx.sql`UPDATE t SET a = ${a}`;\n",
+            "await tx?.sql `UPDATE t SET a = ${a}`;\n",
+            "const r = await prisma.$queryRaw`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A call or element-access result as the tag.
+            "await this.getSql(tx)`UPDATE t SET a = ${a} WHERE id = ${id}`;\n",
+            "const rows = await getSql(tx) `SELECT * FROM t WHERE id = ${id}`;\n",
+            "const rows = await this.pool(tx).sql<Row[]>`SELECT * FROM t WHERE id = ${id}`;\n",
+            'await tags["sql"]`SELECT * FROM t WHERE id = ${id}`;\n',
+            "await this.sql!`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await this.getSql(tx)!.sql`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await db.sql<Map<string, number>>`SELECT * FROM t WHERE id = ${id}`;\n",
+            # The tag's last line, when the call is split across lines.
+            ")`UPDATE t SET a = ${a}`;\n",
+        ],
+    )
+    def test_a_tagged_template_is_not_reported(self, source: str) -> None:
+        assert self._kinds(source) == []
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "db.query(`SELECT * FROM users WHERE id = ${id}`);\n",
+            "  return `SELECT * FROM users WHERE id = ${id}`;\n",
+            "const q = await `SELECT * FROM t WHERE a = ${a}`;\n",
+            "const q = String.raw`SELECT * FROM t WHERE a = ${a}`;\n",
+            "prisma.$queryRawUnsafe(`SELECT * FROM t WHERE a = ${a}`);\n",
+            # A tagged query earlier on the line does not cover an untagged one.
+            "f(sql`SELECT 1 FROM t WHERE a = ${a}`, db.query(`SELECT * FROM t WHERE b = ${b}`));\n",
+            # A call or element result next to the template, not its tag.
+            "db.query(getSql(tx), `SELECT * FROM t WHERE id = ${id}`);\n",
+            "const q = parts[0] + `SELECT * FROM t WHERE id = ${id}`;\n",
+            "  return !`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A ``)`` closing a condition, not a call.
+            "if (ready) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            "for (const a of f(b)) `UPDATE t SET a = ${a}`;\n",
+            "for await (const id of ids) `SELECT * FROM t WHERE id = ${id}`;\n",
+            'if (s.endsWith(")")) `SELECT * FROM t WHERE id = ${id}`.split(";").forEach(run);\n',
+            "if (s.includes('(')) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            # A ``return`` far enough back that the read window cuts the word.
+            "  return" + " " * 300 + "`UPDATE t SET a = ${a}`;\n",
+        ],
+    )
+    def test_an_untagged_template_is_still_reported(self, source: str) -> None:
+        assert self._kinds(source) == ["template_literal_sql"]
+
+
+class TestVariableReferenceValues:
+    """A value whose secret-shaped part is a shell or CI variable is no secret."""
+
+    @staticmethod
+    def _kinds(source: str, path: str = ".github/workflows/deploy.yml") -> list[str]:
+        return [f["kind"] for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'TOKEN="Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"\n',
+            'token = "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com"\n',
+            'API_KEY="https://api.host.io/v1/$SERVICE_KEY"\n',
+            'secret = "prefix-$MY_SECRET"\n',
+            'api_key = "$api_token"\n',
+            'token = "bearer $gh_token"\n',
+            'password = "$DB_USER:$DB_PASSWORD"\n',
+        ],
+    )
+    def test_a_variable_reference_is_not_a_secret(self, source: str) -> None:
+        assert self._kinds(source) == []
+
+    @pytest.mark.parametrize(
+        ("source", "kind"),
+        [
+            ('password = "pa$$w0rd!x9"\n', "hardcoded_password"),  # pragma: allowlist secret
+            ('secret = "s3cr$tK3y9Lm"\n', "hardcoded_secret"),  # pragma: allowlist secret
+            ('api_key = "$ecret1234Ab"\n', "hardcoded_secret"),  # pragma: allowlist secret
+            ('api_key = "$ecretPass1"\n', "hardcoded_secret"),  # pragma: allowlist secret
+            # A key beside a variable is still a key.
+            ('token = "Xk29fjQ81zLp-$SUFFIX"\n', "hardcoded_secret"),  # pragma: allowlist secret
+        ],
+    )
+    def test_a_secret_holding_a_dollar_is_still_reported(self, source: str, kind: str) -> None:
+        assert self._kinds(source) == [kind]
+
+
+class TestPlaceholderProviderKeys:
+    """A provider-format value whose random part is written out by hand is no key."""
+
+    @staticmethod
+    def _kinds(source: str, path: str = "src/billing.py") -> list[str]:
+        return [f["kind"] for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "1234567890abcdef",  # a counting run
+            "abcdefghijklmnop",
+            "aaaaaaaaaaaaaaaa",  # one character
+            "abababababababab",  # too few distinct characters
+            "test4eC39HqLyjWD",  # a placeholder word
+            "Xk29MOCKfjQ81zLp",
+            "thisisnotarealkey",  # lowercase words
+        ],
+    )
+    def test_a_written_out_stripe_key_is_not_reported(self, body: str) -> None:
+        key = "sk_" + "live_" + body
+        assert self._kinds(f'STRIPE_SECRET = "{key}"\n') == []
+        assert self._kinds(f'stripe.api_key = "{key}"\n', "tests/test_billing.py") == []
+
+    def test_a_test_mode_prefix_alone_is_not_a_placeholder(self) -> None:
+        key = "sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc"
+        assert self._kinds(f'stripe.api_key = "{key}"\n') == ["stripe_key"]
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc",
+            "rk_" + "live_" + "51HqLyjWDarjtT1zdp7dcXYZabQ9rT",
+            "ghp_" + "Kq7mZ2xV9pL4rT8wN3bY6cH1jF5dS0gA2eUo",
+            "AKIA" + "QZXNRTVYWMPKLBHG",
+        ],
+    )
+    def test_a_random_key_in_a_test_file_is_med(self, key: str) -> None:
+        found = scan_source("tests/test_billing.py", f'KEY = "{key}"\n')
+        assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "med")]
+        found = scan_source("src/billing.py", f'KEY = "{key}"\n')
+        assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "high")]
+
+
+class TestValueNamesSomething:
+    """A keyword's value that names a message, a setting or a format is no credential."""
+
+    @staticmethod
+    def _found(source: str, path: str = "src/main/java/com/x/C.java") -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # The constant's own words, in a message key, an element or a header name.
+            'static final String INVALID_PASSWORD = "invalidPasswordMessage";\n',
+            'static final String NOTMATCH_PASSWORD = "notMatchPasswordMessage";\n',
+            'static final String COULD_NOT_OBTAIN_TOKEN = "couldNotObtainTokenMessage";\n',
+            'static final String RESPONSE_TOKEN = "SpnegoResponseToken";\n',
+            'String REQUESTED_TOKEN = "RequestedSecurityToken";\n',
+            'public const string IsApiKey = "Acme-IsApiKey";\n',
+            # A settings path.
+            'static final String DB_PASSWORD = "db.password";\n',
+            'static final String STORE_PASSWORD = "config.source.keystore.kc-default.password";\n',
+            'static final String INCLUDE_IN_ACCESS_TOKEN = "lightweight.claim";\n',
+            'String accessKey = "management.endpoint.%s.access".formatted(id);\n',
+            # A type, a format id, a URI.
+            'static final String TOKEN_TYPE_LOGOUT_TOKEN = "logout+jwt";\n',
+            'static final String FORMAT_ID_TOKEN = "http://openid.net/specs/connect-core-1_0.html#IDToken";\n',
+            'static final String SUBJECT_TOKEN = "urn:ietf:params:oauth:token-type:access_token";\n',
+            'public const string ResetPassword = "Acme.Users.ResetPassword";\n',
+            'public const string AuthToken = "Twilio.AuthToken";\n',
+            'private const string DisplayToken = "_Display";\n',
+            "const DATA_API_KEY = '.data-api';\n",
+            "const PANEL_ACCESS_KEY = 'acme-free-panel-access-v1';\n",
+            # A value the page fills in, or shows in a secret's place.
+            '<script data-client-token="@Model.Script.ClientToken"></script>\n',
+            '<div data-antiforgery-token="@tokenSet.RequestToken"></div>\n',
+            '<form asp-route-token="@Context.Request.Query["token"]">\n',
+            'var accentToken = "var(--accent, #61a8ff)";\n',
+            "const REDACTED_LINK_TOKEN = '[link removed]';\n",
+            'private const string IdToken = "[GTM_ID]";\n',
+            'builder.Password = "(removed)";\n',
+            'const string CacheBusterToken = "%CACHE_BUSTER%";\n',
+            'String password = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";\n',
+            'private const string PrivateDataToken = "PrivateData";\n',
+            'internal const string MAXPSVERSIONTOKEN = "MaxPSVersion";\n',
+            'static final String THIRD_PARAM_TOKEN = "&client_secret=";\n',
+            'String token = "license-provenance-" + id + ".json";\n',
+            'static final String EXPORT_USING_PASSWORD = "SCRIPT TO ? COMPRESSION DEFLATE PASSWORD ?";\n',
+            "String ACCESS_KEY_SECRET = \"$t('accessKeySecret')\";\n",
+            'set_password = \'ALTER USER %(user)s IDENTIFIED BY "%(password)s"\'\n',
+            # A message and a slot a tool fills in.
+            'String NULL_TOKEN = "PL0073: Unable to parse token request: security token is null";\n',
+            'const val PLACEHOLDER_TOKEN = "{weblate_token}"\n',
+            '<replacefilter token="#version#" value="1"/>\n',
+            '<replacefilter token="&lt;!-- Insert resources here --&gt;" value="1"/>\n',
+        ],
+    )
+    def test_a_name_is_not_reported(self, source: str) -> None:
+        assert self._found(source) == []
+
+    @pytest.mark.parametrize("path", ["src/C.java", "src/app.py", "src/app.js", "src/App.cs"])
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'KEY_PASSWORD = "jgroups-password".toCharArray()\n',
+            'PASSWORD = "Password1!"\n',
+            'DEFAULT_PASSWORD = "correctHorseBattery"\n',
+            'STORE_PASSWORD = "mysuperstrongstorepassword"\n',
+            'password = "hunter.two.three"\n',
+            'password = "my secret horse battery staple pony"\n',
+            'API_TOKEN = "KqZmXvPlTrWnBc"\n',
+            'API_TOKEN = "correctHorseBattery"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/T0Zq8RkT2/mWx9pL4vN7bY3"\n',
+            'CLAIM_TOKEN = "Zq8RkT2mWx9pL4v"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/7f3a/92e1/4b6d/8c20"\n',
+            'PASSWORD = "oak and river cloud amber stone 8Qv2#N4r"\n',
+            'PASSWORD = "p9!{salt}!q5"\n',
+            'API_TOKEN = "skdcnwauicnpqzmxvbtrhgfd"\n',
+            'PASSWORD = "correct horse and battery staple pony"\n',
+            'API_TOKEN = "yirvkqzarvwtqkmwncxz+gqtmvrxzypqkdjcxmnpw"\n',
+            'WEBHOOK_SECRET = "https://hooks.acme.dev/services/93570482/41862753"\n',
+            'API_TOKEN = "juniper+cobalt/otter+lantern"\n',
+        ],
+    )
+    def test_a_credential_stays_high(self, source: str, path: str) -> None:
+        assert [severity for _kind, severity in self._found(source, path)] == ["high"]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'ADMIN_USER_PASSWORD = "myAdminUserPassword"\n',
+            'newPassword = "newPasswordString"\n',
+            'USER_PROPERTY_CHANGE_PASSWORD = "forcePassword"\n',
+            'API_TOKEN = "productionAccessKey"\n',
+            'PM27086_ResetInputPassword = "pm-27086-reset-input-password"\n',
+            'ClientHashedPassword = "password_hash_b64"\n',
+            'OPTION_PASSWORD = "send-mail-password"\n',
+            'SESSIONCONFIGTOKEN = "sessionconfigurationdata"\n',
+            'COOKIE_SECRET = "OceanBisonCactusSunset"\n',
+            # A vendor's public client key.
+            'POSTHOG_API_KEY = "phc_' + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo" + '"\n',
+        ],
+    )
+    def test_a_value_that_could_be_either_rates_low(self, source: str) -> None:
+        assert [severity for _kind, severity in self._found(source)] == ["low"]
+
+
+    def test_a_password_read_from_a_command_is_not_one(self) -> None:
+        source = """DB_PASSWORD="$(grep -oP 'PASSWORD=["]?\\K' .env)"\n"""
+        assert self._found(source, "setup.sh") == []
+
+    @pytest.mark.parametrize(("name", "severity"), [("TEST_FAKE_KEY", "low"), ("SIGNING_KEY", "high")])
+    def test_a_pem_key_named_as_a_fake_rates_low(self, name: str, severity: str) -> None:
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+        source = f'const {name}: &str = "-----BEGIN PRIVATE ' + f'KEY-----\n{body}\n";\n'
+        assert self._found(source, "src/keys.rs") == [("private_key_pem", severity)]
+
+    def test_a_password_in_a_markup_comment_is_an_example(self) -> None:
+        user = '<User name="a" password="Tr0ub4dor&amp;3x"/>\n'
+        assert self._found(f"<!-- {user}{user}-->\n", "data/users.xml") == []
+        assert self._found(f"<!-- demo -->\n{user}", "data/users.xml") == [
+            ("hardcoded_password", "high")
+        ]
+
+    def test_a_comment_marker_in_a_string_hides_nothing(self) -> None:
+        source = 'const a = "<!--";\nconst API_TOKEN = "q2Yv2HX3Qe0kz7grP4x9fVBM";\nconst b = "-->";\n'
+        assert self._found(source, "src/App.vue") == [("hardcoded_secret", "high")]
+
+    def test_a_long_letter_run_is_read_in_linear_time(self) -> None:
+        # A nested repeat over letters made this take seconds.
+        assert self._found(f'API_TOKEN = "AbCd{"a" * 200}!"\n') == [("hardcoded_secret", "high")]
+
+
+class TestConstantCommands:
+    """A command written out in full is listed low: nothing from outside reaches it."""
+
+    _IMPORT = 'import { execSync } from "child_process";\n'
+
+    def _severities(self, call: str, path: str = "src/run.ts") -> list[str]:
+        return [f["severity"] for f in scan_source(path, self._IMPORT + call)]
+
+    @pytest.mark.parametrize(
+        "call",
+        ["execSync('ps x');\n", 'execSync(\n  "yarn build",\n  { cwd });\n', "execSync(`git status`);\n",
+         "execSync(/* routine */ 'git status');\n"],
+    )
+    def test_a_constant_command_is_low(self, call: str) -> None:
+        assert self._severities(call) == ["low"]
+
+    def test_many_comments_before_a_variable_are_read_in_linear_time(self) -> None:
+        assert self._severities("execSync(" + "/*a*/" * 200 + "cmd);\n") == ["high"]
+
+    @pytest.mark.parametrize(
+        "call",
+        ["require('child_process').execSync(cmd);\n", "execSync(cmd);\n", "execSync('ls ' + dir);\n",
+         "execSync('ls $DIR');\n", "execSync(`ls ${dir}`);\n"]
+    )
+    def test_a_built_command_stays_high(self, call: str) -> None:
+        assert self._severities(call) == ["high"]
+
+
+class TestJvmCalls:
+    """Java, Kotlin and Scala run source text only through a script engine."""
+
+    @staticmethod
+    def _lines(source: str, kind: str, path: str = "src/Run.java") -> list[int]:
+        return [f["line"] for f in scan_source(path, source) if f["kind"] == kind]
+
+    def test_script_engine_eval_is_reported_and_its_declarations_are_not(self) -> None:
+        source = (
+            "import javax.script.*;\n"
+            "class Run {\n"
+            "  @Override public Object eval(Bindings b) { return engine.eval(code, b); }\n"
+            "  Object run() { return eval(bindings); }\n"
+            "}\n"
+        )
+        assert self._lines(source, "eval_call") == [3, 4]
+        wrapped = "claim = script.eval(bindings);\nGroovyUtil.eval(code);\n"
+        assert self._lines(wrapped, "eval_call") == [1, 2]
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [("src/C.kt", "fun eval(x: Int) = x\n"), ("src/C.scala", "def eval(x: Int): Int = x\n")],
+    )
+    def test_a_function_below_an_import_is_a_declaration(self, path: str, line: str) -> None:
+        assert self._lines("import javax.script.ScriptEngine\n" + line, "eval_call", path) == []
+
+    @pytest.mark.parametrize("path", ["src/Calc.java", "src/Calc.kt", "src/Calc.scala"])
+    def test_another_types_eval_is_not_a_script(self, path: str) -> None:
+        source = "Result r = redis.eval(script, keys);\npublic Result eval(int id);\neval(x);\n"
+        assert self._lines(source, "eval_call", path) == []
+
+    def test_new_function_is_the_projects_own_type(self) -> None:
+        assert self._lines("Function f = new Function();\n", "new_function_call") == []
+
+    def test_a_weak_hash_helper_is_reported_where_it_is_used(self) -> None:
+        source = "private static String md5(final String s) {\n  return null;\n}\nvar h = md5(s);\n"
+        assert self._lines(source, "weak_hash") == [4]

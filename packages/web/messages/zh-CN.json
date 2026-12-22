@@ -63,6 +63,7 @@
       "repositories": "代码仓库",
       "files": "文件",
       "pages": "页面",
+      "documentSection": "文档章节",
       "askGroup": "提问",
       "askWithQuery": "问 repowise：“{query}”",
       "askEmpty": "问 repowise…",
@@ -124,6 +125,7 @@
       "highlightsTitle": "亮点",
       "open": "打开",
       "inEachRepo": "打开一个仓库即可查看",
+      "upgradeToGet": "运行 <code>{command}</code> 获取此版本。",
       "everything": "本次发布的全部改动",
       "sectionCount": "{count, plural, other {# 项改动}}",
       "earlier": "更早的版本",
@@ -131,6 +133,7 @@
     }
   },
   "nav": {
+    "review": "审查",
     "dashboard": "仪表盘",
     "settings": "设置",
     "overview": "概览",
@@ -140,6 +143,7 @@
     "knowledgeGraph": "知识图谱",
     "codeHealth": "代码健康",
     "refactoring": "重构",
+    "production": "生产环境",
     "files": "文件",
     "commits": "提交",
     "contributors": "代码所有权",
@@ -156,9 +160,14 @@
     "groupUnderstand": "理解",
     "groupCodeQuality": "代码质量",
     "tests": "测试",
-    "security": "安全"
+    "security": "安全",
+    "setup": "设置向导",
+    "workspaceOverview": "工作区概览",
+    "repoSetup": "仓库设置",
+    "workspaceSetup": "工作区设置"
   },
   "breadcrumb": {
+    "review": "审查",
     "overview": "概览",
     "docs": "文档",
     "chat": "对话",
@@ -175,6 +184,7 @@
     "deadCode": "死代码",
     "blastRadius": "影响范围",
     "decisions": "决策",
+    "decision": "决策",
     "commits": "提交",
     "changes": "变更",
     "owners": "代码所有权",
@@ -183,6 +193,7 @@
     "health": "代码健康",
     "costs": "用量与节省",
     "risk": "风险",
+    "production": "生产环境",
     "security": "安全",
     "settings": "设置",
     "knowledgeGraph": "知识图谱",
@@ -193,8 +204,10 @@
     "setup": "设置向导"
   },
   "errors": {
-    "workspaceErrorTitle": "无法加载工作区",
+    "workspaceErrorTitle": "无法加载这个工作区",
     "workspaceErrorFallback": "无法加载工作区数据，后端可能不可用。",
+    "workspaceAccessTitle": "你无法打开此工作区",
+    "workspaceAccessBody": "工作区页面汇总了工作区中的所有仓库，而你的登录凭据未覆盖全部仓库。请联系管理员获取其余仓库的权限。你可以读取的仓库在仪表盘中。",
     "settingsErrorTitle": "无法加载设置",
     "settingsErrorFallback": "无法加载设置，后端可能不可用。",
     "notFoundTitle": "页面不存在",
@@ -205,6 +218,8 @@
     "repoCodeHealth": "代码健康",
     "repoDocs": "文档",
     "backToDashboard": "返回仪表盘",
+    "accessTitle": "你没有访问权限",
+    "accessBody": "此服务器不接受你的登录凭据访问其仓库。请重新登录，或联系管理员获取权限。",
     "errorTitle": "出错了",
     "errorFallback": "发生了意外错误，请重试。",
     "digest": "摘要",
@@ -214,7 +229,11 @@
     "retry": "重试",
     "dashboard": "仪表盘",
     "repoNotFoundTitle": "页面不存在",
-    "repoNotFoundBody": "该仓库中不存在你请求的页面或资源，它可能已被移动，或从未存在。"
+    "repoNotFoundBody": "该仓库中不存在你请求的页面或资源，它可能已被移动，或从未存在。",
+    "repoUnavailableTitle": "无法加载这个代码仓库",
+    "repoUnavailableBody": "暂时无法读取它的记录，索引本身不受影响。请重试，或确认 Repowise 服务器正在运行。",
+    "repoGoneTitle": "找不到代码仓库",
+    "repoGoneBody": "没有登记这个 id 的代码仓库。它可能已被移除，或者链接来自另一个安装。"
   },
   "dashboard": {
     "title": "代码仓库",
@@ -265,6 +284,10 @@
     "allCurrent": "所有索引都与其检出保持同步。{parts}"
   },
   "views": {
+    "review": {
+      "title": "审查",
+      "description": "选择一次变更（未提交的改动、分支或提交），查看它影响到哪些代码、应先查看哪些文件、该运行哪些测试以及该找谁审查。"
+    },
     "files": {
       "title": "文件",
       "description": "下钻这幅地图，看清目录树的形状以及健康度薄弱的位置，再筛选表格定位具体文件。"
@@ -274,6 +297,28 @@
       "description": "这些是这个代码库在其他地方看不到的信息：它有多大、从何时开始、工作发生在什么时间，以及它保持的纪录。"
     },
     "commits": {
+      "periodLede": {
+        "better": "健康状况向好：解决或改善了 {resolved} 个发现，新增或恶化 {worse} 个。",
+        "worse": "健康状况下滑：新增或恶化 {worse} 个发现，解决或改善了 {resolved} 个。",
+        "flatNone": "已分析的提交没有改变任何健康发现。",
+        "flat": "健康状况持平：解决或改善了 {resolved} 个发现，新增或恶化的数量相同。",
+        "mix": "{topShare}% 是{top}。",
+        "mixTwo": "{topShare}% 是{top}，其次是{second}，占 {secondShare}%。",
+        "notable": "最大的一次清理：{subject}，解决了 {resolved} 个发现。",
+        "coverage": "健康统计覆盖当前分析器已读取的 {analysed} / {total} 个提交，其余会随更新补齐。",
+        "unit": "个提交",
+        "empty": "此时间段内没有提交。",
+        "categories": {
+          "feature": "功能",
+          "fix": "修复",
+          "refactor": "重构",
+          "docs": "文档改动",
+          "test": "测试改动",
+          "deps": "依赖更新",
+          "chore": "杂项",
+          "other": "其他工作"
+        }
+      },
       "emptyTitle": "尚无已评分的提交",
       "emptyAction": "前往概览",
       "title": "提交",
@@ -284,15 +329,19 @@
       "changeRisk": "变更风险",
       "evolutionTitle": "工作形态如何变化",
       "evolutionDescription": "按提交标题归类出的各类提交随时间的变化。修复类高亮显示，因为这张图存在的意义就是展示这一条序列。",
-      "viewLabel": "历史视图",
+      "groupLabel": "历史分组方式",
       "viewByChange": "按变更",
       "viewByCommit": "按提交",
-      "viewEvents": "事件",
-      "viewReview": "审查变更",
-      "reviewDescription": "选择一次变更涉及的文件，查看依赖它们的代码、常与它们一起变更的文件，以及合适的审查者。",
       "listTitle": "提交历史",
       "listDescription": "最新的在前，每行先显示它对代码健康的影响。筛选作用于整个仓库，而不仅是当前页。",
       "hotspotMark": "热点",
+      "emptyWindow": {
+        "week": "过去一周没有提交",
+        "month": "过去一个月没有提交",
+        "quarter": "过去一个季度没有提交",
+        "custom": "此日期范围内没有提交"
+      },
+      "showAllTime": "显示全部时间",
       "period": {
         "week": "过去一周",
         "month": "过去一个月",
@@ -302,7 +351,7 @@
       },
       "headline": {
         "unit": "个提交改善了代码健康",
-        "good": "没有任何提交让健康变差。{better} 个提交改善了健康，解决了 {resolved} 个问题。",
+        "good": "没有任何提交让健康变差。{better} 个提交改善了健康，解决或改善了 {resolved} 个问题。",
         "mixed": "{worse} 个让健康变差，其中 {both} 个同时也改善了某些地方。{neutral} 个对健康没有影响。",
         "quiet": "已分析的 {analysed} 个提交都没有改变任何健康问题。",
         "empty": "此时间范围内没有提交。",
@@ -311,6 +360,9 @@
         "catchingUp": "此时间范围内的大多数提交尚未被当前分析器分析。最近的提交会随着更新优先分析；下面各行显示较早提交在之前分析中的方向。"
       },
       "wins": {
+        "summaryResolved": "已解决 {n}",
+        "summaryHealthier": "更健康 {n}",
+        "summaryRefactored": "已重构 {n}",
         "title": "近期成果",
         "wholeRepo": "整个仓库",
         "findingsLabel": "已解决的问题",
@@ -389,6 +441,29 @@
       "evidenceUnavailable": "无法为此变更生成证据清单。",
       "evidenceBuilding": "证据清单仍在生成中，请稍后重新加载页面。",
       "evidenceGenerated": "生成于 {date}",
+      "summaryLabel": "通俗说明",
+      "summaryHow": "实现方式",
+      "summaryStructure": "结构",
+      "summaryWatch": "注意",
+      "summaryNote": "由本仓库配置的模型根据差异和本页的实测事实撰写。",
+      "detailStructure": "变更结构",
+      "structureNote": "读取自 git、依赖清单和已索引的图。链接只针对本次变更新增的文件；测试、示例和工具文件不计为链接或 API。",
+      "structureMayBreak": "可能影响调用方",
+      "structureRemoved": "已删除",
+      "structureSignature": "签名已变更",
+      "structureCallers": "{count, plural, =0 {本次变更之外没有生产代码调用方} other {本次变更之外 # 个生产代码调用方}}",
+      "structureFiles": "文件",
+      "structureFile": "{status, select, added {新增} removed {删除} renamed {重命名} other {变更}}",
+      "structureFrom": "原路径 {path}",
+      "structureDependencies": "依赖",
+      "structureDependency": "{change, select, added {新增} other {移除}}",
+      "structureDev": "开发",
+      "structureLinks": "此变更新增文件当前的连接",
+      "structureImports": "导入",
+      "structureOnMap": "在图中查看",
+      "structureOnMapHint": "在知识图中打开每个组件里本次变更触及的一个文件。",
+      "structureNotRead": "{fact, select, api {公共 API} links {组件之间的链接} dependencies {依赖} files {文件} other {此项}}：{reason}",
+      "structureNothing": "没有新增、删除或重命名的文件，没有依赖变更，也没有被删除或变更的公共声明。",
       "detailOutcomes": "后续结果",
       "outcomesRevertedBy": "被以下提交回滚",
       "outcomesNoLongerInForce": "已不再生效",
@@ -422,6 +497,7 @@
         "other": "其他"
       },
       "evidenceKinds": {
+        "structure": "变更结构",
         "components_touched": "涉及的组件",
         "owners": "声明的负责人",
         "suggested_reviewers": "建议的评审人",
@@ -441,6 +517,7 @@
         "unresolved": "未知"
       },
       "evidenceLine": {
+        "structure": "{files, plural, =0 {没有新增、删除或重命名的文件} other {# 个文件新增、删除或重命名}}{deps, plural, =0 {} other {；# 个新依赖}}{deps_removed, plural, =0 {} other {；移除 # 个依赖}}{links, plural, =0 {} other {；组件之间 # 条新链接}}{api, plural, =0 {} other {；# 处可能影响调用方的声明删除或变更}}",
         "unknown": "未知：{reason}",
         "unknownBare": "未知",
         "components_touched": "{count} 个组件：{names}{more, plural, =0 {} other {等另外 # 个}}",
@@ -451,7 +528,7 @@
         "contracts": "{touched, plural, =0 {未涉及工作区契约} other {涉及 # 个工作区契约}}；{breaking, plural, =0 {无破坏性签名变更} other {# 个破坏性签名变更}}",
         "contracts_unchecked": "{touched, plural, =0 {未涉及工作区契约} other {涉及 # 个工作区契约}}；未比较签名",
         "cross_repo_consumers": "{links, plural, =0 {其他仓库中没有使用方} other {# 个使用方，位于 {names}{more, plural, =0 {} other {等另外 # 个仓库}}}}",
-        "decisions_crossed": "{accepted} 个已接受的决策，{candidate} 个候选决策",
+        "decisions_crossed": "{accepted} 个生效中的决策，{candidate} 条背景记录",
         "decisions_none": "未涉及决策",
         "health_delta": "发现：新增 {introduced}，恶化 {worsened}，解决 {resolved}",
         "health_delta_partial": "发现：新增 {introduced}，恶化 {worsened}，解决 {resolved}（部分比较）",
@@ -506,7 +583,8 @@
       "findingMoved": "从另一个文件移到此处",
       "findingCallEdge": "经由它修改的调用到达",
       "findingUnexplained": "它的差异无法解释",
-      "promptActionFile": "复制 {file} 的提示词"
+      "promptActionFile": "复制 {file} 的提示词",
+      "structureSignatureUncertain": "签名可能有变化（未确认）"
     },
     "architecture": {
       "tabs": {
@@ -533,12 +611,12 @@
       "indexed": "索引于 {date}",
       "notIndexed": "尚未索引",
       "snapshots": "{count} 个快照",
-      "coChangeNoticeTitle": "本次发布中健康分数发生了变化。",
+      "coChangeNoticeTitle": "本次发布中健康分数有所变化。",
+      "coChangeNoticeLine": "复制、生成、构建和测试辅助代码不再计为生产代码。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "部分文件的代码类型已重新归类。仓库根目录以下的 tools/ 文件夹现在算作产品代码并参与评分；只有根目录或工程用的 tools/ 文件夹仍算作工具代码。Python 的 _vendor/ 文件夹和 Salesforce 静态资源库算作第三方代码，db/ 下带前缀的迁移文件夹算作迁移代码，因此不再参与评分。JavaScript 或 TypeScript 的 src 目录内的 tests/ 文件夹算作产品代码，其中的文件参与评分。Apex 和 COBOL 文件参与评分，Scala 提供数据流相关的问题，switch 代码块内的注释不计入所在函数的评分。含有这些文件的仓库分数可能升高或降低；其他仓库分数不变。",
+      "coChangeNoticeBody": "大多数分数保持不变。复制的库、生成的代码、文档示例、Gradle 插件构建和共享测试辅助代码现在会被识别为各自的类型，其发现项会离开生产代码的健康与优先修复，因此生产代码分数可能升高。git 历史标记仍计入分数，并作为上下文显示在发现项旁边，repowise health 现在也是如此。下一次更新会重新评分一次。",
       "tabs": {
-        "performance": "性能",
         "findings": "发现",
         "deadCode": "死代码",
         "map": "地图"
@@ -607,6 +685,7 @@
         "origin": {
           "test": "测试文件",
           "docs_example": "文档示例",
+          "data": "数据文件",
           "build": "构建文件",
           "vendored": "第三方文件",
           "generated": "生成的文件",
@@ -622,7 +701,24 @@
       "title": "知识图谱",
       "description": "像看地图一样探索你的代码库：滚动缩放、拖拽平移，双击任意卡片可深入其分层、目录与文件，并按代码实际的运行方式排序。",
       "loading": "正在构建知识图谱…",
-      "error": "无法加载这个代码仓库的知识图谱。"
+      "error": "无法加载这个代码仓库的知识图谱。",
+      "errorHint": "服务器没有返回地图。请确认仓库已建立索引且 API 正在运行，然后重试。",
+      "loadingHint": "正在排布每个分层、目录和文件。仓库越大，所需时间越长。",
+      "showTestLinks": "显示测试关联"
+    },
+    "production": {
+      "title": "生产环境",
+      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。",
+      "moment": {
+        "knowsHeading": "Repowise 现在已知的内容",
+        "addsHeading": "接入之后能看到什么",
+        "verify": "验证命令",
+        "found": "发现 {what}。",
+        "symbols": "个符号已在图谱中，分布于 {files, number} 个文件，每个都标出了调用方。",
+        "commits": "次提交已从历史中读取，其中 {fixes, number} 次是修复，因此每次改动都有负责人和风险。",
+        "causes": "个性能问题仅凭代码结构在生产代码中找到。接入真实运行后，会按实测耗时排序。",
+        "entryPoints": "个入口点可作为真实运行剖析的起点。"
+      }
     },
     "refactoring": {
       "title": "重构",
@@ -644,17 +740,17 @@
     "decisions": {
       "title": "决策",
       "description": "这个代码库已经定下来的事，以及你脚下这份检出的真实状况：约束、权衡，以及那些容易让人踩坑的事实。",
-      "ledeAccepted": "已接受",
+      "ledeAccepted": "生效中",
       "ledeConfirmed": "已确认",
       "ledeEmpty": "索引器从拉取请求、提交信息、代码注释和你自己的会话里挖掘出决策，你亲手记录时它们也会落到这里——在下方记录，或者用 <code>repowise decision add</code>。每条决策都会保留它出处的那段引用，以及它所约束的文件。",
-      "ledeNoGovernance": "这里还没有任何有约束力的记录。一条记录只有在有人接受它、并指明它覆盖哪些文件以及为什么之后才有约束力——被挖掘出来、反复出现、被判定为可信，这些都还达不到这一步。",
-      "ledeCandidates": "下方有 {count} 条候选记录等待处理，而且它们都还在：没有任何东西被删除，每个 id 仍然可以解析。如果这个页面过去显示的是已确认的决策，那些记录现在就在「Candidates」分区里。接受一条只需点一下，不会改动任何代码。",
-      "ledeAcceptedRecords": "已有 {count} 条记录被接受：有人读过它，并把它标记为团队认可的东西，这正是它日后值得被引用给智能体的原因。",
-      "ledeAcceptedMore": "还有 {count} 条是索引器挖掘出来、无人接受的候选。在被接受之前，它只是关于你代码库的一个猜测，而不是一条规则，也永远不会被交给任何智能体。打开下方的「Candidates」分区逐条处理；接受或驳回一条只需点一下，不会改动任何代码。",
+      "ledeNoGovernance": "还没有任何决策生效。智能体记录的决策会在它引用的提交合并到默认分支时生效。",
+      "ledeCandidates": "下方有 {count} 条背景记录，挖掘自拉取请求、提交、注释和会话。它们不生效；智能体通过 get_why 询问它们，了解代码背后的原因。",
+      "ledeAcceptedRecords": "有 {count} 条决策约束着这个仓库。智能体在修改其中任何一条指定的文件之前，都会先被告知。",
+      "ledeAcceptedMore": "另有 {count} 条是从历史中挖掘出的背景记录。它们不生效；智能体通过 get_why 询问它们，了解背后的原因。",
       "checkoutTitle": "关于这份检出",
       "checkoutDescription": "这些是关于工作区本身的事实，而不是谁对它的声明；它们在索引时推导得出，不调用模型、无需历史记录。正是这些事实最容易绊倒新来的人，无论他是人还是智能体。",
-      "reviewTitle": "评审",
-      "reviewDescription": "按每条记录的「被接受」实际意味着什么来划分，而不是按状态词划分。每条记录只落在一个分区里，计数可以相加：有约束力的、无人评审过的、与所指向代码已脱节的、什么都指不到的，以及已退役的。"
+      "reviewTitle": "全部决策",
+      "reviewDescription": "生效中的决策（置顶的排在最前）、你的智能体本周做出的决策、从历史挖掘出的背景记录，以及已退役的决策。任何一条都可以交给智能体去置顶、否决或修改。"
     },
     "contributors": {
       "title": "代码所有权",
@@ -678,6 +774,7 @@
       "offboardingSuggestion": "卡车因子对应的成员（{names}）",
       "openInOffboarding": "在离职模拟中打开",
       "matrixLoadFailed": "无法加载每个文件的作者占比。请确认 API 可以访问，然后重试。",
+      "loading": "正在从完整的 git 历史中读取谁写了哪些代码…",
       "ui": {
         "agentPrompt": "复制提示词",
         "promptForGroup": "{count, plural, one {为这一项复制提示词} other {为这 # 项复制提示词}}",
@@ -702,11 +799,12 @@
         "readQuiet": "变更代码的沉寂所有者",
         "readQuietUnit": "人",
         "readQuietWhy": "{days} 天内没有提交，但他们拥有的文件在此期间发生了变更。",
-        "readTruck": "掌握一半已归属文件的最少人数",
-        "readTruckWhy": "即卡车因子。打开离职模拟查看有哪些代码依赖他们。",
+        "readTruck": "掌握过半已归属文件的最少人数",
+        "readTruckUnit": "人",
+        "readTruckWhy": "即卡车因子。它按人计数，而不是按文件。一个人可以拥有过半的文件，而每个文件仍有第二位作者。打开离职模拟查看有哪些代码依赖他们。",
         "everyone": "所有人",
         "everyoneDescription": "圆点标记由已停止提交的人独自拥有的文件，因此这一列为空就表示没有需要跟进的事项。",
-        "people": "{all, select, yes {{count, number} 位贡献者} other {{count, number} 人}}",
+        "people": "{all, select, yes {{count, number} 位贡献者} other {{count, number} 人}}参与过当前文件",
         "searchPlaceholder": "按姓名或邮箱筛选…",
         "searchLabel": "按姓名或邮箱筛选人员",
         "showAutomation": "显示 {count, number} 个机器人和智能体身份",
@@ -821,7 +919,7 @@
         "colSoleOwner": "独有",
         "colSoleOwnerHint": "没有其他人改动过的拥有文件",
         "colDeadLines": "死代码行",
-        "colDeadLinesHint": "仍归属于此人的不可达代码行",
+        "colDeadLinesHint": "此人名下未处理的死代码发现中的行数，仅计生产代码",
         "colLastTouched": "最近改动",
         "kindPerson": "人员",
         "kindBot": "机器人",
@@ -831,66 +929,45 @@
       }
     },
     "costs": {
-      "spendEmptyTitle": "尚无模型调用记录",
-      "spendEmptyDescription": "此仓库还没有产生任何花费。Repowise 使用模型生成文档或回答问题后，花费会显示在这里。",
       "title": "用量与节省",
       "description": "智能体避开了什么、Repowise 花了多少，以及我们凭什么这么说。",
       "savingsErrorTitle": "无法加载智能体节省数据",
-      "spendTitle": "Repowise 模型开销",
-      "spendDescription": "Repowise 自身模型工作产生的花费，与智能体节省并列展示，且从不从中扣除。",
       "spendErrorTitle": "无法加载模型开销",
-      "savingsEmptyTitle": "尚未记录任何智能体节省",
-      "savingsEmptyDescription": "把嘈杂的命令走 repowise distill，或者用 repowise hook rewrite install 安装重写钩子。一旦有智能体开始使用这个仓库，节省数据就会自动出现在这里。",
-      "bySourceTitle": "按来源划分的节省",
-      "bySourceDescription": "总额中每一部分各由哪个采集面产生。",
-      "opportunitiesTitle": "观察到的机会",
-      "opportunitiesDescription": "本可被优化却没有被优化的行为。永不计入上面的总额。",
-      "detailsTitle": "明细",
-      "detailsDescription": "同样的节省数据，按日期、操作、计价模型和智能体拆分。",
       "loadingSavings": "正在加载智能体节省数据",
       "loadingSpend": "正在加载模型开销…",
       "savingsErrorBody": "节省数据接口没有响应。",
-      "savingsErrorBodySpendUnaffected": "节省数据接口没有响应，下方的模型开销不受影响。",
-      "surfaceHeader": "采集面",
-      "surfaceCaption": "按产生这些节省的采集面划分",
-      "surfaceEmpty": "这个时间窗口内没有任何节省带有采集面。"
+      "savingsErrorBodySpendUnaffected": "节省数据接口没有响应，下方的模型开销不受影响。"
     },
     "repoSettings": {
-      "title": "设置",
-      "description": "{repo} 的索引、模型密钥与健康度。服务器、webhook 与编辑器配置由所有代码仓库共享。",
+      "sharedNote": "服务器、显示、隐私与 webhook 设置适用于所有代码仓库，见<link>共享设置</link>。",
       "generalDescription": "这个代码仓库所在的位置，以及索引的是哪个分支。",
       "syncDescription": "把最近的提交拉进现有索引，或者从零重建索引。",
-      "providerDescription": "有了模型密钥，这个代码仓库的文档就可以用 AI 撰写。密钥随仓库一起保存，供界面或 CLI 触发的生成使用。",
+      "providerDescription": "有了模型密钥，这个代码仓库的文档就可以用 AI 撰写。密钥随仓库一起保存，供界面或 CLI 触发的生成使用。密钥和模型在你点击“保存”后保存。",
       "captureTitle": "决策采集",
-      "captureDescription": "从哪些来源为这个代码仓库挖掘架构决策，以及其中是否有任何环节会把正文发送给你配置的模型。采集只会产生候选：这里没有任何操作能替你接受一条决策。",
+      "captureDescription": "从哪些来源为这个代码仓库挖掘架构决策，以及其中是否有任何环节会把正文发送给你配置的模型。采集只会添加背景记录：它挖掘出的任何内容都不会生效。",
       "refactoringTitle": "重构代码生成",
       "refactoringDescription": "选择是否用你配置的模型把重构计划变成可评审的差异。",
       "healthTitle": "索引健康",
-      "healthDescription": "按群体对比漂移：wiki 页面与其页面向量、决策记录与其决策向量。出现缺口意味着搜索正在用过期的集合作答。",
+      "healthDescription": "按群体对比漂移：文档页面与其页面向量、决策记录与其决策向量。出现缺口意味着搜索正在用过期的集合作答。",
       "deleteTitle": "删除这个代码仓库",
       "deleteDescription": "删除索引以及由它生成的一切：页面、符号、决策和历史。你的源文件不会被改动。此操作无法撤销。",
       "dangerTitle": "危险操作",
       "publishTitle": "发布到 repowise.dev",
       "publishDescription": "把此仓库放到 repowise.dev 上，从它的 GitHub 远程仓库建立索引。不会上传本机上的任何内容。"
     },
-    "globalSettings": {
-      "title": "设置",
-      "description": "这个仪表盘如何连接你的服务器、默认使用哪个模型，以及 MCP 服务器向智能体提供什么。改动会随改随存。"
-    },
     "workspace": {
       "emptyAction": "阅读快速入门",
       "title": "工作区",
       "description": "这个工作区中注册的全部代码仓库，以及它们之间的关联。",
-      "emptyTitle": "尚未发现任何代码仓库",
-      "emptyDescription": "在工作区根目录运行 `repowise init .` 以扫描 git 仓库并建立索引。扫描完成后它们就会出现在这里。",
-      "ledeLabel": "代码仓库",
+      "emptyTitle": "尚未添加任何代码仓库",
+      "emptyDescription": "这个工作区还没有登记任何代码仓库。用 `repowise workspace add ./path/to/repo` 添加一个，或在工作区根目录运行 `repowise init .` 扫描 git 仓库。",
       "syncWorkspace": "同步工作区",
       "reposTitle": "代码仓库",
-      "reposDescription": "按需要优先处理的程度排序 —— 先是从未索引的，其次是磁盘上已缺失的，最后按健康分排序 —— 而不是按名称。",
+      "reposDescription": "需要处理的排在前面。",
       "contractsTitle": "契约",
-      "contractsDescription": "一个代码仓库发布、另一个消费的路由、主题与数据表，在整个工作区范围内完成匹配。",
+      "contractsDescription": "检测到 {contracts} 个契约，按类型计数。其中 {links} 条链接把一个仓库的提供方与另一个仓库的消费方匹配起来。",
       "coChangesTitle": "一起变更的文件",
-      "coChangesDescription": "近期提交在同一会话中触碰过的跨仓库文件对。这是从 git 历史中挖掘出的工作模式信号，而非声明的依赖。",
+      "coChangesDescription": "近期提交在同一会话中触碰过的 {total} 对跨仓库文件中最强的 {shown} 对。这是从 git 历史中挖掘出的信号，而非声明的依赖。",
       "sync": "同步",
       "indexNow": "立即索引",
       "syncThisRepo": "同步此仓库",
@@ -904,36 +981,85 @@
       "removeAria": "从工作区移除 {alias}",
       "removing": "移除中…",
       "remove": "移除",
-      "ledeUnit": "在此工作区中",
       "seeSystemMap": "查看系统地图",
-      "ledeSentence": "{files} 个文件与 {symbols} 个符号在此接受智能分析{pages}。",
-      "ledePagesWith": "，并由此撰写了 {pages} 页文档",
-      "ledeRootedAt": "所有内容都以 <root>{path}</root> 为根目录。",
       "viewAllContracts": "全部契约",
       "viewAllCoChanges": "全部共同变更",
       "unregisteredNote": "下面的跨仓库数据还涵盖 {count} 个工作区配置已不再登记的仓库（{names}）。重新运行一次工作区同步即可让两者重新一致。",
       "attention": {
-        "none": "所有已登记的仓库都已索引，并且都存在于磁盘上。",
         "suffix": "{parts}。每一项都在下面的列表中标注。",
         "needsIndex": "{count} 个仓库尚未索引（{names}）",
         "missing": "{count} 个目录在磁盘上缺失（{names}）",
         "docsSkipped": "{count} 个仓库跳过了文档生成（{names}）",
-        "andMore": "{list} 等另外 {count} 个"
+        "andMore": "{list} 等另外 {count} 个",
+        "indexing": "{count} 个仓库正在索引（{names}）",
+        "failed": "{count} 个仓库的上一次索引失败（{names}）",
+        "behind": "{count} 个索引落后于其检出（{names}）",
+        "unknown": "有 {count} 个索引未能与其检出比较。"
       },
       "ribbon": {
-        "files": "文件",
-        "filesSub": "横跨 {count} 个仓库",
-        "symbols": "符号",
-        "symbolsSub": "函数、类与方法",
+        "lowestHealth": "最低仓库健康度",
+        "lowestHealthSub": "{name} · {scored} 个已评分仓库中 {healthy} 个为良好或更好",
+        "lowestHealthNone": "尚无健康度快照",
         "docFreshness": "文档新鲜度",
         "docFreshnessNoPages": "尚未生成文档",
         "docFreshnessSub": "{fresh} / {pages} 页为最新",
-        "hotspots": "热点",
-        "hotspotsSub": "按改动频率与历史修复排序的文件",
-        "contractLinks": "契约链接",
-        "contractLinksSub": "已匹配的提供方与消费方",
-        "contractLinksNone": "尚无契约数据"
-      }
+        "hotspots": "热点文件",
+        "hotspotsSub": "分布在 {count} 个已索引仓库中，按改动频率与历史修复排序",
+        "contractLinks": "跨仓库匹配",
+        "contractLinksSub": "{contracts} 个契约中提供方到消费方的链接",
+        "contractLinksNone": "尚无契约数据",
+        "outOfTen": "{value}/10"
+      },
+      "syncNow": "立即同步",
+      "retryIndex": "重试",
+      "retry": "重试",
+      "coChangesLoadFailedTitle": "无法加载共同变更。",
+      "coChangesLoadFailed": "上面的代码仓库不受影响。请重试，或打开全部共同变更。",
+      "next": {
+        "title": "下一步",
+        "timeFrame": "时间范围",
+        "week": "7 天",
+        "weekHint": "每个仓库截至最后一次索引提交的 7 天提交改变了什么",
+        "quarter": "90 天",
+        "quarterHint": "每个仓库截至最后一次索引提交的 90 天里值得规划的内容",
+        "statusWork": "{horizon, select, week {7 天} other {90 天}}时间范围内有 {total} 项建议，涉及 {repos} 个仓库。",
+        "statusClear": "{checked} 个仓库在{horizon, select, week {7 天} other {90 天}}时间范围内没有突出的事项。",
+        "statusPartial": "已检查的 {checked} 个仓库在{horizon, select, week {7 天} other {90 天}}时间范围内没有突出的事项。{notChecked} 个未检查。",
+        "statusNoneChecked": "没有任何仓库可以检查，所以暂时没有建议。",
+        "acrossRepositories": "跨仓库",
+        "allIn": "{alias} 的全部 {count} 项",
+        "clearNote": "每个仓库自己的概览会列出检查了什么，以及为什么没有发现事项。",
+        "notIncluded": "未包含：{list}。",
+        "loadFailedTitle": "无法加载建议。",
+        "loadFailed": "这与代码本身无关。请重试，或打开某个仓库自己的概览。",
+        "previewCaption": "每个仓库最重要的一项建议，按紧急程度排列。",
+        "showAll": "按仓库查看更多",
+        "hideAll": "收起",
+        "openRow": "打开 {title}",
+        "openIn": "打开 {alias} 的下一步",
+        "previewCaptionCross": "先列出跨仓库的事项，再列出每个仓库最重要的一项建议。"
+      },
+      "status": {
+        "scope": "工作区",
+        "repos": "{count} 个仓库",
+        "files": "{files} 个文件",
+        "allCurrent": "全部已索引且为最新",
+        "allIndexed": "全部已索引",
+        "behind": "{count} 个索引落后于检出",
+        "someIndexed": "已索引 {indexed} / {repos}"
+      },
+      "connectionsTitle": "关联",
+      "connectionsDescription": "这些仓库之间的关联：一个仓库发布、另一个消费的契约，以及一起变更的文件。",
+      "detailsTitle": "工作区详情",
+      "detailsSymbols": "已索引符号",
+      "detailsPages": "文档页",
+      "detailsRoot": "根目录",
+      "detailsShowRoot": "显示工作区根路径",
+      "detailsSetup": "工作区设置",
+      "detailsSetupLink": "每个仓库的设置步骤",
+      "lineMissingWorkspace": "这个路径下没有内容。请把检出恢复到这里，或将它从工作区移除。",
+      "coChangesDescriptionAll": "近期提交在同一会话中触碰过的跨仓库文件对。这是从 git 历史中挖掘出的信号，而非声明的依赖。",
+      "reposDescriptionByName": "按名称排序（在设置中选择）。标记显示需要处理的仓库。"
     },
     "docsFreshness": {
       "loadErrorTitle": "无法加载文档页面",
@@ -955,50 +1081,21 @@
       "notFoundTitle": "未找到模块",
       "notFoundDescription": "该仓库的索引中不存在请求的模块路径。"
     },
-    "events": {
-      "title": "事件",
-      "description": "相邻两次索引之间发生的变化：按组件列出负责人、巴士系数、热点、契约、决策、死代码与测试覆盖。",
-      "repository": "整个仓库",
-      "count": "共 {count} 个事件，按时间从新到旧。",
-      "emptyTitle": "暂无事件",
-      "baselineOnly": "{runs, plural, =0 {尚未存储组件快照。} =1 {已存储 1 个组件快照，作为基线。} other {已存储 # 个组件快照。}}事件是相邻两次索引之间的变化，因此会在下一次针对新提交运行 `repowise update` 之后开始出现。",
-      "nothingMoved": "在已存储的 {runs} 个组件快照中，没有任何指标越过阈值。",
-      "noMatch": "在已存储的 {runs} 个组件快照中，没有符合这些筛选条件的事件。",
-      "loadErrorTitle": "无法加载事件",
-      "loadErrorBody": "无法从服务器读取事件列表。请刷新页面重试。",
-      "kinds": {
-        "ownership_shift": "声明的负责人已变更",
-        "owner_inactive": "主要负责人不再修改它",
-        "bus_factor_drop": "巴士系数下降",
-        "new_hotspot": "文件成为热点",
-        "contract_added": "出现新的提供方契约",
-        "contract_broken": "有使用方的契约消失",
-        "decision_stale": "治理决策已过时",
-        "dead_code_growth": "死代码发现增多",
-        "test_reach_drop": "测试覆盖下降"
-      },
-      "severities": {
-        "critical": "严重",
-        "high": "高",
-        "medium": "中",
-        "low": "低",
-        "info": "信息"
-      }
-    },
     "security": {
       "title": "安全",
       "description": "模式扫描匹配到的密钥与危险调用，已发布代码优先列出。"
     },
     "tests": {
       "title": "测试",
-      "description": "你的测试覆盖了哪些代码：已导入覆盖率报告时为实测结果，否则根据依赖图推断。",
+      "description": "你的测试覆盖了哪些代码。",
       "promptAction": "复制提示词",
       "cleanTitle": "{files} 个已测量文件中没有未测试的热点",
       "cleanBody": "所有频繁变更或被大量代码依赖的文件都有测试覆盖。",
       "batchPromptAction": "为这 {count} 项复制提示词",
       "unreachedTitle": "依赖图中没有测试触及这些文件",
       "unavailableTitle": "无法确定测试触及了哪些文件",
-      "unavailableBody": "服务器上的依赖图遍历失败，因此本页无法给出任何结论。错误详情见服务器日志。"
+      "unavailableBody": "服务器上的依赖图遍历失败，因此本页无法给出任何结论。错误详情见服务器日志。",
+      "loading": "正在读取测试覆盖到的代码…"
     },
     "docDrift": {
       "cleanTitle": "未发现文档漂移",
@@ -1008,6 +1105,128 @@
       "explorer": "浏览",
       "freshness": "文档新鲜度",
       "drift": "文档漂移"
+    },
+    "firstLook": {
+      "title": "仓库报告",
+      "description": "索引当前的发现，与初次检视对比。",
+      "empty": "还没有仓库报告",
+      "emptyHint": "repowise init 会生成一份；repowise report repo 会重新生成。",
+      "rewriteFailed": "无法生成报告",
+      "copy": {
+        "eyebrow": "仓库报告",
+        "back": "概览",
+        "handToAgent": "交给智能体",
+        "share": "分享",
+        "copyLink": "复制链接",
+        "copyLinkHint": "打开这份报告",
+        "copyForAgent": "复制给智能体",
+        "copyForAgentHint": "所有未处理项合成一个提示词",
+        "downloadMarkdown": "下载 Markdown",
+        "downloadMarkdownHint": "repo-report.md，不含按钮",
+        "savePdf": "另存为 PDF",
+        "savePdfHint": "浏览器打印，干净版式",
+        "downloadJson": "下载 JSON",
+        "downloadJsonHint": "供脚本和智能体使用",
+        "previewExport": "预览导出",
+        "previewExportHint": "查看不含控件的版本",
+        "exportNote": "导出视图：Markdown、PDF 和分享链接显示的就是这样。",
+        "exitExport": "返回应用视图",
+        "copied": "已复制。粘贴给你的智能体。",
+        "copyFailed": "无法复制",
+        "files": "{n} 个文件",
+        "firstLookOn": "初次检视于 {date}",
+        "writtenOn": "生成于 {date}",
+        "resolved": "已解决",
+        "acknowledged": "已确认",
+        "newSince": "自初次检视以来新增",
+        "newSinceDate": "自 {date} 以来新增",
+        "stripTitle": {
+          "security": "安全",
+          "performance": "性能",
+          "health": "优先重构",
+          "tests": "测试",
+          "dead_code": "死代码",
+          "docs": "文档",
+          "decisions": "决策",
+          "hygiene": "整洁度",
+          "ownership": "所有权"
+        },
+        "stripUnit": {
+          "security": "有效密钥",
+          "performance": "值得立即修复",
+          "health": "项优先处理",
+          "tests": "行覆盖率",
+          "dead_code": "可安全删除",
+          "docs": "失效引用",
+          "decisions": "待审阅",
+          "hygiene": "项",
+          "ownership": "个组件只有一人负责"
+        },
+        "measured": "实测",
+        "startHere": "从这里开始",
+        "fixWithAgent": "用智能体修复",
+        "fixWithAgentHint": "为本节所有未处理项复制一个提示词",
+        "copyItemPrompt": "复制此项的提示词",
+        "moreInApp": "应用中还有 {n} 项",
+        "notInReport": "本报告未包含",
+        "openSection": "打开{title}",
+        "linesCovered": "行覆盖率",
+        "branchesCovered": "分支覆盖率",
+        "table": {
+          "function": "文件",
+          "ccn": "最大圈复杂度",
+          "lines": "代码行数",
+          "importers": "引用方",
+          "changes": "90 天变更",
+          "document": "文档",
+          "broken": "失效"
+        },
+        "status": {
+          "open": "未处理",
+          "done": "已完成",
+          "acknowledged": "已确认",
+          "false_positive": "不是问题",
+          "snoozed": "已暂缓",
+          "resolved": "已解决",
+          "new": "新增"
+        },
+        "severity": {
+          "act_now": "立即处理",
+          "plan": "计划",
+          "improve": "改进"
+        },
+        "confidence": "置信度 {level}",
+        "effort": "工作量 {e}",
+        "valuesRedacted": "值已隐藏",
+        "mark": "标记",
+        "markDone": "完成",
+        "markDoneHint": "已修复；下次更新会确认",
+        "markAck": "确认",
+        "markAckHint": "确实存在，稍后处理，需填写原因",
+        "markFalsePositive": "不是问题",
+        "markFalsePositiveHint": "误报，需填写原因",
+        "markSnooze": "暂缓 14 天",
+        "reasonLabel": "原因",
+        "save": "保存",
+        "cancel": "取消",
+        "reportAt": "报告提交 {sha}",
+        "sinceThen": "此后：",
+        "writing": "正在撰写...",
+        "repoReport": "仓库报告",
+        "openReport": "打开报告",
+        "countOf": "{n} / {total}",
+        "wordingByModel": "措辞由你的模型撰写，{date}",
+        "wordingTemplate": "措辞直接从索引生成",
+        "rewrite": "重新撰写",
+        "rewriteWithModel": "用你的模型撰写",
+        "approxCost": "约 {cost}",
+        "costUnder": "不到 {cost}",
+        "healthTile": "健康度",
+        "showingOf": "显示 {shown} / {total} 项",
+        "generatedOn": "生成于 {date}"
+      },
+      "markFailed": "无法保存标记",
+      "loading": "正在读取仓库报告…"
     }
   },
   "settings": {
@@ -1027,12 +1246,13 @@
     },
     "webhook": {
       "title": "Webhook",
-      "description": "在 GitHub 或 GitLab 中注册其中一个地址，推送时便会重新同步索引。这些 URL 使用的是本仪表盘的地址，如果该主机无法被访问，请替换为公网主机名。",
+      "description": "在 GitHub 或 GitLab 中注册其中一个地址，每次推送都会让索引保持最新。这些地址使用本仪表盘的地址，如果 GitHub 或 GitLab 无法访问它，请换成公网主机名。",
       "githubHint": "内容类型：application/json。",
       "gitlabHint": "推送事件。",
       "signatureLabel": "签名校验",
-      "signatureHint": "本地开发时两者都可省略，以跳过校验。",
-      "serverOnly": "在服务端设置，不在这里设置。"
+      "signatureHint": "只有用你的密钥签名的推送才会触发同步。本地试用时两者都可不设置。",
+      "serverOnly": "在服务器的运行环境中把它们设为足够长的随机密钥，重启服务器，并在 webhook 中填入相同的值。本页面无法设置它们。",
+      "signaturePrompt": "为我的 repowise 服务器开启 webhook 签名校验。生成一个随机密钥，在 repowise 服务器运行的环境中把它设置为 REPOWISE_GITHUB_WEBHOOK_SECRET（GitHub）或 REPOWISE_GITLAB_WEBHOOK_TOKEN（GitLab），重启服务器，然后把同一个值填入 GitHub webhook 的 Secret 字段或 GitLab webhook 的 Secret token 字段。"
     },
     "providerPanel": {
       "keySaved": "API 密钥已保存",
@@ -1051,6 +1271,7 @@
       "testConnection": "测试连接",
       "connected": "连接成功，列出了 {count} 个模型。",
       "save": "保存",
+      "noChanges": "没有需要保存的更改",
       "useProvider": "使用 {name}",
       "cancel": "取消",
       "regenerateNotice": "下次同步时会用新模型重新生成文档。想先试用某个模型，请在对话的模型菜单中选择，那只影响当前对话。",
@@ -1062,10 +1283,7 @@
       "sourceDefault": "提供商的默认值。",
       "sourceAutodetect": "因为已设置其 API 密钥而自动选用。",
       "sourceEnv": "来自环境变量 {name}。在这里保存后将优先使用保存的值。",
-      "saved": "模型设置已保存",
-      "savedDescription": "已写入 .repowise/config.yaml，CLI 也会使用它。",
-      "savedGlobal": "默认模型已保存",
-      "active": "当前使用",
+      "active": "使用中",
       "noKeyRequired": "无需密钥",
       "keySet": "已设置密钥",
       "noKey": "未设置密钥",
@@ -1085,9 +1303,21 @@
     },
     "display": {
       "title": "显示",
-      "description": "这个浏览器显示什么、怎么显示。这里的设置不会改变索引。",
+      "description": "这个浏览器显示什么、怎么显示。改动会随改随存到这个浏览器，不会改变索引。",
+      "repoOrderLabel": "仓库排序",
+      "repoOrderHint": "选择此浏览器中仓库列表的排序方式。",
+      "repoOrderDefault": "默认",
+      "repoOrderAlphabetical": "按字母排序（A–Z）",
       "weekendLabel": "周末日",
       "weekendHint": "决定编码节奏热力图中“周末”时段所占的比例。",
+      "timeZoneLabel": "时区",
+      "timeZoneHint": "所有日期和时间都按这个时区显示。自动即跟随这个浏览器。",
+      "timeZoneAria": "日期和时间使用的时区",
+      "timeZoneAuto": "这个浏览器，{zone}",
+      "timeZoneAutoValue": "自动（{zone}）",
+      "timeZoneSearch": "搜索时区",
+      "timeZoneNoMatch": "没有匹配的时区。",
+      "timeZoneSaved": "日期现在按 {zone} 显示。",
       "chatDockLabel": "向 Repowise 提问",
       "chatDockHint": "每个代码仓库页面右下角的对话胶囊按钮。隐藏它也会隐藏下面两个控件，但不影响完整的对话页面。",
       "chatDockAria": "显示「向 Repowise 提问」对话胶囊",
@@ -1103,23 +1333,50 @@
       "title": "编辑器配置",
       "description": "把这段配置粘贴到 Claude Code、Cursor 或 Cline 中，让智能体可以查询这个代码库。把路径替换成你要提供服务的代码仓库，并先完成索引，这样才有内容可供回答。",
       "serverLabel": "MCP 服务器",
-      "serverHint": "写入编辑器的 MCP 配置文件。"
+      "serverHint": "选择你的智能体：配置使用它自己的格式，并已填入仓库路径。请先为该仓库建立索引，才有内容可供回答。",
+      "agent": "智能体",
+      "repo": "仓库",
+      "snippet": "{agent} MCP 配置",
+      "surface": "{agent} 列出 {count} 个工具，即 {profile} 配置档。",
+      "surfaceExact": "{agent} 列出 {count} 个工具，即 mcp.tools 中的确切列表。",
+      "alwaysLoadOn": "读取类工具从第一轮起加载（mcp.always_load 已开启）。",
+      "alwaysLoadOff": "读取类工具通过工具搜索加载（mcp.always_load 已关闭）。",
+      "docs": "{agent} MCP 文档",
+      "loading": "正在加载配置...",
+      "loadFailed": "无法加载配置",
+      "noRepos": "请先添加一个仓库：配置需要指向某个仓库。"
     },
     "mcpTools": {
       "title": "工具集",
       "description": "MCP 服务器向智能体提供哪些工具。会保存到代码仓库的 .repowise/config.yaml，并在你下次为它启动 repowise mcp 时生效。",
       "workspaceOnly": "仅工作区",
-      "summary": "已开放 {on}/{total} 个工具。{mode}",
-      "summaryWorkspace": "当前为工作区模式，因此仅限工作区的工具可用。",
-      "summarySingleRepo": "当前为单仓库模式，因此仅限工作区的工具在此不可用。",
+      "profile": "列出的工具",
+      "perClient": "按客户端（推荐）",
+      "profileCore": "核心：answer、context、search、symbol、why",
+      "profileLean": "精简：核心加 get_risk",
+      "profileStandard": "标准：Claude Code 的默认工具集",
+      "profileAll": "全部：此处可用的所有工具",
+      "perClientHint": "Claude Code 只在需要时加载工具结构，因此列出 {standard} 个工具。其他客户端每轮加载全部结构，因此只列出 {core} 个核心工具。下方开关会为所有客户端增减工具。",
+      "summary": "已开启 {on} 个工具，对预先加载结构的客户端每轮约 {tokens, number} 个结构 token。",
+      "summaryPerClient": "Claude Code 列出 {standard} 个工具。其他客户端列出 {others} 个，每轮约 {tokens, number} 个结构 token。",
+      "restart": "在 MCP 服务器下次启动时生效：重启服务器或你的智能体。",
+      "coreBadge": "核心",
+      "tokens": "约 {n} token",
+      "sameAs": "等同于",
+      "alwaysLoad": "预先加载读取类工具",
       "perRepoLabel": "每个仓库的工具",
       "perRepoHint": "MCP 服务器提供哪些工具按仓库保存，在该仓库的智能体设置中选择。",
       "chooseTools": "选择工具",
-      "chooseToolsFor": "为 {repo} 选择工具"
+      "chooseToolsFor": "为 {repo} 选择工具",
+      "perRepoDefault": "各客户端的默认工具集",
+      "perRepoDefaultCounts": "各客户端的默认工具集：Claude Code 中 {standard} 个工具，其他客户端 {core} 个",
+      "perRepoProfile": "{profile, select, core {核心} lean {精简} standard {标准} all {全部} other {{profile}}} 工具集，{count} 个工具",
+      "perRepoDefaultChanged": "各客户端的默认工具集，并增减了部分工具",
+      "perRepoCustom": "自定义列表，{count} 个工具"
     },
     "provider": {
       "title": "默认模型",
-      "description": "没有单独设置模型的代码仓库都使用它。要为某个代码仓库设置模型，请打开该仓库的设置页面。",
+      "description": "没有单独设置模型的代码仓库都使用它。要为某个代码仓库设置模型，请打开该仓库的设置页面。密钥和模型在你点击“保存”后保存。",
       "embedderLabel": "嵌入模型",
       "embedderHint": "语义搜索基于它构建。mock 嵌入模型会禁用语义搜索。",
       "embedderOffNote": "语义搜索已关闭。请在服务端设置 <code>REPOWISE_EMBEDDER</code> 以启用真实检索。",
@@ -1132,10 +1389,11 @@
       },
       "agents": {
         "title": "智能体与编辑器",
-        "description": "已连接的智能体通过 MCP 读取索引。连接时会写入该编辑器自己的配置文件，每一行都注明了文件名。"
+        "description": "已连接的智能体通过 MCP 读取索引。连接时会写入该编辑器自己的配置文件，每一行都注明了文件名。",
+        "globalDescription": "智能体通过 MCP 读取索引。在这里复制适用于你的智能体的配置，并在每个代码仓库自己的设置中选择它的工具。"
       },
       "models": {
-        "title": "模型与文档"
+        "title": "模型"
       },
       "sync": {
         "title": "同步与钩子"
@@ -1155,9 +1413,19 @@
       },
       "display": {
         "title": "显示"
+      },
+      "plugins": {
+        "title": "插件",
+        "description": "连接 git 之外的数据后，回答会指出代码背后的生产错误、慢查询和缺陷修复。这个仓库已经在用的放在最前面。"
+      },
+      "all": {
+        "title": "全部设置",
+        "description": "此仓库的所有 repowise 设置：当前值、来源和作用。修改会保存到 .repowise/config.yaml，与 repowise config set 写入的是同一个文件。"
       }
     },
     "advanced": "高级",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
     "advancedHints": {
       "agents": "智能体在此仓库中可用的 MCP 工具。",
       "models": "决策捕获、重构代码生成和文档导出。",
@@ -1169,17 +1437,147 @@
       "defaultModelHint": "没有单独设置模型的仓库使用服务器默认模型。",
       "webhooksLabel": "Webhook",
       "webhooksHint": "GitHub 或 GitLab 上的推送可以触发同步。所有仓库使用相同的地址。"
+    },
+    "registry": {
+      "search": "搜索设置",
+      "searchPlaceholder": "按名称或作用搜索",
+      "changedOnly": "仅显示已修改",
+      "showInternal": "显示内部设置",
+      "countAll": "{total, plural, other {# 项设置}}",
+      "count": "{total} 项设置中的 {shown} 项",
+      "noMatches": "没有符合筛选条件的设置。",
+      "suggestionsTitle": "为此仓库推荐",
+      "suggestionsDescription": "比当前值更适合此仓库的取值。",
+      "apply": "应用",
+      "applyAria": "为 {key} 应用推荐值",
+      "suggested": "推荐：{value}",
+      "changed": "已修改",
+      "defaultValue": "默认 {value}",
+      "sources": {
+        "default": "默认",
+        "env": "环境变量",
+        "repo_file": "仓库文件",
+        "user_file": "用户文件"
+      },
+      "envOverride": "环境中设置了 {name}，它优先于文件中的值。",
+      "envOnly": "在服务器运行的环境中，通过环境变量 {name} 修改。",
+      "userSetting": "按用户保存，而非按仓库保存。请在终端中使用 repowise config set {key} 修改。",
+      "lockedReason": "由此仓库之上的层级设定，无法在此修改。",
+      "reset": "重置",
+      "resetAria": "将 {key} 重置为默认值",
+      "copyPrompt": "复制提示词",
+      "promptTitle": "让你的智能体修改 {key}",
+      "promptDescription": "你的智能体会解释这项设置，修改前先征求你的同意，并告诉你撤销命令。",
+      "saveFailed": "无法保存",
+      "unset": "未设置",
+      "none": "（无）",
+      "empty": "尚未设置。",
+      "listPlaceholder": "a, b",
+      "loading": "正在加载设置…",
+      "loadFailed": "无法加载设置。",
+      "retry": "重试",
+      "moreOn": "更多选项见“{page}”页面",
+      "areas": {
+        "account": "账户",
+        "attribution": "AI 归属",
+        "decisions": "决策",
+        "distill": "命令输出",
+        "editor": "编辑器文件",
+        "events": "变更事件",
+        "generation": "文档",
+        "health": "代码健康",
+        "hooks": "智能体钩子",
+        "indexing": "索引",
+        "mcp": "MCP",
+        "plugins": "插件",
+        "providers": "模型提供方",
+        "server": "服务器"
+      }
+    },
+    "plugins": {
+      "loading": "正在加载插件...",
+      "loadFailed": "无法加载插件。",
+      "retry": "重试",
+      "sourcesTitle": "数据源",
+      "pluginsTitle": "已安装的插件",
+      "ready": "就绪",
+      "failed": "失败",
+      "notConfigured": "未配置",
+      "status": {
+        "skipped": "已跳过",
+        "pending": "待处理"
+      },
+      "settingsOf": "{plugin} 的设置",
+      "set": "已设置",
+      "notSet": "未设置",
+      "secretSet": "密钥，已设置",
+      "secretNotSet": "密钥，未设置",
+      "builtIn": "内置",
+      "fromPlugin": "来自 {plugin}",
+      "neverSynced": "从未同步",
+      "stored": "已存储 {batches} 批",
+      "syncStates": {
+        "not_due": "尚未到同步时间",
+        "unavailable": "不可用",
+        "refused": "被拒绝",
+        "failed": "失败"
+      },
+      "syncedAt": "{time}",
+      "syncing": "正在同步...",
+      "syncNow": "立即同步",
+      "syncNowAria": "立即同步 {source}",
+      "syncFailed": "同步没有启动。",
+      "suggestedTitle": "为此仓库推荐",
+      "availableTitle": "可以连接的插件",
+      "moreTitle": "更多插件",
+      "connectedTitle": "已连接",
+      "catalogStates": {
+        "not_installed": "未安装",
+        "not_loaded": "已安装，但未能加载",
+        "needs_settings": "还需要一项设置",
+        "not_applicable": "这里没有可读取的内容",
+        "not_synced": "可以进行首次同步",
+        "synced": "已连接"
+      },
+      "reason": "发现了 {evidence}",
+      "copyPrompt": "复制给智能体的提示词",
+      "copyPromptFor": "复制给智能体的提示词，用于连接 {title}",
+      "copied": "已复制",
+      "copyFailed": "无法复制",
+      "setupGuide": "设置指南",
+      "secretNote": "它的密钥特意在你的终端里设置，这样密钥值不会经过此页面或你的智能体。",
+      "verifyWith": "然后检查是否生效",
+      "showCommand": "显示命令",
+      "hideCommand": "隐藏命令",
+      "fillNote": "把 {placeholder} 换成你自己的值。你的智能体会向你询问。",
+      "buildTitle": "编写你自己的插件",
+      "buildBody": "插件为 repowise 补充 git 之外的信息，比如其他问题跟踪器、生产环境数据或团队目录。",
+      "guide": "阅读插件指南",
+      "buildStart": "用这个命令开始",
+      "hostedIntegrations": "在 repowise.dev 上，这些插件只需在卡片上连接，并会自动保持同步，你的机器上不需要任何令牌，团队还能使用更多集成。"
     }
   },
   "repos": {
     "addDialog": {
       "toastStarted": "代码仓库已添加，索引已开始",
       "toastAdded": "代码仓库已添加",
-      "trigger": "添加代码仓库"
+      "trigger": "添加代码仓库",
+      "title": "添加代码仓库",
+      "lede": "索引在这台机器上运行，不需要 API 密钥。之后连接你的智能体，它就能根据这张地图回答问题，不必一个个文件地读。",
+      "name": "名称",
+      "localPath": "本地路径",
+      "localPathHint": "本地 git 检出目录的绝对路径。",
+      "remoteUrl": "远程 URL",
+      "optional": "（可选）",
+      "branch": "默认分支",
+      "docStyle": "文档风格",
+      "cancel": "取消",
+      "submit": "继续",
+      "submitting": "正在添加…"
     },
     "delete": {
       "button": "删除代码仓库",
-      "toastDeleted": "已删除 {name} —— 移除 {pages} 个页面",
+      "toastDeleted": "已删除 {name} 及其 {pages} 个页面",
       "toastFailed": "删除失败：{error}",
       "title": "删除代码仓库",
       "aria": "删除 {name}",
@@ -1199,21 +1597,22 @@
       "description": "一次点击即可构建代码索引、健康信号与文档。整个过程都能实时查看。",
       "starting": "正在启动…",
       "action": "为该仓库建立索引",
-      "takeTour": "开始导览"
+      "ready": "现在你的智能体可以直接问代码在哪里、一次改动会影响什么，不必一个个文件地读。",
+      "connectAgent": "下一步，连接你的智能体"
     },
     "coordinator": {
       "status": "状态",
-      "wikiPages": "Wiki 页面",
-      "wikiPagesHelp": "SQL 中已生成的 Wiki 页面数与向量库中对应的页面向量数对比。",
+      "wikiPages": "文档页面",
+      "wikiPagesHelp": "SQL 中已生成的文档页面数与向量库中对应的页面向量数对比。",
       "sqlVsVectors": "{sql} 条 SQL / {vectors} 个向量",
       "pageDrift": "页面漂移",
-      "pageDriftHelp": "Wiki 页面数与页面向量数之间的偏差。0% 表示每个页面都已嵌入；偏差过大通常意味着索引中断 —— 运行一次同步即可对齐。",
+      "pageDriftHelp": "文档页面数与页面向量数之间的偏差。0% 表示每个页面都已嵌入。偏差过大通常意味着索引中断，运行一次同步即可对齐。",
       "decisions": "决策",
       "decisionsHelp": "SQL 中的决策记录数与对应的决策向量数对比。决策向量与页面向量分开计数。",
       "decisionDrift": "决策漂移",
       "decisionDriftHelp": "决策记录数与决策向量数之间的偏差。",
       "graphNodes": "图节点",
-      "noData": "暂无数据 —— 点击「刷新」加载。",
+      "noData": "暂无数据。点击「刷新」加载。",
       "checking": "检查中…",
       "refresh": "刷新"
     },
@@ -1277,11 +1676,13 @@
     },
     "explorer": {
       "emptyTitle": "还没有文档",
-      "emptyBody": "运行一次生成任务，为这个代码库创建 AI 驱动的文档。",
+      "emptyBody": "还没有页面。为这个仓库建立索引会根据代码生成文档。若想让模型写出原理和缘由，请添加 API 密钥、登录 Claude Code、Codex 或 OpenCode，或运行本地模型。",
       "hideTree": "隐藏页面树",
       "showTree": "显示页面树",
+      "pagesToggle": "页面",
       "askQuestion": "结合源码解释「{title}」，并列出它所依赖的文件。",
       "askLabel": "就 {title} 提问",
+      "askPlaceholder": "就本页提问",
       "more": "更多",
       "menu": {
         "exportPage": "导出此页面（Markdown）",
@@ -1289,7 +1690,77 @@
         "exportZip": "下载 ZIP 压缩包",
         "present": "演示",
         "readerLevel": "阅读深度"
-      }
+      },
+      "modelAsk": "添加模型，为这些页面写出原理和原因。",
+      "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。"
+    },
+    "tree": {
+      "searchPlaceholder": "搜索文档...",
+      "folderView": "目录视图",
+      "domainView": "领域视图",
+      "switchToFolderView": "切换到目录视图",
+      "switchToDomainView": "切换到领域视图",
+      "toggleFilters": "显示或隐藏筛选",
+      "typeLabel": "类型",
+      "statusLabel": "状态",
+      "all": "全部",
+      "status": {
+        "fresh": "最新",
+        "stale": "可能过时",
+        "outdated": "已过时",
+        "unwritten": "未撰写"
+      },
+      "showFreshnessDots": "在每一行显示新鲜度圆点",
+      "pageCount": "{count} 个页面",
+      "summary": {
+        "stale": "{count, number} 个可能过时",
+        "outdated": "{count, number} 个已过时",
+        "unwritten": "{count, number} 个未撰写"
+      },
+      "noMatches": "没有匹配的页面",
+      "showMore": "再显示 {next, number} 个（还剩 {remaining, number} 个）",
+      "stubTitle": "由索引构建，模型尚未撰写此页面。",
+      "onboarding": "入门",
+      "walkthroughs": "流程讲解（{count, number}）",
+      "supportingPackages": "辅助包（{count, number}）",
+      "codeReference": "参考",
+      "codeReferenceMeta": "{files} 个文件 · {symbols} 个符号{other, plural, =0 {} other { · 其他 # 个}}",
+      "referenceApi": "API",
+      "referenceFiles": "文件",
+      "referenceInfrastructure": "基础设施",
+      "referenceCycles": "静态导入循环",
+      "projectActivity": "项目动态"
+    },
+    "reader": {
+      "selectPageTitle": "选择一个页面",
+      "selectPageBody": "从左侧页面树中选择一个文件或模块，阅读 Repowise 为它撰写的内容。",
+      "missingTitle": "这里还没有页面",
+      "missingBody": "Repowise 还没有为 <path></path> 撰写页面。它会优先记录承载仓库结构的文件。请从页面树中选择其他页面，或用更大的页面预算重新建立索引。",
+      "builtFromIndex": "由索引构建",
+      "writtenBy": "由 {model} 撰写",
+      "writtenByModel": "由模型撰写",
+      "updated": "更新于 {relative}",
+      "inModule": "属于 {name}",
+      "openFilePage": "打开文件页面",
+      "openFilePageTitle": "{path} 的健康度、历史和依赖方",
+      "builtFromSources": "基于 {count} 个源文件",
+      "viewPage": "页面",
+      "viewReference": "参考",
+      "viewsLabel": "页面或参考",
+      "referenceIntro": "此页面为搜索和智能体提供的内容：它回答的问题、背后的标识符以及 git 历史。",
+      "proseLost": "此页面由索引构建。上次运行时本应由模型重写，但调用没有完成。",
+      "proseNotWritten": "此页面由索引构建。模型可以在此基础上写出其工作方式和设计原因。",
+      "previous": "上一页",
+      "next": "下一页",
+      "possibleInaccuracies": "检测到可能不准确的内容",
+      "related": "相关",
+      "relatedReasons": {
+        "imports": "导入",
+        "importedBy": "被导入",
+        "coChangesWith": "经常一起修改",
+        "sameModule": "同一模块"
+      },
+      "moreRelated": "还有 {count} 个"
     },
     "bulk": {
       "button": "用 AI 撰写 {count} 个页面",
@@ -1312,16 +1783,49 @@
     "breadcrumb": {
       "label": "缩放位置"
     },
+    "sheet": {
+      "label": "所选项详情"
+    },
     "hint": {
       "scroll": "滚动缩放",
       "drag": "拖拽平移",
       "doubleClick": "双击卡片进入下一层",
       "dismiss": "关闭提示"
     },
+    "controls": {
+      "label": "地图控件",
+      "zoomIn": "放大 (+)",
+      "zoomOut": "缩小 (-)",
+      "fit": "显示整个系统 (0)",
+      "up": "返回上一层 (Esc)"
+    },
     "search": {
-      "placeholder": "搜索文件…",
+      "placeholder": "搜索层、文件夹、文件…",
       "aria": "搜索系统地图",
-      "clear": "清除搜索"
+      "clear": "清除搜索",
+      "shortcut": "按 / 搜索",
+      "results": "搜索结果",
+      "usedMostBy": "使用最多的是 {name}",
+      "repositoryRoot": "仓库根目录",
+      "kind": {
+        "system": "系统",
+        "layer": "层",
+        "group": "分组",
+        "folder": "文件夹",
+        "file": "文件",
+        "container": "容器",
+        "external": "外部系统"
+      }
+    },
+    "canvas": {
+      "aria": "可缩放的系统地图。拖拽平移，滚动缩放，双击卡片进入下一层。按键：加号和减号缩放，0 显示整个系统，Enter 选中中心卡片或进入已选卡片，方向键平移或在同级卡片间移动，Escape 关闭选择或返回上一层。按斜杠键搜索，包括外部系统。",
+      "minimap": "概览地图。点击或拖拽以移动视图。",
+      "relationCount": "{count} 个关系",
+      "capOnMap": "图上显示最强的 {shown} 个",
+      "externalUsage": "此处导入 {imports} 次 · 仓库中 {files} 个文件使用",
+      "containerSpan": "跨 {count} 个容器",
+      "externalMostFrom": "导入最多的部分",
+      "externalDive": "双击前往 {name}"
     },
     "export": {
       "downloaded": "已下载 {filename}",
@@ -1334,14 +1838,26 @@
       "building": "构建中…"
     },
     "mapKey": {
+      "button": "图例与关系筛选",
+      "buttonFiltered": "图例与关系筛选，已启用筛选",
       "showingFiltered": "仅显示 <verbs>{list}</verbs>。箭头粗细表示该关系覆盖的文件对数量。",
       "hoverHint": "把鼠标悬停在卡片上可以看到它依赖什么。箭头粗细表示该依赖覆盖的文件对数量。",
       "unclaimed": "有 {shown} / {total} 个文件不在图上；它们不属于任何分层。",
       "clear": "清除",
-      "topRightDot": "右上角圆点",
-      "entryDotHelp": "入口点、热点、死代码，或位于某条执行流上。悬停可查看具体是哪一种。",
-      "footerDot": "页脚圆点",
-      "healthBand": "代码健康度：{good} 自 {goodMin} 起，{fair} 自 {fairMin} 起，{needsWork} 自 {needsWorkMin} 起，{atRisk} 低于该值。"
+      "roleIcons": "角色图标",
+      "hotspot": "热点",
+      "entryPoint": "入口点",
+      "deadCode": "死代码",
+      "roleIconsHelp": "卡片页脚统计具有各角色的文件数；文件会在名称旁显示对应图标。悬停卡片可查看它是否位于执行流上。",
+      "cornerScore": "右上角数字",
+      "healthBand": "右上角数字是代码健康度：{good} 自 {goodMin} 起，{fair} 自 {fairMin} 起，{needsWork} 自 {needsWorkMin} 起，{atRisk} 低于该值。",
+      "containers": "容器。",
+      "containersHint": "选择一个容器，其外的卡片都会变暗。",
+      "dashedCard": "虚线卡片",
+      "externalsHelp": "代码访问的外部系统。悬停可查看哪些部分在使用它。",
+      "linksShown": "显示的关联：",
+      "linksShownSome": "{total, number} 条中最强的 {shown, number} 条 · 悬停卡片可查看它的全部关联。",
+      "linksShownAll": "全部 {total, number} 条 · 悬停卡片可突出它的关联。"
     },
     "detail": {
       "close": "关闭详情",
@@ -1356,8 +1872,42 @@
       "capSuffix": "{cap} 已显示在图上。",
       "language": "语言",
       "zoomIn": "放大查看",
-      "readModule": "阅读模块页面",
-      "openFile": "打开文件页面"
+      "openDocs": "阅读文档",
+      "openFile": "打开文件",
+      "ask": "询问此项",
+      "askQuestion": "请解释 {name} 在这个系统中的作用以及它与其他部分的联系，并指出它所依赖的文件。",
+      "copyLink": "复制链接",
+      "linkCopied": "链接已复制"
+    },
+    "c4": {
+      "technologies": "技术",
+      "container": "容器",
+      "containers": "跨 {count} 个容器",
+      "externals": "外部系统",
+      "imports": "{count} 次导入",
+      "kind": {
+        "extension": "扩展",
+        "web_app": "Web 应用",
+        "api": "API",
+        "cli": "CLI",
+        "worker": "后台任务",
+        "library": "库"
+      },
+      "external": {
+        "db": "数据库",
+        "network": "网络",
+        "service": "服务"
+      }
+    },
+    "since": {
+      "toggle": "自你上次查看以来",
+      "panelLabel": "图谱上的变更",
+      "noChanges": "此仓库尚未索引任何变更。",
+      "failed": "无法加载变更内容，请稍后重试。",
+      "litNote": "变化最多的 {count} 个组件被点亮，其余都变淡显示。",
+      "notOnMap": "（不在图谱上）",
+      "sectionTitle": "自你上次查看以来：{name}",
+      "breakCapped": "简报只列出所有组件中的前 20 项可能的破坏性变更，因此此列表可能不完整。"
     }
   },
   "architecture": {
@@ -1373,6 +1923,127 @@
     "graph": {
       "communitiesDescription": "相互依赖程度高于对代码仓库其余部分的文件组，自动检出。圆的大小表示该组包含的代码量，越靠近中心越接近入口点。双击一个组即可查看其中的文件以及它们依赖什么。",
       "filesDescription": "每个文件按它最依赖的社区分组，社区之间的每条强连接用一条带表示。把鼠标悬停或选中某个文件，即可看到它导入了什么、又被谁导入。"
+    },
+    "map": {
+      "communityFallback": "社区 {id}",
+      "allCommunities": "全部社区",
+      "insideCommunity": "本组文件之间的依赖关系。",
+      "openFileHint": "双击文件即可打开。",
+      "loading": "正在绘制依赖地图…",
+      "loadingHint": "正在读取文件以及它们之间的链接。仓库越大，所需时间越长。",
+      "empty": "此范围内没有可绘制的内容",
+      "emptyHint": "试试上方的其他范围或视图。",
+      "truncation": {
+        "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
+        "slowerHint": "继续加载会更慢。",
+        "seeAllGrouped": "按分组查看全部",
+        "loadMore": "再加载 {count} 个"
+      },
+      "scope": {
+        "label": "视图范围",
+        "communities": "社区",
+        "communitiesHint": "每个检测到的社区显示为一个圆",
+        "files": "文件",
+        "filesHint": "各个文件及其相互依赖",
+        "tree": "树形",
+        "treeHint": "以大纲形式查看同一批文件，以及每个文件导入的内容"
+      },
+      "narrowing": {
+        "showing": "显示",
+        "allFiles": "全部文件",
+        "community": "社区",
+        "module": "模块",
+        "smallerModules": "较小的模块"
+      },
+      "nodeFilter": {
+        "label": "节点筛选",
+        "all": "全部",
+        "allHint": "显示所有节点",
+        "hot": "热点",
+        "hotHint": "高频变更的文件",
+        "dead": "死代码",
+        "deadHint": "含死代码的文件"
+      },
+      "toolbar": {
+        "trace": "追踪",
+        "traceTitle": "追踪依赖路径或执行流",
+        "traceTitleFlowsOnly": "追踪执行流",
+        "traceAriaPathOpen": "追踪：依赖路径已打开",
+        "traceAriaFlowsOpen": "追踪：执行流已打开",
+        "findPath": "查找依赖路径",
+        "executionFlows": "执行流",
+        "searchPlaceholder": "搜索节点…",
+        "searchLabel": "搜索图中的节点",
+        "clearSearch": "清除搜索"
+      },
+      "population": {
+        "allCounted": "全部 {total, number} 个文件",
+        "someCounted": "{visible, number} / {total, number} 个文件",
+        "allFiles": "全部文件",
+        "productionFiles": "生产代码文件",
+        "ariaLabel": "统计范围：{summary}",
+        "popoverLabel": "统计范围",
+        "explainer": "生产代码始终计入。开启某一类文件后，所有分组的大小和排名都会重新计算。",
+        "tests": "测试",
+        "examples": "示例与基准测试",
+        "docs": "文档与配置"
+      },
+      "legend": {
+        "communities": "{count, plural, other {# 个社区}}",
+        "noCommunities": "未检测到社区",
+        "smallerNotListed": "另有 {count, number} 个较小的社区未列出",
+        "notGrouped": "未分组",
+        "notGroupedTitle": "与仓库其余部分没有依赖关系的文件",
+        "scopedFiles": "{count, plural, other {# 个文件}}",
+        "scopedOutside": "组外 {count, number} 个",
+        "scopedEdges": "已显示 {count, plural, other {# 条边}}",
+        "outsideGroup": "组外",
+        "overviewFiles": "{count, plural, other {# 个文件}}",
+        "overviewThirdParty": "{count, number} 个第三方模块",
+        "overviewDependencies": "{count, plural, other {# 条依赖}}",
+        "nodesEdges": "{nodes, plural, other {# 个节点}} · {edges, plural, other {# 条边}}",
+        "thirdPartyShown": "已显示第三方模块",
+        "thirdPartyHidden": "已隐藏 {count, plural, other {# 个第三方模块}}",
+        "show": "显示",
+        "hide": "隐藏",
+        "showThirdParty": "显示第三方模块",
+        "hideThirdParty": "隐藏第三方模块",
+        "unlinkedNotDrawn": "{count, plural, other {# 个孤立文件未显示}}",
+        "unlinkedTitle": "这些文件与图中其他内容之间没有依赖边，无法参与布局，悬停时也没有可显示的关系。",
+        "weakerLinksNotDrawn": "{count, plural, other {# 条较弱的社区连接未显示}}",
+        "weakerLinksTitle": "这些社区之间的依赖太少，不足以绘制连接带。悬停或选中文件时，仍会显示它们之间的边。",
+        "languageGroup": "语言",
+        "communityGroup": "社区",
+        "edgesGroup": "边",
+        "focusGroup": "悬停或选中文件时",
+        "configLanguage": "配置",
+        "otherLanguage": "其他",
+        "deselectAll": "取消全选",
+        "selectAll": "全选",
+        "edgeKinds": {
+          "crossCommunity": "跨社区",
+          "internal": "内部",
+          "dynamic": "共同变更",
+          "lowConfidence": "低置信度"
+        },
+        "scopedEdgeKinds": {
+          "internal": "组内",
+          "crossCommunity": "指向组外"
+        },
+        "overviewEdgeKinds": {
+          "crossCommunity": "社区之间",
+          "internal": "社区内部"
+        },
+        "imports": "导入",
+        "importedBy": "被导入",
+        "toggleEdges": "显示/隐藏「{label}」边",
+        "toggleCommunity": "显示/隐藏社区「{label}」",
+        "viewCaptions": {
+          "dead": "显示不可达的文件",
+          "hotfiles": "近 30 天提交最多的文件",
+          "unified": "死代码与高频变更文件"
+        }
+      }
     }
   },
   "modelUpgrade": {
@@ -1397,6 +2068,8 @@
     "pages": "{count, plural, other {需撰写 # 个页面}}",
     "counting": "正在统计页面",
     "signedInNote": "使用你的 {name} 登录。",
+    "planNote": "使用你的 {name} 登录和套餐额度。",
+    "planNoteTimed": "使用你的 {name} 登录和套餐额度，约 {minutes} 分钟。",
     "costNote": "使用此密钥约需 {cost}，运行前会先显示。",
     "pricing": "正在按此密钥估价",
     "keyNote": "运行前会先显示价格。",
@@ -1417,12 +2090,12 @@
     "steps": {
       "repo": "你的仓库",
       "agent": "你的智能体",
-      "yours": "按你的方式设置"
+      "ask": "提问",
+      "repos": "你的仓库"
     },
     "skip": "跳过导览",
     "back": "返回",
     "nextAgent": "下一步：你的智能体",
-    "nextYours": "下一步：按你的方式设置",
     "finish": "在设置中完成",
     "repo": {
       "title": "我们已为 <em>{name}</em> 绘制地图",
@@ -1458,9 +2131,9 @@
       },
       "decisions": {
         "label": "决策",
-        "unit": "待审阅",
-        "caption": "从 PR、提交和注释中挖掘出的候选项。",
-        "open": "审阅"
+        "unit": "条背景记录",
+        "caption": "挖掘自拉取请求、提交和注释；智能体会询问它们以了解原因。",
+        "open": "打开"
       },
       "docs": {
         "label": "文档",
@@ -1480,8 +2153,9 @@
     "agent": {
       "title": "你的智能体可以读取<em>这张地图</em>",
       "lede": "它会先询问 repowise，因此读得更少，猜得更少。",
-      "none": "本机暂未发现智能体。设置页列出了 repowise 支持的全部智能体。",
-      "connected": "已连接。重启它以加载工具。",
+      "none": "本机未发现编程智能体。安装一个后，在这里连接它，或运行 repowise agents add。",
+      "connected": "已连接。重启它，然后就这个仓库问它一个问题。",
+      "coreTools": "默认列出 repowise 核心工具。可在设置的智能体与编辑器中开启更多。",
       "waiting": "等待首次调用",
       "firstCall": "首次调用：{when}",
       "installed": "已安装在本机。将写入 <mono>{file}</mono>。",
@@ -1493,26 +2167,22 @@
       "prompt": "为此仓库将 repowise 连接到 {name}。在仓库根目录运行 `{command}`，然后重启 {name}，让它加载 repowise 工具。运行 `repowise doctor` 检查连接。",
       "listLabel": "本机上的智能体",
       "moreAgents": "还找到 {count} 个智能体。设置页列出了全部。",
-      "askLabel": "问它一个问题",
-      "askRisk": "哪些文件改动风险最高？为什么？",
-      "askHotspot": "为什么 {path} 改动如此频繁？",
-      "askStart": "我应该从哪里开始阅读这个仓库？",
+      "tips": {
+        "title": "没有看到？",
+        "claudeCode": "在 Claude Code 中运行 /mcp：repowise 应显示为已连接。如果没有，请在这个仓库中重启 Claude Code。",
+        "cursor": "打开 Cursor 设置中的 MCP：repowise 应显示绿点。请在 Agent 模式下提问；Ask 模式不会调用工具。",
+        "vscode": "在命令面板中运行 MCP: List Servers 并启动 repowise。请在 Copilot Chat 的 Agent 模式下提问。",
+        "codex": "在此仓库中重启 Codex 并信任该文件夹，让它读取 .codex/config.toml，然后运行 /mcp 确认 repowise 已列出。",
+        "generic": "在这个仓库中重启 {name}，让它加载 repowise 工具。",
+        "doctor": "仍然没有？在这个仓库中运行 <mono>repowise doctor</mono> 检查连接。"
+      },
       "copy": "复制",
       "copied": "已复制",
       "copyFailed": "无法复制",
-      "copyQuestion": "复制：{question}"
+      "copyQuestion": "复制：{question}",
+      "waitingNote": "正在等待首次调用。可以问它任何关于此仓库的问题。"
     },
-    "yours": {
-      "title": "按<em>你的方式</em>设置",
-      "lede": "每一项都是可选的，之后可在设置中随时更改。",
-      "modelTitle": "在有用的地方添加模型",
-      "gets": {
-        "docs": "解释原理和原因的文档",
-        "chat": "在此仪表板中对话",
-        "answers": "为你的智能体撰写的回答",
-        "local": "你的密钥或登录信息保留在本机"
-      },
-      "detected": "在本机找到：{names}。",
+    "ask": {
       "syncTitle": "保持索引同步",
       "syncBody": "每次提交后通过 git 钩子更新。",
       "syncFailed": "无法更改同步设置",
@@ -1521,13 +2191,53 @@
       "syncOffConfirm": "关闭",
       "teamTitle": "为团队运行？",
       "teamBody": "托管版 repowise 会在每次推送时建立索引、审查拉取请求，并为你的团队提供一个仪表板。",
-      "teamLink": "了解托管版"
+      "teamLink": "了解托管版",
+      "title": "现在<em>问它</em>一个问题",
+      "lede": "把其中一个粘贴到 {agent}。每个问题都针对此仓库，所以回答也关于你的代码。",
+      "ledeAny": "把其中一个粘贴到你的智能体。每个问题都针对你的代码，回答也一样。",
+      "ledeWorkspace": "把它粘贴到你的智能体。它跨这些仓库提问，回答会说明它们如何配合。",
+      "later": "之后可以在设置向导中修改。"
+    },
+    "nextAsk": "下一步：提问",
+    "workspace": {
+      "title": "我们已绘制 {name} 中的<em>{count} 个仓库</em>",
+      "titleNoName": "我们已绘制<em>{count} 个仓库</em>",
+      "lede": "{files} 个文件及其共享历史，均在本机读取，没有任何内容离开本机。",
+      "agentLede": "一个工作区服务器即可回答其中每个仓库的问题。",
+      "standout": "跨仓库",
+      "membersLabel": "此工作区中的仓库",
+      "agentUnknown": "无法读取工作区设置。请在工作区根目录运行 repowise doctor。",
+      "waitingNote": "正在等待首次调用。可以问你的智能体任何关于这些仓库的问题。",
+      "tip": "在工作区根目录重启你的智能体，让它加载工作区服务器。",
+      "contracts": {
+        "label": "契约",
+        "unit": "条仓库间链接",
+        "caption": "一个仓库提供、另一个仓库调用的 HTTP 路由和共享模式。",
+        "open": "打开契约"
+      },
+      "coChanges": {
+        "label": "共同变更",
+        "unit": "个工作会话",
+        "caption": "<mono>{a}</mono> 和 <mono>{b}</mono> 一起变更。",
+        "open": "打开共同变更"
+      },
+      "lowest": {
+        "label": "最低健康度",
+        "caption": "<mono>{name}</mono>，{count} 个已索引仓库中最低。",
+        "open": "打开工作区"
+      },
+      "notIndexed": {
+        "label": "未索引",
+        "unit": "个仓库",
+        "caption": "<mono>{names}</mono>。涉及它们的契约尚不可见。",
+        "open": "打开工作区"
+      }
     }
   },
   "chat": {
     "addModel": "添加模型",
-    "noProvider": "尚未配置对话提供商。请先在<link>设置</link>中添加 API 密钥，然后就可以开始提问了。",
-    "noProviderShort": "尚未配置对话提供商。请先在<link>设置</link>中添加 API 密钥。",
+    "noProvider": "添加模型即可在此聊天，也可以在<link>设置</link>中配置。没有模型时，你的智能体仍可查询索引。",
+    "noProviderShort": "对话需要 API 密钥或本地模型，请在<link>设置</link>中配置。",
     "unverifiedFigure": "未在本轮工具结果中找到",
     "unverifiedFiguresNote": "带点状下划线的数字未在本轮工具结果中找到。",
     "emptySuggestions": {
@@ -1549,7 +2259,10 @@
       "noMatch": "没有匹配的模型。",
       "configure": "在设置中配置",
       "needsSetup": "其他提供商需要先添加密钥。"
-    }
+    },
+    "modelReady": "已有可用的模型。{source}。",
+    "copyPrompt": "复制提示词",
+    "copied": "已复制"
   },
   "codeHealth": {
     "hotspots": {
@@ -1562,10 +2275,80 @@
       "batchPromptAction": "为这 {count} 项复制提示词",
       "batchPromptTitle": "{count} 个热点的提示词",
       "batchPromptDescription": "一段提示词，让智能体按分数从高到低逐个处理这些热点。"
+    },
+    "performanceErrors": {
+      "title": "生产环境错误",
+      "lede": "每个错误追踪工作负载的最新时间窗口，按受影响用户数排序。事件数和用户数是该窗口内的总数；路由、发布版本和抛出错误的函数来自一个样本事件。这些行不会改变队列顺序。",
+      "noErrors": "该时间窗口内没有记录到错误。",
+      "releaseNote": "部分分组没有指明函数，因为其样本没有可读取的发布版本：请将错误 SDK 的 release 设置为部署时的提交 SHA。",
+      "unhandled": "未处理",
+      "raisedIn": "抛出于",
+      "noFunction": "未指明函数：",
+      "releaseNotSet": "未设置发布版本",
+      "sampleAt": "样本位于 {sha}",
+      "handler": "处理函数",
+      "onStack": "调用栈上另有 {count, number} 个",
+      "events": "{count, plural, other {# 个事件}}",
+      "users": "{count, plural, other {# 个用户}}",
+      "groups": "{groups, plural, other {# 个分组}}，其中 {placed, number} 个已定位到函数",
+      "window": "{start} 至 {end}",
+      "tests": "{count, plural, other {# 个测试}}",
+      "testsCapped": "{count, number}+ 个测试",
+      "testsNone": "未找到测试",
+      "testsUnknown": "测试情况未知",
+      "showing": "显示 {shown, number} / {total, plural, other {# 个分组}}。",
+      "showAll": "显示全部 {count, number} 个",
+      "moreRuns": "另外 {count, plural, other {# 个工作负载}}",
+      "connect": "代码会向 {tracker} 上报错误，但尚未存储任何生产错误。连接后，每个错误分组都会标明抛出它的函数。",
+      "connectButton": "复制给智能体的提示词",
+      "reasons": {
+        "release_unknown": "未设置发布版本",
+        "release_unreadable": "发布版本不在此克隆中",
+        "index_commit_unknown": "索引没有提交",
+        "no_app_frame": "调用栈上没有仓库帧",
+        "library": "库代码帧",
+        "outside_repo": "在仓库之外",
+        "outside_root": "在仓库之外",
+        "generated": "生成的代码",
+        "vendored": "第三方内置代码",
+        "changed_since_release": "自该发布版本以来已更改",
+        "dirty_file": "文件有未提交的更改",
+        "no_function": "帧未指明函数",
+        "line_mismatch": "行号与索引不符",
+        "not_indexed": "文件未被索引",
+        "no_span": "该行没有已索引的函数",
+        "ambiguous": "有多个函数匹配",
+        "unknown": "未知"
+      }
     }
   },
   "commits": {
     "detail": {
+      "events": {
+        "title": "索引此提交时标记的事件",
+        "description": "在此提交上运行的索引发现，与上一次运行相比发生了变化的内容。",
+        "repository": "整个仓库",
+        "kinds": {
+          "ownership_shift": "声明的负责人已变更",
+          "owner_inactive": "主要负责人不再修改它",
+          "bus_factor_drop": "巴士系数下降",
+          "new_hotspot": "文件成为热点",
+          "contract_added": "出现新的提供方契约",
+          "contract_broken": "有使用方的契约消失",
+          "decision_stale": "治理决策已过时",
+          "dead_code_growth": "死代码发现增多",
+          "test_reach_drop": "测试覆盖下降",
+          "security_finding_introduced": "出现新的高危安全发现",
+          "health_regression": "健康度下降",
+          "new_error_group": "生产环境出现新的错误分组"
+        },
+        "severities": {
+          "critical": "严重",
+          "high": "高",
+          "medium": "中",
+          "low": "低"
+        }
+      },
       "title": "审阅这次提交",
       "fixPromptLabel": "复制提示词，修复此提交带来的问题",
       "fixPromptTitle": "修复此提交带来的问题",
@@ -1628,6 +2411,14 @@
     "regenFailed": "无法启动重新生成"
   },
   "decisions": {
+    "agent": {
+      "agreements": "把工作约定移到 CLAUDE.md",
+      "review": "交给智能体核查",
+      "edit": "交给智能体修改",
+      "veto": "交给智能体否决",
+      "pin": "交给智能体置顶",
+      "unpin": "交给智能体取消置顶"
+    },
     "add": {
       "trigger": "记录一条决策",
       "title": "记录一条决策",
@@ -1638,13 +2429,37 @@
       "saveFailed": "保存采集设置失败。"
     },
     "review": {
-      "accepted": "已接受。它将约束其指定的文件。",
-      "dismissed": "已忽略。重新索引不会再提出它。",
-      "acceptFailed": "接受失败：{message}",
+      "accepted": "已生效。它将约束其指定的文件。",
+      "dismissed": "已忽略。重新索引不会再挖掘它。",
+      "acceptFailed": "未能生效：{message}",
       "dismissFailed": "忽略失败：{message}",
-      "actionFailed": "审阅操作失败。",
+      "reaffirmed": "已重新确认。它对所涉及的文件重新生效。",
+      "reaffirmFailed": "重新确认失败：{message}",
+      "bulkDismissed": "已忽略 {count} 条记录。",
+      "actionFailed": "操作失败。",
       "previous": "上一页",
-      "next": "下一页"
+      "next": "下一页",
+      "pinned": "已置顶。智能体在替换它之前会先询问人。",
+      "unpinned": "已取消置顶。它仍然生效。",
+      "pinFailed": "置顶失败：{message}",
+      "unpinFailed": "取消置顶失败：{message}"
+    },
+    "hero": {
+      "discoverHeading": "核查最繁忙文件上的 {count} 条背景记录",
+      "discoverDescription": "你的智能体会对照代码及其提交逐条阅读记录，把真实的决策设为生效，忽略其余的。它做了什么，你可以在“本周”里看到。",
+      "addHeading": "记录这个仓库已经在遵循的决策",
+      "addDescription": "你的智能体会阅读代码和历史，记录下它明确遵循的规则，每条都附上出处的引用和提交。每条落地时你都能在这里看到。",
+      "copy": "复制给智能体的提示词",
+      "copied": "已复制。把它粘贴给你的智能体。",
+      "copyFailed": "复制失败。请选中预览内容手动复制。",
+      "footnote": "与 <code>repowise decision discover</code> 输出的文本相同。",
+      "recordMissed": "记录遗漏的决策",
+      "addByHand": "手动添加一条",
+      "reviewAll": "审阅全部记录"
+    },
+    "board": {
+      "movedOnly": "正在显示 {count} 条生效中、且所涉代码在确认后发生过变化的决策。",
+      "showAll": "显示全部生效中的决策"
     }
   },
   "files": {
@@ -1663,7 +2478,10 @@
   "jobs": {
     "completed": "文档已更新{name}",
     "pagesGenerated": "已生成 {count} 个页面",
+    "indexed": "索引已就绪{name}",
+    "filesIndexed": "已索引 {count} 个文件",
     "failed": "生成失败",
+    "indexFailed": "索引失败",
     "unknownError": "未知错误",
     "cancelled": "任务已取消",
     "cancelledDescription": "流水线在完成之前就被停止了。",
@@ -1672,6 +2490,11 @@
     "completedWithProblems": "已完成，但存在问题{name}",
     "pagesFailed": "有 {count} 个页面未能写入。",
     "progress": {
+      "queued": "已排队，即将开始。",
+      "indexReady": "索引已就绪",
+      "docsReady": "生成完成",
+      "indexFailed": "索引失败",
+      "docsFailed": "生成失败",
       "warningTitle": "已完成，但存在问题",
       "noPagesWritten": "没有写入任何文档页面。",
       "somePagesFailed": "{total} 个页面中有 {failed} 个未能写入。再次运行即可重试这些页面。",
@@ -1698,16 +2521,365 @@
   },
   "overview": {
     "ask": {
-      "placeholder": "增量流水线如何决定重新索引哪些内容？",
-      "suggestion1": "认证是怎么工作的？",
-      "suggestion2": "重试逻辑在哪里？",
-      "suggestion3": "这个模块为什么这样组织？",
+      "placeholder": "问问某段代码如何工作、在哪里，或改动会影响什么",
+      "tour": "{repo} 是做什么的？我应该从哪里开始读？",
+      "risky": "{repo} 里哪些文件改动风险最高？为什么？",
+      "unused": "{repo} 里有哪些代码已经没有任何地方调用？",
       "label": "就这个代码库提问",
       "submit": "提问",
       "hotspotOwners": "谁最熟悉 {path}？它为什么改动这么频繁？",
       "worstFile": "{path} 为什么是得分最低的文件？",
       "decision": "我们为什么决定「{title}」？",
-      "trend": "自上次索引以来，代码健康度有什么变化？"
+      "trend": "自上次索引以来，代码健康度有什么变化？",
+      "hotspotOwnersLabel": "谁最了解 {name}？",
+      "worstFileLabel": "为什么 {name} 得分最低？",
+      "decisionLabel": "最近的决策是为什么？",
+      "trendLabel": "健康度如何变化？",
+      "tourLabel": "我应该从哪里开始？",
+      "riskyLabel": "哪里改动风险最大？",
+      "unusedLabel": "哪些代码不再使用？",
+      "placeholderNoModel": "写下问题；连接模型期间会为你保留",
+      "connectModel": "连接模型",
+      "more": "更多",
+      "withoutModel": "无需模型：",
+      "explore": {
+        "docs": "阅读文档",
+        "graph": "打开知识图谱",
+        "hotspots": "查看热点"
+      }
+    },
+    "identity": {
+      "lines": "{lines} 行代码",
+      "synced": "{when}同步",
+      "localOnly": "仅本地",
+      "indexedCommit": "构建此索引所用的提交",
+      "current": "与 HEAD 一致",
+      "behindLabel": "落后于 HEAD",
+      "behind": "索引位于 {indexed}，而当前检出位于 {live}，因此下方数据早于最新的提交。"
+    },
+    "ago": {
+      "now": "刚刚",
+      "s": "{value} 秒前",
+      "m": "{value} 分钟前",
+      "h": "{value} 小时前",
+      "d": "{value} 天前",
+      "w": "{value} 周前",
+      "mo": "{value} 个月前",
+      "y": "{value} 年前"
+    },
+    "quickActions": {
+      "sync": "同步",
+      "resync": "全量重新索引",
+      "deadCode": "死代码扫描"
+    },
+    "body": {
+      "exploreTitle": "探索代码库",
+      "exploreMore": "更多：",
+      "hotspotsTitle": "风险集中之处",
+      "hotspotsDescription": "按以往的缺陷修复和改动频率排序，数据来自完整的 git 历史，而不仅是代码本身。",
+      "hotspotsAll": "全部 {count, number} 个热点"
+    },
+    "changeLine": {
+      "files": "个文件",
+      "codeHealth": "代码健康",
+      "hotspotHealth": "热点健康"
+    },
+    "reads": {
+      "docsLabel": "文档",
+      "docsUnit": "页",
+      "docsSplit": "{prose, number} 页由模型撰写，{withoutProse, number} 页直接从索引生成",
+      "docsModules": "覆盖 {modules, number} 个模块",
+      "docsProseBar": "由模型撰写的页面",
+      "docsIndexBar": "仅从索引生成的页面",
+      "docsIndexOnly": "全部直接从索引生成，尚无模型撰写的页面"
+    },
+    "cards": {
+      "health": "代码健康地图",
+      "ownership": "代码所有权",
+      "architecture": "架构",
+      "decisions": "决策",
+      "refactoring": "重构",
+      "tests": "测试",
+      "healthScored": "个文件已评分",
+      "healthHotspots": "个热点，共 {files, number} 个文件",
+      "ownershipEmpty": "每个文件谁最熟悉，又有哪些代码依赖它",
+      "ownershipSole": "个文件只有一位作者（共 {total, number} 个文件）",
+      "architectureModules": "个模块{entryPoints, plural, =0 {} other {，# 个入口点}}",
+      "decisionsEmpty": "还没有记录任何决策",
+      "refactoringEmpty": "还没有重构分析",
+      "refactoringOpen": "条待处理的重构机会，每个文件一条",
+      "testsCoverage": "行覆盖率，来自最新报告",
+      "testsUnknown": "覆盖率，以及覆盖每个文件的测试",
+      "testsNone": "还没有覆盖率报告。运行带覆盖率的测试，然后添加报告：",
+      "decisionsInForce": "条生效中，{toReview, number} 条待审阅"
+    },
+    "explore": {
+      "labels": {
+        "docs": "文档",
+        "chat": "对话",
+        "files": "文件",
+        "architecture": "架构",
+        "codeHealth": "代码健康",
+        "knowledgeGraph": "知识图谱",
+        "coupling": "变更耦合",
+        "commits": "提交",
+        "decisions": "决策",
+        "contributors": "贡献者",
+        "stats": "统计",
+        "costs": "成本"
+      },
+      "docs": "{modules, number} 个模块，共 {pages, number} 页文档",
+      "files": "{files, number} 个文件，每个都有文档、健康度和历史",
+      "architecture": "{entryPoints, plural, =0 {依赖图和分层} other {依赖图、分层和 # 个入口点}}",
+      "codeHealth": "逐文件评分、{findings, number} 个未解决问题、覆盖率和重构目标",
+      "chat": "向代码库提问，回答会附上出处。",
+      "knowledgeGraph": "实体、社区及其之间的路径",
+      "coupling": "从提交历史中找出总是一起改动的文件",
+      "commits": "按变更风险排序的提交历史，标注智能体来源",
+      "decisions": "从决策记录和 git 历史看代码为何这样设计",
+      "contributors": "巴士系数、各文件维护者，以及人和智能体的分工",
+      "stats": "规模、来源、累计变更、提交节奏和纪录",
+      "costs": "索引这个快照花了多少钱，按模型和运行拆分。"
+    },
+    "attention": {
+      "title": "需要关注",
+      "description": "按工作领域分组，每组先列出最严重的一项。",
+      "inventoryTitle": "按领域列出的全部发现",
+      "inventoryDescription": "各检测器按领域统计的未解决数量。“下一步”挑出值得做的部分，代码健康度页面对健康修复进行排序。",
+      "scopeAreas": "{count, number} 个领域",
+      "scopeOpen": "{count, number} 项未解决",
+      "empty": "目前没有需要关注的事项。",
+      "areas": {
+        "security": "安全",
+        "health": "代码健康",
+        "refactoring": "重构",
+        "doc_drift": "文档漂移",
+        "decisions": "决策",
+        "ownership": "代码所有权",
+        "dead_code": "死代码"
+      },
+      "severity": {
+        "critical": "严重",
+        "high": "高",
+        "medium": "中",
+        "low": "低"
+      },
+      "healthUnit": "个未解决问题",
+      "securityUnit": "处发现位于发布代码中",
+      "securityElsewhere": "另有 {count, number} 处位于测试和文档中",
+      "refactoringUnit": "条待处理的重构机会",
+      "decisionsUnit": "条待审阅",
+      "ownershipUnit": "个单一作者文件",
+      "ownershipDetail": "只有一位作者，没有第二个人熟悉",
+      "fixFirstLink": "查看排序后的健康修复"
+    },
+    "next": {
+      "title": "下一步",
+      "titleCount": "下一步：完整列表 · {count, number}{setup, plural, =0 {} other { · # 个设置步骤}}",
+      "timeFrame": "时间范围",
+      "week": "7 天",
+      "weekHint": "截至最后一次索引提交的 7 天提交带来了哪些变化",
+      "quarter": "90 天",
+      "quarterHint": "截至最后一次索引提交的 90 天里值得规划的事项",
+      "tier": {
+        "act_now": "立即处理",
+        "plan": "值得规划",
+        "improve_signal": "让 Repowise 看得更全"
+      },
+      "allAnswered": "这里列出的事项都已处理。在相关情况变化之前，处理结果会一直保留。",
+      "showFewer": "收起",
+      "showAll": "显示全部 {count, number} 项",
+      "listing": "显示 {shown, number} 项，共 {total, number} 项。",
+      "answered": "{count, number} 项已处理（完成、暂缓或忽略）。",
+      "notChecked": "未检查：{checks}。",
+      "runUpdate": "运行 <code>repowise update</code> 后即可纳入。",
+      "emptyChecks": "Repowise 在此索引上运行了 {count, number} 项检查，这个时间范围内没有需要处理的事项。",
+      "undo": "撤销",
+      "undoFailed": "撤销失败",
+      "saveFailed": "保存失败，该事项已放回列表",
+      "openDetails": "查看详情",
+      "markDone": "标记为完成",
+      "markedDone": "已标记为完成。相关情况变化时会重新出现。",
+      "snooze": "暂缓 14 天",
+      "snoozed": "已暂缓 14 天",
+      "dismiss": "忽略",
+      "dismissed": "已忽略。相关情况变化时会重新出现。",
+      "effort": {
+        "S": "工作量小",
+        "M": "工作量中等",
+        "L": "工作量大"
+      },
+      "worthCheck": "建议核实",
+      "inferred": "（推断）",
+      "openRow": "打开：{title}",
+      "moreFor": "{title} 的更多操作",
+      "emptyComplete": "没有发现需要优先修复的问题。Repowise 在此索引上运行了 {checks, number} 项检查。",
+      "emptyPartial": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。未检查：{missing}。",
+      "emptySetup": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。完成 {steps, number} 个设置步骤后，Repowise 可以检查更多内容。",
+      "openSetup": "打开设置",
+      "emptyUnchecked": "Repowise 尚未在此索引上运行检查。",
+      "unavailable": "无法加载建议。",
+      "retry": "重试"
+    },
+    "nextStep": {
+      "next": "下一步",
+      "stepOf": "第 {step} 步，共 {total} 步",
+      "agentTitle": "连接你的代理",
+      "agentBody": "你的编码代理通过 MCP 读取此索引：在修改之前就知道谁调用了某个函数、改动有什么风险、哪些决策约束着某个文件。",
+      "agentAction": "连接代理",
+      "agentThen": "然后：开启同步",
+      "agentWaitingTitle": "向你的代理询问这个仓库",
+      "agentWaitingBody": "你的代理已连接，但尚未调用此索引。重启它以加载 repowise 工具，然后向它询问这个仓库。",
+      "agentWaitingAction": "代理设置",
+      "syncTitle": "开启自动同步",
+      "syncBody": "自动同步未开启，因此索引只在手动同步时更新。同步钩子会在每次提交后更新索引、这些数字和最近 7 天的变化。",
+      "syncAction": "开启同步",
+      "progress": "已完成 {done}/{total} 项设置步骤"
+    },
+    "snapshot": {
+      "label": "代码库现状",
+      "health": "代码健康度",
+      "healthUnit": "/ 10",
+      "healthEmpty": "尚未计算健康度。",
+      "proofLift": "历史数据中，得分最低的文件需要修复缺陷的频率是 {pct}% 基线的 {lift} 倍",
+      "proofHits": "历史数据中，得分最低的 {k, number} 个文件中有 {hits, number} 个需要修复缺陷",
+      "healthReport": "查看代码健康度",
+      "openReport": "查看仓库报告",
+      "hotspots": "热点健康度",
+      "hotspotsCaption": "改动和修复最多的 {count, number} 个文件的平均分",
+      "security": "安全问题",
+      "securityCaption": "{high, plural, =0 {位于你的代码中（不含测试）· 无高危} other {位于你的代码中（不含测试）· # 个高危}}",
+      "tests": "行覆盖率",
+      "testsCaption": "来自最新的覆盖率报告",
+      "testsNone": "尚无覆盖率报告",
+      "ownership": "单一作者文件",
+      "ownershipCaption": "共 {total, number} 个文件",
+      "docs": "文档页",
+      "docsCaption": "在 wiki 中",
+      "docsIndexOnly": "全部由索引生成",
+      "docsProse": "其中 {prose, number} 页有模型撰写的内容",
+      "addCoverage": "添加覆盖率报告",
+      "writeRest": "生成其余文档",
+      "writeDocs": "用模型生成文档"
+    },
+    "week": {
+      "label": "最近 7 天",
+      "health": "健康度 {score}（{delta}）",
+      "healthSteady": "健康度 {score}（无变化）",
+      "hotspots": "热点 {score}（{delta}）",
+      "hotspotsSteady": "热点 {score}（无变化）",
+      "firstWeek": "第一周：从下周开始显示变化。",
+      "findings": "{better, number} 个发现已解决或改善，新增或恶化 {worse, number} 个",
+      "nothing": "本周没有变化。",
+      "healthScore": "健康度 {score}",
+      "hotspotsScore": "热点 {score}",
+      "scoringChanged": "本周评分方式有变化"
+    },
+    "since": {
+      "title": "自你上次查看以来",
+      "windowLabel": "变更范围",
+      "windowSince": "自上次访问",
+      "windowSinceFirst": "下次访问时可用，从你今天看到的最新变更算起",
+      "window7d": "7 天",
+      "window30d": "30 天",
+      "depthLabel": "深度",
+      "depthPlain": "通俗",
+      "depthTechnical": "技术",
+      "depthNeedsModel": "需要配置模型：基于测量的简报在两种深度下内容相同",
+      "loading": "正在读取变更…",
+      "failed": "无法加载此时间范围。请重新选择，或选择其他范围。",
+      "summary": "{changes} 个变更 · {components} 个组件 · {breaks} · {range}",
+      "rangeSince": "自你看到的最新变更（{date}）以来",
+      "rangeDays": "截至 {date} 的 {days} 天",
+      "nothingSince": "自你看到的最新变更（合并于 {date}）以来没有合并任何变更。",
+      "nothingInWindow": "此时间范围内没有合并任何变更。",
+      "structurePending": "仍在读取 {count} 个较大变更的结构，这些数字可能还会增加。",
+      "structureFailed": "有 {count} 个变更的结构无法读取，相关信息未知。",
+      "proseWriting": "仓库配置的模型正在撰写这些变更的摘要。",
+      "proseFailed": "这次未能生成模型摘要，以下是根据索引构建的简报。",
+      "readMore": "阅读完整简报",
+      "writtenByModel": "由仓库配置的模型根据测量到的变更撰写。每个引用都会打开对应的变更。",
+      "onMap": "在知识图谱中查看 {name}",
+      "moreChanges": "另有 {count} 个变更",
+      "mightBreakTitle": "可能影响你的地方",
+      "mightBreakNone": "测量结果中没有公共声明被删除或破坏。",
+      "moreBreaking": "另有 {count} 项",
+      "shapeTitle": "代码结构",
+      "shapeAdded": "新增 {count} 个文件",
+      "shapeRemoved": "删除 {count} 个文件",
+      "shapeRenamed": "重命名 {count} 个文件",
+      "shapeDependencies": "新增或移除 {shown} 项依赖（不计版本变化及对本仓库内文件夹的引用）",
+      "shapeDependenciesUnread": "依赖未测量",
+      "shapeDependenciesUnreadIn": "在读取的 {read} 个变更中有 {count} 个的依赖未测量",
+      "shapeLinksUnread": "涉及新增文件的连接未测量",
+      "shapeLinksUnreadIn": "在读取的 {read} 个变更中有 {count} 个涉及新增文件的连接未测量",
+      "shapeNotMeasuredIn": "（读取的 {read} 个中有 {count} 个未测量）",
+      "shapeScope": "在读取了结构的 {read} / {total} 个变更中：",
+      "shapeNoneScoped": "在读取了结构的 {read} / {total} 个变更中未测量到结构变化（不计依赖版本变化及对本仓库内文件夹的引用）。",
+      "shapeNoneRead": "{total} 个变更的结构均未读取。",
+      "shapeLinks": "当前涉及新增文件的 {count} 条组件间连接",
+      "shapeNone": "未测量到结构变化（不计依赖版本变化及对本仓库内文件夹的引用）。",
+      "otherChanges": "这些组件之外还有 {count} 个变更",
+      "signals": {
+        "lines": "{count} 行生产代码",
+        "changes": "{count} 个变更",
+        "visible": "{count} 个面向用户",
+        "files_added": "新增 {count} 个文件",
+        "links": "当前涉及新增文件的 {count} 条连接",
+        "dependencies": "{count} 项依赖变更",
+        "breaking": "{count} 项被删除或变更的公共声明"
+      },
+      "shortVersion": "简要版",
+      "sectionThemes": "{count} 个主题",
+      "sectionItems": "{count} 项",
+      "gistMore": "（另有 {count} 项）",
+      "breakMeasured": "测量到 {count} 项公共声明被删除或变更。",
+      "breakSplit": "{measured} 处已测量，{uncertain} 处未确认。",
+      "coverageChecked": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口。",
+      "noneFoundChecked": "在已检查的 {checked} 个变更中未发现。",
+      "mightBreakRemovedFrom": "已移除，位于",
+      "mightBreakChangedIn": "发生不兼容变化，位于",
+      "uncertain": "未确认",
+      "uncertainHint": "比较无法确认这会破坏调用方。",
+      "breakRows": "{count} 个变更及其文件",
+      "readInWiki": "在 Wiki 中阅读：",
+      "onTheMap": "在图谱中查看",
+      "wiki": "Wiki",
+      "sectionsNav": "简报章节",
+      "closeBriefing": "关闭简报",
+      "stalled": "两分钟后仍在准备中。请重新加载页面再查看。",
+      "historyReset": "自你上次访问以来历史已被改写，因此这里显示此后存储的变更。",
+      "historyRebuilt": "自你上次访问以来索引已重建，无法精确定位你上次看到的位置：这里显示自 {date} 以来合并的所有变更。",
+      "askLabel": "询问这 7 天：",
+      "askComponent": "{name} 在过去 7 天里有哪些变化？",
+      "askBreaks": "过去 7 天的变更中，哪些可能破坏使用此仓库的代码？",
+      "breakCount": "{count} 处可能的接口变化。",
+      "summaryBreaks": "{count} 处可能的破坏",
+      "summaryNoBreaks": "没有接口破坏",
+      "refreshing": "正在刷新",
+      "notCheckedYet": "尚未检查。仍在读取这些变更。",
+      "notChecked": "没有任何变更检查过接口破坏。",
+      "summaryNotCheckedYet": "尚未检查破坏",
+      "summaryNotChecked": "未检查破坏",
+      "shapeReading": "仍在读取。",
+      "summaryNoneFound": "在已检查的变更中未发现破坏",
+      "noneFound": "在已检查的变更中未发现。",
+      "mightBreakSignatureIn": "签名发生变化，位于",
+      "historyFrom": "历史从 {date} 开始索引，因此此时间范围从那里开始。",
+      "healthScore": "健康度 {score}",
+      "healthSteady": "健康度 {score}，持平",
+      "healthMove": "健康度 {score}（本周 {delta}）",
+      "healthScoringChanged": "健康度 {score}（本周评分方式有变化）",
+      "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。"
+    },
+    "currentChange": {
+      "uncommitted": "{files, number} 个未提交的文件",
+      "uncommittedUnknown": "未提交的更改",
+      "workingTree": "工作区",
+      "currentBranch": "当前分支",
+      "files": "{count, number} 个文件",
+      "review": "审查更改",
+      "reviewLabel": "审查更改：{name}"
     }
   },
   "risk": {
@@ -1744,7 +2916,10 @@
       "moreFlagged": "另有 {count, number} 项已标记，待审查。",
       "flaggedInAll": "共有 {findings, number} 项发现、{lines, number} 行被标记。",
       "noneReady": "目前没有可删除的代码。",
-      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。"
+      "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
+      "notJudged": "未判定：{languages}。",
+      "notJudgedTitle": "未判定",
+      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
     "syncStarted": "同步已开始 —— 完成后发现项会刷新",
@@ -1936,9 +3111,11 @@
       "gated": "暂不提供"
     },
     "band": {
-      "healthy": "健康",
-      "warning": "警告",
-      "alert": "告警"
+      "excellent": "优秀",
+      "good": "良好",
+      "fair": "一般",
+      "needs_work": "需要改进",
+      "at_risk": "有风险"
     },
     "danglingReason": {
       "no_provider": "工作区内没有提供方",
@@ -2102,6 +3279,7 @@
         "unique_path": "仅按路径匹配",
         "ambiguous_path": "路径由多个服务提供",
         "prefix_stripped": "去除前缀后匹配",
+        "param_segment": "匹配路由参数",
         "manual": "手动声明",
         "manifest": "在清单中声明"
       },
@@ -2345,9 +3523,10 @@
   "setup": {
     "title": "设置向导",
     "doneTitle": "已全部设置好",
-    "progress": "已完成 {done}/3 项必备设置。每一行也列出了对应的终端命令。",
+    "progress": "已完成 {done}/{total} 项设置步骤。每一行也列出了对应的终端命令。",
     "doneLede": "{agent} 在{when}首次调用了索引。每次提交后索引都会更新。",
     "yourAgent": "你的智能体",
+    "askOne": "问它：",
     "loading": "正在检查此仓库的设置。首次检查可能需要约 20 秒。",
     "loadFailedLabel": "无法检查",
     "loadFailed": "设置检查没有完成。可在终端运行 repowise doctor 查看原因，或重试。",
@@ -2356,11 +3535,8 @@
     "writesOff": "此服务器使用了 API 密钥或不在本机上，因此无法从浏览器修改设置。请复制命令或提示词，在终端中运行。",
     "writesOffShort": "此服务器不允许从浏览器修改设置。请在终端中运行命令。",
     "writeFailed": "操作未成功",
-    "attention": "需要处理",
-    "essentials": "必备",
-    "optional": "可选",
     "tour": "查看导览",
-    "copyPrompt": "复制提示词",
+    "copyPrompt": "复制给智能体的提示词",
     "promptDescription": "把它交给你的编程智能体。其中写明了要运行的命令以及如何检查结果。",
     "copied": "已复制",
     "copyFailed": "无法复制",
@@ -2382,8 +3558,8 @@
     },
     "hosted": {
       "eyebrow": "托管版 repowise",
-      "title": "以上这些，都可以替你和团队运行",
-      "lede": "需要时随时看看。",
+      "title": "团队",
+      "lede": "在 repowise.dev 上，每次推送都会更新索引、审查拉取请求，并为团队提供同一个仪表盘。",
       "items": {
         "push": "每次推送都会索引",
         "reviews": "拉取请求审查",
@@ -2395,21 +3571,20 @@
       "hide": "在此电脑上隐藏"
     },
     "pill": {
-      "label": "设置向导",
-      "progress": "{done}/{total}",
-      "aria": "设置向导：已完成 {done}/{total} 项必备设置",
-      "hide": "在此电脑上隐藏设置提醒"
+      "ladder": "已完成 {done}/{total} 项设置步骤",
+      "done": "已设置"
     },
     "settings": {
       "openSetup": "打开设置向导",
       "openSetupFor": "打开 {repo} 的设置向导",
-      "globalLead": "设置向导按仓库区分：每个仓库的索引、编程智能体以及同步。",
+      "globalLead": "设置向导按仓库区分。每个仓库都走同样的步骤，从映射代码到连接运行中的系统。",
       "noRepos": "添加一个仓库后即可设置。",
       "telemetryTitle": "匿名使用遥测",
-      "telemetryDescription": "repowise 会发送匿名使用统计：命令名称和大致的运行环境，从不包含代码、路径或名称。设置 DO_NOT_TRACK=1 也可以关闭。",
+      "telemetryDescription": "匿名使用统计从不包含代码、路径或名称，能看出修复最该用在哪里。本页面不会改变任何设置。请在本机终端中查看或关闭它。",
       "telemetryCheckLabel": "查看是否已开启",
       "telemetryOffLabel": "关闭遥测",
-      "telemetryOffHint": "在本机终端中运行。"
+      "telemetryOffHint": "停止当前用户账户下运行的 repowise 发送使用统计。在任何环境中设置 DO_NOT_TRACK=1 效果相同。",
+      "telemetryPrompt": "关闭本机上 repowise 的匿名使用遥测。运行 repowise telemetry disable，然后运行 repowise telemetry status，确认它显示遥测已关闭。"
     },
     "row": {
       "index": {
@@ -2421,6 +3596,7 @@
         "detailUpToDate": "已在 {commit} 索引 {files} 个文件。",
         "detailIncomplete": "此仓库还没有完整的索引。",
         "detailBehind": "索引位于 {indexed}，HEAD 已前进到 {live}。",
+        "detailMissing": "索引位于 {indexed}，该提交已不在当前历史中（已变基或重置），请用 --since 指定索引覆盖的提交。",
         "detailSkipped": "有 {count} 个文件无法解析，因此图中缺少它们的符号。"
       },
       "agent": {
@@ -2431,11 +3607,13 @@
         "statusNoCalls": "尚无调用",
         "detailCalled": "{agent} 在{when}首次调用。",
         "detailCalledAnon": "有智能体在{when}首次调用。",
-        "detailWaiting": "{agents} 已注册，首次调用后此项即完成。",
+        "detailWaiting": "{agents} 已注册。重启它，然后就这个仓库问它一个问题。首次调用后此项即完成。",
         "detailWaitingOther": "{agents} 已注册，首次调用后此项即完成。{other} 已安装，但尚未连接。",
-        "detailInstalled": "已安装 {agent}。连接时会写入它的 MCP 配置。",
+        "detailInstalled": "已安装 {agent}。连接后，它会在修改前读取这份索引，了解谁调用了某个函数、一次改动有什么风险。",
         "detailNone": "此电脑上没有找到编程智能体。安装一个后，在这里连接即可。",
-        "detailNoCalls": "{agent} 已注册，但还没有访问此索引。如果它打开的是其他文件夹，请在其中打开 {repo}，或在那个文件夹中运行 repowise init。"
+        "coreTools": "{agents} 默认列出 repowise 核心工具。可在设置的智能体与编辑器中开启更多。",
+        "detailNoCalls": "{agent} 已注册，但还没有访问此索引。如果它打开的是其他文件夹，请在其中打开 {repo}，或在那个文件夹中运行 repowise init。",
+        "detailCalledSome": "已有智能体调用过这份索引。"
       },
       "sync": {
         "title": "保持索引同步",
@@ -2444,7 +3622,8 @@
         "statusUnknown": "无法检查",
         "detailOn": "每次提交后更新。",
         "detailOff": "只有运行 repowise update 时索引才会更新。",
-        "detailUnknown": "无法读取 post-commit 钩子。"
+        "detailUnknown": "无法读取 post-commit 钩子。",
+        "behind": "自上次同步以来有 {count} 个提交。"
       },
       "model": {
         "title": "用于文档、对话和回答的模型",
@@ -2452,7 +3631,8 @@
         "statusBuilt": "基于索引生成",
         "detailActive": "正在使用 {provider}。",
         "detailReady": "此电脑上可用：{providers}。",
-        "detailNone": "文档目前基于索引生成。模型能写出更完整的文档，并在对话中回答问题。"
+        "detailNone": "文档基于索引生成；添加模型之前，你的智能体得到的回答是按相关度排序的证据。",
+        "ready": "已有可用的模型。{source}。"
       },
       "coverage": {
         "title": "测试覆盖率",
@@ -2461,7 +3641,8 @@
         "statusOff": "未找到",
         "detailOn": "覆盖率已于{when}保存。",
         "detailFound": "找到 {path}，{age, plural, =0 {今天生成} other {已有 # 天}}。",
-        "detailNone": "没有找到覆盖率报告。运行带覆盖率的测试，然后添加生成的报告。"
+        "detailNone": "没有找到覆盖率报告。运行带覆盖率的测试，然后添加生成的报告。",
+        "statusStale": "需要刷新"
       },
       "rewrite": {
         "title": "更简短的命令输出",
@@ -2470,7 +3651,8 @@
         "statusNa": "需要 Claude Code",
         "statusUnknown": "无法检查",
         "detail": "Claude Code 通过 distill 读取测试、构建和 git 的输出。",
-        "detailNa": "此功能配合 Claude Code 使用，而此电脑上没有安装它。"
+        "detailNa": "此功能配合 Claude Code 使用，而此电脑上没有安装它。",
+        "statusSuggested": "建议开启"
       },
       "check": {
         "statusWarn": "警告",
@@ -2493,8 +3675,137 @@
       "unreadable": {
         "status": "无法检查",
         "detail": "此处无法读取。请在终端运行 {command} 进行检查。"
+      },
+      "evidence": {
+        "title": "运行中的系统",
+        "statusFound": "已找到",
+        "statusOn": "已开启",
+        "statusOff": "未接入",
+        "statusStale": "需要刷新",
+        "detailFound": "磁盘上有性能剖析或基准测试结果。接入后，慢路径会按实测时间排序，而不只看代码形态。",
+        "detailOn": "已存储生产数据，错误、慢路由和慢查询会按代码实际运行时的表现排序。",
+        "detailNone": "还没有来自运行中系统的数据。接入后，错误、慢路由和慢查询会显示在引发它们的代码旁边。",
+        "detailStale": "已存储运行数据，但它们是在另一个提交上测得的，因此没有据此排序。刷新后，错误、慢路由和慢查询会重新排序。"
+      },
+      "depth": {
+        "statusSuggested": "建议"
+      },
+      "plugin": {
+        "status": "为此仓库推荐",
+        "found": "发现 {found}。",
+        "secret": "{key} 特意在你的终端里设置，这样它的值不会经过浏览器或你的智能体。"
       }
     },
-    "changeIn": "在{group}中更改"
+    "changeIn": "在{group}中更改",
+    "hero": {
+      "eyebrow": "{agent} 于{when}发起了首次调用",
+      "eyebrowNoCall": "你的智能体已调用此索引",
+      "title": "让你的智能体完成设置",
+      "body": "它会开启此仓库缺少的设置，添加找到的覆盖率报告，接入它能连上的运行中系统的错误、慢路由和慢查询，最多只问你一个问题。",
+      "copy": "复制给智能体的提示词",
+      "copied": "已复制。粘贴到你的智能体中。",
+      "copyFailed": "无法复制。请选中预览手动复制。",
+      "footnote": "与 <code>repowise next --prompt setup</code> 输出的文本相同。也可以自己处理下面的各项。",
+      "notNow": "暂不"
+    },
+    "depthBlock": {
+      "title": "根据你的使用建议",
+      "lede": "Claude Code 已对此索引发起 {count} 次调用。"
+    },
+    "workspace": {
+      "title": "设置向导",
+      "description": "此工作区中每个仓库的设置情况。",
+      "progress": "{total} 个仓库中有 {done} 个已完成全部设置步骤。",
+      "loading": "正在读取每个仓库的设置",
+      "loadFailedLabel": "无法加载设置",
+      "loadFailed": "无法读取工作区设置。请确认服务器正在运行，然后重试。",
+      "retry": "重试",
+      "heroEyebrow": "已有智能体调用此工作区",
+      "heroTitle": "让你的智能体完成整个工作区的设置",
+      "heroBody": "一个提示词。它会在每个还有步骤的仓库中运行设置流程，最多只问你一个问题。",
+      "heroCopy": "复制给智能体的提示词",
+      "heroCopied": "已复制。粘贴到你的智能体中。",
+      "heroCopyFailed": "无法复制。请选中预览手动复制。",
+      "foot": "打开某个仓库的设置向导，查看各项和提示词。",
+      "col": {
+        "repo": "仓库",
+        "index": "索引",
+        "agent": "智能体",
+        "sync": "同步",
+        "coverage": "覆盖率",
+        "evidence": "证据",
+        "steps": "步骤"
+      },
+      "cell": {
+        "upToDate": "最新",
+        "behind": "落后",
+        "incomplete": "不完整",
+        "notIndexed": "未索引",
+        "unreadable": "无法读取",
+        "connected": "已连接",
+        "noCalls": "尚无调用",
+        "on": "已开启",
+        "off": "已关闭",
+        "found": "已找到",
+        "none": "未找到",
+        "na": "不适用",
+        "stale": "需要刷新"
+      }
+    },
+    "step": {
+      "copyPrompt": "复制给智能体的提示词",
+      "copied": "已复制",
+      "showCommand": "显示命令",
+      "hideCommand": "隐藏命令",
+      "fillNote": "把 {placeholder} 换成你自己的值。你的智能体会向你询问。",
+      "dismiss": "隐藏此步骤",
+      "refresh": "刷新",
+      "hidden": {
+        "tests": "覆盖率步骤已隐藏，点击显示",
+        "docs": "文档步骤已隐藏，点击显示",
+        "production": "生产环境步骤已隐藏，点击显示",
+        "commits": "问题历史步骤已隐藏，点击显示"
+      },
+      "hosted": {
+        "docs": "或使用 repowise.dev，已含模型",
+        "plugins": "或使用 repowise.dev，在卡片上连接，这里无需任何令牌"
+      }
+    },
+    "maintenance": "索引维护",
+    "rungDone": "已完成",
+    "allPlugins": "查看全部插件",
+    "rung": {
+      "map": "映射代码",
+      "agent": "连接你的智能体",
+      "answers": "成文的回答",
+      "coverage": "测试覆盖率",
+      "running_system": "连接运行中的系统",
+      "team": "团队",
+      "depth": "调优"
+    }
+  },
+  "repoRows": {
+    "health": "健康度",
+    "noHealth": "尚无健康度快照。这个仓库还没有被分析过。",
+    "files": "{count} 个文件",
+    "docsFresh": "{pages} 页文档中 {pct}% 为最新",
+    "hotspots": "{count} 个热点",
+    "unusedExports": "{count} 个未使用的导出",
+    "synced": "{time}同步",
+    "markMissing": "目录不可用",
+    "markNeedsIndex": "可以索引",
+    "markIndexing": "正在索引",
+    "markFailed": "索引失败",
+    "markBehind": "索引落后于 HEAD",
+    "lineNeedsIndex": "尚未索引。建立索引后即可看到这个仓库的数据。",
+    "lineMissing": "这个路径下没有内容。请把检出恢复到这里，或移除这个仓库。",
+    "lineIndexing": "首次索引正在进行，完成后会显示数据。",
+    "lineFailed": "上一次索引失败。",
+    "lineFailedReason": "上一次索引失败：{reason}",
+    "colRepository": "代码仓库",
+    "colHotspots": "热点文件",
+    "colDocs": "文档新鲜度",
+    "colUnused": "未使用的导出",
+    "colIndexed": "索引时间"
   }
 }

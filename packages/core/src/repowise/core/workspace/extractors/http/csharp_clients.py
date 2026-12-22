@@ -177,7 +177,11 @@ def registrations(names: _FileNames) -> dict[str, str]:
     """The typed, named and Refit client bases this file registers, as mount entries."""
     content = names.content
     out: dict[str, str] = {}
-    if "AddHttpClient" not in content and "AddRefitClient" not in content and "RestService" not in content:
+    if (
+        "AddHttpClient" not in content
+        and "AddRefitClient" not in content
+        and "RestService" not in content
+    ):
         return out
     for m in _TYPED_REGISTRATION_RE.finditer(content):
         if _in_code(names, m.start()):
@@ -255,7 +259,21 @@ def _nearest(sites: list[tuple[int, str]], offset: int) -> str | None:
 
 # Words that stand before a name without declaring it (`return client;`).
 _NOT_TYPES = frozenset(
-    {"return", "await", "yield", "throw", "else", "case", "in", "out", "ref", "is", "as", "new", "using"}
+    {
+        "return",
+        "await",
+        "yield",
+        "throw",
+        "else",
+        "case",
+        "in",
+        "out",
+        "ref",
+        "is",
+        "as",
+        "new",
+        "using",
+    }
 )
 # What a `var` local is bound to: `new T(...)`, or a call whose name ends in
 # the type it returns (`GetOrCreateHttpClient()`).
@@ -288,7 +306,9 @@ def declared_type(names: _FileNames, name: str, offset: int) -> str | None:
         pattern = rf"(?<![\w.])(?:\w+\.)*(\w+)(?:{GENERIC})?\??[ \t]+{n}[ \t]*[;=,)]"
         code = names.code
         sites = names.memo[key] = [
-            (m.start(), t) for m in re.finditer(pattern, code) if (t := _site_type(code, m)) is not None
+            (m.start(), t)
+            for m in re.finditer(pattern, code)
+            if (t := _site_type(code, m)) is not None
         ]
     return _nearest(sites, offset)
 
@@ -383,7 +403,9 @@ def wrappers(names: _FileNames) -> dict[str, str]:
     found: dict[str, set[str]] = {}
     for m in _METHOD_DECL_RE.finditer(code):
         declared = _params(m.group("params"))
-        params = {pm.group(1): i for i, p in enumerate(declared) if (pm := _STRING_PARAM_RE.match(p))}
+        params = {
+            pm.group(1): i for i, p in enumerate(declared) if (pm := _STRING_PARAM_RE.match(p))
+        }
         if not params:
             continue
         close = match_paren(code, m.end() - 1, closer="}")

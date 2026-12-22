@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-_PATH_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]*\w\.[A-Za-z0-9]{1,6})(?![\w/])")
+_PATH_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]*\w\.[A-Za-z0-9]{1,6}(?:#[\w.-]+)?)(?![\w/])")
 
 # A dismissal next to a path ("not in X", "X is not where ..."); a negated
 # description ("X has no backoff") explains a cause and rules nothing out.
@@ -42,10 +42,12 @@ class AnswerFiles:
         """The file the answer names first when it rules out or never names the top hit.
 
         Dominance was measured on the top hit, so its grade does not vouch for
-        an answer resting elsewhere. Any mention of its file name counts.
+        an answer resting elsewhere. Any mention of its file name counts, and a
+        top symbol page (``path::name``) counts as its file.
         """
-        top = hits[0].get("target_path") if hits else None
-        if not (self.named and top) or top in self.citations:
+        target = hits[0].get("target_path") if hits else None
+        top = target.split("::", 1)[0] if target else None
+        if not (self.named and top) or target in self.citations or top in self.citations:
             return None
         if top not in self.ruled_out and re.search(
             rf"(?<![\w.-]){re.escape(top.rsplit('/', 1)[-1])}(?!\w)", answer_text
@@ -62,12 +64,14 @@ def _is_ruled_out(text: str, start: int, end: int) -> bool:
 
 def _resolve(named: str, hit_paths: list[str], known: list[str], repo_root: Path | None) -> str | None:
     """``named`` as an indexed path: exact, a unique suffix of one, or a live file.
-    A bare file name resolves only to the one hit that carries it."""
-    named = named.removeprefix("./")
+    A bare file name resolves only to the one hit that carries it. A document
+    section (``docs/guide.md#install``) resolves to its file: citations are
+    file paths, which grading compares with the hits and an agent can Read."""
+    named = named.removeprefix("./").split("#", 1)[0]
     if ".." in named.split("/"):
         return None
     if "/" not in named:
-        same = [p for p in hit_paths if p.rsplit("/", 1)[-1] == named]
+        same = list(dict.fromkeys(p for p in hit_paths if p.rsplit("/", 1)[-1] == named))
         return same[0] if len(same) == 1 else None
     if named in known:
         return named

@@ -166,7 +166,7 @@ def test_pyproject_scripts_and_dist_init(tmp_path: Path) -> None:
                 '[project]\nname = "my-tool"\n[project.scripts]\nmytool = "my_tool.cli:main"\n'
             ),
             "src/my_tool/__init__.py": "from .core import thing\n",
-            "src/my_tool/cli.py": "def main():\n    pass\n",
+            "src/my_tool/cli.py": "from .core import thing\n\ndef main():\n    thing()\n",
             "src/my_tool/core.py": "def thing():\n    pass\n",
             "run.py": "print('x')\n",
         },
@@ -354,3 +354,231 @@ def test_spring_boot_main_is_a_declared_entry(tmp_path: Path) -> None:
 
     idx = _index(repo)
     assert idx.project["entry_points"][0] == main
+
+
+_LAUNCHER_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:name=".FlashApp">
+    <activity android:name=".Settings" />
+    <activity android:name=".ui.Launch" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
+"""
+_LIBRARY_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <provider android:name=".Files" />
+    <activity android:name=".Picker" />
+  </application>
+</manifest>
+"""
+
+
+def _android_repo(tmp_path: Path, app_manifest: str | None, app_module: str = "app") -> Path:
+    files = {
+        "settings.gradle.kts": 'include(":app", ":core")\n',
+        "core/build.gradle.kts": 'plugins { id("com.android.library") }\n'
+        'android { namespace = "com.acme.core" }\n',
+        "core/src/main/AndroidManifest.xml": _LIBRARY_MANIFEST,
+        "core/src/main/java/com/acme/core/Files.kt": "package com.acme.core\nclass Files\n",
+        "core/src/main/java/com/acme/core/Picker.kt": "package com.acme.core\nclass Picker\n",
+    }
+    if app_manifest is not None:
+        files |= {
+            f"{app_module}/build.gradle.kts": 'plugins { id("com.android.application") }\n'
+            'android { namespace = "com.acme.flash" }\n',
+            f"{app_module}/src/main/AndroidManifest.xml": app_manifest,
+            f"{app_module}/src/main/java/com/acme/flash/FlashApp.kt": "package com.acme.flash\nclass FlashApp\n",
+            f"{app_module}/src/main/java/com/acme/flash/Settings.kt": "package com.acme.flash\nclass Settings\n",
+            f"{app_module}/src/main/java/com/acme/flash/ui/Launch.kt": "package com.acme.flash.ui\nclass Launch\n",
+        }
+    return _write(tmp_path, files)
+
+
+def _structure(repo: Path):
+    traverser = FileTraverser(repo)
+    return traverser.get_repo_structure(list(traverser.traverse()))
+
+
+def _archetype(structure) -> str:
+    from repowise.core.generation.onboarding.subkinds.how_it_works import _classify_archetype
+
+    signals = SimpleNamespace(
+        external_systems=(), parsed_files=(), repo_structure=structure, surfaces=None
+    )
+    return _classify_archetype(signals)[0]
+
+
+def test_android_launcher_activity_is_an_application_main(tmp_path: Path) -> None:
+    """The activity the launcher starts is where an Android app begins: the
+    index lists it as an application main, so the repo reads as an app."""
+    structure = _structure(_android_repo(tmp_path, _LAUNCHER_MANIFEST))
+    launch = "app/src/main/java/com/acme/flash/ui/Launch.kt"
+    assert structure.application_mains == [launch]
+    assert launch in structure.entry_points
+    assert _archetype(structure) == "service"
+
+
+def test_flutter_host_activity_is_not_an_application_main(tmp_path: Path) -> None:
+    """A Flutter app's launcher activity only hosts the Dart engine; the app
+    starts in ``lib/main.dart``, so the activity is not listed as its start."""
+    repo = _android_repo(tmp_path, _LAUNCHER_MANIFEST)
+    (repo / "app/src/main/java/com/acme/flash/ui/Launch.kt").write_text(
+        "package com.acme.flash.ui\nimport io.flutter.embedding.android.FlutterActivity\n"
+        "class Launch : FlutterActivity()\n"
+    )
+    assert _structure(repo).application_mains == []
+
+
+def test_android_launcher_is_stamped_on_the_file(tmp_path: Path) -> None:
+    """The graph and the curated list read the file, so they see the launcher too."""
+    traverser = FileTraverser(_android_repo(tmp_path, _LAUNCHER_MANIFEST))
+    files = list(traverser.traverse())
+    traverser.get_repo_structure(files)
+    launch = next(f for f in files if f.path.endswith("ui/Launch.kt"))
+    assert launch.is_application_main and launch.is_entry_point and launch.is_reachability_root
+
+
+def test_android_library_only_has_no_application_main(tmp_path: Path) -> None:
+    structure = _structure(_android_repo(tmp_path, None))
+    assert structure.application_mains == []
+    assert _archetype(structure) != "service"
+
+
+def test_commented_out_launcher_is_not_an_application_main(tmp_path: Path) -> None:
+    off = _LAUNCHER_MANIFEST.replace("<intent-filter>", "<!-- <intent-filter>").replace(
+        "</intent-filter>", "</intent-filter> -->"
+    )
+    assert _structure(_android_repo(tmp_path, off)).application_mains == []
+
+
+def test_sample_module_launcher_is_not_an_application_main(tmp_path: Path) -> None:
+    """A launcher in a sample beside a library demonstrates the library."""
+    structure = _structure(_android_repo(tmp_path, _LAUNCHER_MANIFEST, app_module="sample"))
+    assert structure.application_mains == []
+    assert _archetype(structure) != "service"
+
+
+@pytest.mark.parametrize(
+    ("manifest", "expected"),
+    [
+        # A TV launcher, and an alias that launches its target activity.
+        (
+            _LAUNCHER_MANIFEST.replace("category.LAUNCHER", "category.LEANBACK_LAUNCHER"),
+            [".ui.Launch"],
+        ),
+        (
+            _LIBRARY_MANIFEST.replace(
+                "</application>",
+                '<activity-alias android:name=".Alias" android:targetActivity=".Picker">'
+                '<intent-filter><action android:name="android.intent.action.MAIN"/>'
+                '<category android:name="android.intent.category.LAUNCHER"/></intent-filter>'
+                "</activity-alias></application>",
+            ),
+            [".Picker"],
+        ),
+        # MAIN without a launcher category, and the two split across filters.
+        (_LAUNCHER_MANIFEST.replace("category.LAUNCHER", "category.DEFAULT"), []),
+        (
+            _LAUNCHER_MANIFEST.replace("<category", "</intent-filter><intent-filter><category"),
+            [],
+        ),
+    ],
+    ids=["leanback", "activity-alias", "no-launcher-category", "split-filters"],
+)
+def test_launcher_activity_names(manifest: str, expected: list[str]) -> None:
+    from repowise.core.ingestion.framework_edges.android_manifest import launcher_activity_names
+
+    assert launcher_activity_names(manifest) == expected
+
+
+_PLUGIN_CLASS = "package com.acme.{pkg}\nimport org.bukkit.plugin.java.JavaPlugin\npublic class {cls} extends JavaPlugin {{}}\n"
+
+
+def _plugin_repo(tmp_path: Path, extra: dict[str, str] | None = None) -> Path:
+    files = {
+        "settings.gradle.kts": 'include(":shop", ":hub", ":tools")\n',
+        "shop/src/main/resources/plugin.yml": "name: Shop\nversion: 1.0\nmain: com.acme.shop.ShopPlugin\napi-version: '1.21'\n",
+        "shop/src/main/java/com/acme/shop/ShopPlugin.java": _PLUGIN_CLASS.format(
+            pkg="shop", cls="ShopPlugin"
+        ),
+        "shop/src/main/java/com/acme/shop/Prices.java": "package com.acme.shop;\nclass Prices {}\n",
+        "hub/src/main/resources/paper-plugin.yml": 'name: Hub\nversion: "2"\nmain: "com.acme.hub.HubPlugin"\n',
+        "hub/src/main/java/com/acme/hub/HubPlugin.java": _PLUGIN_CLASS.format(
+            pkg="hub", cls="HubPlugin"
+        ),
+        "tools/src/main/java/com/acme/tools/Migrate.java": "package com.acme.tools;\n"
+        "public class Migrate {\n  public static void main(String[] args) {}\n}\n",
+    }
+    return _write(tmp_path, files | (extra or {}))
+
+
+def test_plugin_yml_main_class_is_an_application_main(tmp_path: Path) -> None:
+    """A Bukkit, Spigot or Paper plugin has no main method: the server starts the
+    class ``main:`` names in ``plugin.yml`` or ``paper-plugin.yml``."""
+    structure = _structure(_plugin_repo(tmp_path))
+    shop = "shop/src/main/java/com/acme/shop/ShopPlugin.java"
+    hub = "hub/src/main/java/com/acme/hub/HubPlugin.java"
+    migrate = "tools/src/main/java/com/acme/tools/Migrate.java"
+    assert {shop, hub} <= set(structure.application_mains)
+    assert {shop, hub, migrate} <= set(structure.entry_points)
+    assert "shop/src/main/java/com/acme/shop/Prices.java" not in structure.entry_points
+
+
+def test_plugin_yml_main_is_stamped_on_the_file(tmp_path: Path) -> None:
+    traverser = FileTraverser(_plugin_repo(tmp_path))
+    files = list(traverser.traverse())
+    traverser.get_repo_structure(files)
+    shop = next(f for f in files if f.path.endswith("shop/ShopPlugin.java"))
+    assert shop.is_application_main and shop.is_entry_point and shop.is_reachability_root
+
+
+def test_test_resource_plugin_yml_adds_no_entry_point(tmp_path: Path) -> None:
+    """A ``plugin.yml`` under ``src/test/resources`` describes a test plugin."""
+    repo = _plugin_repo(
+        tmp_path,
+        {
+            "shop/src/test/resources/plugin.yml": "name: ShopTest\nmain: com.acme.shop.Prices\n",
+        },
+    )
+    assert "shop/src/main/java/com/acme/shop/Prices.java" not in _structure(repo).entry_points
+
+
+@pytest.mark.parametrize(
+    "main",
+    [
+        # Names a class no module has.
+        "com.acme.shop.Missing",
+        # Names a class by a short name that two files in the module share.
+        "Twin",
+    ],
+)
+def test_plugin_yml_main_that_resolves_to_no_file_or_two_is_skipped(
+    tmp_path: Path, main: str
+) -> None:
+    repo = _plugin_repo(
+        tmp_path,
+        {
+            "shop/src/main/resources/plugin.yml": f"name: Shop\nmain: {main}\n",
+            "shop/src/main/java/com/acme/shop/a/Twin.java": "package com.acme.shop.a;\nclass Twin {}\n",
+            "shop/src/main/java/com/acme/shop/b/Twin.java": "package com.acme.shop.b;\nclass Twin {}\n",
+        },
+    )
+    mains = _structure(repo).application_mains
+    assert not any(p.startswith("shop/") for p in mains)
+
+
+def test_nested_main_key_is_not_the_plugin_main(tmp_path: Path) -> None:
+    """Only the top-level ``main:`` names the plugin class, not a key with the
+    same name under ``commands:`` or another section."""
+    repo = _plugin_repo(
+        tmp_path,
+        {
+            "shop/src/main/resources/plugin.yml": "name: Shop\ncommands:\n"
+            "  shop:\n    main: com.acme.shop.Prices\n",
+        },
+    )
+    assert not any(p.startswith("shop/") for p in _structure(repo).application_mains)

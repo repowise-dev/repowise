@@ -4,15 +4,26 @@ The exact pass is shared by every contract type. HTTP adds two because its
 consumers routinely name a path without the prefix the provider serves it
 under: a base placeholder that was stripped (``${API_BASE}/users``), or a mount
 or version segment one side carries and the other does not (``/api/v1``).
+
+Ceilings of the base path put in front of a call: a client that joins it with no
+slash (``orders/{id}``) or by ``new URL(path, base)`` requests another path; a
+gateway or proxy that rewrites the path is not seen; where no file gives the value,
+the target's base path is a guess, wrong where the value has no path or another one.
+Where the value's path is put in front and the target's routes are read without it
+(a Spring context path set in a profile file or by ``SERVER_SERVLET_CONTEXT_PATH``,
+a proxy that strips the prefix), the call meets no route and links to the service
+only, where the path the code writes would meet the route.
 """
 
 from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import ContractLink, normalize_contract_id
+from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS, normalize_http_path
 from repowise.core.workspace.origins import (
     ORIGIN_CONFIDENCE,
     ContractOrigin,
@@ -28,6 +39,7 @@ from repowise.core.workspace.service_names import (
     ServiceNameMap,
 )
 
+from .base_paths import DECLARED_PATH, put_base_path
 from .common import find_matching_keys, internal, prefer_target_repo, spans_repos
 
 if TYPE_CHECKING:
@@ -49,6 +61,9 @@ if TYPE_CHECKING:
 # they double as legitimate route segments and would conflate unrelated routes.
 _MOUNT_PREFIX_SEGMENTS = frozenset({"api", "rest"})
 _VERSION_SEGMENT_RE = re.compile(r"^v\d+$")
+
+# What every parameter style (``:id``, ``{id}``, ``[id]``, ``${expr}``) normalizes to.
+_PARAM = "{param}"
 
 # Segments of the operational endpoints nearly every service serves (health,
 # readiness, liveness, metrics, version, Spring's actuator). A path made only of
@@ -107,11 +122,6 @@ _STATIC_ASSET_SUFFIXES = (
     ".wasm",
 )
 
-# Hosts that name the local machine, not a specific service. A consumer URL
-# pointing here carries no service identity, so it is resolved by path uniqueness
-# rather than excluded as third-party.
-_LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
-
 # Internal-DNS suffixes whose leading label names a service (k8s / mesh / LAN).
 # Only for these do we map ``<label>.<suffix>`` to a repo alias; a public host
 # like ``backend.stripe.com`` must never be mistaken for the ``backend`` repo.
@@ -127,6 +137,10 @@ _INTERNAL_HOST_SUFFIXES = (".local", ".internal", ".svc.cluster.local")
 #: rather than from a :mod:`..service_names` source.
 VIA_SERVICE_BASES = "service_bases"
 VIA_REPO_ALIAS = "repo_alias"
+#: A public host placed in a workspace repo because its calls are that repo's routes.
+VIA_ROUTE_OVERLAP = "route_overlap"
+#: Distinct routes a public host's calls must share with one repo before it reads as that repo.
+_HOST_ROUTE_EVIDENCE = 3
 
 
 def _resolve_consumer_target(
@@ -146,6 +160,7 @@ def _resolve_consumer_target(
       leading label is a repo alias (``backend.svc.cluster.local``), is internal;
     - a host or internal-DNS label the service-name map places, and a base
       token it knows as an address key (``CATALOGUE_URL``), resolve to that repo;
+    - a ``service_bases`` token entry carries the path of the map's entry for its repo;
     - localhost and bare unknown hostnames (a compose service nothing maps)
       return ``(None, False, None)`` so path matching still applies;
     - any other *public* dotted host is third-party (``is_external=True``).
@@ -155,7 +170,8 @@ def _resolve_consumer_target(
     if host:
         if host in service_bases:
             return service_bases[host], False, ServiceName(host, HOST, service_bases[host], VIA_SERVICE_BASES, "")
-        if host in _LOCALHOST_HOSTS:
+        if host in LOCALHOST_HOSTS:
+            # No service identity: resolved by path uniqueness, not excluded as third-party.
             return None, False, None
         internal_dns = host not in repo_aliases and host.endswith(_INTERNAL_HOST_SUFFIXES)
         label = host.split(".")[0] if internal_dns else host
@@ -172,10 +188,15 @@ def _resolve_consumer_target(
         return None, True, None  # public dotted host, unmapped → third-party
     token = meta.get("base_token")
     if token:
+        mapped = names.lookup(token, ENV)
         if token.lower() in service_bases:
             repo = service_bases[token.lower()]
-            return repo, False, ServiceName(token.lower(), ENV, repo, VIA_SERVICE_BASES, "")
-        mapped = names.lookup(token, ENV)
+            path = None  # no file places the key at *repo*: a base path may be guessed
+            if mapped is not None and mapped.repo == repo:
+                path = mapped.value_path or ""
+            elif repo in names.ambiguous.get((ENV, token.lower()), ()):
+                path = ""
+            return repo, False, ServiceName(token.lower(), ENV, repo, VIA_SERVICE_BASES, "", path)
         if mapped is not None:
             return mapped.repo, False, mapped
     return None, False, None
@@ -203,17 +224,25 @@ def annotate_consumer_targets(
     that ``meta`` when it is reused, and if ``gamma`` has since left the
     workspace the resolution no longer fires — so without the clear, the stale
     target survives and the contract claims to call a repo that is not in the
-    workspace any more.
+    workspace any more. A call's base path is computed again, from the path its
+    code writes, for the same reason.
     """
     names = names or ServiceNameMap()
     repo_aliases = {c.repo for c in contracts} | names.repos
     sb = {k.lower(): v for k, v in (service_bases or {}).items()}
+    bases: dict[str, set[str]] = defaultdict(set)
+    for b in names.base_paths:
+        bases[b.repo].add(normalize_http_path(b.path))
+    tails = _route_tails(contracts, bases)
     for c in contracts:
         if c.role != "consumer" or c.contract_type != "http":
             continue
         for key in _TARGET_KEYS:
             c.meta.pop(key, None)
         target, external, via = _resolve_consumer_target(c, repo_aliases, sb, names)
+        base = _call_base_path(c, via, bases, tails)
+        if base or DECLARED_PATH in c.meta:
+            put_base_path(c, base)
         if not external and names.routes:
             target, via = _apply_gateway_route(c, target, via, names)
         if external:
@@ -224,6 +253,179 @@ def annotate_consumer_targets(
                 c.meta["target_via"] = via.source
                 if via.file:
                     c.meta["target_evidence"] = via.file
+    _place_public_hosts(contracts)
+
+
+def _place_public_hosts(contracts: list[Contract]) -> None:
+    """Read an unmapped public host as the one workspace repo serving its calls' routes.
+
+    A frontend often names its backend by a public host (``https://api.acme.com``)
+    no config maps, which reads as third-party. When the host's calls hit at
+    least :data:`_HOST_ROUTE_EVIDENCE` distinct routes of one other repo, and
+    at least half of its distinct calls, and no other repo serves as many,
+    the host is that repo. A real third-party API (Stripe, GitHub) shares a
+    route or two with a workspace by chance, not most of its calls.
+    """
+    by_host: dict[str, list[Contract]] = defaultdict(list)
+    for c in contracts:
+        host = _public_host(c)
+        if host:
+            by_host[host].append(c)
+    if not by_host:
+        return
+    routes = _routes_by_repo(contracts)
+    for calls in by_host.values():
+        repo = _serving_repo(calls, routes)
+        if repo is None:
+            continue
+        for c in calls:
+            c.meta.pop("external", None)
+            c.meta["target_repo"] = repo
+            c.meta["target_via"] = VIA_ROUTE_OVERLAP
+
+
+def _public_host(c: Contract) -> str | None:
+    """The public host an HTTP call marked third-party names, ``None`` for any other contract."""
+    if c.role != "consumer" or c.contract_type != "http" or not c.meta.get("external"):
+        return None
+    host = c.meta.get("host")
+    return str(host) if host and not c.meta.get("base_token") else None
+
+
+_Route = tuple[str, tuple[str, ...]]
+_RouteIndex = dict[str, dict[int, list[_Route]]]
+
+
+def _route_key(contract: Contract) -> _Route | None:
+    """``(method, segments)`` of *contract*'s path with mount and version prefixes off.
+
+    The same reduction the candidate pass matches on, so ``/api/v1/users``
+    meets ``/users``.
+    """
+    split = _split_http_id(normalize_contract_id(contract.contract_id))
+    if split is None:
+        return None
+    return split[0], tuple(_segments(_candidate_http_path(split[1])))
+
+
+def _routes_by_repo(contracts: list[Contract]) -> _RouteIndex:
+    """``{repo: {segment count: [route]}}`` of every HTTP provider naming a resource.
+
+    A catch-all (``/{param}``, ``/api/{param}``) meets any call and so is no
+    evidence of which repo a host is.
+    """
+    out: _RouteIndex = defaultdict(lambda: defaultdict(list))
+    for p in contracts:
+        if p.role == "provider" and p.contract_type == "http":
+            key = _route_key(p)
+            if key is not None and _names_a_resource(list(key[1])):
+                out[p.repo][len(key[1])].append(key)
+    return out
+
+
+def _evidence_keys(calls: list[Contract]) -> set[_Route]:
+    """The distinct routes of *calls* that could tell one backend from another.
+
+    An operational path (``/health``, ``/status``) is served by nearly every
+    service, so it says nothing about which one a host is.
+    """
+    out: set[_Route] = set()
+    for c in calls:
+        key = _route_key(c)
+        if key is not None and _tells_backends_apart(key):
+            out.add(key)
+    return out
+
+
+def _tells_backends_apart(key: _Route) -> bool:
+    segments = list(key[1])
+    return not _is_generic_path("/" + "/".join(segments)) and _names_a_resource(segments)
+
+
+def _served_routes(keys: set[_Route], by_length: dict[int, list[_Route]]) -> tuple[int, int]:
+    """``(calls served, distinct provider routes they reach)`` for one repo."""
+    calls = 0
+    reached: set[_Route] = set()
+    for method, path in keys:
+        hits = [
+            route
+            for route in by_length.get(len(path), ())
+            if _methods_compatible(method, route[0]) and _param_hits(list(path), list(route[1])) is not None
+        ]
+        if hits:
+            calls += 1
+            reached.update(hits)
+    return calls, len(reached)
+
+
+@dataclass(slots=True)
+class _Tails:
+    children: defaultdict[str, _Tails] = field(default_factory=lambda: defaultdict(_Tails))
+    ends: set[tuple[str, str]] = field(default_factory=set)  # (base path, method)
+
+
+def _call_base_path(
+    consumer: Contract, via: ServiceName | None, bases: dict[str, set[str]], tails: dict[str, _Tails]
+) -> str:
+    if via is None or via.kind != ENV:
+        return ""
+    if via.value_path is None and via.source == VIA_SERVICE_BASES and via.repo in bases:
+        # No file gives the value: the base path of the target is the guess.
+        return _served_base_path(consumer, bases[via.repo], tails.get(via.repo))
+    return via.value_path or ""
+
+
+def _served_base_path(consumer: Contract, bases: set[str], tails: _Tails | None) -> str:
+    method, path = consumer.meta["method"], consumer.meta.get(DECLARED_PATH, consumer.meta["path"])
+    nodes = [tails] if tails else []
+    for s in _segments(path):
+        steps = (s,) if s == _PARAM else (s, _PARAM)
+        nodes = [n.children[t] for n in nodes for t in steps if t in n.children]
+    under = {b for n in nodes for b, m in n.ends if _methods_compatible(method, m)}
+    if any(path == b or path.startswith(b + "/") for b in bases):
+        return ""
+    return under.pop() if len(under) == 1 else ""
+
+
+def _route_tails(contracts: list[Contract], bases: dict[str, set[str]]) -> dict[str, _Tails]:
+    tails: dict[str, _Tails] = defaultdict(_Tails)
+    for p in contracts:
+        split = _split_http_id(normalize_contract_id(p.contract_id)) if p.repo in bases else None
+        if p.role != "provider" or split is None:
+            continue
+        route = _segments(split[1])
+        for b in ("", *bases[p.repo]):
+            head = _segments(b)
+            if route[: len(head)] != head or not _names_a_resource(route[len(head) :]):
+                continue
+            node = tails[p.repo]
+            for s in route[len(head) :]:
+                node = node.children[s]
+            node.ends.add((b, split[0]))
+    return tails
+
+
+def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
+    """The one repo other than the callers' own serving most of *calls*' distinct routes.
+
+    It must reach :data:`_HOST_ROUTE_EVIDENCE` distinct routes of its own and
+    serve at least half of the host's distinct calls, operational ones counted.
+    """
+    keys = _evidence_keys(calls)
+    every_call = {normalize_contract_id(c.contract_id) for c in calls}
+    own = {c.repo for c in calls}
+    scored = sorted(
+        ((repo, *_served_routes(keys, by_length)) for repo, by_length in routes.items() if repo not in own),
+        key=lambda row: -row[1],
+    )
+    if not scored:
+        return None
+    repo, served, reached = scored[0]
+    if reached < _HOST_ROUTE_EVIDENCE or served * 2 < len(every_call):
+        return None
+    if len(scored) > 1 and scored[1][1] == served:
+        return None
+    return repo
 
 
 _TARGET_KEYS = ("target_repo", "external", "target_via", "target_evidence", "route_path")
@@ -240,10 +442,9 @@ def _through_gateway(
     separate frontend repo is not routed; it would need the frontend's own
     proxy or base config to say which gateway it talks to.
     """
-    meta = consumer.meta
     if target is not None:
         gateway = target
-    elif not meta.get("host") and not meta.get("base_token"):
+    elif is_relative(consumer):
         gateway = consumer.repo
     else:
         return None
@@ -316,17 +517,65 @@ def _is_generic_path(path: str) -> bool:
     return all(s in _GENERIC_SEGMENTS for s in segments)
 
 
+def is_relative(consumer: Contract) -> bool:
+    """Whether *consumer* names neither a host nor a base, so it calls its own origin."""
+    return not consumer.meta.get("host") and not consumer.meta.get("base_token")
+
+
+def reaches_own_origin(consumer: Contract) -> bool:
+    """Whether *consumer* is a relative native ``fetch``, which the page's own server receives.
+
+    A wrapper (``apiRequest('/api/x')``) is left out: it may prepend a backend
+    origin the extractor did not read. Ceiling: an axios or HttpClient call
+    with no configured base reaches its origin too; reading that needs the
+    instance's config.
+    """
+    return is_relative(consumer) and consumer.meta.get("client") == "fetch"
+
+
+# A base that is the page's own origin (``${window.location.origin}/x``), as the
+# dialects record it: the whole expression or its last name.
+_PAGE_ORIGIN_RE = re.compile(r"(?:^|\.)location\.(?:origin|host)$|^origin$")
+
+
+def aims_elsewhere(consumer: Contract) -> bool:
+    """Whether *consumer*'s base or host points at a service nothing in the workspace places.
+
+    An unresolved env var or SDK ``baseURL`` (``${RAG_API_URL}/health``) or an
+    unmapped hostname may name another program entirely. The local machine and
+    the page's own origin are no such evidence, and a target the host or base
+    resolved settles it.
+    """
+    meta = consumer.meta
+    if meta.get("target_repo"):
+        return False
+    host = meta.get("host")
+    # ``${env.API_URL || location.origin}``: the configured name comes first.
+    token = re.split(r"\|\||\?\?", meta.get("base_token") or "")[0].strip().lower()
+    if token and not _PAGE_ORIGIN_RE.search(token):
+        return True
+    return bool(host) and host not in LOCALHOST_HOSTS
+
+
 def accepts(provider: Contract, consumer: Contract) -> bool:
     """Whether *provider* may serve *consumer* when the path alone joins them.
 
     A generic path (:func:`_is_generic_path`) links only to the consumer's
     resolved target repo, or, with no target, to a provider in the consumer's
-    own repo (a script probing the server it ships beside). Any other path
-    is accepted.
+    own repo (a script probing the server it ships beside) when nothing in the
+    call points elsewhere (:func:`aims_elsewhere`): every service answers
+    ``/health``, so an unplaced base says nothing about which one. Any other
+    path is accepted. A path is judged as the code writes it and as a gateway
+    forwards it.
     """
     split = _split_http_id(normalize_contract_id(consumer.contract_id))
-    if split is None or not _is_generic_path(consumer.meta.get("route_path", split[1]).lower()):
+    if split is None:
         return True
+    paths = (consumer.meta.get("route_path", split[1]), consumer.meta.get(DECLARED_PATH))
+    if not any(p and _is_generic_path(p.lower()) for p in paths):
+        return True
+    if aims_elsewhere(consumer):
+        return False
     return provider.repo == (consumer.meta.get("target_repo") or consumer.repo)
 
 
@@ -350,12 +599,20 @@ def gateway_pass(state: MatchState) -> None:
     """Link each gateway-routed consumer on the path its route forwards, in the route's target.
 
     A routed consumer no provider there serves is left to :func:`service_pass`,
-    which draws the service-level edge the route itself establishes.
+    which draws the service-level edge the route itself establishes. A relative
+    ``fetch`` its own service serves is served there, as in the exact pass.
     """
     for consumer in state.unmatched("http"):
         upstream = consumer.meta.get("route_path")
         split = _split_http_id(normalize_contract_id(consumer.contract_id))
         if upstream is None or split is None:
+            continue
+        if reaches_own_origin(consumer) and any(
+            internal(p, consumer)
+            for k in find_matching_keys(consumer.contract_id, state.provider_index)
+            for p in state.provider_index[k]
+        ):
+            state.mark_served(consumer)
             continue
         target = consumer.meta.get("target_repo")
         keys = find_matching_keys(f"http::{split[0]}::{upstream}", state.provider_index)
@@ -452,7 +709,10 @@ def _one_repo_strategy(providers: list[Contract]) -> LinkStrategy:
 def candidate_pass(state: MatchState) -> None:
     """Retry unmatched consumers after collapsing mount/version/base prefixes on both sides.
 
-    A collapsed path two or more repos serve links to none of them.
+    A collapsed path two or more repos serve links to none of them. A consumer
+    whose base or host points elsewhere (:func:`aims_elsewhere`) is not
+    retried: with the host open, a path that only meets a route once rewritten
+    is no evidence (an SDK's ``${baseURL}/files`` is not ``/{id}/files``).
     """
     candidate_index: dict[str, list[Contract]] = defaultdict(list)
     for key, providers in state.provider_index.items():
@@ -466,7 +726,7 @@ def candidate_pass(state: MatchState) -> None:
 
     for consumer in state.unmatched("http"):
         split = _split_http_id(normalize_contract_id(consumer.contract_id))
-        if split is None:
+        if split is None or aims_elsewhere(consumer):
             continue
         method, path = split
         path = consumer.meta.get("route_path", path)
@@ -486,6 +746,126 @@ def candidate_pass(state: MatchState) -> None:
             continue
         for provider in servers:
             state.add(consumer, provider, LinkStrategy.PREFIX_STRIPPED)
+
+
+def _segments(path: str) -> list[str]:
+    return [s for s in path.split("/") if s]
+
+
+def _names_a_resource(segments: list[str]) -> bool:
+    """Whether *segments* hold a literal that is no mount, version or operational word.
+
+    A provider path with none (``/{param}``, ``/api/{param}``, ``/{param}/status``) is a
+    catch-all: a concrete call segment meeting it says nothing about the route.
+    """
+    return any(
+        s != _PARAM
+        and s not in _MOUNT_PREFIX_SEGMENTS
+        and s not in _GENERIC_SEGMENTS
+        and not _VERSION_SEGMENT_RE.match(s)
+        for s in segments
+    )
+
+
+def _param_hits(call: list[str], route: list[str]) -> int | None:
+    """How many of *route*'s ``{param}`` segments a concrete segment of *call* fills.
+
+    ``None`` when the paths differ in length or any segment differs where *route*
+    holds a literal. ``0`` means the two paths are the same text.
+    """
+    if len(call) != len(route):
+        return None
+    hits = 0
+    for seen, declared in zip(call, route, strict=True):
+        if seen == declared:
+            continue
+        if declared != _PARAM:
+            return None
+        hits += 1
+    return hits
+
+
+def _matching_param_routes(
+    call: list[str],
+    method: str,
+    routes: list[tuple[str, list[str], Contract]],
+) -> list[tuple[int, Contract]]:
+    """Return compatible provider routes ranked by the number of parameter hits."""
+    fits = []
+    for route_method, segments, provider in routes:
+        hits = _param_hits(call, segments)
+        if hits and _methods_compatible(method, route_method):
+            fits.append((hits, provider))
+    return fits
+
+
+def _link_param_candidates(
+    state: MatchState,
+    consumer: Contract,
+    fits: list[tuple[int, Contract]],
+) -> None:
+    """Link the most-literal candidates or refuse an ambiguous cross-repo match."""
+    if not fits:
+        return
+
+    fewest = min(hits for hits, _ in fits)
+    candidates = [p for hits, p in fits if hits == fewest]
+    servers = [
+        p
+        for p in prefer_target_repo(candidates, consumer)
+        if not internal(p, consumer) and accepts(p, consumer)
+    ]
+
+    if spans_repos(servers):
+        state.refuse(consumer)
+        return
+
+    for provider in servers:
+        state.add(consumer, provider, LinkStrategy.PARAM_SEGMENT)
+
+
+def segment_pass(state: MatchState) -> None:
+    """Link a call with a concrete value in a parameter position to the route declaring a ``{param}`` there.
+
+    ``GET /api/render/1`` meets ``GET /api/render/{param}``: same segment count, every
+    segment equal or a provider ``{param}``, at least one of the latter. Runs last among
+    the path passes, so only consumers an exact, base-resolved or prefix-stripped match
+    left alone get here; links are :attr:`LinkStrategy.PARAM_SEGMENT` candidates.
+
+    Of the routes a call fits, only the most literal stand: ``/users/me`` leaves
+    ``/users/{param}`` out when both are declared. A provider with no literal naming a
+    resource (:func:`_names_a_resource`) is never a target. Routes in two or more repos
+    link to none of them, and a consumer whose base or host points elsewhere is not
+    tried, as in :func:`candidate_pass`.
+    """
+    routes: dict[int, list[tuple[str, list[str], Contract]]] = defaultdict(list)
+    for key, providers in state.provider_index.items():
+        split = _split_http_id(key)
+        if split is None:
+            continue
+        segments = _segments(split[1])
+        if _PARAM not in segments or not _names_a_resource(segments):
+            continue
+        routes[len(segments)].extend((split[0], segments, p) for p in providers)
+
+    for consumer in state.unmatched("http"):
+        split = _split_http_id(normalize_contract_id(consumer.contract_id))
+        if split is None or aims_elsewhere(consumer):
+            continue
+        method, path = split
+        path = consumer.meta.get("route_path", path)
+        if _is_static_asset_path(path):
+            continue
+        call = _segments(path)
+        if not call:
+            continue
+
+        fits = _matching_param_routes(
+            call,
+            method,
+            routes.get(len(call), []),
+        )
+        _link_param_candidates(state, consumer, fits)
 
 
 def service_pass(state: MatchState) -> None:
@@ -538,5 +918,8 @@ __all__ = [
     "gateway_pass",
     "gateway_route_links",
     "is_deferred",
+    "is_relative",
+    "reaches_own_origin",
+    "segment_pass",
     "service_pass",
 ]

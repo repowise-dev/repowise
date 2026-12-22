@@ -24,6 +24,7 @@ import structlog
 
 from repowise.core.fs_walk import glob_via
 from repowise.core.ingestion.source_text import decode_source
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -157,6 +158,28 @@ _JAVA_LANG_TYPES = frozenset({
     "Override", "Deprecated", "SuppressWarnings", "FunctionalInterface", "SafeVarargs",
 })
 
+# Every public top-level type of ``java.lang`` from Java 8 to 21, which a Java
+# file names without an import. ``_JAVA_LANG_TYPES`` above is the subset the
+# graph's same-package pass skips; widening that one would move edges.
+JAVA_LANG_IMPLICIT_TYPES = _JAVA_LANG_TYPES | frozenset({
+    "Appendable", "CharSequence", "Readable", "ClassLoader", "ClassValue", "Compiler",
+    "InheritableThreadLocal", "Module", "ModuleLayer", "Package", "ProcessHandle",
+    "RuntimePermission", "SecurityManager", "StackTraceElement", "StackWalker",
+    "StrictMath", "ThreadGroup", "ThreadLocal",
+    "ArrayIndexOutOfBoundsException", "ArrayStoreException",
+    "EnumConstantNotPresentException", "IllegalAccessException", "IllegalCallerException",
+    "IllegalMonitorStateException", "IllegalThreadStateException", "InstantiationException",
+    "LayerInstantiationException", "MatchException", "NegativeArraySizeException",
+    "NoSuchFieldException", "NoSuchMethodException", "NumberFormatException",
+    "ReflectiveOperationException", "TypeNotPresentException", "WrongThreadException",
+    "AbstractMethodError", "AssertionError", "BootstrapMethodError", "ClassCircularityError",
+    "ClassFormatError", "ExceptionInInitializerError", "IllegalAccessError",
+    "IncompatibleClassChangeError", "InstantiationError", "InternalError", "LinkageError",
+    "NoClassDefFoundError", "NoSuchFieldError", "NoSuchMethodError", "OutOfMemoryError",
+    "StackOverflowError", "ThreadDeath", "UnknownError", "UnsatisfiedLinkError",
+    "UnsupportedClassVersionError", "VerifyError", "VirtualMachineError",
+})
+
 
 @dataclass(frozen=True)
 class JvmPackage:
@@ -228,6 +251,13 @@ class JvmWorkspaceIndex:
                 return files
         return ()
 
+    def type_id_in_package(self, package: str, *path: str) -> str:
+        """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
+        unless one file declares its top-level type. Ceiling: a type or a ``package``
+        line in a comment or a text block reads as a declaration."""
+        files = self.files_for_fqn(f"{package}.{path[0]}")
+        return make_symbol_id(files[0], *path) if len(files) == 1 else ""
+
     def file_in_package_by_stem(self, pkg_fqn: str, name: str) -> str | None:
         """Match a simple name against the files of one package only.
 
@@ -259,11 +289,14 @@ class JvmWorkspaceIndex:
         """Return the package FQN for a file, or None."""
         return self.file_to_package.get(file_path)
 
-    def same_package_files(self, file_path: str) -> tuple[str, ...]:
-        """Return all sibling files in the same package (excluding the file itself)."""
+    def same_package_files(self, file_path: str, among: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """Return all sibling files in the same package (excluding the file itself).
+
+        A file of no package gets the files of *among* in its directory."""
         pkg_fqn = self.file_to_package.get(file_path)
         if not pkg_fqn:
-            return ()
+            here = PurePosixPath(file_path).parent
+            return tuple(f for f in among if f != file_path and PurePosixPath(f).parent == here)
         pkg = self.packages.get(pkg_fqn)
         if not pkg:
             return ()
@@ -521,10 +554,18 @@ def _scan_spring_autoconfig(
 #: ``metadata_builder_contributor`` in ``application.yml``, an H2 ``CREATE
 #: ALIAS ... FOR "pkg.Cls.method"`` in an init ``.sql``, a MyBatis
 #: ``typeHandler=`` in a mapper ``.xml``, a P6Spy ``logMessageFormat=`` in a
-#: ``.properties``. Main resources only: a class named by test resources alone
-#: is not live code.
-_RESOURCE_CLASS_FILES: tuple[str, ...] = tuple(
-    f"src/main/resources/*{suffix}" for suffix in (".xml", ".yml", ".yaml", ".properties", ".sql")
+#: ``.properties``, a ``<servlet-class>`` or ``<filter-class>`` in a WAR's
+#: ``WEB-INF/web.xml`` (the Maven ``src/main/webapp`` layout and the Ant
+#: ``WebContent`` and ``web`` ones). Main resources only: a class named by test
+#: resources alone is not live code.
+_RESOURCE_CLASS_FILES: tuple[str, ...] = (
+    *(
+        f"src/main/resources/*{suffix}"
+        for suffix in (".xml", ".yml", ".yaml", ".properties", ".sql")
+    ),
+    "src/main/webapp/WEB-INF/web.xml",
+    "WebContent/WEB-INF/web.xml",
+    "web/WEB-INF/web.xml",
 )
 #: A dotted name ending in a capitalised segment: ``com.acme.db.JsonTypeHandler``,
 #: also out of ``com.acme.db.JsonTypeHandler.parse``. Only a name that resolves

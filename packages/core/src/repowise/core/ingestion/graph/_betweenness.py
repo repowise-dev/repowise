@@ -14,9 +14,9 @@ Workers receive the graph once (pool initializer) as an integer edge list —
 node attributes are irrelevant to betweenness, so the pickled payload stays
 small even for graphs whose node ids are long symbol strings.
 
-Falls back to ``nx.betweenness_centrality`` whenever the graph is small
-enough that pool startup would dominate, or the pool / NetworkX internals
-are unavailable.
+Uses the same reachable-only traversal in the pool and sequentially. Falls
+back to ``nx.betweenness_centrality`` if the NetworkX accumulation helper
+is unavailable.
 """
 
 from __future__ import annotations
@@ -24,7 +24,12 @@ from __future__ import annotations
 import multiprocessing
 import os
 import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
+from typing import Any
 
 import networkx as nx
 import structlog
@@ -32,11 +37,9 @@ import structlog
 log = structlog.get_logger(__name__)
 
 # ``spawn`` rather than the POSIX default ``fork``: graph metrics run after
-# ingestion, and in a workspace init an earlier repo's doc generation may have
-# already imported LanceDB (whose ``lance`` core is not fork-safe and installs
-# an ``os.register_at_fork`` hook that can deadlock the child). Clean spawned
-# workers never inherit that runtime. Same rationale as the parse pool in
-# ``pipeline/phases/ingestion.py`` (issue #678).
+# ingestion, by which point the parent may hold native runtimes and threads
+# (embedding SDK clients) that a forked child inherits half-initialised. Clean spawned workers inherit none.
+# Same rationale as the parse pool in ``pipeline/parse_pool.py`` (issue #678).
 _MP_SPAWN = multiprocessing.get_context("spawn")
 
 # Upper bound on pool size, independent of how many cores the host has.
@@ -58,17 +61,23 @@ _MP_SPAWN = multiprocessing.get_context("spawn")
 # every host with at least this many cores instead of varying per machine.
 _MAX_POOL_WORKERS = 8
 
-# Wall-clock budget for the entire parallel attempt: pool construction, the
-# spawn of every worker, and the map. Exceeding it means the pool is not
-# making progress, and the sequential path is taken instead.
+# Longest the parallel attempt may go without finishing a chunk: pool
+# construction plus the spawn of every worker count against the first one.
+# Exceeding it means the pool is not making progress, and the sequential path
+# is taken instead.
 #
 # A hang here is not an exception, so the ``except`` below can never see it.
 # The budget is what turns "no progress" into a fallback, which is the promise
 # the module docstring already makes and previously only kept for failures
-# that raised. Sized well above a healthy run (pool startup is seconds, and
-# the sequential path this protects is itself a ~1 minute job) so a merely
-# slow host is never cut off mid-computation.
+# that raised. Measured per chunk rather than for the whole run, so a sampled
+# scoring of a very large graph that is slow but advancing is never cut off
+# and redone sequentially. Sized well above a healthy chunk (pool startup is
+# seconds) so a merely slow host is never cut off mid-computation.
 _POOL_TIMEOUT_SECONDS = 600.0
+
+# Most chunks submitted ahead of the one being folded. Results are folded in
+# chunk order; the window bounds how many finished ones wait in memory.
+_IN_FLIGHT_PER_WORKER = 2
 
 # Parallelize only when the estimated Brandes cost (~nodes x edges) is large
 # enough to amortize process startup (~2-3s for pool spawn + imports).
@@ -96,6 +105,48 @@ def _init_worker(n: int, edges: list[tuple[int, int]], directed: bool) -> None:
     _WORKER_GRAPH = g
 
 
+def _reachable_shortest_paths(
+    g: nx.Graph, source: Any
+) -> tuple[list[Any], dict[Any, list[Any]], dict[Any, float]]:
+    """Unweighted Brandes traversal; allocate state only for reached nodes.
+
+    NetworkX initializes predecessors and path counts for the whole graph on
+    each source. A directed call graph may reach very little of that graph.
+    Keep adjacency and BFS order identical for floating-point accumulation.
+    """
+    order: list[Any] = []
+    predecessors: dict[Any, list[Any]] = {source: []}
+    paths = {source: 1.0}
+    distance = {source: 0}
+    pending = deque([source])
+    while pending:
+        node = pending.popleft()
+        order.append(node)
+        next_distance = distance[node] + 1
+        count = paths[node]
+        for neighbor in g[node]:
+            depth = distance.get(neighbor)
+            if depth is None:
+                distance[neighbor] = next_distance
+                predecessors[neighbor] = [node]
+                paths[neighbor] = count
+                pending.append(neighbor)
+            elif depth == next_distance:
+                predecessors[neighbor].append(node)
+                paths[neighbor] += count
+    return order, predecessors, paths
+
+
+def _accumulate_sources(g: nx.Graph, sources: Iterable[Any]) -> dict[Any, float]:
+    from networkx.algorithms.centrality.betweenness import _accumulate_basic
+
+    scores = dict.fromkeys(g, 0.0)
+    for source in sources:
+        stack, predecessors, paths = _reachable_shortest_paths(g, source)
+        scores, _ = _accumulate_basic(scores, stack, predecessors, paths, source)
+    return scores
+
+
 def _partial_betweenness(sources: list[int]) -> dict[int, float]:
     """Accumulate Brandes dependencies for a chunk of source nodes.
 
@@ -103,17 +154,9 @@ def _partial_betweenness(sources: list[int]) -> dict[int, float]:
     (unweighted BFS + basic accumulation, no endpoints). Summing the
     partials over all chunks reproduces the sequential pre-rescale values.
     """
-    from networkx.algorithms.centrality.betweenness import (
-        _accumulate_basic,
-        _single_source_shortest_path_basic,
-    )
-
     g = _WORKER_GRAPH
     assert g is not None, "worker pool initializer did not run"
-    betweenness: dict[int, float] = dict.fromkeys(g, 0.0)
-    for s in sources:
-        S, P, sigma, _ = _single_source_shortest_path_basic(g, s)  # noqa: N806 - NX naming
-        betweenness, _ = _accumulate_basic(betweenness, S, P, sigma, s)
+    betweenness = _accumulate_sources(g, sources)
     # Only non-zero entries cross the process boundary.
     return {v: b for v, b in betweenness.items() if b != 0.0}
 
@@ -137,6 +180,12 @@ def _rescale(
     return betweenness
 
 
+def _sequential_betweenness(g: nx.Graph, normalized: bool) -> dict[Any, float]:
+    scores = _accumulate_sources(g, g)
+    _rescale(scores, len(g), normalized=normalized, directed=g.is_directed())
+    return scores
+
+
 def pool_worker_count(max_workers: int | None = None) -> int:
     """How many workers this module will ask a pool for.
 
@@ -148,6 +197,25 @@ def pool_worker_count(max_workers: int | None = None) -> int:
     return min(max_workers or os.cpu_count() or 1, _MAX_POOL_WORKERS)
 
 
+def _add_partial(totals: list[float], partial: dict[int, float]) -> None:
+    for v, b in partial.items():
+        totals[v] += b
+
+
+def int_graph(g: nx.DiGraph) -> tuple[list, list[tuple[int, int]]]:
+    """Number *g*'s nodes in sorted order; return them and the edges in ``g.edges()`` order.
+
+    Sorted, not graph order: the node numbering fixes the order the partial
+    sums are accumulated in, and float addition is not associative. Graph
+    insertion order varies between runs, so an unsorted numbering shifts
+    scores in the last ULP, which is enough to flip every downstream
+    tie-break that ranks on betweenness.
+    """
+    nodes = sorted(g)
+    index = {node: i for i, node in enumerate(nodes)}
+    return nodes, [(index[u], index[v]) for u, v in g.edges()]
+
+
 def _run_pool(
     *,
     n: int,
@@ -155,8 +223,16 @@ def _run_pool(
     directed: bool,
     chunks: list[list[int]],
     workers: int,
+    task: Callable[[list[int]], Any] = _partial_betweenness,
+    fold: Callable[[list[float], Any], None] = _add_partial,
+    on_progress: Callable[[], None] = lambda: None,
 ) -> list[float]:
-    """Build the pool, run every chunk through it, and sum the partials."""
+    """Build the pool, run every chunk through *task*, and *fold* the results in chunk order.
+
+    Chunk order keeps float summation deterministic for a given chunking. At
+    most ``_IN_FLIGHT_PER_WORKER`` chunks per worker are outstanding, so
+    finished results never pile up in memory ahead of the fold.
+    """
     totals = [0.0] * n
     with ProcessPoolExecutor(
         max_workers=workers,
@@ -164,11 +240,23 @@ def _run_pool(
         initializer=_init_worker,
         initargs=(n, edges, directed),
     ) as pool:
-        # ``map`` preserves chunk order, keeping float summation
-        # deterministic for a given worker count.
-        for partial in pool.map(_partial_betweenness, chunks):
-            for v, b in partial.items():
-                totals[v] += b
+        queued = iter(chunks)
+        pending = deque(
+            pool.submit(task, chunk) for chunk in islice(queued, workers * _IN_FLIGHT_PER_WORKER)
+        )
+        try:
+            while pending:
+                result = pending.popleft().result()
+                following = next(queued, None)
+                if following is not None:
+                    pending.append(pool.submit(task, following))
+                fold(totals, result)
+                on_progress()
+        except BaseException:
+            # Otherwise shutdown waits for every queued chunk before the fallback.
+            for future in pending:
+                future.cancel()
+            raise
     return totals
 
 
@@ -180,30 +268,48 @@ def _run_pool_within_budget(
     chunks: list[list[int]],
     workers: int,
     timeout: float,
+    task: Callable[[list[int]], Any] = _partial_betweenness,
+    fold: Callable[[list[float], Any], None] = _add_partial,
 ) -> list[float] | None:
-    """Run the pool under a wall-clock budget. ``None`` means give up on it.
+    """Run the pool, giving up once no chunk has finished for *timeout* seconds.
 
-    The work runs on a daemon thread so that a spawn wedged inside a blocking
-    pipe write cannot outlive the interpreter. There is no way to interrupt a
-    thread parked in ``CreateProcess`` or ``reduction.dump`` from Python, so a
-    timed-out attempt is abandoned rather than cancelled: the caller falls back
-    to the sequential path and the stuck thread, plus any workers it managed to
-    bring up, are left for process exit to reap. Leaking that is the lesser
-    outcome against an update that never returns and holds its lock forever.
+    ``None`` means give up on it. The work runs on a daemon thread so that a
+    spawn wedged inside a blocking pipe write cannot outlive the interpreter.
+    There is no way to interrupt a thread parked in ``CreateProcess`` or
+    ``reduction.dump`` from Python, so a timed-out attempt is abandoned rather
+    than cancelled: the caller falls back to the sequential path and the stuck
+    thread, plus any workers it managed to bring up, are left for process exit
+    to reap. Leaking that is the lesser outcome against an update that never
+    returns and holds its lock forever.
     """
     outcome: dict[str, object] = {}
+    last_progress = [time.monotonic()]
+
+    def _progress() -> None:
+        last_progress[0] = time.monotonic()
 
     def _work() -> None:
         try:
             outcome["totals"] = _run_pool(
-                n=n, edges=edges, directed=directed, chunks=chunks, workers=workers
+                n=n,
+                edges=edges,
+                directed=directed,
+                chunks=chunks,
+                workers=workers,
+                task=task,
+                fold=fold,
+                on_progress=_progress,
             )
         except BaseException as exc:  # reported to the caller below
             outcome["error"] = exc
 
     worker = threading.Thread(target=_work, name="betweenness-pool", daemon=True)
     worker.start()
-    worker.join(timeout)
+    while worker.is_alive():
+        idle_left = last_progress[0] + timeout - time.monotonic()
+        if idle_left <= 0:
+            break
+        worker.join(idle_left)
 
     if worker.is_alive():
         log.warning(
@@ -232,35 +338,23 @@ def betweenness_centrality_fast(
     Drop-in equivalent of ``nx.betweenness_centrality(g, normalized=...)``
     for unweighted graphs without endpoint counting. Small graphs, any pool
     failure, and a pool that stops making progress within ``timeout`` all take
-    the sequential NetworkX path, so callers never need a fallback of their own.
+    the sequential path, so callers never need a fallback of their own.
     """
     n = g.number_of_nodes()
     e = g.number_of_edges()
     if n == 0:
         return {}
-    workers = pool_worker_count(max_workers)
-    if n * e < _PARALLEL_COST_THRESHOLD or workers < 2:
-        return nx.betweenness_centrality(g, normalized=normalized)
-
     try:
-        # Verify the NetworkX internals the workers rely on exist in this
-        # version before paying for pool spawn.
-        from networkx.algorithms.centrality.betweenness import (  # noqa: F401
-            _accumulate_basic,
-            _single_source_shortest_path_basic,
-        )
+        from networkx.algorithms.centrality.betweenness import _accumulate_basic  # noqa: F401
     except ImportError:  # pragma: no cover - depends on networkx version
         log.warning("betweenness_parallel_unavailable", reason="networkx internals moved")
         return nx.betweenness_centrality(g, normalized=normalized)
 
-    # Sorted, not graph order: the node numbering fixes the order the partial
-    # sums are accumulated in, and float addition is not associative. Graph
-    # insertion order varies between runs, so an unsorted numbering shifts
-    # scores in the last ULP, which is enough to flip every downstream
-    # tie-break that ranks on betweenness.
-    nodes = sorted(g)
-    index = {node: i for i, node in enumerate(nodes)}
-    edges = [(index[u], index[v]) for u, v in g.edges()]
+    workers = pool_worker_count(max_workers)
+    if n * e < _PARALLEL_COST_THRESHOLD or workers < 2:
+        return _sequential_betweenness(g, normalized)
+
+    nodes, edges = int_graph(g)
 
     # ~3 chunks per worker for load balancing without excessive IPC.
     chunk_count = max(1, workers * 3)
@@ -276,7 +370,7 @@ def betweenness_centrality_fast(
         timeout=_POOL_TIMEOUT_SECONDS if timeout is None else timeout,
     )
     if totals is None:
-        return nx.betweenness_centrality(g, normalized=normalized)
+        return _sequential_betweenness(g, normalized)
 
     raw = dict(enumerate(totals))
     _rescale(raw, n, normalized=normalized, directed=g.is_directed())

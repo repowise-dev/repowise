@@ -17,7 +17,8 @@ from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, sum_fields
 from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server.tool_overview.pages import _load_overview_page
+from repowise.server.mcp_server._workspace_routing import allowed_aliases
+from repowise.server.mcp_server.tool_overview.pages import _is_prose_line, _load_overview_page
 from repowise.server.mcp_server.tool_overview.surface import _tool_surface_guide
 
 
@@ -68,16 +69,10 @@ async def _repo_entry(ctx: Any, registry: Any) -> dict[str, Any]:
         }
 
 
-def _is_prose(line: str) -> bool:
-    """Not blank, a heading, a table row, a list item, a quote or a code fence."""
-    text = line.strip()
-    return bool(text) and not text.startswith(("#", "|", "- ", "* ", "```", ">"))
-
-
 def _lead_sentence(markdown: str, limit: int = 140) -> str:
     """The essay's first sentence of prose, past its headings."""
     prose = " ".join(
-        line.strip() for line in markdown.splitlines() if _is_prose(line)
+        line.strip() for line in markdown.splitlines() if _is_prose_line(line)
     )
     head, dot, _ = prose.partition(". ")
     sentence = head + "." if dot else prose
@@ -120,7 +115,7 @@ def _cross_repo_topology(repos_info: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _enricher_with_data() -> Any | None:
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     return enricher if enricher is not None and enricher.has_data else None
 
 
@@ -131,7 +126,12 @@ def _build_workspace_footer() -> dict | None:
         return None
 
     default_alias = registry.get_default_alias()
-    other_repos = [a for a in registry.get_all_aliases() if a != default_alias]
+    allowed = allowed_aliases()
+    other_repos = [
+        a
+        for a in registry.get_all_aliases()
+        if a != default_alias and (allowed is None or a in allowed)
+    ]
     if not other_repos:
         return None
 
@@ -139,7 +139,7 @@ def _build_workspace_footer() -> dict | None:
     # footer points there rather than restating them.
     return {
         "workspace_root": str(registry.workspace_root),
-        "default_repo": default_alias,
+        "default_repo": default_alias if allowed is None or default_alias in allowed else None,
         "other_repos": other_repos,
         "hint": (
             "Use repo='<alias>' for another repo, "

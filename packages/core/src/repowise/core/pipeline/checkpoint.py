@@ -151,13 +151,17 @@ class PhaseCheckpointer:
                 if kind is _EventKind.STOP:
                     return
                 if kind is _EventKind.START:
+                    # A phase announced again once its total is known (git
+                    # does) is still the one open run: keep its job.
+                    if phase in self._job_ids:
+                        continue
                     job = await self._job_store.create_job(
                         repository_id=self._repository_id, phase=phase
                     )
                     self._job_ids[phase] = job.id
                     await self._job_store.update_state(job.id, JobState.RUNNING)
                 elif kind is _EventKind.DONE:
-                    job_id = self._job_ids.get(phase)
+                    job_id = self._job_ids.pop(phase, None)
                     if job_id is not None:
                         await self._job_store.update_state(
                             job_id, JobState.COMPLETED
@@ -175,18 +179,17 @@ class PhaseCheckpointer:
         self._consumer = asyncio.create_task(self._consume())
 
     async def aclose(self) -> None:
-        """Drain queued events, stop the consumer, and remove hooks.
+        """Remove hooks, drain queued events, and stop the consumer.
 
-        Call on the success path. If the pipeline raises instead, leaving this
-        uncalled is intentional: in-flight phases stay in ``RUNNING`` so a
-        re-run's ``find_resumable`` can detect the interrupted work.
+        Safe on every path, including after the pipeline raises: events already
+        queued are written first, and phases without a done event stay in
+        ``RUNNING`` so a re-run's ``find_resumable`` can detect them.
         """
-        await self._queue.join()
+        self.unregister()
         self._queue.put_nowait((_EventKind.STOP, ""))
         if self._consumer is not None:
-            await self._consumer
+            await asyncio.gather(self._consumer, return_exceptions=True)
             self._consumer = None
-        self.unregister()
 
     async def __aenter__(self) -> PhaseCheckpointer:
         await self.start()

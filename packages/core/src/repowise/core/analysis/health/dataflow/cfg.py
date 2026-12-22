@@ -228,8 +228,9 @@ def _narrowest(best: dict[int, tuple[int, int, int]], st: Statement, bid: int, k
 class _LoopCtx:
     """Jump targets for ``break`` / ``continue`` within the enclosing loop."""
 
-    continue_target: BasicBlock  # loop header (the back-edge destination)
+    continue_target: BasicBlock | None  # loop header; None for a labelled non-loop
     break_target: BasicBlock  # the block past the loop
+    labels: tuple[bytes, ...] = ()  # ``outer: for ...``: what ``break outer`` names
 
 
 class _CFGBuilder:
@@ -248,6 +249,10 @@ class _CFGBuilder:
         self.blocks: list[BasicBlock] = []
         self._next_id = 0
         self._loops: list[_LoopCtx] = []
+        # ``goto``: the block each label starts, and each goto's block, label
+        # and the block after it (its fall-through when no label matches).
+        self._label_blocks: dict[bytes, BasicBlock] = {}
+        self._gotos: list[tuple[BasicBlock, bytes | None, BasicBlock]] = []
         self.exit_block: BasicBlock | None = None
         self._raise_edges: set[tuple[int, int]] = set()
         # Handlers of each ``try`` whose body is being built, innermost last,
@@ -340,10 +345,26 @@ class _CFGBuilder:
         # (``if (x) throw e;``): its children are not statements.
         if block.type in self._jump_kinds:
             return [block]
-        kids = [c for c in block.named_children if "comment" not in c.type]
+        if self.lmap.single_statement_bodies and block.type not in self.lmap.block_kinds:
+            return [block]
+        kids = self._statements_in(block)
         while len(kids) == 1 and kids[0].type in self.lmap.block_kinds:
-            kids = [c for c in kids[0].named_children if "comment" not in c.type]
+            kids = self._statements_in(kids[0])
         return kids
+
+    def _field_statements(self, node: Node, field: str) -> Node | None:
+        """The first named, non-keyword node of *node*'s *field*."""
+        tokens = self.lmap.structure_token_kinds
+        return next(
+            (c for c in node.children_by_field_name(field) if c.is_named and c.type not in tokens),
+            None,
+        )
+
+    def _statements_in(self, container: Node) -> list[Node]:
+        tokens = self.lmap.structure_token_kinds
+        return [
+            c for c in container.named_children if "comment" not in c.type and c.type not in tokens
+        ]
 
     # -- the recursive walk ---------------------------------------------------
 
@@ -356,6 +377,8 @@ class _CFGBuilder:
         out = self._process_seq(self._body_stmts(body), first)
         if out is not None:
             self._edge(out, self.exit_block)
+        for src, label, after in self._gotos:
+            self._edge(src, self._label_blocks.get(label, after) if label else after)
         return CFG(
             blocks=self.blocks,
             entry_id=entry.id,
@@ -384,11 +407,16 @@ class _CFGBuilder:
                 # Captured in an ``unreachable`` block so the statement is not
                 # silently dropped, but it is reachable from nothing.
                 cur = self._new("unreachable")
-            t = st.type
-            if t in self.lmap.if_kinds:
+            inner, labels, cur = self._enter_labels(st, cur)
+            if inner is None:
+                continue
+            st, t = inner, inner.type
+            if labels and t not in self.lmap.loop_kinds:
+                cur = self._build_labelled(st, cur, labels)
+            elif t in self.lmap.if_kinds:
                 cur = self._build_if(st, cur)
             elif t in self.lmap.loop_kinds:
-                cur = self._build_loop(st, cur)
+                cur = self._build_loop(st, cur, labels)
             elif t in self.lmap.try_kinds:
                 cur = self._build_try(st, cur)
             elif t in self.lmap.with_kinds:
@@ -399,14 +427,20 @@ class _CFGBuilder:
                 cur = None
             elif t in self.lmap.break_kinds:
                 self._record_stmt(cur, st)
-                if self._loops:
-                    self._edge(cur, self._loops[-1].break_target)
+                if (loop := self._jump_loop(st)) is not None:
+                    self._edge(cur, loop.break_target)
                 cur = None
             elif t in self.lmap.continue_kinds:
                 self._record_stmt(cur, st)
-                if self._loops:
-                    self._edge(cur, self._loops[-1].continue_target)
+                loop = self._jump_loop(st)
+                if loop is not None and loop.continue_target is not None:
+                    self._edge(cur, loop.continue_target)
                 cur = None
+            elif t in self.lmap.goto_kinds:
+                self._record_stmt(cur, st)
+                after = self._new()
+                self._gotos.append((cur, _first_name(st), after))
+                cur = after
             else:
                 self._record_stmt(cur, st)
         return cur
@@ -489,6 +523,8 @@ class _CFGBuilder:
         then_entry = self._new()
         self._edge(cur, then_entry)
         then_block = if_node.child_by_field_name("consequence") or if_node.child_by_field_name("body")
+        if then_block is None and self.lmap.single_statement_bodies:
+            then_block = if_node.child_by_field_name("then")
         then_out = self._process_seq(self._body_stmts(then_block), then_entry)
         if then_out is not None:
             self._edge(then_out, join)
@@ -558,6 +594,16 @@ class _CFGBuilder:
         alt = if_node.child_by_field_name("alternative")
         if alt is None:  # Python's else arm is an ``else_clause`` child, no field
             alt = next((c for c in if_node.children if c.type == "else_clause"), None)
+        if alt is None and self.lmap.single_statement_bodies:
+            # Pascal's ``else`` field holds the keyword token, then the arm.
+            alt = next(
+                (
+                    c
+                    for c in if_node.children_by_field_name("else")
+                    if c.is_named and c.type not in self.lmap.structure_token_kinds
+                ),
+                None,
+            )
         if alt is None:
             self._edge(cur, join)
             return
@@ -582,7 +628,50 @@ class _CFGBuilder:
         if else_out is not None:
             self._edge(else_out, join)
 
-    def _build_loop(self, loop_node: Node, cur: BasicBlock) -> BasicBlock:
+    def _jump_loop(self, jump: Node) -> _LoopCtx | None:
+        """What a ``break`` / ``continue`` leaves: the statement its label
+        names (``break outer``), else the innermost loop."""
+        named = _first_name(jump)
+        for ctx in reversed(self._loops):
+            if named is not None and named in ctx.labels:
+                return ctx
+        return next((c for c in reversed(self._loops) if c.continue_target is not None), None)
+
+    def _enter_labels(
+        self, st: Node, cur: BasicBlock
+    ) -> tuple[Node | None, tuple[bytes, ...], BasicBlock]:
+        """Step inside labelled statements (``outer: for ...``, C ``done:
+        ...``): the statement they label (None for a bare label), its labels,
+        and the block it runs in. Where ``goto`` exists, a label starts a
+        block its gotos jump to."""
+        labels: list[bytes] = []
+        inner: Node | None = st
+        while inner is not None and inner.type in self.lmap.label_kinds:
+            labels.append(_first_name(inner) or b"")
+            inner = inner.named_children[-1] if inner.named_child_count > 1 else None
+        if labels and self.lmap.goto_kinds:
+            target = self._new()
+            self._edge(cur, target)
+            cur = target
+            self._label_blocks.update(dict.fromkeys(labels, target))
+        return inner, tuple(labels), cur
+
+    def _build_labelled(
+        self, st: Node, cur: BasicBlock, labels: tuple[bytes, ...]
+    ) -> BasicBlock:
+        """A labelled statement that is not a loop (``blk: if (...) { ...
+        break blk; }``): a ``break`` naming it lands past it."""
+        after = self._new("join")
+        self._loops.append(_LoopCtx(None, after, labels))
+        out = self._process_seq([st], cur)
+        self._loops.pop()
+        if out is not None:
+            self._edge(out, after)
+        return after
+
+    def _build_loop(
+        self, loop_node: Node, cur: BasicBlock, labels: tuple[bytes, ...] = ()
+    ) -> BasicBlock:
         header = self._new("loop_header")
         self._record_head(header, loop_node)
         self._edge(cur, header)
@@ -591,7 +680,7 @@ class _CFGBuilder:
         body_entry = self._new()
         self._edge(header, body_entry)  # enter the loop body
 
-        self._loops.append(_LoopCtx(continue_target=header, break_target=after))
+        self._loops.append(_LoopCtx(header, after, labels))
         body_out = self._process_seq(
             self._body_stmts(loop_node.child_by_field_name("body")), body_entry
         )
@@ -634,6 +723,25 @@ class _CFGBuilder:
         self._edge(body_out, join)
         return join
 
+    def _try_finally(self, try_node: Node) -> tuple[Node | None, Node | None]:
+        """A ``try``'s ``finally`` clause and the container of its statements.
+
+        Pascal has no clause node: its ``finally`` field holds the keyword,
+        then the statements, which are both.
+        """
+        clause = next((c for c in try_node.children if c.type == "finally_clause"), None)
+        if clause is None and self.lmap.single_statement_bodies:
+            statements = self._field_statements(try_node, "finally")
+            return statements, statements
+        return clause, self._block_of(clause)
+
+    def _try_body(self, try_node: Node) -> Node | None:
+        """The protected region: the ``body`` field, Pascal's ``try`` field."""
+        body = try_node.child_by_field_name("body")
+        if body is None and self.lmap.single_statement_bodies:
+            return self._field_statements(try_node, "try")
+        return body
+
     def _build_try(self, try_node: Node, cur: BasicBlock) -> BasicBlock:
         # try-with-resources (Java) binds locals in its resource clause; record
         # a head so the def/use dialect sees those bindings. A plain ``try``
@@ -644,11 +752,11 @@ class _CFGBuilder:
 
         # ``finally`` is the convergence point everything funnels through; with
         # no ``finally`` the join itself is that point.
-        finally_clause = next((c for c in try_node.children if c.type == "finally_clause"), None)
+        finally_clause, finally_body = self._try_finally(try_node)
         normal_join: BasicBlock = join
         if finally_clause is not None:
             fin_entry = self._new()
-            fin_out = self._process_seq(self._body_stmts(self._block_of(finally_clause)), fin_entry)
+            fin_out = self._process_seq(self._body_stmts(finally_body), fin_entry)
             if fin_out is not None:
                 self._edge(fin_out, join)
             normal_join = fin_entry
@@ -664,7 +772,7 @@ class _CFGBuilder:
         first = len(self.blocks)
         body_entry = self._new()
         self._edge(cur, body_entry)
-        body = try_node.child_by_field_name("body")
+        body = self._try_body(try_node)
         self._guards.append(tuple(heads))
         body_out = self._process_seq(self._body_stmts(body), body_entry)
         self._guards.pop()
@@ -729,6 +837,20 @@ class _CFGBuilder:
         none, a handler whose types match no raise."""
         types, name = self.dialect.handler_head(clause) if self.dialect else ((), None)
         return Handler(clause.start_point[0] + 1, clause.end_point[0] + 1, types, name)
+
+
+def unlabelled(node: Node, lmap: LanguageNodeMap) -> Node:
+    """The statement a labelled statement labels (``outer: for ...``), which
+    is what a staged cut classifies; *node* otherwise."""
+    while node.type in lmap.label_kinds and node.named_child_count > 1:
+        node = node.named_children[-1]
+    return node
+
+
+def _first_name(node: Node) -> bytes | None:
+    """The label a ``break`` / ``continue`` / ``goto`` names, or a labelled
+    statement carries: its first named child (``break outer``)."""
+    return node.named_children[0].text if node.named_child_count else None
 
 
 def _try_region(

@@ -27,7 +27,12 @@ Tree-sitter AST walker. Single AST pass per file computes:
 
 - **CCN** — McCabe cyclomatic complexity. Counts branching constructs
   (`if`, `for`, `while`, `case`, `catch`) plus boolean operators
-  (`&&`, `||`).
+  (`&&`, `||`). In C / C++ the arms of a `#if` / `#ifdef` block with
+  `#elif` / `#else` alternatives are alternative builds, so CCN and
+  cognitive take the **largest arm** (not the sum); an `#if` with no
+  alternative is unchanged. Nested blocks and `#elif` chains follow the
+  same rule. NLOC still counts every arm, because those lines exist in the
+  file, and complex conditions are still reported from every arm.
 - **max nesting depth** — deepest nested control-flow block per function.
   `else if` arms and, in TS/JS, ternary chain arms and ternaries choosing
   JSX (`flat_ternary_kinds`), plus Python conditional-expression chains
@@ -122,9 +127,12 @@ Consumed by `low_cohesion` and `god_class`.
   than `len(methods)`. This means an unmapped language produces **no**
   `low_cohesion` finding rather than a false-positive flood — adding a new
   language can only ever turn signal *on*, never produce noise.
-- **Constructors bridge clusters.** A constructor that initialises every
-  field links all methods that use those fields, lowering LCOM4. This is
-  inherent to LCOM4, not a bug.
+- **Constructors link through no field.** A constructor assigns every
+  field it is handed, so it would join every method of an injected class
+  into one component. It links nothing, not even through its calls, so it
+  stays with the class and never joins an extracted group, and it is left
+  out of TCC. When it was the only link between methods, only
+  components over two or more fields count toward LCOM4.
 - **Rust groups by `impl` block.** A type with several `impl` blocks
   yields several `ClassComplexity` rows (one per block). **Go** emits no
   classes (methods attach to a type via an external receiver, so there is
@@ -140,8 +148,12 @@ Consumed by `low_cohesion` and `god_class`.
 One `FunctionComplexity` per function/method symbol detected. Caller maps
 back to ingestion `Symbol` objects by overlapping line ranges. A function or
 method defined inside another function has its own entry, listed before the
-entries of the file's own level; a lambda has none and counts toward the
-function that holds it.
+entries of the file's own level. So does a JS/TS arrow function bound to a
+name: a variable or an assignment with either body, an object property with
+a block body (`ast_utils.is_named_lambda`); any other lambda has none and counts
+toward the function that holds it. A function's `nloc` leaves out the rows
+only its nested entries cover (`CodeLineIndex.unit_rows`); a row it shares
+with one of them stays its own.
 
 ## Extension points
 

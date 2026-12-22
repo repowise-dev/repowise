@@ -8,8 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.dead_code.risk_factors import (
     RISK_CAP_CONFIDENCE,
 )
-from repowise.core.analysis.dead_code.serving import FindingFilters, ServedFinding, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    FindingFilters,
+    ServedFinding,
+    serve_findings,
+    split_production,
+)
 from repowise.core.persistence import crud
+from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.routers._unverified import UnverifiedQuery
 from repowise.server.schemas import (
@@ -63,6 +69,10 @@ async def list_dead_code(
         kind=None, safe_only=safe_only, min_confidence=min_confidence, directory=None, owner=None
     )
     findings = serve_findings(rows, **cross_repo_cut_inputs(request, repo_id), filters=filters)
+    # Production code only, as the summary counts it.
+    findings, _outside = split_production(
+        findings, await finding_origins(session, repo_id, findings)
+    )
     findings.sort(key=lambda f: -f.confidence)
     return [_response(f) for f in findings[:limit]]
 
@@ -86,11 +96,15 @@ async def analyze_dead_code(
     from sqlalchemy import select
 
     from repowise.core.persistence.models import GenerationJob
-    from repowise.server.routers.repos import _launch_job_task
+    from repowise.server.routers.repos import (
+        _launch_job_task,
+        _refuse_when_indexing_is_external,
+    )
 
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
+    _refuse_when_indexing_is_external()
 
     active = await session.execute(
         select(GenerationJob.id)

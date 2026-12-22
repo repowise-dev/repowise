@@ -47,7 +47,9 @@ def test_only_a_real_embedder_that_failed_is_an_error():
     assert message is not None
     assert "5 page(s)" in message
     assert "repowise reindex" in message
-    assert "pip install --force-reinstall lancedb" in message
+    # No reinstall advice: the store needs no package of its own, and a refused
+    # dimension setting was once sent to reinstall one (issue #5738).
+    assert "reinstall" not in message
 
 
 def test_the_full_init_scope_marks_a_failed_embed_unavailable(tmp_path):
@@ -196,9 +198,10 @@ def test_card_does_not_ask_for_an_embedder_the_run_used(tmp_path, monkeypatch):
     assert "Semantic search is off" not in out
 
 
-def test_card_keeps_the_keyless_note(tmp_path, monkeypatch):
+def test_card_names_full_text_search_without_a_reindex_hint(tmp_path, monkeypatch):
     out = _closing_card(tmp_path, monkeypatch, semantic="unavailable", failed=0)
-    assert "Semantic search is off: repowise reindex turns it on" in out
+    assert "full-text only" in out
+    assert "Semantic search is off" not in out
     assert "Semantic search is unavailable" not in out
 
 
@@ -208,12 +211,12 @@ def test_card_keeps_the_keyless_note(tmp_path, monkeypatch):
 
 
 def _broken_store(monkeypatch):
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
 
     async def _boom(self, items):
         raise RuntimeError("LanceDB is missing or broken (AttributeError: connect_async)")
 
-    monkeypatch.setattr(LanceDBVectorStore, "embed_batch", _boom)
+    monkeypatch.setattr(NumpyVectorStore, "embed_batch", _boom)
 
 
 def test_init_with_a_real_embedder_exits_degraded_when_embedding_fails(tmp_path, monkeypatch):
@@ -268,6 +271,20 @@ def test_update_marks_semantic_unavailable_and_fails(tmp_path):
     emitter.error.assert_called_once()
 
 
+def test_update_records_the_class_of_the_failed_embed(tmp_path, monkeypatch):
+    """embed_failed alone cannot say whether a key, a timeout or a size limit failed it."""
+    from repowise.cli.commands.update_cmd.command import _fail_on_embed_failure
+    from repowise.cli.platform import telemetry
+
+    (tmp_path / ".repowise").mkdir()
+    telemetry.drain_command_outcome()
+
+    with pytest.raises(click.ClickException):
+        _fail_on_embed_failure(tmp_path, "openai", 2, None, "RateLimitError")
+
+    assert telemetry.drain_command_outcome() == {"embed_error_type": "RateLimitError"}
+
+
 def test_update_with_the_mock_embedder_is_not_failed(tmp_path):
     from repowise.cli.commands.update_cmd.command import _fail_on_embed_failure
 
@@ -288,6 +305,7 @@ def test_the_deterministic_update_render_records_a_failed_embed(tmp_path, monkey
         async def generate_all(self, *a, **kwargs):
             kwargs["on_warning"]("Embedding failed for 2 page(s)")
             self.embed_failed_pages = 2
+            self.embed_error_type = "ReadTimeout"
             return ["page"]
 
     monkeypatch.setattr("repowise.core.generation.PageGenerator", _Generator)
@@ -316,7 +334,7 @@ def test_the_deterministic_update_render_records_a_failed_embed(tmp_path, monkey
 
     assert pages == ["page"]
     assert degraded == ["Embedding failed for 2 page(s)"]
-    assert stats == {"embed_failed_pages": 2}
+    assert stats == {"embed_failed_pages": 2, "embed_error_type": "ReadTimeout"}
 
 
 def test_reindex_clears_the_unavailable_stamp(tmp_path, monkeypatch):
@@ -338,7 +356,7 @@ def test_reindex_clears_the_unavailable_stamp(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "repowise.cli.providers.embedders.build_embedder",
-        lambda name, _p=None: _RealEmbedder(),
+        lambda name, _p=None, **_kw: _RealEmbedder(),
     )
     repowise_dir = tmp_path / ".repowise"
     repowise_dir.mkdir()

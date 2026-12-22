@@ -8,24 +8,35 @@ mappings, read through :func:`field`), plain dicts out; no session.
 from __future__ import annotations
 
 import json
-import posixpath
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Protocol
 
+from repowise.core.analysis.dead_code.constants import (
+    _DEAD_CODE_EXEMPT_LANGUAGES,
+    _EXEMPT_LANGUAGE_UNITS,
+    _RUN_NOT_IMPORTED_LANGUAGES,
+    _UNJUDGED_INTERNAL_LANGUAGES,
+)
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
     path_risk_factors,
 )
+from repowise.core.analysis.dead_code.symbol_rules import _SFC_LANGUAGES, _non_importable_kinds
 from repowise.core.analysis.finding_registry import (
+    language_label,
     split_gated,
     verification_label,
     withheld_summary,
 )
 from repowise.core.analysis.health.rows import field
+from repowise.core.code_origin import origins_of, path_origin
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -58,7 +69,7 @@ TIER_DESCRIPTIONS: dict[str, str] = {
 
 SUMMARY_SCOPE = (
     "total_findings, by_kind, deletable_lines and safe_to_delete_count cover every "
-    "open finding; filtered_findings and tiers cover what the filters kept "
+    "open finding in production code; filtered_findings and tiers cover what the filters kept "
     f"(min_confidence defaults to {RISK_CAP_CONFIDENCE})"
 )
 
@@ -220,15 +231,131 @@ def safe_only_note(total: int, safe: int) -> str | None:
     )
 
 
+#: Symbol kinds no pass judges at any visibility, by the word the coverage line
+#: uses: the export pass skips what :func:`_non_importable_kinds` names (reached
+#: through a container), and the internal pass judges private symbols only and
+#: skips the same kinds.
+_MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("methods", frozenset({"method"})),
+    ("fields", frozenset({"field", "property"})),
+    ("constants", frozenset({"constant", "variable"})),
+)
+
+#: The languages a coverage line names: code that is imported, not run (a shell
+#: script is entered by whatever runs it) nor entered by a runtime the graph
+#: cannot see; ``external:`` package nodes carry no code language at all.
+_IMPORTED_CODE_LANGUAGES: frozenset[str] = (
+    REGISTRY.code_languages()
+    - _DEAD_CODE_EXEMPT_LANGUAGES
+    - _RUN_NOT_IMPORTED_LANGUAGES
+    # A single-file component's exports are its props, so the export pass
+    # judges almost none of them; Razor pages are never flagged at all. The
+    # line makes no claim about these.
+    - _SFC_LANGUAGES
+    - {"razor"}
+)
+
+#: Code languages no graph pass judges (the spec's ``dead_code_exempt``): their
+#: files, exports and private symbols are never findings, so a zero there is
+#: no clean bill. Every coverage statement reads this set.
+NOT_JUDGED_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES & REGISTRY.code_languages()
+
+#: Languages a coverage line names before it counts the rest.
+_COVERAGE_LANGUAGES_SHOWN = 4
+
+
+def judged_split(languages: Mapping[str, int]) -> tuple[list[str], dict[str, int]]:
+    """``(judged languages, {not-judged language: files})`` of a repository's
+    production *languages* (``{language: files}``, most files first, as
+    :func:`~repowise.core.persistence.crud.analysis.dead_code.production_languages`
+    returns them). Languages neither list names (data, shell, single-file
+    components) get no claim either way."""
+    judged = [lang for lang in languages if lang in _IMPORTED_CODE_LANGUAGES]
+    not_judged = {lang: n for lang, n in languages.items() if lang in NOT_JUDGED_LANGUAGES}
+    return judged, not_judged
+
+
+def not_judged_text(not_judged: Mapping[str, int], *, units: bool = True) -> str | None:
+    """``"COBOL (118 files)"`` for each not-judged language, with the unit a
+    source-text pass still judges there unless *units* is false; ``None`` when
+    there is none."""
+    if not not_judged:
+        return None
+    parts = []
+    for lang, files in not_judged.items():
+        part = f"{language_label(lang)} ({files} file{'' if files == 1 else 's'}"
+        if units and (unit := _EXEMPT_LANGUAGE_UNITS.get(lang)):
+            part += f", apart from unreachable {unit[0]} at confidence {unit[1]:g}"
+            if unit[1] < RISK_CAP_CONFIDENCE:
+                part += ", below what the index stores"
+        parts.append(part + ")")
+    return ", ".join(parts)
+
+
+def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
+    """What the coverage line says of the private symbols the kind skip leaves."""
+    never = ", ".join(language_label(lang) for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES)
+    if listed:
+        return f"other private {never} symbols" if never else ""
+    if not opt_in:
+        return "other private symbols are withheld"
+    return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
+
+
+def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: str | None) -> str:
+    named = ", ".join(language_label(lang) for lang in judged[:_COVERAGE_LANGUAGES_SHOWN])
+    if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
+        named += f" and {extra} more"
+    groups = []
+    for word, kinds in _MEMBER_GROUPS:
+        langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
+        if langs:
+            labels = ", ".join(language_label(lang) for lang in langs)
+            groups.append(word if len(langs) == len(judged) else f"{word} ({labels})")
+    members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
+    private = _private_clause(judged, private_listed, private_opt_in)
+    return (
+        f"Judged for {named}: unreachable files, unused exports, zombie packages. "
+        f"Not judged: {members}" + (f"; {private}." if private else ".")
+    )
+
+
+def coverage_line(
+    languages: Mapping[str, int], *, private_listed: bool, private_opt_in: str | None
+) -> str | None:
+    """Which kinds were judged for the repo's *languages* (``{language:
+    production files}``, most files first) and what no pass judges, so a short
+    or empty list never reads as a clean bill for code the analysis never
+    looked at. *private_listed* says whether this reply lists unused private
+    symbols, and *private_opt_in* names the switch that would, or ``None`` when
+    the surface never lists them. ``None`` with no language either judged or
+    exempt.
+    """
+    judged = judged_split(languages)[0]
+    sentences = [_judged_sentence(judged, private_listed, private_opt_in)] if judged else []
+    if line := not_judged_line(languages):
+        sentences.append(line)
+    return " ".join(sentences) or None
+
+
+def not_judged_line(languages: Mapping[str, int]) -> str | None:
+    """``"Not judged for COBOL (118 files, ...)."`` over the repo's production
+    *languages*, or ``None`` when every one is judged or makes no claim."""
+    text = not_judged_text(judged_split(languages)[1])
+    return f"Not judged for {text}." if text else None
+
+
 def build_summary(
     counts: dict[str, Any],
     filtered_count: int,
     filters: FindingFilters,
     withheld: dict[str, dict],
     gated: dict[str, dict] | None = None,
+    outside_production: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """The summary block: *counts* from :func:`summary_counts`, plus what the
-    filters kept and what the registry held back."""
+    filters kept, what the registry held back and, by origin, the findings
+    outside production code (:func:`split_production`)."""
     summary: dict[str, Any] = {
         "total_findings": counts["total_findings"],
         "filtered_findings": filtered_count,
@@ -245,6 +372,8 @@ def build_summary(
         summary["withheld_types"] = withheld
     if gated:
         summary["gated"] = {**gated, "opt_in": {"include_unverified": True}}
+    if outside_production:
+        summary["outside_production"] = outside_production
     return summary
 
 
@@ -261,6 +390,107 @@ def is_safe(f: Any) -> bool:
         field(f, "file_path"),
         field(f, "safe_to_delete"),
         field(f, "kind"),
+    )
+
+
+PRODUCTION_ORIGIN = "production"
+
+
+def production_language_counts(
+    rows: Iterable[tuple[str, str | None]], origins: Mapping[str, str | None]
+) -> dict[str, int]:
+    """``{language: production files}``, most files first, from ``(path, language)`` file rows.
+
+    A file's origin is its stored ``code_origin`` in *origins*, else its
+    path's (:func:`~repowise.core.code_origin.path_origin`). The fold behind
+    :func:`~repowise.core.persistence.crud.analysis.dead_code.production_languages`,
+    over plain values for a caller without a database session.
+    """
+    counts = Counter(
+        language
+        for path, language in rows
+        if language and (origins.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
+    )
+    return dict(counts.most_common())
+
+
+def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
+    """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
+    path = field(f, "file_path")
+    return origins.get(path) or path_origin(path)
+
+
+def finding_origins_from(
+    findings: Iterable[Any],
+    stored: Mapping[str, str | None],
+    *,
+    held: Mapping[str, Iterable[str | None]] | None = None,
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`,
+    over *stored* (``health_file_metrics.code_origin`` by path).
+
+    A file reads its stored origin, else its path's. A zombie package's path is
+    its folder, which has no row: :func:`folder_origin` over the stored origins
+    of the files under it. *held* gives those by folder when the caller read
+    them per folder; without it they are read off *stored* by path prefix, so
+    *stored* must then hold every stored file.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    origins = origins_of(files, stored)
+    for folder in {field(f, "file_path") for f in findings} - files:
+        if held is not None:
+            under = held.get(folder, ())
+        else:
+            prefix = folder.rstrip("/") + "/"
+            under = (o for path, o in stored.items() if path.startswith(prefix))
+        origins[folder] = folder_origin(folder, under)
+    return origins
+
+
+def folder_origin(folder: str, under: Iterable[str | None]) -> str:
+    """A folder's ``code_origin`` from the stored origins of the files under it:
+    production when any is, else the origin most share (tokio's ``stress-test``
+    holds one docs example), else the folder path's."""
+    counts = Counter(origin for origin in under if origin)
+    if "production" in counts or not counts:
+        return "production" if counts else path_origin(folder)
+    return counts.most_common(1)[0][0]
+
+
+def split_production(
+    findings: list, origins: Mapping[str, str | None]
+) -> tuple[list, dict[str, int]]:
+    """``(findings in production code, {other origin: count})``.
+
+    Dead code is cleanup work on the product. A docs example a docs build pulls
+    in by path, a sample or a test app reads as unused because nothing in the
+    product imports it, which is what it is for: litestar's ``docs/examples/``
+    made 172 of its 183 findings. Every list and count (``get_dead_code``,
+    ``repowise dead-code``, the reports and the web) reads this one split, and
+    says how many it set aside by origin.
+    """
+    kept: list = []
+    other: dict[str, int] = {}
+    for f in findings:
+        origin = finding_origin(f, origins)
+        if origin == PRODUCTION_ORIGIN:
+            kept.append(f)
+        else:
+            other[origin] = other.get(origin, 0) + 1
+    return kept, other
+
+
+def headline_unreachable(findings: list, origins: Mapping[str, str | None]) -> int:
+    """The unreachable files a headline counts: production code only, as
+    :func:`split_production` reads it. *origins* is each file's stored
+    ``code_origin``; a file without one falls back on its path.
+    """
+    return sum(
+        1
+        for f in findings
+        if field(f, "kind") == "unreachable_file"
+        and finding_origin(f, origins) == PRODUCTION_ORIGIN
     )
 
 
@@ -295,13 +525,33 @@ def last_meaningful_change(gm: Any) -> str | None:
     return commits[0].get("date") if commits else None
 
 
+#: Row fields a list leaves out and a lookup by ``id`` serves. A list row keeps
+#: what triage needs (where, what, how sure, how big, whose, how stale): the
+#: repository is the call's (a workspace row carries ``repo``), ``file_path``
+#: and ``symbol_name`` locate it, and ``last_commit_at`` is the staleness.
+DETAIL_FIELDS = (
+    "repository",
+    "symbol_kind",
+    "start_line",
+    "end_line",
+    "commit_count_90d",
+    "age_days",
+    "last_meaningful_change",
+)
+
+
 def serialize_finding(
     f: Any,
     git_meta_map: dict | None = None,
     *,
     repository: str = "default",
+    detail: bool = False,
 ) -> dict:
-    """Serialize one stored finding to the shape every surface emits."""
+    """Serialize one stored finding to the shape every surface emits.
+
+    A list row leaves out :data:`DETAIL_FIELDS`; ``detail`` keeps them, for the
+    one finding a lookup by id serves.
+    """
     last_commit_at = field(f, "last_commit_at")
     result = {
         "id": dead_code_finding_id(f, repository),
@@ -333,6 +583,13 @@ def serialize_finding(
     note = field(f, "cross_repo_note")
     if note:
         result["cross_repo_note"] = note
+    if not detail:
+        for name in DETAIL_FIELDS:
+            result.pop(name, None)
+        return result
+    # Why a contradicted finding reads low and never safe: the run that saw it.
+    if ran := stored_ran_line(field(f, "evidence_json")):
+        result["ran"] = ran
     if git_meta_map:
         meaningful = last_meaningful_change(git_meta_map.get(result["file_path"]))
         if meaningful:
@@ -347,6 +604,51 @@ def tier_of(confidence: float) -> str:
     if confidence >= TIER_FLOORS["medium"]:
         return "medium"
     return "low"
+
+
+def top_files(findings: Iterable[Any], limit: int) -> list[dict[str, Any]]:
+    """The *limit* files holding the strongest candidates, best first.
+
+    Each is ``{"file_path", "confidence", "tier", "whole", "findings",
+    "lines"}``. ``whole`` is ``"file"`` for an unreachable file, ``"package"``
+    for a zombie package (its path is a folder) and ``None`` for unused
+    symbols. A whole file or package takes that finding's own confidence and
+    lines, so a finding inside it (in the file, or in a file under the
+    package's folder) adds only to its ``findings``; otherwise the confidence
+    is the strongest symbol's and the lines the symbols' known counts summed.
+    Files rank by confidence, then lines, then path.
+    """
+    by_file: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        path = str(field(f, "file_path"))
+        row = by_file.setdefault(
+            path,
+            {"file_path": path, "confidence": 0.0, "whole": None, "findings": 0, "lines": 0},
+        )
+        row["findings"] += 1
+        whole = _WHOLE_KINDS.get(field(f, "kind"))
+        if whole:
+            row.update(whole=whole, confidence=float(field(f, "confidence") or 0.0))
+            row["lines"] = field(f, "lines") or 0
+        elif row["whole"] is None:
+            row["confidence"] = max(row["confidence"], float(field(f, "confidence") or 0.0))
+            row["lines"] += field(f, "lines") or 0
+    _fold_into_packages(by_file)
+    ranked = sorted(by_file.values(), key=lambda r: (-r["confidence"], -r["lines"], r["file_path"]))
+    return [{**r, "tier": tier_of(r["confidence"])} for r in ranked[:limit]]
+
+
+def _fold_into_packages(by_file: dict[str, dict[str, Any]]) -> None:
+    """Drop each row under a zombie package's folder, counting its findings on the package."""
+    folders = {p.rstrip("/") + "/": p for p, r in by_file.items() if r["whole"] == "package"}
+    for path in [p for p in by_file if p not in folders.values()]:
+        holder = next((pkg for f, pkg in folders.items() if path.startswith(f)), None)
+        if holder is not None:
+            by_file[holder]["findings"] += by_file.pop(path)["findings"]
+
+
+#: Finding kinds that cover a whole file or folder, by the word a list shows.
+_WHOLE_KINDS = {"unreachable_file": "file", "zombie_package": "package"}
 
 
 def build_tiers(
@@ -400,9 +702,10 @@ def _rollup(findings: list, key: str, key_of: Callable[[Any], str]) -> list[dict
 
 
 def _directory_key(f: Any) -> str:
-    # The first two path segments, or just the first for a shallow path.
-    parts = field(f, "file_path").split("/")
-    return "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+    # The first two directories, or the one a shallow file sits in; a file at
+    # the repository root groups under ".", never under its own name.
+    parts = field(f, "file_path").split("/")[:-1]
+    return "/".join(parts[:2]) if parts else "."
 
 
 def rollup_by_directory(findings: list) -> list[dict]:
@@ -455,8 +758,6 @@ class CrossRepoLookup(Protocol):
 
     def has_cross_repo_consumers(self, repo_alias: str, file_path: str) -> list[dict]: ...
 
-    def get_repos_depending_on(self, repo_alias: str) -> list[str]: ...
-
     def get_package_consumers(self, repo_alias: str) -> list[dict]: ...
 
     def get_contract_links_as_provider(self, repo_alias: str, file_path: str) -> list[dict]: ...
@@ -484,7 +785,8 @@ def cross_repo_cut(
 
     A contract link (HTTP route, generated client) from another repo lowers
     confidence for every kind. Co-change partners in another repo, or a
-    package dependent of an export's repo, only withdraw ``safe_to_delete``.
+    package dependent whose imports reach the export's file, only withdraw
+    ``safe_to_delete``.
     """
     if lookup is None or not alias:
         return None
@@ -502,8 +804,14 @@ def cross_repo_cut(
             f"Not cleanup-ready: changes together with {len(partners)} file(s) in "
             f"{', '.join(repos)}. Verify before deletion.",
         )
-    if kind == "unused_export" and lookup.get_repos_depending_on(alias):
-        return CrossRepoCut(1.0, _package_dependent_note(lookup, alias, file_path))
+    if kind == "unused_export" and (
+        reaching := _package_dependents_reaching(lookup, alias, file_path)
+    ):
+        return CrossRepoCut(
+            1.0,
+            f"Not cleanup-ready: {', '.join(sorted(reaching))} may consume this export. "
+            "Verify before deletion.",
+        )
     return None
 
 
@@ -564,32 +872,12 @@ def _contract_consumers(lookup: CrossRepoLookup, alias: str, file_path: str) -> 
     }
 
 
-def _package_dependent_note(lookup: CrossRepoLookup, alias: str, file_path: str) -> str:
-    """Name only the dependents whose package link reaches *file_path*.
+def _package_dependents_reaching(lookup: CrossRepoLookup, alias: str, file_path: str) -> set[str]:
+    """The dependent repos whose package link reaches *file_path* (file-level, not repo-wide)."""
+    from repowise.core.workspace.package_reach import package_link_reaches
 
-    Safety is withdrawn either way: package links miss consumers (an
-    unresolved PyPI pin, a CLI call), so they can name a consumer but never
-    prove there is none.
-    """
-    reaching = {
+    return {
         link["source_repo"]
         for link in lookup.get_package_consumers(alias)
-        if _inside_manifest(file_path, link.get("target_manifest"))
+        if package_link_reaches(link, file_path)
     }
-    if reaching:
-        return (
-            f"Not cleanup-ready: {', '.join(sorted(reaching))} may consume this export. "
-            "Verify before deletion."
-        )
-    return (
-        "Not cleanup-ready: another workspace repo depends on this one, though no recorded "
-        "package or contract link reaches this file. Verify before deletion."
-    )
-
-
-def _inside_manifest(file_path: str, manifest: str | None) -> bool:
-    """Whether *file_path* sits in the package *manifest* declares; unknown counts as inside."""
-    if not manifest:
-        return True
-    root = posixpath.dirname(manifest)
-    return not root or file_path.startswith(root + "/")

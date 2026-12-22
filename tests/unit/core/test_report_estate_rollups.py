@@ -118,7 +118,7 @@ async def _estate(tmp_path: Path) -> dict[str, dict]:
         },
     )
     await _index(
-        ws / "api", "api", commits=12, health=9.1, files={"main.go": (0.4, False, False, 0, "production", 0)}
+        ws / "api", "api", commits=12, health=9.15, files={"main.go": (0.4, False, False, 0, "production", 0)}
     )
     await _index(
         ws / "lib", "lib", commits=8, health=None, files={"lib.cs": (0.3, False, False, 0, "production", None)}
@@ -165,6 +165,9 @@ async def test_estate_rollups_read_each_index_and_the_store(tmp_path):
     assert health["reason"].startswith("3 of 5 repo(s) carry a health snapshot")
     assert health["details"][0].startswith("web: 6.5 average file health")
     assert "indexed with no health snapshot: lib" in health["details"]
+    # One rounding everywhere: 9.15 prints as 9.1, as the repo report and health page print it.
+    assert health["reason"].endswith("runs from 6.5 (web) to 9.1 (api) out of 10")
+    assert any(d.startswith("api: 9.1 average file health") for d in health["details"])
     assert "not indexed: docs" in health["details"]
 
     churn = found["estate-health"]["churn-hotspots"]
@@ -233,3 +236,23 @@ async def test_start_files_rank_on_exact_words_not_page_length(tmp_path):
         rows = await _targets(session, "repo-web")
     await engine.dispose()
     assert [(r["path"], r["doc_words"]) for r in rows] == [("long.py", 1), ("short.py", 5)]
+
+
+async def test_git_facts_count_hotspots_in_the_hotspot_lists_scope(tmp_path):
+    # A production hotspot, a test-origin one and a generated one (#6266): the
+    # hotspot list shows only the first, so the report counts and names only it.
+    from repowise.core.report.sections._estate import _git_facts
+
+    repo = tmp_path / "web"
+    files = {
+        "app.py": (0.5, True, False, 0, "production", None),
+        "test_app.py": (0.9, True, False, 0, "test", None),
+        "app_pb2.py": (0.8, True, False, 0, "generated", None),
+    }
+    await _index(repo, "web", commits=30, health=None, files=files)
+    engine, factory = await open_repo_db(repo)
+    async with factory() as session:
+        facts = await _git_facts(session, "repo-web")
+    await engine.dispose()
+    assert facts["hotspots"] == 1
+    assert facts["top_hotspots"] == ["app.py"]

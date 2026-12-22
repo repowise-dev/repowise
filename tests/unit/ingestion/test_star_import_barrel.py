@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -242,3 +244,159 @@ def test_a_commented_out_export_alias_publishes_nothing(tmp_path: Path) -> None:
     }
     edges = _build_calls(tmp_path, files)
     assert ("caller.ts::run", "leaf.ts::real") not in edges, edges
+
+
+def test_a_star_reexport_does_not_forward_the_default_export(tmp_path: Path) -> None:
+    """``export * from`` re-exports every name but ``default``, so a default
+    import of the barrel never binds the leaf's default declaration."""
+    files = {
+        "leaf.ts": "export default function helper(x: number) {\n  return x;\n}\n",
+        "barrel.ts": 'export * from "./leaf.js";\n',
+        "caller.ts": 'import h from "./barrel.js";\n\nexport function run() {\n  return h(1);\n}\n',
+    }
+    edges = _build_calls(tmp_path, files)
+    assert ("caller.ts::run", "leaf.ts::helper") not in edges, edges
+
+
+def _declares_x(tag: str) -> str:
+    return f"export function x() {{ return '{tag}'; }}\n"
+
+
+_CLAUSE = 'export { x } from "./real.js";\n'
+_STAR = 'export * from "./header.js";\n'
+_USE = 'import { x } from "./index.js";\nexport function run() { return x(); }\n'
+_OWN_ALIAS = "function loc() {}\nexport { loc as x };\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "target"),
+    [
+        pytest.param({"index.ts": _CLAUSE + _STAR}, "real.ts::x", id="clause-then-star"),
+        pytest.param(
+            {"index.ts": _CLAUSE + 'export * from "./mid.js";\n', "mid.ts": _STAR},
+            "real.ts::x",
+            id="clause-beside-a-star-over-a-star",
+        ),
+        pytest.param(
+            {  # zreal.ts is a barrel whose origins are built after index.ts's.
+                "index.ts": _STAR + 'export { x } from "./zreal.js";\n',
+                "zreal.ts": 'export * from "./deep.js";\n',
+                "deep.ts": _declares_x("deep"),
+            },
+            "deep.ts::x",
+            id="star-then-clause-to-a-barrel",
+        ),
+        pytest.param(
+            {"index.ts": _CLAUSE + _STAR + 'import { x } from "./other.js";\n'},
+            "real.ts::x",
+            id="clause-beside-an-own-import-of-the-name",
+        ),
+        pytest.param(
+            {  # real.ts exports header's x as x, beside an own-use x and a star that gives one.
+                "index.ts": _CLAUSE + _STAR,
+                "real.ts": 'import { x as h } from "./header.js";\nimport { x } from "./other.js";\n'
+                'export { h as x };\nexport * from "./other.js";\n',
+            },
+            "header.ts::x",
+            id="clause-the-origins-cannot-follow",
+        ),
+        pytest.param(
+            {  # As above, with a local x in place of the import.
+                "index.ts": _CLAUSE + _STAR,
+                "real.ts": 'import { x as h } from "./header.js";\nfunction x() {}\nexport { h as x };\n',
+            },
+            "header.ts::x",
+            id="clause-to-a-local-name-its-file-exports-as-another",
+        ),
+        pytest.param(
+            {"index.ts": _CLAUSE + _STAR, "real.ts": _OWN_ALIAS},
+            "real.ts::loc",
+            id="clause-to-a-local-alias",
+        ),
+        pytest.param(
+            {"index.ts": _OWN_ALIAS + _STAR}, "index.ts::loc", id="own-alias-beside-a-star"
+        ),
+        pytest.param(
+            {"index.ts": _OWN_ALIAS + 'export * from "./mid.js";\n', "mid.ts": _CLAUSE + _STAR},
+            "index.ts::loc",
+            id="own-alias-beside-a-star-over-a-barrel-with-a-clause",
+        ),
+        pytest.param(
+            {"index.ts": 'import { x as h } from "./header.js";\nexport { h as x };\n' + _STAR},
+            "header.ts::x",
+            id="alias-of-an-import-beside-a-star",
+        ),
+        pytest.param(
+            {  # A type-only star exports no value.
+                "index.ts": 'export { x } from "./mid.js";\n' + _STAR,
+                "mid.ts": 'export type * from "./real.js";\nexport * from "./other.js";\n',
+            },
+            "other.ts::x",
+            id="clause-over-a-type-only-star",
+        ),
+        pytest.param(
+            {"index.ts": 'export type { x } from "./real.js";\n' + _STAR},
+            "header.ts::x",
+            id="type-only-clause",
+        ),
+        pytest.param(
+            {  # The default of real.ts is header's x.
+                "index.ts": 'export { default as x } from "./real.js";\n' + _STAR,
+                "real.ts": 'export { x as default } from "./header.js";\n' + _declares_x("real"),
+            },
+            "header.ts::x",
+            id="default-clause",
+        ),
+        pytest.param(
+            {  # Python binds the name again at each statement, so the later star wins.
+                "pkg/__init__.py": "from pkg.real import x\nfrom pkg.header import *\n",
+                "pkg/real.py": "def x(): return 1\n",
+                "pkg/header.py": "def x(): return 2\n",
+                "use.py": "from pkg import x\n\n\ndef run(): return x()\n",
+            },
+            "pkg/header.py::x",
+            id="python-named-import-then-star",
+        ),
+    ],
+)
+def test_a_name_a_barrel_exports_by_a_clause_beats_its_star(
+    tmp_path: Path, files: dict[str, str], target: str
+) -> None:
+    """As in ES, ``export { x } from`` wins over the ``x`` of an ``export *`` of the
+    same barrel, in any order; three files declare ``x``, so no global tier answers."""
+    base = {f"{tag}.ts": _declares_x(tag) for tag in ("real", "header", "other")}
+    edges = _build_calls(tmp_path, {**base, "use.ts": _USE, **files})
+    assert {dst for src, dst in edges if src.endswith("::run")} == {target}, edges
+
+
+@pytest.mark.parametrize(
+    ("files", "use", "wrong"),
+    [
+        pytest.param(
+            {
+                "index.ts": 'export { x } from "./mid.js";\n' + _STAR,
+                "mid.ts": 'export { y as x } from "./real.js";\n',
+            },
+            _USE,
+            "real.ts::x",
+            id="renamed-below-the-clause",
+        ),
+        pytest.param(
+            {
+                "index.ts": 'export { y as x } from "./mid.js";\n' + _STAR,
+                "mid.ts": 'export { x as y } from "./real.js";\n',
+            },
+            'import * as ns from "./index.js";\nexport function run() { return ns.x(); }\n',
+            "real.ts::y",
+            id="renamed-and-back-through-a-namespace",
+        ),
+    ],
+)
+def test_a_clause_renamed_on_the_way_does_not_call_a_namesake(
+    tmp_path: Path, files: dict[str, str], use: str, wrong: str
+) -> None:
+    """The origin map holds a file, not the name the symbol has there."""
+    base = {f"{tag}.ts": _declares_x(tag) for tag in ("real", "header", "other")}
+    base["real.ts"] += "export function y() {}\n"
+    edges = _build_calls(tmp_path, {**base, **files, "use.ts": use})
+    assert ("use.ts::run", wrong) not in edges, edges

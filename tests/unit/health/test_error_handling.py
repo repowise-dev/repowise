@@ -70,25 +70,25 @@ _FIXTURES = [
     ),
     (
         "java",
-        b"class A { void m(){ try { go(); fail(\"x\"); } catch (Exception e) {} } }\n",
+        b'class A { void m(){ try { go(); fail("x"); } catch (Exception e) {} } }\n',
         {},
         "Java try ending in fail() -> expected exception idiom, not swallowed",
     ),
     (
         "java",
-        b"class A { void m(){ try { go(); Assert.fail(\"x\"); } catch (Exception e) { // expected\n } } }\n",
+        b'class A { void m(){ try { go(); Assert.fail("x"); } catch (Exception e) { // expected\n } } }\n',
         {},
         "Java try ending in Assert.fail() -> clean",
     ),
     (
         "java",
-        b"class A { void m(){ try (var r = open()) { go(); Assertions.fail(\"x\"); } catch (Exception e) {} } }\n",
+        b'class A { void m(){ try (var r = open()) { go(); Assertions.fail("x"); } catch (Exception e) {} } }\n',
         {},
         "Java try-with-resources ending in Assertions.fail() -> clean",
     ),
     (
         "java",
-        b"class A { void m(){ try { fail(\"x\"); go(); } catch (Exception e) {} } }\n",
+        b'class A { void m(){ try { fail("x"); go(); } catch (Exception e) {} } }\n',
         {"swallowed_catch": 1},
         "Java fail() not last in try -> swallowed",
     ),
@@ -542,3 +542,179 @@ _FALLBACK_BODY = b"    try:\n        return load()\n    except Exception:\n     
 def test_documented_fallback_is_not_broad_except(source: bytes, flagged: bool, note: str):
     kinds = {h.kind for h in _hits("python", source)}
     assert bool(kinds & {"broad_except", "bare_except"}) is flagged, note
+
+
+# Ruby / Swift / Dart / Scala keep the handler body outside the catch node's
+# block-like children, so each has its own lookup (issue #4793).
+_SWALLOW = {"swallowed_catch": 1}
+_NON_BLOCK_GRAMMAR_FIXTURES = [
+    # Ruby ``rescue``: body is a ``then`` child, absent when empty.
+    ("ruby", b"begin; g; rescue => e; end\n", _SWALLOW, "empty rescue"),
+    ("ruby", b"begin\n  g\nrescue Foo\n  # ignore\nend\n", _SWALLOW, "comment-only rescue"),
+    ("ruby", b"def m\n  g\nrescue\nend\n", _SWALLOW, "empty method-level rescue"),
+    ("ruby", b"begin; g; rescue => e; puts e; end\n", {}, "rescue that logs"),
+    ("ruby", b"begin; g; rescue => e; retry; end\n", {}, "rescue that retries"),
+    # Ruby ``rescue_modifier``: only a ``nil`` fallback swallows.
+    ("ruby", b"x = g rescue nil\n", _SWALLOW, "rescue modifier falling back to nil"),
+    ("ruby", b"x = g rescue 5\n", {}, "rescue modifier with a real fallback"),
+    # Swift ``catch_block``: body is a ``statements`` child, absent when empty.
+    ("swift", b"do { try g() } catch { }\n", _SWALLOW, "empty catch"),
+    ("swift", b"do { try g() } catch { /* ignore */ }\n", _SWALLOW, "block-comment catch"),
+    ("swift", b"do { try g() } catch { // ignore\n}\n", _SWALLOW, "line-comment catch"),
+    ("swift", b"do { try g() } catch { print(error) }\n", {}, "catch that logs"),
+    # Dart: the handler block is a sibling of ``catch_clause``.
+    ("dart", b"void f() { try { g(); } catch (e) {} }\n", _SWALLOW, "empty catch"),
+    (
+        "dart",
+        b"void f() { try { g(); } on FormatException catch (e) {} }\n",
+        _SWALLOW,
+        "empty on-catch",
+    ),
+    ("dart", b"void f() { try { g(); } catch (e) { /* x */ } }\n", _SWALLOW, "comment-only"),
+    ("dart", b"void f() { try { g(); } catch (e) { print(e); } }\n", {}, "catch that logs"),
+    (
+        "dart",
+        b"void f() { try { g(); } catch (e) {} on Foo catch (e) { print(e); } }\n",
+        _SWALLOW,
+        "only the empty one of two handlers",
+    ),
+    # Scala: one ``case_clause`` per handler under ``catch_clause``.
+    (
+        "scala",
+        b"object A { def f() = try { g() } catch { case e: Exception => () } }\n",
+        _SWALLOW,
+        "unit arm",
+    ),
+    (
+        "scala",
+        b"object A { def f() = try { g() } catch { case e: Exception => } }\n",
+        _SWALLOW,
+        "arm with no body",
+    ),
+    (
+        "scala",
+        b"object A { def f() = try { g() } catch { case e: Exception => {} } }\n",
+        _SWALLOW,
+        "empty block arm",
+    ),
+    (
+        "scala",
+        b"object A { def f() = try { g() } catch { case e: Exception => log(e) } }\n",
+        {},
+        "arm that logs",
+    ),
+    (
+        "scala",
+        b"object A { def f() = try { g() } catch {\n  case _: Foo => ()\n  case e: Bar => log(e)\n} }\n",
+        _SWALLOW,
+        "only the empty arm of two",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "expected", "note"),
+    _NON_BLOCK_GRAMMAR_FIXTURES,
+    ids=[f"{lang}-{note}" for lang, _, _, note in _NON_BLOCK_GRAMMAR_FIXTURES],
+)
+def test_swallowed_catch_in_grammars_without_a_block_child(
+    language: str, source: bytes, expected: dict, note: str
+):
+    by_kind: dict[str, int] = {}
+    for h in _hits(language, source):
+        by_kind[h.kind] = by_kind.get(h.kind, 0) + 1
+    assert by_kind == expected, f"{note}: expected {expected}, got {by_kind}"
+
+
+_REASON = "If the method is somehow not hashable."
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "swallowed", "note"),
+    [
+        (
+            "python",
+            f"try:\n    x()\nexcept TypeError:  # {_REASON}\n    pass\n".encode(),
+            False,
+            "reason on the except line",
+        ),
+        (
+            "python",
+            f"try:\n    x()\nexcept TypeError:\n    pass  # {_REASON}\n".encode(),
+            False,
+            "reason beside pass",
+        ),
+        (
+            "python",
+            f"try:\n    x()\nexcept TypeError:\n    # {_REASON}\n    pass\n".encode(),
+            False,
+            "reason above pass",
+        ),
+        (
+            "javascript",
+            b"try { go(); } catch (e) { // the cache is optional here\n}\n",
+            False,
+            "js line comment",
+        ),
+        (
+            "java",
+            b"class A { void m(){ try { go(); } catch (IOException e) "
+            b"{ /* stream already closed by the peer */ } } }\n",
+            False,
+            "java block comment",
+        ),
+        ("ruby", b"begin\n  g\nrescue Foo\n  # the lock is gone already\nend\n", False, "ruby"),
+        ("python", b"try:\n    x()\nexcept TypeError:\n    pass  # ignore\n", True, "label"),
+        (
+            "python",
+            b"try:\n    x()\nexcept TypeError:\n    pass  # TODO handle this later\n",
+            True,
+            "todo",
+        ),
+        (
+            "python",
+            b"try:\n    x()\nexcept TypeError:\n    pass  # type: ignore[attr-defined]\n",
+            True,
+            "pragma",
+        ),
+        ("python", b"try:\n    x()\nexcept TypeError:\n    pass\n", True, "no comment"),
+    ],
+)
+def test_explained_swallow_is_not_reported(
+    language: str, source: bytes, swallowed: bool, note: str
+):
+    kinds = {h.kind for h in _hits(language, source)}
+    assert ("swallowed_catch" in kinds) is swallowed, note
+
+
+@pytest.mark.parametrize(
+    ("body", "idiom"),
+    [
+        (b"    tb = fallback(filename)\n", "fallback"),
+        (b"    return {}\n", "fallback"),
+        (b"    pass  # optional label lookup, never required\n", "explained"),
+        (b"    return None\n", None),
+        (b"    pass\n", None),
+    ],
+)
+def test_deliberate_broad_except_is_labelled(body: bytes, idiom: str | None):
+    source = b"def f():\n  try:\n    tb = fmt()\n  except Exception:\n  " + body.replace(
+        b"\n", b"\n  "
+    ).rstrip(b" ")
+    broad = [h for h in _hits("python", source) if h.kind == "broad_except"]
+    assert len(broad) == 1
+    assert broad[0].idiom == idiom
+
+
+def test_deliberate_broad_except_is_not_scored():
+    ctx = FileContext(
+        file_path="a.py",
+        language="python",
+        nloc=20,
+        has_test_file=False,
+        module=None,
+        error_handling_hits=[ErrorHandlingHit("broad_except", 3, "fallback")],
+    )
+    (finding,) = ErrorHandlingDetector().detect(ctx)
+    assert finding.deduction == 0.0
+    assert finding.details["kind"] == "broad_except"

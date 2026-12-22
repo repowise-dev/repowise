@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,7 +27,9 @@ async def _store(repo_path: Path) -> None:
     from repowise.core.persistence.crud import upsert_changes
 
     (repo_path / ".repowise").mkdir(exist_ok=True)
-    engine = create_engine(f"sqlite+aiosqlite:///{(repo_path / '.repowise' / 'wiki.db').as_posix()}")
+    engine = create_engine(
+        f"sqlite+aiosqlite:///{(repo_path / '.repowise' / 'wiki.db').as_posix()}"
+    )
     try:
         await init_db(engine)
         async with get_session(create_session_factory(engine)) as session:
@@ -79,7 +83,9 @@ def test_list_and_show_formats(tmp_path):
     assert table.exit_code == 0 and "#5" in table.output
 
     shown = json.loads(
-        runner.invoke(changes_group, ["show", "pr-5", "--path", str(root), "--format", "json"]).output
+        runner.invoke(
+            changes_group, ["show", "pr-5", "--path", str(root), "--format", "json"]
+        ).output
     )
     assert shown["schema_version"] == 1 and shown["files"][0]["path"] == "a.py"
 
@@ -103,6 +109,38 @@ def test_no_index_exits_non_zero(tmp_path):
     assert result.exit_code == 1 and "No index" in result.output
 
 
+def test_no_index_format_json_outputs_error_object(tmp_path):
+    root = tmp_path / "bare"
+    (root / ".git").mkdir(parents=True)
+    result = CliRunner().invoke(changes_group, ["list", "--path", str(root), "--format", "json"])
+    assert result.exit_code == 1
+    data = json.loads(result.output)
+    assert "error" in data
+    assert "No index found" in data["error"]
+
+
+def test_show_unknown_change_format_json_outputs_error_object(tmp_path):
+    root = _repo(tmp_path)
+    for fmt in ("json", "in-toto"):
+        result = CliRunner().invoke(
+            changes_group,
+            ["show", "pr-999", "--path", str(root), "--no-evidence", "--format", fmt],
+        )
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.output) == {
+            "error": "No change 'pr-999' in the index."
+        }
+
+
+def test_show_unknown_change_table_output_is_unchanged(tmp_path):
+    root = _repo(tmp_path)
+    result = CliRunner().invoke(
+        changes_group, ["show", "pr-999", "--path", str(root), "--no-evidence"]
+    )
+    assert result.exit_code == 1
+    assert "No change 'pr-999' in the index." in result.output
+
+
 def _fake_evidence(monkeypatch):
     """Stand in for the review: these tests are about the command, not the evidence."""
     from repowise.core.changes import collect
@@ -117,8 +155,24 @@ def _fake_evidence(monkeypatch):
             revspec=row.head_sha,
             generated_at="2026-10-14T00:00:00+00:00",
             items=[
-                EvidenceItem("owners", "Declared owners", "attention", "declared", ["@core"], [], "CODEOWNERS"),
-                EvidenceItem("risk_score", "Diff size rank", "ok", "measured", {"percentile": 40.0}, [], "change risk"),
+                EvidenceItem(
+                    "owners",
+                    "Declared owners",
+                    "attention",
+                    "declared",
+                    ["@core"],
+                    [],
+                    "CODEOWNERS",
+                ),
+                EvidenceItem(
+                    "risk_score",
+                    "Diff size rank",
+                    "ok",
+                    "measured",
+                    {"percentile": 40.0},
+                    [],
+                    "change risk",
+                ),
             ],
         )
 
@@ -136,17 +190,24 @@ def test_show_carries_the_checklist_unless_asked_not_to(tmp_path, monkeypatch):
     runner = CliRunner()
 
     shown = json.loads(
-        runner.invoke(changes_group, ["show", "pr-5", "--path", str(root), "--format", "json"]).output
+        runner.invoke(
+            changes_group, ["show", "pr-5", "--path", str(root), "--format", "json"]
+        ).output
     )
     assert shown["evidence"]["schema_version"] == 1
     assert [i["kind"] for i in shown["evidence"]["items"]] == ["owners", "risk_score"]
 
     table = runner.invoke(changes_group, ["show", "pr-5", "--path", str(root)])
-    assert table.exit_code == 0 and "Evidence checklist" in table.output and "attention" in table.output
+    assert (
+        table.exit_code == 0
+        and "Evidence checklist" in table.output
+        and "attention" in table.output
+    )
 
     bare = json.loads(
         runner.invoke(
-            changes_group, ["show", "pr-5", "--path", str(root), "--format", "json", "--no-evidence"]
+            changes_group,
+            ["show", "pr-5", "--path", str(root), "--format", "json", "--no-evidence"],
         ).output
     )
     assert "evidence" not in bare and calls == ["pr-5", "pr-5"]
@@ -173,7 +234,10 @@ def test_export_windows_and_formats(tmp_path, monkeypatch):
     csv_out = runner.invoke(changes_group, ["export", "--path", str(root), "--format", "csv"])
     lines = csv_out.stdout.strip().splitlines()
     assert lines[0] == "change_id,merged_at,title,kind,label,status,basis,value,source"
-    assert lines[1].startswith("pr-5,2026-03-01") and ",owners,Declared owners,attention,declared," in lines[1]
+    assert (
+        lines[1].startswith("pr-5,2026-03-01")
+        and ",owners,Declared owners,attention,declared," in lines[1]
+    )
     assert len(lines) == 3
 
 
@@ -183,7 +247,9 @@ async def _keep_checklist(repo_path: Path, status: str) -> None:
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
 
-    engine = create_engine(f"sqlite+aiosqlite:///{(repo_path / '.repowise' / 'wiki.db').as_posix()}")
+    engine = create_engine(
+        f"sqlite+aiosqlite:///{(repo_path / '.repowise' / 'wiki.db').as_posix()}"
+    )
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
@@ -191,7 +257,9 @@ async def _keep_checklist(repo_path: Path, status: str) -> None:
                 change_id="pr-5",
                 revspec=HEAD,
                 generated_at="2026-10-14T00:00:00+00:00",
-                items=[EvidenceItem("owners", "Declared owners", status, "declared", None, [], "test")],
+                items=[
+                    EvidenceItem("owners", "Declared owners", status, "declared", None, [], "test")
+                ],
             )
             await save_evidence(session, repo.id, "pr-5", evidence)
     finally:
@@ -221,9 +289,26 @@ def test_outcomes_read_in_their_words_and_never_as_a_cause():
         "kind": "outcomes",
         "status": "attention",
         "details": [
-            {"kind": "revert", "sha": "b" * 40, "change_id": "pr-9", "evidence": 'Revert "x"', "in_force": False},
-            {"kind": "fix_reference", "sha": "c" * 40, "change_id": None, "evidence": "regression from #5"},
-            {"kind": "file_fix_rate", "files": 4, "files_fixed": 1, "days": 30, "window_complete": False},
+            {
+                "kind": "revert",
+                "sha": "b" * 40,
+                "change_id": "pr-9",
+                "evidence": 'Revert "x"',
+                "in_force": False,
+            },
+            {
+                "kind": "fix_reference",
+                "sha": "c" * 40,
+                "change_id": None,
+                "evidence": "regression from #5",
+            },
+            {
+                "kind": "file_fix_rate",
+                "files": 4,
+                "files_fixed": 1,
+                "days": 30,
+                "window_complete": False,
+            },
         ],
     }
     assert outcome_lines(item) == [
@@ -260,5 +345,151 @@ def test_csv_cells_that_open_as_formulas_are_quoted():
         },
     }
     (row,) = csv.reader(io.StringIO(_csv_rows(record)))
-    assert row[2] == "'=HYPERLINK(\"http://x\")" and row[4] == "'@label"
+    assert row[2] == '\'=HYPERLINK("http://x")' and row[4] == "'@label"
     assert row[7] == "'-1" and row[8] == "'+git" and row[0] == "pr-1"
+
+
+def test_init_commit_limit_above_the_config_gives_matching_commit_and_change_counts(
+    tmp_path, monkeypatch
+):
+    from repowise.cli.commands.init_cmd import init_command
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "repo"
+    root.mkdir()
+    env = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    for i in range(30):
+        (root / f"f{i % 5}.py").write_text(f"x = {i}\n")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), *env, "commit", "-qm", f"c{i}"], check=True)
+    (root / ".repowise").mkdir()
+    (root / ".repowise" / "config.yaml").write_text("commit_limit: 10\n")
+
+    result = CliRunner().invoke(
+        init_command,
+        [str(root), "--commit-limit", "30", "--no-editor-setup", "--no-prose", "-y"],
+    )
+    assert result.exit_code == 0, result.output
+
+    with sqlite3.connect(root / ".repowise" / "wiki.db") as db:
+        counts = [
+            db.execute(f"select count(*) from {table}").fetchone()[0]
+            for table in ("git_commits", "changes", "change_commits")
+        ]
+    assert counts == [30, 30, 30]
+
+
+def test_structure_lines_put_what_may_break_first():
+    from repowise.cli.commands.changes_cmd import structure_lines
+
+    item = {
+        "details": [
+            {"kind": "file", "status": "renamed", "path": "b.py", "from": "a.py"},
+            {"kind": "dependency", "change": "added", "name": "httpx", "ecosystem": "pypi",
+             "manifest": "pyproject.toml", "dev": False},
+            {"kind": "link", "from": "web/x.py", "to": "lib/y.py",
+             "from_component": "web", "to_component": "lib"},
+            {"kind": "api", "change": "signature", "symbol_id": "lib/y.py::f",
+             "reason": "added the required `b`"},
+            {"kind": "note", "fact": "api", "reason": "over the 200-file ceiling"},
+        ]
+    }
+    assert structure_lines(item) == [
+        "may break: lib/y.py::f signature changed (added the required `b`)",
+        "file renamed: b.py (from a.py)",
+        "dependency added: httpx [pypi, pyproject.toml]",
+        "new link web -> lib: web/x.py imports lib/y.py",
+        "api: over the 200-file ceiling",
+    ]
+
+
+def test_brief_prints_themes_shape_and_what_might_break():
+    from repowise.core.changes.brief_text import brief_lines
+
+    out = {
+        "window": {"kind": "7d", "since": "2026-03-03T00:00:00+00:00", "until": "2026-03-10T00:00:00+00:00",
+                   "changes": 3, "production_changes": 2, "components_touched": 2},
+        "depth": "plain",
+        "themes": [{"component": "api", "title": "HTTP API", "signals": {"lines": 1200, "changes": 2, "breaking": 1},
+                    "changes": [{"id": "pr-7", "title": "feat: ranges", "headline": "Downloads resume"}]}],
+        "might_break": [{"change_id": "pr-7", "symbol": "get", "path": "api/routes.py", "change": "removed"}],
+        "shape": {"files": {"added": 1, "removed": 0, "renamed": 0}, "files_added": [],
+                  "dependencies": [{"change": "added", "name": "httpx"}], "links": [], "links_total": 0},
+        "other_changes": 1,
+    }
+    lines = brief_lines(out)
+    assert lines[0] == "What changed in the 7 days to 2026-03-10: 3 change(s), 2 to production code, 2 component(s)."
+    assert "1. HTTP API: 1,200 production lines, 2 changes, 1 removed or changed public declarations" in lines
+    assert "     pr-7  Downloads resume" in lines  # plain reads the headline
+    assert "     pr-7  get in api/routes.py removed" in lines
+    assert "     Dependencies: added httpx" in lines
+    assert any(line.startswith("Shape: 1 new production file,") for line in lines)
+    out["depth"], out["might_break"] = "technical", []
+    lines = brief_lines(out)
+    assert "     pr-7  feat: ranges" in lines
+    assert "     Nothing measured removes or breaks a public declaration." in lines
+    assert not any("structure of" in line for line in lines)
+
+
+def test_brief_says_when_the_structure_is_not_read():
+    from repowise.core.changes.brief_text import brief_lines
+
+    out = {
+        "window": {"kind": "7d", "since": "2026-03-03T00:00:00+00:00", "until": "2026-03-10T00:00:00+00:00",
+                   "changes": 40, "production_changes": 38, "components_touched": 3},
+        "depth": "plain",
+        "themes": [],
+        "might_break": [],
+        "shape": {"files": {"added": 0, "removed": 0, "renamed": 0}, "files_added": [],
+                  "dependencies": [], "links": [], "links_total": 0},
+        "other_changes": 0,
+        "coverage": {"changes": 40, "structure_read": 0, "structure_pending": 34,
+                     "structure_failed": 2, "summaries": 0},
+    }
+    lines = brief_lines(out)
+    assert lines[-2:] == [
+        "The structure of 34 larger change(s) is not read yet, so these counts may grow.",
+        "The structure of 2 change(s) could not be read, so its facts are unknown.",
+    ]
+
+
+def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
+    from repowise.core.changes.brief_text import brief_lines, show_refs
+
+    out = {
+        "window": {"kind": "7d", "since": "2026-03-03T00:00:00+00:00", "until": "2026-03-10T00:00:00+00:00",
+                   "changes": 1, "production_changes": 1, "components_touched": 1},
+        "depth": "technical",
+        "themes": [{"component": "api", "title": None, "root": "src/api", "signals": {"lines": 3},
+                    "changes": [{"id": "pr-7", "ref": "#7", "title": "feat: ranges", "headline": None}]}],
+        "might_break": [{"change_id": "pr-7", "ref": "#7", "symbol": "get", "qualified": "Api.get",
+                         "path": "api/routes.py", "change": "signature", "certainty": "uncertain"}],
+        "shape": {"files": {"added": 0, "removed": 0, "renamed": 0}, "files_added": [],
+                  "dependencies": [], "links": [], "links_total": 0},
+        "other_changes": 0,
+    }
+    assert "     #7  Api.get in api/routes.py: possible change, not confirmed" in brief_lines(out)
+    # A rebuilt store is said apart from rewritten history, and a capped list says what is left.
+    rebuilt = {**out, "window": {**out["window"], "kind": "since", "history_reset": True, "history_rebuilt": True}}
+    assert any(line.startswith("The index was rebuilt") for line in brief_lines(rebuilt))
+    assert "     and 4 more" in brief_lines({**out, "might_break_total": 5})
+    # A removal the comparison could not confirm is possible too, with its reason.
+    moved = {**out["might_break"][0], "change": "removed", "reason": "moved to api/v2.py"}
+    assert (
+        "     #7  Api.get in api/routes.py: possible removal, not confirmed (moved to api/v2.py)"
+        in brief_lines({**out, "might_break": [moved]})
+    )
+
+    def href(kind, item):
+        return {"change": f"https://x/c/{item.get('ref')}", "component": "https://x/m/api", "file": None}[kind]
+
+    linked = brief_lines(out, href)
+    assert "1. [api](https://x/m/api): 3 production lines" in linked
+    assert "     [#7](https://x/c/#7)  feat: ranges" in linked
+    assert "     [#7](https://x/c/#7)  Api.get in api/routes.py: possible change, not confirmed" in linked
+    assert show_refs("a [pr-7]", {"pr-7": "#7"}, href) == "a [#7](https://x/c/#7)"
+    odd = {**out["might_break"][0], "path": "src/a].py"}
+    assert "[src/a\\].py](https://x/f%28a%29)" in brief_lines(
+        {**out, "might_break": [odd]}, lambda kind, item: "https://x/f(a)" if kind == "file" else None
+    )[-1]

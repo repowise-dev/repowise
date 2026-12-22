@@ -10,7 +10,20 @@ policy, lifecycle, provenance), `packages/core/src/repowise/core/sessions/`
 
 ## Source registry
 
-`policy.py` defines one `SourceSpec` per source: whether it has a deterministic
+`policy.py` resolves `decisions.mode` first. `_MODE_DEFAULTS` is the one table
+of the defaults each mode gives the finer switches (`agent_acceptance`,
+`capture_prompt`, `require_approval`, `sync`, `session_start`,
+`upkeep_prompt`, `stop_prompt`); a key stated in the config wins over its row, and
+`to_config_block` writes only keys that differ from the mode's row. Derived
+gates read the mode, not the stored keys: `captures` (mode `full` and
+`enabled`) gates every machine source, update mining and landing acceptance
+(which also waits while `agent_acceptance` is off or `require_approval` is on);
+`delivers` (mode not `off`) gates every hook line, the MCP decision surfaces
+and the generated agent-file block; `sends` (`sync` and `captures`) gates
+`push`. Read surfaces call `policy_store.layer_mode(path)`, which reads an
+unreadable config as `full`.
+
+It also defines one `SourceSpec` per source: whether it has a deterministic
 stage, whether it has a model stage, its authority (`machine` or `human`) and
 whether it ships on. One resolved policy backs the CLI, the REST API and the
 index pipeline, so `repowise decision config show` prints what the next `init`
@@ -27,17 +40,33 @@ or `update` will run.
 | `session_discovery` | no | yes | off |
 | `conventions` | yes | no | off |
 | `cli` | yes | no | always (not switchable) |
+| `agent` | yes | no | always (not switchable) |
 
 A source with no deterministic stage reports `skipped_no_provider` when no
 model is configured; a hybrid source falls back to its deterministic stage.
-`session_discovery` and `conventions` were added after the presets existed, so
-a stored preset that enumerates its sources does not silently gain them.
+A stored preset that enumerates its sources does not silently gain
+`session_discovery` or `conventions`.
 
 Source details:
 
-- **ADR** (`adr.py`): files in a fixed set of ADR directories, up to 60. Nygard
-  and MADR headings plus YAML frontmatter map to record fields. A status of
-  `accepted` or `approved` maps to `active`. Self-acceptance happens in
+- **ADR** (`adr.py`): files in a fixed set of ADR directories, the folder an
+  adr-tools `.adr-dir` file names, and numbered files one subfolder below
+  either; up to 60, highest number first within a folder. README, index,
+  overview and template pages are skipped. Nygard and MADR headings plus YAML
+  frontmatter map to record fields; headings are read past numbering,
+  decoration and bracketed translations, with a small map for Chinese section
+  names, and `Status:`/`Decision:` lines under the title count as sections.
+  An ADR with no Context or Decision section takes the prose under its title
+  as the decision when it is numbered or declares a status and that prose is
+  not a list of links. A status of `accepted` or `approved` maps to `active`.
+  `adr_files.py` scopes the record to the production code files its Decision
+  text names: backticked and linked paths (the doc-drift extractor and
+  resolver), and `rule_check`'s cited identifiers inside code spans that
+  resolve through the parsed symbols to exactly one production definition
+  (`Owner.member` by its class or module). Rejected options and negated
+  sentences are dropped first;
+  the scope is capped by `scope.bind_scope_files` and keeps the empty, binding
+  scope basis. Self-acceptance happens in
   `persistence/crud/decision_ingest.py`: only `adr` is a tracked-artifact
   source, and only when git tracks the evidence file.
 - **Inline markers** (`markers.py`): `WHY|DECISION|TRADEOFF|ADR|RATIONALE|REJECTED`
@@ -53,6 +82,17 @@ Source details:
 - **Conventions** (`conventions.py`): a wrapper of an I/O library that most
   files reach the library through while few import it directly. Go and Java
   are counted by package. Up to 10 per index.
+
+## Rationale comments without a record
+
+When no record answers, `get_why` serves comments from the source as evidence,
+never as a decision. A question naming no file reads the repository harvest
+(`rationale_harvest.py`), refreshed per git blob into
+`.repowise/rationale_harvest.json` on each index write. Marker mode takes up to
+three comments per file that carry a causal cue; plain mode, used while no
+decision is accepted, takes every production comment. A vendored or generated
+file (`core.code_origin`, read with the repo root) serves neither mode: its
+comments explain someone else's code.
 
 ## Evidence verification
 
@@ -171,16 +211,26 @@ decisions:
   currency: active
   source: session
   accepted_at: '2026-09-01T13:04:22+00:00'
+  base_token: a7b2f65a4d2b17f5
   accepted_by: Jane Doe
 ```
 
 - The file is ordered by id with a fixed field order, so a one-line change is
   a one-line diff.
+- Each exported entry also carries `base_token`, a 16-character SHA-256 prefix
+  over its accepted title, decision, stripped reason, sorted scope, stored
+  currency and kind. It excludes store-local acceptance ids, timestamps and
+  provenance, so equivalent content has the same token across clones. Keep
+  the token when editing an entry; the next export refreshes it.
 - `export` un-ignores this one file if a `.repowise/` rule in `.gitignore`
   hides it.
-- On `import` the file wins: new entries are created and accepted with the
-  file as accepter (signer kind `import`), changed entries are re-accepted, and
-  entries missing a reason or scope are skipped.
+- On `import`, new entries are created and accepted with the file as accepter
+  (signer kind `import`). An edited entry is re-accepted when its base token
+  matches the store; differing content with a mismatched token is skipped as
+  "changed in the store since this file was exported". Matching content stays
+  unchanged, and older entries without a token keep the previous behaviour.
+  `decision import --force` overrides only the token check; missing reasons
+  or scopes, alias clashes, folded duplicates and superseded wording still skip.
 - Records the file does not hold are left alone on `import`, since a missing
   line may be a bad merge.
 - An empty store never overwrites a non-empty committed file, and a file
@@ -189,26 +239,106 @@ decisions:
 
 ## Review state and lanes
 
-Candidates carry a review row (`open`, `accepted`, `merged`, `needs_split`,
-`dismissed`) with the raising lane, extractor version, bundling flag, whether
+Background records carry a review row (`open`, `accepted`, `merged`, `needs_split`,
+`dismissed`) with the source that raised it, extractor version, bundling flag, whether
 any scope is named, and a priority equal to the acceptance check's verdict at
 the last index. Re-extraction refreshes signals but never review state.
-The five dashboard lanes are a join onto the acceptance log, not a filter on
-status, so `GET /api/repos/{id}/decisions?lane=...` and `/decisions/lane-counts`
+The dashboard sections (In force, Recent, Background, History) are a join onto
+the acceptance log, not a filter on status, so `GET /api/repos/{id}/decisions?lane=...` and `/decisions/lane-counts`
 differ from `/decisions/counts`.
 
 `decision status` keeps no run log: it derives its figures from records,
 review rows, staging queues and `decision_extraction` cost rows, so spend is
 all-time and a queue a store predates is reported absent.
 
+## Background retention
+
+`persistence/decision_retention.apply_retention` is the last pass of
+`apply_decision_lifecycle`, so it runs after the decision upsert on `init` and
+on a full `update`, in a savepoint, with no model call. It acts only on
+`proposed` records from `pr`, `commit`, `git_archaeology`, `comment` and
+`session` that are not accepted, have an `open` review row, are not flagged
+`needs_split`, are not held for an agent, hold no evidence from any other
+source, and that no `superseded_by` link or graph edge points at.
+
+- Restatements: the write path's `RewordingIndex` (same lane, shared commit,
+  same decision text or title) runs over the store in keeper order, for
+  records the rule below would retire; such a record is never a keeper. A match
+  against another eligible record folds through `apply_dedupe`; a match
+  against a record in force, retired or reviewed dismisses the restatement,
+  since folding would change that record. A shared commit alone is not a
+  match: one PR body states several decisions.
+- Empty records: dismissed when the body holds nothing past the title
+  (`record_completeness` counts the decision field alone) and the decision is
+  blank, or one line holding no word, number or negation the title lacks,
+  after any conventional-commit prefix (`perf(scope): `).
+
+Dismissals are signed `repowise`, kind `rule`, with the reason on the review
+row, and are the tombstone re-extraction honours. A record this pass retired
+keeps no restatement out, so a fuller re-mine of the same claim is not
+dismissed for restating it.
+
+## Coming into force on merge
+
+`merge_accept.accept_landed_decisions` runs on `update`. For each record an
+agent recorded with evidence commits and no acceptance yet, it asks git
+whether those commits reached the default branch (`landing.py`: an ancestor
+of it, or a squash or rebased copy matched by subject and changed files) and
+were not reverted there since, then signs the
+acceptance as that agent with the landing commit as evidence. It grants
+nothing with `require_approval` on or outside mode `full`; the records wait.
+
 ## Hook delivery
 
-`augment_cmd/decision_inject.py`: session start scores records against the
-session's likely working set (dirty and staged files, branch changes, the
-previous session's edits, branch-name tokens) expanded one hop through imports
-and co-change partners, multiplies relevance by confidence and freshness,
-and injects under `_TOKEN_CAP = 400`, with candidates in a separate section
-under `_CANDIDATE_TOKEN_CAP = 120`. Edit-time notices go through
-`decision_node_links`, once per session per decision. Injected ids are recorded
-in the sessions sidecar so the next `update` can tell whether guidance was
-followed; that verdict does not change staleness.
+`augment_cmd/decision_inject.py`:
+
+- Edit time: a decision in force governs the files its scope names and every
+  file under a directory it names, read through `decision_node_links` (file
+  and directory links only; derived module links do not govern). Up to
+  `_MAX_EDIT_DECISIONS_PER_FILE = 3` per file, each once a session, and
+  `_MAX_EDIT_NOTICES = 6` a session.
+- Session start (off unless `decisions.session_start`): scores records against
+  the session's likely working set (dirty and staged files, branch changes,
+  the previous session's edits, branch-name tokens) expanded one hop through
+  imports and co-change partners, multiplies relevance by confidence and
+  freshness, and injects under `_TOKEN_CAP = 400`, with labelled background
+  records in a separate section under `_CANDIDATE_TOKEN_CAP = 103`.
+
+`augment_cmd/decision_capture.py` fires on a fresh `git commit` in the shell:
+the capture prompt (two or more decision signals in the message, once a
+session, never for a commit a record already cites) and, with
+`upkeep_prompt`, the decisions in force over the commit's files (at most
+three, each once a session).
+
+`cli/decision_stop_hook.py` answers the Stop event when `stop_prompt` is on
+(`repowise-augment --decision-stop`, routed before the augment package
+imports). Stop fires at every turn end, so it asks by work, as
+`hookSpecificOutput.additionalContext` rather than a block: never with
+`stop_hook_active`, only when the transcript shows `MIN_TOOL_CALLS` tool
+calls since the last mark (read on from the last stop's offset), each later
+ask needing `SPACING` times the previous gap, at most `MAX_ASKS` a session, and
+only when no `agent` or `cli` record was
+created since the last mark (the transcript's first timestamp before the first
+ask). A record moves the mark without asking. The mark lives in the shared
+hook-session state; a ledger row per ask number (surface `capture`, category
+`stop_prompt`) is the claim.
+
+Every delivered line is recorded in the sessions sidecar
+(`core/sessions/deliveries.py` counts them per decision for `decision list`
+and `show`); with `hooks.measure` on, `update` reads the transcripts locally
+to settle whether the agent acted on each. That verdict does not change
+staleness.
+
+## Generated agent files
+
+`generation/editor_files/fetcher.py` gives `CLAUDE.md` and `AGENTS.md` one
+pointer line to `get_why` when any decision is in force, plus up to five
+pinned decisions by title (pinned first in the query window). While no
+decision is in force, mode `full` writes one line asking the agent to offer
+the user a `repowise decision discover` pass once setup is finished; the next
+regeneration after the first decision comes into force drops it, and so does
+a declined offer (`repowise next --dismiss decisions`, stored in
+`action_states` under `decisions_seed` and read by
+`setup_facts.decisions_seed_declined`). Mode `off`
+drops the block; any mode but `full` drops the line that tells the agent how
+to record a decision, and the offer.

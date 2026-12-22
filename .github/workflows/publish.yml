@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: "npm"
@@ -53,7 +53,7 @@ jobs:
           cd /tmp/repowise-web && tar -czf /tmp/repowise-web.tar.gz .
 
       - name: Upload web artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repowise-web
           path: /tmp/repowise-web.tar.gz
@@ -66,12 +66,27 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+
+      # repowise depends on repowise-grammars on most platforms, so a release
+      # before that version is fully on PyPI would not install there: the six
+      # platform wheels and the any wheel.
+      - name: repowise-grammars is on PyPI
+        run: |
+          pin=$(grep -o 'repowise-grammars==[^;" ]*' pyproject.toml | head -1)
+          version=${pin#repowise-grammars==}
+          files=$(curl -fsS "https://pypi.org/pypi/repowise-grammars/$version/json" | jq -r '.urls[].filename' || true)
+          for tag in manylinux_.*_x86_64 manylinux_.*_aarch64 macosx_.*_x86_64 macosx_.*_arm64 win_amd64 win_arm64 any; do
+            if ! grep -Eq "^repowise_grammars-$version-py3-none-$tag\.whl$" <<<"$files"; then
+              echo "::error::repowise depends on $pin, and PyPI has no $tag wheel for it. Create the PyPI project and its trusted publisher (see .github/workflows/publish-grammars.yml), push the tag grammars-v$version, and re-run this release."
+              exit 1
+            fi
+          done
 
       - name: Install build tools
         run: pip install build
@@ -80,7 +95,7 @@ jobs:
         run: python -m build
 
       - name: Upload dist artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -93,13 +108,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v10.3.3
+        # A release build installs from scratch rather than restore a cache.
         with:
           version: "latest"
-          enable-cache: true
+          enable-cache: false
 
       - name: Install dependencies
         run: uv sync --all-packages
@@ -108,7 +124,7 @@ jobs:
         run: uv run python scripts/export_openapi.py --out openapi.json
 
       - name: Upload OpenAPI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: openapi
           path: openapi.json
@@ -120,26 +136,44 @@ jobs:
     name: Create GitHub Release
     needs: [build-web, build-python]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Download web artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: repowise-web
           path: ./artifacts/
 
       - name: Download Python dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dist
           path: ./dist/
 
+      - name: Generate SHA256SUMS
+        run: |
+          # Use the filenames users get from the release, without staging directories.
+          (cd artifacts && sha256sum repowise-web.tar.gz) > SHA256SUMS
+          (cd dist && sha256sum *.whl *.tar.gz) >> SHA256SUMS
+
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-checksums: SHA256SUMS
+          create-storage-record: false
+
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/repowise-web.tar.gz
-            dist/*
+            dist/*.whl
+            dist/*.tar.gz
+            SHA256SUMS
           generate_release_notes: true
 
   # ---------------------------------------------------------------------------
@@ -153,13 +187,13 @@ jobs:
 
     steps:
       - name: Download OpenAPI document
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: openapi
           path: ./openapi/
 
       - name: Attach to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: openapi/openapi.json
 
@@ -178,7 +212,7 @@ jobs:
 
     steps:
       - name: Download dist artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/

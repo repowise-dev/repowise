@@ -81,8 +81,12 @@ def _build_guided_tour(
         ov_meta = json.loads(overview_page.metadata_json or "{}")
     except (json.JSONDecodeError, TypeError):
         ov_meta = {}
-    tour = _dedupe_tour_steps(ov_meta.get("guided_tour") or []) if want_tour else []
-    if tour:
+    tour = _dedupe_tour_steps(ov_meta.get("guided_tour") or [])
+    # The count names the steps include=["tour"] serves, after the fold above,
+    # not the stored walk it was folded from.
+    if tour and "tour_step_count" in result.get("architecture", {}):
+        result["architecture"]["tour_step_count"] = len(tour)
+    if want_tour and tour:
         result["guided_tour"] = [
             _tour_step(n, s, sections) for n, s in enumerate(tour, start=1)
         ]
@@ -111,6 +115,10 @@ def _tour_step(n: int, s: dict[str, Any], sections: dict[str, str | None]) -> di
     from repowise.core.generation.models import compute_page_id
 
     page_id = compute_page_id(s.get("page_type", "file_page"), s.get("target_path", ""))
+    # A folder stop (where the tests live) has a page only when a module page
+    # was written for that folder; never hand out an id that opens nothing.
+    if s.get("page_type") == "module_page" and page_id not in sections:
+        page_id = None
     return {
         "order": n,
         "title": s.get("title"),

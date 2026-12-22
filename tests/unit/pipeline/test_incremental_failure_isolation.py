@@ -90,7 +90,7 @@ async def test_prune_spares_every_file_node_the_rebuilt_graph_still_holds(repo, 
 
     seen: dict = {}
 
-    async def spy(session, repo_id, repo_path, *, live_hint=None):
+    async def spy(session, repo_id, repo_path, *, live_hint=None, pruned=None, left_index=None):
         seen["hint"] = live_hint
         return 0, []
 
@@ -126,7 +126,10 @@ def test_the_range_scoped_set_is_exactly_these_steps():
     ``Commit capture`` is the one that reads range-scoped and is not: it bounds
     its walk by the newest ``committed_at`` already persisted, so the next run
     re-walks whatever it skipped. ``External systems refresh`` is the reverse,
-    since it only runs when a dependency manifest is in *this* diff.
+    since it only runs when a dependency manifest is in *this* diff, and so is
+    ``ADR file check``, which runs only when this diff adds, deletes or renames.
+    ``Dead-code failure record`` too: a lost record leaves the last success
+    shown, and only re-covering the range makes the next run redo the pass.
     """
     import repowise.core.pipeline.incremental.persist_index as mod
 
@@ -134,9 +137,11 @@ def test_the_range_scoped_set_is_exactly_these_steps():
         step.name for step in (*mod.INCREMENTAL_STEPS, *mod.CLEANUP_STEPS) if step.range_scoped
     }
     assert tagged == {
+        "ADR file check",
         "Tombstone marking",
         "Git persist",
         "Dead-code persist",
+        "Dead-code failure record",
         "Health persist",
         "Symbol persist",
         "Security persist",
@@ -172,7 +177,7 @@ async def test_vector_cleanup_open_failure_keeps_debt_for_retry(repo, monkeypatc
     )
 
     orphan = "file_page:removed.py"
-    (repo / ".repowise" / "lancedb").mkdir()
+    (repo / ".repowise" / "vectors").mkdir()
     record_cleanup_debt(repo, "vectors", {orphan})
     opened = 0
     deleted: list[str] = []
@@ -188,7 +193,7 @@ async def test_vector_cleanup_open_failure_keeps_debt_for_retry(repo, monkeypatc
             raise RuntimeError("lance unavailable")
         return _Store()
 
-    monkeypatch.setattr(vector_store_mod, "LanceDBVectorStore", _open)
+    monkeypatch.setattr(vector_store_mod, "NumpyVectorStore", _open)
 
     async def _persist_once() -> None:
         await persist_incremental_index(
@@ -215,7 +220,7 @@ async def test_unwritable_cleanup_debt_still_degrades_the_step(repo, monkeypatch
     import repowise.core.pipeline.cleanup_debt as cleanup_debt_mod
 
     cleanup_debt_mod.record_cleanup_debt(repo, "vectors", {"file_page:removed.py"})
-    (repo / ".repowise" / "lancedb").mkdir()
+    (repo / ".repowise" / "vectors").mkdir()
 
     def _open(*args, **kwargs):
         raise RuntimeError("lance unavailable")
@@ -223,7 +228,7 @@ async def test_unwritable_cleanup_debt_still_degrades_the_step(repo, monkeypatch
     def _ledger_fails(*args, **kwargs):
         raise OSError("ledger is read-only")
 
-    monkeypatch.setattr(vector_store_mod, "LanceDBVectorStore", _open)
+    monkeypatch.setattr(vector_store_mod, "NumpyVectorStore", _open)
     monkeypatch.setattr(cleanup_debt_mod, "record_cleanup_debt", _ledger_fails)
 
     degraded: list[str] = []

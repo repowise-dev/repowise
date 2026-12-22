@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -135,7 +136,7 @@ class _RefactorPlan:
             held_back,
             plans,
             files,
-            sym=text.short_symbol(lead.get("target_symbol")) or text.basename(path),
+            sym=text.subject(lead.get("target_symbol"), path, lead.get("line_start")),
             lead_type=lead_type,
             marker=marker,
             confidence=_one_of(field(row, "confidence") or "medium", LEVEL_RANK, "medium"),
@@ -177,8 +178,10 @@ def _refactor_fields(plan: _RefactorPlan) -> dict[str, Any]:
     )
     fix_steps = _refactor_fix_steps(plan, profiles, verify.command)
     n_steps, mechanical_n = text.plural(len(plan.steps), "step"), plan.mechanical_n
-    # The symbol the lead step edits; ``None`` for a file-level plan.
-    symbol = plan.sym if lead.get("target_symbol") else None
+    # The symbol the lead step edits, as stored; ``None`` for a file-level plan.
+    # ``plan.sym`` is how the copy says it, which for an unnamed function is
+    # its place, never a name a lookup could match.
+    symbol = text.short_symbol(lead.get("target_symbol"))
     return {
         "title": text.clip(_refactor_title(plan, lead_plan)),
         # The symbol's own span, as a finding's target gives it; where the
@@ -227,15 +230,29 @@ def _refactor_fields(plan: _RefactorPlan) -> dict[str, Any]:
 def _refactor_fix_steps(
     plan: _RefactorPlan, profiles: Mapping[Any, Mapping[str, Any]], item_command: str | None
 ) -> tuple[FixStep, ...]:
+    shared = _shared_names(plan.steps)
     return tuple(
         _refactor_step(
             i + 1,
             s,
             plan.plans.get(s.get("plan_id")),
             _step_command(profiles.get(s.get("validation_profile_id")), item_command),
+            shared_name=text.short_symbol(s.get("target_symbol")) in shared,
         )
         for i, s in enumerate(plan.steps)
     )
+
+
+def _shared_names(steps: list[Mapping[str, Any]]) -> set[str]:
+    """The symbol names the steps give to methods starting on different lines:
+    an item groups a file's steps, and one file may hold several methods of
+    one name (``apply`` in seven classes)."""
+    starts: dict[str, set[Any]] = defaultdict(set)
+    for s in steps:
+        name = text.short_symbol(s.get("target_symbol"))
+        if name and s.get("line_start"):
+            starts[name].add(s["line_start"])
+    return {name for name, lines in starts.items() if len(lines) > 1}
 
 
 def _refactor_title(plan: _RefactorPlan, lead_plan: Any) -> str:

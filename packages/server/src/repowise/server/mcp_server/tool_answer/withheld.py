@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.server.mcp_server._verify import NOT_A_DEFINITION
 from repowise.server.mcp_server.tool_answer.source import (
     _read_repo_text,
@@ -204,6 +205,27 @@ def _parse_continuation(continuation: str | None) -> tuple[str, int, int] | None
     return path, int(first), int(last)
 
 
+def withheld_range(body: dict, symbol_id: str | None) -> str | None:
+    """The ``path:first-last`` to read for *symbol_id*, withheld from *body*.
+
+    From the symbol's line to the end of the cut (a symbol that opened above
+    the cut reads from the cut). None when *body* has no parseable continuation
+    or the symbol lives in another file, so no range of the cut holds it.
+    """
+    span = _parse_continuation(body.get("continuation"))
+    if span is None:
+        return None
+    path, lo, hi = span
+    if symbol_id and "::" in symbol_id and symbol_id.split("::", 1)[0] != path:
+        return None
+    line = next(
+        (s.get("line") for s in body.get("withheld_symbols") or [] if s.get("symbol_id") == symbol_id),
+        None,
+    )
+    first = max(lo, line) if isinstance(line, int) and line <= hi else lo
+    return f"{path}:{first}-{hi}"
+
+
 def _withheld_entry(
     repo_root: Path | None,
     path: str,
@@ -221,7 +243,7 @@ def _withheld_entry(
         "name": name,
         "kind": kind,
         "line": line_no,
-        "symbol_id": f"{path}::{name}",
+        "symbol_id": make_symbol_id(path, name),
         "signature": (sig or f"{kind} {name}").strip(),
     }
     if cut:

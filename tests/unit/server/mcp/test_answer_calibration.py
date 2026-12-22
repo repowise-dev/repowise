@@ -972,7 +972,7 @@ def test_union_bodies_inlines_all_defs_under_budget(tmp_path):
 
 def test_union_bodies_overflow_lists_remainder_as_pointers(tmp_path):
     """Under a tiny budget, first def always renders; the rest go to
-    more_definitions with a do-NOT-Read get_symbol redirect."""
+    more_definitions, each hint the range to read."""
     from repowise.server.mcp_server.tool_answer.symbols import build_homonym_union_bodies
 
     a = _write(tmp_path, "a/x.py", "def _sev(op):\n    return op > 3\n")
@@ -1003,7 +1003,7 @@ def test_union_bodies_overflow_lists_remainder_as_pointers(tmp_path):
     assert len(bodies) == 1  # first always renders even over budget
     assert len(more) == 1
     assert more[0]["symbol_id"] == f"{b}::_sev"
-    assert "do NOT Read" in more[0]["hint"]
+    assert more[0]["hint"] == f"read {b}:1-2"
 
 
 # ---------------------------------------------------------------------------
@@ -1419,3 +1419,72 @@ class TestPageExcerptEnrichment:
         missing = await _attach_page_excerpts(hits, ctx)
         assert hits[0].get("excerpt", "").startswith("# Test Repo")
         assert missing == 0
+
+
+def test_an_answer_admitting_a_gap_is_held_at_medium() -> None:
+    from repowise.server.mcp_server.tool_answer.confidence import (
+        _admitted_gap,
+        _admitted_gap_gate,
+        _GradeState,
+    )
+
+    text = "Pages are rendered from `regenerate_paths`. The code that builds it is not included."
+    assert _admitted_gap(text) == "The code that builds it is not included."
+    state = _GradeState(
+        question="how are pages picked", question_ids=set(), answer_text=text, hits=[],
+        citations=[], symbol_bodies=[], served_named_body=False, dominant=True,
+        earn_high=False, uncovered=None, confidence="high",
+    )
+    _admitted_gap_gate(state)
+    assert state.confidence == "medium"
+    assert _admitted_gap("Every page is rendered from the changed paths.") is None
+
+
+def test_a_statement_about_the_code_is_not_an_admitted_gap() -> None:
+    from repowise.server.mcp_server.tool_answer.confidence import _admitted_gap
+
+    # "not included in the" is a hedge marker, so the preposition case uses "by".
+    assert _admitted_gap("The header is not included by the signer.") is None
+    assert _admitted_gap("The builder isn't shown, but the renderer is.") is not None
+
+
+def test_an_excerpt_that_stops_short_is_an_admitted_gap() -> None:
+    """The answer says the code it describes was cut from what it was shown."""
+    from repowise.server.mcp_server.tool_answer.confidence import _admitted_gap
+
+    for text in (
+        "The body of `SilenceErrors` is not fully visible in the provided excerpts.",
+        "The checks inside `ExecuteC` are truncated in the retrieved excerpts.",
+        "The exact body of `_weakness` is truncated in the excerpt.",
+    ):
+        assert _admitted_gap(text) == text
+    assert _admitted_gap("The checks are truncated in the excerpts for command.go.") is not None
+    # Code that truncates is behaviour, not a gap in the evidence.
+    for text in (
+        "Long summaries are truncated in the payload builder.",
+        "Long lines are truncated in the excerpt builder.",
+        "Values are truncated in the provided_options map.",
+    ):
+        assert _admitted_gap(text) is None
+
+
+async def test_the_payload_quotes_the_admitted_gap() -> None:
+    from repowise.server.mcp_server.tool_answer.confidence import _Grade
+    from repowise.server.mcp_server.tool_answer.payload import _graded_payload
+
+    gap = "The code that builds regenerate_paths is not included."
+    grade = _Grade(
+        confidence="medium", hedged=False, ratio=1.5, top_score=3.0, second_score=2.0,
+        high_reason=None, ungrounded_values=[], uncovered=[], frame_unsupported=[],
+        exclusivity_over_truncated=False, withheld_implicated=[], lookup_body_truncated=False,
+        named_body_cut=None, admitted_gap=gap,
+    )
+    payload = await _graded_payload(
+        question="how are pages picked", answer_text=f"Pages render. {gap}",
+        citations=["src/render.py"], grade=grade, retrieval_quality="dominant", hits=[],
+        fallback_targets=["src/select.py"], symbol_bodies=[], quotes=[], ctx=None,
+        repository=None, exclude_spec=None,
+    )
+    assert payload["confidence"] == "medium"
+    assert gap in payload["note"]
+    assert "src/select.py" in payload["note"]

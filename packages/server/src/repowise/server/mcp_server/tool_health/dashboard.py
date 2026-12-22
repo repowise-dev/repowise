@@ -10,7 +10,7 @@ from repowise.core.analysis.health.defect_accuracy import compute_defect_accurac
 from repowise.core.analysis.health.grading import TARGET_SCORE
 from repowise.core.analysis.health.grading import distribution as health_distribution
 from repowise.server.mcp_server.tool_health.loading import HealthData, history_of
-from repowise.server.mcp_server.tool_health.paging import Pager
+from repowise.server.mcp_server.tool_health.paging import Pager, health_call
 from repowise.server.mcp_server.tool_health.request import FIX_FIRST_CAP, HealthRequest
 from repowise.server.mcp_server.tool_health.serialize import _serialize_finding, _serialize_metric
 from repowise.server.mcp_server.tool_health.summary import _compute_kpis, _gap_analysis
@@ -76,6 +76,9 @@ def _dashboard_blocks(data: HealthData, req: HealthRequest, pager: Pager) -> dic
         # Files in a language health has no dialect for: no score, so in no
         # figure here. Only said when there are some.
         **({"unanalysed_file_count": len(pop.unanalysed_paths)} if pop.unanalysed_paths else {}),
+        # Stored import cycles; ``static_only`` ones are Python ``import b``
+        # loops unlikely to fail at import. Only said when there are some.
+        **({"import_cycles": data.import_cycles} if data.import_cycles else {}),
         # KPIs keep test files unless ``scope`` narrows them. Tests score better
         # than production code, so narrowing lowers the number with no new defect
         # found: a caller should ask for it knowingly.
@@ -123,11 +126,20 @@ def _dashboard_blocks(data: HealthData, req: HealthRequest, pager: Pager) -> dic
     }
 
 
+#: Why the items read out of ``gain`` order: the queue's sort key (``queue/order.py``).
+FIX_FIRST_ORDER = "value band (size, reach) > tier > worth x confidence / effort; not gain"
+
+
 def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict[str, Any]:
     """Core's queue in the compact projection, its counts, and the call for one full item.
 
+    ``items`` pages the due queue (``model.FixPart``); ``include=["backlog"]``
+    pages the backlog instead, labelled ``list``. The backlog is never mixed
+    into the queue: a queue page the queue does not fill names it by
+    ``backlog_call``, so a repository with nothing due answers with an empty
+    queue and that call, not later work.
     ``lead`` is the queue's first item, whatever page ``items`` is;
-    ``items_total`` is the eligible queue the items were cut from, starting at
+    ``items_total`` is the list the items were cut from, starting at
     ``cursor``. Only the lead carries ``next_call``: it is the bulk of a compact
     item, every item's is one ``fix_id`` call away, and without it a named page
     of 25 fits the default budget. A due lead carries its ``first_step`` and
@@ -148,17 +160,27 @@ def _fix_first_block(data: HealthData, req: HealthRequest, pager: Pager) -> dict
     # ``_meta.health_analysis`` the analysed commit and time; the model
     # version is for reading a stored queue back, not for the agent.
     del block["totals"]["excluded"], block["basis"], block["model_version"]
-    block["counts"] = full.counts(shown=len(page.items)).as_dict()
-    block["items_total"] = full.totals.eligible
+    counts = full.counts(shown=len(page.items))
+    block["counts"] = counts.as_dict()
+    part = req.fix_first_part
+    block["items_total"] = counts.due if part == "queue" else counts.eligible - counts.due
+    if part == "backlog":
+        block["list"] = part
+    elif counts.eligible > counts.due and len(page.items) < req.fix_first_cap:
+        # Named where the backlog used to start: on a page the queue leaves
+        # room on, so a default response never grows past its old size.
+        block["backlog_call"] = health_call(repo=req.repo, only=["fix_first"], include=["backlog"])
     block["cursor"] = req.fix_first_cursor
     if full.lead is not None:
         block["detail_call"] = f"get_health(fix_id={full.lead.id!r})"
+    # Items whose ``gain`` does not follow their order read as misranked.
+    block["order"] = FIX_FIRST_ORDER
     if req.pages_fix_first:
         pager.note_page(
             "fix_first",
             start=req.fix_first_cursor,
             shown=len(page.items),
-            total=full.totals.eligible,
+            total=block["items_total"],
             limit=req.fix_first_cap,
         )
     return block
@@ -220,7 +242,7 @@ def _defer_to_secondary_rankings(
     result["secondary_rankings"] = {
         block: {
             "total": total,
-            "call": f"get_health(repo={repo!r}, only=['{block}'], limit=50)",
+            "call": health_call(repo=repo, only=[block], limit=50),
         }
         for block, total in totals.items()
     }

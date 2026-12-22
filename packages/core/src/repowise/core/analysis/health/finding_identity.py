@@ -82,12 +82,22 @@ _DERIVED_DETAIL_KEYS = frozenset(
         "terminal_share",
         "deprecated",
         "gated_off",
+        "test_code",
         "loop_line",
         "deepest_block",
         "extract_method_refused",
     }
 )
 """Keys version 1 left out of its hash; only :func:`legacy_finding_public_id` reads it."""
+
+_V1_ABSENT_SHAPE_KEYS: dict[str, frozenset[str]] = {
+    "complex_method": frozenset({"max_nesting"}),
+    "large_method": frozenset({"max_nesting", "cognitive"}),
+    "brain_method": frozenset({"cognitive"}),
+    "repeated_nesting": frozenset({"cognitive"}),
+}
+"""Shape keys ``biomarkers.base.shape_details`` (or ``repeated_nesting``) stores
+on a marker whose rows version 1 never carried; left out so a re-detection keeps its version 1 id."""
 
 
 def _digest(kernel: dict[str, Any]) -> str:
@@ -142,10 +152,11 @@ def legacy_finding_public_id(row: Any) -> str:
     Only the triage carry-over reads it, to match a row triaged under version 1
     to its re-detection. Removable once stores written before version 2 are gone.
     """
+    absent = _V1_ABSENT_SHAPE_KEYS.get(field(row, "biomarker_type", "") or "", frozenset())
     details = {
         key: value
         for key, value in detail_map(row).items()
-        if key not in _DERIVED_DETAIL_KEYS and key not in _STAMP_KEYS
+        if key not in _DERIVED_DETAIL_KEYS and key not in _STAMP_KEYS and key not in absent
     }
     return _digest(
         {

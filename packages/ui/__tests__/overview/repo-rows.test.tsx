@@ -38,7 +38,7 @@ describe("RepoRows", () => {
     render(<RepoRows repos={[row()]} />);
 
     expect(screen.queryByText("Index behind HEAD")).toBeNull();
-    expect(screen.queryByText("Not indexed yet")).toBeNull();
+    expect(screen.queryByText("Ready to index")).toBeNull();
   });
 
   it("marks a repo whose index is behind the checkout", () => {
@@ -60,10 +60,10 @@ describe("RepoRows", () => {
     render(<RepoRows repos={[row({ health: null })]} />);
 
     expect(screen.queryByText("0.0")).toBeNull();
-    expect(screen.getByText("—")).toBeTruthy();
+    expect(screen.getByTitle(/No health snapshot yet/).textContent).toBe("—");
   });
 
-  it("reads the score on the three bands of a health mark", () => {
+  it("reads the score on the five canonical bands", () => {
     render(
       <RepoRows
         repos={[
@@ -74,18 +74,19 @@ describe("RepoRows", () => {
       />,
     );
 
-    expect(screen.getByText("Healthy")).toBeTruthy();
-    expect(screen.getByText("Warning")).toBeTruthy();
-    expect(screen.getByText("Alert")).toBeTruthy();
+    expect(screen.getByText("Excellent")).toBeTruthy();
+    expect(screen.getByText("Good")).toBeTruthy();
+    expect(screen.getByText("At risk")).toBeTruthy();
   });
 
-  // The bug this guards: a 7.4 repo read green "Good" here and amber
-  // "Warning" on the system map.
-  it("reads a mid-seven score as Warning, as the system map does", () => {
-    render(<RepoRows repos={[row({ health: 7.4 })]} />);
+  // One scale everywhere: a 7.7 repo reads Good in green here, as on its own
+  // Overview, the system map and every file pill.
+  it("reads 7.7 as Good, as every other health surface does", () => {
+    render(<RepoRows repos={[row({ health: 7.7 })]} />);
 
-    expect(screen.getByText("Warning")).toBeTruthy();
-    expect(screen.queryByText("Good")).toBeNull();
+    const word = screen.getByText("Good");
+    expect(word.getAttribute("style")).toContain("var(--color-success)");
+    expect(screen.queryByText("Warning")).toBeNull();
   });
 
   it("does not quote figures for a repo that was never indexed", () => {
@@ -93,9 +94,129 @@ describe("RepoRows", () => {
       <RepoRows repos={[row({ status: "needs_index", health: null, fileCount: 0 })]} />,
     );
 
-    expect(screen.getByText("Not indexed yet")).toBeTruthy();
-    expect(screen.getByText(/Run an index to see/)).toBeTruthy();
+    expect(screen.getByText("Ready to index")).toBeTruthy();
+    expect(screen.getByText(/Index it to see/)).toBeTruthy();
     expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
+  it("renders a row with nowhere to go as text, not a link back to this page", () => {
+    const { container } = render(
+      <RepoRows
+        repos={[row({ status: "needs_index", href: null, health: null })]}
+        actionsFor={() => <button type="button">Index now</button>}
+      />,
+    );
+
+    expect(container.querySelector("a")).toBeNull();
+    expect(screen.getByText("repowise")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Index now" })).toBeTruthy();
+  });
+
+  it("tells a missing directory to restore or remove it, never to index it", () => {
+    render(<RepoRows repos={[row({ status: "missing_dir", href: null, health: null })]} />);
+
+    expect(screen.getByText("Directory unavailable")).toBeTruthy();
+    expect(screen.getByText(/Restore the checkout there, or remove the repository/)).toBeTruthy();
+    expect(screen.queryByText(/Index it/)).toBeNull();
+  });
+
+  it("says a first index is running instead of quoting zeros", () => {
+    render(
+      <RepoRows
+        repos={[row({ fileCount: 0, health: null, activity: { kind: "indexing" } })]}
+      />,
+    );
+
+    expect(screen.getByText("Indexing")).toBeTruthy();
+    expect(screen.getByText(/First index running/)).toBeTruthy();
+    expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
+  it("keeps a failed index's reason beside the figures it still has", () => {
+    render(
+      <RepoRows
+        repos={[row({ activity: { kind: "failed", reason: "disk full" }, indexBehind: true })]}
+      />,
+    );
+
+    expect(screen.getByText("Index failed")).toBeTruthy();
+    expect(screen.getByText("The last index failed: disk full")).toBeTruthy();
+    expect(screen.getByText(/3,600 files/)).toBeTruthy();
+    // One marker per row: the failure outranks the stale index.
+    expect(screen.queryByText("Index behind HEAD")).toBeNull();
+  });
+
+  it("quotes no zeros for a first index that failed", () => {
+    render(
+      <RepoRows
+        repos={[row({ fileCount: 0, health: null, activity: { kind: "failed", reason: null } })]}
+      />,
+    );
+
+    expect(screen.getByText("The last index failed.")).toBeTruthy();
+    expect(screen.queryByText(/0 files/)).toBeNull();
+  });
+
+  it("names the commit an index was built from under its sync time", () => {
+    render(
+      <RepoRows repos={[row({ updatedAt: "2026-12-01T00:00:00Z", indexedCommit: "abc1234" })]} />,
+    );
+
+    expect(screen.getByText("abc1234")).toBeTruthy();
+  });
+
+  it("aligns comparable figures in labelled columns", () => {
+    const { container } = render(
+      <RepoRows repos={[row(), row({ id: "r2", name: "api", hotspotCount: 12 })]} />,
+    );
+
+    // One label row for the eye, and each cell named for a screen reader.
+    const header = container.querySelector("[aria-hidden]")!;
+    expect(header.textContent).toContain("Hotspot files");
+    expect(header.textContent).toContain("Docs fresh");
+    expect(screen.getAllByText("Hotspot files:", { exact: false })).toHaveLength(2);
+    expect(screen.getByText("364")).toBeTruthy();
+    expect(screen.getByText("12")).toBeTruthy();
+  });
+
+  it("shows the checkout path only where it says more than the name", () => {
+    render(
+      <RepoRows
+        repos={[
+          row({ id: "a", name: "backend", localPath: "backend" }),
+          row({ id: "b", name: "repowise", localPath: "." }),
+          row({ id: "c", name: "api", localPath: "services/api" }),
+        ]}
+      />,
+    );
+    expect(screen.queryByText("backend", { selector: "p" })).toBeNull();
+    expect(screen.queryByText(".")).toBeNull();
+    expect(screen.getByText("services/api")).toBeTruthy();
+    expect(screen.getByText("backend").getAttribute("title")).toBe("backend");
+  });
+
+  it("keeps the action column on a row with no action, so its figures stay aligned", () => {
+    const { container } = render(
+      <RepoRows
+        repos={[row({ id: "a" }), row({ id: "b", name: "quiet" })]}
+        actionsFor={(r) => (r.id === "a" ? <button type="button">Sync</button> : null)}
+      />,
+    );
+    const columns = container.querySelectorAll("li > div > div:last-child");
+    expect(columns).toHaveLength(2);
+    expect(columns[1]!.className).toContain("@4xl:flex");
+  });
+
+  it("takes its words from the host", () => {
+    render(
+      <RepoRows
+        repos={[row({ indexBehind: true })]}
+        copy={{ markBehind: "索引落后于 HEAD", files: (n) => `${n} 个文件` }}
+      />,
+    );
+
+    expect(screen.getByText("索引落后于 HEAD")).toBeTruthy();
+    expect(screen.getByText(/3,600 个文件/)).toBeTruthy();
   });
 
   it("renders row actions outside the row link", () => {

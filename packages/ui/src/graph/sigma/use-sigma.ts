@@ -20,6 +20,8 @@ import { useGraphCommunityFamilies } from "../community-colors";
 import { CORE_NODE_ID, UNCLUSTERED_COMMUNITY_ID } from "./constellation-adapter";
 import { getOverviewMeta, type OverviewMeta } from "./files-overview";
 import { attachOverviewLayers, type OverviewFocus } from "./overview-layers";
+import { useSigmaFocusEffects } from "./use-sigma-focus-effects";
+import { reindexingHints } from "./batch-hints";
 
 // ---- Color helpers (kept minimal — avoid regex in hot paths) ----
 
@@ -812,43 +814,22 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
     }
   });
 
-  // Sync interaction state refs (no color work here — that's in the graph effect)
-  useEffect(() => {
-    selectedRef.current = options.selectedNodeId;
-    highlightedPathRef.current = options.highlightedPath;
-    highlightedEdgesRef.current = options.highlightedEdges;
-    searchDimmedRef.current = options.searchDimmedNodes;
-    communityDimmedRef.current = options.communityDimmedNodes;
-    expandDimmedRef.current = options.expandDimmedNodes ?? null;
-    hiddenNodesRef.current = options.hiddenNodes;
-    applyFocusRef.current(false);
-    sigmaRef.current?.refresh();
-  }, [
-    options.selectedNodeId,
-    options.highlightedPath,
-    options.highlightedEdges,
-    options.searchDimmedNodes,
-    options.communityDimmedNodes,
-    options.expandDimmedNodes,
-    options.hiddenNodes,
-  ]);
-
-  // Pre-hide edges by type on the graphology graph (batch: 1 event instead of N)
-  useEffect(() => {
-    const graph = options.graph;
-    if (!graph || graph.size === 0) return;
-    const visibleTypes = options.visibleEdgeTypes;
-    graph.updateEachEdgeAttributes(
-      (_edge, attrs) => {
-        const shouldHide = visibleTypes ? !visibleTypes.has(attrs.edgeKind) : false;
-        if (attrs.hidden === shouldHide) return attrs;
-        return { ...attrs, hidden: shouldHide };
-      },
-      { attributes: ["hidden"] },
-    );
-    // The focused file's revealed edges follow the same toggles.
-    applyFocusRef.current(false);
-  }, [options.visibleEdgeTypes, options.graph]);
+  // First slice of #6565: the focus/highlight effects live in
+  // use-sigma-focus-effects.ts. Called here — the exact position those two
+  // effects occupied — so effect order and dependency arrays are unchanged.
+  // The refs are shared with the Sigma reducers below, which is why they are
+  // passed in rather than created inside the hook.
+  useSigmaFocusEffects(options, {
+    sigmaRef,
+    selectedRef,
+    highlightedPathRef,
+    highlightedEdgesRef,
+    searchDimmedRef,
+    communityDimmedRef,
+    expandDimmedRef,
+    hiddenNodesRef,
+    applyFocusRef,
+  });
 
   // Pre-apply node colors on the graphology graph (batch: 1 event instead of N)
   useEffect(() => {
@@ -856,7 +837,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
     if (!graph || graph.order === 0) return;
     const cm = options.colorMode;
     const coreColor = resolveToken("--color-bg-inset", "#141415");
-    const unclusteredColor = resolveToken("--color-text-tertiary", "#7c7c82");
+    const unclusteredColor = resolveToken("--color-text-tertiary", "#87878d");
     graph.updateEachNodeAttributes(
       (_node, attrs) => {
         let color: string;
@@ -917,7 +898,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
         if (attrs.color === color) return attrs;
         return { ...attrs, color };
       },
-      { attributes: ["color", "haloColor", "labelInk"] },
+      reindexingHints("color", "haloColor", "labelInk"),
     );
   }, [options.colorMode, options.graph, viz, communityFamilies]);
 
@@ -951,7 +932,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
         if (attrs.color === color) return attrs;
         return { ...attrs, color };
       },
-      { attributes: ["color"] },
+      reindexingHints("color"),
     );
   }, [options.graph, viz, communityFamilies, options.graphTheme]);
 
@@ -1065,7 +1046,13 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
               data.highlighted = true;
               data.size = (data.size || 6) * (node === focus.node ? 1.7 : 1.2);
               data.zIndex = 2;
-            } else if (bucketRef.current === "far" && (!data.forceLabel || narrowRef.current)) {
+            } else if (
+              bucketRef.current === "far" &&
+              // A narrow canvas names communities, not files. A map with no
+              // cluster has no community name to show, so its ranked files
+              // keep theirs (a three-file repo read as three bare dots).
+              (!data.forceLabel || (narrowRef.current && overviewRef.current!.clusters.length > 0))
+            ) {
               // Far out, only the ranked files are named.
               data.label = "";
             }

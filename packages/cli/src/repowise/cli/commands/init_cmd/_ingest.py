@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from repowise.cli.helpers import console, load_state, run_async
+from repowise.cli.providers import flush_cost_tracker, run_cost_tracker
 from repowise.cli.ui import progress_steps
+from repowise.core.pipeline.incremental.prune import PRUNE_RECOVERY, PRUNE_REFUSED_AT
 
 from ._options import InitRun
 from .persistence import build_resume_controller
@@ -49,6 +51,30 @@ def _index_vector_store(run: InitRun) -> Any:
 #: What the long-step line tells a user to run after Ctrl-C.
 RESUME_COMMAND = "repowise init --resume"
 
+#: Printed on the first Ctrl-C, which stops the run at the next step rather than at once.
+STOPPING_NOTICE = "Stopping after the current step. Press Ctrl-C again to quit now."
+
+
+class _StopAtStepStart:
+    """Progress wrapper that ends the run at the next step after a first Ctrl-C.
+
+    Every step starts with ``on_phase_start``. A checkpoint step still runs: it
+    saves what the steps before it finished, which is what ``--resume`` reads.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def on_phase_start(self, phase: str, total: int | None) -> None:
+        if not phase.startswith("checkpoint."):
+            from repowise.core.cancellation import check_cancelled
+
+            check_cancelled()
+        self._inner.on_phase_start(phase, total)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
 
 async def _index_with_resume(
     run: InitRun,
@@ -69,7 +95,14 @@ async def _index_with_resume(
     opts = run.opts
     controller = None
     engine = None
-    if not opts.dry_run:
+    repair_prune = PRUNE_REFUSED_AT in load_state(run.repo_path)
+    if repair_prune and opts.resume:
+        from repowise.cli.errors import reasoned_error
+
+        raise reasoned_error(PRUNE_RECOVERY, reason="prune_held")
+    # The checkpoint only upserts GitMetadata; final full persistence has the
+    # authoritative traversal and Git paths needed to reconcile a held prune.
+    if not opts.dry_run and not repair_prune:
         controller, engine = await build_resume_controller(run.repo_path, resume=opts.resume)
     try:
         return await run_pipeline(
@@ -82,6 +115,7 @@ async def _index_with_resume(
             include_submodules=opts.include_submodules,
             generate_docs=False,
             llm_client=llm_client,
+            cost_tracker=run.cost_tracker,
             vector_store=vector_store,
             concurrency=opts.concurrency,
             test_run=opts.test_run,
@@ -116,6 +150,9 @@ def index_repository(run: InitRun) -> None:
     run.total_phases = 3 if opts.run_mode == "fast" else 4
     # None on a dry run: analysis would call it before generation's dry-run exit.
     llm_client = decision_llm_client(run)
+    run.cost_tracker = run_cost_tracker(
+        run.repo_path, llm_client, no_cost_tracking=opts.no_cost_tracking
+    )
 
     from repowise.core.pipeline import PhaseTimingRecorder, run_pipeline
     from repowise.core.pipeline.modes import OrchestratorMode
@@ -124,15 +161,20 @@ def index_repository(run: InitRun) -> None:
         OrchestratorMode.FAST if opts.run_mode == "fast" else OrchestratorMode.STANDARD
     )
     index_vector_store = _index_vector_store(run)
+    if not opts.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(run.repo_path)
 
     # Cost column only when a model can be called.
     with progress_steps(
         console,
         cost=llm_client is not None,
-        resume_command=RESUME_COMMAND,
+        resume_command=None if PRUNE_REFUSED_AT in load_state(run.repo_path) else RESUME_COMMAND,
         total_phases=run.total_phases,
     ) as steps:
-        callback = PhaseTimingRecorder(steps)
+        callback = _StopAtStepStart(PhaseTimingRecorder(steps))
         # Whole-run total: phases nest and overlap, so their sum can exceed it.
         callback.table.start("run")
 
@@ -145,7 +187,9 @@ def index_repository(run: InitRun) -> None:
         from repowise.core.cancellation import PipelineCancelled, cancellation_scope
 
         try:
-            with cancellation_scope():
+            with cancellation_scope(
+                on_first_interrupt=lambda: callback.on_message("notice", STOPPING_NOTICE)
+            ):
                 result = run_async(
                     _index_with_resume(
                         run,
@@ -162,6 +206,10 @@ def index_repository(run: InitRun) -> None:
 
             exit_interrupted()
 
+    # Persist the mining spend now: generation may never run (fast mode, a
+    # declined cost gate), and it flushes only what it adds after this.
+    if run.cost_tracker is not None:
+        flush_cost_tracker(run.cost_tracker)
     run.result = result
     run.recorder = callback
     run.run_warnings = list(steps.warnings)

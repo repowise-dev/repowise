@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.public_api import (
     _Resolver,
@@ -21,7 +22,7 @@ from repowise.core.analysis.public_api import (
 )
 from repowise.core.generation.context_assembler import ContextAssembler, FilePageContext
 from repowise.core.generation.page_generator import PageGenerator
-from repowise.core.generation.page_generator.levels import _rollup_child_pages
+from repowise.core.generation.page_generator.levels import _children_of, _heads
 from repowise.core.generation.selection.selector import _build_module_groups
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.package_roots import package_roots_from_paths
@@ -200,12 +201,13 @@ def test_rollup_links_to_leaves_below_it_with_no_chapter_between():
     g = lambda key, rollup=False: SimpleNamespace(key=key, display=key, is_rollup=rollup)  # noqa: E731
     pkg, sub = g("pkgs/a", True), g("pkgs/a/src/x/deep", True)
     groups = [pkg, g("pkgs/a/src/io"), g("pkgs/a/src/model"), sub, g("pkgs/a/src/x/deep/y")]
-    assert [c["path"] for c in _rollup_child_pages(pkg, groups)] == [
+    heads = _heads(groups)
+    assert [c.key for c in _children_of(pkg.key, groups, heads)] == [
         "pkgs/a/src/io",
         "pkgs/a/src/model",
         "pkgs/a/src/x/deep",
     ]
-    assert [c["path"] for c in _rollup_child_pages(sub, groups)] == ["pkgs/a/src/x/deep/y"]
+    assert [c.key for c in _children_of(sub.key, groups, heads)] == ["pkgs/a/src/x/deep/y"]
 
 
 def test_python_dunder_all_decides_what_is_published(tmp_path):
@@ -435,15 +437,238 @@ def test_python_lazy_getattr_uses_the_last_map_assignment(tmp_path):
     ]
 
 
-def test_barrels_that_re_export_each_other_publish_everything_from_every_root(tmp_path):
-    parsed = _index(
-        tmp_path,
+@pytest.mark.parametrize(
+    "files",
+    [
         {
             "one/index.ts": "export * from '../two';\nexport class One {}\n",
             "two/index.ts": "export * from '../one';\nexport class Two {}\n",
         },
-    )
-    resolver = _Resolver(parsed)
-    for root in ("one/index.ts", "two/index.ts"):
+        {
+            "one/__init__.py": "from two import *\nclass One:\n    pass\n",
+            "two/__init__.py": "from one import *\nclass Two:\n    pass\n",
+        },
+    ],
+    ids=["TypeScript", "Python"],
+)
+def test_barrels_that_re_export_each_other_publish_everything_from_every_root(tmp_path, files):
+    resolver = _Resolver(_index(tmp_path, files))
+    for root in files:
         # The cycle cut short while walking the first root must not stick to the second.
         assert sorted(name for name, _, _ in resolver.exported(root)) == ["One", "Two"]
+
+
+def test_a_shared_resolver_gives_every_page_what_a_fresh_one_does(tmp_path):
+    """Module pages share one resolver; each page's API must not depend on that."""
+    parsed = _index(
+        tmp_path,
+        {
+            **_SDK,
+            "one/index.ts": "export * from '../two';\nexport class One {}\n",
+            "two/index.ts": "export * from '../one';\nexport class Two {}\n",
+        },
+    )
+    roots = package_roots_from_paths(set(parsed))
+    shared = _Resolver(parsed)
+    for prefix in ("two/", "packages/py/", "one/", "packages/sdk/", ""):
+        material = [p for p in parsed if p.startswith(prefix)]
+        assert compute_public_api(material, parsed, roots, resolver=shared) == compute_public_api(
+            material, parsed, roots
+        ), prefix
+
+
+def _exported(resolver: _Resolver, path: str) -> list[tuple[str, str]]:
+    return [
+        (name, f"{file}::{sym.name}" if sym else file) for name, sym, file in resolver.exported(path)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("star", "declare"),
+    [
+        ("export * from './{}';\n", "export function {}() {{}}\n"),
+        ("Object.assign(module.exports, require('./{}'));\n", "exports.{0} = function {0}() {{}};\n"),
+    ],
+    ids=["export star", "require"],
+)
+def test_files_that_all_re_export_each_other_are_listed_once(tmp_path, star, declare):
+    files = {
+        f"f{i}.js": "".join(star.format(f"f{j}") for j in range(10)) + declare.format(f"run{i}")
+        for i in range(10)
+    }
+    resolver = _Resolver(_index(tmp_path, files))
+    assert _exported(resolver, "f0.js") == [(f"run{i}", f"f{i}.js::run{i}") for i in range(10)]
+
+
+def test_a_long_line_of_files_that_re_export_their_neighbours_is_followed_to_its_end(tmp_path):
+    files = {
+        f"f{i}.ts": "".join(f"export * from './f{j}';\n" for j in (i + 1, i - 1) if 0 <= j < 1200)
+        + f"export const v{i} = 1;\n"
+        for i in range(1200)
+    }
+    files["f0.ts"] += "export { v1199 as last } from './f1';\n"
+    resolver = _Resolver(_index(tmp_path, files))
+    assert _exported(resolver, "f0.ts") == [
+        *((f"v{i}", f"f{i}.ts::v{i}") for i in range(1200)),
+        ("last", "f1199.ts::v1199"),
+    ]
+
+
+def test_a_type_only_re_export_is_published(tmp_path):
+    files = {
+        "index.ts": "export type { Shape } from './shape';\nexport type * from './kinds';\n",
+        "shape.ts": "export interface Shape {}\n",
+        "kinds.ts": "export type Kind = 'a';\n",
+    }
+    assert _exported(_Resolver(_index(tmp_path, files)), "index.ts") == [
+        ("Shape", "shape.ts::Shape"),
+        ("Kind", "kinds.ts::Kind"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "root", "expected"),
+    [
+        pytest.param(
+            {
+                "a.ts": "export * from './b';\nexport { y as x } from './c';\n",
+                "b.ts": "export const x = 1;\n",
+                "c.ts": "export const y = 1;\nexport { x as z } from './a';\n",
+            },
+            "c.ts",
+            [("y", "c.ts::y"), ("z", "c.ts::y")],
+            id="a re-export by name takes the source's own export before its stars",
+        ),
+        pytest.param(
+            {
+                "entry.js": "export { x as chosen } from './r.js';\n",
+                "r.js": (
+                    "export * from './b.js';\nexport { y } from './c.js';\n"
+                    "export { x } from './d.js';\n"
+                ),
+                "b.js": "export { y as x } from './r.js';\n",
+                "c.js": "export const y = 1;\n",
+                "d.js": "export const x = 2;\n",
+            },
+            "entry.js",
+            [("chosen", "d.js::x")],
+            id="a file outside the cycle takes the name the cycle file exports itself",
+        ),
+        pytest.param(
+            {"f.ts": "export const y = 1;\nexport * from './f';\nexport { y as z } from './f';\n"},
+            "f.ts",
+            [("y", "f.ts::y"), ("z", "f.ts::y")],
+            id="a file that re-exports itself",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { z as y } from './b';\nexport * from './c';\n",
+                "b.ts": "export * from './a';\n",
+                "c.ts": "export { w as z } from './b';\nexport const w = 1;\n",
+            },
+            "a.ts",
+            [("y", "c.ts::w"), ("w", "c.ts::w"), ("z", "c.ts::w")],
+            id="a rename that comes back to a file already searched for the other name",
+        ),
+        pytest.param(
+            {
+                "a.js": "export { r } from './b.js';\n",
+                "b.js": "export * from './a.js';\nexport * from './d.js';\n",
+                "d.js": "export const r = 1;\n",
+            },
+            "a.js",
+            [("r", "d.js::r")],
+            id="a star that comes back empty leaves the name to the next star",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { q } from './b';\nexport * from './c';\nexport * from './d';\n",
+                "b.ts": "export * from './a';\n",
+                "c.ts": "export const q = 1;\n",
+                "d.ts": "export { q as z } from './a';\n",
+            },
+            "d.ts",
+            [],
+            id="a re-export by name that finds nothing does not fall to the stars",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { q } from './b';\n",
+                "b.ts": "import h from 'p';\nexport { h as q };\nexport * from './a';\nexport * from './d';\n",
+                "d.ts": "export const q = 1;\n",
+            },
+            "a.ts",
+            [],
+            id="an export alias of an imported binding hides the stars",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { y as default } from './b';\n",
+                "b.ts": "import y from 'p';\nexport { y as y };\nexport * from './f0';\nexport * from './a';\n",
+                "f0.ts": "export const y = 1;\n",
+            },
+            "a.ts",
+            [("default", "f0.ts::y")],
+            id="an export clause that keeps the name of an import does not hide the stars",
+        ),
+        pytest.param(
+            {
+                "a.ts": (
+                    "export * as ns from './c';\nexport * from './b';\n"
+                    "export const q = 1;\nexport { q as w };\n"
+                ),
+                "b.ts": "export { ns as n2 } from './a';\n",
+                "c.ts": "export const u = 1;\n",
+            },
+            "a.ts",
+            [("q", "a.ts::q"), ("w", "a.ts::q"), ("ns", "c.ts"), ("n2", "c.ts")],
+            id="a namespace and a local alias are names of their file",
+        ),
+        pytest.param(
+            {
+                "a.ts": (
+                    "export * from './b';\nexport { y as x } from './c';\nexport * as me from './u';\n"
+                ),
+                "b.ts": "export const x = 1;\n",
+                "c.ts": "export const y = 1;\n",
+                "u.ts": "export { x as z } from './a';\n",
+            },
+            "u.ts",
+            [("z", "b.ts::x")],
+            id="a namespace makes no cycle",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export { x as p, w } from './b';\nexport { x as q } from './c';\n",
+                "b.ts": "export const x = 1;\nexport const w = 1;\nexport * from './a';\n",
+                "c.ts": "export const x = 1;\n",
+            },
+            "a.ts",
+            [("p", "b.ts::x"), ("w", "b.ts::w"), ("q", "c.ts::x")],
+            id="one name re-exported from two files, and two names from one file",
+        ),
+        pytest.param(
+            {
+                "a.ts": "export * from 'react';\nexport * from './b';\nexport * from './c';\n",
+                "b.ts": "export * from './a';\n",
+                "c.ts": "export const u = 1;\n",
+            },
+            "a.ts",
+            [("u", "c.ts::u")],
+            id="a file outside the cycle is listed and a package is not",
+        ),
+        pytest.param(
+            {
+                "a/__init__.py": (
+                    "from b import *\n__all__ = ['A']\nclass A:\n    pass\nclass Unlisted:\n    pass\n"
+                ),
+                "b/__init__.py": "from a import *\nclass B:\n    pass\n",
+            },
+            "b/__init__.py",
+            [("B", "b/__init__.py::B"), ("A", "a/__init__.py::A")],
+            id="Python packages keep __all__",
+        ),
+    ],
+)
+def test_a_cycle_of_re_exports(tmp_path, files, root, expected):
+    assert _exported(_Resolver(_index(tmp_path, files)), root) == expected

@@ -29,7 +29,7 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,7 @@ from repowise.core.code_origin import CodeOrigin, code_origin
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 
 from . import (
+    apim,
     aspire,
     compose,
     dockerfile,
@@ -47,6 +48,7 @@ from . import (
     spring,
     spring_base_path,
     spring_gateway,
+    terraform,
     yarp,
     yarp_forwarder,
 )
@@ -55,6 +57,7 @@ from .base import ENV, HOST, Claim, Route, ServiceNameSource, SourceFile
 _log = logging.getLogger("repowise.workspace.service_names")
 
 SOURCES: tuple[ServiceNameSource, ...] = (
+    apim.SOURCE,
     aspire.SOURCE,
     compose.SOURCE,
     dockerfile.SOURCE,
@@ -65,6 +68,7 @@ SOURCES: tuple[ServiceNameSource, ...] = (
     spring.SOURCE,
     spring_base_path.SOURCE,
     spring_gateway.SOURCE,
+    terraform.SOURCE,
     yarp.SOURCE,
     yarp_forwarder.SOURCE,
 )
@@ -93,7 +97,7 @@ _PRUNE = PRUNED_DIRS | {
 # compose file under ``docs/``, ``demo/`` or ``e2e-tests/`` describes a stack
 # that is not the deployed one. ``_PRUNE`` stays as the walk's prune; it also
 # skips nested ``samples/`` that this first-segment rule does not see.
-_NOT_DEPLOYED: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "vendored", "generated"})
+_NOT_DEPLOYED: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "vendored", "generated", "data"})
 _MAX_BYTES = 512_000
 
 
@@ -121,6 +125,9 @@ class ServiceName:
     repo: str
     source: str
     file: str
+    #: An :data:`.base.ENV` entry: the path its value carries after the host, ``""`` for
+    #: none; None where it is not read or the files that set the key disagree on it.
+    value_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -185,6 +192,7 @@ class ServiceNameMap:
             "repos": sorted(self.repos),
             "entries": [asdict(e) for _, e in sorted(self.entries.items())],
             "routes": [asdict(r) for r in self.routes],
+            "ambiguous": [[*key, list(repos)] for key, repos in sorted(self.ambiguous.items())],
         }
 
     @classmethod
@@ -195,12 +203,14 @@ class ServiceNameMap:
             entries={(e.kind, e.name): e for e in entries},
             repos=frozenset(data.get("repos", [])),
             routes=tuple(GatewayRoute(**r) for r in data.get("routes", [])),
+            ambiguous={(k, n): tuple(r) for k, n, r in data.get("ambiguous", [])},
         )
 
 
 def service_names_fingerprint(heads: dict[str, str | None], workspace_root: Path | None) -> str:
     """What the map depends on when every repo is clean: each repo's HEAD, the
-    workspace root's gated files, and the registered sources."""
+    workspace root's gated files, the registered sources, and the fields of an
+    entry, so a map stored with other fields is built again."""
     root_files: list[tuple[str, int, int]] = []
     if workspace_root is not None:
         try:
@@ -210,7 +220,12 @@ def service_names_fingerprint(heads: dict[str, str | None], workspace_root: Path
                     root_files.append((p.name, st.st_size, st.st_mtime_ns))
         except OSError:
             pass
-    payload = [sorted(heads.items()), root_files, [s.name for s in SOURCES]]
+    payload = [
+        sorted(heads.items()),
+        root_files,
+        [s.name for s in SOURCES],
+        [f.name for f in fields(ServiceName)],
+    ]
     return hashlib.sha256(json.dumps(payload, default=str).encode()).hexdigest()[:16]
 
 
@@ -301,11 +316,14 @@ class _Resolver:
 def _settle(
     claimed: dict[tuple[str, str], dict[str, tuple[str, str]]],
     out: ServiceNameMap,
+    paths: dict[tuple[str, str, str], set[str | None]] | None = None,
 ) -> None:
     for key, by_repo in claimed.items():
         if len(by_repo) == 1:
             [(repo, (source, evidence))] = by_repo.items()
-            out.entries[key] = ServiceName(key[1], key[0], repo, source, evidence)
+            seen = (paths or {}).get((*key, repo), set())
+            path = next(iter(seen)) if len(seen) == 1 else None
+            out.entries[key] = ServiceName(key[1], key[0], repo, source, evidence, path)
         else:
             out.ambiguous[key] = tuple(sorted(by_repo))
 
@@ -416,11 +434,13 @@ def build_service_name_map(
         return resolver.named((name.lower(),))
 
     env_claimed: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
+    env_paths: dict[tuple[str, str, str], set[str | None]] = defaultdict(set)
     for f in refs:
         repo = named(f.claim.ref or "")
         if repo is not None:
             env_claimed[(ENV, f.claim.name)].setdefault(repo, (f.source.name, f.evidence))
-    _settle(env_claimed, out)
+            env_paths[(ENV, f.claim.name, repo)].add(f.claim.value_path)
+    _settle(env_claimed, out, env_paths)
     out.routes = _settle_routes(routes, named)
 
     if out.ambiguous:

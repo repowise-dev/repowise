@@ -1,12 +1,16 @@
 # Quickstart
 
-Index your repository, open the dashboard, and have your coding agent answer
-from that index. The default run needs no API key, makes no model calls and
-sends nothing off your machine.
+Index your repository, have your coding agent answer from that index, then
+open the dashboard and add what pays off next. The default run indexes your
+code locally, needs no API key and makes no model calls.
+
+Anonymous usage telemetry is enabled by default. To opt out before indexing,
+run `repowise telemetry disable`. See [Telemetry](../reference/TELEMETRY.md)
+for what's collected and how to opt out through an environment variable.
 
 > Looking for one command's flags? See the
-> [CLI Reference](../reference/CLI_REFERENCE.md). For everyday workflows, see
-> the [User Guide](USER_GUIDE.md).
+> [CLI Reference](../reference/CLI_REFERENCE.md). For how the pieces fit
+> together, see the [User Guide](USER_GUIDE.md).
 
 ## Choose your path
 
@@ -33,6 +37,10 @@ python3 -m pip install repowise   # Windows: python -m pip install repowise
 Check it with `repowise --version`. If the shell says `command not found`, run
 `uv tool update-shell` or `pipx ensurepath` and open a new shell.
 
+On Linux, if pip reports `externally-managed-environment` or your Python is
+older than 3.11, use `uv tool install repowise` or pipx, and type `python3`, not `python`. In WSL, install
+Repowise on the side where the agent runs.
+
 ### 2. Index
 
 From the repository root:
@@ -41,50 +49,43 @@ From the repository root:
 repowise init
 ```
 
-`init` opens on one plan screen: what it found, what it will build, an ETA,
-and an opt-in model line with what a model adds and costs. Enter starts the
-free run, which builds the documentation from code: no key, no model calls.
-`m` picks a model, `e` edits the plan (advanced options, agents, the
-post-commit hook), `s` connects only this repo, and `q` quits. A detected API
-key or logged-in agent CLI is named on the model line and used only after `m`.
+`init` shows one plan screen with what it found, what it will build and an
+ETA. Enter starts the free run, which builds the documentation from code with
+no key and no model calls. `m` picks a model, `e` edits the plan (agents, the
+post-commit hook, keeping machine-specific files out of git), `s` connects
+only this repo when the global MCP entry would move, and `q` quits. A detected
+API key or logged-in agent CLI is used only after `m`. When Claude Code is
+installed, init also asks whether to turn on the hooks that compact what your
+agent reads (default Yes, `--no-distill-hook` leaves them off).
+
+`init` ends on one **Next** step, the first one not done yet, and
+`repowise next` opens on the same step.
 
 `repowise init --yes --no-prose` does the free run with no questions. Without
 `--no-prose`, `--yes` uses a model when an API key is configured, with the
-cost pre-approved. A logged-in Claude Code, Codex or OpenCode is used only
-with `--provider`.
+cost pre-approved. A logged-in Claude Code, Codex, GitHub Copilot CLI or
+OpenCode is used only with `--provider`.
 
-### 3. Open the dashboard
-
-```bash
-repowise serve
-```
-
-This is the first thing to run after `init`. The API starts on port 7337 and
-the dashboard on port 3000, or the next free port. The dashboard needs
-Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
-`~/.repowise/web/`). The dashboard opens in your browser once it is up;
-`--no-open` skips that. `--no-ui` starts the API alone, and the
-[Docker image](../../docker/README.md) avoids installing Node. View by view:
-[Dashboard](DASHBOARD.md).
-
-### 4. Connect your agent
+### 3. Connect your agent
 
 `init` wires your editors unless you pass `--no-editor-setup` (or set
 `REPOWISE_SKIP_EDITOR_SETUP=1`). What it writes:
 
 | What | Where | When |
 |---|---|---|
-| MCP server entry | `.mcp.json`, `.vscode/mcp.json` (plus `.vscode/extensions.json`) | by default |
-| Agent context files | `.claude/CLAUDE.md`, `AGENTS.md`, Copilot instructions under `.github/` | by default |
-| Global repowise MCP entry for Claude Code and Claude Desktop | `~/.claude/settings.json` and the Claude Desktop config | by default; when it points at another repo the plan screen shows the move and `s` keeps it; `--yes` points it here and prints the old and new repo |
+| MCP server entry | `.vscode/mcp.json` (plus `.vscode/extensions.json`); a project `.mcp.json` only when the global Claude Code entry below does not serve this repo | by default |
+| Agent context files | `.claude/CLAUDE.md` and Copilot instructions under `.github/`; `AGENTS.md` with `--codex` or `--agents` | by default |
+| Global repowise MCP entry for Claude Code and Claude Desktop | `~/.claude.json` and the Claude Desktop config | by default, added when absent. Never moved off another repo it serves, but one whose repo no longer exists is re-pointed here (the plan screen shows the move and `s` keeps it) |
 | Claude Code hooks (session briefing, post-edit context) | `~/.claude/settings.json` | with the global entry |
-| Post-commit hook that runs `repowise update` | the repo's git `post-commit` hook | by default; `e` turns it off, `--no-hook` skips it |
+| Git hooks that run `repowise update` | the repo's git `post-commit`, `post-merge` and `post-rewrite` hooks | by default; `e` turns it off, `--no-hook` skips it |
 
-The global entry points at one repo at a time. Pressing `s` keeps it where it
-is, and agents opened in this repo still connect through `.mcp.json`. Point it
-here later with `repowise agents add --target=claude-code --scope=user`.
-When machine-specific files such as `.claude/CLAUDE.md` would show up in
-`git status`, `e` offers to add them to `.git/info/exclude` (off by default).
+When the global entry serves another repo, agents opened in this repo still
+connect through `.mcp.json`. Point the global entry here later with
+`repowise agents add --target=claude-code --scope=user`.
+
+A run with no terminal, such as an agent or CI, writes the two user-level rows
+only with `--yes`. An install inside a git worktree never takes over an entry or
+hook that already runs a working install.
 
 Other hosts need one more command, run after `init`:
 
@@ -97,9 +98,12 @@ Other hosts need one more command, run after `init`:
 | Hermes | `repowise agents add --target=hermes --yes` |
 | GitHub Copilot CLI | `repowise agents add --target=copilot --yes` |
 | Kiro | `repowise agents add --target=kiro --yes` |
+| Windsurf | `repowise agents add --target=windsurf --yes` |
 | Any other MCP client | `repowise agents print-config claude-code`, then paste the entry into its MCP config |
 
-`repowise agents` lists every supported host and whether it is wired.
+`repowise agents` lists every supported host and whether it is wired. Claude
+Code lists all ten MCP tools. Other clients list the five core tools by
+default, and `repowise config set mcp.tools standard` lists all ten there too.
 Per-host details: [Agent integrations](../agent/INTEGRATIONS.md). On Claude
 Code, the plugin adds slash commands and skills:
 
@@ -111,9 +115,11 @@ Code, the plugin adds slash commands and skills:
 Then restart the host, or run `/mcp` in Claude Code. Most agents read MCP
 config only at startup.
 
-### 5. First questions
+### 4. First questions
 
-Ask in plain language. The agent picks the tool.
+`init` ends by printing a first question built from your repository (under
+**Next**, after the restart line). Paste that, or ask in plain language. The
+agent picks the tool.
 
 | Ask | Tool it reaches for |
 |---|---|
@@ -132,20 +138,81 @@ repowise dead-code         # what nothing references
 repowise risk main..HEAD   # size and bug-fix record for your branch
 ```
 
+### 5. Open the dashboard
+
+```bash
+repowise serve
+```
+
+The API starts on port 7337 and the dashboard on port 3000, or the next free
+port, and it opens in your browser (`--no-open` skips that). The dashboard
+needs Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
+`~/.repowise/web/`, or taken from `REPOWISE_WEB_BUNDLE` on an offline
+machine). `--no-ui` starts the API alone, and the
+[Docker image](../../docker/README.md) avoids installing Node. View by view:
+[Dashboard](DASHBOARD.md).
+
+After a first index, the dashboard opens on a short welcome. Settings > Setup
+keeps the same list `repowise next` uses, with a prompt you can copy to your
+agent for each step.
+
+### 6. Add more, one rung at a time
+
+`repowise next` lists what to add, in the order each step pays off, and opens
+on the first step left. `repowise next --prompt setup` prints one prompt that
+hands the whole list to your agent.
+
+- **Written answers.** A model writes the documentation and answers your
+  agent's questions in prose. `repowise generate --dry-run` shows the pages
+  and the cost first and spends nothing. With no model set up yet,
+  `repowise next` offers `repowise config set provider <provider>`, and
+  `repowise config explain provider` lists the choices.
+  [Modes, costs and providers](MODES.md) compares the providers.
+- **Coverage.** `repowise coverage setup` prints how to collect coverage for
+  this repository's tests, and `repowise coverage add` stores the report, so
+  risk and health know which code your tests run.
+- **The running system.** Plugins connect production errors, database time
+  and your issue tracker to the functions they belong to. `repowise plugins`
+  lists the ones this repository gives a reason for first, with the reason:
+
+  ```bash
+  repowise plugins                               # Available, with the reason
+  repowise plugins add sentry                    # installs it where repowise runs, then lists the steps left
+  repowise config set plugins.sentry.org acme
+  repowise config set plugins.sentry.projects api
+  repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN
+  repowise sources sync --source sentry          # the first sync says what it stored
+  ```
+
+  Then restart your agent's MCP server so it loads the plugin.
+  [Connect your running system](../reference/PLUGINS.md#connect-your-running-system)
+  lists every plugin and what it gives.
+- **Depth.** `repowise config list --suggested` lists the settings worth
+  changing here, and `repowise decision discover` checks the decisions mined
+  from your history, so the ones you keep reach your agent. After 20 Claude
+  Code calls to the index, `repowise next` also suggests loading the read
+  tools up front and [distill](../agent/DISTILL.md) for shorter command
+  output.
+
 ## Agent path
 
-A person can hand setup to their agent by pasting this line into Claude Code,
-Codex, Cursor, VS Code Copilot, OpenCode, Hermes or any MCP client:
+A person can hand setup to their agent by pasting this line into any of the
+nine supported hosts (Claude Code, Codex CLI, VS Code, Cursor, OpenCode,
+Hermes, GitHub Copilot CLI, Kiro, Windsurf) or any other MCP client:
 
 ```text
 Read https://docs.repowise.dev/setup.md and set up Repowise in this repository.
 ```
 
-That runbook follows the steps below. An agent can also follow them directly.
+That runbook follows the steps below, which an agent can also follow
+directly.
 
 1. **Install** with the first installer that exists: `uv tool install
-   repowise`, then `pipx install repowise`, then `python -m pip install
-   repowise`.
+   repowise`, then `pipx install repowise`, then `python3 -m pip install
+   repowise` (`python -m pip` on Windows). If pip reports
+   `externally-managed-environment`, do not pass `--break-system-packages`:
+   have the person install uv (`curl -LsSf https://astral.sh/uv/install.sh |
+   sh`) and use `uv tool install repowise`.
 2. **Index without spending.** This command never prompts and never calls a
    model, whatever keys are set:
 
@@ -153,86 +220,73 @@ That runbook follows the steps below. An agent can also follow them directly.
    repowise init --yes --no-prose
    ```
 
-   It points the global repowise MCP entry at this repo and prints the old and
-   new target. Add `--no-editor-setup` in CI, in a sandbox, or on a repo the
-   person only wants to try: then only `.repowise/` is written.
-3. **Run it in the background.** A small repo takes under a minute; a few
-   thousand files can take several minutes, longer than many tool timeouts.
-   Wait for the process to exit instead of relying on a fixed timeout. While
-   a first run is still going, `repowise status` reports the index as
-   incomplete, so read it after the process exits.
+   It wires Claude Code and VS Code (`--codex` adds Codex, other hosts need
+   `repowise agents add --target=<id> --yes` afterwards). Add
+   `--no-editor-setup` in CI, in a sandbox, or on a repo the person only wants
+   to try, and only `.repowise/` is written.
+3. **Run it in the background.** A few thousand files can take several
+   minutes, longer than many tool timeouts. Wait for the process to exit, and
+   read `repowise status` only after that.
 4. **Read the exit code.**
 
    | Code | Meaning | Next |
    |---|---|---|
    | `0` | Ready | continue |
-   | `2` | Finished with gaps; everything is saved | the last line names what is missing and the command that adds it |
+   | `2` | Finished with gaps, everything is saved | the last line names what is missing and the command that adds it |
    | `130` | Interrupted | `repowise init --resume` |
    | other | Failed | `repowise doctor` |
 
-   `repowise status --format json` then gives the mode, the counts and the
-   next command. With `--progress json`, init writes one JSON event per line
-   to stdout and ends on a summary line with the status, mode, spend and next
-   commands.
-5. **Reconnect.** MCP tools appear only after the host restarts, or after
-   `/mcp` in Claude Code. Do not assume they are active in the current session.
-6. **First tools.** Call `get_overview`. An architecture summary back means
-   the setup works. Then `get_context`, `search_codebase` and `get_answer`.
-7. **Offer a model, never spend unasked.** If the person wants written
-   documentation, show the estimate with `repowise generate --dry-run`, and run
-   `repowise generate` only after they approve it. The person puts the key in
-   `.repowise/.env` (gitignored). Never ask for a key in the chat.
+   With `--progress json`, init writes one JSON event per line to stdout and
+   ends on a summary line that includes `restart_hosts`, `first_prompt`,
+   `findings`, `mcp_tools` and `connect` (installed hosts it did not wire,
+   with the command).
+5. **Sync on commit.** `init --yes` installs the post-commit hook that keeps
+   the index current. If it was skipped, `repowise hook install`.
+6. **Verify.** `repowise doctor` checks that the MCP server starts (the `MCP
+   server responds` row). MCP tools appear only after the host restarts, or
+   after `/mcp` in Claude Code, so ask once for a restart of the hosts in
+   `restart_hosts`. Then call `get_answer` with the summary's `first_prompt`
+   (every client lists `get_answer`). Any answer means the setup works.
+7. **Documentation from a model, never spend unasked.** Show the estimate
+   first: `repowise generate --provider claude_cli --dry-run` for a signed-in
+   CLI (`codex_cli` and `copilot_cli` likewise), or `repowise generate
+   --dry-run`. Run `repowise generate --yes` only after the person approves.
+   The person saves an API key themselves, running `repowise config
+   set-secret ANTHROPIC_API_KEY` (or their provider's variable) in their own
+   terminal. Never ask for a key in the chat.
+8. **Coverage.** `repowise coverage setup` prints how to collect it for this
+   repo's tests. Run that, then `repowise coverage add`.
+9. **The running system.** `repowise plugins` lists the plugins this
+   repository gives a reason for first, with the reason. Ask the person before
+   installing one, then run `repowise plugins add <id> --yes`, which ends with
+   the steps left. Set plain settings with `repowise config set`. The person
+   saves a token themselves with `repowise config set-secret <VAR>` in their
+   own terminal. Never ask for a token in the chat. Then run
+   `repowise sources sync --source <id>` and ask for a restart of the agent's
+   MCP server. GitHub and GitLab issues and OpenTelemetry are built in and
+   need no install.
+10. **Suggested settings.** `repowise config list --suggested` lists only the
+    settings worth changing here, each with its command. Ask the person before
+    applying any, as with the model. `repowise next --prompt setup` prints one
+    prompt for any step left. If the person declines it, run `repowise next
+    --dismiss setup` (`repowise next --undismiss setup` offers it again).
+    Then run `repowise doctor` again and report.
+    `.repowise/` (the local index) and the coverage report show as untracked;
+    to keep the index out of git, add `/.repowise/*` and
+    `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
+    be committed).
 
 ## Modes and upgrades
 
-`repowise status` shows which mode an index is in.
-
-| Mode | Reached by | You get | Not yet | Add it with |
-|---|---|---|---|---|
-| Index only | `init --mode fast` | graph, essential git history, health, dead code | documentation, full git history (blame, co-change) | `repowise update --full` (no key needed) |
-| Built from code | `init --no-prose`, or no key | graph, full git history, health, dead code, documentation built from code, decisions from markers and ADRs, full-text search | written documentation, decisions from PRs, history and comments | `repowise generate` (needs a model) |
-| Written by \<model\> | a model run, or an upgrade above | all of the above, written documentation, decisions from PRs, history and comments | nothing | |
-| Semantic search, on top of either documentation mode | an embedder (see [the matrix](#providers-and-embedders)) | search by meaning as well as by text | | `repowise reindex --embedder <name>` |
-
-`repowise update --full` with a model configured goes straight from Index only
-to Written by \<model\>. Every upgrade reuses the index you already have and
-shows a cost estimate before any model call.
-
-### What a model adds
-
-- Written documentation: subsystem and architecture pages that explain how the
-  code fits together, in place of pages built from code.
-- Decisions read from pull requests, git history and code comments.
-  `repowise generate` reads the ones a keyless run skipped.
-- Synthesized answers from `get_answer` and the dashboard chat.
-
-Semantic search needs an embedder, which is separate from the model. Without
-one, search is full-text, and every run names the command that turns it on.
-
-### Providers and embedders
-
-| Provider | Credential | Embedder of its own |
-|---|---|---|
-| `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | yes |
-| `openai` | `OPENAI_API_KEY` | yes |
-| `openrouter` | `OPENROUTER_API_KEY` | yes |
-| `edenai` | `EDENAI_API_KEY` | yes |
-| `ollama` | none (local) | yes, with `OLLAMA_EMBEDDING_MODEL` |
-| `anthropic`, `deepseek`, `kimi`, `litellm` | `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `KIMI_API_KEY`, `LITELLM_API_KEY` | no |
-| `claude_cli`, `codex_cli`, `opencode` | your logged-in subscription | no |
-
-When nothing names an embedder, repowise takes the first one with a key set,
-in the order gemini, openai, openrouter, ollama, edenai, and every model run
-prints which embedder it uses and why. init reads each logged-in Claude Code,
-Codex or OpenCode's auth status and offers it with its call count, time and
-billing (plan quota, or per token for an API key), Claude Code first. A Codex
-signed in through ChatGPT stays in the picker but is not offered. An agent
-CLI is used only when you pick it or pass `--provider`. Keys, models and base URLs:
-[Config](../reference/CONFIG.md).
+The free index is one of three modes, and each upgrade reuses it.
+`repowise update --full` fills in an Index only run, and `repowise generate`
+adds written documentation behind a cost estimate. Semantic search needs an
+embedder, separate from the model. See
+[Modes, costs and providers](MODES.md).
 
 ## Keeping it fresh
 
-The post-commit hook, when installed, runs `repowise update` after every commit.
+The git hooks, when installed, run `repowise update` after every commit, pull and rebase.
 Other options:
 
 ```bash
@@ -241,24 +295,26 @@ repowise watch      # update continuously while you edit
 repowise status     # mode, counts, and how far behind HEAD
 ```
 
-`repowise hook uninstall` removes the post-commit hook. Webhooks and polling:
-[Auto-Sync](../scale/AUTO_SYNC.md). Several repositories as one:
-[Workspaces](../scale/WORKSPACES.md); `init` in a folder of repos opens the
-same plan screen, where `r` chooses the repos, and `--repos a,b` picks them in
-a script. A new `git worktree` seeds its index from
-the main checkout: [Worktrees](../scale/WORKTREES.md).
+`repowise hook uninstall` removes those hooks. For webhooks and polling see
+[Auto-Sync](../scale/AUTO_SYNC.md). To index several repositories as one, run
+`init` in the parent folder, where `r` on the plan screen chooses the repos
+and `--repos a,b` picks them in a script ([Workspaces](../scale/WORKSPACES.md)).
+A new `git worktree` seeds its index from the main checkout
+([Worktrees](../scale/WORKTREES.md)).
 
 ## Where to go next
 
 | Goal | Read |
 |---|---|
-| Everyday workflows: before a PR, in CI, changing provider | [User Guide](USER_GUIDE.md) |
+| How the index, agent, CLI and dashboard fit together | [User Guide](USER_GUIDE.md) |
+| Modes, costs, providers and embedders | [Modes, costs and providers](MODES.md) |
 | What each MCP tool answers | [MCP Tools](../agent/MCP_TOOLS.md) |
 | Context that arrives without the agent asking | [Hooks](../agent/HOOKS.md) |
 | Fewer tokens on test and build output | [Distill](../agent/DISTILL.md) |
 | What the health score measures | [Code Health](../layers/CODE_HEALTH.md) |
 | Gates and annotations on pull requests | [CI](CI.md) |
 | Every setting and environment variable | [Config](../reference/CONFIG.md) |
+| Connect production errors, database time and your issue tracker | [Plugins](../reference/PLUGINS.md) |
 
 ## Troubleshooting
 

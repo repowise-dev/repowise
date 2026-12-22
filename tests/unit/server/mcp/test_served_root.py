@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.persistence.models import Repository
-from repowise.server.mcp_server import _meta, _server, _state
+from repowise.server.mcp_server import _meta, _state
 from tests.unit.cli.test_update_e2e import _git
 from tests.unit.server.mcp.test_working_tree_freshness import _make_repo
 
@@ -57,7 +57,7 @@ def test_moved_repo_reports_dirty_files_of_the_served_checkout(
     out = _meta.build_meta(repository=row, targets=["pricing.py"])
 
     assert out["working_tree_dirty"] == 1
-    assert "repowise update --working-tree" in out["stale_warning"]
+    assert "differs in the working tree" in out["stale_warning"]
     assert out["index_behind"] is False
 
 
@@ -94,10 +94,52 @@ def test_the_served_path_needs_an_index_and_a_single_repo_server(tmp_path: Path,
 
 
 @pytest.mark.asyncio
-async def test_the_served_row_is_the_one_row_its_store_holds(factory, session, repo_id) -> None:
+async def test_the_served_row_is_the_one_row_its_store_holds(
+    factory, session, repo_id, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    monkeypatch.setattr(_state, "_served_repo_id", None)
     await session.commit()
-    assert await _server._served_repository_id(factory) == repo_id
+    await _state.publish_served_repo_id(factory)
+    assert _state._served_repo_id == repo_id
 
     session.add(Repository(id="second", name="second", local_path="/elsewhere"))
     await session.commit()
-    assert await _server._served_repository_id(factory) is None
+    await _state.publish_served_repo_id(factory)
+    assert _state._served_repo_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_configured_database_names_the_served_row_by_its_path(
+    factory, session, repo_id, tmp_path, monkeypatch
+) -> None:
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server._helpers import _get_repo
+    from repowise.server.mcp_server._http_auth import call_denial
+
+    monkeypatch.setenv("REPOWISE_DB_URL", "sqlite+aiosqlite:///shared.db")
+    monkeypatch.setattr(_state, "_registry", None)
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path / "second"))
+    monkeypatch.setattr(_state, "_session_factory", factory)
+    monkeypatch.setattr(_state, "_served_repo_id", None)
+    session.add(Repository(id="second", name="second", local_path=str(tmp_path / "second")))
+    await session.commit()
+
+    await _state.publish_served_repo_id(factory)
+    assert _state._served_repo_id == "second"
+    # A credential scoped by repository id needs no ``repo`` argument.
+    mine = Principal("u", "sso", repo_scope=frozenset({"second"}))
+    other = Principal("u", "sso", repo_scope=frozenset({repo_id}))
+    assert call_denial(mine, "get_context", {}) is None
+    assert call_denial(other, "get_context", {}) is not None
+    # Deleted while the server runs: no other repository answers in its place.
+    await session.delete(await session.get(Repository, "second"))
+    await session.commit()
+    with pytest.raises(LookupError):
+        await _get_repo(session)
+
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path / "not-indexed"))
+    await _state.publish_served_repo_id(factory)
+    assert _state._served_repo_id is None

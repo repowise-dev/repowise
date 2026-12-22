@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import os
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ....code_origin import is_build_file
 from ....entry_candidacy import is_reachability_root
+from ....ingestion.build_roots import BuildRoots
 from ....ingestion.package_roots import package_manifest_names
+from ...published_packages import BuildFacts, jvm_deployed_modules
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NEVER_PACKAGE_DIRS,
@@ -34,6 +36,7 @@ class ZombiePackagePass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
+        self._used_by_builds: frozenset[str] | None = None
 
     def run(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges.
@@ -41,55 +44,54 @@ class ZombiePackagePass:
         A ``framework:`` anchor counts as a cross-package importer (framework
         wiring is a real dependency); an ``external:`` third-party one does not.
         """
-        findings = []
+        packages = self._packages()
+        if len(packages) < 2:
+            return []
+        return [
+            self._finding(pkg, files)
+            for pkg, files in packages.items()
+            if self._is_package_candidate(pkg, files, whitelist)
+            and not self._has_cross_package_importer(pkg, files)
+            and not self._build_uses(pkg)
+        ]
 
+    def _packages(self) -> dict[str, list[str]]:
+        """Top-level directory -> the graph nodes under it."""
         packages: dict[str, list[str]] = {}
         for node in self.graph.nodes():
             if _is_synthetic_node(str(node)):
                 continue
             parts = Path(str(node)).parts
             if len(parts) > 1:
-                pkg = parts[0]
-                packages.setdefault(pkg, []).append(str(node))
+                packages.setdefault(parts[0], []).append(str(node))
+        return packages
 
-        if len(packages) < 2:
-            return findings
-
-        for pkg, files in packages.items():
-            if not self._is_package_candidate(pkg, files, whitelist):
-                continue
-            if self._has_cross_package_importer(pkg, files):
-                continue
-
-            # A package total is only as known as its least-known file.
-            counts = [
-                self.ctx._file_line_count(f)
-                for f in files
-                if self.graph.nodes[f].get("node_type") != "symbol"
-            ]
-            known = [c for c in counts if c is not None]
-            total_lines = sum(known) if len(known) == len(counts) else None
-            evidence = [f"No inter-package imports into '{pkg}'"]
-            if total_lines is None:
-                evidence.append(_LINES_UNKNOWN)
-            activity = self._package_git_activity(files)
-            findings.append(
-                DeadCodeFindingData(
-                    kind=DeadCodeKind.ZOMBIE_PACKAGE,
-                    file_path=pkg,
-                    symbol_name=None,
-                    symbol_kind=None,
-                    confidence=0.5,
-                    reason=f"Package '{pkg}' has no importers from other packages",
-                    lines=total_lines,
-                    evidence=evidence,
-                    safe_to_delete=False,
-                    risk_factors=list(path_risk_factors(pkg)),
-                    **activity,
-                )
-            )
-
-        return findings
+    def _finding(self, pkg: str, files: list[str]) -> DeadCodeFindingData:
+        """The zombie finding for *pkg*, which nothing outside it uses."""
+        # A package total is only as known as its least-known file.
+        counts = [
+            self.ctx._file_line_count(f)
+            for f in files
+            if self.graph.nodes[f].get("node_type") != "symbol"
+        ]
+        known = [c for c in counts if c is not None]
+        total_lines = sum(known) if len(known) == len(counts) else None
+        evidence = [f"No inter-package imports into '{pkg}'"]
+        if total_lines is None:
+            evidence.append(_LINES_UNKNOWN)
+        return DeadCodeFindingData(
+            kind=DeadCodeKind.ZOMBIE_PACKAGE,
+            file_path=pkg,
+            symbol_name=None,
+            symbol_kind=None,
+            confidence=0.5,
+            reason=f"Package '{pkg}' has no importers from other packages",
+            lines=total_lines,
+            evidence=evidence,
+            safe_to_delete=False,
+            risk_factors=list(path_risk_factors(pkg)),
+            **self._package_git_activity(files),
+        )
 
     def _is_package_candidate(self, pkg: str, files: list[str], whitelist: set[str]) -> bool:
         """Whether a top-level directory is a code package the zombie pass may judge."""
@@ -104,7 +106,7 @@ class ZombiePackagePass:
         # and nothing is meant to import it.
         if not self._has_package_manifest(pkg, files):
             return False
-        # A package that ships a program (shebang CLI, JVM ``main``, a root
+        # A package that ships a program (shebang CLI, JVM or C# ``main``, a root
         # with a top-level ``main``) is run, never imported; one such file is
         # enough. A root alone is not (a Rust ``lib.rs`` is the library surface).
         # Test files, build-run source sets and symbol nodes are left out first.
@@ -118,10 +120,7 @@ class ZombiePackagePass:
         if any(
             is_program(f, self.ctx._source_map.get(f, b""))
             or defines_main(self.graph, f)
-            or (
-                is_reachability_root(self.graph.nodes[f])
-                and defines_main_function(self.graph, f)
-            )
+            or (is_reachability_root(self.graph.nodes[f]) and defines_main_function(self.graph, f))
             for f in files
         ):
             return False
@@ -167,6 +166,44 @@ class ZombiePackagePass:
                     return True
         return False
 
+    def _build_uses(self, pkg: str) -> bool:
+        """Whether a build outside *pkg* depends on it without importing its code.
+
+        A unit elsewhere declares a dependency on a unit in *pkg* (a Gradle
+        ``testImplementation project(':pkg')``, a Maven ``test``-scope
+        dependency), or another Gradle build composes *pkg* in (``includeBuild``,
+        ``buildSrc``), which is how a build loads the plugins it applies.
+        Deleting *pkg* breaks that build either way. A module that builds an
+        application or a war is what the repository deploys, so nothing
+        depends on it.
+        """
+        if self._used_by_builds is None:
+            self._used_by_builds = self._packages_builds_use()
+        return pkg in self._used_by_builds
+
+    def _packages_builds_use(self) -> frozenset[str]:
+        """Every top-level package :meth:`_build_uses` is true for, found in one pass."""
+        repo = Path(self.ctx._repo_root) if self.ctx._repo_root is not None else None
+        used = {_top(module) for module in jvm_deployed_modules(BuildFacts(repo_root=repo))}
+        used |= self._unit_dependencies()
+        paths = (
+            str(n)
+            for n, data in self.graph.nodes(data=True)
+            if data.get("node_type") != "symbol" and not _is_synthetic_node(str(n))
+        )
+        roots = BuildRoots(str(repo) if repo is not None else None, paths)
+        used |= {_top(other) for root, other in roots.compositions() if _top(root) != _top(other)}
+        return frozenset(used - {""})
+
+    def _unit_dependencies(self) -> set[str]:
+        """Top-level packages another package's build unit depends on."""
+        index = self.ctx._build_units
+        used: set[str] = set()
+        for unit in index.units.values() if index is not None else ():
+            deps = (index.unit(dep) for dep in unit.deps)
+            used |= {_top(d.root) for d in deps if d is not None} - {_top(unit.root)}
+        return used
+
     def _package_git_activity(self, files: list[str]) -> dict[str, Any]:
         """Latest commit, 90-day commits, most common owner and age across *files*."""
         pkg_last_commit: datetime | None = None
@@ -189,10 +226,15 @@ class ZombiePackagePass:
             pkg_owner = max(owner_counts, key=lambda k: owner_counts[k])
         pkg_age_days: int | None = None
         if pkg_last_commit:
-            pkg_age_days = (datetime.now(UTC) - pkg_last_commit).days
+            pkg_age_days = self.ctx.days_since(pkg_last_commit)
         return {
             "last_commit_at": pkg_last_commit,
             "commit_count_90d": pkg_total_commits_90d,
             "primary_owner": pkg_owner,
             "age_days": pkg_age_days,
         }
+
+
+def _top(path: str) -> str:
+    """The top-level directory of repo-relative *path*, ``""`` for the root."""
+    return path.partition("/")[0]

@@ -120,8 +120,10 @@ describe("Segmented", () => {
     expect(option).toHaveAccessibleDescription("No provider contract changed.");
     fireEvent.click(option);
     expect(onChange).not.toHaveBeenCalled();
-    // A tap shows the reason as visible text, not only a tooltip.
-    expect(screen.getByText("No provider contract changed.", { selector: "p" })).toBeInTheDocument();
+    // A tap has no hover, so it shows the reason too: in a tooltip that takes
+    // no room, since a line under the group moved it out from under the pointer.
+    expect(screen.getByRole("tooltip")).toHaveTextContent("No provider contract changed.");
+    expect(screen.queryByText("No provider contract changed.", { selector: "p" })).toBeNull();
   });
 
   it("keeps the group in the tab order when the active option is disabled", () => {
@@ -208,13 +210,14 @@ describe("SystemMapFindings", () => {
 });
 
 describe("SystemMapLegend", () => {
-  it("keys only the line styles drawn, plus the three health bands", () => {
+  it("keys only the line styles drawn, plus the five health bands", () => {
     render(<SystemMapLegend matchTypes={new Set(["exact", "inferred"])} />);
     expect(screen.getByText(/structural, exact match/i)).toBeInTheDocument();
     expect(screen.getByText(/co-change from git history/i)).toBeInTheDocument();
     expect(screen.queryByText(/candidate/i)).not.toBeInTheDocument();
-    expect(screen.getByText("Healthy 8+")).toBeInTheDocument();
-    expect(screen.getByText("Alert below 4")).toBeInTheDocument();
+    expect(screen.getByText("Excellent 8.5+")).toBeInTheDocument();
+    expect(screen.getByText("Good 7.0 to 8.5")).toBeInTheDocument();
+    expect(screen.getByText("At risk under 4.0")).toBeInTheDocument();
     expect(screen.queryByText(/gateway route/i)).not.toBeInTheDocument();
   });
 

@@ -19,8 +19,12 @@ Two normalization knobs control how aggressive matching is:
   reason; string content is rarely the meaningful signal in a clone.
 
 Operators and keywords pass through as their literal token text so we
-preserve structure. Each identifier token also keeps its raw text in
-``Token.name`` so a hash match can be checked against the real names.
+preserve structure. A grammar that keeps its keywords out of the tree (COBOL:
+``MOVE A TO B`` parses to the leaves ``A`` and ``B``) has them read back from
+the text between a node's children (:data:`_HIDDEN_KEYWORD_LANGUAGES`), so
+``MOVE`` and ``ADD`` over the same names are not one statement. Each
+identifier token also keeps its raw text in ``Token.name`` so a hash match
+can be checked against the real names.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from __future__ import annotations
 import re
 import sys
 from bisect import bisect_left
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -54,6 +59,9 @@ _IDENTIFIER_KINDS = frozenset(
         "shorthand_property_identifier",
         "type_identifier",
         "scoped_identifier",
+        # COBOL: a data or procedure name, and a data entry's name.
+        "WORD",
+        "entry_name",
     }
 )
 
@@ -93,12 +101,61 @@ _LITERAL_KINDS = frozenset(
 _NOT_IMPORT_KINDS = frozenset({"call", "command", "function_call", "extends_statement"})
 
 
+# Whether one node of a header kind is an import-like header.
+HeaderTest = Callable[["Node"], bool]
+
 # Statements that are not imports to the resolvers but tokenize the same in
 # every file, so they are kept out of the hash stream here and not added to the
 # shared language config. Java: every file of a package opens with the same
 # ``package a.b;`` tokens, which anchored a clone at line 2.
 _SKIPPED_WITH_IMPORTS: dict[str, frozenset[str]] = {
     "java": frozenset({"package_declaration"}),
+    "kotlin": frozenset({"package_header"}),
+    # ``namespace A.B;`` only: the block form wraps the file's code.
+    "csharp": frozenset({"file_scoped_namespace_declaration"}),
+}
+
+
+def _named(field: str, names: frozenset[bytes], *, receiver: bool = True) -> HeaderTest:
+    """A node whose *field* child spells one of *names* (and, unless
+    *receiver*, that has no receiver: ``foo.require`` is a method call)."""
+
+    def test(node: Node) -> bool:
+        if not receiver and node.child_by_field_name("receiver") is not None:
+            return False
+        child = node.child_by_field_name(field)
+        return child is not None and child.text in names
+
+    return test
+
+
+def _bodiless(node: Node) -> bool:
+    return node.child_by_field_name("body") is None
+
+
+#: Languages whose grammar leaves its keywords out of the tree, so the words
+#: between a node's children are its keywords, with the words among them that
+#: branch. Elsewhere that text is string content, a literal, never a keyword.
+#: COBOL's ``SELECT`` names a file, so it is no branch there.
+_HIDDEN_KEYWORD_LANGUAGES: dict[str, frozenset[str]] = {
+    "cobol": frozenset({"IF", "ELSE", "WHEN", "EVALUATE", "AND", "OR", "UNTIL"}),
+}
+_HIDDEN_WORD = re.compile(rb"[A-Za-z0-9][A-Za-z0-9-]*")
+
+# Import-like headers whose node kind also covers real code, so a kind alone
+# cannot skip them: Ruby ``require 'x'`` is a ``call``, shell ``source x`` a
+# ``command``, PHP ``namespace A;`` shares its kind with the block form.
+_HEADER_NODES: dict[str, tuple[str, HeaderTest]] = {
+    "ruby": (
+        "call",
+        _named(
+            "method",
+            frozenset({b"require", b"require_relative", b"load", b"autoload"}),
+            receiver=False,
+        ),
+    ),
+    "shell": ("command", _named("name", frozenset({b"source", b"."}))),
+    "php": ("namespace_definition", _bodiless),
 }
 
 
@@ -134,7 +191,11 @@ TokenRow = tuple[str, int, int, int, int, str]
 
 
 def token_rows(
-    root: Node, source: bytes, skip_kinds: frozenset[str] = frozenset()
+    root: Node,
+    source: bytes,
+    skip_kinds: frozenset[str] = frozenset(),
+    header: tuple[str, HeaderTest] | None = None,
+    hidden_keywords: bool = False,
 ) -> list[TokenRow]:
     """Walk *root* and return one ``TokenRow`` per kept leaf, in source order.
 
@@ -143,8 +204,10 @@ def token_rows(
     re-exports. A clone scan walks every node of every file, so this is a
     cursor walk that reads each node's attributes once and emits plain
     tuples; ``tokenize_tree`` wraps them in ``Token`` for callers that want
-    objects.
+    objects. With *hidden_keywords*, the words between a node's children are
+    kept too, upper-cased, as keyword tokens.
     """
+    header_kind, is_header = header or ("", None)
     out: list[TokenRow] = []
     append = out.append
     intern = sys.intern
@@ -162,6 +225,7 @@ def token_rows(
             # so a single broken file can't pollute the hash stream.
             or (child_count == 0 and node.has_error)
             or ntype in skip_kinds
+            or (ntype == header_kind and is_header(node))
             # JS/TS ``export { a } from "./b"``: an import in all but name.
             or (ntype == "export_statement" and node.child_by_field_name("source") is not None)
         ):
@@ -191,11 +255,41 @@ def token_rows(
                             name,
                         )
                     )
-            elif cursor.goto_first_child():
-                continue
+            else:
+                if hidden_keywords:
+                    _hidden_rows(node, source, newlines, append)
+                if cursor.goto_first_child():
+                    continue
         while not cursor.goto_next_sibling():
             if not cursor.goto_parent():
+                if hidden_keywords:
+                    out.sort(key=lambda row: row[3])
                 return out
+
+
+def _hidden_rows(
+    node: Node, source: bytes, newlines: list[int], append: Callable[[TokenRow], None]
+) -> None:
+    """A row per word in the text between *node*'s children (and its edges):
+    the keywords a grammar matched without making them nodes."""
+    gaps, pos = [], node.start_byte
+    for child in node.children:
+        gaps.append((pos, child.start_byte))
+        pos = max(pos, child.end_byte)
+    gaps.append((pos, node.end_byte))
+    for lo, hi in gaps:
+        for m in _HIDDEN_WORD.finditer(source, lo, hi) if hi > lo else ():
+            start, stop = m.start(), m.end()
+            append(
+                (
+                    sys.intern(m.group().decode("ascii", "replace").upper()),
+                    bisect_left(newlines, start) + 1,
+                    bisect_left(newlines, stop) + 1,
+                    start,
+                    stop,
+                    "",
+                )
+            )
 
 
 def tokenize_tree(
@@ -219,11 +313,33 @@ def tokenize_file_rows(language: str, source: bytes, path: str | None = None) ->
     (a ``.tsx`` file is tagged ``typescript`` and needs the JSX grammar) and
     gates Pascal's project-file sanitizer. Omitting it costs both.
     """
-    parsed = _parse(language, source, path)
+    parsed = parse_source(language, source, path)
     if parsed is None:
         return []
     root, source = parsed
-    return token_rows(root, source, import_node_kinds(language))
+    return tree_token_rows(language, root, source)
+
+
+def tree_token_rows(language: str, root: Node, source: bytes) -> list[TokenRow]:
+    """:func:`tokenize_file_rows` over a tree the caller already parsed from *source*."""
+    return token_rows(
+        root,
+        source,
+        import_node_kinds(language),
+        _HEADER_NODES.get(language),
+        hidden_keywords=language in _HIDDEN_KEYWORD_LANGUAGES,
+    )
+
+
+def import_kinds_signature() -> str:
+    """Every language's dropped import kinds, by value, for a cache key.
+
+    They come from ingestion's language configs, so a cache fingerprinting
+    only this module's code would miss a change to them.
+    """
+    from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
+
+    return repr(sorted((lang, sorted(import_node_kinds(lang))) for lang in LANGUAGE_CONFIGS))
 
 
 # Leaf tokens that branch, and nodes that pass code as a value. A clone with
@@ -255,10 +371,15 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
     ``None`` when the file cannot be parsed, so a caller can tell "no
     decisions" from "not known".
     """
-    parsed = _parse(language, source, path)
+    parsed = parse_source(language, source, path)
     if parsed is None:
         return None
     root, _source = parsed
+    if language in _HIDDEN_KEYWORD_LANGUAGES:
+        # Its branch words are text, not leaves: read them off the token rows.
+        branches = _HIDDEN_KEYWORD_LANGUAGES[language]
+        rows = tree_token_rows(language, root, _source)
+        return frozenset(row[1] for row in rows if row[0] in branches)
     lines: set[int] = set()
     cursor = root.walk()
     while True:
@@ -273,7 +394,7 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
                 return frozenset(lines)
 
 
-def _parse(language: str, source: bytes, path: str | None) -> tuple[Node, bytes] | None:
+def parse_source(language: str, source: bytes, path: str | None) -> tuple[Node, bytes] | None:
     """The tree root and the buffer it was parsed from, or ``None``."""
     try:
         from tree_sitter import Parser

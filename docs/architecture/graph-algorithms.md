@@ -18,6 +18,7 @@ File-level edges:
 |-----------|--------|---------|
 | `imports` (default) | Static import resolution from AST | `from auth import login` |
 | `co_changes` | Git co-change analysis | `auth.py` and `config.py` frequently change together |
+| `documents` | Doc drift's link and path resolution over Markdown documents | `README.md` links to `src/auth.py` |
 | `framework` | Framework-aware synthetic edges | pytest conftest→tests, Django admin→models, FastAPI include_router→routers, Flask register_blueprint→blueprints |
 
 Symbol-level edges (all carry a `confidence` score from 0.0 to 1.0):
@@ -26,7 +27,7 @@ Symbol-level edges (all carry a `confidence` score from 0.0 to 1.0):
 |-----------|--------|---------|
 | `defines` | GraphBuilder `add_file()` | `login.py` defines `validate_token` |
 | `has_method` | GraphBuilder `add_file()` | `AuthService` has_method `login` |
-| `calls` | `CallResolver` (39 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
+| `calls` | `CallResolver` (40 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
 | `dispatches_to` | Heritage pass | base `Handler.run` dispatches_to `JsonHandler.run` |
 | `references` | `@reference.name` captures | a dispatch table names `on_signal` without calling it |
 | `framework_binds` | Framework handlers | a pytest fixture binds to the test that requests it |
@@ -35,7 +36,7 @@ Framework edges are detected automatically when the tech stack includes Django, 
 
 **`file_subgraph()`: keeping metrics accurate across both tiers**
 
-All centrality algorithms (PageRank, betweenness, SCCs, community detection) operate on the file-level subgraph, not the full graph. `file_subgraph()` returns a view of the `DiGraph` containing only `file` and `package` nodes. Without this isolation, the large number of symbol nodes would inflate degree counts and distort every metric. Call `file_subgraph()` before running any file-level algorithm; call the full graph when you need symbol-level traversal.
+All centrality algorithms (PageRank, betweenness, SCCs, community detection) operate on the file-level subgraph. `file_subgraph()` returns a copy of the `DiGraph` containing only `file` and `external` nodes, with self-loops, `co_changes` and `documents` edges removed (`NON_CODE_EDGE_TYPES`). Without this isolation, the large number of symbol nodes would inflate degree counts and distort every metric. Call `file_subgraph()` before running any file-level algorithm. Call the full graph when you need symbol-level traversal.
 
 This is the raw material. Every algorithm below operates on the file subgraph unless otherwise noted.
 
@@ -82,7 +83,7 @@ an argument; the last is captured as a reference, since passing a handler is
 not invoking it.
 
 **Resolution** turns a captured name and receiver (`save` on `repo` in
-`repo.save(draft)`) into one declaration in one file. This is where the 39
+`repo.save(draft)`) into one declaration in one file. This is where the 40
 resolution origins live.
 
 A missed capture is silent, since nothing internal knows the call existed, so
@@ -106,16 +107,16 @@ though someone had written it.
 
 - **Against a compiler, Go and TypeScript.** Seven cells over five
   repositories, 37,853 compiler edges from the Go team's RTA call graph and
-  `tsc`'s own resolution, compared across five tools. Precision is 0.976 to
-  0.995. No tool that finds as much of the call graph gets more of it right in
-  any cell; two tools post higher precision in some cells by drawing much
+  `tsc`'s own resolution, compared across five tools. Precision is 0.979 to
+  0.997. No tool that finds as much of the call graph gets more of it right in
+  any cell. Two tools post higher precision in some cells by drawing much
   smaller graphs. Recall leads in three of the seven cells. Most misses are
   dynamic dispatch, which no tool in the comparison resolves without emitting
   several wrong edges for each right one.
-- **Against compiler indexes for more languages.** Java reads 0.898 to
+- **Against compiler indexes for more languages.** Java reads 0.901 to
   1.000 precision against javac across seven repositories. C on git,
-  a repository held out from all tuning, reads 0.979 precision at
-  0.837 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
+  a repository held out from all tuning, reads 0.975 precision at
+  0.921 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
   static analyser) are in the same table.
 
 Unused methods are not reported for any language because method-level precision
@@ -124,8 +125,33 @@ recommending wrong deletions. `global_unique` stays at 0.50 because a labelled
 guess serves reachability better than a missing edge.
 
 Tables, intervals and pre-registrations are in
-[BENCHMARKS.md](../BENCHMARKS.md#accuracy-by-language) and
+[BENCHMARKS.md](../BENCHMARKS.md#call-graph-accuracy-by-language) and
 [repowise-bench/graph](https://github.com/repowise-dev/repowise-bench/tree/master/graph).
+
+### Resolution edge cases
+
+- **Module-returning functions.** A Python function whose every `return` hands
+  on an imported module (`def load(): import mod; return mod`) types its call
+  as that module, so `load().f()` and `m = load(); m.f()` reach `mod.f` under
+  the return-type and local-typed origins.
+- **Chained calls on values.** A chained call nothing types on the result of a
+  library call or a constructor (`Path(p).resolve()`, a library builder) never
+  falls back to a module-level function of the same name, because that result
+  is a value. A repo function's result may be a module
+  (`_lazy_mod().helper()`), so it keeps the fallback. A library call that
+  returns a module (`importlib.import_module(name).f()`) stays unlinked.
+- **Python constructors.** The `constructs Foo` callers of `Foo.__init__` are
+  listed after its direct ones. A call that never runs `__init__` (an Enum
+  value lookup, a `__new__` returning a cached instance) is listed all the
+  same.
+- **`global_unique` skips** the method names of a language's built-in types
+  where its spec lists them (Python's `str.encode`, JavaScript's
+  `Array.prototype.map`).
+- **Native bridges.** JNI names are mangled as the JNI spec says (`_1`,
+  `_00024` for a nested class, `_0xxxx`), and an overload binds its own
+  `__<signature>` export. Platform backends that define one export in several
+  files are all linked, since the build picks one. The file pair also gets a
+  `framework` edge listing the bound functions.
 
 ---
 
@@ -230,14 +256,16 @@ Sometimes the iterative computation oscillates and doesn't settle on stable scor
 
 ```python
 try:
-    return nx.pagerank(filtered, alpha=alpha)
+    return pagerank(filtered, alpha=alpha)
 except nx.PowerIterationFailedConvergence:
     return {node: 1.0 / n for node in filtered.nodes()}
 ```
 
+`pagerank` (in `ingestion/graph/_pagerank.py`) is networkx's own pure-Python power iteration with the same arguments and scores as `nx.pagerank`, so ranking needs no scipy.
+
 If PageRank doesn't converge, every file gets equal score `1/N`. This is safe; no file gets unfairly prioritized.
 
-### Why co-change edges and symbol edges are excluded
+### Why co-change, documentation and symbol edges are excluded
 
 Repowise's graph has several edge types. PageRank runs only on `imports` edges within the file subgraph. Why?
 
@@ -248,6 +276,8 @@ Repowise's graph has several edge types. PageRank runs only on `imports` edges w
 - A release process updates `CHANGELOG.md`, `version.py`, and `setup.cfg` together. None import each other.
 
 If co-change edges fed into PageRank, files that happen to change alongside many others would appear "important" even when nothing imports them. PageRank should answer "if this file breaks, what else breaks?"; that's a structural question, answered only by import edges.
+
+**Documentation** edges (`documents`) are excluded for the same reason: a README that links to a file only points readers to the file; nothing breaks with it. Counting them would rank linked files above files that are imported, and every link from a doc would pull it into the file's community.
 
 **Symbol edges** (`DEFINES`, `HAS_METHOD`, `CALLS`) are also excluded from file-level PageRank for a different reason: they operate at a finer granularity than files. Including them would give outsized weight to files that define many small functions. `file_subgraph()` filters them out before any file-level metric runs. Symbol-level PageRank (when needed) runs on the full graph separately.
 
@@ -372,13 +402,13 @@ to use the full graph.
 
 ### What question does it answer?
 
-**"Which files form circular dependency cycles?"**
+**"Which files form static import cycles?"**
 
 ### The intuition
 
 In a healthy codebase, dependencies flow in one direction: `main → service → repository → model`. You can always tell which module is "higher" or "lower" in the stack.
 
-A circular dependency breaks this. If `models.py` imports `serializers.py` and `serializers.py` imports `models.py`, there's no clear hierarchy. You can't understand one without the other. You can't test one without the other. You can't deploy one without the other.
+A static import cycle breaks this. If `models.py` imports `serializers.py` and `serializers.py` imports `models.py`, there's no clear hierarchy. You can't understand one without the other. You can't test one without the other. You can't deploy one without the other.
 
 An SCC is a maximal group of files where every file can reach every other file by following imports. If A can reach B and B can reach A, they're in the same SCC.
 
@@ -424,20 +454,20 @@ DFS starting at A:
 - Back to B: B.low = min(1, 0) = 0
 - Back to A: A.low = 0, A.low == A.discovery → SCC root. Pop C, B, A. SCC: {A, B, C}
 
-Result: Three SCCs: {A,B,C}, {D}, {E}. Only {A,B,C} has size > 1, meaning it's a circular dependency.
+Result: Three SCCs: {A,B,C}, {D}, {E}. Only {A,B,C} has size > 1, meaning it's a static import cycle.
 
 **Time complexity:** O(N + E); each node and edge is visited exactly once. Very fast.
 
-### What counts as a circular dependency
+### What counts as a static import cycle
 
 - **SCC of size 1**: Normal. A file that doesn't import itself. Not a cycle.
-- **SCC of size > 1**: Circular dependency. These files form a cycle and can't be separated.
+- **SCC of size > 1**: Static import cycle. These files form a cycle and can't be separated.
 
 ### How Repowise uses SCCs
 
 1. **Dedicated wiki pages**: Each SCC with size > 1 gets its own `scc_page` in the wiki, documenting which files are in the cycle, what they import from each other, and why it's worth addressing.
-2. **Architecture diagram**: Circular dependencies are highlighted in the generated architecture overview so the team can see coupling hotspots.
-3. **Codebase health signal**: Many or large SCCs indicate tightly coupled code. The repo overview includes a count of circular dependencies.
+2. **Architecture diagram**: Static import cycles are highlighted in the generated architecture overview so the team can see coupling hotspots.
+3. **Codebase health signal**: Many or large SCCs indicate tightly coupled code. The repo overview includes a count of static import cycles.
 4. **SCC IDs in node metadata**: Each file is tagged with an `scc_id`. Files in the same SCC share the same ID, which helps the frontend visualize which groups of files are tangled together.
 
 ---
@@ -460,7 +490,7 @@ Think of it as automated "package detection." Even if your code doesn't use clea
 
 `detect_file_communities()` in `core/analysis/communities.py` tries three partitioners in order:
 
-1. **Leiden** (`graspologic.partition.leiden`, `random_seed=42`). graspologic ships in the optional `graph-extra` extra (`pip install "repowise[graph-extra]"`), so a default install skips this step.
+1. **Leiden** (`graspologic_native.leiden`, seed 42, called directly for the same partition as `graspologic.partition.leiden` without importing the full graspologic package). graspologic ships in the optional `graph-extra` extra (`pip install "repowise[graph-extra]"`, Python 3.11 and 3.12, as graspologic requires), so a default install, or Python 3.13 and later, skips this step.
 2. **Louvain** (`networkx.community.louvain_communities`, `seed=42`, `threshold=1e-4`, `max_level=10`). This is what a default install runs.
 3. **Directory grouping**: if Louvain raises, files are grouped by their first path segment.
 
@@ -641,7 +671,7 @@ The simplest graph metric: count the number of incoming edges. If no file import
 in_degree(v) = |{ u : edge(u, v) exists }|
 ```
 
-Just count the edges pointing into each node. O(1) per node lookup.
+Just count the edges pointing into each node. O(1) per node lookup. `co_changes` and `documents` edges do not count: a file linked only from a README is still unreachable.
 
 ### Why it's not that simple
 

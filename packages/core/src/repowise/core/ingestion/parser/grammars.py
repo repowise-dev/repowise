@@ -7,9 +7,12 @@ import re
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
+from types import ModuleType
 
 import structlog
 from tree_sitter import Language, Node, Parser
+
+from repowise.core.platform.offline import is_offline, require_online
 
 from ..language_configs import LANGUAGE_CONFIGS
 from ..languages.registry import REGISTRY as _LANG_REGISTRY
@@ -23,7 +26,8 @@ QUERIES_DIR = Path(__file__).parent.parent / "queries"
 
 @cache
 def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | None, str | None]:
-    """Compile and return (Query, None) or (None, error_str).
+    """Compile and return (Query, None), (None, error_str), or (Query, what it
+    left out) when the grammar rejects some patterns.
 
     Cached process-wide so preflight and parsing workers never recompile the same query.
     """
@@ -35,8 +39,11 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
     # The spec names the query file, so a language can reuse another's
     # queries wholesale (svelte -> typescript.scm). Every other spec declares
     # ``<tag>.scm``, which is what the default preserves.
-    spec = _LANG_REGISTRY.get(lang)
-    scm_name = (spec.scm_file if spec and spec.scm_file else None) or f"{lang}.scm"
+    query_lang = (
+        "typescript" if grammar_tag in ("typescript", "tsx") and lang == "javascript" else lang
+    )
+    spec = _LANG_REGISTRY.get(query_lang)
+    scm_name = (spec.scm_file if spec and spec.scm_file else None) or f"{query_lang}.scm"
     scm_path = QUERIES_DIR / scm_name
     if not scm_path.exists():
         log.debug("No .scm query file found", language=lang, path=str(scm_path))
@@ -46,16 +53,120 @@ def _compile_query(lang: str, grammar_tag: str | None = None) -> tuple[object | 
     # Grammar-variant-specific additions (e.g. JSX node captures that are
     # only valid against the ``tsx`` grammar but not the plain ``typescript``
     # one). Appended to the base SCM only when the variant scm file exists.
-    if grammar_tag and grammar_tag != lang:
+    if grammar_tag and grammar_tag != query_lang:
         extra_scm = QUERIES_DIR / f"{grammar_tag}.scm"
         if extra_scm.exists():
             scm_text = scm_text + "\n" + extra_scm.read_text(encoding="utf-8")
-    try:
-        from tree_sitter import Query  # type: ignore[attr-defined]
+    from tree_sitter import Query  # type: ignore[attr-defined]
 
-        return Query(language, scm_text), None
+    try:
+        return Query(language, _copy(scm_text)), None
     except Exception as exc:
-        return None, str(exc)
+        return _compile_accepted_patterns(Query, language, scm_text, str(exc))
+
+
+def _copy(text: str) -> str:
+    """A new string with *text*'s value.
+
+    ``Query`` writes NULs over the newlines of a source it fails to compile,
+    so a text that is read again afterwards is never handed to it.
+    """
+    return text.encode("utf-8").decode("utf-8")
+
+
+def _compile_accepted_patterns(
+    query_type: type, language: Language, scm_text: str, error: str
+) -> tuple[object | None, str]:
+    """The query without the patterns *language* rejects, and what was dropped.
+
+    A grammar release can rename or remove a node type (tree-sitter-c-sharp
+    0.25 removed ``tuple_pattern``), and one unknown node fails the whole
+    query, which would leave every file of the language with no symbols. Each
+    top-level pattern is compiled alone and only the rejected ones are left
+    out, so the language keeps everything else. A rejected pattern raises
+    ``QueryError``, a ``ValueError``.
+    """
+    patterns = _top_level_patterns(scm_text)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for pattern in patterns:
+        try:
+            query_type(language, _copy(pattern))
+        except ValueError:
+            dropped.append(" ".join(pattern.split())[:120])
+        else:
+            kept.append(pattern)
+    if not kept or not dropped:
+        return None, error
+    try:
+        query = query_type(language, _copy("\n".join(kept)))
+    except ValueError:
+        return None, error
+    return query, f"dropped {len(dropped)} pattern(s) the grammar rejects: " + "; ".join(dropped)
+
+
+def _is_bare_wildcard(scm_text: str, index: int) -> bool:
+    """Whether the ``_`` at *index* is a wildcard pattern, not part of a capture name."""
+    before = scm_text[index - 1] if index else " "
+    after = scm_text[index + 1 : index + 2] or " "
+    return before.isspace() and not (after.isalnum() or after in "_-.")
+
+
+@cache
+def parser_dependency_versions() -> str:
+    """Installed tree-sitter bindings, grammar wheels and sqlglot, with versions.
+
+    Their release changes what a file parses to, so caches of parse output key
+    on it. A distribution whose metadata cannot be read is skipped.
+    """
+    from importlib.metadata import distributions
+
+    rows: set[tuple[str, str]] = set()
+    for dist in distributions():
+        try:
+            name = (dist.metadata["Name"] or "").lower().replace("_", "-")
+            version = dist.version
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if name.startswith(_PARSER_DEPENDENCY_PREFIXES):
+            rows.add((name, version))
+    return repr(sorted(rows))
+
+
+#: Distributions that decide what a file parses to.
+_PARSER_DEPENDENCY_PREFIXES: tuple[str, ...] = ("tree-sitter", "repowise-grammars", "sqlglot")
+
+
+def _top_level_patterns(scm_text: str) -> list[str]:
+    """Each top-level pattern of a query, with the captures and quantifiers after it.
+
+    A pattern opens with ``(``, ``[``, a quoted token (``"+" @operator``) or the
+    ``_`` wildcard at depth 0 and runs to the next one. Comments (``;``) are skipped and a
+    bracket inside a string does not count.
+    """
+    starts: list[int] = []
+    depth = 0
+    index = 0
+    while index < len(scm_text):
+        char = scm_text[index]
+        if char == ";":
+            end = scm_text.find("\n", index)
+            index = len(scm_text) if end < 0 else end
+            continue
+        if char == '"':
+            if depth == 0:
+                starts.append(index)
+            index += 1
+            while index < len(scm_text) and scm_text[index] != '"':
+                index += 2 if scm_text[index] == "\\" else 1
+        elif char in "([" or (char == "_" and depth == 0 and _is_bare_wildcard(scm_text, index)):
+            if depth == 0:
+                starts.append(index)
+            depth += char != "_"
+        elif char in ")]":
+            depth -= 1
+        index += 1
+    return [scm_text[a:b] for a, b in zip(starts, [*starts[1:], len(scm_text)], strict=True)]
 
 
 @cache
@@ -70,8 +181,10 @@ def _load_compiled_query(lang: str, grammar_tag: str | None = None) -> object | 
     ERROR nodes.
     """
     query, err = _compile_query(lang, grammar_tag)
-    if err is not None:
+    if err is not None and query is None:
         log.warning("Failed to compile query", language=lang, error=err)
+    elif err is not None:
+        log.warning("Compiled query without patterns the grammar rejects", language=lang, error=err)
     return query
 
 
@@ -92,9 +205,79 @@ _PASSTHROUGH_LANGUAGES: frozenset[str] = _LANG_REGISTRY.unparseable_data_languag
 _RUNTIME_DOWNLOAD_PACKAGE = "tree_sitter_language_pack"
 # A pre-staged language-pack cache, for machines with no network.
 GRAMMAR_DIR_ENV = "REPOWISE_GRAMMAR_DIR"
+# Runtime grammars with no file language of their own, mapped to the languages
+# whose files are read with them: Apex re-parses queries passed as string
+# literals (``Database.query``, ``Search.query``) with them, and
+# ``.soql`` files are read with the SOQL grammar.
+EMBEDDED_RUNTIME_GRAMMARS: dict[str, tuple[str, ...]] = {
+    "soql": ("apex", "soql"),
+    "sosl": ("apex",),
+}
+
+# A transient download failure (5xx, timeout, reset) is tried this many times
+# in all, about 3s of backoff, before the language is given up for the process.
+# Only the parent's preflight retries: by the time the parse workers start it has
+# either cached the grammar on disk or given up, so a worker tries once.
+_DOWNLOAD_ATTEMPTS = 3
+_DOWNLOAD_BACKOFF_S = 1.0
+# "http status: 504" in the pack's DownloadError text; a 4xx other than these
+# will fail the same way on every attempt.
+_HTTP_STATUS = re.compile(r"status:?\s*(\d{3})", re.IGNORECASE)
+_RETRYABLE_4XX = frozenset({408, 429})
+# Local io failures that no retry fixes.
+_LOCAL_IO_ERROR = re.compile(r"permission denied|read-only|no (?:storage|space)|quota", re.I)
 
 
-def _load_language(tag: str) -> Language | None:
+def _is_transient_download_error(pack: object, exc: BaseException) -> bool:
+    """A network failure worth another attempt: not a 4xx, not a load error."""
+    if not isinstance(exc, getattr(pack, "DownloadError", ())):
+        return False
+    status = _HTTP_STATUS.search(str(exc))
+    if status is None:
+        # Connection reset, timeout, refused; not a full or read-only disk.
+        return _LOCAL_IO_ERROR.search(str(exc)) is None
+    code = int(status.group(1))
+    return code >= 500 or code in _RETRYABLE_4XX
+
+
+def _download_with_retry(
+    pack: object, loader: str, *args: object, attempts: int = _DOWNLOAD_ATTEMPTS
+) -> object:
+    """``pack.<loader>(*args)``, retrying transient download failures with backoff."""
+    if attempts <= 1:
+        return getattr(pack, loader)(*args)
+    from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+    retrying = Retrying(
+        stop=stop_after_attempt(attempts),
+        wait=wait_exponential(multiplier=_DOWNLOAD_BACKOFF_S, max=2 * _DOWNLOAD_BACKOFF_S),
+        retry=retry_if_exception(lambda exc: _is_transient_download_error(pack, exc)),
+        reraise=True,
+    )
+    return retrying(getattr(pack, loader), *args)
+
+
+def runtime_grammar_warning(tag: str, reason: str, files: int) -> str:
+    """The one line a run shows for a runtime grammar that would not load."""
+    spec = _LANG_REGISTRY.get(tag)
+    name = spec.display_name if spec else tag
+    return (
+        f"{name} grammar unavailable: {files:,} files indexed without symbols ({reason}). "
+        "It downloads on first use; re-run with network access, or stage it with "
+        f"'repowise grammars fetch <dir>' and set {GRAMMAR_DIR_ENV} to that dir."
+    )
+
+
+def failed_runtime_grammars() -> list[tuple[str, str]]:
+    """``(tag, reason)`` for each runtime grammar this process tried and could not load."""
+    return sorted(
+        (tag, reason)
+        for tag, reason in _GRAMMAR_FAILURES.items()
+        if downloads_grammar_at_runtime(tag)
+    )
+
+
+def _load_language(tag: str, attempts: int = 1) -> Language | None:
     """Load *tag*'s grammar alone, so a repo never loads one it has no files for."""
     if tag == "tsx":
         # TypeScript's tsx variant: same package, different loader.
@@ -116,10 +299,10 @@ def _load_language(tag: str) -> Language | None:
     if not spec.grammar_package:
         return None
 
+    if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE:
+        return _load_runtime_grammar(tag, spec.grammar_loader, spec.grammar_loader_args, attempts)
     try:
         mod = __import__(spec.grammar_package)
-        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE:
-            _configure_grammar_dir(mod)
         loaded = getattr(mod, spec.grammar_loader)(*spec.grammar_loader_args)
         # Standalone grammar wheels return a PyCapsule; shared grammar
         # packs may return the fully constructed Language directly.
@@ -130,9 +313,123 @@ def _load_language(tag: str) -> Language | None:
         return None
 
 
+def _load_runtime_grammar(
+    tag: str, loader: str, args: tuple[str, ...], attempts: int
+) -> Language | None:
+    """A language-pack grammar, read from ``$REPOWISE_GRAMMAR_DIR`` or the ``repowise-grammars`` wheel."""
+    try:
+        import tree_sitter_language_pack as pack
+
+        _configure_grammar_dir(pack)
+        _refuse_download_offline(pack, tag, args)
+        loaded = _download_with_retry(pack, loader, *args, attempts=attempts)
+        return loaded if isinstance(loaded, Language) else Language(loaded)
+    except Exception as exc:
+        _GRAMMAR_FAILURES[tag] = str(exc)
+        # Once per process: the failure is cached, so no file retries it.
+        log.warning(
+            "runtime grammar unavailable",
+            language=tag,
+            reason=str(exc),
+            fix=f"repowise grammars fetch <dir>, then set {GRAMMAR_DIR_ENV}",
+        )
+        return None
+
+
+def get_embedded_grammar(name: str, attempts: int = 1) -> Language | None:
+    """One of ``EMBEDDED_RUNTIME_GRAMMARS``, loaded once per process like any runtime grammar."""
+    if name in _EMBEDDED_LOADED:
+        return _EMBEDDED_LOADED[name]
+    if name in _GRAMMAR_FAILURES:
+        return None
+    language = _load_runtime_grammar(name, "get_language", (name,), attempts)
+    if language is not None:
+        _EMBEDDED_LOADED[name] = language
+    return language
+
+
+@cache
+def _bundled_grammar_dir(pack_version: str) -> str | None:
+    """The ``repowise-grammars`` wheel's grammar cache, when it holds this pack version's libraries.
+
+    ``None`` when the package is missing, was built from the sdist (no libraries)
+    or was built for another pack release: the pack then downloads on first use.
+    """
+    try:
+        import repowise_grammars
+    except ImportError:
+        return None
+    libs = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack" / f"v{pack_version}" / "libs"
+    held = {path.name for path in libs.iterdir()} if libs.is_dir() else set()
+    # Every grammar, so the pack never downloads a missing one into site-packages.
+    for _tag, _loader, name in _runtime_grammars():
+        if not any(f"tree_sitter_{name}." in file for file in held):
+            return None
+    return str(repowise_grammars.CACHE_DIR)
+
+
+def _runtime_grammars() -> list[tuple[str, str, str]]:
+    """``(tag, loader, name)`` for every grammar repowise loads from the language pack."""
+    names = [
+        (
+            spec.tag,
+            spec.grammar_loader,
+            spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag,
+        )
+        for spec in _LANG_REGISTRY.all_specs()
+        if spec.grammar_package == _RUNTIME_DOWNLOAD_PACKAGE
+    ]
+    names.extend((name, "get_language", name) for name in EMBEDDED_RUNTIME_GRAMMARS)
+    return names
+
+
+def grammar_pack_mismatch() -> str:
+    """Why the ``repowise-grammars`` wheel is not used, with the fix, or ``""``.
+
+    Set when the wheel holds grammars, but for another language-pack release
+    than the installed one: an upgrade keeps an older pack that satisfies the range.
+    """
+    if os.environ.get(GRAMMAR_DIR_ENV, "").strip():
+        return ""
+    try:
+        import repowise_grammars
+        import tree_sitter_language_pack as pack
+    except ImportError:
+        return ""
+    root = repowise_grammars.CACHE_DIR / "tree-sitter-language-pack"
+    built_for = [path.parent.name[1:] for path in root.glob("v*/libs")]
+    if not built_for or pack.__version__ in built_for:
+        return ""
+    from repowise.core.extras import plan_packages
+
+    package = "tree-sitter-language-pack"
+    command = plan_packages(package, (f"{package}=={built_for[0]}",)).command
+    return (
+        f"The installed grammars are built for {package} {built_for[0]}, "
+        f"but {pack.__version__} is installed. Run: {command}"
+    )
+
+
+def _refuse_download_offline(pack: ModuleType, tag: str, args: tuple[str, ...]) -> None:
+    """Offline, fail before the pack downloads a grammar that is not on disk yet.
+
+    The fix (``grammars fetch``, then the grammar dir) is in the warning the
+    failure produces, so the error itself says why, and names the install that
+    fixes it when the grammars wheel and the pack do not match.
+    """
+    name = args[0] if args else tag
+    if is_offline() and name not in pack.downloaded_languages():
+        spec = _LANG_REGISTRY.get(tag)
+        require_online(
+            f"The {spec.display_name if spec else name} grammar", grammar_pack_mismatch()
+        )
+
+
 def _configure_grammar_dir(pack: object) -> None:
-    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR`` when it is set."""
-    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip()
+    """Point the language pack at ``$REPOWISE_GRAMMAR_DIR``, else at the ``repowise-grammars`` wheel."""
+    grammar_dir = os.environ.get(GRAMMAR_DIR_ENV, "").strip() or _bundled_grammar_dir(
+        getattr(pack, "__version__", "")
+    )
     if grammar_dir:
         pack.configure(pack.PackConfig(cache_dir=grammar_dir))  # type: ignore[attr-defined]
 
@@ -160,17 +457,14 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
     # Not $REPOWISE_GRAMMAR_DIR: this stages a cache for another machine.
     pack.configure(pack.PackConfig(cache_dir=cache_dir))
     results: list[tuple[str, bool, str]] = []
-    for spec in _LANG_REGISTRY.all_specs():
-        if spec.grammar_package != _RUNTIME_DOWNLOAD_PACKAGE:
-            continue
-        name = spec.grammar_loader_args[0] if spec.grammar_loader_args else spec.tag
+    for tag, loader, name in _runtime_grammars():
         try:
-            getattr(pack, spec.grammar_loader)(name)
+            _download_with_retry(pack, loader, name)
         except Exception as exc:
             # A cached file that will not load is still a failed fetch.
-            results.append((spec.tag, False, str(exc) or type(exc).__name__))
+            results.append((tag, False, str(exc) or type(exc).__name__))
             continue
-        results.append((spec.tag, name in pack.downloaded_languages(), ""))
+        results.append((tag, name in pack.downloaded_languages(), ""))
     return results
 
 
@@ -178,6 +472,8 @@ def fetch_runtime_grammars(cache_dir: str) -> list[tuple[str, bool, str]]:
 _LANGUAGE_REGISTRY: dict[str, Language] = {}
 # Failed tags and why; a failure is not retried per file.
 _GRAMMAR_FAILURES: dict[str, str] = {}
+# Loaded ``EMBEDDED_RUNTIME_GRAMMARS``, kept apart from the per-language registry.
+_EMBEDDED_LOADED: dict[str, Language] = {}
 
 # Languages already reported as having a config but no installed grammar:
 # one line per language per process, not one per file.
@@ -232,7 +528,9 @@ def missing_grammar_languages(language_tags: Iterable[str]) -> list[str]:
 def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]]:
     """Of *language_tags*, those whose tree-sitter queries fail to compile.
 
-    Scoped to what traversal discovered in the repo. Only checks languages with
+    A query that compiles without some patterns its grammar rejects is not
+    listed: its symbols are still extracted, and the loader logs what it left
+    out. Scoped to what traversal discovered in the repo. Only checks languages with
     a registered LanguageConfig and query file. Best-effort and bounded.
     """
     failed: list[tuple[str, str]] = []
@@ -243,15 +541,15 @@ def failed_query_languages(language_tags: Iterable[str]) -> list[tuple[str, str]
             continue
         seen.add(tag)
 
-        _, err = _compile_query(tag)
-        if err is not None:
+        query, err = _compile_query(tag)
+        if query is None and err is not None:
             failed.append((tag, err))
             continue
 
         # Check grammar variants if applicable (e.g. tsx for typescript)
         if tag == "typescript":
-            _, tsx_err = _compile_query("typescript", grammar_tag="tsx")
-            if tsx_err is not None:
+            tsx_query, tsx_err = _compile_query("typescript", grammar_tag="tsx")
+            if tsx_query is None and tsx_err is not None:
                 failed.append((tag, f"tsx variant: {tsx_err}"))
 
     return sorted(failed, key=lambda x: x[0])
@@ -263,23 +561,30 @@ def unavailable_runtime_grammars(language_tags: Iterable[str]) -> list[tuple[str
     Loaded in the parent, which also fills the cache before the parse workers start.
     """
     failed: list[tuple[str, str]] = []
-    for tag in sorted(set(language_tags)):
+    tags = set(language_tags)
+    for tag in sorted(tags):
         if (
             tag in LANGUAGE_CONFIGS
             and downloads_grammar_at_runtime(tag)
-            and _get_language(tag) is None
+            and _get_language(tag, attempts=_DOWNLOAD_ATTEMPTS) is None
         ):
             failed.append((tag, _GRAMMAR_FAILURES.get(tag, "not loadable")))
+    # Fill the cache for the query grammars too, so parse workers do not each
+    # download them. A failure is logged by the loader, not listed here: the
+    # callers count files per language and these grammars have none of their own.
+    for grammar, languages in EMBEDDED_RUNTIME_GRAMMARS.items():
+        if not tags.isdisjoint(languages):
+            get_embedded_grammar(grammar, attempts=_DOWNLOAD_ATTEMPTS)
     return failed
 
 
-def _get_language(tag: str) -> Language | None:
+def _get_language(tag: str, attempts: int = 1) -> Language | None:
     # Filled in place, never rebound: the package re-exports this dict.
     if tag in _LANGUAGE_REGISTRY:
         return _LANGUAGE_REGISTRY[tag]
     if tag in _GRAMMAR_FAILURES:
         return None
-    language = _load_language(tag)
+    language = _load_language(tag, attempts)
     if language is not None:
         _LANGUAGE_REGISTRY[tag] = language
     return language
@@ -300,6 +605,50 @@ def grammar_tag_for(language: str, path: str) -> str:
     return language
 
 
+_FLOW_PARAM_ANNOTATION_RE = re.compile(
+    rb"""(?:\bfunction\b[^(]*\([^)]*:[^)]*|\([a-zA-Z_$][\w$]*\s*:\s*[a-zA-Z_$][^)]*\)\s*=>)"""
+)
+
+
+_LEADING_SPACE = re.compile(rb"\s*")
+_FLOW_PRAGMA = re.compile(rb"(?<![\w@])@flow\b")
+
+
+def _leading_js_comment_end(source: bytes, start: int) -> int:
+    if source.startswith(b"//", start):
+        end = source.find(b"\n", start + 2)
+    elif source.startswith(b"/*", start):
+        close = source.find(b"*/", start + 2)
+        end = -1 if close == -1 else close + 2
+    else:
+        return start
+    return len(source) if end == -1 else end
+
+
+def _has_flow_pragma(source: bytes) -> bool:
+    """Look for a Flow pragma in comments before the first JavaScript statement."""
+    pos = 0
+    if source.startswith(b"#!"):
+        newline = source.find(b"\n")
+        if newline == -1:
+            return False
+        pos = newline + 1
+    while space := _LEADING_SPACE.match(source, pos):
+        start = space.end()
+        end = _leading_js_comment_end(source, start)
+        if end == start:
+            return False
+        if _FLOW_PRAGMA.search(source, start + 2, end):
+            return True
+        pos = end
+    return False
+
+
+def _has_flow_signal(source: bytes) -> bool:
+    """True when *source* carries a Flow marker: leading @flow pragma or parameter type annotation."""
+    return _has_flow_pragma(source) or bool(_FLOW_PARAM_ANNOTATION_RE.search(source))
+
+
 def _parse_tree(
     lang: str, language: Language, grammar_tag: str, source: bytes
 ) -> tuple[Node, list[str], str, Language]:
@@ -312,12 +661,15 @@ def _parse_tree(
 
     # A .ts file (or a .vue render function) holding JSX errors under the
     # TypeScript grammar; retry as TSX and keep it only when it errors less.
+    # A Flow-typed .js file holding Flow annotations similarly retries as TSX.
     # ``source`` is the markup-blanked projection, so the token test sees real JSX.
     if (
         parse_errors
-        and lang in ("typescript", "vue")
         and grammar_tag != "tsx"
-        and (b"/>" in source or b"</" in source)
+        and (
+            (lang in ("typescript", "vue") and (b"/>" in source or b"</" in source))
+            or (lang == "javascript" and _has_flow_signal(source))
+        )
     ):
         tsx_language = _get_language("tsx")
         if tsx_language is not None:
@@ -346,6 +698,77 @@ _KOTLIN_DECLARATION_HEAD = re.compile(
     rb"(?:(?:" + _KOTLIN_MODIFIER_WORDS.encode() + rb")\s+)*"
     rb"(?:fun|class|interface|object|val|var)\b"
 )
+
+
+# Spans that send tree-sitter-kotlin into an ERROR swallowing the rest of the
+# class body, each rewritten in place (same length, newlines kept):
+# - a primary constructor on its own line under ``class X`` led by more than
+#   one modifier or by ``actual`` (``internal actual constructor(``): blanked;
+# - an annotated accessor of a property with no declared type (``val size``
+#   then ``@JvmName("size") get() = ...``): the annotation blanked;
+# - a statement ``get(x)`` right under a ``val``, read as its getter though a
+#   getter takes no parameter: the last indent byte becomes ``;``;
+# - an assignment to a property named like a modifier (``final``, ``open``,
+#   ``override``, ...) at statement start, read as a class modifier: five
+#   indent bytes become ``this.``;
+# - a lambda whose first parameter is named like a modifier (``{ open ->``,
+#   ``{ final: Int ->``): the first byte of the name becomes ``_``. The body
+#   keeps its references, which parse as plain names.
+_KOTLIN_MISPARSED_SPANS = re.compile(
+    rb"(?m)^[ \t]*(?P<ctor>(?:(?:@[\w.]+|public|private|internal|protected|expect|actual)[ \t]+)+)"
+    rb"constructor[ \t]*\("
+    rb"|(?<![\w.])(?P<accessor>@[\w.]+(?:\([^()\n]*\))?)(?=\s*(?:get|set)[ \t]*\()"
+    rb"|(?m:^[ \t]*va[lr][ \t][^\n]*\n[ \t]*)(?P<stmt>[ \t])(?=get[ \t]*\([ \t]*[^)\s])"
+    rb"|(?m:^[ \t]*?)(?P<prop>[ \t]{5})"
+    rb"(?=(?:final|open|abstract|sealed|override|lateinit|internal)\b[ \t]*[+\-*/%]?=(?!=))"
+    rb"|(?<=\{)[ \t]*(?P<lparam>"
+    rb"(?:public|private|internal|protected|abstract|open|final|sealed|inline|noinline|"
+    rb"crossinline|tailrec|infix|external|suspend|override|lateinit|vararg)\b)"
+    rb"(?=[ \t]*(?:[,:][^\n{}]*)?->)"
+)
+
+
+def _recover_kotlin_misparsed_spans(
+    language: Language, root: Node, source: bytes
+) -> tuple[Node, bytes]:
+    """Re-parse with those spans rewritten, when that clears errors."""
+    if not root.has_error:
+        return root, source
+    # Only a span on a line an ERROR covers is rewritten: one that parsed keeps
+    # its text. Lines, since the ERROR may open just past the span that caused it.
+    errors = _error_rows(root)
+    rewritten = bytearray(source)
+    for m in _KOTLIN_MISPARSED_SPANS.finditer(source):
+        start, end = m.span(m.lastgroup)
+        row = source.count(b"\n", 0, start)
+        if any(lo <= row <= hi for lo, hi in errors):
+            if m.lastgroup == "stmt":
+                rewritten[start:end] = b";"
+            elif m.lastgroup == "prop":
+                rewritten[start:end] = b"this."
+            elif m.lastgroup == "lparam":
+                rewritten[start : start + 1] = b"_"
+            else:
+                rewritten[start:end] = b" " * (end - start)
+    if rewritten == source:
+        return root, source
+    new_root = Parser(language).parse(bytes(rewritten)).root_node
+    if len(_collect_error_nodes(new_root)) >= len(_collect_error_nodes(root)):
+        return root, source
+    return new_root, bytes(rewritten)
+
+
+def _error_rows(root: Node) -> list[tuple[int, int]]:
+    """First and last rows of the outermost ERROR nodes under *root*."""
+    ranges: list[tuple[int, int]] = []
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "ERROR":
+            ranges.append((node.start_point[0], node.end_point[0]))
+        elif node.has_error:
+            pending.extend(node.children)
+    return ranges
 
 
 def _kotlin_leading_annotations(top: Node) -> tuple[list[Node], Node | None]:
@@ -439,3 +862,151 @@ def _recover_kotlin_annotated_declarations(
         )
 
     return new_root, blanked, recovered
+
+
+# Valid HTML character references in JSX text and quoted attributes. Literal `&`
+# characters outside these entity forms trigger false tree-sitter ERROR nodes in
+# tree-sitter-typescript (tsx) and tree-sitter-javascript.
+_HTML_ENTITY_RE = re.compile(rb"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+);")
+_JSX_TEXT_ANCHORS = frozenset(
+    {
+        "jsx_opening_element",
+        "jsx_text",
+        "jsx_element",
+        "jsx_self_closing_element",
+        "jsx_expression",
+        "html_character_reference",
+    }
+)
+
+
+def _is_literal_ampersand(source: bytes, pos: int) -> bool:
+    """True if byte *pos* in *source* is a ``&`` not starting an HTML entity."""
+    return 0 <= pos < len(source) and source[pos] == 0x26 and not _HTML_ENTITY_RE.match(source, pos)
+
+
+def _attr_string_ampersands(source: bytes, start: int, end: int) -> list[int]:
+    """Return literal ``&`` offsets inside an attribute string slice."""
+    return [i for i in range(start, end) if _is_literal_ampersand(source, i)]
+
+
+def _unclosed_jsx_attr_ampersands(source: bytes, start: int, end: int) -> list[int]:
+    """Return literal ``&`` offsets inside unclosed attribute quotes of an ERROR tag."""
+    if source[start : start + 1] != b"<":
+        return []
+    out: list[int] = []
+    quote: int | None = None
+    brace_depth = 0
+    i = start + 1
+    while i < end:
+        byte = source[i]
+        if quote is None:
+            quote, brace_depth, closed = _advance_jsx_tag_state(byte, brace_depth)
+            if closed:
+                break
+        elif byte == 0x5C:
+            i += 2
+            continue
+        elif byte == quote:
+            quote = None
+        elif _is_literal_ampersand(source, i):
+            out.append(i)
+        i += 1
+    return out
+
+
+def _advance_jsx_tag_state(byte: int, brace_depth: int) -> tuple[int | None, int, bool]:
+    """Update quote/brace/tag-end state for a non-quoted byte inside a JSX tag."""
+    if byte == 0x7B:
+        return None, brace_depth + 1, False
+    if byte == 0x7D and brace_depth > 0:
+        return None, brace_depth - 1, False
+    if brace_depth == 0:
+        if byte in (0x22, 0x27):
+            return byte, brace_depth, False
+        if byte == 0x3E:
+            return None, brace_depth, True
+    return None, brace_depth, False
+
+
+def _child_anchor_ampersands(node: Node, source: bytes) -> list[int]:
+    """Return literal ``&`` offsets right after JSX child anchors inside an ERROR node."""
+    offsets: list[int] = []
+    for child in node.children:
+        if child.type not in _JSX_TEXT_ANCHORS:
+            continue
+        pos = child.end_byte
+        while pos < len(source) and source[pos] in (0x20, 0x09, 0x0A, 0x0D):
+            pos += 1
+        if _is_literal_ampersand(source, pos):
+            offsets.append(pos)
+    return offsets
+
+
+def _error_jsx_ampersands(node: Node, source: bytes) -> list[int]:
+    """Return literal JSX ``&`` byte offsets flagged by one ``ERROR`` node."""
+    parent = node.parent
+    if parent is None:
+        return []
+    grandparent = parent.parent
+    if parent.type == "string" and grandparent is not None and grandparent.type == "jsx_attribute":
+        return _attr_string_ampersands(source, node.start_byte, node.end_byte)
+    if parent.type == "jsx_element" and _is_literal_ampersand(source, node.start_byte):
+        return [node.start_byte]
+    return _unclosed_jsx_attr_ampersands(
+        source, node.start_byte, node.end_byte
+    ) + _child_anchor_ampersands(node, source)
+
+
+def _collect_jsx_ampersand_offsets(root: Node, source: bytes) -> list[int]:
+    """Collect byte offsets of literal JSX ``&`` characters causing ERROR nodes."""
+    offsets: set[int] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node.has_error:
+            continue
+        if node.type == "ERROR":
+            offsets.update(_error_jsx_ampersands(node, source))
+        pending.extend(child for child in node.children if child.has_error)
+    return sorted(offsets)
+
+
+def _recover_jsx_ampersands(language: Language, root: Node, source: bytes) -> tuple[Node, bytes]:
+    """Re-parse JSX/TSX after replacing unescaped literal ``&`` bytes with spaces."""
+    if not root.has_error or b"&" not in source:
+        return root, source
+
+    current_root = root
+    rewritten = bytearray(source)
+    parser = Parser(language)
+    while current_root.has_error:
+        offsets = _collect_jsx_ampersand_offsets(current_root, bytes(rewritten))
+        if not offsets:
+            break
+        for idx in offsets:
+            rewritten[idx] = 0x20
+        current_root = parser.parse(bytes(rewritten)).root_node
+
+    candidate = bytes(rewritten)
+    if candidate == source or len(_collect_error_nodes(current_root)) >= len(
+        _collect_error_nodes(root)
+    ):
+        return root, source
+    return current_root, candidate
+
+
+def _maybe_recover_jsx_ampersands(
+    grammar_tag: str,
+    language: Language,
+    root: Node,
+    parse_errors: list[str],
+    source: bytes,
+) -> tuple[Node, list[str], bytes]:
+    """Apply literal JSX ampersand recovery for JSX-capable grammars when needed."""
+    if grammar_tag not in ("tsx", "javascript") or not root.has_error or b"&" not in source:
+        return root, parse_errors, source
+    recovered_root, recovered_source = _recover_jsx_ampersands(language, root, source)
+    if recovered_root is root:
+        return root, parse_errors, source
+    return recovered_root, _collect_error_nodes(recovered_root), recovered_source

@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { forwardRef, useState } from "react";
 import {
   ChevronDown,
   Download,
   FileText,
   FolderArchive,
+  PanelLeft,
+  PanelLeftClose,
   PanelRight,
   PanelRightClose,
 } from "lucide-react";
@@ -15,6 +17,65 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { ConfidenceBadge } from "../wiki/confidence-badge";
 import { READER_PERSONAS, type ReaderPersona } from "./reader-persona";
 import { cn } from "../lib/cn";
+
+export interface TreeToggleProps {
+  open: boolean | null;
+  onToggle: () => void;
+  showLabel: string;
+  hideLabel: string;
+  pagesLabel: string;
+  controlsId?: string;
+}
+
+/**
+ * The pages-tree toggle, the first control in the docs bar and in the row's
+ * own flow: positioned over the bar it landed on the view switch at phone
+ * widths. It names the pages ("Pages") wherever the tree is not already a
+ * visible column, so a closed tree always has a labelled way back.
+ */
+export const TreeToggle = forwardRef<HTMLButtonElement, TreeToggleProps>(
+  function TreeToggle(
+    {
+      open,
+      onToggle,
+      showLabel,
+      hideLabel,
+      pagesLabel,
+      controlsId = "docs-pages-tree",
+    },
+    ref,
+  ) {
+    const label = open === false ? showLabel : hideLabel;
+    return (
+      <button
+        ref={ref}
+        type="button"
+        onClick={onToggle}
+        aria-label={label}
+        aria-expanded={open ?? undefined}
+        aria-controls={controlsId}
+        title={label}
+        className={cn(
+          "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
+          open &&
+            "bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] lg:bg-transparent",
+        )}
+      >
+        {open === null ? (
+          <>
+            <PanelLeft className="h-3.5 w-3.5 lg:hidden" />
+            <PanelLeftClose className="hidden h-3.5 w-3.5 lg:block" />
+          </>
+        ) : open ? (
+          <PanelLeftClose className="h-3.5 w-3.5" />
+        ) : (
+          <PanelLeft className="h-3.5 w-3.5" />
+        )}
+        <span className={cn(open !== false && "lg:hidden")}>{pagesLabel}</span>
+      </button>
+    );
+  },
+);
 
 /**
  * The reader-level segmented control: how much of a page to show. Render it
@@ -86,7 +147,8 @@ export function DocsPageActions({
   );
 }
 
-/** Insights-drawer toggle — header-resident; the drawer itself is lg-only. */
+/** Insights-rail toggle, header-resident. Shown from 2xl, the breakpoint the
+ *  reader draws the rail at: below it the toggle would switch nothing. */
 export function SidebarToggle({
   open,
   onToggle,
@@ -98,13 +160,14 @@ export function SidebarToggle({
     <button
       onClick={onToggle}
       className={cn(
-        "hidden lg:inline-flex rounded-md p-1.5 transition-colors",
+        "hidden 2xl:inline-flex rounded-md p-1.5 transition-colors",
         open
           ? "text-[var(--color-accent)] hover:bg-[var(--color-bg-elevated)]"
           : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-accent-primary)]",
       )}
       title={open ? "Hide insights" : "Show insights"}
-      aria-pressed={open}
+      aria-label="Insights"
+      aria-expanded={open}
     >
       {open ? (
         <PanelRightClose className="h-3.5 w-3.5" />

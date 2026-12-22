@@ -19,7 +19,16 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.fs_walk import PRUNED_DIRS, PRUNED_DIRS_DERIVED, iter_glob, walk_repo
+from repowise.core.fs_walk import (
+    INDEX_BLOCKED_DIRS,
+    POLICY_BLOCKED_DIRS,
+    PRUNED_DIRS,
+    PRUNED_DIRS_DERIVED,
+    WalkSnapshot,
+    iter_files,
+    iter_glob,
+    walk_repo,
+)
 
 
 def _write(root: Path, rel: str, content: str = "x") -> None:
@@ -172,6 +181,29 @@ class TestPruning:
             assert d not in PRUNED_DIRS_DERIVED
         assert "out" in PRUNED_DIRS_DERIVED
 
+    def test_skip_dir_policy_has_one_owner(self) -> None:
+        """The index's blocked set is the never-source set plus the policy set."""
+        from repowise.core.ingestion import traverser
+        from repowise.core.ingestion.dynamic_hints import _walk
+
+        assert INDEX_BLOCKED_DIRS == PRUNED_DIRS | POLICY_BLOCKED_DIRS
+        assert traverser._BLOCKED_DIRS is INDEX_BLOCKED_DIRS
+        # Dynamic hints read what the index reads.
+        assert INDEX_BLOCKED_DIRS <= _walk.PRUNED_DIRS
+        # Vendored code is skipped by policy, never by the default walk:
+        # manifest discovery still has to see a vendored tree.
+        for d in ("vendor", "fixtures", "conftest"):
+            assert d in POLICY_BLOCKED_DIRS
+            assert d not in PRUNED_DIRS
+        for d in (".yarn", ".nox", ".turbo", ".eggs", "site-packages", ".idea", ".repowise"):
+            assert d in PRUNED_DIRS
+
+    def test_default_walk_keeps_vendor(self, tmp_path: Path) -> None:
+        _write(tmp_path, "vendor/github.com/x/y/go.mod")
+        _write(tmp_path, "go.mod")
+        found = sorted(p.relative_to(tmp_path).as_posix() for p in iter_glob(tmp_path, "go.mod"))
+        assert found == ["go.mod", "vendor/github.com/x/y/go.mod"]
+
 
 # ---------------------------------------------------------------------------
 # walk_repo — low-level walk
@@ -196,6 +228,86 @@ class TestWalkRepo:
         _write(tmp_path, "other/theirs.txt")
         yielded_dirs = [d for d, _, _ in walk_repo(tmp_path)]
         assert tmp_path / "other" not in yielded_dirs
+
+
+class TestIterFiles:
+    def _seed(self, root: Path) -> None:
+        _write(root, "top.txt")
+        _write(root, "pkg/a.py")
+        _write(root, "pkg/sub/b.py")
+        (root / "empty_dir").mkdir()
+        (root / "pkg" / "empty_sub").mkdir()
+        _write(root, "node_modules/dep/index.js")
+        _write(root, "other/.git/HEAD")
+        _write(root, "other/theirs.txt")
+
+    def _rels(self, root: Path, paths) -> list[str]:
+        return sorted(p.relative_to(root).as_posix() for p in paths)
+
+    def test_module_level_excludes_directories(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        found = list(iter_files(tmp_path))
+        assert found
+        assert all(p.is_file() for p in found)
+        assert not any(p.name in {"empty_dir", "empty_sub", "pkg", "sub"} for p in found)
+
+    def test_module_level_prunes_like_walk_repo(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        expected = sorted(
+            (dirpath / name).relative_to(tmp_path).as_posix()
+            for dirpath, _dirs, names in walk_repo(tmp_path)
+            for name in names
+        )
+        assert self._rels(tmp_path, iter_files(tmp_path)) == expected
+        assert not any(r.startswith("node_modules/") for r in expected)
+        assert not any(r.startswith("other/") for r in expected)
+        assert "pkg/sub/b.py" in expected
+
+    def test_module_level_honors_custom_prune(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        rels = self._rels(tmp_path, iter_files(tmp_path, prune=lambda d: d.name == "sub"))
+        assert "pkg/a.py" in rels
+        assert "pkg/sub/b.py" not in rels
+
+    def test_module_level_can_keep_default_pruned_dirs(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        rels = self._rels(tmp_path, iter_files(tmp_path, prune_dirs=frozenset()))
+        assert "node_modules/dep/index.js" in rels
+
+    def test_snapshot_excludes_directories(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        snap = WalkSnapshot(tmp_path)
+        found = list(snap.iter_files(tmp_path))
+        assert found
+        assert all(p.is_file() for p in found)
+        assert self._rels(tmp_path, found) == self._rels(tmp_path, iter_files(tmp_path))
+
+    def test_snapshot_subtree_query(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        snap = WalkSnapshot(tmp_path)
+        assert self._rels(tmp_path, snap.iter_files(tmp_path / "pkg")) == [
+            "pkg/a.py",
+            "pkg/sub/b.py",
+        ]
+        assert self._rels(tmp_path, snap.iter_files(tmp_path / "pkg" / "sub")) == ["pkg/sub/b.py"]
+
+    def test_snapshot_subtree_does_not_match_name_prefix_siblings(self, tmp_path: Path) -> None:
+        _write(tmp_path, "pkg/a.py")
+        _write(tmp_path, "pkg2/c.py")
+        snap = WalkSnapshot(tmp_path)
+        assert self._rels(tmp_path, snap.iter_files(tmp_path / "pkg")) == ["pkg/a.py"]
+
+    def test_snapshot_root_outside_falls_back_to_live_walk(self, tmp_path: Path) -> None:
+        inside = tmp_path / "inside"
+        outside = tmp_path / "outside"
+        _write(inside, "x.py")
+        _write(outside, "y/z.py")
+        (outside / "empty").mkdir()
+        _write(outside, "node_modules/dep.js")
+        snap = WalkSnapshot(inside)
+        found = list(snap.iter_files(outside))
+        assert self._rels(outside, found) == ["y/z.py"]
+        assert all(p.is_file() for p in found)
 
 
 # ---------------------------------------------------------------------------
@@ -619,12 +731,6 @@ _WALK_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # Repo DISCOVERY: exists to find nested .git dirs, prunes in-place;
     # migration onto walk_repo(prune_nested_git=False) is a tracked follow-up.
     ("core", "workspace/scanner.py"): frozenset({"os.walk"}),
-    # Sizes .repowise/ only — repowise-owned, cannot contain junk trees.
-    ("cli", "commands/status_cmd.py"): frozenset({"rglob"}),
-    # Scans repowise's own packaged web/ui source dirs, not the user repo.
-    ("cli", "commands/serve_cmd/_web_assets.py"): frozenset({"rglob"}),
-    # Sizes .repowise/ only — repowise-owned, cannot contain junk trees.
-    ("server", "services/index_storage.py"): frozenset({"rglob"}),
 }
 
 

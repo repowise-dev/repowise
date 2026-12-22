@@ -10,11 +10,11 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
     ResolvedComponents,
+    derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
     derive_from_services,
@@ -23,7 +23,8 @@ from repowise.core.components.resolve import (
 )
 from repowise.core.components.rollup import rollup_component
 from repowise.core.persistence.crud import code_file_rows, indexed_file
-from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
+from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY, failed_stage
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitCommit,
@@ -94,7 +95,10 @@ async def load_repo_components(
     rows = [r for r in rows if not (is_excluded and is_excluded(r[0]))]
     files = [r[0] for r in rows]
 
-    derived = derive_from_services(services)
+    repo_name = Path(repo_root).resolve().name
+    derived = derive_from_services(services) or await _build_unit_components(
+        session, repository_id, files, repo_name
+    )
     if not derived:
         modules = (
             await session.execute(
@@ -108,11 +112,23 @@ async def load_repo_components(
         derived = derive_from_modules((m[0], m[1]) for m in modules) or derive_from_directories(
             files
         )
-        derived = repo_wide_when_flat(derived, files, Path(repo_root).resolve().name)
+        derived = repo_wide_when_flat(derived, files, repo_name)
     return RepoComponents(
         catalog=catalog,
         resolved=resolve_components(catalog.components, derived, files),
         test_files={r[0] for r in rows if r[1]},
+    )
+
+
+async def _build_unit_components(
+    session: Any, repository_id: str, files: list[str], repo_name: str
+) -> list[Component]:
+    """Components for the repo's stored build units (:func:`derive_from_build_units`)."""
+    from repowise.core.persistence.crud.build_units import load_build_units
+
+    index = await load_build_units(session, repository_id)
+    return derive_from_build_units(
+        ((u.name, u.root) for u in index.units.values()), files, repo_name
     )
 
 
@@ -165,6 +181,18 @@ async def dead_code_ran(session: Any, repository_id: str) -> bool:
     return found is not None
 
 
+async def dead_code_failed(session: Any, repository_id: str) -> bool:
+    """Whether the last run that tried the dead-code pass raised.
+
+    Its stored findings are then missing or the previous run's. An index that
+    never stamped (written before stamps existed) reads as not failed.
+    """
+    raw = await session.scalar(
+        select(Repository.settings_json).where(Repository.id == repository_id)
+    )
+    return _stamped(raw, failed_stage("dead_code"))
+
+
 async def component_rollups(
     session: Any,
     repository_id: str,
@@ -190,15 +218,12 @@ async def component_rollups(
         HealthFileMetric.file_path,
         files,
     )
-    dead = await _rows_for(
-        session,
-        select(DeadCodeFinding.file_path, DeadCodeFinding.lines).where(
-            DeadCodeFinding.repository_id == repository_id,
-            DeadCodeFinding.kind.not_in(excluded_types()),
-        ),
-        DeadCodeFinding.file_path,
-        files,
+    # The findings the Dead code page counts: open, in production code.
+    findings, _outside = (
+        await shown_production_findings(session, repository_id) if files else ([], {})
     )
+    in_batch = set(files)
+    dead = [(f.file_path, f.lines) for f in findings if f.file_path in in_batch]
     ran = await dead_code_ran(session, repository_id) if files else False
     git_rows = {r.file_path: dict(r._mapping) for r in git}
     health_rows = {r[0].file_path: r[0] for r in health}
@@ -222,7 +247,8 @@ async def load_activity(session: Any, repository_id: str, files: list[str]) -> A
     """Recent commit activity on *files*, and every author the index knows."""
     from datetime import timedelta
 
-    from repowise.core.analysis.owners import ACTIVITY_WINDOW_DAYS, as_utc
+    from repowise.core.analysis.owners import ACTIVITY_WINDOW_DAYS
+    from repowise.core.utc import as_utc
 
     authors = (
         await session.execute(

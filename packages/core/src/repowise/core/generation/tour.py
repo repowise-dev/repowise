@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.code_origin import path_origin
 from repowise.core.entry_candidacy import non_code_entry_languages, not_an_execution_start
 from repowise.core.generation.layers import ADJACENT_LAYERS, infer_layer
 from repowise.core.ids import is_external
@@ -54,6 +55,16 @@ _STUB_ENTRY_REACH = 3
 # Upper bound on tour stops — long enough to teach the spine, short enough to
 # stay a tour and not a table of contents.
 DEFAULT_MAX_STOPS = 12
+
+# Ranked entry points that open the walk: the main way in and at most two
+# more, so a repo with many program mains still leaves room for what they run.
+MAX_ENTRY_STOPS = 3
+
+# A further entry point opens the walk only when its imports reach this share
+# of the main entry's reach in files the entries before it do not: the web app
+# beside a CLI does, a second CLI command over the same core or a plugin's
+# package init does not.
+_MIN_NEW_REACH_SHARE = 0.1
 
 # How many top-scored entry points the selector is asked to guarantee a page
 # for, so the tour can always open on real landmark documentation.
@@ -109,7 +120,8 @@ def score_entry_points(
     binds on rows written before that landed, which is what the unnormalized
     language aliases in the shared set exist for. They are withheld too from
     test files (``tests/testserver/server.py`` is a fixture,
-    not where a reader enters the system), from example/demo dirs (every
+    not where a reader enters the system), from code whose origin is not
+    production (a ``scripts/`` gate, generated code), from example/demo dirs (every
     ``examples/*/main.go`` is an entry by *name*; none is the system), and from
     deep generic-glue leaves (a resolver's nested ``index.py`` dispatches, it
     does not start the program).
@@ -133,6 +145,7 @@ def score_entry_points(
             not not_an_execution_start(path, language)
             and infer_layer(path, language) not in ADJACENT_LAYERS
             and not is_support_path(path)
+            and path_origin(path) == "production"
         )
         if entry_eligible and (
             getattr(fi, "is_manifest_entry", False) or getattr(fi, "is_application_main", False)
@@ -216,6 +229,43 @@ def _bfs_depths(
     return depth
 
 
+def _scored_seeds(
+    scored: list[tuple[float, str]], pagerank: Mapping[str, float], documented: set[str]
+) -> list[str]:
+    """Every documented file the entry scorer names (a flag or an entry-style
+    name), best score then PageRank first: the seeds without a curated list."""
+    ranked = sorted(scored, key=lambda t: (-t[0], -pagerank.get(t[1], 0.0), t[1]))
+    return [path for s, path in ranked if s >= 3.0 and path in documented]
+
+
+def _entry_seeds(
+    entry_paths: Sequence[str], adjacency: Mapping[str, list[str]], documented: set[str]
+) -> list[str]:
+    """The ranked entry points that open the walk, each leading somewhere new.
+
+    The first documented entry always does. Each later one must import its
+    way to :data:`_MIN_NEW_REACH_SHARE` of the first's reach (and at least one
+    file) that no earlier seed reaches, so every way in the tour names shows
+    the reader new code.
+    """
+    seeds: list[str] = []
+    covered: set[str] = set()
+    floor = 0.0
+    for path in entry_paths:
+        if len(seeds) == MAX_ENTRY_STOPS:
+            break
+        if path not in documented:
+            continue
+        reach = set(_bfs_depths([path], adjacency, documented))
+        if seeds and len(reach - covered - {path}) < floor:
+            continue
+        if not seeds:
+            floor = max(1.0, _MIN_NEW_REACH_SHARE * len(reach))
+        seeds.append(path)
+        covered |= reach
+    return seeds
+
+
 def build_tour(
     parsed_files: Sequence[Any],
     pagerank: Mapping[str, float],
@@ -227,6 +277,7 @@ def build_tour(
     max_stops: int = DEFAULT_MAX_STOPS,
     graph_mode: str = "flow",
     anchor_rank: Mapping[str, int] | None = None,
+    entry_paths: Sequence[str] | None = None,
 ) -> list[TourStop]:
     """Build the ordered tour over pages that already exist.
 
@@ -242,6 +293,11 @@ def build_tour(
     Truly edgeless repos should not walk at all — the caller is expected to
     build a structural tour instead (``graph_mode="structural"`` is handled
     by the curation layer, not here).
+
+    *entry_paths*, when given, are the repository's entry points already
+    ranked (the knowledge graph's curated list): the main one and those that
+    lead somewhere new seed the walk in that order (:func:`_entry_seeds`), in
+    place of every file the entry scorer names.
     """
     documented = set(file_page_paths)
     infra = set(infra_paths)
@@ -258,7 +314,11 @@ def build_tour(
     # mere +1 for being shallow or high-PageRank does NOT make a file a seed —
     # otherwise every root file would seed the walk and flatten all depths.
     scored = score_entry_points(parsed_files, pagerank)
-    seeds = [path for s, path in scored if s >= 3.0 and path in documented]
+    seeds = (
+        _entry_seeds(entry_paths, adjacency, documented)
+        if entry_paths is not None
+        else _scored_seeds(scored, pagerank, documented)
+    )
     # Whether the seeds are genuine entry points (flag/filename evidence) or
     # just the best-available anchor — the step reasons must not overclaim.
     genuine_entries = bool(seeds)
@@ -342,15 +402,17 @@ def build_tour(
             depths[path] = max_reached + 1
     documented = {p for p in documented if p in depths}
 
-    pr_score = score_entry_points(parsed_files, pagerank)
-    ep_score = {path: s for s, path in pr_score}
+    seed_rank = {path: i for i, path in enumerate(seeds)}
 
-    def code_sort_key(path: str) -> tuple[int, float, str]:
-        # Shallower (closer to an entry point) first; within a depth, higher
-        # entry-point score then PageRank; path for determinism.
+    def code_sort_key(path: str) -> tuple[int, int, float, str]:
+        # Shallower (closer to an entry point) first; the entry points in their
+        # ranked order, then the rest by PageRank. An entry-style name earns a
+        # file nothing once it is not a seed: a library ``server.go`` one
+        # import from ``main`` is no more central for being called that.
         return (
             depths[path],
-            -(ep_score.get(path, 0.0) * 100 + pagerank.get(path, 0.0)),
+            seed_rank.get(path, len(seeds)),
+            -pagerank.get(path, 0.0),
             path,
         )
 

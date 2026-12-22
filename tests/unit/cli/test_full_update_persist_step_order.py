@@ -21,7 +21,6 @@ from repowise.core.pipeline.incremental import persist_incremental_index
 from tests.unit._persist_step_recorders import (
     FAILURE,
     GIT_META,
-    REFUSAL,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -44,10 +43,11 @@ HAPPY_ORDER = [
     "reconcile_full_index_scope",
     "upsert_pages_from_generated",
     "tombstone_pages_outside_generation",
-    "sweep_retired_pages",
+    "sweep_store_hygiene",
     "sweep_absent_cycle_pages",
     "sweep_absent_symbol_spotlights",
     "sweep_deselected_pages",
+    "sweep_deselected_flow_pages",
     # Swept embeddings leave before the SQL session commits.
     "vectors.delete_many",
     "tombstone_candidates",
@@ -75,7 +75,9 @@ HAPPY_ORDER = [
     "detect_supersessions_and_conflicts",
     "recompute_decision_staleness",
     "apply_revert_supersession",
+    "apply_adr_presence",
     "apply_head_artifact_check",
+    "apply_retention",
     "refresh_governance_findings",
     "replace_doc_drift_guarded",
     "persist_graph_nodes",
@@ -86,9 +88,11 @@ HAPPY_ORDER = [
     "persist_incremental_edges",
     "refresh_external_systems",
     "prune_deleted_file_rows",
+    "prune_absent_synthetic_nodes",
     "_analyzed_commit",
     "finalize_performance_opportunities",
     "finalize_refactoring_opportunities",
+    "apply_fix_rollups",
     "upsert_generation_job",
     # After the session closes.
     "fts.ensure_index",
@@ -218,7 +222,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
     # Seeded debt is what reaches the vector tail once tombstoning has failed.
     record_cleanup_debt(repo, "vectors", {"file_page:src/old.py"})
     rec = StepRecorder(monkeypatch, fail=frozenset(HAPPY_ORDER) - _SURVIVORS)
-    _install(rec, prune_ret=(1, [REFUSAL]))
+    _install(rec)
     degraded: list[str] = []
 
     await _persist_full(repo, rec, _Inputs(), degraded)
@@ -227,7 +231,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         "reconcile_full_index_scope",
         "upsert_pages_from_generated",
         "tombstone_pages_outside_generation",
-        "sweep_retired_pages",
+        "sweep_store_hygiene",
         "tombstone_candidates",
         "mark_tombstone_pages",
         "file_import_edges",
@@ -246,7 +250,9 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         "apply_migration",
         "bulk_upsert_decisions",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
         "replace_doc_drift_guarded",
         "persist_graph_nodes",
@@ -257,8 +263,10 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         "persist_incremental_edges",
         "refresh_external_systems",
         "prune_deleted_file_rows",
+        "prune_absent_synthetic_nodes",
         "_analyzed_commit",
         "finalize_performance_opportunities",
+        "apply_fix_rollups",
         "upsert_generation_job",
         "fts.ensure_index",
         "vectors.delete_many",
@@ -286,7 +294,9 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "Decision entity migration",
                 "Decision persist",
                 "Revert supersession",
+                "ADR file check",
                 "Decision HEAD artifact check",
+                "Decision background retention",
                 "Governance findings",
                 "Doc-drift persist",
                 "Graph nodes persist",
@@ -298,8 +308,9 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "External systems refresh",
             )
         ),
-        REFUSAL,
+        f"Synthetic graph node prune: {FAILURE}",
         f"Queue rebuild after prune: {FAILURE}",
+        f"Git rollups: {FAILURE}",
         f"Generation job record: {FAILURE}",
         f"Full-text search indexing: {FAILURE}",
         f"Deferred vector cleanup: {FAILURE}",
@@ -375,10 +386,11 @@ async def test_a_failing_repair_fails_a_required_decision_persist(repo, monkeypa
 SHARED_STEPS = [
     "reconcile_full_index_scope",
     "tombstone_pages_outside_generation",
-    "sweep_retired_pages",
+    "sweep_store_hygiene",
     "sweep_absent_cycle_pages",
     "sweep_absent_symbol_spotlights",
     "sweep_deselected_pages",
+    "sweep_deselected_flow_pages",
     "tombstone_candidates",
     "mark_tombstone_pages",
     "rebuild_page_tree",
@@ -394,8 +406,10 @@ SHARED_STEPS = [
     "persist_kg",
     "refresh_external_systems",
     "prune_deleted_file_rows",
+    "prune_absent_synthetic_nodes",
     "finalize_performance_opportunities",
     "finalize_refactoring_opportunities",
+    "apply_fix_rollups",
     "refresh_commit_health_after_update",
 ]
 

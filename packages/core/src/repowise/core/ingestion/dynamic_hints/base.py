@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field  # noqa: F401  — re-exported
 from pathlib import Path
+from typing import Any
 
 from ..models import DynamicKind
-from ._walk import iter_glob
+from ._walk import iter_files, iter_glob
 
 
 @dataclass
@@ -44,8 +45,21 @@ class DynamicHintExtractor(ABC):
     # bytes. None (or a missing path) -> read from disk.
     _source_map = None
 
+    # :class:`.scan_cache.ScanCache`, attached by HintRegistry.extract_all when
+    # the caller keeps one. None -> every file is scanned.
+    _scan_cache = None
+
     @abstractmethod
     def extract(self, repo_root: Path) -> list[DynamicEdge]: ...
+
+    def _scan(self, rel: str, text: str, scan: Callable[[str, str], Any]) -> Any:
+        """``scan(text, rel)``, reused from the last run for a file whose text is unchanged.
+
+        *scan* must be a pure function of its arguments that returns JSON lists.
+        """
+        if self._scan_cache is None:
+            return scan(text, rel)
+        return self._scan_cache.scan(self.name, rel, text, scan)
 
     def _rglob(self, root: Path, pattern: str) -> Iterator[Path]:
         """Pruned replacement for :py:meth:`pathlib.Path.rglob`.
@@ -59,3 +73,8 @@ class DynamicHintExtractor(ABC):
         if self._walk_snapshot is not None:
             return self._walk_snapshot.iter_glob(root, pattern)
         return iter_glob(root, pattern)
+
+    def _rfiles(self, root: Path) -> Iterator[Path]:
+        if self._walk_snapshot is not None:
+            return self._walk_snapshot.iter_files(root)
+        return iter_files(root)

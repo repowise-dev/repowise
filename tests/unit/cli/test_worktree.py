@@ -116,8 +116,9 @@ def test_as_commit_id_accepts_only_hex_commit_ids() -> None:
     from repowise.cli.helpers import as_commit_id
 
     assert as_commit_id("a" * 40) == "a" * 40
-    assert as_commit_id("DeadBee") == "DeadBee"
-    for bad in ("--output=x", "-abcdef0", "abc123", "a" * 41, "HEAD", "", None, 7):
+    assert as_commit_id("a" * 64) == "a" * 64
+    assert as_commit_id("DeadBee") == "deadbee"
+    for bad in ("--output=x", "-abcdef0", "abc123", "a" * 65, "HEAD", "", None, 7):
         assert as_commit_id(bad) is None
 
 
@@ -171,6 +172,34 @@ def test_seed_accepts_a_base_past_the_fork_point(base_repo: Path, tmp_path: Path
     assert not (seeded / ".update.queued").exists()
 
 
+def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
+    import os
+    import time
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    backup = wt / ".repowise.bak.20261210"
+    stale_seed = wt / ".repowise-seed-old"
+    backup.mkdir()
+    stale_seed.mkdir()
+    three_days_ago = time.time() - 3 * 86400
+    os.utime(stale_seed, (three_days_ago, three_days_ago))
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False, dry_run=True
+    )
+    assert backup.is_dir()
+    assert stale_seed.is_dir()
+    assert not (wt / ".repowise").exists()
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert not backup.exists()
+    assert not stale_seed.exists()
+
+
 def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) -> None:
     import repowise.cli.worktree as worktree
     from repowise.cli.commands.update_cmd.command import _prepare_repo
@@ -185,3 +214,134 @@ def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) ->
     _prepare_repo(repo)
 
     assert calls and calls[0]["require_ancestor"] is False
+
+
+@pytest.mark.parametrize(("full", "says"), [(False, "caught up"), (True, "rebuilt in full")])
+def test_update_dry_run_in_an_unindexed_worktree_writes_nothing(
+    base_repo: Path, tmp_path: Path, capsys, full: bool, says: str
+) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome, run_update
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+
+    outcome = run_update(
+        path=str(wt),
+        provider_name=None,
+        model=None,
+        since=None,
+        reasoning=None,
+        cascade_budget=None,
+        dry_run=True,
+        workspace=False,
+        no_workspace=True,
+        repo_alias=None,
+        full=full,
+    )
+
+    assert outcome == UpdateOutcome.DRY_RUN
+    assert not (wt / ".repowise").exists()
+    assert says in " ".join(capsys.readouterr().out.split())
+
+
+def test_refused_seed_does_not_promise_a_full_init(
+    base_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """update has no full init to fall back to, so the refusal must not claim one (#4875)."""
+    import io
+    import json
+
+    from rich.console import Console
+
+    import repowise.cli.worktree as worktree
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    (base_repo / ".repowise" / "state.json").write_text(json.dumps({}), encoding="utf-8")
+    out = io.StringIO()
+    monkeypatch.setattr(worktree, "console", Console(file=out, width=400))
+
+    assert not worktree.seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert "has no last_sync_commit" in out.getvalue()
+    assert "Falling back to full init" not in out.getvalue()
+
+
+def _seeded_init(base_repo: Path, tmp_path: Path, monkeypatch, **flags) -> dict:
+    """Seed a worktree from a base whose pages a model wrote; return what update read."""
+    import json
+    import sqlite3
+    from types import SimpleNamespace
+
+    import repowise.cli.commands.update_cmd.command as update_command
+    from repowise.cli.commands.init_cmd._options import InitOptions
+    from repowise.cli.commands.init_cmd._seed import delegate_to_seeded_update
+    from repowise.cli.helpers import load_config, load_state
+
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=base_repo, text=True).strip()
+    dot = base_repo / ".repowise"
+    dot.mkdir()
+    state = {"last_sync_commit": head, "docs_mode": "llm", "docs_enabled": True}
+    (dot / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (dot / "config.yaml").write_text("provider: openai\n", encoding="utf-8")
+    sqlite3.connect(dot / "wiki.db").execute(
+        "CREATE TABLE repositories (id TEXT, name TEXT, local_path TEXT)"
+    ).connection.close()
+    wt = tmp_path / "wt"
+    _git(["worktree", "add", "-b", "wt", str(wt)], base_repo)
+
+    seen: dict = {}
+
+    def fake_update(**kwargs) -> None:
+        seen.update(state=load_state(wt), config=load_config(wt), kwargs=kwargs)
+
+    monkeypatch.setattr(update_command, "run_update", fake_update)
+    monkeypatch.delenv("REPOWISE_SKIP_EDITOR_SETUP", raising=False)
+    fields = {name: None for name in InitOptions.__dataclass_fields__}
+    fields.update(
+        exclude=(), coverage_report=(), run_mode="standard", concurrency=10,
+        onboarding=True, editor_setup=True, save_key=True, yes=True, index_only=False,
+        follow_renames=False, skip_tests=False, skip_infra=False, no_seed=False,
+        force=False, dry_run=False, no_workspace=False, verbose=False, progress="rich",
+        no_cost_tracking=False,
+    )
+    fields.update(flags)
+    scan = SimpleNamespace(repos=[SimpleNamespace(path=wt)], root=wt)
+    assert delegate_to_seeded_update(InitOptions(**fields), wt, scan)
+    return seen
+
+
+def test_seeded_no_prose_init_leaves_a_no_prose_index(
+    base_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """Otherwise the next update sends every file changed since the seed to the model."""
+    from repowise.cli.commands.update_cmd.mode import _resolve_index_only_mode
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    seen = _seeded_init(base_repo, tmp_path, monkeypatch, index_only=True)
+
+    assert resolve_docs_mode(seen["state"]) == "deterministic"
+    assert _resolve_index_only_mode(index_only=False, docs_flag=None, state=seen["state"])
+    assert (base_repo / ".repowise" / "state.json").read_text("utf-8").count('"llm"') == 1
+
+
+@pytest.mark.parametrize(
+    "flags", [{}, {"index_only": True, "run_mode": "fast"}], ids=["prose", "fast"]
+)
+def test_seeded_init_keeps_the_base_docs_mode_otherwise(
+    base_repo: Path, tmp_path: Path, monkeypatch, flags: dict
+) -> None:
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    seen = _seeded_init(base_repo, tmp_path, monkeypatch, **flags)
+
+    assert resolve_docs_mode(seen["state"]) == "llm"
+
+
+def test_seeded_init_records_no_editor_setup_before_update(
+    base_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """update refreshes .claude/CLAUDE.md unless config records the opt-out."""
+    seen = _seeded_init(base_repo, tmp_path, monkeypatch, editor_setup=False)
+
+    assert seen["config"].get("editor_setup") is False
+    assert not (tmp_path / "wt" / ".claude").exists()

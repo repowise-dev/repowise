@@ -1,6 +1,7 @@
 # The Wiki
 
-Repowise builds a wiki for your repository at index time: a page per source
+Use the wiki to read and search your codebase as documentation, and to
+control how it is written. Repowise builds it at index time: a page per source
 file, per selected public symbol, per subsystem, per dependency cycle, per
 infrastructure file and per API surface, plus a repository overview and an
 onboarding collection. It is refreshed incrementally on every commit, and it is
@@ -23,141 +24,127 @@ repowise serve                     # browse it at localhost:3000
 repowise export --format markdown  # write it out as files
 ```
 
-## What gets generated
+### Adding prose later
 
-Pages are produced in ordered levels, most local first, so a page that quotes
-another is generated after it.
-
-| Level | Page type | One per | Written by |
-|-------|-----------|---------|------------|
-| 0 | `api_contract` | file classified as an API surface | structure |
-| 1 | `symbol_spotlight` | selected public symbol | structure |
-| 2 | `file_page` | eligible source file | structure |
-| 3 | `scc_page` | dependency cycle | structure |
-| 4 | `module_page` | subsystem in the concept tree | model, structure when keyless |
-| 6 | `repo_overview` | repository | model, structure when keyless |
-| 7 | `infra_page` | infrastructure file (Dockerfile, CI, IaC) | structure |
-| 8 | `onboarding` | slot | model, structure when keyless |
-
-The onboarding slots are Project Overview, Getting Started, Key Concepts, How It
-Works, Active Landscape and Glossary. Project Overview is not generated
-separately, the repository overview is tagged into that slot, and Glossary is
-rendered from mined terms with no model in every run, keyed or not.
-
-Layers are grouping rows in the docs tree, built from provenance stamped on
-their members, not pages of their own. The repository overview carries the
-system map, a tiered diagram of who uses the system, the ways in, the server,
-the engine and the data store. Structure picks its boxes and arrows; a
-configured model only names them.
-
-## Which pages exist
-
-By default there is no page budget. Every page type below the concept tree is
-rendered from structure and costs no tokens, and the concept partition covers
-every production file, so rationing it would stop it being a map of the
-repository. Each bucket takes every candidate that clears its eligibility floor.
-
-The one exception is opt-in and owner-chosen. `max_file_pages` bounds the file
-bucket, highest importance first, for repositories large enough that the tail
-costs more in bytes and retrieval noise than it pays back. Unset lets a size
-policy decide, `0` means one page per eligible file however many that is, and a
-positive value is a hard cap. It does not reduce model spend, because file pages
-are rendered from structure either way.
-
-Selection does not depend on whether a key is present: a keyed and a keyless
-index of the same commit agree about which files have pages.
-
-## What a model writes
-
-Three page types are model-written when a provider is configured: `module_page`,
-`repo_overview` and `onboarding`. These pages explain how the codebase fits
-together above the file level. Everything else is rendered from the parse, the
-import graph and git history, and no model ever sees it.
-
-A model-written page is not prompted with raw source. It is prompted with
-assembled material: parsed structure and signatures, what the subject imports
-and what imports it, ownership and churn signals, the significant commits from
-its history with merges, dependency bumps and lint-only commits filtered out,
-and cross-references to the pages it should link to. The result explains *why*
-instead of restating *what*.
-
-### Keyless runs
-
-`repowise init` never requires a key. Without one it renders the whole wiki from
-structure and exits 0. Ask for it explicitly with `--no-prose`, which is what
-free-tier, CI and air-gapped runs want.
-
-What you give up is the subsystem prose, and semantic search until an embedder is
-configured. Full-text and symbol search work either way. File pages, symbol
-pages, hotspots, ownership, dead code, the dependency graph, code health and
-decision archaeology are identical.
-
-### Two facts on every page
-
-Each page records two separate facts:
-
-- **`provider_name`** answers *has a model written this page yet*. It is what
-  the docs tree's "not written yet" marker and the reader's upgrade affordance
-  read.
-- **`confidence`** answers *how far should a reader trust the statements*. A
-  structure-rendered page is `1.0`, because everything on it is extracted from
-  the code. A model-written page is `0.8`: grounded in the assembled material
-  and checked against it, but a summary of the code instead of an extraction.
-  Nothing gates on the difference; it is reported.
-
-The axis is trust, not completeness. A page can be thin and still be entirely
-true. A `0.3` marks a page that was meant to carry prose and lost it to a
-provider outage, the one state a reader cannot infer from the page itself. A
-keyless run produces `1.0` pages throughout, because an index built
-without a key is that shape by design.
-
-## Adding prose later
-
-Upgrading is in place and incremental. Neither command re-indexes: the graph and
-git metadata are rehydrated from SQL, and only the per-file parse and the
-generation you asked for run.
+Upgrading is in place and incremental. Neither command re-indexes. Only the
+generation you asked for runs.
 
 ```bash
 repowise generate                        # every subsystem page still unwritten
 repowise generate --path src/api         # under a path prefix or glob
 repowise generate --stale                # pages whose code changed since writing
 repowise generate --all                  # rewrite the prose everywhere
-repowise update --full                   # the whole wiki at once
+repowise update --full                   # every stale page, or the whole wiki on a fast index
 ```
 
 `generate` writes the model-written pages and only those. Naming a structural
-page with `--page` is an actionable error instead of a silent LLM re-render,
-because those pages refresh on `repowise update` for free. Run it bare on a
-terminal and it prints the wiki's state, defaults to the unwritten pages, and
-ends at the normal cost confirmation.
+page with `--page` is an error, because those pages refresh on
+`repowise update` for free. Run bare on a terminal, it prints the wiki's state,
+defaults to the unwritten pages, and ends at the normal cost confirmation.
 
-## What `update` re-renders
+## Reading the results
+
+### What gets generated
+
+Pages are produced in ordered levels, most local first, so a page that quotes
+another is generated after it.
+
+| Level | Page type | One per | Written by |
+|-------|-----------|---------|------------|
+| 0 | `api_contract` | API spec (OpenAPI, proto, GraphQL) or FastAPI / ASP.NET route module | structure |
+| 1 | `symbol_spotlight` | selected public symbol | structure |
+| 2 | `file_page` | eligible source file | structure |
+| 3 | `scc_page` | dependency cycle | structure |
+| 4 | `module_page` | subsystem in the concept tree | model, structure when keyless |
+| 5 | `flow_page` | operation walked end to end (3 to 6 per repo) | model, structure when keyless |
+| 6 | `repo_overview` | repository | model, structure when keyless |
+| 7 | `infra_page` | Dockerfile, Makefile, Terraform file or container entrypoint script | structure |
+| 8 | `onboarding` | slot | model, structure when keyless |
+
+The onboarding reading order is Project Overview (the repository overview),
+Getting Started and How It Works. Active Landscape sits in the project activity
+section and is rendered from git history with no model, keyed or not.
+
+A flow page follows one operation, such as a CLI command, a route handler or
+an MCP tool, from the function that starts it through the calls that carry it.
+The steps are traced from the call graph, so a keyed and a keyless index pick
+the same ones. A model explains each step, and a keyless run lists the steps
+with their line spans. Every step is cited as `path:start-end`.
+
+The repository overview carries the system map, a tiered diagram of who uses
+the system, the ways in, the server, the engine and the data store. Structure
+picks its boxes and arrows, and a configured model only names them. The same
+map is stored as data in the overview page's `metadata.system_map`, so a reader
+of `GET /api/pages/{page_id}` gets the structure without parsing the diagram.
+
+### Which pages exist
+
+By default there is no page budget. Every page type below the concept tree is
+rendered from structure and costs no tokens, so each bucket takes every
+candidate that clears its eligibility floor.
+
+`max_file_pages` bounds the file bucket, highest importance first, for very
+large repositories. Unset lets a size policy decide, `0` means one page per
+eligible file, and a positive value is a hard cap. It does not reduce model
+spend, because file pages are rendered from structure either way. A keyed and a
+keyless index of the same commit agree about which files have pages.
+
+### What a model writes
+
+Four page types are model-written when a provider is configured: `module_page`,
+`flow_page`, `repo_overview` and `onboarding`. These pages explain how the codebase fits
+together above the file level. Everything else is rendered from the parse, the
+import graph and git history, and no model ever sees it.
+
+A model-written page is prompted with assembled material, not raw source:
+parsed structure and signatures, what the subject imports and what imports it,
+ownership and churn signals, its significant commits, and the pages it should
+link to. The result explains *why* instead of restating *what*.
+
+#### Keyless runs
+
+`repowise init` never requires a key. Without one it renders the whole wiki from
+structure and exits 0. Ask for it explicitly with `--no-prose`, which is what
+free-tier, CI and [air-gapped runs](../start/OFFLINE.md) want.
+
+A keyless run builds every page from structure. A model adds the subsystem
+prose, written answers from `get_answer` (keyless, it returns ranked, cited
+evidence), and decisions read from pull requests, history and comments.
+Decisions from inline markers and ADR files are mined either way. Semantic
+search comes from an embedder, which is separate from the model and runs
+locally with Ollama (`ollama pull embeddinggemma`, then
+`repowise reindex --embedder ollama`). Full-text and symbol search, file and
+symbol pages, hotspots, ownership, dead code, the dependency graph and code
+health are identical.
+
+### What `update` re-renders
 
 `repowise update` does not rebuild the wiki. It finds the files changed since
 the last sync, walks the dependency graph for the pages those changes affect,
 and re-renders only those, typically a handful per commit.
 
-Two mechanisms decide what is stale:
+A model-written page whose prompt and model are unchanged is reused verbatim,
+with no tokens spent. A structure-rendered page re-renders when its subject or
+the renderer (template, style, output language) changes, so a Repowise release
+that edits a template re-renders every page of that type once. That is
+intended, not drift.
 
-- **Model-written pages** compare a hash of the rendered prompt against the
-  stored one. Same prompt and same model means the prior page is reused
-  verbatim, with no tokens spent.
-- **Structure-rendered pages** fold the subject's own hash together with a
-  fingerprint of the renderer: the template source, the resolved style and the
-  output language. Comparing the stored key against a freshly computed one
-  turns a released template change into exactly one regeneration.
-
-So a new Repowise release that edits a template re-renders every page of that
-type once. That is intended, not drift.
+Cycle, API-contract and infra pages follow the rebuilt graph on every update,
+and a page selection drops is removed. A deleted file's page stays as a
+tombstone for 30 days, and a renamed file's as a redirect. Page counts and
+freshness shares leave tombstones out.
 
 `--cascade-budget N` caps how many pages a single update may regenerate from
 cascading changes. It is adaptive when unset, which is what you want except on a
-very large refactor commit.
+very large refactor commit. The pages it leaves stale are listed in the warning;
+`repowise update --full` refreshes all of them.
 
 Pages also carry a freshness status of `fresh`, `stale`, `expired` or `unknown`.
 Expiry by age takes priority, then a source-hash mismatch marks a page stale.
 
-## Styles
+## Tuning
+
+### Styles
 
 A **style** controls the voice and density of the prose without changing the
 structural markdown. Headings and sections stay the same, so search, the table
@@ -176,7 +163,7 @@ List the available styles and the repo's current one:
 repowise wiki-styles
 ```
 
-### Choosing and switching
+#### Choosing and switching
 
 At init (full mode), pick a style with a flag or the interactive prompt:
 
@@ -199,10 +186,10 @@ individual page can be regenerated in a one-off style from its **Regenerate**
 control.
 
 > Editing `wiki_style` in `config.yaml` by hand and running `repowise update`
-> will **not** regenerate existing pages, that path only re-scores health. Use
-> `repowise restyle` to apply a style change.
+> does **not** regenerate existing pages. Use `repowise restyle` to apply a
+> style change.
 
-### Custom styles
+#### Custom styles
 
 Define your own under `.repowise/styles/<name>/style.yaml`:
 
@@ -229,14 +216,14 @@ repowise restyle terse
 A style may also ship per-page-type Jinja templates in
 `.repowise/styles/<name>/templates/`, using the same filenames as the built-ins
 (`file_page.j2` and so on). They override the built-in template for the page
-types you supply; anything you leave out falls back to the default.
+types you supply, and anything you leave out falls back to the default.
 
 Guard rails: style names must match `[a-z0-9][a-z0-9_-]*`, directive and note
 text are length-bounded, and a style with neither a directive nor a note is
 ignored. Built-in style names always take precedence over a custom directory of
 the same name.
 
-## Output language
+### Output language
 
 `language` in `.repowise/config.yaml`, or `init --language <code>`, sets the
 natural language of the wiki. It reaches both the model-written prose and the
@@ -250,23 +237,33 @@ Code, file paths and symbol names are never translated, in any language.
 Changing the language later does not retranslate existing pages. Re-run
 `init --force --language <code>` to rebuild the wiki in the new language.
 
-## Where the wiki shows up
+## Accuracy and limits
+
+Each page records two separate facts:
+
+- **`provider_name`** answers *has a model written this page yet*. The docs
+  tree's "not written yet" marker reads it. A page rendered from structure
+  carries no `model_name`.
+- **`confidence`** answers *how far should a reader trust the statements*. A
+  structure-rendered page is `1.0`, because everything on it is extracted from
+  the code. A model-written page is `0.8`, a checked summary rather than an
+  extraction. A `0.3` marks a page that was meant to carry prose and lost it to
+  a provider outage. Nothing gates on the value.
+
+## Where it shows up
 
 - **Agents**: `get_answer` retrieves and quotes from it, `search_codebase` ranks
-  it, `get_context` pulls the page for a file or symbol. Hybrid retrieval merges
-  SQLite full-text and vector results through Reciprocal Rank Fusion, biased by
-  PageRank, then expands one to two hops along the imports and projected-calls
-  graph for flow-shaped questions. Full-text works with no embedder; semantic
-  search needs one configured. A module page's agent digest (the questions it
-  answers, its concept index, public API and git signals) is stored beside the
-  page body, indexed with it, and returned by `get_context` as `digest_md`
-  with `include=["full_doc"]`.
+  it, and `get_context` pulls the page for a file or symbol. Full-text search
+  works with no embedder, and semantic search needs one configured. A module
+  page's agent digest (the questions it answers, its concept index, public API
+  and git signals) is returned by `get_context` as `digest_md` with
+  `include=["full_doc"]`.
 - **CLI**: `repowise ask`, `repowise search`, `repowise context`.
 - **Dashboard**: `repowise serve`, then the Docs tab.
 - **Files**: `repowise export --format markdown|html|json`, written to
   `.repowise/export` by default.
 
-## Related
+## See also
 
 - [`INTELLIGENCE_LAYERS.md`](INTELLIGENCE_LAYERS.md) for how this layer sits
   next to graph, git, decisions and code health.

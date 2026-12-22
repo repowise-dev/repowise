@@ -21,10 +21,13 @@ __all__ = [
     "PathRemoval",
     "ahead_behind",
     "ahead_behind_many",
+    "branch_change_range",
     "branch_with_path",
     "change_base",
     "changed_files",
+    "commit_exists",
     "commit_file_sets",
+    "common_dir",
     "current_branch",
     "default_base",
     "default_branch",
@@ -33,6 +36,7 @@ __all__ = [
     "is_ancestor",
     "is_shallow",
     "list_branches",
+    "ref_sha",
     "refs_containing",
     "refs_merged_into",
     "resolve",
@@ -49,12 +53,17 @@ _GIT_FAILURES = (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSErr
 _FALLBACK_BASES = ("main", "master")
 
 
-def _read(repo_path: str, args: list[str]) -> str:
-    """One git call, stripped stdout, ``""`` when git cannot answer."""
+def _read_raw(repo_path: str, args: list[str]) -> str:
+    """One git call without stripping whitespace, ``""`` when git cannot answer."""
     try:
-        return _git(args, cwd=repo_path, check=False).strip()
+        return _git(args, cwd=repo_path, check=False)
     except _GIT_FAILURES:
         return ""
+
+
+def _read(repo_path: str, args: list[str]) -> str:
+    """One git call, stripped stdout, ``""`` when git cannot answer."""
+    return _read_raw(repo_path, args).strip()
 
 
 @dataclass(frozen=True)
@@ -79,6 +88,26 @@ def toplevel(repo_path: str) -> str:
     return _read(repo_path, ["rev-parse", "--show-toplevel"])
 
 
+def ref_sha(repo_path: str, refname: str) -> str:
+    """The commit the full refname *refname* points at, ``""`` when no such ref exists.
+
+    Exact: unlike :func:`resolve`, a range, a revision expression or a short
+    name is never read as a ref.
+    """
+    if not refname.startswith("refs/"):
+        return ""
+    return _read(repo_path, ["show-ref", "--verify", "--hash", refname])
+
+
+def common_dir(repo_path: str) -> str:
+    """The git directory every worktree of *repo_path* shares, ``""`` when it is not a repo.
+
+    Refs, packed refs and ``FETCH_HEAD`` live here, not in a worktree's own git dir.
+    """
+    found = _read(repo_path, ["rev-parse", "--git-common-dir"])
+    return str(Path(repo_path, found)) if found else ""
+
+
 def remote_name(repo_path: str) -> str:
     """The repository's name on its ``origin`` remote, ``""`` when it has none.
 
@@ -94,9 +123,33 @@ def remote_name(repo_path: str) -> str:
     return name[: -len(".git")] if name.endswith(".git") else name
 
 
+def remote_owner(repo_path: str) -> str:
+    """The account or group the ``origin`` remote belongs to, ``""`` when no forge parses it."""
+    ref = parse_remote(_read(repo_path, ["config", "--get", "remote.origin.url"]))
+    return ref.namespace[0] if ref is not None and ref.namespace else ""
+
+
 def tracked_paths(repo_path: str) -> frozenset[str]:
     """Every path git tracks, repo-relative POSIX, or empty when git cannot answer."""
     return frozenset(p for p in _read(repo_path, ["ls-files", "-z"]).split("\0") if p)
+
+
+def deleted_paths(repo_path: str) -> frozenset[str] | None:
+    """Tracked paths missing from the working tree, or ``None`` when git cannot answer.
+
+    Relative to *repo_path* and limited to it, as ``ls-files --deleted`` lists
+    them. Asked as the index-to-tree diff, which checks the files in parallel
+    and trusts the index's stat cache: ``ls-files --deleted`` stats each file
+    on one thread, about a second on 20k files where this takes under 0.1 s.
+    """
+    try:
+        listing = _git(
+            ["diff", "--name-only", "--diff-filter=D", "--relative", "--no-ext-diff", "-z"],
+            cwd=repo_path,
+        )
+    except _GIT_FAILURES:
+        return None
+    return frozenset(p for p in listing.split("\0") if p)
 
 
 def tracked_paths_at(repo_path: str, rev: str) -> frozenset[str]:
@@ -151,6 +204,18 @@ def default_base(repo_path: str) -> str:
         if resolve(repo_path, f"refs/remotes/origin/{name}"):
             return f"origin/{name}"
     return "HEAD"
+
+
+def remote_trunk(repo_path: str, remote: str) -> str | None:
+    """*remote*'s default branch as a short ref, ``None`` when git cannot name one."""
+    remotes_prefix = "refs/remotes/"
+    head = _read(repo_path, ["symbolic-ref", f"{remotes_prefix}{remote}/HEAD"])
+    if head.startswith(remotes_prefix):
+        return head[len(remotes_prefix) :]
+    for name in _FALLBACK_BASES:
+        if resolve(repo_path, f"{remotes_prefix}{remote}/{name}"):
+            return f"{remote}/{name}"
+    return None
 
 
 def default_branch(repo_path: str) -> str | None:
@@ -249,8 +314,8 @@ def refs_merged_into(repo_path: str, rev: str) -> set[str]:
 def changed_files(repo_path: str, base: str, head: str) -> list[str]:
     """Paths ``head`` changed since it forked from ``base``, sorted and deduped."""
     # Three dots: what head did, not what base did in the meantime.
-    out = _read(repo_path, ["diff", "--name-only", f"{base}...{head}"])
-    return sorted({line.strip() for line in out.splitlines() if line.strip()})
+    out = _read_raw(repo_path, ["diff", "--name-only", "-z", f"{base}...{head}"])
+    return sorted({p for p in out.split("\0") if p})
 
 
 def _short_ref(name: str) -> str:
@@ -259,6 +324,30 @@ def _short_ref(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix) :]
     return name
+
+
+def _parse_files_by_ref(out: str) -> dict[str, frozenset[str]]:
+    """Parse ``git log -z --source --format=format:%S --name-only`` output.
+
+    Each commit starts with ``<ref>`` (never containing a newline or NUL).
+    When the commit touched files, Git appends ``\\n<path1>\\0...\\0`` followed
+    by the commit separator ``\\0``; an empty commit ends right at ``\\0``.
+    """
+    by_ref: dict[str, set[str]] = {}
+    current: set[str] | None = None
+    for token in out.split("\0"):
+        if not token:
+            current = None
+            continue
+        if current is not None:
+            current.add(token)
+            continue
+        ref, sep, first_path = token.partition("\n")
+        paths = by_ref.setdefault(_short_ref(ref.strip()), set())
+        if sep and first_path:
+            paths.add(first_path)
+            current = paths
+    return {name: frozenset(paths) for name, paths in by_ref.items()}
 
 
 def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, frozenset[str]]:
@@ -270,18 +359,11 @@ def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, fr
     """
     if not refs:
         return {}
-    out = _read(
+    out = _read_raw(
         repo_path,
-        ["log", "--source", "--format=%x00%S", "--name-only", *refs, f"^{base}"],
+        ["log", "-z", "--source", "--format=format:%S", "--name-only", *refs, f"^{base}"],
     )
-    by_ref: dict[str, set[str]] = {}
-    for block in out.split("\x00")[1:]:
-        lines = block.splitlines()
-        if not lines:
-            continue
-        paths = by_ref.setdefault(_short_ref(lines[0].strip()), set())
-        paths.update(line.strip() for line in lines[1:] if line.strip())
-    return {name: frozenset(paths) for name, paths in by_ref.items()}
+    return _parse_files_by_ref(out)
 
 
 def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]]:
@@ -317,6 +399,25 @@ def ahead_behind(repo_path: str, base: str, head: str) -> tuple[int, int]:
     return (ahead, behind)
 
 
+def commit_exists(repo_path: str, sha: str) -> bool | None:
+    """Whether *sha* names a commit in this history; ``None`` when git cannot answer.
+
+    ``rev-parse --verify`` exits 1 for an object git does not have and 128 for
+    no repository, which is what tells a rebased-away sync commit apart from a
+    git that could not be asked.
+    """
+    try:
+        _git(
+            ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{sha}^{{commit}}"],
+            cwd=repo_path,
+        )
+    except subprocess.CalledProcessError as exc:
+        return False if exc.returncode == 1 else None
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return True
+
+
 def is_ancestor(repo_path: str, older: str, newer: str) -> bool | None:
     """Whether *older* is *newer* or one of its ancestors; ``None`` when git cannot answer."""
     try:
@@ -327,6 +428,37 @@ def is_ancestor(repo_path: str, older: str, newer: str) -> bool | None:
     except (subprocess.TimeoutExpired, OSError):
         return None
     return True
+
+
+def branch_change_range(repo_path: str, revspec: str) -> tuple[str, str | None]:
+    """``(revspec to read, note)``: a two-dot range read as the branch's own change.
+
+    ``A..B`` diffs the two tips, so once ``A`` has moved past the point ``B``
+    forked from, every commit ``A`` gained since reads as reverted by ``B``.
+    Such a range becomes ``A...B`` (the diff from the merge-base), with a note
+    saying so. Anything else comes back unchanged with no note: ``A...B``, a
+    single revision, an ancestor ``A``, and every case git cannot settle (an
+    unknown ref, unrelated histories, a shallow clone whose merge-base may be
+    the clone's cut instead of the fork point), so the readers' own errors
+    still fire.
+    """
+    parts = split_revspec(revspec)
+    if parts is None or parts[1] != "..":
+        return revspec, None
+    base, _, head = parts
+    if _read(repo_path, ["rev-parse", "--is-shallow-repository"]) != "false":
+        return revspec, None
+    if is_ancestor(repo_path, base, head) is not False:
+        return revspec, None
+    fork = _read(repo_path, ["merge-base", "--end-of-options", base, head])
+    if not fork:
+        return revspec, None
+    note = (
+        f"{base} has moved past the point {head} forked from ({fork[:12]}), so "
+        f"{revspec} was read as {base}...{head}: the branch's own change, not a "
+        "comparison of the two tips."
+    )
+    return f"{base}...{head}", note
 
 
 @dataclass(frozen=True)

@@ -223,9 +223,9 @@ def test_gap_analysis_needs_no_file_when_the_average_is_at_target():
     gap = _gap_analysis(
         [SimpleNamespace(score=7.0, nloc=10), SimpleNamespace(score=9.0, nloc=100)]
     )
-    assert gap["weighted_gap_points"] == 0
-    assert gap["files_to_reach_target"] == 0
-    assert gap["files_for_half_gap"] == 0
+    assert gap["target_met"] is True
+    assert "files_to_reach_target" not in gap
+    assert "weighted_gap_points" not in gap
     assert gap["files_below_target"] == 1
     assert gap["weighted_gross_gap_points"] == 10
 
@@ -327,7 +327,7 @@ async def test_entity_recovery_retains_health_semantics_and_freshness(
     assert "health_semantics" not in finding_detail["_meta"]
     asked = await get_health(finding_id=finding["id"], include=["semantics"])
     assert asked["_meta"]["health_semantics"]
-    assert finding_detail["_meta"]["health_analysis"]["recomputed_this_call"] is False
+    assert finding_detail["_meta"]["health_analysis"]["status"] == "provenance_unknown"
 
     await _seed_plans(
         session,
@@ -351,7 +351,7 @@ async def test_entity_recovery_retains_health_semantics_and_freshness(
     plan_detail = await get_health(plan_id=plan["id"])
     assert plan_detail["plan"]["id"] == plan["id"]
     assert plan_detail["plan"]["file_path"] == plan["file_path"]
-    assert plan_detail["_meta"]["health_analysis"]["recomputed_this_call"] is False
+    assert plan_detail["_meta"]["health_analysis"]["status"] == "provenance_unknown"
 
 
 @pytest.mark.asyncio
@@ -512,6 +512,72 @@ async def test_get_health_module_target_resolves_to_its_files(setup_mcp, health_
 
 
 @pytest.mark.asyncio
+async def test_get_health_nested_module_target_matches_only_files_under_it(setup_mcp, health_data):
+    """A directory that is not a top-level module still names its own files.
+
+    ``module:`` was compared by equality with ``metric.module``, which holds a
+    single top-level segment, so no nested directory could ever resolve.
+    """
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["module:src/auth"])
+    assert [m["file_path"] for m in result["metrics"]] == ["src/auth/service.py"]
+    assert "unresolved" not in result
+
+
+@pytest.mark.asyncio
+async def test_get_health_nested_module_target_ignores_wrapping_separators(
+    setup_mcp, health_data
+):
+    """``./`` in front and a trailing slash are the same directory."""
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["module:./src/auth/"])
+    assert [m["file_path"] for m in result["metrics"]] == ["src/auth/service.py"]
+    assert "unresolved" not in result
+
+
+@pytest.mark.asyncio
+async def test_get_health_nested_module_target_needs_a_directory_boundary(setup_mcp, health_data):
+    """``src/a`` is a shared name prefix, not the ``src/auth`` directory."""
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["module:src/a"])
+    assert result["metrics"] == []
+    assert result["unresolved"] == [{"target": "module:src/a", "reason": "no_such_module"}]
+    # The hint keeps listing top-level modules, so a typo stays correctable.
+    assert set(result["known_modules"]) == {"auth", "db"}
+
+
+@pytest.mark.asyncio
+async def test_get_health_module_target_rolls_up_its_files(setup_mcp, health_data):
+    """A bare ``module:`` call leads with the rollup, so a top-level name keeps its row."""
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["module:auth"])
+
+    assert [row["module"] for row in result["modules"]] == ["auth"]
+    assert result["modules"][0]["file_count"] == 1
+    assert result["modules"][0]["worst_performer_path"] == "src/auth/service.py"
+
+
+@pytest.mark.asyncio
+async def test_get_health_nested_module_target_rolls_up_under_its_own_name(setup_mcp, health_data):
+    """The rollup uses the same predicate as the expansion, and the caller's name.
+
+    A nested ``module:`` name matched files but no ``module`` value, so the row
+    used to disappear: metrics were served beside an empty ``modules`` list.
+    """
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["module:src/auth"])
+
+    assert [row["module"] for row in result["modules"]] == ["src/auth"]
+    assert result["modules"][0]["file_count"] == 1
+    assert result["modules"][0]["worst_performer_path"] == "src/auth/service.py"
+
+
+@pytest.mark.asyncio
 async def test_get_health_findings_capped_with_honest_total(setup_mcp, health_data):
     """limit governs findings too, and the total says what was cut."""
     from repowise.server.mcp_server import get_health
@@ -551,20 +617,43 @@ async def test_get_health_suggestion_text_emitted_once_as_legend(setup_mcp, heal
     assert all(isinstance(v, str) and v for v in legend.values())
 
 
+@pytest.fixture
+def fix_first_due(monkeypatch):
+    """Every Fix-first item of ``health_data`` read as due (``next``).
+
+    The fixture's one function sits under the break-up bars, so core tiers its
+    item ``later``: the backlog, which the dashboard never lists as the queue.
+    Tests of the queue block's paging and lead read the same items as due.
+    """
+    from dataclasses import replace
+
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    async def due(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        return replace(queue, items=tuple(replace(i, tier="next") for i in queue.items))
+
+    monkeypatch.setattr(loading, "load_fix_first", due)
+
+
 @pytest.mark.asyncio
-async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data):
+async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data, fix_first_due):
     """The dashboard recommends, not just ranks: one queue, one lead."""
     from repowise.server.mcp_server import get_health
 
     block = (await get_health())["fix_first"]
     lead = block["lead"]
-    # Only the lead carries its next call; every item's is one fix_id away.
-    assert {k: v for k, v in lead.items() if k != "next_call"} == block["items"][0]
+    # Only the lead carries its next call and its inline plan (it is due);
+    # every item's is one fix_id away.
+    inline = {"next_call", "first_step", "verify"}
+    assert {k: v for k, v in lead.items() if k not in inline} == block["items"][0]
     # The file's strongest code-shape finding, said in plain words.
     assert lead["kind"] == "finding"
     assert lead["target"]["file_path"] == "src/auth/service.py"
     assert lead["title"] == "Reduce the branching in authenticate"
-    assert set(lead) == {
+    assert set(lead) - {"first_step", "verify"} == {
         "id", "tier", "kind", "title", "target", "why", "gain", "effort", "confidence",
         "next_call",
     }
@@ -572,10 +661,69 @@ async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data)
 
     full = await get_health(fix_id=lead["id"])
     assert full["mode"] == "fix_item" and full["found"] is True
-    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["steps"]
+    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["summary"]
+    # No stored plan covers authenticate, so it names the function and shows no step.
+    assert not full["item"]["action"]["steps"]
     missing = await get_health(fix_id="fix1_00000000000000000000")
     assert missing["found"] is False and missing["item"] is None
     assert "fix1_" in missing["next_action"] and "act_" in missing["next_action"]
+
+
+
+@pytest.mark.asyncio
+async def test_a_later_item_waits_in_the_backlog_not_the_queue(setup_mcp, health_data):
+    """``later`` items are the backlog: never listed as the queue, never its lead,
+    and one named call away. A repository with nothing due answers an empty queue."""
+    from repowise.server.mcp_server import get_health
+
+    block = (await get_health())["fix_first"]
+    assert block["items"] == [] and block["lead"] is None
+    assert block["items_total"] == block["counts"]["due"] == 0
+    assert block["counts"]["eligible"] >= 1
+    assert block["backlog_call"] == "get_health(only=['fix_first'], include=['backlog'])"
+    assert "detail_call" not in block
+
+    backlog = (await get_health(only=["fix_first"], include=["backlog"]))["fix_first"]
+    assert backlog["list"] == "backlog" and "backlog_call" not in backlog
+    assert backlog["items"] and all(i["tier"] == "later" for i in backlog["items"])
+    assert backlog["items_total"] == backlog["counts"]["eligible"] - backlog["counts"]["due"]
+    # The lead stays the queue's: a backlog item never leads.
+    assert backlog["lead"] is None
+    # A later item carries no inline first step: it is not due.
+    assert all("first_step" not in i for i in backlog["items"])
+
+
+
+@pytest.mark.asyncio
+async def test_the_backlog_is_named_only_where_the_queue_leaves_room(
+    setup_mcp, health_data, monkeypatch
+):
+    """A page the due items fill names no backlog, so the default dashboard is
+    never larger than it was; the page the queue ends on names it."""
+    from dataclasses import replace
+
+    from repowise.server.mcp_server import get_health
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    async def mixed(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        items = tuple(
+            replace(queue.items[0], id=f"fix1_{i:020d}", rank=i, tier="next" if i < 10 else "later")
+            for i in range(30)
+        )
+        return replace(queue, items=items, totals=replace(queue.totals, eligible=30, shown=30))
+
+    monkeypatch.setattr(loading, "load_fix_first", mixed)
+    dashboard = (await get_health())["fix_first"]
+    assert len(dashboard["items"]) == 5 and "backlog_call" not in dashboard
+    assert all(i["tier"] == "next" for i in dashboard["items"])
+    page = (await get_health(only=["fix_first"], limit=25))["fix_first"]
+    assert len(page["items"]) == 10 and page["items_total"] == 10
+    assert "include=['backlog']" in page["backlog_call"]
+    backlog = (await get_health(only=["fix_first"], include=["backlog"], limit=25))["fix_first"]
+    assert len(backlog["items"]) == 20 and {i["tier"] for i in backlog["items"]} == {"later"}
 
 
 @pytest.mark.asyncio
@@ -719,7 +867,7 @@ async def test_high_leverage_rows_sum_to_100_with_negative_net_gap(session, setu
     # Gross deficits: (8-6)*400=800, (8-7)*200=200, (8-7.5)*100=50 → 1050.
     assert gap["weighted_gross_gap_points"] == 1050
     # Net gap is negative: 8*1900 - (6*400+7*200+7.5*100+9*1200) = 15200 - 15350.
-    assert gap["weighted_gap_points"] == 0
+    assert gap["target_met"] is True
     # Rows are distinct (ranking survives) and bounded, summing to 100%.
     shares = {r["file_path"]: r["share_of_repo_gap_pct"] for r in rows}
     assert shares == pytest.approx(
@@ -1223,7 +1371,7 @@ async def test_limit_zero_means_no_rows_not_one_row(setup_mcp, health_data):
 
 
 @pytest.mark.asyncio
-async def test_the_fix_first_lead_is_identical_at_every_limit(setup_mcp, health_data):
+async def test_the_fix_first_lead_is_identical_at_every_limit(setup_mcp, health_data, fix_first_due):
     """``limit`` caps how many items show, never which one leads."""
     from repowise.server.mcp_server import get_health
 
@@ -1738,7 +1886,7 @@ async def test_refactoring_plans_honour_scope(setup_mcp, health_data, session):
 
 
 @pytest.mark.asyncio
-async def test_fix_first_named_page_honours_limit_and_cursor(setup_mcp, health_data):
+async def test_fix_first_named_page_honours_limit_and_cursor(setup_mcp, health_data, fix_first_due):
     """``only=["fix_first"]`` pages the queue by ``limit`` (up to 25) and
     ``cursor``; the bare dashboard keeps its five-item head. Both carry the
     count vocabulary and the same lead."""
@@ -1773,6 +1921,9 @@ async def test_fix_first_named_page_honours_limit_and_cursor(setup_mcp, health_d
     assert second["items"] == block["items"][1:2]
     # The lead is the queue's, whatever page is shown.
     assert second["lead"] == block["lead"] == dashboard["lead"]
+    # Both say why ``gain`` need not fall down the list.
+    assert block["order"] == dashboard["order"]
+    assert block["order"].startswith("value band")
 
 
 @pytest.mark.asyncio
@@ -1825,7 +1976,7 @@ async def test_due_items_carry_their_first_step_once_and_only_in_the_head(
 
 @pytest.mark.asyncio
 async def test_fix_first_page_grows_only_when_limit_is_passed(
-    setup_mcp, health_data, monkeypatch
+    setup_mcp, health_data, monkeypatch, fix_first_due
 ):
     """``only=["fix_first"]`` with no ``limit`` costs what the dashboard block
     does (five items, with the next page named); a passed ``limit`` pages up to 25."""
@@ -1936,7 +2087,10 @@ def test_unknown_only_hint_skips_an_include_already_passed():
         performance_confidence=None, performance_actionability=None, performance_sort=None,
         scope="all", counts="everything",
     )
-    assert _unknown_only_hint(req, ["performance_opportunities"]) == _UNKNOWN_ONLY_HINT
+    assert (
+        _unknown_only_hint(req, ["performance_opportunities"], {"mode": "dashboard"})
+        == _UNKNOWN_ONLY_HINT
+    )
 
 
 @pytest.mark.asyncio
@@ -2297,6 +2451,26 @@ async def test_a_row_the_projection_cannot_read_is_not_reported_as_unindexed(
 
 
 @pytest.mark.asyncio
+async def test_a_target_the_scope_leaves_out_says_so(setup_mcp, session, populated_db):
+    """An indexed test file named under ``scope="production"`` is out of scope;
+    ``not_indexed`` would send the caller to an update that changes nothing."""
+    from repowise.core.persistence.crud import save_health_metrics
+    from repowise.server.mcp_server import get_health
+
+    await save_health_metrics(
+        session,
+        populated_db,
+        [{"file_path": "tests/test_auth.py", "score": 5.0, "nloc": 100, "is_test": True}],
+    )
+    result = await get_health(targets=["tests/test_auth.py"], scope="production")
+    reasons = {row["target"]: row["reason"] for row in result.get("unresolved", [])}
+    assert reasons.get("tests/test_auth.py") == "out_of_scope"
+
+    everything = await get_health(targets=["tests/test_auth.py"])
+    assert "unresolved" not in everything
+
+
+@pytest.mark.asyncio
 async def test_counts_and_scope_compose(setup_mcp, session, populated_db):
     """Both controls narrow the one population, rather than fighting over it."""
     from repowise.core.persistence.crud import save_health_metrics
@@ -2474,7 +2648,7 @@ async def test_a_narrowed_target_is_not_reported_as_config_excluded(
 
 
 @pytest.mark.asyncio
-async def test_the_fix_first_lead_names_a_cause_an_edit_can_remove(setup_mcp, health_data):
+async def test_the_fix_first_lead_names_a_cause_an_edit_can_remove(setup_mcp, health_data, fix_first_due):
     """An instruction must be actionable: history markers are context, never the lead."""
     from repowise.server.mcp_server import get_health
 
@@ -2486,7 +2660,7 @@ async def test_the_fix_first_lead_names_a_cause_an_edit_can_remove(setup_mcp, he
 
 @pytest.mark.asyncio
 async def test_default_dashboard_is_compact_before_final_delivery(
-    setup_mcp, health_data, monkeypatch
+    setup_mcp, health_data, monkeypatch, fix_first_due
 ):
     """Five ranked lists at the default limit compose past the host's cap.
 
@@ -2516,7 +2690,7 @@ async def test_a_response_that_fits_is_not_trimmed(setup_mcp, health_data):
 
 @pytest.mark.asyncio
 async def test_tool_local_budget_does_not_preempt_final_delivery(
-    setup_mcp, health_data, monkeypatch
+    setup_mcp, health_data, monkeypatch, fix_first_due
 ):
     """The blocks that let a caller recover must survive the cut that caused it."""
     from repowise.server.mcp_server import get_health
@@ -2612,22 +2786,12 @@ async def test_meta_omits_the_commit_when_no_row_records_one(setup_mcp, health_d
     meta = (await get_health())["_meta"]
     assert "health_analyzed_commit" not in meta
     assert isinstance(meta["health_analyzed_at"], str)
-    assert meta["health_analysis"]["source"] == "stored_health_analysis"
-    assert meta["health_analysis"]["recomputed_this_call"] is False
-    assert meta["health_analysis"]["live_verification"] == {
-        "basis": "unavailable",
-        "source_bytes_verified": False,
-    }
     analysis = meta["health_analysis"]
     # Usable metrics with no recorded commit: a provenance gap, not a failed
     # capability, which is what ``degraded`` means everywhere else on the wire.
     assert analysis["status"] == "provenance_unknown"
     assert analysis["reason"] == "analysis_commit_not_recorded"
-    assert analysis["refresh"] == {
-        "command": "repowise update",
-        "precondition": "commit health-relevant working-tree changes first",
-        "required_before_comparison": True,
-    }
+    assert analysis["refresh"] == "repowise update"
 
 
 @pytest.mark.asyncio
@@ -2674,10 +2838,7 @@ async def test_requested_empty_plans_explain_real_pipeline_state(setup_mcp, heal
         "no_supported_structured_transformation",
         "refactoring_detector_disabled_or_failed",
     ]
-    assert status["next_action"] == {
-        "tool": "get_symbol",
-        "arguments": {"symbol_id": "src/auth/service.py:10-80"},
-    }
+    assert status["next_action"] == {"read": "src/auth/service.py:10-80"}
 
 
 @pytest.mark.asyncio
@@ -2968,7 +3129,7 @@ async def test_overview_states_both_counts_and_withholds_the_band(setup_mcp, hea
     partial = await _build_code_health(session, repo)
     assert partial["code_files"] == 5
     assert partial["files_scored"] == 2
-    assert partial["band"] is None
+    assert "band" not in partial
 
 
 @pytest.mark.asyncio
@@ -3120,3 +3281,186 @@ async def test_meta_names_the_analyzer_the_stored_scores_came_from(
     dashboard = await get_health(only=["kpis"])
     for result in (scoped, dashboard):
         assert result["_meta"]["health_analysis"]["analyzer_version"] == HEALTH_ANALYZER_VERSION
+
+
+@pytest.fixture
+async def many_findings_data(session, health_data: str) -> str:
+    """Seven more findings on one file, past the targeted default cap."""
+    from repowise.core.persistence.crud import save_health_findings
+
+    await save_health_findings(
+        session,
+        health_data,
+        [
+            {
+                "file_path": "src/auth/service.py",
+                "biomarker_type": "complex_method",
+                "severity": "medium",
+                "function_name": f"helper_{i}",
+                "line_start": 100 + 10 * i,
+                "line_end": 105 + 10 * i,
+                "details": {"ccn": 9},
+                "health_impact": 0.5 - i / 100,
+                "reason": f"helper_{i} has 9 independent paths",
+            }
+            for i in range(7)
+        ],
+    )
+    await session.flush()
+    return health_data
+
+
+@pytest.mark.asyncio
+async def test_targeted_findings_list_the_top_few_unless_a_limit_is_passed(
+    setup_mcp, many_findings_data
+):
+    """A file call lists the highest-impact five, states the total, and names
+    the call for the rest; ``limit`` lists more."""
+    from repowise.server.mcp_server import get_health
+    from repowise.server.mcp_server.tool_health.request import TARGETED_FINDINGS_CAP
+
+    bare = await get_health(targets=["src/auth/service.py"])
+    total = bare["findings_total"]
+    assert total > TARGETED_FINDINGS_CAP
+    assert len(bare["findings"]) == TARGETED_FINDINGS_CAP
+    impacts = [f["health_impact"] for f in bare["findings"]]
+    assert impacts[0] == max(impacts)
+    assert bare["findings_reduced_reason"] == "collection_cap"
+    rest = bare["recovery"]["findings"]
+    assert rest["remaining"] == total - TARGETED_FINDINGS_CAP
+    assert "repo=None" not in rest["call"] and "cursor=5" in rest["call"]
+
+    asked = await get_health(targets=["src/auth/service.py"], limit=20)
+    assert len(asked["findings"]) == total
+
+
+@pytest.mark.asyncio
+async def test_no_internal_leaks_in_default_health_responses(setup_mcp, many_findings_data):
+    """No unset argument written as ``None`` in a suggested call, no unclamped
+    score series, and no constant provenance block in ``_meta``."""
+    import json
+
+    from repowise.server.mcp_server import get_health
+
+    for result in (
+        await get_health(),
+        await get_health(targets=["src/auth/service.py"]),
+        await get_health(targets=["module:auth"]),
+    ):
+        text = json.dumps(result)
+        assert "=None" not in text
+        assert "unclamped" not in text
+        analysis = result["_meta"]["health_analysis"]
+        assert set(analysis) <= {"status", "reason", "refresh", "analyzer_version"}
+
+
+def test_trends_carry_the_reported_score_only(monkeypatch):
+    """A floored file's trend is the score it reports, never a below-floor series."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_health import targeted
+
+    point = SimpleNamespace
+    trend = SimpleNamespace(
+        file_path="a.py",
+        points=[point(score=1.0, unclamped_score=-0.2), point(score=1.0, unclamped_score=0.4)],
+        current=1.0,
+        delta=0.0,
+        declining=False,
+        unclamped_delta=0.6,
+    )
+    monkeypatch.setattr(targeted, "file_trend", lambda snapshots, path: trend)
+    data = SimpleNamespace(metric_rows=[SimpleNamespace(file_path="a.py")], snapshots=[])
+    (row,) = targeted._file_trends(data)
+    assert row == {
+        "file_path": "a.py",
+        "series": [1.0, 1.0],
+        "current": 1.0,
+        "delta": 0.0,
+        "declining": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_targeted_only_hint_names_the_keys_this_call_has(setup_mcp, health_data):
+    """#4089: a targeted call's hint names its own keys, not dashboard ones."""
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["src/auth/service.py"], only=["files"])
+    assert result["unknown_only_keys"] == ["files"]
+    hint = result["unknown_only_keys_hint"]
+    assert "metrics, findings" in hint and "trends" in hint
+    assert "fix_first" not in hint
+
+    kept = await get_health(targets=["src/auth/service.py"], only=["metrics"])
+    assert len(kept["metrics"]) == 1 and "unknown_only_keys" not in kept
+
+
+@pytest.mark.asyncio
+async def test_dashboard_counts_import_cycles_and_the_static_only_ones(
+    setup_mcp, health_data, session
+):
+    """Stored cycles are counted, a cycle of ``import x`` edges as static only."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GraphEdge, GraphNodeMembership
+    from repowise.server.mcp_server import get_health
+
+    assert "import_cycles" not in await get_health()
+
+    a, b = "src/auth/service.py", "src/db/models.py"
+    session.add(
+        GraphEdge(
+            id="ge_back", repository_id=health_data, source_node_id=b, target_node_id=a,
+            module_form=True,
+        )
+    )
+    await session.execute(update(GraphEdge).where(GraphEdge.id == "ge1").values(module_form=True))
+    session.add_all(
+        GraphNodeMembership(
+            repository_id=health_data, node_id=n, node_type="file", scc_id=1, scc_size=2
+        )
+        for n in (a, b)
+    )
+    await session.flush()
+
+    assert (await get_health())["import_cycles"] == {"total": 1, "static_only": 1}
+    only = await get_health(only=["import_cycles"])
+    assert only["import_cycles"] == {"total": 1, "static_only": 1}
+    assert "unknown_only_keys" not in only
+
+    # One edge that runs a ``from`` import at load: still a cycle, no longer static only.
+    await session.execute(update(GraphEdge).where(GraphEdge.id == "ge1").values(module_form=False))
+    await session.flush()
+    assert (await get_health())["import_cycles"] == {"total": 1, "static_only": 0}
+
+
+@pytest.mark.asyncio
+async def test_meta_says_duplication_is_off_only_while_it_is(setup_mcp, health_data, tmp_path):
+    """Off, both modes say why no DRY finding shows; on (the default), nothing is added."""
+    import json
+
+    from repowise.server.mcp_server import get_health
+
+    default = await get_health(only=["kpis"])
+    assert "duplication" not in default["_meta"]["health_analysis"]
+
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("health:\n  duplication:\n    enabled: false\n", encoding="utf-8")
+    scoped = await get_health(targets=["src/auth/service.py"], only=["metrics"])
+    dashboard = await get_health(only=["kpis"])
+    for result in (scoped, dashboard):
+        assert result["_meta"]["health_analysis"]["duplication"] == (
+            "off: health.duplication.enabled is false"
+        )
+
+    config.write_text("health:\n  duplication:\n    enabled: true\n", encoding="utf-8")
+    back_on = await get_health(only=["kpis"])
+    assert "duplication" not in back_on["_meta"]["health_analysis"]
+    drop = ("timing_ms",)
+    sized = [
+        len(json.dumps({k: v for k, v in r["_meta"].items() if k not in drop}, default=str))
+        for r in (default, back_on)
+    ]
+    assert sized[0] == sized[1]

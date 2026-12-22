@@ -15,7 +15,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from .rows import detail_map, field
 from .scoring import ranked_severity
@@ -37,12 +37,26 @@ SIZE_MARKERS = frozenset(
 WORTH_MAGNITUDE = 2
 #: From this size (CCN 80, 400 lines or nesting 8) a function is worth doing
 #: first whatever its branching looks like: a dispatch that big has arms worth
-#: splitting out. Length with simple control flow stays lower priority.
+#: splitting out. Length with simple or flat control flow stays lower priority.
 EXTREME_MAGNITUDE = 3
 #: A function at least this branchy and this deep is worth doing first even
 #: under the size bars: tangled, not just long.
 TANGLED_CCN = 25
 TANGLED_NESTING = 5
+#: A flat function: its measured nesting stays under the nested_complexity bar
+#: (4) and its cognitive complexity, which charges each decision one point plus
+#: one per level it nests, is at most this share of its CCN, so nearly every
+#: decision sits at the top level. That is one check, copy or mapping per field
+#: (a validator, an update or a mapper): its length is inherent and splitting it
+#: buys little. On six Java, C#, Apex and Python repos it moved 8 due items to
+#: later: two blind graders called 7 weak work to schedule first and split on 1.
+#: It kept all 5 shallow functions graded worth doing, which carry nested loops
+#: or state across blocks and so sit past this share.
+#: Both measures charge a boolean operator one point, so a long ``&&`` chain
+#: keeps the share near 1 too: a guard of many terms is a condition, not a
+#: tangle. Ceiling: shares at 1.2 to 1.35 mix both kinds, so those still lead.
+FLAT_COGNITIVE = 1.15
+FLAT_NESTING = SIZE_NESTING[0] - 1
 
 LowPriority = Literal[
     "dispatch",
@@ -50,6 +64,7 @@ LowPriority = Literal[
     "near_bar",
     "deep_block",
     "straight",
+    "flat",
     "condition",
     "swallow",
     "broad_catch",
@@ -65,6 +80,14 @@ LowPriority = Literal[
     "above_bar_after",
 ]
 
+#: Reasons that say a function's size is inherent to its shape (one dispatch,
+#: one chain, a straight sequence, a flat run of checks): splitting it buys
+#: little however large it is, so among later items it ranks with the smallest.
+INHERENT_SHAPE: frozenset[str] = frozenset({"dispatch", "chain", "straight", "flat"})
+#: Reasons a function-size problem waits on its size alone: among later items
+#: they rank by that size.
+SIZE_WAITS: frozenset[str] = frozenset({"near_bar", "deep_block", "above_bar_after"})
+
 #: Why an item can wait, as the tier reason a surface shows beside it.
 LOW_PRIORITY_LABEL: dict[str, str] = {
     "dispatch": (
@@ -75,6 +98,10 @@ LOW_PRIORITY_LABEL: dict[str, str] = {
     "near_bar": "lower priority: past the bar, but under CCN 40, 200 lines and nesting 6",
     "deep_block": "lower priority: deeply nested, but under 100 lines",
     "straight": "lower priority: long, but its control flow is simple",
+    "flat": (
+        "lower priority: many branches, but nearly all sit at the top level, one check "
+        "or copy after another, which usually reads fine as written"
+    ),
     "condition": "lower priority: the fix is one condition, not the function",
     "swallow": "lower priority: a swallowed error, which is sometimes deliberate",
     "broad_catch": "lower priority: a broad catch, which may be deliberate at a boundary",
@@ -107,6 +134,9 @@ _ERROR_KINDS: dict[str, LowPriority] = {
     "unsafe_unwrap": "unwrap",
     "panic_macro": "unwrap",
 }
+#: Reasons a fix is one condition or one error site: among later items it ranks
+#: with the smallest, whatever the size of the function around it.
+LOCAL_FIX: frozenset[str] = frozenset({*_LOCAL_MARKERS.values(), *_ERROR_KINDS.values()})
 
 
 def dormant(facts: Mapping[str, Any]) -> bool:
@@ -125,8 +155,11 @@ def measure(
     (``scoring.ranked_severity``: never a code-shape marker) or a brain method,
     ``deprecated`` when any sits in a function marked deprecated,
     ``gated_off`` when any sits in a :func:`dormant` function,
+    ``test_code`` when any sits in Rust test-only code,
     ``dispatch_pct`` is the largest stored dispatch share in percent,
     ``terminal_pct`` the largest stored terminal share (``complexity/terminal.py``),
+    ``cognitive`` the largest stored cognitive complexity, ``not_flat`` set
+    when any finding's own cognitive is past :data:`FLAT_COGNITIVE` of its CCN,
     ``start`` / ``end`` span the function as its size findings place it, and
     ``deep_start`` / ``deep_end`` are its deepest nested block's lines.
     ``details_of`` reads a finding's details, for a caller that parsed them once.
@@ -141,6 +174,8 @@ def measure(
             shape["deprecated"] = 1
         if dormant(details):
             shape["gated_off"] = 1
+        if details.get("test_code"):
+            shape["test_code"] = 1
         deepest = details.get("deepest_block")
         if isinstance(deepest, dict) and deepest.get("start") and "deep_start" not in shape:
             shape["deep_start"] = int(deepest["start"])
@@ -154,10 +189,16 @@ def measure(
             if start and end:
                 shape["start"] = min(shape.get("start", start), start)
                 shape["end"] = max(shape.get("end", end), end)
-        for k in ("ccn", "nloc", "max_nesting", "lcom4", "method_count"):
+        for k in ("ccn", "nloc", "max_nesting", "cognitive", "lcom4", "method_count"):
             v = details.get(k)
-            if isinstance(v, (int, float)) and v > shape.get(k, 0):
+            # A measured nesting of 0 is kept: it is flat, not unmeasured.
+            if isinstance(v, (int, float)) and (
+                v > shape.get(k, 0) or (k == "max_nesting" and k not in shape)
+            ):
                 shape[k] = int(v)
+        if not _flat_share(details):
+            # Overloads share a name: one past the share keeps them all from flat.
+            shape["not_flat"] = 1
     return shape
 
 
@@ -195,6 +236,36 @@ def measured_nloc(shape: Mapping[str, int]) -> int:
     return nloc
 
 
+#: The share of a function's code lines a finished split or flattening changes,
+#: moves or re-indents: guards, setup and the final result stay where they are.
+#: The median of labelled fixes in Java, C# and Apex functions.
+FIX_SHARE = 0.8
+
+
+def fix_lines(finding: Any, shape: Mapping[str, int]) -> int:
+    """The code lines fixing ``finding`` touches, which ``effort.effort_bucket``
+    sizes: the one rule for a fix no plan has sized.
+
+    A size finding's fix touches :data:`FIX_SHARE` of its function's code lines
+    (:func:`measured_nloc` of ``shape``, from :func:`measure`). A complex
+    condition is stored as its first line and its operator count, so it counts
+    one line per term. 0 when nothing stored bounds the fix: an error site has
+    no extent, and other findings' fixes reach past their lines (a parameter
+    group's callers, a duplicate finding's other copies, a coverage gap's
+    tests). Splitting a function that holds a duplicate edits that function
+    alone, so it is sized.
+
+    Ceiling: lines alone. Callers and the tests to run are not counted.
+    """
+    marker = field(finding, "biomarker_type")
+    if marker in SIZE_MARKERS:
+        return round(FIX_SHARE * measured_nloc(shape))
+    if marker == "complex_conditional":
+        operators = detail_map(finding).get("operator_count")
+        return operators + 1 if operators else 0
+    return 0
+
+
 def large_function(shape: Mapping[str, int]) -> bool:
     """Big enough to lead on size alone: CCN 80 or 200 lines. Nesting does not
     count here: a deep block in a short function is a small fix."""
@@ -209,6 +280,28 @@ CHAIN_SHARE = 0.8
 def _chained(shape: Mapping[str, int]) -> bool:
     ccn = shape.get("ccn", 0)
     return ccn >= SIZE_CCN[0] and shape.get("max_nesting", 0) >= CHAIN_SHARE * ccn
+
+
+def _flat_share(measured: Mapping[str, Any]) -> bool:
+    """Cognitive within :data:`FLAT_COGNITIVE` of CCN, or either unmeasured."""
+    ccn, cognitive = measured.get("ccn"), measured.get("cognitive")
+    if not isinstance(ccn, (int, float)) or not isinstance(cognitive, (int, float)):
+        return True
+    return cognitive <= FLAT_COGNITIVE * ccn
+
+
+def _flat(shape: Mapping[str, int]) -> bool:
+    """Nesting and cognitive complexity were measured (a store from before
+    nesting was kept on every size finding has none), nesting stays under
+    :data:`FLAT_NESTING`, and cognitive stays within :data:`FLAT_COGNITIVE`
+    of CCN for the function and for every finding measured on its name."""
+    return (
+        "max_nesting" in shape
+        and shape["max_nesting"] < FLAT_NESTING
+        and shape.get("cognitive", 0) > 0
+        and _flat_share(shape)
+        and not shape.get("not_flat")
+    )
 
 
 def worth_size(shape: Mapping[str, int]) -> int:
@@ -238,8 +331,9 @@ def low_priority(
     both branchy and deep (CCN 25 and nesting 5), or when it is past
     :data:`EXTREME_MAGNITUDE` whatever its branching. An else-if or ternary
     chain is flat however deep it counts; length with CCN under 20 and nesting
-    under 5 is a table or a straight sequence, however long. Other kinds keep
-    their own rules, so they get ``None``.
+    under 5 is a table or a straight sequence, however long, and so is
+    branching that is flat (:func:`_flat`: nesting under 4, cognitive near
+    CCN). Other kinds keep their own rules, so they get ``None``.
     """
     if marker in _DESIGN_MARKERS:
         return "design"
@@ -264,6 +358,10 @@ def _size_reason(shape: Mapping[str, int]) -> LowPriority | None:
     simple = shape.get("ccn", 0) < SIZE_CCN[0] and shape.get("max_nesting", 0) < SIZE_NESTING[0]
     if size >= WORTH_MAGNITUDE and simple:
         return "straight"
+    if size >= EXTREME_MAGNITUDE and dispatch_shaped(shape):
+        return None  # a dispatch that big has arms worth splitting out, flat or not
+    if size >= WORTH_MAGNITUDE and _flat(shape):
+        return "flat"
     if size >= EXTREME_MAGNITUDE:
         return None
     if dispatch_shaped(shape):
@@ -377,6 +475,10 @@ _PER_CALL_MARKERS = frozenset(
 #: Causes whose cost grows with the data by their shape alone.
 _GROWING_MARKERS = frozenset({"goroutine_in_unbounded_loop", "sql_cartesian_join"})
 
+#: The ``confirmed`` facets a measured run gives (``perf.opportunities``):
+#: a leading workload's, or a unit-test run's, kept apart as measured in tests.
+MEASURED_CONFIRMATIONS = frozenset({"measured", "measured_in_tests"})
+
 CostProof = Literal["proven", "unproven"]
 COST_PROOFS: tuple[str, ...] = ("proven", "unproven")
 
@@ -386,6 +488,19 @@ def perf_facets(row: Any) -> Mapping[str, Any]:
     return field(row, "facets") or detail_map(row).get("facets") or {}
 
 
+def first_call_site(row: Any) -> Mapping[str, Any] | None:
+    """The first plan step at a call a loop repeats, or ``None``.
+
+    A site holds its own ``file_path``, ``line`` (the call), ``loop_line``
+    and enclosing ``symbol``. Read its line with its own file: a batched
+    cause's callee often lives elsewhere (an interface), and its plan opens
+    with a step that adds the batched form there, with no line. A step with
+    a line but no file is skipped, since its line names no file.
+    """
+    steps = (detail_map(row).get("plan") or {}).get("steps") or ()
+    return next((s for s in steps if s.get("line") and s.get("file_path")), None)
+
+
 def execution_role(row: Any) -> str:
     """The role running a cause's loop: the stored column, else its facet;
     ``unknown`` on an index stored before roles were. Which role a function
@@ -393,29 +508,80 @@ def execution_role(row: Any) -> str:
     return field(row, "execution_role") or perf_facets(row).get("execution_role") or "unknown"
 
 
+def measured(facets: Mapping[str, Any]) -> bool:
+    """Whether a leading workload's newest run ranks the cause's loop owner
+    (the ``measured`` facet). A run overrides the static guesses that the
+    code runs once per process: a cold role or a cold name."""
+    return bool(facets.get("measured"))
+
+
+StaticCost = Literal[
+    "grows_with_data",
+    "grows_by_shape",
+    "per_call_reached",
+    "per_call_unreached",
+    "bounded",
+    "size_unknown",
+]
+STATIC_COSTS: tuple[str, ...] = get_args(StaticCost)
+"""What the code alone shows about a performance cause's cost: a loop that
+grows with the data, a shape that grows by itself (an unbounded goroutine
+loop, a cartesian join), a cost paid once per call that an entry point does or
+does not reach, a bounded loop, or a loop whose size the code does not show.
+Never what a run measured: that is the cause's runtime evidence."""
+
+#: Static costs that lead with no run behind them.
+_LEADING_STATIC_COSTS = frozenset({"grows_with_data", "grows_by_shape", "per_call_reached"})
+#: Why a static cost that never leads waits; ``size_unknown`` waits on a run.
+_STATIC_LOW_PRIORITY: dict[str, LowPriority] = {
+    "per_call_unreached": "unreached_call",
+    "bounded": "bounded_loop",
+}
+
+
+def static_cost(marker: str | None, facets: Mapping[str, Any]) -> StaticCost:
+    """The :data:`StaticCost` of a cause with *marker* and *facets*. A cause
+    with no loop (magnitude ``n/a``) is judged as a per-call one."""
+    if marker in _GROWING_MARKERS:
+        return "grows_by_shape"
+    magnitude_ = facets.get("loop_magnitude")
+    if marker in _PER_CALL_MARKERS or magnitude_ == "n/a":
+        if facets.get("exposure") == "entry_reachable":
+            return "per_call_reached"
+        return "per_call_unreached"
+    if magnitude_ == "grows_with_data":
+        return "grows_with_data"
+    if magnitude_ == "bounded":
+        return "bounded"
+    return "size_unknown"
+
+
 def lead_reason(marker: str | None, facets: Mapping[str, Any]) -> LowPriority | None:
     """Why a performance cause may not lead, or ``None`` when it may.
 
     The one rule the performance queue, its lead, its rank and Fix first read.
-    A cause leads when its loop grows with the data, when it is a per-call
-    cause an entry point reaches, or when its shape grows by itself (an
-    unbounded goroutine loop, a cartesian join). A cause with no loop
-    (magnitude ``n/a``) is judged as a per-call one. ``unmeasured_cost`` is
-    the unproven case: nothing measured the loop, so it is a guess, not a cost.
+    A cause leads when its :func:`static_cost` grows with the data, grows by
+    its shape, or is a per-call cost an entry point reaches.
+    ``unmeasured_cost`` is a loop whose size the code does not show and
+    nothing measured: a guess, not a cost. A run that measured the loop owner
+    above the lead bar (:data:`MEASURED_CONFIRMATIONS`, from
+    ``evidence.hotness``'s share rule) proves the cost the loop size could
+    not, so that cause leads; a bounded loop or an unreached per-call cause
+    stays held, as a run says nothing about either.
     """
-    if marker in _GROWING_MARKERS:
+    static = static_cost(marker, facets)
+    if static in _LEADING_STATIC_COSTS:
         return None
-    magnitude_ = facets.get("loop_magnitude")
-    if marker in _PER_CALL_MARKERS or magnitude_ == "n/a":
-        return None if facets.get("exposure") == "entry_reachable" else "unreached_call"
-    if magnitude_ == "grows_with_data":
-        return None
-    return "bounded_loop" if magnitude_ == "bounded" else "unmeasured_cost"
+    if static == "size_unknown":
+        return None if facets.get("confirmed") in MEASURED_CONFIRMATIONS else "unmeasured_cost"
+    return _STATIC_LOW_PRIORITY[static]
 
 
 def cost_proof(row: Any) -> CostProof:
-    """``unproven`` when nothing measured whether the cause's cost grows: kept
-    out of the default queue, listed under its own filter."""
+    """``unproven`` when neither the code nor a run shows the cause's cost
+    (:func:`lead_reason` ``unmeasured_cost``): kept out of the default queue,
+    listed under its own filter. ``proven`` covers a static cost and a
+    measured one alike; :func:`static_cost` is the code's part alone."""
     reason = lead_reason(field(row, "biomarker_type"), perf_facets(row))
     return "unproven" if reason == "unmeasured_cost" else "proven"
 
@@ -424,16 +590,22 @@ __all__ = [
     "CHAIN_SHARE",
     "COST_PROOFS",
     "EXTREME_MAGNITUDE",
+    "INHERENT_SHAPE",
+    "LOCAL_FIX",
     "LOW_PRIORITY_LABEL",
+    "MEASURED_CONFIRMATIONS",
     "SIZE_CCN",
     "SIZE_MARKERS",
     "SIZE_NESTING",
     "SIZE_NLOC",
+    "SIZE_WAITS",
+    "STATIC_COSTS",
     "TANGLED_CCN",
     "TANGLED_NESTING",
     "WORTH_MAGNITUDE",
     "CostProof",
     "LowPriority",
+    "StaticCost",
     "above_bar_after",
     "by_function",
     "cost_proof",
@@ -446,8 +618,10 @@ __all__ = [
     "low_priority",
     "magnitude",
     "measure",
+    "measured",
     "measured_nloc",
     "perf_facets",
+    "static_cost",
     "terminal_shaped",
     "worst_after",
     "worth_size",

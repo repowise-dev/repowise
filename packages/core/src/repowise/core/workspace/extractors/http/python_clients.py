@@ -8,13 +8,16 @@ only in a file that imports ``locust``, where ``<x>.client`` is that client.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.python_local_refs import parse_python_module
+
 from ..langs import PYTHON
 from ..strings import PYTHON_SYNTAX, call_arguments
-from .client_calls import ClientCallMatch, consumer_contracts, matches_in
+from .client_calls import ClientCallMatch, consumer_contracts
 from .dialect import METHODS
 
 if TYPE_CHECKING:
@@ -22,19 +25,66 @@ if TYPE_CHECKING:
 
     from ..base import ScanContext
 
-# requests.get('http://host/api/users') or httpx.post(...)
-_REQUESTS_RE = re.compile(
-    rf"""(?:requests|httpx)\.({METHODS})\s*\(\s*['"]([^'"]+)['"]""",
-    re.IGNORECASE,
-)
+_CLIENT_MODULES = {"requests", "httpx"}
+# Match the whole receiver so a longer identifier or an attribute never
+# counts just because its last few characters spell a client name.
+_REQUESTS_RE = re.compile(rf"(?<![.\w])(\w+)\.({METHODS})\s*\(", re.IGNORECASE)
 
 _LOCUST_IMPORT_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+locust\b", re.MULTILINE)
 # `self.client.get(` / `l.client.post(`: the verb and the call's opening parenthesis.
 _LOCUST_CALL_RE = re.compile(rf"\.client\s*\.\s*({METHODS}|head|options)\s*\(")
 
 
+def _bindings(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
+    """Local name and the module it aliases, or None for a competing binding."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                yield name.asname or name.name.partition(".")[0], name.name
+        elif isinstance(node, ast.ImportFrom):
+            for name in node.names:
+                yield name.asname or name.name, None
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            yield node.id, None
+        # Exception targets and pattern captures store their names as strings.
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            yield node.name, None
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            yield node.rest, None
+        elif isinstance(node, ast.arg):
+            yield node.arg, None
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield node.name, None
+
+
+def _client_aliases(content: str) -> set[str]:
+    """Only trust explicit module aliases with no competing binding in the file."""
+    if not re.search(r"\b(?:requests|httpx)\s+as\b", content):
+        return set()
+    tree = parse_python_module(content)
+    if tree is None:
+        return set()
+    aliases: set[str] = set()
+    other: set[str] = set()
+    for name, module in _bindings(tree):
+        if module in _CLIENT_MODULES:
+            aliases.add(name)
+        else:
+            other.add(name)
+    return aliases - other
+
+
 def requests_calls(content: str) -> Iterator[ClientCallMatch]:
-    yield from matches_in(content, _REQUESTS_RE, client="requests", url_group=2, method_group=1)
+    """``requests.<verb>(url, ...)``: a literal, an f-string or a concatenation as the URL."""
+    aliases = _client_aliases(content)
+    for m in _REQUESTS_RE.finditer(content):
+        if m.group(1).lower() not in _CLIENT_MODULES and m.group(1) not in aliases:
+            continue
+        args = call_arguments(content, m.end() - 1)
+        if args:
+            yield ClientCallMatch(
+                client="requests", url=args[0], offset=m.start(), method=m.group(2).upper()
+            )
 
 
 def locust_calls(content: str) -> Iterator[ClientCallMatch]:

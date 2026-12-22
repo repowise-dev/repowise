@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.components.resolve import repo_wide_when_flat
 from repowise.core.inventory.components import component_inventory
 from repowise.core.inventory.cyclonedx import cyclonedx_bom, purl
@@ -73,10 +75,11 @@ async def test_import_name_alone_is_inferred_and_ecosystem_scoped(session, tmp_p
     assert "No manifest declares" in yaml["note"]
     assert yaml_npm["sites"] == []  # a Python file's import is not an npm package
     # Declared under its distribution name (in two spellings), imported as
-    # ``yaml``: no link, said so.
+    # ``yaml``: the stored node is unlinked, so the distribution's import name
+    # finds it as inferred.
     assert [d["package_key"] for d in pyyaml["declared"]] == ["pypi:PyYAML", "pypi:pyyaml"]
-    assert pyyaml["sites"] == []
-    assert "import name may differ" in pyyaml["note"]
+    assert [(s["path"], s["mapping"]) for s in pyyaml["sites"]] == [("src/jobs/worker.py", "inferred")]
+    assert "note" not in pyyaml
 
 
 def test_parse_query():
@@ -95,6 +98,64 @@ def test_a_maven_coordinate_answers_to_its_artifact_id():
     assert index.match("org.springframework.boot:spring-boot-starter-web")[0] == [web]
     assert index.match("spring-boot")[0] == []
     assert index.match("spring-boot-starter-web", "npm")[0] == []
+
+
+async def _add_aliases(db) -> None:
+    from repowise.core.persistence.models import ExternalSystem
+
+    db.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@^8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="pg", package="tokio-postgres",
+                       ecosystem="cargo", version="0.7", declared_in="api/Cargo.toml"),
+    ])  # fmt: skip
+    await db.commit()
+
+
+async def test_an_alias_answers_to_its_registry_package(session, tmp_path):  # noqa: F811
+    await _add_aliases(session)
+    pg, tokio_postgres, db = await package_usages(
+        session, REPO, tmp_path, [("pg", "npm"), ("tokio-postgres", "cargo"), ("db", "npm")]
+    )
+    assert [d["declared_in"] for d in pg["declared"]] == ["web/package.json"]
+    assert [d["declared_in"] for d in tokio_postgres["declared"]] == ["api/Cargo.toml"]
+    assert [d["declared_in"] for d in db["declared"]] == ["web/package.json"]
+
+
+async def test_an_alias_exports_its_registry_package_purl(session, tmp_path):  # noqa: F811
+    await _add_aliases(session)
+    bom = await cyclonedx_bom(session, REPO, tmp_path, "demo")
+    by_ref = {c["bom-ref"]: c for c in bom["components"]}
+    assert "npm:db" not in by_ref and "cargo:pg" not in by_ref
+    assert by_ref["npm:pg"]["purl"] == "pkg:npm/pg"
+    assert by_ref["cargo:tokio-postgres"]["purl"] == "pkg:cargo/tokio-postgres"
+
+
+async def test_an_alias_stays_off_the_component_its_manifest_key_names(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem, GraphEdge, GraphNode
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", ecosystem="npm",
+                       version="1.0.0", declared_in="tools/package.json"),
+        GraphNode(repository_id=REPO, node_id="external:db", node_type="external",
+                  external_system_id=10),
+        GraphEdge(repository_id=REPO, source_node_id="src/app/util.py",
+                  target_node_id="external:db", imported_names_json="[]", edge_type="imports"),
+    ])  # fmt: skip
+    await session.commit()
+    bom = await cyclonedx_bom(session, REPO, tmp_path, "demo")
+    by_ref = {c["bom-ref"]: c for c in bom["components"]}
+    declared = {
+        ref: [p["value"] for p in c["properties"] if p["name"].startswith("repowise:declared")]
+        for ref, c in by_ref.items()
+    }
+    assert declared["npm:db"] == ["tools/package.json", "1.0.0"]
+    assert declared["npm:pg"] == ["web/package.json", "npm:pg@8.11.0"]
+    assert "evidence" not in by_ref["npm:db"]
+    (site,) = by_ref["npm:pg"]["evidence"]["occurrences"]
+    assert site["location"] == "src/app/util.py"
 
 
 async def test_component_inventory(session, tmp_path):  # noqa: F811
@@ -237,3 +298,45 @@ async def test_a_resolved_dynamic_load_reaches_a_file(session, tmp_path):  # noq
     doc = await package_usage(session, REPO, tmp_path, "requests")
     worker = _by_path(doc)["src/jobs/worker.py"]
     assert worker["reachability"] == {"state": "reachable", "basis": "import_graph"}
+
+
+def test_an_undeclared_distribution_finds_the_module_it_is_imported_under():
+    from repowise.core.inventory.usage import UsageIndex
+
+    index = UsageIndex(nodes={"external:PIL": None, "external:PIL.Image": None, "external:Crypto": None})
+    assert index.match("pillow", "pypi")[1] == {"external:PIL": "inferred", "external:PIL.Image": "inferred"}
+    assert index.match("Pillow")[1] == {"external:PIL": "inferred", "external:PIL.Image": "inferred"}
+    assert index.match("pillow", "npm")[1] == {}
+
+
+def test_an_unscoped_query_takes_only_curated_import_names():
+    from repowise.core.inventory.usage import UsageIndex
+
+    index = UsageIndex(nodes={"external:date_fns": None, "external:typing_extensions": None})
+    assert index.match("date-fns")[1] == {}
+    assert index.match("typing-extensions", "pypi")[1] == {"external:typing_extensions": "inferred"}
+
+
+@pytest.mark.parametrize(
+    ("language", "module", "line"),
+    [
+        ("java", "org.springframework.web.client.RestTemplate", 4),
+        ("java", "org.apache.logging.log4j.Logger", 5),  # imported by wildcard
+        ("java", "org.junit.Test", None),  # ``org`` alone names no package
+        ("python", "google.cloud.storage", 6),
+        ("rust", "serde::Serialize", 7),  # the first import of the crate
+    ],
+)
+def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
+    from repowise.core.inventory.usage import FileFacts, _enrich
+
+    (tmp_path / "A").write_text(
+        "package app;\n\nimport org.apache.commons.text.StringSubstitutor;\n"
+        "import org.springframework.web.client.RestTemplate;\n"
+        "import org.apache.logging.log4j.*;\nfrom google import cloud\n"
+        "use serde::{Deserialize};\nuse serde::Serialize;\n",
+        encoding="utf-8",
+    )
+    facts = FileFacts(repo_root=tmp_path, language={"A": language})
+    site = {"path": "A", "modules": [{"name": module, "mapping": "declared"}], "mapping": "declared"}
+    assert _enrich(site, "some-artifact", facts).get("line") == line

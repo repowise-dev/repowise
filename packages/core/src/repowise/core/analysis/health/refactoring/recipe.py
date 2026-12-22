@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 
 from .annotations import RiskKind
 from .batches import stage_batches
-from .render import NAME_PLACEHOLDER, TYPE_PLACEHOLDER
+from .render import ASYNC_NOTE_LEAD, NAME_PLACEHOLDER, TYPE_PLACEHOLDER
 
 RecipeAction = Literal[
     "extract",
@@ -72,6 +72,7 @@ _STRATEGY_SUMMARY: dict[str, str] = {
     "buffer_string_accumulation": "Join the string once instead of growing it in a loop",
     "shrink_lock_scope": "Move the I/O out of the locked section",
     "push_reduction_into_query": "Let the query do the reduction",
+    "reduce_measured_self_time": "Cut the work a measured run spends in this function",
 }
 
 Step = dict[str, Any]
@@ -174,7 +175,7 @@ _RENAME_EACH = RENAME_NOTE.replace("The helper's name", "Each stage's helper nam
     "rename it", "rename each one"
 )
 #: The placeholder ``helper_naming.placeholder_names`` writes, in any casing.
-_PLACEHOLDER = re.compile(r"_?extracted_?[hH]elper_?\d*")
+_PLACEHOLDER = re.compile(r"_?extracted[_-]?helper[_-]?\d*", re.IGNORECASE)
 
 
 def _rename_note(plan: Mapping[str, Any], helpers: int) -> str | None:
@@ -206,10 +207,18 @@ def _extract_step(
         if anchors
         else f"lines {where['start']}-{where['end']} of `{host}`"
     )
+    them = "it" if anchors else "them"
     text = (
         f"Move {lines} into a new helper `{name}` in the same scope, and replace "
-        f"{'it' if anchors else 'them'} with one call to it."
+        f"{them} with one call to it."
     )
+    place = _dict(symbol.get("place_after"))
+    if symbol.get("kind") == "paragraph" and place.get("name"):
+        call = _dict(plan.get("call_site")).get("new_text") or f"PERFORM {name}"
+        text = (
+            f"Move {lines} into a new paragraph `{name}` after `{place['name']}`, and "
+            f"replace {them} with `{call}`."
+        )
     if note:
         text += " " + note
     return _step(
@@ -227,6 +236,7 @@ def _extract_step(
             "signature_text": symbol.get("signature_text"),
             "return_text": symbol.get("return_text"),
             "notes": _extract_notes(plan, symbol, is_async),
+            **({"place_after": place} if place else {}),
         },
         **({"call_site": plan["call_site"]} if _dict(plan.get("call_site")) else {}),
     )
@@ -248,8 +258,10 @@ def _extract_notes(
     plan: Mapping[str, Any], symbol: Mapping[str, Any], is_async: bool
 ) -> list[str]:
     notes = _strs(symbol.get("notes"))
-    if is_async and not symbol.get("signature_text"):
-        notes.append("The lines await, so declare the helper async and await its call.")
+    # A C# plan says which async form; a row stored without it gets this one.
+    said = any(n.startswith(ASYNC_NOTE_LEAD) for n in notes)
+    if is_async and not symbol.get("signature_text") and not said:
+        notes.append(f"{ASYNC_NOTE_LEAD}, so declare the helper async and await its call.")
     if symbol.get("kind") == "method" and not symbol.get("signature_text"):
         notes.append(
             "The lines use their object, so make the helper a method of the same object."
@@ -331,29 +343,69 @@ def _extract_helper(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]
 
 def _extract_class(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
     host = d.get("target_symbol") or "the class"
+    path = d.get("file_path")
     span = _span(d.get("line_start"), d.get("line_end"))
     groups = [_dict(g) for g in _list(plan.get("groups"))]
     groups = [g for g in groups if _list(g.get("methods")) or _list(g.get("fields"))]
-    steps = [
-        _step(
-            "extract_class",
-            d.get("file_path"),
-            span,
-            f"Move {_members(g)} out of `{host}` into a new class "
-            f"`{g.get('name') or f'NewClass{i}'}`; they only use each other.",
+    steps: list[Step] = []
+    for i, g in enumerate(groups, 1):
+        name = g.get("name") or f"NewClass{i}"
+        named = "a starting name; follow the repo's convention" if g.get("name") else "name it"
+        steps.append(
+            _step(
+                "extract_class",
+                path,
+                span,
+                f"Create a class `{name}` ({named}) beside `{host}` and move {_members(g)} "
+                f"into it; {_group_ties(g, host)}",
+            )
         )
-        for i, g in enumerate(groups, 1)
-    ]
+        steps.append(
+            _step(
+                "edit",
+                path,
+                span,
+                f"In `{host}`, replace the moved fields with one field holding a `{name}`. "
+                f"Create it where those fields are set today (the constructor, or their "
+                f"initializers), from the same values and in the same order. Where the codebase "
+                f"registers classes in a dependency-injection container, register `{name}` with "
+                "the same lifetime and take it as a constructor parameter instead.",
+            )
+        )
+    stays = _strs(plan.get("stays"))
+    if stays:
+        shown = stays[:8]
+        more = f" and {len(stays) - len(shown)} more" if len(stays) > len(shown) else ""
+        steps.append(
+            _step("keep", path, span, f"Leave {_code(shown)}{more} in `{host}`: they are its main job.")
+        )
     steps.append(
         _step(
             "edit",
-            d.get("file_path"),
+            path,
             span,
-            f"Keep `{host}` as a thin facade that delegates to the new classes, so callers "
-            "outside it keep working.",
+            f"Every moved method that code outside `{host}` calls keeps a one-line method in "
+            f"`{host}` with the same signature that delegates to the new class, so its callers "
+            "do not change.",
         )
     )
     return steps
+
+
+def _group_ties(group: Mapping[str, Any], host: str) -> str:
+    """What still ties a moved group to the class: nothing for an LCOM4 split,
+    shared fixed dependencies and calling methods for a responsibility split."""
+    shared, callers = _strs(group.get("shared")), _strs(group.get("callers"))
+    parts = ["they read no other field and call no other method of the class"]
+    if shared:
+        parts = [
+            "they call no method that stays",
+            f"they also read {_code(shared)}, set once at construction: pass the same "
+            f"instances to the new class's constructor and keep them in `{host}` too",
+        ]
+    if callers:
+        parts.append(f"{_code(callers)} stay and call them through the new class")
+    return "; ".join(parts) + "."
 
 
 def _members(group: Mapping[str, Any]) -> str:
@@ -368,18 +420,39 @@ def _members(group: Mapping[str, Any]) -> str:
 def _move_method(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
     method = plan.get("method") or _short(d.get("target_symbol"))
     to_file = plan.get("to_file")
-    dest = f"`{plan.get('to_class') or 'its target class'}`"
-    dest += f" in `{to_file}`" if to_file else ""
+    to_class = plan.get("to_class") or "its target class"
+    from_class = plan.get("from_class") or "its class"
+    dest = f"`{to_class}`" + (f" in `{to_file}`" if to_file else "")
+    span = _span(d.get("line_start"), d.get("line_end"))
+    receiver = plan.get("receiver")
+    if not receiver:
+        text = (
+            f"Move `{method}` from `{from_class}` to {dest}, then update every call site; keep "
+            "a delegating wrapper only for callers you cannot reach."
+        )
+        return [_step("move", d.get("file_path"), span, text, to_file=to_file)]
+    callers = _count(_dict(d.get("blast_radius")).get("callers"))
+    sites = f"its {callers} call site{_s(callers)}" if callers else "every call site"
     return [
         _step(
             "move",
             d.get("file_path"),
-            _span(d.get("line_start"), d.get("line_end")),
-            f"Move `{method}` from `{plan.get('from_class') or 'its class'}` to {dest}, "
-            "then update every call site; keep a delegating wrapper only for callers you "
-            "cannot reach.",
+            span,
+            f"Move `{method}` from `{from_class}` to {dest} as an instance method. Its "
+            f"parameter `{receiver}` becomes the instance: drop the parameter and use "
+            f"`this` (or the bare member) where it read `{receiver}`. If it still reads a "
+            f"member of `{from_class}`, pass that value in as a parameter.",
             to_file=to_file,
-        )
+        ),
+        _step(
+            "edit",
+            None,
+            None,
+            f"Update {sites}: the argument each call passes for `{receiver}` becomes the "
+            f"object the call is made on (`{method}(..., x, ...)` becomes "
+            f"`x.{method}(...)` with the other arguments in their order). Keep a delegating "
+            f"method in `{from_class}` only for callers you cannot reach.",
+        ),
     ]
 
 
@@ -506,7 +579,12 @@ def _summary(d: Mapping[str, Any], steps: list[Step]) -> str:
     if kind == "extract_helper":
         return f"Replace the block duplicated at {len(steps) - 1} sites with one shared helper."
     if kind == "extract_class":
-        return f"Split `{d.get('target_symbol')}` into {len(steps) - 1} cohesive classes."
+        moved = sum(s["action"] == "extract_class" for s in steps)
+        return (
+            f"Move {moved} separate responsibilit{'y' if moved == 1 else 'ies'} out of "
+            f"`{d.get('target_symbol')}` into {'a class' if moved == 1 else 'classes'} of "
+            "their own; it keeps its main job."
+        )
     if kind == "split_file":
         moves = sum(s["action"] == "move" for s in steps)
         return f"Split `{d.get('file_path')}`: move {moves} groups of symbols into their own files."
@@ -549,8 +627,13 @@ def _preconditions(d: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def verify_check(validation: Any) -> dict[str, Any]:
-    """The ``verify`` postcondition for a plan's (or a shared profile's) validation."""
+    """The ``verify`` postcondition for a plan's (or a shared profile's) validation.
+
+    A performance plan whose unit has a workload to time also carries
+    ``measure`` (``perf_measure.verify_measure``); every other check has none.
+    """
     validation = _dict(validation)
+    measure = _dict(validation.get("measure"))
     if not validation:
         text = "The tests that exercise the change pass; add one if none does."
         return {"kind": "verify", "text": text}
@@ -570,6 +653,7 @@ def verify_check(validation: Any) -> dict[str, Any]:
         "commands": _strs(validation.get("commands")),
         "basis": validation.get("basis"),
         **({"reasons": validation["reasons"]} if _dict(validation.get("reasons")) else {}),
+        **({"measure": measure} if measure else {}),
     }
 
 
@@ -580,6 +664,8 @@ def _metric(d: Mapping[str, Any]) -> str | None:
         return f"`{host}` loses about {ev['ccn_removed']} branches of cyclomatic complexity."
     if kind == "extract_helper" and ev.get("duplicated_lines"):
         return f"The {ev['duplicated_lines']} duplicated lines exist once."
+    if kind == "extract_class" and ev.get("modularity") is not None:
+        return f"Each new class holds one responsibility, and `{host}` keeps the rest."
     if kind == "extract_class" and ev.get("lcom4"):
         return f"Each new class is one cohesive group (LCOM4 1; `{host}` is {ev['lcom4']} today)."
     if kind == "split_file" and ev.get("file_nloc"):
@@ -621,7 +707,10 @@ LINE_RULE: dict[str, str | None] = {
 #: Per type, what the edit must not do and, when it is not obvious, why.
 _DOES_NOT: dict[str, tuple[str, str | None]] = {
     "extract_helper": ("merge sites that differ", "a difference between them becomes a parameter"),
-    "extract_class": ("rename or remove anything callers outside the class use", None),
+    "extract_class": (
+        "move a method not listed, or change what any method returns, raises or writes",
+        "the plan moves only the listed groups",
+    ),
     "move_method": ("leave a call site pointing at the old class", None),
     "break_cycle": ("merge the files in the cycle", None),
     "split_file": ("put one symbol in two files", None),

@@ -1,23 +1,32 @@
 """Cross-repo enrichment for MCP tool responses.
 
-Loaded once at MCP lifespan start from ``.repowise-workspace/cross_repo_edges.json``,
-or built with :meth:`CrossRepoEnricher.from_data` from payloads already parsed.
-Lookups are O(1) in memory and never block or slow MCP queries.
+Loaded at server start from ``.repowise-workspace/cross_repo_edges.json`` and the
+other workspace artifacts, and reloaded when they change on disk (see
+:func:`reload_if_changed`), or built with :meth:`CrossRepoEnricher.from_data` from
+payloads already parsed. Lookups are O(1) in memory and never block or slow MCP queries.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
 
 # Sentinels from _read_artifact: a parsed JSON ``null`` is a real payload.
 _ABSENT = object()
 _UNREADABLE = object()
+
+#: Seconds between two looks at the artifacts on disk, so a request costs at most
+#: one stat call per artifact in that window.
+_DISK_CHECK_SECONDS = 2.0
 
 
 def _read_artifact(path: Path, missing: str, unparsable: str) -> Any:
@@ -123,6 +132,8 @@ class CrossRepoEnricher:
         # (repo, file, contract_id, role) -> origin, so a link row can name how
         # each of its ends was read.
         self._contract_origin_index: dict[tuple[Any, Any, Any, Any], str] = {}
+        # Same key -> every line it was read at, so a link row can name call sites.
+        self._contract_lines_index: dict[tuple[Any, Any, Any, Any], list[int]] = defaultdict(list)
 
         # Service-granular system graph from the workspace update. Read-only;
         # views over it live in core/types.
@@ -191,7 +202,43 @@ class CrossRepoEnricher:
             enricher._ingest_conformance(conformance)
         return enricher
 
+    def _artifact_paths(self) -> list[Path]:
+        paths = (
+            self._data_path,
+            self._contracts_path,
+            self._system_graph_path,
+            self._breaking_changes_path,
+            self._conformance_path,
+        )
+        return [path for path in paths if path is not None]
+
+    def _disk_signature(self) -> tuple:
+        """Modification time and size of each artifact, None for one that is missing."""
+        signature = []
+        for path in self._artifact_paths():
+            try:
+                stat = path.stat()
+            except OSError:
+                signature.append(None)
+            else:
+                signature.append((stat.st_mtime_ns, stat.st_size))
+        return tuple(signature)
+
+    def changed_on_disk(self) -> bool:
+        """Whether an artifact changed on disk since the last load.
+
+        Looks at most once every ``_DISK_CHECK_SECONDS``, and answers False between.
+        """
+        now = time.monotonic()
+        if now - self._checked_at < _DISK_CHECK_SECONDS:
+            return False
+        self._checked_at = now
+        return self._disk_signature() != self._loaded_signature
+
     def _load_all(self) -> None:
+        # Taken before reading, so a file rewritten mid-read reads as changed.
+        self._loaded_signature = self._disk_signature()
+        self._checked_at = time.monotonic()
         if self._data_path is not None:
             self._load(self._data_path)
         if self._contracts_path is not None:
@@ -314,8 +361,17 @@ class CrossRepoEnricher:
             self._package_dep_index[src_repo].append({"target_repo": tgt_repo, **evidence})
             # Reverse: who depends on target_repo
             self._package_dep_reverse[tgt_repo].append(src_repo)
+            reached = pd.get("reached_files")
+            if not isinstance(reached, list):
+                reached = None  # absent or malformed: the whole package counts
             self._package_dep_reverse_links[tgt_repo].append(
-                {"source_repo": src_repo, "target_repo": tgt_repo, **evidence}
+                {
+                    "source_repo": src_repo,
+                    "target_repo": tgt_repo,
+                    **evidence,
+                    # A set for the per-file test; None reads as the whole package.
+                    "reached_files": None if reached is None else frozenset(reached),
+                }
             )
         return malformed
 
@@ -366,15 +422,18 @@ class CrossRepoEnricher:
             symbol_id = contract.get("symbol_id")
             if symbol_id:
                 self._contract_symbol_index[symbol_id].append(contract)
+            key = (
+                contract.get("repo"),
+                contract.get("file_path"),
+                contract.get("contract_id"),
+                contract.get("role"),
+            )
             origin = contract.get("origin")
             if origin:
-                key = (
-                    contract.get("repo"),
-                    contract.get("file_path"),
-                    contract.get("contract_id"),
-                    contract.get("role"),
-                )
                 self._contract_origin_index[key] = origin
+            line = contract.get("line")
+            if isinstance(line, int) and line > 0:
+                self._contract_lines_index[key].append(line)
 
         _log.debug(
             "Contract enricher loaded: %d contracts, %d links",
@@ -434,8 +493,7 @@ class CrossRepoEnricher:
         Call after cross-repo analysis writes new data so the running
         server serves fresh results without a restart.
         """
-        self._reset()
-        self._load_all()
+        self.adopt(self.read_again())
 
         _log.info(
             "Cross-repo enricher reloaded: %d co-change edges, %d package deps, %d contract links",
@@ -443,6 +501,30 @@ class CrossRepoEnricher:
             len(self._package_deps),
             len(self._contract_links),
         )
+
+    def read_again(self) -> CrossRepoEnricher:
+        """A new enricher over this one's files, read now. Safe off the event loop."""
+        return type(self)(
+            self._data_path,
+            contracts_path=self._contracts_path,
+            system_graph_path=self._system_graph_path,
+            breaking_changes_path=self._breaking_changes_path,
+            conformance_path=self._conformance_path,
+        )
+
+    def adopt(self, fresh: CrossRepoEnricher) -> None:
+        """Serve *fresh*'s data from this object, which callers already hold.
+
+        One step with no await, so a request on the event loop sees the old data
+        or the new, never a mix of the two.
+        """
+        vars(self).update(vars(fresh))
+
+    @property
+    def repos(self) -> set[str]:
+        """Aliases this data was built from. A member removed since is still one."""
+        nodes = (self._system_graph or {}).get("nodes", [])
+        return {*self._repo_summaries, *(n["repo"] for n in nodes if n.get("repo"))}
 
     @property
     def has_data(self) -> bool:
@@ -687,6 +769,16 @@ class CrossRepoEnricher:
             **({"origin": origin} if origin else {}),
         }
 
+    def link_lines(self, link: dict, side: str) -> list[int]:
+        """Sorted lines the *side* end of *link* was read at; empty when not stored."""
+        contract_id = (
+            link.get("consumer_contract_id") or link.get("contract_id")
+            if side == "consumer"
+            else link.get("contract_id")
+        )
+        key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), contract_id, side)
+        return sorted(set(self._contract_lines_index.get(key, ())))
+
     def get_cross_repo_partners(self, repo_alias: str, file_path: str) -> list[dict]:
         """Return cross-repo co-change partners for a file.
 
@@ -710,6 +802,14 @@ class CrossRepoEnricher:
     def get_package_consumers(self, repo_alias: str) -> list[dict]:
         """Typed package links whose source repository depends on *repo_alias*."""
         return self._package_dep_reverse_links.get(repo_alias, [])
+
+    def get_package_consumers_of(self, repo_alias: str, file_path: str) -> list[dict]:
+        """The package links of :meth:`get_package_consumers` whose imports reach *file_path*."""
+        return [
+            link
+            for link in self.get_package_consumers(repo_alias)
+            if package_link_reaches(link, file_path)
+        ]
 
     def get_cross_repo_summary(self) -> dict:
         """High-level cross-repo stats for the overview footer."""
@@ -753,23 +853,20 @@ class CrossRepoEnricher:
         return self._consumer_index.get((repo_alias, file_path), [])
 
     def get_affected_repos(self, repo_alias: str, file_path: str) -> list[str]:
-        """Return repo aliases that may be impacted by changes to this file.
+        """Other repos a concrete link ties to this file.
 
-        Combines co-change partners + package dep consumers + contract links.
+        A contract link on either side, or a package dependent whose imports
+        reach the file (:func:`package_link_reaches`). Co-change is history,
+        not a link, and a package dependency alone names no file.
         """
-        repos: set[str] = set()
-
-        for partner in self._co_change_index.get((repo_alias, file_path), []):
-            repos.add(partner["repo"])
-
-        for dep_repo in self._package_dep_reverse.get(repo_alias, []):
-            repos.add(dep_repo)
-
-        for link in self._contract_provider_index.get((repo_alias, file_path), []):
-            repos.add(link["consumer_repo"])
-
-        repos.discard(repo_alias)
-        return sorted(repos)
+        provided = self.get_contract_links_as_provider(repo_alias, file_path)
+        consumed = self.get_contract_links_as_consumer(repo_alias, file_path)
+        repos = {
+            *(link.get("consumer_repo") for link in provided),
+            *(link.get("provider_repo") for link in consumed),
+            *(link["source_repo"] for link in self.get_package_consumers_of(repo_alias, file_path)),
+        }
+        return sorted(repo for repo in repos if repo and repo != repo_alias)
 
     # Contract queries
 
@@ -804,3 +901,74 @@ class CrossRepoEnricher:
             "total_links": len(self._contract_links),
             "by_type": dict(by_type),
         }
+
+
+async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:
+    """Re-read *enricher*'s artifacts off the event loop and serve them, then drop
+    the test-impact indexes built against the contract map they replace.
+
+    Keeps the data it has while the workspace file lists other members than
+    *registry* loaded, or when the new data names a repository that is neither
+    a loaded member nor one the current data names. A member added since start
+    is taken in by a restart, never here, so data about it never reaches a
+    caller whose access was checked against the old list.
+    """
+    if registry is None:
+        return
+    try:
+        # Reads the workspace file, off the event loop.
+        unchanged = await asyncio.to_thread(registry.lists_loaded_members)
+    except Exception:  # an unreadable member list reloads nothing
+        _log.warning("workspace_members_unreadable", exc_info=True)
+        return
+    if not unchanged:
+        _log.debug("Workspace members changed on disk; cross-repo data reloads after a restart")
+        return
+    signature = enricher._disk_signature()
+    try:
+        fresh = await asyncio.to_thread(enricher.read_again)
+        unloaded = _named_repos(fresh) - set(registry.get_all_aliases()) - _named_repos(enricher)
+    except Exception:  # an artifact of the wrong shape keeps the data served
+        _log.warning("cross_repo_reload_failed", exc_info=True)
+        # Not read again until the files change once more.
+        enricher._loaded_signature = signature
+        return
+    if unloaded:
+        _log.info(
+            "Cross-repo data names repositories this server did not load (%s); "
+            "it is served after a restart",
+            ", ".join(sorted(unloaded)),
+        )
+        # Not read again until the files change once more.
+        enricher._loaded_signature = fresh._loaded_signature
+        return
+    enricher.adopt(fresh)
+    from repowise.server.mcp_server._test_impact import close_test_impact_indexes
+
+    # Shielded: a cancelled request must not leave indexes built on the old map.
+    await asyncio.shield(close_test_impact_indexes())
+
+
+def _named_repos(enricher: CrossRepoEnricher) -> set[str]:
+    """Every repository alias a row of *enricher*'s data names."""
+    named = set(enricher.repos)
+    for rows, keys in (
+        (enricher._co_changes, ("source_repo", "target_repo")),
+        (enricher._package_deps, ("source_repo", "target_repo")),
+        (enricher._contracts, ("repo",)),
+        (enricher._contract_links, ("provider_repo", "consumer_repo")),
+        (enricher._service_links, ("provider_repo", "consumer_repo")),
+        ((enricher._breaking_changes or {}).get("changes", []), ("provider_repo",)),
+    ):
+        named.update(
+            row[key] for row in rows if isinstance(row, dict) for key in keys if row.get(key)
+        )
+    return named
+
+
+async def reload_if_changed(enricher: CrossRepoEnricher | None, registry: Any) -> None:
+    """Reload *enricher* (see :func:`reload_enricher`) when its artifacts changed
+    on disk, as when a worker in another container rebuilds them."""
+    if enricher is None or registry is None or not enricher.changed_on_disk():
+        return
+    await reload_enricher(enricher, registry)

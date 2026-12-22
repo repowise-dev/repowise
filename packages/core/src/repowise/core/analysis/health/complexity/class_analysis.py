@@ -10,9 +10,12 @@ detected, so an unmapped language never produces a false ``low_cohesion`` hit.
 A member reference is explicit (``self.x`` / ``this.x``) or, for a language
 whose map names its field declarations, implicit: a bare name that resolves to
 a field declared in the class body or to a sibling method, and that no
-parameter or local of the method rebinds. A C# ``partial`` class is never
-scored, because its other parts live in files this pass does not see, and in
-those languages only components that hold state count (``_stateful_groups``).
+parameter or local of the method rebinds. A C# ``partial`` class is scored
+from the part in this file and flagged, and the health pass clears the score
+when the repository holds another part (``clear_split_partials``). A part whose
+other half the build writes (markup code-behind, members a source generator
+completes) or that shares its file with another part is never scored. In those
+languages only components that hold state count (``_stateful_groups``).
 A Rust trait impl is not scored either: its methods are the trait's contract.
 A member a class only calls and never reads or writes (``self.x()`` on an
 inherited, abstract or trait-provided method) links the methods that call it
@@ -21,12 +24,15 @@ but is not counted as a field.
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 from ....ingestion.python_overload import is_python_overload
 from ....test_paths import is_test_related_path
 from .ast_utils import (
     _find_name,
+    is_extra_function_unit,
     is_function_node,
     is_misread_scope,
     member_name,
@@ -34,7 +40,7 @@ from .ast_utils import (
     self_member_name,
 )
 from .languages import LanguageNodeMap, get_language_map
-from .models import ClassComplexity, CohesionGroup, FunctionComplexity
+from .models import ClassComplexity, CohesionGroup, FunctionComplexity, MemberUse
 from .nloc import CodeLineIndex
 from .signature import is_trait_impl
 
@@ -71,15 +77,24 @@ class _MemberRefs(NamedTuple):
     contracts: frozenset[int] = frozenset()
 
 
+#: The code-behind half of a markup type. The build generates the other half
+#: from the markup, with the named elements as fields and the handlers wired.
+_CODE_BEHIND_SUFFIXES = (".xaml.cs", ".axaml.cs", ".razor.cs", ".cshtml.cs")
+
+
 def cohesion_applies(file_path: str, language: str) -> bool:
     """Whether class cohesion findings and splits apply to *file_path*.
 
     Not in test files of implicit-receiver languages: a test class groups its
     tests by the fixtures they share (a date fixture pair, a datetime pair),
     which reads as a split but is how the tests are meant to be organised.
+    Not in markup code-behind either: the markup and the half the build writes
+    from it read the members too.
     """
     lmap = get_language_map(language)
     implicit = lmap is not None and bool(lmap.field_decl_kinds)
+    if file_path.lower().endswith(_CODE_BEHIND_SUFFIXES):
+        return False
     return not (implicit and is_test_related_path(file_path, language))
 
 
@@ -87,14 +102,32 @@ def _class_name(node: Node) -> str:
     """Best-effort class/impl name.
 
     Tries the ``name`` field (most class grammars), then ``type`` (Rust's
-    ``impl T`` exposes the implemented type there), then the generic
-    identifier scan.
+    ``impl T`` exposes the implemented type there), then F#'s nested
+    ``type_name`` and the generic identifier scan.
     """
+    node = _naming_node(node)
     for field_name in ("name", "type"):
         child = node.child_by_field_name(field_name)
         if child is not None and child.text is not None:
             return child.text.decode("utf-8", errors="replace")
-    return _find_name(node)
+    return _fsharp_type_name(node) or _find_name(node)
+
+
+def _naming_node(node: Node) -> Node:
+    """The node that carries a class's name: Pascal names the type on ``declType``."""
+    parent = node.parent
+    if node.type == "declClass" and parent is not None and parent.type == "declType":
+        return parent
+    return node
+
+
+def _fsharp_type_name(node: Node) -> str | None:
+    """F#'s nested ``type_name``; the field excludes modifiers and generic arguments."""
+    if node.type not in {"anon_type_defn", "record_type_defn", "union_type_defn", "enum_type_defn"}:
+        return None
+    type_name = next((c for c in node.children if c.type == "type_name"), None)
+    name = type_name.child_by_field_name("type_name") if type_name is not None else None
+    return name.text.decode("utf-8", errors="replace") if name is not None and name.text else None
 
 
 def _text(node: Node) -> str:
@@ -109,6 +142,28 @@ def _is_own_method(node: Node, lmap: LanguageNodeMap, language: str, source: str
     return language != "python" or not is_python_overload(node, source)
 
 
+def _is_ruby_self_singleton(node: Node) -> bool:
+    """True when *node* is Ruby ``class << self``."""
+    if node.type != "singleton_class":
+        return False
+    value = node.child_by_field_name("value")
+    return value is not None and value.type == "self"
+
+
+def _is_ruby_enclosing_singleton(node: Node, language: str, lmap: LanguageNodeMap) -> bool:
+    """True for Ruby ``class << self`` inside an enclosing class or module."""
+    if language != "ruby" or not _is_ruby_self_singleton(node):
+        return False
+    parent = node.parent
+    while parent is not None:
+        if is_function_node(parent, lmap):
+            return False
+        if parent.type in lmap.class_kinds and not _is_ruby_self_singleton(parent):
+            return parent.type != "singleton_class"
+        parent = parent.parent
+    return False
+
+
 def _collect_class_body(
     class_node: Node, lmap: LanguageNodeMap, language: str, source: str
 ) -> _ClassBody:
@@ -117,17 +172,21 @@ def _collect_class_body(
     Stops at nested types (their members are not ours) and does not descend
     into a method body (nested local defs roll up into the method, mirroring
     ``_collect_function_nodes``). Python ``@overload`` stubs are dropped here
-    so they never reach the method counts or LCOM4.
+    so they never reach the method counts or LCOM4. Ruby ``class << self``
+    opens the enclosing class's singleton class, so its methods belong to the
+    enclosing class.
     """
     body = _ClassBody([], [], [])
     stack: list[Node] = list(class_node.children)
     while stack:
         node = stack.pop()
-        if node.type in lmap.class_kinds:
+        if node.type in lmap.class_kinds and not _is_ruby_enclosing_singleton(node, language, lmap):
             body.nested.append(node)
         elif node.type in lmap.function_kinds:
             if _is_own_method(node, lmap, language, source):
                 body.methods.append(node)
+        elif is_extra_function_unit(node, lmap):
+            body.methods.append(node)
         elif node.type in lmap.field_decl_kinds:
             body.field_decls.append(node)
             # A Swift property holds its own function units: a computed
@@ -139,6 +198,57 @@ def _collect_class_body(
         elif node.type not in lmap.nested_type_kinds:
             stack.extend(node.children)
     return body
+
+
+def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether a source generator writes another part of this ``partial`` type.
+
+    A ``partial`` member (method, property, event) is a declaration the
+    generator completes, and an attribute on a field (``[ObservableProperty]``)
+    asks it to write the property the methods use in the field's place. Neither part is in the
+    repository, so the cohesion graph would miss the links they make.
+    """
+    members = [m for child in class_node.children for m in child.children]
+    types = lmap.class_kinds | lmap.nested_type_kinds  # a nested partial type is no member
+    if any(m.type not in types and "partial" in _decl_words(m) for m in members):
+        return True
+    return any(
+        c.type == "attribute_list"
+        for m in members
+        if m.type in lmap.field_decl_kinds
+        for c in m.children
+    )
+
+
+def clear_split_partials(
+    classes: list[ClassComplexity], split_names: frozenset[str] | None
+) -> list[ClassComplexity]:
+    """*classes* with the cohesion score cleared on each ``partial`` type the
+    repository also declares elsewhere: in this file (two parts side by side)
+    or in another (*split_names*, from the .NET index). One part alone does not
+    show the fields and calls the other parts share. *split_names* ``None``
+    means nothing says which types are split (a pass over a change's files
+    alone), so every ``partial`` type is cleared."""
+    counts: dict[str, int] = {}
+    for cls in classes:
+        if cls.partial:
+            counts[cls.name] = counts.get(cls.name, 0) + 1
+    return [
+        replace(
+            cls,
+            lcom4=1,
+            field_count=0,
+            components=[],
+            tcc=1.0,
+            # What a split by responsibility reads, as an unscored class keeps it.
+            member_use=(),
+            fixed_fields=frozenset(),
+        )
+        if cls.partial
+        and (split_names is None or cls.name in split_names or counts[cls.name] > 1)
+        else cls
+        for cls in classes
+    ]
 
 
 def _decl_words(node: Node) -> set[str]:
@@ -332,6 +442,16 @@ def _collect_implicit_members(
     anywhere in the method binds it. Shadowing is method-wide rather than
     scoped, which can only drop an edge, never invent one.
     """
+    refs, bound = _body_names(method_node, lmap)
+    if lmap.case_insensitive_names:
+        canon = _canonical_names(declared)
+        shadowed = {name.lower() for name in bound}
+        return {canon[k] for k in {r.lower() for r in refs} & canon.keys() - shadowed}
+    return (refs & declared) - bound
+
+
+def _body_names(method_node: Node, lmap: LanguageNodeMap) -> tuple[set[str], set[str]]:
+    """``(referenced names, bound names)`` in *method_node*; the signature adds no references."""
     refs: set[str] = set()
     bound: set[str] = set()
     for node, in_signature in _body_nodes(method_node, lmap):
@@ -339,7 +459,81 @@ def _collect_implicit_members(
             bound.update(_bound_names(node, lmap))
         elif node.type in lmap.identifier_kinds and not in_signature:
             refs.add(_text(node))
-    return (refs & declared) - bound
+    return refs, bound
+
+
+def _canonical_names(declared: frozenset[str] | set[str]) -> dict[str, str]:
+    """Lowercased name -> its declared spelling, for a case-insensitive language."""
+    canon: dict[str, str] = {}
+    for name in sorted(declared):
+        canon.setdefault(name.lower(), name)
+    return canon
+
+
+class _ClassFacts(NamedTuple):
+    """What a class declares beyond its fields and method bodies."""
+
+    #: Lowercased property name -> the names its ``getter`` / ``setter`` give.
+    properties: dict[str, tuple[str, ...]]
+    #: Lowercased names of constructors, destructors and overrides.
+    contracts: frozenset[str]
+
+
+_NO_FACTS = _ClassFacts({}, frozenset())
+
+
+def _class_facts(class_node: Node, lmap: LanguageNodeMap, language: str) -> _ClassFacts:
+    """Properties and contract methods declared in a Pascal class body.
+
+    An override is marked on the declaration in the class, not on the
+    ``defProc`` that implements it, so it is read here.
+    """
+    if language != "pascal":
+        return _NO_FACTS
+    properties: dict[str, tuple[str, ...]] = {}
+    contracts: set[str] = set()
+    stack: list[Node] = list(class_node.children)
+    while stack:
+        node = stack.pop()
+        if node.type in lmap.class_kinds or node.type in lmap.function_kinds:
+            continue
+        name = node.child_by_field_name("name")
+        if name is None:
+            stack.extend(node.children)
+        elif node.type in lmap.property_kinds:
+            properties[_text(name).lower()] = _property_targets(node)
+        elif _is_contract_declaration(node):
+            contracts.add(_text(name).lower())
+    return _ClassFacts(properties, frozenset(contracts))
+
+
+def _property_targets(prop: Node) -> tuple[str, ...]:
+    """The names a Pascal property's ``read`` and ``write`` clauses give."""
+    clauses = (prop.child_by_field_name("getter"), prop.child_by_field_name("setter"))
+    return tuple(_text(c) for c in clauses if c is not None)
+
+
+def _is_contract_declaration(node: Node) -> bool:
+    """A Pascal ``declProc`` of a constructor, destructor or ``override`` method."""
+    if node.type != "declProc":
+        return False
+    kinds = {c.type for c in node.children}
+    kinds.update(g.type for c in node.children if c.type == "procAttribute" for g in c.children)
+    return bool(kinds & {"kConstructor", "kDestructor", "kOverride"})
+
+
+def _resolve_properties(
+    refs: set[str], properties: dict[str, tuple[str, ...]], canon: dict[str, str]
+) -> set[str]:
+    """*refs* with each property replaced by the declared fields and methods it forwards to."""
+    out: set[str] = set()
+    for name in refs:
+        targets = properties.get(name.lower())
+        if targets is None:
+            out.add(name)
+        else:
+            out.update(canon[t.lower()] for t in targets if t.lower() in canon)
+    return out
 
 
 def _member_links(
@@ -388,6 +582,7 @@ def _class_member_refs(
     method_fcs: list[FunctionComplexity],
     lmap: LanguageNodeMap,
     class_name: str,
+    facts: _ClassFacts = _NO_FACTS,
 ) -> _MemberRefs:
     """Each method's member references.
 
@@ -409,26 +604,110 @@ def _class_member_refs(
         out_of_line.update(decl_methods)
         named_decls.append((decl, decl_fields))
     declared = frozenset(fields | out_of_line | {fc.name for fc in method_fcs})
+    if lmap.case_insensitive_names:
+        canon = _canonical_names(declared)
+        explicit = _MemberRefs(
+            [{canon.get(m.lower(), m) for m in members} for members in explicit.per_method],
+            frozenset(canon.get(m.lower(), m) for m in explicit.call_targets),
+        )
+        declared |= frozenset(facts.properties)
     links = _member_links(named_decls, body.nested, lmap, declared)
     per_method = [
         _method_refs(node, members, lmap, declared, links)
         for node, members in zip(body.methods, explicit.per_method, strict=True)
     ]
+    if facts.properties:
+        per_method = [_resolve_properties(refs, facts.properties, canon) for refs in per_method]
     # A declared field may be read by bare name where ``this->f()`` only calls it.
     call_targets = out_of_line | (explicit.call_targets - fields)
     return _MemberRefs(
-        per_method, frozenset(call_targets), _contract_indices(body.methods, method_fcs, class_name)
+        per_method,
+        frozenset(call_targets),
+        _contract_indices(body.methods, method_fcs, class_name, facts.contracts),
     )
 
 
-def _contract_indices(
-    method_nodes: list[Node], method_fcs: list[FunctionComplexity], class_name: str
+def _constructor_indices(
+    method_nodes: list[Node], method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
 ) -> frozenset[int]:
-    """Indices of the constructors and overrides among *method_nodes*."""
+    """Indices of the methods that construct the class, as LCOM4 leaves them out.
+
+    A constructor assigns every field it is handed, so linking through it joins
+    every method into one component, and a class built by constructor injection
+    always read LCOM4 1. LCOM4 (Hitz and Montazeri) and TCC (Bieman and Kang)
+    leave constructors out for this reason.
+
+    Only the declaration says so where the language has one: a constructor node
+    kind (Java ``int C()`` is a method) or a reserved name (Python ``__init__``,
+    so ``def C(self)`` is a method). A name-pattern constructor (Go ``NewX``,
+    Rust ``new`` / ``from_x``) is a free function with no receiver, so a method
+    of that name that reads its fields is an ordinary method. C++ has neither
+    and keeps the class-name match.
+    """
+    pattern = lmap.ctor_name_pattern
+    declared = bool(lmap.ctor_kinds or lmap.ctor_names)
     return frozenset(
         i
         for i, (node, fc) in enumerate(zip(method_nodes, method_fcs, strict=True))
-        if fc.name == class_name or _is_override(node)
+        if fc.is_constructor
+        and not (pattern is not None and pattern.fullmatch(fc.name))
+        and (not declared or node.type in lmap.ctor_kinds or fc.name in lmap.ctor_names)
+    )
+
+
+def _linking_refs(
+    members_per_method: list[set[str]],
+    method_fcs: list[FunctionComplexity],
+    constructors: frozenset[int],
+) -> list[set[str]]:
+    """Each method's references as cohesion links.
+
+    A constructor links nothing, neither through the methods it calls nor
+    through a method that names it (``this(...)``, a bare type name): it stays
+    with the class and wires whatever a split extracts, so it never belongs to
+    an extracted group.
+    """
+    ctor_names = {method_fcs[i].name for i in constructors}
+    return [
+        set() if i in constructors else members - ctor_names
+        for i, members in enumerate(members_per_method)
+    ]
+
+
+def _constructor_bridged(
+    members_per_method: list[set[str]],
+    method_names: set[str],
+    constructors: frozenset[int],
+    groups: list[CohesionGroup],
+) -> bool:
+    """Whether a constructor's fields and calls span two or more of *groups*:
+    the components it would have joined had it linked (``self.a = 1`` and
+    ``self.set_a()`` initialise the same way)."""
+    for i in constructors:
+        fields = members_per_method[i] - method_names
+        calls = members_per_method[i] & method_names
+        joined = sum(
+            1 for g in groups if fields.intersection(g.fields) or calls.intersection(g.methods)
+        )
+        if joined >= 2:
+            return True
+    return False
+
+
+def _contract_indices(
+    method_nodes: list[Node],
+    method_fcs: list[FunctionComplexity],
+    class_name: str,
+    declared_contracts: frozenset[str] = frozenset(),
+) -> frozenset[int]:
+    """Indices of the constructors and overrides among *method_nodes*.
+
+    *declared_contracts* are lowercased names the class body marks (Pascal).
+    """
+    return frozenset(
+        i
+        for i, (node, fc) in enumerate(zip(method_nodes, method_fcs, strict=True))
+        if fc.name == class_name or fc.name.lower() in declared_contracts or _is_override(node)
     )
 
 
@@ -595,6 +874,7 @@ def _compute_lcom4(
     method_fcs: list[FunctionComplexity],
     lmap: LanguageNodeMap,
     refs: _MemberRefs | None = None,
+    constructors: frozenset[int] = frozenset(),
 ) -> tuple[int, int, list[CohesionGroup], float]:
     """Return ``(lcom4, field_count, components, tcc)`` for a class.
 
@@ -627,14 +907,16 @@ def _compute_lcom4(
         return 1, 0, [], 1.0
     if refs is None:
         refs = _explicit_refs(method_nodes, lmap)
-    members_per_method = refs.per_method
     method_names = {fc.name for fc in method_fcs} | refs.call_targets
-    all_members: set[str] = set().union(*members_per_method)
+    all_members: set[str] = set().union(*refs.per_method)
     field_count = len(all_members - method_names)
+    members_per_method = _linking_refs(refs.per_method, method_fcs, constructors)
 
     # TCC over instance fields only (method-call edges don't count toward it),
     # so it complements LCOM4 rather than restating it.
-    tcc = _tcc([members - method_names for members in members_per_method])
+    tcc = _tcc(
+        [m - method_names for i, m in enumerate(members_per_method) if i not in constructors]
+    )
 
     if not all_members:
         return 1, field_count, [], tcc
@@ -648,7 +930,352 @@ def _compute_lcom4(
         groups = _stateful_groups(indexed, refs.contracts)
         return max(len(groups), 1), field_count, groups, tcc
     components = [g for _, g in indexed]
-    return max(sum(1 for g in components if g.fields), 1), field_count, components, tcc
+    # Methods a constructor used to join may each read one field: accessors,
+    # not responsibilities, so only components that hold state count then.
+    bridged = _constructor_bridged(refs.per_method, method_names, constructors, components)
+    counts = holds_state if bridged else (lambda g: bool(g.fields))
+    return max(sum(1 for g in components if counts(g)), 1), field_count, components, tcc
+
+
+def _collect_namespace_names(root_node: Node) -> set[str]:
+    """Names of all declared C++ namespaces in the file."""
+    names: set[str] = set()
+    stack = [root_node]
+    while stack:
+        cur = stack.pop()
+        stack.extend(cur.children)
+        if cur.type != "namespace_definition":
+            continue
+        name_node = cur.child_by_field_name("name")
+        if name_node is None or name_node.text is None:
+            continue
+        full_name = name_node.text.decode("utf-8", errors="replace")
+        names.add(full_name)
+        names.update(seg for seg in full_name.split("::") if seg)
+    return names
+
+
+def _cpp_class_name_from_qualifier(fc_name: str, namespace_names: set[str]) -> str | None:
+    """Class name from a qualified C++ function name (e.g. ``DBImpl::Get`` -> ``DBImpl``).
+
+    Returns ``None`` if *fc_name* is not qualified or belongs to a namespace.
+    """
+    if "::" not in fc_name:
+        return None
+    qualifier, _ = fc_name.rsplit("::", 1)
+    parts = [re.sub(r"<.*>$", "", part).strip() for part in qualifier.split("::")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return None
+    last = parts[-1]
+    if (
+        last in namespace_names
+        or last == "std"
+        or qualifier in namespace_names
+        or qualifier.startswith("std::")
+    ):
+        return None
+    return last
+
+
+def _collect_cpp_out_of_line(
+    fn_nodes: list[Node],
+    fc_by_node_id: dict[int, FunctionComplexity],
+    root_node: Node,
+) -> dict[str, list[tuple[Node, FunctionComplexity]]]:
+    out: dict[str, list[tuple[Node, FunctionComplexity]]] = {}
+    namespaces = _collect_namespace_names(root_node)
+    for fn_node in fn_nodes:
+        fc = fc_by_node_id.get(fn_node.id)
+        if fc is None:
+            continue
+        cname = _cpp_class_name_from_qualifier(fc.name, namespaces)
+        if cname is not None:
+            out.setdefault(cname, []).append((fn_node, fc))
+    return out
+
+
+def _pascal_class_key(fc_name: str, header: Node | None) -> str | None:
+    """Lowercased class name of ``procedure TFoo.Bar``, from the header's qualifier.
+
+    ``None`` for a free routine. Pascal is case-insensitive, hence the lowering.
+    """
+    name = header.child_by_field_name("name") if header is not None else None
+    lhs = name.child_by_field_name("lhs") if name is not None and name.type == "genericDot" else None
+    if lhs is None or lhs.text is None:
+        return None
+    return lhs.text.decode("utf-8", errors="replace").split(".")[-1].strip().lower() or None
+
+
+def _collect_pascal_out_of_line(
+    fn_nodes: list[Node],
+    fc_by_node_id: dict[int, FunctionComplexity],
+) -> dict[str, list[tuple[Node, FunctionComplexity]]]:
+    out: dict[str, list[tuple[Node, FunctionComplexity]]] = {}
+    for fn_node in fn_nodes:
+        fc = fc_by_node_id.get(fn_node.id)
+        if fc is None:
+            continue
+        key = _pascal_class_key(fc.name, fn_node.child_by_field_name("header"))
+        if key is not None:
+            out.setdefault(key, []).append((fn_node, fc))
+    return out
+
+
+def _is_forward_declaration(node: Node) -> bool:
+    """``TFoo = class;``: a Pascal class node with no ``end``, so no members."""
+    return node.type == "declClass" and not any(c.type == "kEnd" for c in node.children)
+
+
+def _build_synthetic_class(
+    cname: str, entries: list[tuple[Node, FunctionComplexity]]
+) -> ClassComplexity:
+    fcs = [fc for _, fc in entries]
+    return ClassComplexity(
+        name=cname,
+        start_line=min(fc.start_line for fc in fcs),
+        end_line=max(fc.end_line for fc in fcs),
+        method_count=len(fcs),
+        total_nloc=sum(fc.nloc for fc in fcs),
+        methods=fcs,
+        lcom4=1,
+        max_method_ccn=max((fc.ccn for fc in fcs), default=0),
+        field_count=0,
+        components=[],
+        tcc=1.0,
+        contract_impl=False,
+        field_readers=frozenset(),
+    )
+
+
+def _match_name(language: str, cname: str) -> str:
+    """The key out-of-line methods are filed under: generics dropped for C and C++, lowercase for Pascal."""
+    if language in ("cpp", "c"):
+        return re.sub(r"<.*>$", "", cname).strip()
+    return cname.lower() if language == "pascal" else cname
+
+
+def _out_of_line_methods(
+    language: str,
+    fn_nodes: list[Node] | None,
+    fc_by_node_id: dict[int, FunctionComplexity],
+    root_node: Node | None,
+) -> dict[str, list[tuple[Node, FunctionComplexity]]]:
+    """Methods defined outside their class, by the key of the class they belong to."""
+    if language in ("cpp", "c") and fn_nodes is not None and root_node is not None:
+        return _collect_cpp_out_of_line(fn_nodes, fc_by_node_id, root_node)
+    if language == "pascal" and fn_nodes is not None:
+        return _collect_pascal_out_of_line(fn_nodes, fc_by_node_id)
+    return {}
+
+
+def _class_complexity(
+    class_node: Node,
+    cname: str,
+    ool_entries: list[tuple[Node, FunctionComplexity]],
+    lmap: LanguageNodeMap,
+    source: bytes,
+    source_str: str,
+    fc_by_node_id: dict[int, FunctionComplexity],
+    code_lines: CodeLineIndex,
+    language: str,
+) -> ClassComplexity:
+    """Metrics for one class, its out-of-line methods included."""
+    body = _collect_class_body(class_node, lmap, language, source_str)
+    partial = "partial" in _decl_words(class_node)
+    generated = partial and _generated_part(class_node, lmap)
+    body = body._replace(methods=body.methods + [n for n, _ in ool_entries])
+    body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
+    method_fcs = [fc_by_node_id[m.id] for m in body.methods]
+    contract_impl = is_trait_impl(class_node, lmap)
+    refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
+    scored = not (contract_impl or generated)
+    constructors = _constructor_indices(body.methods, method_fcs, lmap) if scored else frozenset()
+    if scored:
+        lcom4, field_count, components, tcc = _compute_lcom4(
+            body.methods, method_fcs, lmap, refs, constructors
+        )
+    else:
+        lcom4, field_count, components, tcc = 1, 0, [], 1.0
+    return ClassComplexity(
+        name=cname,
+        start_line=class_node.start_point[0] + 1,
+        end_line=class_node.end_point[0] + 1,
+        method_count=len(method_fcs),
+        total_nloc=code_lines.count(class_node, source) + sum(fc.nloc for _, fc in ool_entries),
+        methods=method_fcs,
+        lcom4=lcom4,
+        max_method_ccn=max((fc.ccn for fc in method_fcs), default=0),
+        field_count=field_count,
+        components=components,
+        tcc=tcc,
+        contract_impl=contract_impl,
+        field_readers=_field_readers(method_fcs, refs),
+        kind=class_node.type,
+        extends_class=lmap.extends_class is not None and lmap.extends_class(class_node),
+        nested=_is_nested(class_node, lmap),
+        member_use=_member_use(method_fcs, refs, constructors) if scored else (),
+        fixed_fields=_fixed_fields(body, lmap) if scored else frozenset(),
+        self_bound=_self_bound(body, method_fcs, lmap),
+        pinned_methods=frozenset(
+            fc.name
+            for node, fc in zip(body.methods, method_fcs, strict=True)
+            if _is_pinned(node, fc.name)
+        ),
+        partial=partial,
+    )
+
+
+#: A class this small is never split by responsibility, so its per-method
+#: member use is not kept (it is pickled with every walk).
+MEMBER_USE_MIN_METHODS = 10
+
+#: Modifiers that fix a field once the object is built.
+_FIXED_WORDS = frozenset({"final", "readonly", "val"})
+#: Accessor nodes that make a declared property computed, not stored.
+_ACCESSOR_TYPES = frozenset({"getter", "setter", "accessor_list", "property_delegate"})
+
+
+def _member_use(
+    method_fcs: list[FunctionComplexity], refs: _MemberRefs, constructors: frozenset[int]
+) -> tuple[MemberUse, ...]:
+    """Each method's fields and sibling calls, for a class big enough to
+    split. A constructor sets every injected field, so it is left out, as
+    LCOM4 leaves it out."""
+    if len(method_fcs) < MEMBER_USE_MIN_METHODS:
+        return ()
+    members = {fc.name for fc in method_fcs} | refs.call_targets
+    # A call to a member the class does not declare (inherited, or the outer
+    # class's) stays a call, so a group making one is not free to leave.
+    calls = {fc.name for i, fc in enumerate(method_fcs) if i not in constructors}
+    calls |= refs.call_targets - {fc.name for fc in method_fcs}
+    return tuple(
+        MemberUse(fc.name, frozenset(used - members), frozenset(used & calls - {fc.name}))
+        for i, (fc, used) in enumerate(zip(method_fcs, refs.per_method, strict=True))
+        if i not in constructors
+    )
+
+
+def _self_bound(
+    body: _ClassBody, method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[str]:
+    """Names of the methods that name one of the class's static fields or use
+    ``this`` / ``self`` as a value (``ClassComplexity.self_bound``)."""
+    statics: set[str] = set()
+    for decl in body.field_decls:
+        if _decl_words(decl) & _STATIC_WORDS:
+            for target in _declaration_targets(decl, lmap):
+                name, is_function = _unwrap_name(target, lmap)
+                if name is not None and not is_function:
+                    statics.add(_text(name))
+    bound_methods = set()
+    for node, fc in zip(body.methods, method_fcs, strict=True):
+        refs, bound = _body_names(node, lmap)
+        if (refs - bound) & statics or _passes_self(node, lmap):
+            bound_methods.add(fc.name)
+    return frozenset(bound_methods)
+
+
+def _passes_self(method_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether the body uses the receiver as a value, not to reach a member
+    (``register(this)``, ``list.indexOf(this)``, ``return self``)."""
+    for node, in_signature in _body_nodes(method_node, lmap):
+        if in_signature or _text(node) not in lmap.self_identifiers or node.child_count:
+            continue
+        parent = node.parent
+        # A Python ``self`` parameter declares the receiver; it does not use it.
+        if parent is None or parent.type in lmap.member_access_kinds or "parameter" in parent.type:
+            continue
+        return True
+    return False
+
+
+def _fixed_fields(body: _ClassBody, lmap: LanguageNodeMap) -> frozenset[str]:
+    """Instance fields declared ``final`` / ``readonly`` / ``val``. A Kotlin
+    ``val`` with a getter or a ``by`` delegate is computed on each read, so it
+    is not fixed."""
+    fixed: set[str] = set()
+    for decl in body.field_decls:
+        if _decl_words(decl) & _FIXED_WORDS and not any(
+            c.type in _ACCESSOR_TYPES for c in decl.children
+        ):
+            fixed.update(_declared_members(decl, lmap)[0])
+    return frozenset(fixed)
+
+
+def _is_nested(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether *class_node* is declared inside another class."""
+    parent = class_node.parent
+    while parent is not None:
+        if parent.type in lmap.class_kinds:
+            return True
+        parent = parent.parent
+    return False
+
+
+#: Modifiers that tie a method to its class's type hierarchy or monitor.
+_PINNING_WORDS = frozenset(
+    {"override", "virtual", "abstract", "open", "@Override", "synchronized"}
+)
+#: Annotation, attribute and decorator nodes across the grammars.
+_ANNOTATION_TYPES = frozenset({"annotation", "marker_annotation", "attribute", "decorator"})
+#: Annotations that describe a method without binding it to a framework.
+_NEUTRAL_ANNOTATIONS = frozenset(
+    {
+        "deprecated", "obsolete", "suppresswarnings", "suppressmessage",
+        "safevarargs", "nullable", "nonnull", "notnull", "checkfornull", "nonnullapi",
+        "property", "cached_property", "staticmethod", "classmethod",
+        "functools.cached_property", "pure", "testvisible", "inline", "jvmstatic",
+        "mustbeinvokedbyoverriders", "contract",
+    }
+)
+
+
+def _annotation_names(method_node: Node) -> list[str]:
+    """Lowercased names of the annotations, attributes and decorators on a
+    method: its own children, its modifier list, a Python
+    ``decorated_definition`` around it, and the TypeScript decorators the
+    class body lists just before it."""
+    holders = [method_node]
+    if method_node.parent is not None and method_node.parent.type == "decorated_definition":
+        holders.append(method_node.parent)
+    stack = [c for h in holders for c in h.children]
+    sibling = method_node.prev_named_sibling
+    while sibling is not None and sibling.type == "decorator":
+        stack.append(sibling)
+        sibling = sibling.prev_named_sibling
+    names: list[str] = []
+    while stack:
+        node = stack.pop()
+        if node.type in _ANNOTATION_TYPES:
+            names.extend(_annotation_name(node))
+        elif "modifier" in node.type or node.type == "attribute_list":
+            stack.extend(node.children)
+    return names
+
+
+def _annotation_name(node: Node) -> list[str]:
+    """``[name]`` of one annotation node, lowercased and unqualified."""
+    name = node.child_by_field_name("name")
+    match = re.match(r"[@\[\s]*([\w.]+)", _text(name) if name is not None else _text(node))
+    return [match.group(1).rsplit(".", 1)[-1].lower()] if match else []
+
+
+#: Methods a language calls by protocol: Python dunders, JavaScript hooks.
+_PROTOCOL_NAME = re.compile(r"^__\w+__$|^(?:toString|toJSON|valueOf)$")
+
+
+def _is_pinned(method_node: Node, name: str) -> bool:
+    """Whether a method is bound to its class (``ClassComplexity.pinned_methods``)."""
+    if _decl_words(method_node) & _PINNING_WORDS or _is_override(method_node):
+        return True
+    # ``len(obj)`` and ``String(x)`` find these on the class; a JavaScript
+    # ``get`` / ``set`` accessor is read as a property of it.
+    if _PROTOCOL_NAME.match(name) and name != "__init__":
+        return True
+    if any(c.type in ("get", "set") for c in method_node.children):
+        return True
+    return any(n not in _NEUTRAL_ANNOTATIONS for n in _annotation_names(method_node))
 
 
 def _collect_classes(
@@ -658,6 +1285,9 @@ def _collect_classes(
     fc_by_node_id: dict[int, FunctionComplexity],
     code_lines: CodeLineIndex,
     language: str,
+    *,
+    fn_nodes: list[Node] | None = None,
+    root_node: Node | None = None,
 ) -> list[ClassComplexity]:
     """Build ``ClassComplexity`` for every class-like node in the file.
 
@@ -667,44 +1297,41 @@ def _collect_classes(
     if not lmap.class_kinds:
         return []
     source_str = source.decode("utf-8", errors="replace")
-    classes: list[ClassComplexity] = []
+    out_of_line_by_class = _out_of_line_methods(language, fn_nodes, fc_by_node_id, root_node)
+
+    matched_classes: set[str] = set()
     # A class the grammar fused into a misread scope's head runs on over the
-    # code after it, so its member list is not the class's own.
-    trusted = [n for n in class_nodes if n.parent is None or not is_misread_scope(n.parent, lmap)]
+    # code after it, so its member list is not the class's own. A Pascal
+    # forward declaration holds no members and must not take the methods.
+    trusted = [
+        n
+        for n in class_nodes
+        if (n.parent is None or not is_misread_scope(n.parent, lmap))
+        and not (language == "pascal" and fn_nodes is not None and _is_forward_declaration(n))
+        and not _is_ruby_enclosing_singleton(n, language, lmap)
+    ]
+    classes: list[ClassComplexity] = []
     for class_node in trusted:
-        body = _collect_class_body(class_node, lmap, language, source_str)
-        method_fcs = [fc_by_node_id[m.id] for m in body.methods if m.id in fc_by_node_id]
-        # Keep nodes and FCs aligned (a method missing from the function
-        # pass — unusual — drops out of both).
-        body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
-        # A partial class's other parts live in files this pass does not see;
-        # a trait impl's methods are the trait's, so none can move out.
-        contract_impl = is_trait_impl(class_node, lmap)
-        refs = _class_member_refs(body, method_fcs, lmap, _class_name(class_node))
-        if "partial" in _decl_words(class_node) or contract_impl:
-            lcom4, field_count, components, tcc = 1, 0, [], 1.0
-        else:
-            lcom4, field_count, components, tcc = _compute_lcom4(
-                body.methods, method_fcs, lmap, refs
-            )
+        cname = _class_name(class_node)
+        key = _match_name(language, cname)
+        entries = [] if key in matched_classes else out_of_line_by_class.get(key, [])
+        if entries:
+            matched_classes.add(key)
         classes.append(
-            ClassComplexity(
-                name=_class_name(class_node),
-                start_line=class_node.start_point[0] + 1,
-                end_line=class_node.end_point[0] + 1,
-                method_count=len(method_fcs),
-                total_nloc=code_lines.count(class_node, source),
-                methods=method_fcs,
-                lcom4=lcom4,
-                max_method_ccn=max((fc.ccn for fc in method_fcs), default=0),
-                field_count=field_count,
-                components=components,
-                tcc=tcc,
-                contract_impl=contract_impl,
-                # A partial fragment's own fields still bind the methods that use them.
-                field_readers=_field_readers(method_fcs, refs),
+            _class_complexity(
+                class_node, cname, entries, lmap, source, source_str,
+                fc_by_node_id, code_lines, language,
             )
         )
+
+    # A Pascal method whose class is not in this file (inherited from another
+    # unit) has no members to measure, so it gets no synthetic class.
+    unmatched = {} if language == "pascal" else out_of_line_by_class
+    for cname, entries in sorted(
+        unmatched.items(), key=lambda it: min(fc.start_line for _, fc in it[1])
+    ):
+        if cname not in matched_classes and entries:
+            classes.append(_build_synthetic_class(cname, entries))
     return classes
 
 

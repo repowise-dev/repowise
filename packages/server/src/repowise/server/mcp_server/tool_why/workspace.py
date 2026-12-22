@@ -23,7 +23,17 @@ from repowise.server.mcp_server._why_relevance import (
     redirect_for,
 )
 from repowise.server.mcp_server.tool_why.caps import _MAX_WORKSPACE_DECISIONS
-from repowise.server.mcp_server.tool_why.loading import _attach_decision_evidence, _decision_corpus
+from repowise.server.mcp_server.tool_why.loading import (
+    _attach_decision_evidence,
+    _decision_corpus,
+    authority_by_id,
+    in_force,
+)
+from repowise.server.mcp_server.tool_why.projection import (
+    _authority_of,
+    successor,
+    title_only_off_topic,
+)
 from repowise.server.mcp_server.tool_why.ranking import (
     _collapse_restatements,
     _score_keyword_matches,
@@ -84,21 +94,33 @@ async def _why_workspace_search(query: str) -> dict:
 async def _score_repo(
     ctx: Any, query: str
 ) -> list[tuple[tuple[float, float, int], str, str, dict[str, Any]]]:
-    """One store's relevant records, collapsed, as ``(key, alias, id, entry)`` best first."""
+    """One store's relevant records, collapsed, as ``(key, alias, id, entry)`` best first.
+
+    None from a repository whose ``decisions.mode`` is off.
+    """
+    from repowise.core.analysis.decisions.policy_store import layer_mode
+
+    if layer_mode(getattr(ctx, "path", None)) == "off":
+        return []
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         records = await _decision_corpus(session, repository.id, _get_exclude_spec(ctx.path))
+        authority = await authority_by_id(session, repository.id)
         ranked = _score_keyword_matches(records, query, set())
         # Collapsed per store: ``_evidence_key`` carries no repo, so stores
         # sharing a commit would fold into one across the merge.
         key_by_id = {d.id: key for key, d in ranked}
         collapsed = sorted(
-            _collapse_restatements([d for _, d in ranked]),
+            _collapse_restatements(
+                [d for _, d in ranked],
+                in_force=in_force(authority),
+            ),
             key=lambda pair: (key_by_id[pair[0].id], pair[0].id),
         )
         kept = [d for d, _ in collapsed]
         await _attach_decision_evidence(session, kept)
-    entries = [_workspace_entry(ctx.alias, d, folded) for d, folded in collapsed]
+    entries = [_workspace_entry(ctx.alias, d, folded, authority) for d, folded in collapsed]
+    title_only_off_topic(entries, query, kept)
     if entries:
         await annotate_response_evidence_async(
             {"decisions": entries}, ctx.alias, kept, repo_root=ctx.path
@@ -109,17 +131,21 @@ async def _score_repo(
     ]
 
 
-def _workspace_entry(alias: str, d: Any, folded: list[str]) -> dict[str, Any]:
-    """One workspace search row, naming the store it came from."""
+def _workspace_entry(
+    alias: str, d: Any, folded: list[str], authority: dict[str, str]
+) -> dict[str, Any]:
+    """One workspace search row, naming the store it came from and its authority there."""
     entry = {
         "repo": alias,
         "id": d.id,
         "title": d.title,
         "status": d.status,
+        "authority": _authority_of(d.id, authority),
         "decision": _decision_body(d),
         "rationale": d.rationale,
         "source": d.source,
         "confidence": d.confidence,
+        **successor(d),
     }
     if folded:
         entry["restates"] = folded

@@ -53,12 +53,27 @@ def _globbed(repo_root: Path, includes: list, excludes: list) -> set[str]:
     return out
 
 
-def read_toml(path: Path) -> dict:
+def parse_toml_or_none(text: str) -> dict | None:
+    """*text* parsed as TOML, or None when it does not parse."""
     try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def read_toml_or_none(path: Path) -> dict | None:
+    """*path* parsed as TOML, or None when it cannot be read, decoded or parsed."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return parse_toml_or_none(text)
+
+
+def read_toml(path: Path) -> dict:
+    """*path* parsed as TOML, ``{}`` when it cannot be read."""
+    data = read_toml_or_none(path)
+    return {} if data is None else data
 
 
 def _toml_workspace(repo_root: Path, manifest: str, *table: str) -> set[str] | None:
@@ -155,9 +170,9 @@ def root_description(repo_root: Path) -> str | None:
     return None
 
 
-def first_party_package_names(repo_root: Path) -> set[str]:
-    """Names of the root package and every declared workspace member."""
+def first_party_package_names(repo_root: Path) -> set[tuple[str, str]]:
+    """(Manifest filename, package name) pairs for the root and declared workspace members."""
     manifests = [repo_root / f for f in _ROOT_MANIFESTS]
     for filename, dirs in declared_workspace_members(repo_root).items():
         manifests.extend(repo_root / rel / filename for rel in dirs)
-    return {name for m in manifests if m.is_file() and (name := manifest_package_name(m))}
+    return {(m.name, name) for m in manifests if m.is_file() and (name := manifest_package_name(m))}

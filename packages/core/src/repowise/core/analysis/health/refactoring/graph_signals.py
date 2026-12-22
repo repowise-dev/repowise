@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from repowise.core.ingestion.symbol_identity import file_of_symbol
+
 from ....ingestion.cohesion import cannot_close_cycle
 from ....ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 
@@ -113,20 +115,27 @@ def cycle_edges(graph: Any, members: tuple[str, ...]) -> list[tuple[str, str]]:
     return sorted(set(edges))
 
 
-def build_split_partial_types(graph: Any) -> dict[str, frozenset[str]]:
+def build_split_partial_types(graph: Any) -> dict[str, frozenset[str]] | None:
     """Each file's ``partial`` type names that have parts in other files.
 
-    Read from the ``partial_class`` edges that link a partial type's files.
-    Both ends count: the linker skips a direction that already had an edge.
+    Read from the names the .NET linker records on the graph, and from the
+    ``partial_class`` edges that link a partial type's files (a graph seeded
+    from an older snapshot holds only those). Both ends count: the linker
+    skips a direction that already had an edge. ``None`` when nothing says
+    which types are split: a graph built without the .NET index, such as a
+    pass over a change's files alone.
     """
     if graph is None:
-        return {}
-    out: dict[str, set[str]] = {}
+        return None
+    recorded = graph.graph.get("split_partial_types")
+    out: dict[str, set[str]] = {path: set(names) for path, names in (recorded or {}).items()}
     for u, v, data in graph.edges(data=True):
         if data.get("hint_source") == "partial_class":
             names = data.get("imported_names") or ()
             out.setdefault(u, set()).update(names)
             out.setdefault(v, set()).update(names)
+    if recorded is None and not out:
+        return None
     return {path: frozenset(names) for path, names in out.items()}
 
 
@@ -149,7 +158,7 @@ def build_methods_by_file(graph: Any) -> dict[str, tuple[str, ...]]:
             and data.get("kind") == "method"
             and "::" in node_id
         ):
-            prefix_map.setdefault(node_id.split("::", 1)[0], set()).add(node_id)
+            prefix_map.setdefault(file_of_symbol(node_id), set()).add(node_id)
     for u, v, data in graph.edges(data=True):
         if data.get("edge_type") != "defines":
             continue

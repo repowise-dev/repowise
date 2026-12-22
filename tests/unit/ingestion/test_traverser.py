@@ -174,6 +174,20 @@ class TestLanguageDetection:
     def test_special_makefile(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "Makefile") == "makefile"
 
+    @pytest.mark.parametrize("name", ["SConstruct", "SConscript"])
+    def test_scons_build_scripts_are_python(self, tmp_path: Path, name: str) -> None:
+        assert _detect_language(tmp_path / name) == "python"
+
+    def test_scons_build_scripts_are_traversed(self, tmp_path: Path) -> None:
+        (tmp_path / "SConstruct").write_text("SConscript(['sys/SConscript'])\n")
+        (tmp_path / "sys").mkdir()
+        (tmp_path / "sys" / "SConscript").write_text("Import('env')\nenv.Library('l', ['a.cc'])\n")
+        (tmp_path / "sys" / "a.cc").write_text("int a() { return 0; }\n")
+        files = {info.path: info.language for info in FileTraverser(tmp_path).traverse()}
+        assert files["SConstruct"] == "python"
+        assert files["sys/SConscript"] == "python"
+        assert files["sys/a.cc"] == "cpp"
+
     def test_unknown_extension(self, tmp_path: Path) -> None:
         assert _detect_language(tmp_path / "binary.elf") == "unknown"
 
@@ -181,6 +195,19 @@ class TestLanguageDetection:
         f = tmp_path / "script"
         f.write_text("#!/usr/bin/env python3\nprint('hi')")
         assert _detect_language(f) == "python"
+
+    @pytest.mark.parametrize("name", ["backup.txt", "notes.rst", "settings.cfg"])
+    def test_shebang_in_a_data_or_doc_file_is_not_code(self, tmp_path: Path, name: str) -> None:
+        f = tmp_path / name
+        f.write_text("#!/usr/bin/env python3\ndef f():\n    pass\n")
+        assert _detect_language(f) == "unknown"
+
+    def test_shebang_txt_backup_is_not_indexed(self, tmp_path: Path) -> None:
+        (tmp_path / "a.txt").write_text("#!/usr/bin/env python3\ndef f():\n    pass\n")
+        (tmp_path / "run").write_text("#!/usr/bin/env python3\nprint('hi')\n")
+        files = {info.path: info.language for info in FileTraverser(tmp_path).traverse()}
+        assert "a.txt" not in files
+        assert files["run"] == "python"
 
 
 class TestIncLanguageDetection:
@@ -255,6 +282,74 @@ class TestIncLanguageDetection:
             f = tmp_path / f"table{suffix}"
             f.write_text("REGISTER_TYPE(Widget)\n")
             assert _detect_language(f) == "cpp"
+
+
+# A minimal Qt Linguist translation.
+_QT_TRANSLATION = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<!DOCTYPE TS>\n"
+    '<TS version="2.1" language="de_DE">\n'
+    "<context>\n    <name>MainWindow</name>\n    <message>\n"
+    '        <location filename="mainwindow.cpp" line="12"/>\n'
+    "        <source>Open</source>\n        <translation>Offnen</translation>\n"
+    "    </message>\n</context>\n</TS>\n"
+)
+
+
+class TestQtLinguistTranslations:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _QT_TRANSLATION,
+            "﻿" + _QT_TRANSLATION,
+            '<!DOCTYPE TS>\n<TS version="2.1">\n</TS>\n',
+            '<TS version="2.0" language="fr">\n</TS>\n',
+            '\n  <?xml version="1.0"?>\n<TS></TS>\n',
+        ],
+    )
+    def test_a_translation_is_not_typescript(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "app_de.ts"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "unknown"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "export const answer = 42;\n",
+            '/// <reference types="node" />\nexport {};\n',
+            "/* <?xml version='1.0'?> <TS> */\nexport const x = 1;\n",
+            "// <!DOCTYPE TS>\nexport const x = 1;\n",
+            "const items: Array<T> = [];\nfunction first<T>(xs: Array<T>): T { return xs[0]; }\n",
+            'export const markup = "<?xml version=\\"1.0\\"?><TS></TS>";\n',
+            "",
+        ],
+    )
+    def test_typescript_stays_typescript(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "module.ts"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "typescript"
+
+    def test_source_bytes_take_precedence_over_the_working_tree(self, tmp_path: Path) -> None:
+        f = tmp_path / "app.ts"
+        f.write_text("export const x = 1;\n")
+        assert _content_language(f, "typescript", _QT_TRANSLATION.encode()) is None
+        f.write_text(_QT_TRANSLATION)
+        assert _content_language(f, "typescript", b"export const x = 1;\n") == "typescript"
+
+    def test_other_typescript_extensions_are_not_read(self, tmp_path: Path) -> None:
+        for name in ("view.tsx", "mod.mts", "mod.cts"):
+            # Never written, so a read would find no file.
+            assert _content_language(tmp_path / name, "typescript") == "typescript"
+
+    def test_traversal_skips_translations_and_keeps_typescript(self, tmp_path: Path) -> None:
+        (tmp_path / "i18n").mkdir()
+        (tmp_path / "i18n" / "app_de.ts").write_text(_QT_TRANSLATION, encoding="utf-8")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.ts").write_text("export const x: Array<number> = [];\n")
+        traverser = FileTraverser(tmp_path)
+        found = {f.path: f.language for f in traverser.traverse()}
+        assert found == {"src/app.ts": "typescript"}
+        assert traverser.stats.skipped_unknown_language == 1
 
 
 # ---------------------------------------------------------------------------
@@ -399,6 +494,31 @@ class TestFileTraverser:
         paths = {f.path for f in FileTraverser(tmp_path).traverse()}
 
         assert paths == {"app.py"}
+
+    def test_tool_state_dirs_are_not_indexed(self, tmp_path: Path) -> None:
+        """Every never-source dir the shared walk prunes is skipped by the index too."""
+        files = {
+            ".yarn/plugins/@yarnpkg/plugin-workspace-tools.cjs": "module.exports = {};\n",
+            ".yarn/releases/yarn-4.0.0.cjs": "module.exports = {};\n",
+            ".nox/tests/bin/activate_this.py": "x = 1\n",
+            ".turbo/cache/run.js": "var a = 1;\n",
+            ".nuxt/app.js": "var a = 1;\n",
+            ".pnpm-store/v3/index.js": "var a = 1;\n",
+            "packages/web/.parcel-cache/a.js": "var a = 1;\n",
+            ".eggs/pkg/setup.py": "x = 1\n",
+            "vendor/lib/dep.py": "x = 1\n",
+            "tests/fixtures/sample.py": "x = 1\n",
+        }
+        for rel, text in files.items():
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+
+        assert paths == {"app.py"}
+        for rel in files:
+            assert in_blocked_dir(rel)
 
     def test_reincluded_dir_in_root_repowise_ignore_is_indexed(self, tmp_path: Path) -> None:
         (tmp_path / "package.json").write_text('{"name":"tool","type":"module"}', encoding="utf-8")
@@ -615,10 +735,10 @@ class TestFileTraverser:
         assert traverser.stats.skipped_oversized == 0
 
     def test_skips_source_past_the_source_ceiling(self, tmp_path: Path) -> None:
-        # The ceiling is a memory budget: tree-sitter peaks at ~95 MB of RSS
-        # per MB of source and the parse pool runs 8 workers.
+        # The hard ceiling is a memory budget: tree-sitter peaks at ~95 MB of RSS
+        # per MB of source (#5280).
         big = tmp_path / "huge.py"
-        big.write_bytes(b"x = 1\n" * 500_000)  # ~2.9 MB, over the 2 MB ceiling
+        big.write_bytes(b"x = 1\n" * 1_500_000)  # ~9 MB, over the 8 MB ceiling
         traverser = FileTraverser(tmp_path, max_file_size_kb=500)
         paths = [f.path for f in traverser.traverse()]
         assert not any("huge.py" in p for p in paths)
@@ -640,15 +760,55 @@ class TestFileTraverser:
         assert traverser.stats.skipped_source_files[0].reason == "minified"
 
     def test_source_ceiling_cannot_be_raised_by_max_file_size_kb(self, tmp_path: Path) -> None:
-        # The source ceiling is a memory budget (~95 MB RSS per MB of source,
-        # times an 8-worker pool), not a preference. Raising the caller-facing
-        # knob must not be able to lift it, or the OOM guard is optional.
+        # The source ceiling is a memory budget (~95 MB RSS per MB of source),
+        # not a preference. Raising the caller-facing knob must not be able
+        # to lift it, or the OOM guard is optional. Above the 8 MB hard ceiling
+        # files stay skipped (#5280).
         big = tmp_path / "huge.py"
-        big.write_bytes(b"x = 1\n" * 500_000)  # ~2.9 MB, over the 2 MB ceiling
+        big.write_bytes(b"x = 1\n" * 1_700_000)  # ~10.2 MB, over the 8 MB hard ceiling
         traverser = FileTraverser(tmp_path, max_file_size_kb=100_000)  # 100 MB
         paths = [f.path for f in traverser.traverse()]
         assert not any("huge.py" in p for p in paths)
         assert traverser.stats.skipped_oversized == 1
+
+    def test_source_between_pool_limit_and_hard_ceiling_is_included(self, tmp_path: Path) -> None:
+        # Files between 2 MB and 8 MB are parsed serially rather than dropped (#5280).
+        swift_file = tmp_path / "LargeView.swift"
+        swift_file.write_bytes(b"struct LargeView {\n" + (b"    let field = 1\n" * 180_000) + b"}\n")  # ~3.2 MB
+        assert swift_file.stat().st_size > 2 * 1024 * 1024
+        assert swift_file.stat().st_size < 8 * 1024 * 1024
+        traverser = FileTraverser(tmp_path)
+        paths = [f.path for f in traverser.traverse()]
+        assert any("LargeView.swift" in p for p in paths)
+        assert traverser.stats.skipped_oversized == 0
+
+    def test_oversize_source_indexed_with_symbols(self, tmp_path: Path) -> None:
+        # #5280: a Swift file over the pool ceiling is indexed with symbols
+        # (parsed serially); one over the hard ceiling is still skipped. Each
+        # sits just past its threshold, which keeps the serial parse short.
+        pool_max = traverser_mod._SOURCE_POOL_MAX_FILE_SIZE_BYTES
+        hard_max = traverser_mod._SOURCE_MAX_FILE_SIZE_BYTES
+        line = b"    func action() {}\n"
+        serial = tmp_path / "AppScreen.swift"
+        serial.write_bytes(b"struct AppScreen {\n" + line * (pool_max // len(line) + 500) + b"}\n")
+        too_big = tmp_path / "Monolith.swift"
+        too_big.write_bytes(b"struct Monolith {\n" + line * (hard_max // len(line) + 500) + b"}\n")
+        assert pool_max < serial.stat().st_size < hard_max < too_big.stat().st_size
+
+        traverser = FileTraverser(tmp_path)
+        infos = {f.path: f for f in traverser.traverse()}
+        assert "AppScreen.swift" in infos
+        assert "Monolith.swift" not in infos
+        assert traverser.stats.skipped_oversized == 1
+
+        # Ingestion parse_guarded parses the over-pool file serially
+        from repowise.core.pipeline.phases.ingestion import parse_guarded
+        fi = infos["AppScreen.swift"]
+        to_parse = [(0, (fi, serial.read_bytes()), "hash123")]
+        results = parse_guarded(to_parse)
+        assert len(results) == 1
+        assert not isinstance(results[0], tuple | Exception)
+        assert any(s.name == "AppScreen" for s in results[0].symbols)
 
     def test_max_file_size_kb_still_governs_parserless_files(self, tmp_path: Path) -> None:
         # ...but it remains the knob for everything with no parser.
@@ -697,6 +857,18 @@ class TestFileTraverser:
         files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
         assert files["demo/test_selection.py"] is False
         assert files["tests/test_demo.py"] is True
+        assert files["tools/test_cli.py"] is True
+
+    def test_pytest_toml_testpaths_set_the_test_roots(self, tmp_path: Path) -> None:
+        """#7421: pytest 9's ``pytest.toml`` and ``.pytest.toml`` are read like ``pytest.ini``."""
+        (tmp_path / "pytest.toml").write_text('[pytest]\ntestpaths = ["checks"]\n')
+        for rel in ("checks/test_one.py", "src/test_one.py", "tools/test_cli.py"):
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text("def test_one():\n    pass\n")
+        (tmp_path / "tools" / ".pytest.toml").write_text("[pytest]\n")
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert files["checks/test_one.py"] is True
+        assert files["src/test_one.py"] is False
         assert files["tools/test_cli.py"] is True
 
     def test_test_helper_directories_are_test_material(self, tmp_path: Path) -> None:
@@ -965,6 +1137,132 @@ class TestNestedGitignore:
         # b/artifacts is not excluded — different directory, no .gitignore there
         assert any("keep.py" in p for p in paths)
 
+    def test_nested_gitignore_applies_below_its_own_directory(self, tmp_path: Path) -> None:
+        # Git matches a nested .gitignore against every path under its
+        # directory, relative to it, not only against its direct children.
+        pkg = tmp_path / "pkg"
+        (pkg / "src" / "gen").mkdir(parents=True)
+        (pkg / "docs" / "build").mkdir(parents=True)
+        (pkg / ".gitignore").write_text(
+            "gen/\n*.generated.ts\nsrc/local_settings.py\ndocs/build/\n"
+        )
+        (pkg / "src" / "main.py").write_text("pass")
+        (pkg / "src" / "gen" / "out.py").write_text("pass")
+        (pkg / "src" / "types.generated.ts").write_text("export type T = string;")
+        (pkg / "src" / "local_settings.py").write_text("pass")
+        (pkg / "docs" / "build" / "page.py").write_text("pass")
+        traverser = FileTraverser(tmp_path)
+        paths = {f.path for f in traverser.traverse()}
+        assert paths == {"pkg/src/main.py"}
+        assert traverser.dir_chain_skipped(Path("pkg/src/gen"))
+        assert traverser.dir_chain_skipped(Path("pkg/docs/build"))
+
+    def test_deeper_nested_gitignore_negation_wins(self, tmp_path: Path) -> None:
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("*.py\n")
+        (pkg / "src" / ".gitignore").write_text("!keep.py\n")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (pkg / "src" / "drop.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/keep.py"}
+
+    @pytest.mark.parametrize(
+        ("rules", "kept"),
+        [
+            ("src/gen/**\n!src/gen/keep.py\n", {"pkg/src/gen/keep.py"}),
+            ("src/gen/\n!src/gen/**\n", set()),
+        ],
+    )
+    def test_a_double_star_rule_names_the_contents_not_the_directory(
+        self, tmp_path: Path, rules: str, kept: set[str]
+    ) -> None:
+        gen = tmp_path / "pkg" / "src" / "gen"
+        gen.mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text(rules)
+        (gen / "keep.py").write_text("pass")
+        (gen / "drop.py").write_text("pass")
+        assert {f.path for f in FileTraverser(tmp_path).traverse()} == kept
+
+    def test_nested_gitignore_negation_overrides_root_rule(self, tmp_path: Path) -> None:
+        # A nested .gitignore outranks the root one in git.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        pkg = tmp_path / "pkg"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / ".gitignore").write_text("!keep.py\n")
+        (pkg / "keep.py").write_text("pass")
+        (pkg / "drop.py").write_text("pass")
+        (pkg / "src" / "keep.py").write_text("pass")
+        (tmp_path / "keep.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/keep.py", "pkg/src/keep.py"}
+
+    def test_nested_dir_negation_does_not_reinclude_files_under_a_root_file_rule(
+        self, tmp_path: Path
+    ) -> None:
+        # `!src/` matches the directory only. Git still applies the root `*.py`
+        # to the files inside it, so `git status` ignores pkg/src/a.py.
+        (tmp_path / ".gitignore").write_text("*.py\n")
+        (tmp_path / "pkg" / "src").mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text("!src/\n")
+        (tmp_path / "pkg" / "src" / "a.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "a.md").write_text("# a")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert "pkg/src/a.py" not in paths
+        assert "pkg/src/a.md" in paths
+
+    def test_nested_negation_cannot_reach_into_a_dir_a_root_rule_excludes(
+        self, tmp_path: Path
+    ) -> None:
+        # Git never descends into an excluded directory, so `!out.py` on the
+        # file cannot bring back pkg/src/gen/out.py, tracked sibling or not.
+        (tmp_path / ".gitignore").write_text("gen/\n")
+        (tmp_path / "pkg" / "src" / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / "src" / ".gitignore").write_text("!out.py\n")
+        (tmp_path / "pkg" / "src" / "gen" / "out.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "main.py").write_text("pass")
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/main.py"}
+
+    def test_nested_negation_cannot_reach_into_a_kept_ignored_dir(self, tmp_path: Path) -> None:
+        # The same layout with a tracked file in gen/: the directory is walked
+        # for it, but git still ignores the untracked out.py beside it.
+        (tmp_path / ".gitignore").write_text("gen/\n")
+        (tmp_path / "pkg" / "src" / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / "src" / ".gitignore").write_text("!out.py\n")
+        (tmp_path / "pkg" / "src" / "gen" / "out.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "gen" / "tracked.py").write_text("pass")
+        (tmp_path / "pkg" / "src" / "main.py").write_text("pass")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pkg/src/gen/tracked.py", "pkg/src/main.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/gen/tracked.py", "pkg/src/main.py"}
+
+    def test_deeper_negation_cannot_reach_into_a_kept_dir_a_shallower_nested_rule_excludes(
+        self, tmp_path: Path
+    ) -> None:
+        # pkg/.gitignore excludes gen/; pkg/src/.gitignore's `!out.py` is
+        # deeper but cannot re-include a file whose directory is excluded.
+        src = tmp_path / "pkg" / "src"
+        (src / "gen").mkdir(parents=True)
+        (tmp_path / "pkg" / ".gitignore").write_text("gen/\n")
+        (src / ".gitignore").write_text("!out.py\n")
+        (src / "gen" / "out.py").write_text("pass")
+        (src / "gen" / "tracked.py").write_text("pass")
+        (src / "main.py").write_text("pass")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pkg/src/gen/tracked.py", "pkg/src/main.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        paths = {f.path for f in FileTraverser(tmp_path).traverse()}
+        assert paths == {"pkg/src/gen/tracked.py", "pkg/src/main.py"}
+
     def test_nested_gitignore_and_repowise_ignore_merge(self, tmp_path: Path) -> None:
         pkg = tmp_path / "pkg"
         pkg.mkdir()
@@ -1148,6 +1446,26 @@ class TestTraversalStats:
         list(traverser.traverse())
         assert traverser.stats.skipped_blocked_extension >= 1
 
+    def test_engine_assets_are_blocked_without_being_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assets = ["Content/Hero.uasset", "Content/Map.umap", "Art/hero.psd", "Audio/Main.bank"]
+        for rel in assets:
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_bytes(b"\x00" * 64)
+        (tmp_path / "app.py").write_text("pass")
+        sniffed: list[str] = []
+        real_is_binary = traverser_mod._is_binary
+        monkeypatch.setattr(
+            traverser_mod,
+            "_is_binary",
+            lambda p: sniffed.append(p.name) or real_is_binary(p),
+        )
+        traverser = FileTraverser(tmp_path)
+        list(traverser.traverse())
+        assert traverser.stats.skipped_blocked_extension == len(assets)
+        assert sniffed == []
+
     def test_stats_lang_counts(self, tmp_path: Path) -> None:
         (tmp_path / "a.py").write_text("pass")
         (tmp_path / "b.py").write_text("pass")
@@ -1255,6 +1573,23 @@ class TestSubmoduleHandling:
         assert any("libs/foo/main.py" in p for p in paths)
         assert not any("sibling_repo" in p for p in paths)
         assert traverser.stats.skipped_nested_repo >= 1
+
+    def test_skipped_submodules_are_named_with_their_url(self, tmp_path: Path) -> None:
+        (tmp_path / ".gitmodules").write_text(
+            '[submodule "libfoo"]\n'
+            "    path = vendor/libfoo\n"
+            "    url = https://user:secret@example.com/org/libfoo.git\n"
+            '[submodule "bar"]\n'
+            "    path = third_party/bar\n"
+            "    url = git@example.com:org/bar.git\n"
+        )
+        skipped = FileTraverser(tmp_path).stats.unindexed_submodules
+        assert skipped == [
+            {"path": "third_party/bar", "url": "git@example.com:org/bar.git"},
+            {"path": "vendor/libfoo", "url": "https://example.com/org/libfoo.git"},
+        ]
+        included = FileTraverser(tmp_path, include_submodules=True)
+        assert included.stats.unindexed_submodules == []
 
     def test_no_gitmodules_file(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text("pass")
@@ -1452,12 +1787,86 @@ class TestEntryPointFlag:
             p.write_text(content)
         assert self._flagged(tmp_path) == {"src/main.py", "cli/index.ts"}
 
+    def _structure_files(self, tmp_path: Path, files: dict[str, str]) -> list:
+        for rel, content in files.items():
+            p = tmp_path / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        traverser = FileTraverser(tmp_path)
+        infos = list(traverser.traverse())
+        traverser.get_repo_structure(infos)
+        return infos
+
+    def test_the_source_decides_where_a_program_starts(self, tmp_path: Path) -> None:
+        # A real main with no conventional name is an entry; a conventional name
+        # the source contradicts is not, but stays a reachability root.
+        filler = "// filler\n" * 3000  # func main() past the first 16 KB
+        infos = self._structure_files(
+            tmp_path,
+            {
+                "cmd/daemon/daemon.go": "package main\n\nfunc main() { run() }\n",
+                "cmd/tool/tool.go": "package main\n" + filler + "func main() {\n\trun()\n}\n",
+                "cmd/daemon/flags.go": "package main\n\nvar debug bool\n",
+                "ipn/server.go": "package ipn\n\nfunc Serve() {}\n",
+                "crates/api/src/lib.rs": "pub fn f() {}\n",
+                "crates/api/src/server.rs": "pub fn serve() {}\n",
+                "crates/api/src/bin/apid.rs": "fn main() {}\n",
+                "crates/cli/src/main.rs": "fn main() {}\n",
+                "crates/cli/src/bin/tool/main.rs": "fn main() {}\n",
+                "core/Server.java": "@Data\npublic class Server { String id; }\n",
+                "core/Tool.java": "class Tool { public static void main(String[] a) {} }\n",
+                "pkg/__init__.py": "",
+                "pkg/spec/server.py": '"""Schema."""\nfrom dataclasses import dataclass\n'
+                '__all__ = ("Server",)\n\n@dataclass\nclass Server:\n    url: str\n',
+                "pkg/app.py": "from x import App\napp = App()\n",
+                "pkg/system/daemon.py": "def main():\n    pass\n\nif __name__ == '__main__':\n    main()\n",
+                "native/app.h": "int run(void);\n",
+            },
+        )
+        entries = {f.path for f in infos if f.is_entry_point}
+        roots = {f.path for f in infos if f.is_reachability_root}
+        assert entries == {
+            "cmd/daemon/daemon.go",
+            "cmd/tool/tool.go",
+            "crates/api/src/bin/apid.rs",
+            "crates/cli/src/main.rs",
+            "crates/cli/src/bin/tool/main.rs",
+            "core/Tool.java",
+            "pkg/app.py",
+            "pkg/system/daemon.py",
+        }, entries
+        # Named but contradicted: kept as roots, so dead code still skips them.
+        assert {"ipn/server.go", "crates/api/src/lib.rs", "core/Server.java"} <= roots
+        assert "native/app.h" in roots  # named like an entry: still a root, never a start
+
+    def test_an_empty_distribution_init_is_no_entry(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+        infos = self._structure_files(
+            tmp_path,
+            {"demo/__init__.py": "", "demo/core.py": "x = 1\n"},
+        )
+        init = next(f for f in infos if f.path == "demo/__init__.py")
+        assert not init.is_entry_point
+        assert init.is_reachability_root
+
+    def test_a_shell_launcher_names_the_program_it_runs(self, tmp_path: Path) -> None:
+        infos = self._structure_files(
+            tmp_path,
+            {
+                "launch.sh": "#!/bin/sh\ncd system/manager\n./manager.py  # ./old.py\n",
+                "system/manager/manager.py": "import os\nos.getcwd()\n",
+                "system/manager/old.py": "import os\nos.getcwd()\n",
+            },
+        )
+        mains = {f.path for f in infos if f.is_application_main}
+        assert mains == {"system/manager/manager.py"}
+
     def test_stem_union_widens_the_flag_without_dropping_a_stem(self, tmp_path: Path) -> None:
         # The flag stems and the stems the wiki ranks by were kept by hand and
         # disagreed both ways. Union: neither side loses one it had.
         files = {
             "src/bootstrap.rb": "puts 1",  # ranking-only stem, now flagged
-            "src/cli.go": "package main",
+            "src/cli.go": "package main\n\nfunc main() { run() }\n",
             "src/entry.ts": "export const x = 1;",
             "run.py": "print('x')",  # flag-only stems must survive
             "start.js": "console.log(1);",
@@ -1616,19 +2025,36 @@ class TestUnknownLanguageFileRecording:
         assert traverser.stats.skipped_unknown_language == 2
         assert traverser.stats.unknown_language_files == []
 
-    def test_does_not_consume_the_size_skip_budget(self, tmp_path: Path) -> None:
-        # The two lists are separate so hundreds of unparsed docs cannot
-        # truncate the oversized-source records, which are shown to the user.
-        for i in range(traverser_mod._MAX_SKIPPED_SOURCE_PATHS + 5):
+    def test_records_every_template_ahead_of_a_full_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A repo full of .xml fills the capped list; its templates still count.
+        monkeypatch.setattr(traverser_mod, "_MAX_UNKNOWN_LANGUAGE_PATHS", 1)
+        for name in ("a.xml", "b.xml", "login.ftl", "cart.html.erb", "nav.hbs"):
+            (tmp_path / name).write_text("text\n")
+        traverser = FileTraverser(tmp_path)
+        assert list(traverser.traverse()) == []
+
+        unread = traverser.stats.unindexed_source_files()
+        assert unread[:3] == [
+            ("cart.html.erb", "template"),
+            ("login.ftl", "template"),
+            ("nav.hbs", "template"),
+        ]
+        assert len(unread) == 4
+
+    def test_stays_off_the_size_skip_list(self, tmp_path: Path) -> None:
+        # The two lists are separate so unparsed docs never crowd the
+        # oversized-source records, which are shown to the user.
+        for i in range(55):
             (tmp_path / f"doc{i}.rst").write_text("text\n")
         big = tmp_path / "huge.py"
-        big.write_bytes(b"x = 1\n" * 500_000)  # over the source ceiling
+        big.write_bytes(b"x = 1\n" * 1_500_000)  # over the 8 MB source ceiling
 
         traverser = FileTraverser(tmp_path, max_file_size_kb=500)
         list(traverser.traverse())
 
         assert [s.path for s in traverser.stats.skipped_source_files] == ["huge.py"]
-        assert traverser.stats.skipped_source_files_truncated is False
         assert len(traverser.stats.unknown_language_files) == 55
 
     def test_caps_the_list_and_flags_truncation(
@@ -1978,3 +2404,96 @@ class TestApiContractFlag:
         f.write_text(content)
         by_path = {fi.path: fi for fi in FileTraverser(tmp_path).traverse()}
         assert by_path[path].is_api_contract is expected
+
+
+_CAPNP_SCHEMA = (
+    "@0xdbb9ad1f14bf0b36;\n\n"
+    "struct Person {\n"
+    "  name @0 :Text;\n"
+    "  email @1 :Text;\n"
+    "}\n"
+)
+
+
+class TestCapnpSchema:
+    def test_a_capnp_schema_is_traversed_as_capnp(self, tmp_path: Path) -> None:
+        (tmp_path / "schema").mkdir()
+        (tmp_path / "schema" / "person.capnp").write_text(_CAPNP_SCHEMA)
+        traverser = FileTraverser(tmp_path)
+        by_path = {fi.path: fi for fi in traverser.traverse()}
+        info = by_path["schema/person.capnp"]
+        assert info.language == "capnp"
+        # Not an API contract until a contract extractor reads the format.
+        assert info.is_api_contract is False
+        assert traverser.stats.skipped_unknown_language == 0
+
+    def test_a_capnp_schema_parses_with_no_symbols(self, tmp_path: Path) -> None:
+        from repowise.core.ingestion.parser import parse_file
+
+        (tmp_path / "person.capnp").write_text(_CAPNP_SCHEMA)
+        info = next(iter(FileTraverser(tmp_path).traverse()))
+        parsed = parse_file(info, _CAPNP_SCHEMA.encode())
+        assert parsed.symbols == []
+
+
+_DTRACE_SCRIPT = """#!/usr/sbin/dtrace -qs
+
+#pragma D option quiet
+
+db*:::query-start
+{
+    self->ts = timestamp;
+}
+"""
+
+_DTRACE_PROVIDER = """provider db {
+    probe query__start(char *);
+    probe query__done(char *, int);
+};
+"""
+
+
+class TestDTraceScripts:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _DTRACE_SCRIPT,
+            _DTRACE_PROVIDER,
+            "#pragma D option quiet\n",
+            "/* trace opens */\nsyscall::open:entry\n{\n    trace(copyinstr(arg0));\n}\n",
+            "syscall::open:entry /execname == \"app\"/ { @n[probefunc] = count(); }\n",
+            "pid$target:a.out:main:entry\n{\n    trace(arg0);\n}\n",
+            "pid123:libc.so.1:malloc:entry { @n = count(); }\n",
+        ],
+    )
+    def test_a_dtrace_file_is_not_d(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "probe.d"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "unknown"
+
+    def test_a_crlf_probe_line_is_dtrace(self, tmp_path: Path) -> None:
+        f = tmp_path / "probe.d"
+        f.write_bytes(b"/* trace opens */\r\nsyscall::open:entry\r\n{\r\n    trace(copyinstr(arg0));\r\n}\r\n")
+        assert _detect_language(f) == "unknown"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "module app;\nimport std.stdio;\nvoid main() { writeln(1); }\n",
+            "import std.stdio;\nvoid main() {}\n",
+            "// provider db { is only a comment\nint x;\n",
+            'auto s = "syscall::open:entry";\n',
+            "",
+        ],
+    )
+    def test_d_stays_d(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "app.d"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "dlang"
+
+    def test_source_bytes_take_precedence_over_the_working_tree(self, tmp_path: Path) -> None:
+        f = tmp_path / "app.d"
+        f.write_text("module app;\n")
+        assert _content_language(f, "dlang", _DTRACE_PROVIDER.encode()) is None
+        f.write_text(_DTRACE_PROVIDER)
+        assert _content_language(f, "dlang", b"module app;\n") == "dlang"

@@ -10,7 +10,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -30,7 +32,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -53,7 +58,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -65,6 +73,7 @@
       "process",
       "trivial"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -74,6 +83,7 @@
         "line": 16,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 378,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -81,7 +91,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "check_done",
@@ -90,6 +101,7 @@
         "line": 27,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 555,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -97,7 +109,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "step",
@@ -106,6 +119,7 @@
         "line": 28,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 578,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -113,7 +127,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -121,11 +136,13 @@
     "parse_errors": [],
     "content_hash": "befe439c081cb9c86a614d5994a89150937346a39a9686e4832dd2032cdc3423",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/functions.sh": {
     "file_info": {
@@ -138,7 +155,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -158,7 +177,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -181,7 +203,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -204,7 +229,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -217,6 +245,7 @@
       "deploy",
       "build_step"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -226,6 +255,7 @@
         "line": 10,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 152,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -233,7 +263,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "build_step",
@@ -242,6 +273,7 @@
         "line": 11,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 170,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -249,7 +281,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -257,11 +290,13 @@
     "parse_errors": [],
     "content_hash": "6b448e7c5c76eeb1f706e2fc7a72aaedeed0c2f352a158dd3390c7bc02b1947e",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/sourcing.sh": {
     "file_info": {
@@ -274,7 +309,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -294,7 +331,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -312,7 +352,11 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null,
+        "line": 6
       },
       {
         "raw_statement": ". ./helpers.sh",
@@ -324,7 +368,11 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null,
+        "line": 7
       },
       {
         "raw_statement": "source \"${BASH_SOURCE%/*}/lib/log.sh\"",
@@ -336,12 +384,17 @@
         "is_reexport": false,
         "is_module_declaration": false,
         "type_only": false,
-        "deferred": false
+        "deferred": false,
+        "guarded": false,
+        "module_form": false,
+        "scopes": null,
+        "line": 8
       }
     ],
     "exports": [
       "main"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -351,6 +404,7 @@
         "line": 4,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 105,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -358,7 +412,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "util_init",
@@ -367,6 +422,7 @@
         "line": 11,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 221,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -374,7 +430,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "helper_run",
@@ -383,6 +440,7 @@
         "line": 12,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 235,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -390,7 +448,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "main",
@@ -399,6 +458,7 @@
         "line": 15,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 249,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -406,7 +466,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -414,11 +475,13 @@
     "parse_errors": [],
     "content_hash": "c225e165b2145597b5fc6f907d51168ec8d1886126ca893481bc43c385551f57",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/zero_functions.sh": {
     "file_info": {
@@ -431,11 +494,14 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [],
     "imports": [],
     "exports": [],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -445,6 +511,7 @@
         "line": 6,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 121,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -452,7 +519,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -460,11 +528,13 @@
     "parse_errors": [],
     "content_hash": "f783d82380d06790643f7bf9debfc1efe4949221e04a164f5c527fe866779734",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/zshisms.zsh": {
     "file_info": {
@@ -477,7 +547,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -497,7 +569,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -508,6 +583,7 @@
     "exports": [
       "setup"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -517,6 +593,7 @@
         "line": 6,
         "argument_count": null,
         "receiver_call": null,
+        "start_byte": 215,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -524,7 +601,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -532,10 +610,12 @@
     "parse_errors": [],
     "content_hash": "f02cc421a5f37bc0d8def8e44c990da3cda7fdb478b434af5c33e62951268d6a",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   }
 }

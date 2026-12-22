@@ -37,6 +37,16 @@ CURRENT_VERSION = 1
 DEFAULT_CONTRACT_PROJECT_PATTERN = r"(?:.+\.)?contracts"
 
 
+def sql_dialects(repo_paths: dict[str, Path]) -> dict[str, str | None]:
+    """Current SQL dialect settings, including changes to local repo config."""
+    from repowise.core.ingestion.special_handlers import _read_sql_dialect
+
+    return {
+        alias: _read_sql_dialect.__wrapped__(str(path.resolve()))
+        for alias, path in repo_paths.items()
+    }
+
+
 # ---------------------------------------------------------------------------
 # Data models
 # ---------------------------------------------------------------------------
@@ -90,7 +100,7 @@ class ManualContractLink:
 
     from_repo: str
     to_repo: str
-    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data"
+    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code" | "package"
     contract_id: str  # normalized contract ID
     from_role: str = "consumer"  # the from_repo's role
 
@@ -315,15 +325,20 @@ class WorkspaceConfig:
             conformance=conformance,
         )
 
-    def analysis_fingerprint(self) -> str:
+    def analysis_fingerprint(self, workspace_root: Path | None = None) -> str:
         """Hash of the settings the cross-repo analysis reads.
 
         Compared with the one the last analysis run stamped, so editing the
-        ``contracts:`` or ``conformance:`` block, or a repo's declared service
-        group (its ``group:<name>`` tag), re-runs it with no repo changed. Other
-        tags stay out, so editing a conformance tag never forces a re-analysis.
+        ``contracts:`` or ``conformance:`` block, a repo's declared service
+        group (its ``group:<name>`` tag) or a repo's ``sql_dialect`` (when
+        *workspace_root* is given) re-runs it with no repo changed. Other tags
+        stay out, so editing a conformance tag never forces a re-analysis.
         """
         payload: list[Any] = [self.contracts.to_dict(), self.conformance.to_dict()]
+        if workspace_root is not None:
+            dialects = sql_dialects({r.alias: workspace_root / r.path for r in self.repos})
+            if any(dialects.values()):  # only when set, so every other workspace keeps its stamp
+                payload.append(dialects)
         groups = {r.alias: name for r in self.repos if (name := declared_group(r.tags))}
         if groups:  # only when declared, so every other workspace keeps its stamp
             payload.append(groups)
@@ -453,26 +468,51 @@ class WorkspaceConfig:
 # ---------------------------------------------------------------------------
 
 
-def find_workspace_root(start: Path | None = None) -> Path | None:
+def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) -> Path | None:
     """Walk up from *start* (default: cwd) looking for ``.repowise-workspace.yaml``.
 
     Returns the directory containing the file, or ``None`` if not found.
     Stops at the filesystem root, or at the directory named by the
     ``REPOWISE_WORKSPACE_CEILING`` environment variable: the ceiling
     directory itself is still checked, but the walk does not ascend past it.
+
+    A git repository of its own wins over a workspace above it: when the
+    nearest enclosing git root sits below the workspace root and is not one
+    of its members, *start* belongs to that repository and this returns
+    ``None``. A member, a git repo holding members, or a directory under the
+    workspace root's own git checkout, still resolves to the workspace.
+    ``any_repo=True`` skips that rule, for commands that manage the
+    workspace itself (adding the repo you stand in, for one).
     """
     ceiling = os.environ.get(WORKSPACE_CEILING_ENV_VAR)
     ceiling_dir = Path(ceiling).resolve() if ceiling else None
     current = (start or Path.cwd()).resolve()
+    git_root: Path | None = None
     while True:
         if (current / WORKSPACE_CONFIG_FILENAME).is_file():
-            return current
+            return current if any_repo or _owns_git_root(current, git_root) else None
+        if git_root is None and (current / ".git").exists():
+            git_root = current
         if ceiling_dir is not None and current == ceiling_dir:
             return None  # ceiling: the directory itself was checked
         parent = current.parent
         if parent == current:
             return None  # reached filesystem root
         current = parent
+
+
+def _owns_git_root(ws_root: Path, git_root: Path | None) -> bool:
+    """Whether the workspace at *ws_root* covers the nearest *git_root* below it."""
+    if git_root is None or git_root == ws_root:
+        return True
+    try:
+        config = WorkspaceConfig.load(ws_root)
+    except Exception:  # any broken config: callers report it as before
+        return True
+    # The git root is a member, or a monorepo whose subfolders are members.
+    return any(
+        (ws_root / e.path).resolve().is_relative_to(git_root) for e in config.repos
+    )
 
 
 def ensure_workspace_data_dir(workspace_root: Path) -> Path:

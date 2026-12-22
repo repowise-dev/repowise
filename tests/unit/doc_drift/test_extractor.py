@@ -13,6 +13,7 @@ from repowise.core.analysis.doc_drift.extractor import (
     extract,
     is_checkable_document,
     is_guide_document,
+    is_own_prose,
     prose_lines,
 )
 from repowise.core.analysis.doc_drift.models import DriftKind
@@ -42,6 +43,45 @@ def test_fenced_code_contributes_nothing():
 def test_tilde_fences_are_fences_too():
     text = "~~~\n`src/invented.py`\n~~~\n"
     assert _targets(text, DriftKind.PATH) == []
+
+
+def test_fence_opened_after_a_list_marker_closes_at_its_closer():
+    """fzf's ADVANCED.md opens a fence as ``- ```` inside a nested list item.
+
+    Missing that opener made its closer read as an opener, so everything after
+    it counted as code and a real heading dropped out of the anchors.
+    """
+    text = (
+        "- Offsets\n"
+        "    - `+3` adds three lines\n"
+        "        - ```\n"
+        "          `src/invented.py`\n"
+        "          ```\n"
+        "\n"
+        "After: `src/b.py`\n"
+    )
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+    assert [n for n, _ in prose_lines(text)] == [1, 2, 6, 7, 8]
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [("1. ```sh", "   ```"), ("* - ~~~", "    ~~~"), ("- 2) ````", "  ````")],
+)
+def test_list_item_fences_of_every_marker_and_character(opener: str, closer: str):
+    text = f"{opener}\n   `src/invented.py`\n{closer}\nAfter: `src/b.py`\n"
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+
+
+def test_inline_triple_backticks_do_not_open_a_fence():
+    """A backtick opener's info string holds no backtick, so this is inline code."""
+    text = "```make``` first.\nThen `src/b.py`.\n"
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+
+
+def test_list_marker_line_inside_a_fence_is_content_not_a_closer():
+    text = "```\n- ```\n`src/invented.py`\n```\nAfter: `src/b.py`\n"
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
 
 
 def test_generated_span_is_skipped():
@@ -131,6 +171,12 @@ def test_placeholders_and_templates_are_not_paths(token: str):
     assert _targets(f"Create `{token}` now.", DriftKind.PATH) == []
 
 
+def test_an_ellipsis_placeholder_is_not_a_path_in_either_spelling():
+    """``docs/0N_....md`` and ``docs/0N_\u2026.md`` both elide part of a name."""
+    text = "See `docs/0N_....md`, `docs/0N_\u2026.md` and `docs/a.md` for details."
+    assert _targets(text, DriftKind.PATH) == ["docs/a.md"]
+
+
 def test_urls_are_never_paths_or_links():
     text = "See [docs](https://example.com/a.py) and `https://x.dev/b.py`."
     assert extract(text, "docs/x.md") == []
@@ -145,6 +191,51 @@ def test_link_with_fragment_yields_both_a_link_and_an_anchor():
     """One line, two assertions: the file exists, and it declares the heading."""
     refs = extract("See [it](../README.md#setup).", "docs/x.md")
     assert {r.kind for r in refs} == {DriftKind.LINK, DriftKind.ANCHOR}
+
+
+@pytest.mark.parametrize("definition", ["[p]: ../src/parser.py", '   [p]: <../src/parser.py> "Parser"'])
+def test_reference_definition_is_a_link(definition: str):
+    [ref] = extract(f"See [the parser][p].\n\n{definition}\n", "docs/a.md")
+    assert (ref.kind, ref.target) == (DriftKind.LINK, "../src/parser.py")
+    assert (ref.line, ref.column) == (3, definition.index("../src/parser.py"))
+
+
+def test_reference_definition_cannot_interrupt_a_paragraph():
+    text = "Ordinary prose\n[p]: old.md\n[q]: other.md\n\n[r]: real.md"
+    [ref] = extract(text, "docs/a.md")
+    assert (ref.target, ref.line) == ("real.md", 5)
+
+
+def test_reference_definitions_after_block_boundaries():
+    text = "# Links\n[p]: one.md\n[q]: two.md\nExample\n```\ncode\n```\n[r]: three.md"
+    refs = extract(text, "docs/a.md")
+    assert [(r.target, r.line) for r in refs] == [
+        ("one.md", 2), ("two.md", 3), ("three.md", 8)
+    ]
+
+
+def test_reference_definition_with_fragment():
+    refs = extract("[p]: guide.md#setup", "docs/a.md")
+    assert {(r.kind, r.target) for r in refs} == {
+        (DriftKind.LINK, "guide.md"),
+        (DriftKind.ANCHOR, "guide.md#setup"),
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[^1]: src/a.py",
+        "[p]: https://example.com/src/a.py",
+        "    [p]: src/a.py",
+        "Example [p]: src/a.py",
+        "[p]: <src/a.py",
+        "~~~\n[p]: src/a.py\n~~~",
+        "<!-- repowise-drift-ignore -->\n[p]: src/a.py",
+    ],
+)
+def test_ignored_reference_definitions(text: str):
+    assert not extract(text, "docs/a.md")
 
 
 def test_same_document_anchor_targets_its_own_file():
@@ -254,6 +345,11 @@ def test_non_markdown_is_not_a_document():
     """`.rst` and `.adoc` are outside this detector's reach entirely."""
     assert not is_checkable_document("docs/index.rst")
     assert not is_checkable_document("docs/index.adoc")
+
+
+def test_own_prose_ignores_the_document_format():
+    assert is_own_prose("specs/api.pdf")
+    assert not is_own_prose("vendor/specs/api.pdf")
 
 
 def test_guide_documents_are_recognised():

@@ -59,6 +59,7 @@ def _create_test_app():
         repos,
         search,
         security,
+        settings,
         symbols,
         webhooks,
         wins,
@@ -116,6 +117,7 @@ def _create_test_app():
     app.include_router(refactoring.router)
     app.include_router(providers.router)
     app.include_router(security.router)
+    app.include_router(settings.router)
 
     return app
 
@@ -137,6 +139,15 @@ async def test_engine():
 async def session_factory(test_engine):
     """Async session factory for the test engine."""
     return async_sessionmaker(test_engine, expire_on_commit=False, class_=AsyncSession)
+
+
+@pytest.fixture
+async def per_repo_session_factory(tmp_path):
+    """A second database, as workspace mode gives each repo its own wiki.db."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'wiki.db'}")
+    await init_db(engine)
+    yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    await engine.dispose()
 
 
 @pytest.fixture

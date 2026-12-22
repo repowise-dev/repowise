@@ -30,14 +30,20 @@ from repowise.core.update_lock import (
     update_workspace_lock as _try_acquire_workspace_lock,
 )
 
+from ...analysis.health import health_analyzer_changed
+from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
 from ...ingestion.change_detector import has_working_tree_changes
 from ...ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
-    git_history_stale,
 )
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
+from ...pipeline.incremental.prune import (
+    PRUNE_REFUSED_AT,
+    clear_prune_refusal,
+    record_prune_refusal,
+)
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -254,17 +260,17 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     ):
         is_stale = True
 
+    # A failed persist left a range to re-cover, even with HEAD unmoved.
+    if not is_stale and state.get("pending_repair") and stored_commit:
+        is_stale = True
+
     # A watched repo's changes are uncommitted by definition, so the
     # commit-to-commit staleness check above says "up to date" for exactly
     # the work the watcher woke up for.
     if not is_stale and include_working_tree and has_working_tree_changes(abs_path):
         is_stale = True
-
-    # Rows written under older git history rules: one full walk refreshes
-    # them, as the single-repo update does, even with HEAD unmoved.
-    if not is_stale and git_history_stale(state) and await _has_persisted_repo_index(abs_path):
-        is_stale = True
-    return is_stale, current_head
+    # A held prune re-tries every pass until a clean prune or a fresh init clears it.
+    return is_stale or PRUNE_REFUSED_AT in state, current_head
 
 
 def _defer_to_running_workspace_update(
@@ -321,14 +327,21 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             try:
                 update_started = time.monotonic()
+                repo_state = read_repo_state(path)
                 result = await update_single_repo_index(
                     path,
                     commit_depth=update_pass.commit_depth,
                     exclude_patterns=update_pass.exclude_patterns,
                     include_working_tree=update_pass.include_working_tree,
+                    # Rows an older analyzer or scanner wrote are redone whole,
+                    # as the single-repo update does, even with no file changed.
+                    rescore_health=health_analyzer_changed(repo_state),
+                    rescan_security=security_scanner_changed(repo_state),
                 )
                 if result.updated and result.phase_timings is None:
                     result.phase_timings = {"run": time.monotonic() - update_started}
+                if result.prune_refused:
+                    _save_prune_hold(path, result.failed_steps)
             finally:
                 _release_lock(path)
             result.alias = alias
@@ -400,12 +413,22 @@ def _defer_in_flight_repo(
     )
 
 
+def _save_prune_hold(path: Path, failed_steps: list[str]) -> None:
+    """Record a refused prune in ``state.json`` without moving either pointer."""
+    from ...fsutils import atomic_write_text
+
+    state = read_repo_state(path)
+    record_prune_refusal(state, failed_steps)
+    atomic_write_text(path / ".repowise" / "state.json", _json.dumps(state, indent=2))
+
+
 def _write_repo_state(
     path: Path, alias: str, new_head: str, first_time: bool, result: RepoUpdateResult
 ) -> None:
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"
     state = read_repo_state(path)
+    clear_prune_refusal(state)
 
     # Falsy, not absent: an explicit null survives a
     # membership test and strands the pointer permanently.
@@ -413,6 +436,15 @@ def _write_repo_state(
         state["last_docs_commit"] = state["last_sync_commit"]
 
     state["last_sync_commit"] = new_head
+    if result.pending_repair is None:
+        state.pop("pending_repair", None)
+        # A clean run read every file the extractor set moved; a repair-bound
+        # one keeps the old stamp so the next update re-covers them.
+        from ...ingestion.extractor_claims import stamp_extractor_claims
+
+        stamp_extractor_claims(state)
+    else:
+        state["pending_repair"] = result.pending_repair
     if result.kg_state:
         state["knowledge_graph"] = result.kg_state
     if result.working_tree_paths is not None:
@@ -421,6 +453,18 @@ def _write_repo_state(
         state["phase_timings"] = result.phase_timings
     if result.git_history_refreshed:
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
+    if result.health_rescored:
+        from ...analysis.health import HEALTH_ANALYZER_VERSION
+
+        state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+    if result.security_rescanned:
+        from ...analysis.security.patterns import SECURITY_SCANNER_VERSION
+
+        state["security_scanner_version"] = SECURITY_SCANNER_VERSION
+    if result.graph_update is not None:
+        from ...pipeline.incremental.feature import stamp_graph_update
+
+        stamp_graph_update(state, result.graph_update)
     # Stamp the config fingerprint so the drift check in
     # update_single_repo_index stays calibrated (and legacy repos
     # without one stop re-triggering the full re-index).

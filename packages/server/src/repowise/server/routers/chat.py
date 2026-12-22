@@ -18,12 +18,21 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from pydantic import ValidationError
 from starlette.responses import StreamingResponse
 
+from repowise.core.extras import MissingExtraError
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.providers.llm.base import ChatProvider
 from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
 from repowise.core.redaction import redact_secrets
-from repowise.server.auth import PER_CALL_TOOL_SCOPE, Principal, get_authorizer
+from repowise.server.auth import (
+    PER_CALL_TOOL_SCOPE,
+    Action,
+    Principal,
+    acting_as,
+    authorize_repo,
+    checks_repo_access,
+    read_route,
+)
 from repowise.server.chat_artifacts import find_artifact, set_artifact_pinned
 from repowise.server.chat_datasets import cached_rows
 from repowise.server.chat_errors import (
@@ -54,11 +63,13 @@ from repowise.server.chat_suggestions import (
 )
 from repowise.server.deps import (
     get_db_session,
+    repo_identifiers,
     request_principal,
     resolve_request_session_factory,
     resolve_session_factory,
     verify_api_key,
 )
+from repowise.server.mcp_server import load_full_surface
 from repowise.server.provider_config import (
     NoProviderConfiguredError,
     UnknownProviderError,
@@ -162,6 +173,9 @@ def _chat_provider(
             # Names only the URL, already stripped of any credentials.
             raise HTTPException(400, str(exc)) from exc
         raise HTTPException(400, INVALID_PROVIDER_MESSAGE) from exc
+    except MissingExtraError as exc:
+        # Names a package and the install command, nothing from the config.
+        raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         logger.warning(
             "chat_provider_start_failed: %s: %s", type(exc).__name__, redact_secrets(str(exc))
@@ -221,7 +235,8 @@ async def _session_sse(open_session: Any, run: Any) -> AsyncIterator[str]:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/api/repos/{repo_id}/chat/messages")
+@router.post("/api/repos/{repo_id}/chat/messages", dependencies=[Depends(load_full_surface)])
+@read_route
 async def chat_messages(repo_id: str, body: ChatRequest, request: Request):
     """Stream an agentic chat response via SSE."""
     # In workspace mode each repo has its own ``wiki.db``, so every session
@@ -266,6 +281,7 @@ async def chat_messages(repo_id: str, body: ChatRequest, request: Request):
     # `toolHint` is absent, never null: the TypeScript contract declares it
     # optional, and a serialized null would be a value the clients do not type.
     response_model_exclude_none=True,
+    dependencies=[Depends(load_full_surface)],
 )
 async def chat_suggestions(
     repo_id: str,
@@ -294,7 +310,11 @@ async def chat_suggestions(
 
     alias = _workspace_alias(request, repo_path, repo_name)
     if not context.target:
-        return {"suggestions": await _collection_suggestions(kind, alias)}
+        principal = request_principal(request)
+        restricted = principal is not None and checks_repo_access(principal)
+        with acting_as(principal):
+            repo = alias or (repo_id if restricted else None)
+            return {"suggestions": await _collection_suggestions(kind, repo)}
 
     principal = request_principal(request)
     scope = SessionScope(
@@ -359,11 +379,13 @@ def _requested_policy(requested: ChatSessionPolicyRequest | None) -> SessionPoli
     return SessionPolicy(**{**asdict(base), **values})
 
 
-def _require_repo_access(principal: Principal | None, repo_id: str, repo_name: str) -> None:
-    if principal is not None and not get_authorizer().can_access_repo(
-        principal, (repo_id, repo_name)
-    ):
-        raise HTTPException(403, "Repository is outside this credential's scope")
+async def _may_read(principal: Principal | None, factory: Any, repo_id: str) -> bool:
+    if principal is None:
+        return True
+    async with get_session(factory) as session:
+        repo = await crud.get_repository(session, repo_id)
+        known_as = await repo_identifiers(session, repo) if repo is not None else (repo_id,)
+    return authorize_repo(principal, known_as, Action.READ)
 
 
 def _index_factories(request: Request) -> list[Any]:
@@ -402,14 +424,25 @@ def _session_response(
     )
 
 
+async def _reads_workspace(principal: Principal) -> bool:
+    # Here, not at the top: it loads the MCP SDK, which the web app starts without.
+    from repowise.server.mcp_server._http_auth import may_read_workspace
+
+    return principal.repo_scope is None or await may_read_workspace(principal)
+
+
 async def _session_scope(
     request: Request, repo_id: str, kind: str, alias: str | None = None
 ) -> SessionScope:
     factory = resolve_session_factory(request.app.state, repo_id)
     repo_name, repo_path = await _get_repo_info(factory, repo_id)
-    _require_repo_access(request_principal(request), repo_id, repo_name)
+    principal = request_principal(request)
+    if not await _may_read(principal, factory, repo_id):
+        raise HTTPException(403, "Repository is outside this credential's scope")
     if kind == "workspace" and getattr(request.app.state, "workspace_config", None) is None:
         raise HTTPException(422, "A workspace session needs a server started on a workspace")
+    if kind == "workspace" and principal is not None and not await _reads_workspace(principal):
+        raise HTTPException(403, "A workspace session reads every repository")
     if kind == "repo" and alias is None:
         alias = _workspace_alias(request, repo_path, repo_name)
     return SessionScope(
@@ -423,6 +456,7 @@ async def _session_scope(
 
 
 @router.post("/api/chat/sessions", response_model=ChatSessionResponse)
+@read_route
 async def open_chat_session(body: ChatSessionOpenRequest, request: Request):
     """Open a session, or resume the one ``(namespace, external_ref)`` names.
 
@@ -455,9 +489,7 @@ async def find_chat_sessions(request: Request, external_ref: str, namespace: str
             repo = await crud.get_repository(session, conv.repository_id)
         if repo is None:
             continue
-        if principal is not None and not get_authorizer().can_access_repo(
-            principal, (repo.id, repo.name)
-        ):
+        if not await _may_read(principal, factory, repo.id):
             return []
         return [_session_response(conv)]
     return []
@@ -478,7 +510,9 @@ async def _find_session(request: Request, session_id: str) -> StoredConversation
         200: {"content": {"text/event-stream": {}}},
         409: {"description": "The idempotency key was already sent with another message"},
     },
+    dependencies=[Depends(load_full_surface)],
 )
+@read_route
 async def send_chat_session_message(
     session_id: str, body: ChatSessionMessageRequest, request: Request
 ):

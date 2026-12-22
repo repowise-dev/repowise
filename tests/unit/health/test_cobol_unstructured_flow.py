@@ -1,5 +1,6 @@
 """``cobol_unstructured_flow``: ALTER, GO TO ... DEPENDING ON and GO TO out of a
-PERFORM range fire; GO TO to the range's own exit stays silent; advisory."""
+PERFORM range fire; GO TO inside the range, or from a paragraph nothing
+performs, stays silent; advisory."""
 
 from __future__ import annotations
 
@@ -10,11 +11,8 @@ from repowise.core.analysis.health.biomarkers.registry import detect_all
 from repowise.core.analysis.health.complexity import walk_file
 from repowise.core.analysis.health.scoring import biomarker_dimension, dimensions_for, score_file
 
-grammar_pack = pytest.importorskip("tree_sitter_language_pack")
-try:
-    grammar_pack.get_language("cobol")
-except (grammar_pack.Error, OSError) as exc:  # pragma: no cover - first-use download
-    pytest.skip(f"COBOL grammar unavailable: {exc}", allow_module_level=True)
+# A fixture, not a module-level skip: every xdist worker collects the same tests.
+pytestmark = pytest.mark.usefixtures("cobol_grammar")
 
 _KIND = "cobol_unstructured_flow"
 
@@ -98,14 +96,59 @@ def test_go_to_an_enclosing_exit_from_a_later_range_fires() -> None:
     ) == [("B", "GO TO A-EXIT")]
 
 
-def test_loop_back_to_own_header_fires() -> None:
+def test_loop_back_to_own_header_is_silent() -> None:
     assert _hits(
         _program(
+            "           PERFORM A-GAIN.",
+            "           GOBACK.",
             "       A-GAIN.",
             "           ADD 1 TO WS-A",
             "           IF WS-A < 5 GO TO A-GAIN END-IF.",
         )
-    ) == [("A-GAIN", "GO TO A-GAIN")]
+    ) == []
+
+
+def test_go_to_from_an_unperformed_paragraph_is_silent() -> None:
+    # Nothing performs MAIN-PARA, so it has no range to leave.
+    assert _hits(
+        _program(
+            "       MAIN-PARA.",
+            "           IF WS-A = 1",
+            "              GO TO SEND-SCREEN",
+            "           END-IF.",
+            "       SEND-SCREEN.",
+            "           GOBACK.",
+        )
+    ) == []
+
+
+def test_a_thru_end_out_of_sight_keeps_the_start_performed() -> None:
+    # MISSING-EXIT is not in this file, so A's range is A alone.
+    assert _hits(
+        _program(
+            "           PERFORM A THRU MISSING-EXIT.",
+            "           GOBACK.",
+            "       A.",
+            "           GO TO ELSEWHERE.",
+            "       ELSEWHERE.",
+            "           GOBACK.",
+        )
+    ) == [("A", "GO TO ELSEWHERE")]
+
+
+def test_go_to_back_out_of_the_range_fires() -> None:
+    assert _hits(
+        _program(
+            "           PERFORM B THRU B-EXIT.",
+            "           GOBACK.",
+            "       A.",
+            "           MOVE 1 TO WS-A.",
+            "       B.",
+            "           GO TO A.",
+            "       B-EXIT.",
+            "           EXIT.",
+        )
+    ) == [("B", "GO TO A")]
 
 
 def test_alter_and_depending_on_fire() -> None:
@@ -239,23 +282,29 @@ def test_depending_on_reason_makes_no_claim_about_targets() -> None:
     )
 
 
-@pytest.mark.parametrize("target", ["CHECKEXIT", "NOEXIT"])
-def test_exit_needs_a_hyphen_suffix(target: str) -> None:
+@pytest.mark.parametrize("target", ["CHECKEXIT", "NOEXIT", "B", "A"])
+def test_go_to_any_header_inside_the_range_is_silent(target: str) -> None:
     assert _hits(
         _program(
-            "           PERFORM A THRU " + target + ".",
+            "           PERFORM A THRU NOEXIT.",
             "           GOBACK.",
             "       A.",
+            "           MOVE 1 TO WS-A.",
+            "       B.",
             "           GO TO " + target + ".",
-            "       " + target + ".",
+            "       CHECKEXIT.",
+            "           MOVE 0 TO WS-A.",
+            "       NOEXIT.",
             "           EXIT.",
         )
-    ) == [("A", "GO TO " + target)]
+    ) == []
 
 
 def test_one_finding_per_procedure_and_advisory() -> None:
     results = _findings(
         _program(
+            "           PERFORM A.",
+            "           GOBACK.",
             "       A.",
             "           IF WS-A = 1 GO TO Z END-IF",
             "           GO TO Z.",
@@ -267,7 +316,7 @@ def test_one_finding_per_procedure_and_advisory() -> None:
     (finding,) = results
     assert finding.function_name == "A"
     assert finding.details["count"] == 2
-    assert finding.details["first_line"] == 8
+    assert finding.details["first_line"] == 10
     assert finding.reason.startswith("GO TO Z leaves A outside its PERFORM range")
     assert dimensions_for(_KIND) == {"advisory"}
     assert biomarker_dimension(_KIND) == "advisory"

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from repowise.core.analysis.dead_code.serving import not_judged_text
+
 
 def _overview_summary(result: dict[str, Any]) -> str:
     title = result.get("title", "")
@@ -46,14 +48,22 @@ def _change_risk_summary(result: dict[str, Any]) -> str:
 
 def _why_path_summary(result: dict[str, Any]) -> str:
     decisions = result.get("decisions", [])
-    alignment = result.get("alignment", {})
-    score = alignment.get("score", "unknown")
-    origin = result.get("origin_story", {})
-    author = origin.get("primary_author", "unknown") if origin.get("available") else "unknown"
     # ``decisions`` is capped by the path-mode projection; report what
     # governs the file, not how many survived the cap.
     total = result.get("decisions_total", len(decisions))
-    return f"{total} decision(s), alignment: {score}, author: {author}"
+    return ", ".join([f"{total} decision(s)", *_why_history_parts(result)])
+
+
+def _why_history_parts(result: dict[str, Any]) -> list[str]:
+    """Alignment and author, which come only with the history; absent, not unknown."""
+    parts = []
+    score = (result.get("alignment") or {}).get("score")
+    if score is not None:
+        parts.append(f"alignment: {score}")
+    origin = result.get("origin_story") or {}
+    if origin.get("available") and origin.get("primary_author"):
+        parts.append(f"author: {origin['primary_author']}")
+    return parts
 
 
 def _why_summary(result: dict[str, Any]) -> str:
@@ -78,7 +88,10 @@ def _dead_code_summary(result: dict[str, Any]) -> str:
     high_count = tiers.get("high", {}).get("count", 0)
     total = summary.get("total_findings", 0)
     lines = summary.get("deletable_lines", 0)
-    return f"{total} findings ({high_count} high-confidence), {lines} deletable lines"
+    line = f"{total} findings ({high_count} high-confidence), {lines} deletable lines"
+    if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
+        line += f"; not judged for {not_judged}"
+    return line
 
 
 _SUMMARIZERS: dict[str, Callable[[dict[str, Any]], str]] = {

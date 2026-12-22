@@ -16,26 +16,29 @@ KEY`` / ``ON SIZE ERROR`` / ``ON EXCEPTION`` / ``ON OVERFLOW`` handler are +1
 CCN and a flat +1 cognitive; ``AND`` / ``OR`` are +1 each; ``EVALUATE`` and
 ``SEARCH`` open a level and ``WHEN`` / ``WHEN OTHER`` open another, like a
 switch and its cases. ``GO TO`` and ``ALTER`` are breaks in flow: a flat +1
-cognitive. A handler's statements stay at its statement's depth (the ceiling
-of not scoping them to their ``END-READ``). NLOC counts the non-blank lines of
+cognitive; a plain ``GO TO`` adds no CCN, while ``GO TO ... DEPENDING ON`` adds
+one per target. A handler's body opens a level, as a ``WHEN`` arm does: its
+``NOT ...`` side replaces it, and its own verb's ``END-READ`` (``END-WRITE``,
+``END-COMPUTE``, ``END-CALL``, ...), the next ``WHEN`` of an enclosing arm or
+the sentence period closes it; a ``SEARCH``'s ``AT END`` stays an arm of the
+``SEARCH``. NLOC counts the non-blank lines of
 the code view (comments and sequence areas blank) from the first statement to
 the last, so a masked ``EXEC`` block counts every line it spans.
 
 The same pass records each jump that leaves structured flow as a
 ``cobol_unstructured_flow`` hit on ``FileComplexity.perf_hits``: every
 ``ALTER``, every ``GO TO ... DEPENDING ON``, a ``GO TO`` with no target (the
-one an ``ALTER`` rewrites), and any other ``GO TO`` unless it jumps forward to
-an exit of its own range. An exit is a header named ``EXIT`` or ``...-EXIT``.
-A range is a ``PERFORM X THRU Y`` in the same procedure division (or a
-performed section, which ends at its last paragraph); a procedure from ``X``
-through ``Y`` stays silent on a ``GO TO`` to a later exit up to ``Y``, and a
-procedure in no range seen in the file stays silent on a ``GO TO`` to any
-later exit. A name qualified ``OF``/``IN`` a section resolves in that section;
-an unqualified name used in several sections resolves to the one in the
-referring procedure's section, else the first after it, else the first.
-Ceiling: the second case trusts the name, since its performer (the program
-that copies a copybook, or nothing at all) is out of sight; nested ranges are
-not told apart, so a jump to an enclosing range's exit stays silent.
+one an ``ALTER`` rewrites), and any other ``GO TO`` from a performed procedure
+to a header outside its range. A range is a ``PERFORM X THRU Y`` (or
+``PERFORM X``) in the same procedure division; a performed section ends at its
+last paragraph. A procedure in no range seen in the file has no range to
+leave, so its plain ``GO TO`` stays silent, as does a jump forward or back to
+any header from ``X`` through ``Y``. A name qualified ``OF``/``IN`` a section
+resolves in that section; an unqualified name used in several sections
+resolves to the one in the referring procedure's section, else the first after
+it, else the first. Ceiling: a procedure performed only from another program
+(a copybook's) is out of sight and stays silent; overlapping ranges are not
+told apart, so a jump anywhere in their union stays silent.
 """
 
 from __future__ import annotations
@@ -60,14 +63,48 @@ _HEADERS = frozenset({"paragraph_header", "section_header"})
 # Children of the procedure division that are not statements of a body.
 _NOT_STATEMENTS = frozenset({"procedure_using_chaining", "comment"})
 # Scope opener -> the terminator that closes it.
+#: A handler's scope on the stack is this prefix plus the verb that opened it.
+_HANDLER = "handler:"
+_STATEMENT = "_statement"
 _CLOSERS = {
     "END_IF": "if_header",
     "END_EVALUATE": "evaluate_header",
     "END_SEARCH": "search_statement",
     "END_PERFORM": "perform_statement_loop",
+    # The verbs that take an AT END / INVALID KEY / ON SIZE ERROR / ON EXCEPTION /
+    # ON OVERFLOW handler; their terminator closes the handler that verb opened,
+    # and no other (an END-ADD inside an AT END leaves the AT END open).
+    **{
+        f"END_{verb}": _HANDLER + verb
+        for verb in (
+            "READ",
+            "WRITE",
+            "REWRITE",
+            "DELETE",
+            "START",
+            "RETURN",
+            "COMPUTE",
+            "ADD",
+            "SUBTRACT",
+            "MULTIPLY",
+            "DIVIDE",
+            "CALL",
+            "STRING",
+            "UNSTRING",
+            "ACCEPT",
+            "DISPLAY",
+            "RECEIVE",
+        )
+    },
 }
 _ARMS = frozenset({"when", "when_other"})
+#: The scopes a WHEN is an arm of.
+_ARM_OWNERS = frozenset({"when", "evaluate_header", "search_statement"})
+#: The scope an ELSE or ELSE IF belongs to.
+_IF_OWNERS = frozenset({"if_header"})
 _HANDLERS = frozenset({"at_end", "invalid_key", "on_size_error", "on_exception", "on_overflow"})
+# ``NOT AT END`` and the rest: the other side of a handler, which they replace.
+_NOT_HANDLERS = frozenset({f"not_{kind}" for kind in _HANDLERS})
 _JUMPS = frozenset({"goto_statement", "alter_statement"})
 _BOOLEANS = frozenset({"AND", "OR"})
 _WHEN = re.compile(rb"\bWHEN\b", re.IGNORECASE)
@@ -130,12 +167,16 @@ class _Ranges:
             self.where.setdefault(name, []).append(i)
         # Header index -> the furthest end of a range it sits in.
         self.bound: dict[int, int] = {}
+        # Header index -> the first and last header of the ranges it sits in.
+        self.span: dict[int, tuple[int, int]] = {}
         for perform in _performs(division):
             span = self._span(perform)
             if span is not None:
                 start, end = span
                 for i in range(start, end + 1):
                     self.bound[i] = max(self.bound.get(i, end), end)
+                    low, high = self.span.get(i, span)
+                    self.span[i] = (min(low, start), max(high, end))
 
     def _collect_headers(self, division: Node) -> None:
         section = ""
@@ -155,10 +196,11 @@ class _Ranges:
         if not labels:
             return None
         start = self.find(*labels[0], at=bisect_right(self.starts, perform.start_byte) - 1)
-        end = None if start is None else self.find(*labels[-1], at=start)
-        if start is None or end is None or end < start:
+        if start is None:
             return None
-        return start, self._last(end)
+        end = self.find(*labels[-1], at=start)
+        # A THRU end out of sight still leaves X performed: X alone is its range.
+        return start, self._last(start if end is None or end < start else end)
 
     def at(self, header: Node) -> int:
         """The header's index; -1 for a program's leading statements."""
@@ -186,9 +228,21 @@ class _Ranges:
             j += 1
         return j - 1
 
+    def leaves_range(self, header: Node, target: tuple[str, str]) -> bool:
+        """Whether ``GO TO target`` from a performed *header* lands outside its range."""
+        at = self.at(header)
+        span = self.span.get(at)
+        if span is None:
+            return False
+        to = self.find(*target, at=at)
+        return to is None or not span[0] <= to <= span[1]
+
     def exits_to(self, header: Node, target: tuple[str, str]) -> bool:
         """Whether ``GO TO target`` from *header* jumps forward to an exit of its range."""
-        at = self.at(header)
+        return self.exits_at(self.at(header), target)
+
+    def exits_at(self, at: int, target: tuple[str, str]) -> bool:
+        """:meth:`exits_to` from the header at index *at*."""
         to = self.find(*target, at=at)
         return (
             to is not None
@@ -209,7 +263,7 @@ def _jumps(name: str, header: Node, body: list[Node], ranges: _Ranges) -> list[P
             if (
                 len(labels) == 1
                 and "DEPENDING" not in text.upper()
-                and ranges.exits_to(header, labels[0])
+                and not ranges.leaves_range(header, labels[0])
             ):
                 continue
         hits.append(
@@ -299,8 +353,12 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
         stack.append(kind)
         max_nesting = max(max_nesting, len(stack))
 
+    # The verb of the latest statement: the one a handler after it belongs to.
+    verb = ""
     for node in body:
         kind = node.type
+        if kind.endswith(_STATEMENT):
+            verb = kind[: -len(_STATEMENT)].upper()
         if kind == "period":
             stack.clear()
             close_dispatch()
@@ -311,6 +369,9 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
                 if not stack:
                     close_dispatch()
         elif kind in _ARMS:
+            # A handler left open in the previous arm (``WHEN 1 READ F AT END
+            # ...`` with no END-READ) ends with that arm.
+            _close_open_handlers(stack, _ARM_OWNERS)
             if stack and stack[-1] == "when":
                 stack.pop()
             # Stacked ``WHEN a WHEN b`` parse as one arm; each selection is a point.
@@ -334,11 +395,35 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
             charge(1)
             cognitive += 1 + len(stack)
             max_nesting = max(max_nesting, len(stack) + 1)
-        elif kind in _HANDLERS or kind == "else_if_header":
+        elif kind in _HANDLERS or kind in _NOT_HANDLERS:
+            if kind in _HANDLERS:
+                charge(1)
+                cognitive += 1
+            # ``SEARCH ... AT END`` is an arm of the SEARCH, like its WHENs.
+            if not (stack and stack[-1] == "search_statement"):
+                # The body opens a level; a NOT side replaces its handler, as
+                # the next WHEN replaces an arm.
+                scope = _HANDLER + verb
+                if kind in _NOT_HANDLERS and stack and stack[-1].startswith(_HANDLER):
+                    scope = stack.pop()
+                stack.append(scope)
+                max_nesting = max(max_nesting, len(stack))
+        elif kind == "else_header":
+            # A handler left open in the THEN branch ends with that branch.
+            _close_open_handlers(stack, _IF_OWNERS)
+        elif kind == "else_if_header":
+            _close_open_handlers(stack, _IF_OWNERS)
             charge(1)
             cognitive += 1
+
         elif kind in _JUMPS:
             cognitive += 1
+            if kind == "goto_statement":
+                targets = [c for c in node.children if c.type == "label"]
+                # DEPENDING ON picks a target or falls through: one point per target.
+                if b"DEPENDING" in (node.text or b"").upper():
+                    charge(len(targets))
+
         operators = _boolean_operators(node)
         charge(operators)
         cognitive += operators
@@ -357,6 +442,20 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
         dispatch_share=dispatch_share(best.points, ccn),
         dispatch_arm=best.heaviest,
     )
+
+
+def _close_open_handlers(stack: list[str], owners: frozenset[str]) -> None:
+    """Pop the handler scopes sitting above the innermost scope of *owners*.
+
+    A handler with no ``END-<verb>`` (``READ F AT END ...`` or ``CALL 'X' ON
+    EXCEPTION ...``) ends with the branch or arm that holds it, so the next
+    ``WHEN`` or ``ELSE`` closes it. Handlers above any other scope stay open.
+    """
+    top = len(stack)
+    while top and stack[top - 1].startswith(_HANDLER):
+        top -= 1
+    if top < len(stack) and top and stack[top - 1] in owners:
+        del stack[top:]
 
 
 @dataclass

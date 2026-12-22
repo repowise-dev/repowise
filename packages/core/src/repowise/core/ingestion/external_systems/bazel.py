@@ -74,6 +74,20 @@ _RULE_CALL_RE = re.compile(
 )
 
 _STRING_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
+# A string literal (triple-quoted first), or a ``#`` comment outside one.
+_STRING_OR_COMMENT_RE = re.compile(
+    r'"""(?:\\[\s\S]|[^\\])*?"""'
+    r"|'''(?:\\[\s\S]|[^\\])*?'''"
+    r'|"(?:\\[\s\S]|[^"\\\n])*"'
+    r"|'(?:\\[\s\S]|[^'\\\n])*'"
+    r"|#[^\n]*"
+)
+
+
+def _strip_comments(text: str) -> str:
+    """*text* with its ``#`` comments blanked, so a quote or bracket in one
+    (``# Don't ...``) cannot open a string or a list for the scanners below."""
+    return _STRING_OR_COMMENT_RE.sub(lambda m: "" if m.group(0)[0] == "#" else m.group(0), text)
 
 
 def _slice_call_body(text: str, open_paren_pos: int) -> str:
@@ -188,6 +202,7 @@ def parse_bazel_build(
         text = build_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         text = ""
+    text = _strip_comments(text)
 
     if repo_root is not None:
         try:
@@ -277,8 +292,8 @@ def discover_bazel_packages(repo_root: Path, *, max_files: int = 5000) -> list[B
     """Walk the repo for every ``BUILD`` / ``BUILD.bazel`` file."""
     repo_root = repo_root.resolve()
     out: list[BazelFile] = []
-    skip_dirs = {".git", "node_modules", "bazel-bin", "bazel-out", "bazel-testlogs",
-                 "bazel-" + repo_root.name, ".venv", "venv", "build"}
+    # Bazel output dirs on top of the never-source set iter_glob prunes.
+    skip_dirs = {"bazel-bin", "bazel-out", "bazel-testlogs", "bazel-" + repo_root.name, "build"}
     from repowise.core.fs_walk import iter_glob
 
     for candidate in ("BUILD", "BUILD.bazel"):

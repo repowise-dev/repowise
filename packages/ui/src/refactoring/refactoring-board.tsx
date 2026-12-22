@@ -363,7 +363,7 @@ export function RefactoringBoard({
             </div>
           ) : (
             <h3 className="text-sm font-semibold tabular-nums text-[var(--color-text-primary)]">
-              {resultTotal.toLocaleString()} {STATUS_LABEL[serverState.status].toLowerCase()}{" "}
+              {formatNumber(resultTotal)} {STATUS_LABEL[serverState.status].toLowerCase()}{" "}
               opportunit{resultTotal === 1 ? "y" : "ies"}
               {filtersActive ? (
                 <span className="font-normal text-[var(--color-text-tertiary)]"> matching</span>
@@ -386,7 +386,7 @@ export function RefactoringBoard({
             tone="filtered"
             title={
               worthOnly && hiddenTotal > 0
-                ? `None of these is worth doing first. ${formatNumber(hiddenTotal)} more are in the full inventory.`
+                ? `None of these is worth doing first. ${formatNumber(hiddenTotal)} more ${hiddenTotal === 1 ? "is" : "are"} in the full inventory.`
                 : serverState.status === "open"
                   ? "No opportunities match these filters"
                   : `Nothing has been marked ${STATUS_LABEL[serverState.status].toLowerCase()} yet`

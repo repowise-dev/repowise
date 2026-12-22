@@ -19,6 +19,8 @@ The same three things have to hold as for the other adapters:
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -52,10 +54,6 @@ SYMBOL_HIT = {
     "start_line": 44,
     "end_line": 72,
     "signature": "def resolve_console_width(stream) -> int | None",
-    "qualified_name": "repowise.cli.output.resolve_console_width",
-    "language": "python",
-    "score": 18.0,
-    "next": "get_symbol",
 }
 
 FILE_HIT = {
@@ -64,7 +62,6 @@ FILE_HIT = {
     "title": "File: packages/cli/src/repowise/cli/helpers.py",
     "path": "packages/cli/src/repowise/cli/helpers.py",
     "score": 140.0,
-    "next": "get_context",
 }
 
 META = {
@@ -223,7 +220,7 @@ def _spy_run(payload, calls: list):
     otherwise invisible until the command runs against a real repo.
     """
 
-    def _run(repo_path, factory, tool_name):
+    def _run(repo_path, factory, tool_name, **_kwargs):
         coro = factory()
         calls.append((repo_path, coro.cr_code.co_qualname, tool_name))
         coro.close()
@@ -236,6 +233,22 @@ def _spy_run(payload, calls: list):
 def repo(tmp_path):
     (tmp_path / ".repowise").mkdir()
     return tmp_path
+
+
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".repowise" / ".gitkeep").write_text("", encoding="utf-8")
+    subprocess.run(["git", "add", ".repowise"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+            "commit", "-m", "chore: seed",
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def _invoke(monkeypatch, command, args, repo, payload, calls=None, expect_exit=0):
@@ -328,6 +341,12 @@ def test_a_symbol_hit_keeps_the_id_that_makes_it_followable():
     assert out["mode"] == "symbol"
 
 
+def test_a_symbol_hit_carries_no_score():
+    """The tool serves symbol rows ranked by order, without a score."""
+    row = project(SYMBOL_PAYLOAD, "resolve_console_width", multi=False)["results"][0]
+    assert set(row) == {"type", "name", "kind", "path", "line", "symbol_id"}
+
+
 def test_hybrid_rows_say_which_shape_they_are():
     """The old payload needed no ``type``: every row in a response was a page.
     A hybrid interleave mixes shapes, so without it a consumer cannot tell
@@ -391,7 +410,7 @@ def test_search_reaches_the_tool_with_the_mapped_mode(monkeypatch, repo, request
     """
     seen: dict = {}
 
-    def _run(repo_path, factory, tool_name):
+    def _run(repo_path, factory, tool_name, **_kwargs):
         coro = factory()
         seen.update(coro.cr_frame.f_locals)
         coro.close()
@@ -404,6 +423,114 @@ def test_search_reaches_the_tool_with_the_mapped_mode(monkeypatch, repo, request
     assert result.exit_code == 0, result.output
     assert seen["mode"] == sent
     assert seen["query"] == "width"
+
+
+def test_search_defaults_to_auto_mode(monkeypatch, repo):
+    """With no --mode, the CLI defaults to the tool's auto mode."""
+    seen: dict = {}
+
+    def _run(repo_path, factory, tool_name, **_kwargs):
+        coro = factory()
+        seen.update(coro.cr_frame.f_locals)
+        coro.close()
+        return CONCEPT_PAYLOAD
+
+    monkeypatch.setattr(_ta, "run", _run)
+    result = CliRunner(mix_stderr=False).invoke(
+        search_command, ["width", str(repo), "--no-workspace"]
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["mode"] == "auto"
+    assert seen["query"] == "width"
+
+
+def test_search_projection_keeps_lines_and_completeness():
+    payload = {
+        "results": [SYMBOL_HIT],
+        "mode": "symbol",
+        "lines": [{"path": "a.py", "line": 10, "kind": "definition", "text": "def foo():"}],
+        "complete": True,
+        "lines_omitted": 0,
+        "_meta": META,
+    }
+    out = project(payload, "foo", multi=False)
+    assert out["lines"] == payload["lines"]
+    assert out["complete"] is True
+    assert out["lines_omitted"] == 0
+
+
+def test_the_table_path_renders_lines(monkeypatch, repo):
+    payload = {
+        "results": [SYMBOL_HIT],
+        "mode": "symbol",
+        "lines": [{"path": "a.py", "line": 42, "kind": "definition", "text": "def test_func():"}],
+        "lines_omitted": 3,
+        "_meta": META,
+    }
+    result = _search(monkeypatch, ["test_func"], repo, payload)
+    assert "Lines" in result.output
+    assert "a.py:42" in result.output
+    assert "def test_func():" in result.output
+    assert "... 3 more lines omitted" in result.output
+
+
+def test_search_identifier_resolves_to_symbol_with_lines_and_prose_to_concept(monkeypatch, repo):
+    from repowise.server.mcp_server._query_shape import _resolve_mode
+
+    assert _resolve_mode("persist_result", "auto") == "symbol"
+    assert _resolve_mode("how does cost calibration work", "auto") == "concept"
+
+    def _mock_search_codebase(query, limit=10, mode="auto"):
+        resolved = _resolve_mode(query, mode)
+        if resolved == "symbol":
+            return {
+                "results": [SYMBOL_HIT],
+                "mode": "symbol",
+                "lines": [
+                    {
+                        "path": "packages/cli/src/repowise/cli/commands/init_cmd/persistence.py",
+                        "line": 134,
+                        "kind": "definition",
+                        "text": "async def persist_result(",
+                    }
+                ],
+                "complete": True,
+                "_meta": META,
+            }
+        return {
+            "results": [PAGE_HIT],
+            "mode": "concept",
+            "_meta": META,
+        }
+
+    def _run(repo_path, factory, tool_name, **_kwargs):
+        coro = factory()
+        q = coro.cr_frame.f_locals["query"]
+        m = coro.cr_frame.f_locals["mode"]
+        coro.close()
+        return _mock_search_codebase(q, mode=m)
+
+    monkeypatch.setattr(_ta, "run", _run)
+
+    # Identifier query with no --mode routes to symbol and carries lines
+    res_ident = CliRunner(mix_stderr=False).invoke(
+        search_command, ["persist_result", str(repo), "--no-workspace", "--format", "json"]
+    )
+    assert res_ident.exit_code == 0
+    data_ident = json.loads(res_ident.output)
+    assert data_ident["mode"] == "symbol"
+    assert "lines" in data_ident
+    assert data_ident["lines"][0]["line"] == 134
+
+    # Prose query with no --mode routes to concept
+    res_prose = CliRunner(mix_stderr=False).invoke(
+        search_command,
+        ["how does cost calibration work", str(repo), "--no-workspace", "--format", "json"],
+    )
+    assert res_prose.exit_code == 0
+    data_prose = json.loads(res_prose.output)
+    assert data_prose["mode"] == "concept"
+    assert data_prose["results"][0]["page_type"] == "file_page"
 
 
 @pytest.mark.parametrize("mode", ["fulltext", "semantic", "symbol", "auto", "concept",
@@ -450,13 +577,13 @@ def test_a_bracketed_snippet_is_not_eaten_by_rich(monkeypatch, repo):
 def test_symbol_mode_renders_the_symbol_table_not_the_page_table(monkeypatch, repo):
     result = _search(monkeypatch, ["resolve_console_width", "--mode", "symbol"], repo,
                      SYMBOL_PAYLOAD)
-    assert "Qualified Name" in result.output
-    assert "repowise.cli.output.resolve_console_width" in result.output
+    assert "Symbol ID" in result.output
+    assert "Snippet" not in result.output
 
 
 def test_hybrid_renders_both_shapes(monkeypatch, repo):
     result = _search(monkeypatch, ["where is it", "--mode", "hybrid"], repo, HYBRID_PAYLOAD)
-    assert "Qualified Name" in result.output, "the symbol group is missing"
+    assert "Symbol ID" in result.output, "the symbol group is missing"
     assert "Snippet" in result.output, "the page group is missing"
 
 
@@ -587,10 +714,16 @@ def test_every_repo_failing_is_an_error_not_an_empty_result(monkeypatch, tmp_pat
     and the second one is a failure the exit code has to carry."""
     import click
 
-    per_repo = {"api": {"error": "no index yet"}, "web": {"error": "no index yet"}}
+    from repowise.cli.tool_bridge import ToolReply
+
+    failed = ToolReply({"error": "no index yet"})
+    failed.error_reason = "no_index"
+    per_repo = {"api": failed, "web": {"error": "no index yet"}}
     with pytest.raises(click.exceptions.Exit) as excinfo:
         _fan(monkeypatch, tmp_path, per_repo, fmt="json")
     assert excinfo.value.exit_code == 1
+    # The reason the first failed repo's tool gave, as a one-repo search records.
+    assert excinfo.value.reason == "no_index"
 
 
 def test_a_hint_survives_only_when_every_repo_agrees(monkeypatch, tmp_path, capsys):
@@ -672,6 +805,117 @@ def test_full_in_the_fan_out_exits_one_when_no_repo_answered(monkeypatch, tmp_pa
     assert "error" in json.loads(capsys.readouterr().out)
 
 
+def test_the_fan_out_fuses_lines_and_tags_repo(monkeypatch, tmp_path, capsys):
+    per_repo = {
+        "api": {
+            "results": [_hit("api/a.py", 1.0)],
+            "lines": [{"path": "api/a.py", "line": 10, "kind": "definition", "text": "def persist_result():"}],
+            "complete": True,
+            "lines_omitted": 0,
+        },
+        "web": {
+            "results": [_hit("web/b.py", 1.0)],
+            "lines": [{"path": "web/b.py", "line": 20, "kind": "call", "text": "persist_result()"}],
+            "complete": True,
+            "lines_omitted": 0,
+        },
+    }
+    _fan(monkeypatch, tmp_path, per_repo, fmt="json")
+    out = json.loads(capsys.readouterr().out)
+    assert "lines" in out
+    assert len(out["lines"]) == 2
+    assert out["lines"][0]["repo"] == "api"
+    assert out["lines"][1]["repo"] == "web"
+    assert out["complete"] is True
+    assert "lines_omitted" not in out
+
+
+def test_the_fan_out_renders_lines_in_table_format(monkeypatch, tmp_path, capsys):
+    per_repo = {
+        "api": {
+            "results": [_hit("api/a.py", 1.0)],
+            "lines": [{"path": "api/a.py", "line": 10, "kind": "definition", "text": "def persist_result():"}],
+            "complete": True,
+        },
+        "web": {
+            "results": [_hit("web/b.py", 1.0)],
+            "lines": [{"path": "web/b.py", "line": 20, "kind": "call", "text": "persist_result()"}],
+            "complete": True,
+        },
+    }
+    _fan(monkeypatch, tmp_path, per_repo, fmt="table")
+    out = capsys.readouterr().out
+    assert "Lines" in out
+    assert "api: api/a.py:10" in out
+    assert "web: web/b.py:20" in out
+
+
+def test_the_fan_out_caps_lines_for_mixed_and_literal_queries(monkeypatch, tmp_path, capsys):
+    from repowise.cli.commands import search_cmd
+
+    paths = []
+    for name in ("api", "web"):
+        p = tmp_path / name
+        (p / ".repowise").mkdir(parents=True)
+        paths.append(p)
+
+    per_repo = {
+        "api": {
+            "results": [],
+            "lines": [{"path": f"api/{i}.py", "line": i, "kind": "match", "text": f"hit {i}"} for i in range(10)],
+            "complete": True,
+            "lines_omitted": 2,
+        },
+        "web": {
+            "results": [],
+            "lines": [{"path": f"web/{i}.py", "line": i, "kind": "match", "text": f"hit {i}"} for i in range(10)],
+            "complete": False,
+            "lines_omitted": 3,
+        },
+    }
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: per_repo[rp.name])
+
+    notices = _Notices()
+    # Mixed query has cap = MAX_LINES_MIXED (15)
+    search_cmd._fan_out(paths, "where is user order", 10, "auto", "concept", "json", False, notices)
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["lines"]) == 15
+    assert out["lines_omitted"] == 10
+    assert out["complete"] is False
+
+    # Literal/identifier query has cap = MAX_LINES (50)
+    search_cmd._fan_out(paths, "user_order", 10, "auto", "concept", "json", False, notices)
+    out2 = json.loads(capsys.readouterr().out)
+    assert len(out2["lines"]) == 20
+    assert out2["lines_omitted"] == 5
+    assert out2["complete"] is False
+
+
+def test_the_fan_out_table_renders_lines_omitted(monkeypatch, tmp_path, capsys):
+    from repowise.cli.commands import search_cmd
+
+    paths = []
+    for name in ("api", "web"):
+        p = tmp_path / name
+        (p / ".repowise").mkdir(parents=True)
+        paths.append(p)
+
+    per_repo = {
+        "api": {
+            "results": [],
+            "lines": [{"path": "api/a.py", "line": 1, "kind": "match", "text": "hit"}],
+            "complete": False,
+            "lines_omitted": 7,
+        },
+        "web": {"results": []},
+    }
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: per_repo[rp.name])
+    notices = _Notices()
+    search_cmd._fan_out(paths, "persist_result", 10, "auto", "symbol", "table", False, notices)
+    out = capsys.readouterr().out
+    assert "... 7 more lines omitted" in out
+
+
 # --------------------------------------------------------------------------
 # risk --target
 # --------------------------------------------------------------------------
@@ -679,6 +923,7 @@ def test_full_in_the_fan_out_exits_one_when_no_repo_answered(monkeypatch, tmp_pa
 
 def test_risk_without_a_target_still_scores_a_revspec(monkeypatch, repo):
     """The collapse must not move the command's default subject."""
+    _init_git_repo(repo)
     called: list = []
     monkeypatch.setattr(
         "repowise.cli.commands.risk_cmd.change.score_live_change",
@@ -801,6 +1046,7 @@ def test_risk_table_keeps_the_fix_counts_on_top_symbols(monkeypatch, repo):
 def test_risk_full_on_a_revspec_is_json_not_a_table(monkeypatch, repo):
     """``--full`` means "the complete payload, as JSON" on every command that
     has it; silently ignoring it hands a script asking for JSON a rich table."""
+    _init_git_repo(repo)
     from repowise.core.analysis.change_risk import ChangeRiskResult
 
     monkeypatch.setattr(
@@ -815,7 +1061,10 @@ def test_risk_full_on_a_revspec_is_json_not_a_table(monkeypatch, repo):
         risk_command, ["HEAD", "--path", str(repo), "--full", "--baseline", "0"]
     )
     assert result.exit_code == 0, result.output + (result.stderr or "")
-    assert json.loads(result.output) == {"risk": 4.2}
+    # The fixture repo has no index, so the tests block says so beside the score.
+    out = json.loads(result.output)
+    assert out["risk"] == 4.2
+    assert out["impacted_tests"]["status"] == "no_index"
     assert ChangeRiskResult is not None  # import is the contract this leans on
 
 
@@ -838,7 +1087,10 @@ class _FakeChangeResult:
     risk = type("R", (), {"score": 4.2, "level": "moderate", "top_drivers": []})()
     percentile = None
     priority = None
+    riskignore_excludes: tuple = ()
     request_excludes: tuple = ()
+    working_tree = False
+    owned_excludes: tuple = ()
 
 
 def test_changed_file_without_a_target_is_a_usage_error(monkeypatch, repo):
@@ -848,3 +1100,212 @@ def test_changed_file_without_a_target_is_a_usage_error(monkeypatch, repo):
         risk_command, ["--changed-file", "a.py", "--path", str(repo)]
     )
     assert result.exit_code == 2
+
+
+# Two workspace members can share a folder name (services/x/api, services/y/api);
+# the fan-out has to report them under their unique workspace aliases (#7510).
+
+
+def _fan_same_folder(monkeypatch, tmp_path, x_payload, y_payload, *, fmt="json", full=False):
+    from repowise.cli.commands import search_cmd
+
+    x, y = tmp_path / "x" / "api", tmp_path / "y" / "api"
+    for p in (x, y):
+        (p / ".repowise").mkdir(parents=True)
+    by_path = {x: x_payload, y: y_payload}
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: by_path[rp])
+    notices = _Notices()
+    search_cmd._fan_out(
+        [x, y], "q", 10, "fulltext", "concept", fmt, full, notices, labels={x: "api", y: "api-2"}
+    )
+    return notices
+
+
+def test_the_fan_out_labels_same_named_folders_by_alias(monkeypatch, tmp_path, capsys):
+    _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"results": [_hit("app_y.py", 1.0)]},
+    )
+
+    rows = json.loads(capsys.readouterr().out)["results"]
+    assert sorted(r["repo"] for r in rows) == ["api", "api-2"]
+
+
+def test_the_full_fan_out_keeps_both_same_named_folders(monkeypatch, tmp_path, capsys):
+    _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"results": [_hit("app_y.py", 1.0)]},
+        full=True,
+    )
+
+    repos = json.loads(capsys.readouterr().out)["repos"]
+    assert set(repos) == {"api", "api-2"}
+    assert repos["api"]["results"][0]["target_path"] == "app_x.py"
+    assert repos["api-2"]["results"][0]["target_path"] == "app_y.py"
+
+
+def test_a_failed_same_named_folder_is_reported_by_alias(monkeypatch, tmp_path, capsys):
+    notices = _fan_same_folder(
+        monkeypatch,
+        tmp_path,
+        {"results": [_hit("app_x.py", 1.0)]},
+        {"error": "index unreadable"},
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["api"]
+    assert any("search failed for api-2" in said for said in notices.said)
+
+
+def test_an_alias_that_differs_from_the_folder_name_is_used(monkeypatch, tmp_path, capsys):
+    from repowise.cli.commands import search_cmd
+
+    repo = tmp_path / "checkout-dir"
+    (repo / ".repowise").mkdir(parents=True)
+    monkeypatch.setattr(
+        search_cmd, "_run_search", lambda rp, q, lim, tm: {"results": [_hit("a.py", 1.0)]}
+    )
+
+    search_cmd._fan_out(
+        [repo], "q", 10, "fulltext", "concept", "json", False, _Notices(), labels={repo: "billing"}
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["billing"]
+
+
+def test_a_repo_missing_from_labels_falls_back_to_its_folder_name(monkeypatch, tmp_path, capsys):
+    from repowise.cli.commands import search_cmd
+
+    repo = tmp_path / "solo"
+    (repo / ".repowise").mkdir(parents=True)
+    monkeypatch.setattr(
+        search_cmd, "_run_search", lambda rp, q, lim, tm: {"results": [_hit("a.py", 1.0)]}
+    )
+
+    search_cmd._fan_out(
+        [repo],
+        "q",
+        10,
+        "fulltext",
+        "concept",
+        "json",
+        False,
+        _Notices(),
+        labels={tmp_path / "other": "x"},
+    )
+
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)["results"]] == ["solo"]
+
+
+def test_markup_in_an_alias_is_escaped_when_a_search_fails(monkeypatch, tmp_path):
+    from repowise.cli.commands import search_cmd
+
+    x, y = tmp_path / "x" / "api", tmp_path / "y" / "api"
+    for p in (x, y):
+        (p / ".repowise").mkdir(parents=True)
+    by_path = {x: {"results": [_hit("app_x.py", 1.0)]}, y: {"error": "index unreadable"}}
+    monkeypatch.setattr(search_cmd, "_run_search", lambda rp, q, lim, tm: by_path[rp])
+    notices = _Notices()
+    search_cmd._fan_out(
+        [x, y],
+        "q",
+        10,
+        "fulltext",
+        "concept",
+        "json",
+        False,
+        notices,
+        labels={x: "api", y: "api[/red]"},
+    )
+    failed = [said for said in notices.said if "search failed for" in said]
+    assert failed and "api\[/red]" in failed[0], failed
+    assert "api[/red]" not in failed[0]
+
+
+def _workspace_target(root, members):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        is_workspace=True,
+        repo_path=None,
+        ws_root=root,
+        ws_config=SimpleNamespace(
+            repos=[SimpleNamespace(path=path, alias=alias) for path, alias in members]
+        ),
+        repo_filter=None,
+        primary_path=lambda: None,
+        notice=lambda *_a, **_kw: None,
+        narrow=lambda *_a, **_kw: root,
+    )
+
+
+def test_search_all_passes_the_workspace_aliases_to_the_fan_out(monkeypatch, tmp_path):
+    """The command has to hand _fan_out alias labels keyed by resolved repo path."""
+    from repowise.cli.commands import search_cmd
+
+    members = [("services/x/api", "api"), ("services/y/api", "api-2")]
+    for path, _ in members:
+        (tmp_path / path / ".repowise").mkdir(parents=True)
+    target = _workspace_target(tmp_path, members)
+    monkeypatch.setattr("repowise.cli.helpers.resolve_command_target", lambda **_kw: target)
+    seen = {}
+
+    def fake_fan_out(repo_paths, *args, **kwargs):
+        seen["paths"] = list(repo_paths)
+        seen["labels"] = kwargs.get("labels")
+
+    monkeypatch.setattr(search_cmd, "_fan_out", fake_fan_out)
+    search_cmd.search_command.callback(
+        query="q",
+        path=None,
+        mode="fulltext",
+        limit=5,
+        repo_alias=None,
+        search_all=True,
+        no_workspace=False,
+        fmt="json",
+        full=False,
+    )
+
+    x = (tmp_path / "services/x/api").resolve()
+    y = (tmp_path / "services/y/api").resolve()
+    assert seen["paths"] == [x, y]
+    assert seen["labels"] == {x: "api", y: "api-2"}
+
+
+def test_costs_all_names_skipped_repos_by_alias(monkeypatch, tmp_path):
+    from repowise.cli.commands import costs_cmd
+
+    members = [("services/x/api", "api"), ("services/y/api", "api-2")]
+    (tmp_path / "services/x/api" / ".repowise").mkdir(parents=True)
+    (tmp_path / "services/y/api").mkdir(parents=True)  # not indexed
+    target = _workspace_target(tmp_path, members)
+    monkeypatch.setattr(costs_cmd, "resolve_command_target", lambda **_kw: target)
+    said = []
+
+    class _N:
+        def print(self, *args, **kwargs):
+            said.append(" ".join(str(a) for a in args))
+
+    monkeypatch.setattr(costs_cmd, "notice_console", lambda fmt: _N())
+    monkeypatch.setattr(costs_cmd, "run_async", lambda _coro: [])
+    monkeypatch.setattr(costs_cmd, "_query_costs", lambda *a, **k: None)
+
+    costs_cmd.costs_command.callback(
+        path=None,
+        since=None,
+        group_by="operation",
+        repo_path_flag=None,
+        repo_alias=None,
+        show_all=True,
+        no_workspace=False,
+        fmt="table",
+    )
+
+    skipped = [s for s in said if "Skipping unindexed repos" in s]
+    assert skipped, said
+    assert "api-2" in skipped[0]
+    assert "api," not in skipped[0]
