@@ -18,7 +18,7 @@ from .....analysis.health.finding_identity import (
     legacy_finding_public_id,
 )
 from .....analysis.health.governance import GOVERNANCE_BIOMARKERS
-from .....analysis.health.rows import detail_map
+from .....analysis.health.rows import detail_map, field
 from .....analysis.health.scoring import ADVISORY_DIMENSION
 from .....analysis.health.worth import LowPriority, finding_priorities
 from ....batches import chunked, scalars_in
@@ -214,11 +214,14 @@ async def upsert_health_findings(
     *,
     file_paths: list[str],
     dimension: str | None = None,
+    keep_dimension: str | None = None,
 ) -> None:
     """Replace open findings **only for the given file paths**.
 
     Used by the incremental ``repowise update`` path so unchanged files
     keep their findings instead of being wiped on every partial re-index.
+    *dimension* replaces that dimension's findings alone; *keep_dimension*
+    replaces all but that one's.
     """
     # One pass per piece of the paths. A finding's public id carries its file,
     # so it only ever folds into a triaged row of its own piece.
@@ -229,23 +232,19 @@ async def upsert_health_findings(
         ]
         if dimension is not None:
             predicates.append(HealthFinding.dimension == dimension)
+        if keep_dimension is not None:
+            # A row from before the column names no dimension.
+            own = HealthFinding.dimension
+            predicates.append(or_(own.is_(None), own != keep_dimension))
         await _delete_open(session, predicates)
 
         allowed = set(chunk)
         scoped = [
             finding
             for finding in findings
-            if (finding.file_path if hasattr(finding, "file_path") else finding.get("file_path"))
-            in allowed
-            and (
-                dimension is None
-                or (
-                    getattr(finding, "dimension", None)
-                    if hasattr(finding, "dimension")
-                    else finding.get("dimension")
-                )
-                == dimension
-            )
+            if field(finding, "file_path") in allowed
+            and (dimension is None or field(finding, "dimension") == dimension)
+            and (keep_dimension is None or field(finding, "dimension") != keep_dimension)
         ]
         await _insert_keeping_triage(session, repository_id, scoped, predicates)
 

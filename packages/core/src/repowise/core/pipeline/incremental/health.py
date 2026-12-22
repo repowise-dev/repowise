@@ -95,6 +95,9 @@ async def refresh_unchanged_history(
                 repo_id,
                 [f for r in finding_writes for f in r.findings],
                 file_paths=[r.file_path for r in finding_writes],
+                # History moves no performance finding, and the queue finalizer
+                # has stamped its verdict on those rows.
+                keep_dimension="performance",
             )
         if metric_writes:
             await upsert_health_metrics(session, repo_id, metric_writes)

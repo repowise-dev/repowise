@@ -309,3 +309,45 @@ async def test_a_history_rescore_stamps_the_commit_it_read(async_session, monkey
     rows = {r.file_path: r for r in await get_health_metrics(async_session, repo.id)}
     assert (rows["a.py"].score, rows["a.py"].analyzed_commit) == (5.0, head)
     assert rows["b.py"].analyzed_commit == "old"  # not rescored, not restamped
+
+
+@pytest.mark.asyncio
+async def test_a_history_rescore_leaves_the_performance_queue_alone(async_session, monkeypatch):
+    """The queue finalizer runs before the rescore, so a row written again here lost its verdict."""
+    import repowise.core.persistence.crud as crud
+    from repowise.core.pipeline.incremental import refresh_unchanged_history
+
+    repo = await insert_repo(async_session)
+    await upsert_health_metrics(async_session, repo.id, [_metric("a.py")], analyzed_commit="old")
+    slow = HealthFindingData(
+        biomarker_type="io_in_loop",
+        severity=Severity.MEDIUM,
+        file_path="a.py",
+        function_name="run",
+        line_start=2,
+        line_end=2,
+        details={},
+        health_impact=0.0,
+        dimension="performance",
+    )
+    await save_health_findings(async_session, repo.id, [slow])
+    (row,) = await get_health_findings(async_session, repo.id, include_withheld=True)
+    row.queue_eligible, row.queue_tier = True, 1
+    row_id = row.id
+    await async_session.commit()
+
+    async def git_rows(*_args, **_kwargs):
+        return {}
+
+    meta = {"prior_defect_count": 9, "prior_defect_pct": 0.99, "is_hotspot": True}
+    monkeypatch.setattr(crud, "get_all_git_metadata", git_rows)
+    monkeypatch.setattr(
+        "repowise.core.analysis.health.history_refresh.git_meta_rows_to_map",
+        lambda rows: {"a.py": meta},
+    )
+
+    assert await refresh_unchanged_history(async_session, repo.id, ".", skip_paths=set()) == 1
+    rows = await get_health_findings(async_session, repo.id, include_withheld=True)
+    slow_row = next(r for r in rows if r.biomarker_type == "io_in_loop")
+    assert len(rows) > 1  # the history marker came in
+    assert (slow_row.id, slow_row.queue_eligible, slow_row.queue_tier) == (row_id, True, 1)
