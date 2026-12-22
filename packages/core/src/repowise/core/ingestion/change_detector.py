@@ -165,10 +165,7 @@ class ChangeDetector:
         try:
             base_commit = repo.commit(base_ref)
             until_commit = repo.commit(until_ref)
-            if self._prefix:
-                diff_items = base_commit.diff(until_commit, paths=self._prefix)
-            else:
-                diff_items = base_commit.diff(until_commit)
+            diff_items = _diff_items(repo, self._prefix, base_commit.hexsha, until_commit.hexsha)
         except Exception as exc:
             log.warning("git diff failed", base=base_ref, until=until_ref, error=str(exc))
             raise
@@ -206,12 +203,7 @@ class ChangeDetector:
             head_commit = repo.head.commit
             # ``None`` as the diff target means "the working tree", so this
             # covers staged and unstaged changes in one pass.
-            items = (
-                head_commit.diff(None, paths=self._prefix)
-                if self._prefix
-                else head_commit.diff(None)
-            )
-            for item in items:
+            for item in _diff_items(repo, self._prefix, head_commit.hexsha):
                 if not self._item_in_scope(item):
                     continue
                 # Git returns root-relative paths for a nested index. Prefer
@@ -877,6 +869,42 @@ def _classify_change(
     return "deleted", a_path, None
 
 
+def _diff_items(repo: object, prefix: str, *revisions: str) -> list[object]:
+    """GitPython's ``Diff`` items between two commits, or from one to the working tree.
+
+    ``Commit.diff`` decodes git's output on a reader thread. One name that is
+    not valid UTF-8 fails there, and the caller gets no items and no error, so
+    every other change is lost. Here such a name is left out by itself, as it
+    is from the index. Raises when git fails.
+    """
+    from git.diff import Diff, DiffIndex
+
+    run = repo.git.diff if len(revisions) == 1 else repo.git.diff_tree
+    tree = () if len(revisions) == 1 else ("-r",)
+    scope = ("--", prefix) if prefix else ()
+
+    def read(renames: str) -> bytes:
+        options = ("--abbrev=40", "--full-index", renames, "--raw", "-z", "--no-color")
+        return run(*revisions, *tree, *options, *scope, stdout_as_string=False)
+
+    raw = read("-M")
+    if not _is_utf8(raw):
+        # Without renames a record names one file, so it can be dropped alone.
+        records = read("--no-renames").split(b"\0:")
+        raw = b"\0".join(b":" + r.removeprefix(b":") for r in records if _is_utf8(r))
+    items = DiffIndex()
+    Diff._handle_diff_line(raw, repo, items)
+    return items
+
+
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _prefix_in_repo(repo: object, repo_path: Path) -> str:
     """Where *repo_path* sits inside *repo*'s working tree, POSIX, "" at the root."""
     try:
@@ -912,13 +940,8 @@ def has_working_tree_changes(repo_path: Path) -> bool:
         detector = ChangeDetector(repo_path)
         detector._repo = repo
         detector._prefix = _prefix_in_repo(repo, repo_path)
-        items = (
-            repo.head.commit.diff(None, paths=detector._prefix)
-            if detector._prefix
-            else repo.head.commit.diff(None)
-        )
         output_dirs: dict[Path, bool] = {}
-        for item in items:
+        for item in _diff_items(repo, detector._prefix, repo.head.commit.hexsha):
             if not detector._item_in_scope(item):
                 continue
             path = detector._within(item.b_path) or detector._within(item.a_path)

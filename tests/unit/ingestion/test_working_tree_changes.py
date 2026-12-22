@@ -8,6 +8,9 @@ question — what is on disk that ``HEAD`` does not have.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import git as gitpython
@@ -495,3 +498,32 @@ class TestExtensionlessShebangScripts:
         paths = {d.path for d in ChangeDetector(script_repo).get_working_tree_changes()}
 
         assert "bin/notes" not in paths
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+class TestANameThatIsNotUtf8:
+    """It is in no index; the changes beside it still are."""
+
+    @staticmethod
+    def _change(repo: Path) -> None:
+        with open(os.path.join(os.fsencode(repo), b"caf\xe9.py"), "w") as f:
+            f.write("x = 1\n")
+        (repo / "main.py").write_text("def beta():\n    return 1\n", encoding="utf-8")
+        (repo / "util.py").rename(repo / "helpers.py")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+
+    def test_a_commit_range_keeps_the_other_changes(self, repo: Path) -> None:
+        self._change(repo)
+        subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=repo, check=True)
+        diffs = _by_path(ChangeDetector(repo).get_changed_files("HEAD~1", "HEAD"))
+        assert {path: d.status for path, d in diffs.items()} == {
+            "main.py": "modified",
+            "helpers.py": "added",
+            "util.py": "deleted",
+        }
+
+    def test_the_working_tree_keeps_the_other_changes(self, repo: Path) -> None:
+        self._change(repo)
+        diffs = ChangeDetector(repo).get_working_tree_changes()
+        assert {d.path for d in diffs} == {"main.py", "helpers.py", "util.py"}
+        assert has_working_tree_changes(repo)
