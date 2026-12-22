@@ -195,7 +195,7 @@ include = ["repowise*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"repowise.core.ingestion" = ["queries/*.scm", "type_engine/stubs/*"]
+"repowise.core.ingestion" = ["queries/*.scm"]
 # Recursive: the keyless stubs and onboarding templates live in subfolders, and
 # a build that skips MANIFEST.in (a plain source copy) would otherwise ship
 # without them, failing every keyless module, flow and overview page.
@@ -221,6 +221,8 @@ namespaces = true
 "repowise.core.inventory" = ["_data/eol.json"]
 # .NET reference-assembly type names, written by scripts/gen_dotnet_type_catalog.py.
 "repowise.core.ingestion.resolvers.dotnet" = ["_data/types.json.gz"]
+# Declarations of common library types, read by the type engine.
+"repowise.core.ingestion.type_engine" = ["stubs/*"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
