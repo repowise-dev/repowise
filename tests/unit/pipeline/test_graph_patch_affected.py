@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
@@ -588,13 +589,11 @@ def test_shell_and_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: An
 # --- the planner's pieces -------------------------------------------------
 
 
-def _sym(name: str, parent: str | None = None, kind: str = "function") -> Any:
-    return SimpleNamespace(
+def _sym(name: str, parent: str | None = None, kind: str = "function") -> Symbol:
+    return Symbol(
         id=f"f.py::{name}", name=name, qualified_name=name, kind=kind, signature=f"{name}()",
-        visibility="public", decorators=[], modifiers=[], parent_name=parent,
-        is_declaration=False, is_exported_symbol=True, is_async=False,
-        type_parameter_count=0, extension_receiver=None, written_receiver=None,
-        language="python",
+        start_line=1, end_line=2, docstring=None, parent_name=parent,
+        is_exported_symbol=True, language="python",
     )
 
 

@@ -131,6 +131,16 @@ def go_file_facts(text: str) -> GoFileFacts:
     )
 
 
+def package_variable_types(text: str) -> dict[str, str | None]:
+    """``{package variable: what types it}``, ``None`` where no walk can follow it."""
+    if "var" not in text:
+        return {}
+    return {
+        name: None if spec is None else ".".join(part for part in (spec.chain or spec.written) if part)
+        for name, spec in go_file_facts(text).variables.items()
+    }
+
+
 def var_spec_values(spec: Node) -> list[tuple[str, VarSpec | None]]:
     """``(name, spec)`` for each name a ``var_spec`` or ``short_var_declaration`` binds.
 

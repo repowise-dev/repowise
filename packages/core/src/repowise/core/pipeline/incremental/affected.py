@@ -389,10 +389,28 @@ def _rerouted_files(
     return rerouted, names
 
 
-def _with_aliases(names: set[str], parsed_files: dict[str, Any]) -> set[str]:
-    """*names* plus every name a re-export or import alias gives one of them."""
+def _variables_typed_by(resolutions: dict[str, tuple]) -> list[tuple[str, str]]:
+    """``(word, variable)`` for each word a recorded Go package variable is typed from.
+
+    ``var second = root``: a file calling through ``second`` spells no ``root``.
+    """
+    from .resolution_cache import GO_PACKAGE_VARIABLES
+    from .surface_names import _words
+
+    return [
+        (word, name)
+        for entry in resolutions.values()
+        for name, typed_from in (entry[2] or {}).get(GO_PACKAGE_VARIABLES, {}).items()
+        for word in _words(typed_from)
+    ]
+
+
+def _with_aliases(
+    names: set[str], parsed_files: dict[str, Any], resolutions: dict[str, tuple]
+) -> set[str]:
+    """*names* plus every name an alias or a variable's initialiser gives one of them."""
     out = set(names)
-    pairs: list[tuple[str, str]] = []
+    pairs = _variables_typed_by(resolutions)
     for parsed in parsed_files.values():
         pairs.extend((local, exported) for exported, local in parsed.export_aliases.items())
         for imp in parsed.imports:
@@ -539,7 +557,7 @@ def expand_scope(
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
     seeds = names | {"default"} if plan.importers_of else names
-    names |= _with_aliases(seeds, parsed_files) - {"default"}
+    names |= _with_aliases(seeds, parsed_files, resolutions) - {"default"}
     # A C/C++ declaration reaches another language only through the repo-wide
     # name tiers, which key on what a site names and count a name's symbols:
     # such a file is reached when its parsed sites name a symbol the edit
