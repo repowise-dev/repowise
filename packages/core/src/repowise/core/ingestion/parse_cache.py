@@ -80,7 +80,7 @@ def _models_schema_fingerprint(h: Any) -> None:
 def parser_fingerprint() -> str:
     """Fingerprint of everything that determines a ParsedFile besides bytes.
 
-    Hashes every ``.scm`` query source (extraction rules), the field shape of
+    Hashes every ``.scm`` query source (extraction rules) and type-engine lowering, the field shape of
     every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
     self-invalidates), plus ``PARSER_SCHEMA_VERSION`` (Python-side extraction
     logic). Deliberately *not* the package ``__version__``: an unrelated release
@@ -107,11 +107,13 @@ def parser_fingerprint() -> str:
         h.update(f"grammars:{parser_dependency_versions()}".encode())
     except Exception:
         h.update(b"grammars:unreadable")
-    queries_dir = Path(__file__).parent / "queries"
+    here = Path(__file__).parent
+    # The lowerings and the shapes they fill change what a parse stores, as a query does.
+    lowering = [here / "type_engine" / "facts.py", *sorted((here / "parser" / "flow").glob("*.py"))]
     try:
-        for scm in sorted(queries_dir.glob("*.scm")):
-            h.update(scm.name.encode())
-            h.update(scm.read_bytes())
+        for source in [*sorted((here / "queries").glob("*.scm")), *lowering]:
+            h.update(source.name.encode())
+            h.update(source.read_bytes())
     except Exception:
         h.update(b"queries:unreadable")
     return h.hexdigest()

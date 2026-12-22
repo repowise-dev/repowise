@@ -1,0 +1,123 @@
+"""Type values: immutable tuples, the first item naming the form.
+
+======================================  ================================================
+``None``                                not known
+``("c", key, args)``                    an instance of a class
+``("o", key, args)``                    the class object itself
+``("v", owner, name)``                  a type parameter
+``("p", base, trait, name)``            an associated type (Rust ``I::Item``)
+``("u", members)``                      a union: flat, sorted, at most :data:`MAX_UNION`
+``("a", elem)``                         an array
+``("t", elems, names)``                 a tuple; a name is None where the element has none
+``("f", params, ret, receiver, decl)``  a function value. *receiver*: its first parameter
+                                        is one. *decl*: the function it came from, or None
+``("m", path)``                         a module
+``("n",)``                              null
+``("x", name, args)``                   a type outside the repo, by its full name if known
+======================================  ================================================
+
+A key is ``home|Qualified.Name`arity`` and means the same type in every file.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from typing import Any
+
+Type = tuple[Any, ...] | None
+
+NULL: Type = ("n",)
+MAX_UNION = 8
+
+#: The items of each form that hold types: ``(index, is a tuple of types)``.
+_PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
+    "c": ((2, True),),
+    "o": ((2, True),),
+    "x": ((2, True),),
+    "p": ((1, False), (2, False)),
+    "u": ((1, True),),
+    "a": ((1, False),),
+    "t": ((1, True),),
+    "f": ((1, True), (2, False)),
+}
+
+
+def parts(t: Type) -> Iterator[Type]:
+    """The types *t* is made of."""
+    if t is None:
+        return
+    for index, many in _PARTS.get(t[0], ()):
+        if many:
+            yield from t[index]
+        else:
+            yield t[index]
+
+
+def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
+    new = list(t)
+    for index, many in _PARTS.get(t[0], ()):
+        new[index] = tuple(map(change, t[index])) if many else change(t[index])
+    made = tuple(new)
+    if made == t:
+        return t
+    return union(made[1]) if made[0] == "u" else made
+
+
+def substitute(t: Type, bindings: Mapping[Any, Type]) -> Type:
+    """*t* with each type parameter in *bindings* replaced."""
+    if t is None or not bindings:
+        return t
+    if t[0] == "v":
+        return bindings.get(t, t)
+    return _rebuild(t, lambda part: substitute(part, bindings))
+
+
+def mentions(t: Type, owner: str) -> bool:
+    """Whether *t* mentions a type parameter of *owner*."""
+    if t is None:
+        return False
+    if t[0] == "v":
+        return bool(t[1] == owner)
+    return any(mentions(part, owner) for part in parts(t))
+
+
+def parameters_in(t: Type) -> Iterator[tuple[Any, ...]]:
+    """Each type parameter *t* mentions."""
+    if t is not None and t[0] == "v":
+        yield t
+        return
+    for part in parts(t):
+        yield from parameters_in(part)
+
+
+def erase(t: Type, owner: str) -> Type:
+    """*t* with the type parameters of *owner* turned unknown."""
+    if t is None or not mentions(t, owner):
+        return t
+    if t[0] == "v":
+        return None
+    return _rebuild(t, lambda part: erase(part, owner))
+
+
+def agrees(a: Type, b: Type) -> bool:
+    """Whether *a* and *b* are equal wherever both are known."""
+    if a is None or b is None or a == b:
+        return True
+    if a[0] != b[0] or a[0] in ("v", "m", "n"):
+        return False
+    if a[0] in ("c", "o", "x") and a[1] != b[1]:
+        return False
+    left, right = tuple(parts(a)), tuple(parts(b))
+    return len(left) == len(right) and all(map(agrees, left, right))
+
+
+def union(types: Iterable[Type]) -> Type:
+    """The union of *types*. One unknown member makes the whole unknown."""
+    flat: set[tuple[Any, ...]] = set()
+    for t in types:
+        if t is None:
+            return None
+        flat.update(t[1] if t[0] == "u" else (t,))
+    if not flat or len(flat) > MAX_UNION:
+        return None
+    return next(iter(flat)) if len(flat) == 1 else ("u", tuple(sorted(flat, key=repr)))

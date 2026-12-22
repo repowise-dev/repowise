@@ -968,6 +968,9 @@ class ParsedFile:
     # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
     # as TSX because it holds JSX. Empty where no grammar read the file.
     grammar_tag: str = ""
+    # What the type engine reads of the file, packed (``type_engine.facts``). None for a
+    # language without an engine, and for a file that could not be lowered.
+    flow: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def symbol_count(self) -> int:

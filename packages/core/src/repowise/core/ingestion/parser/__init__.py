@@ -78,6 +78,7 @@ from .calls import (
     _objc_call_target,
     _receiver_text,
 )
+from .flow import flow_facts
 from .grammars import (
     _LANGUAGE_REGISTRY,
     _MISSING_GRAMMAR_REPORTED,
@@ -323,6 +324,7 @@ class ASTParser:
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
             schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
             grammar_tag=grammar_tag,
+            flow=flow_facts(lang, file_info.path, root, source, symbols, dropped),
         )
 
 

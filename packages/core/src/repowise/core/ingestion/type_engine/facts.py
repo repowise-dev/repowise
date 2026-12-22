@@ -1,0 +1,190 @@
+"""What the parser stores per file for the type engine, and how it is packed.
+
+Facts depend on the file's bytes alone: a type stays as written (``TRef``) and an
+expression holds no position. A name that is called or constructed holds a site
+number, and :attr:`Body.sites` has the positions, so an edit that only moves lines
+leaves every other part equal.
+
+A ``TRef``, a type as written::
+
+    ("n", name, args, qualifier)   qualifier: the TRef in front of the dot, or None
+    ("opt", TRef)  ("arr", TRef)  ("tup", TRefs, names)  ("fn", params, ret)  ("union", TRefs)
+    ("self",)     the enclosing type
+    ("this",)     the type of the receiver
+    ("unread",)   written, in a form the lowering does not read (nothing written is None)
+
+An ``Expr`` is a tuple too, its first item the form. A language lowers to the forms
+it needs::
+
+    ("lit", TRef)                               ("null",)
+    ("name", name, targs, site)                 ("member", expr, name, targs, site)
+    ("this",)  ("base",)                        ("type", TRef)
+    ("call", callee, args)                      ("index", expr, args)
+    ("new", TRef or None, args, init, site)     ("construct", "this" or "base", args, site)
+    ("await", expr)                             ("choice", test, exprs)
+    ("seq", exprs)                              ("typed", exprs, TRef): the value is a TRef
+    ("assign", target, value)                   ("binary", op, left, right)
+    ("tuple", exprs, names)                     ("array", TRef or None, exprs)
+    ("list", ((spread, expr), ...))             ("fields", exprs): an object initializer
+    ("lambda", params, body, is block, is async, ends)
+    ("cast", TRef, expr)                        ("default", TRef)
+    ("typetest", expr, pattern)                 ("switch", expr, ((pattern, guards, body), ...))
+    ("bind", name, TRef or None, value)         ("destructure", names, value)
+    ("outvar", name, TRef or None)              ("with", expr, fields)
+    ("block", statements)                       ("foreach", name or names, TRef, iterable, body)
+    ("return", expr)  ("yield", expr)  ("exit", expr)
+    ("query", clauses)                          ("localfn", Member, body)
+
+An argument is ``(name, mode, expr)``. A pattern is ``(name, TRef, parts, exprs)``, a
+part ``(property or None, pattern)``. *ends* says how a lambda's block ends: "value",
+"never" or None. A query clause is ``(keyword, name, TRef, exprs)``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import pickle
+import zlib
+from typing import Any, NamedTuple
+
+TRef = tuple[Any, ...] | None
+Expr = tuple[Any, ...] | None
+
+UNREAD: TRef = ("unread",)
+
+#: A file whose bodies are larger than this, before packing, keeps its header alone.
+MAX_BODY_BYTES = 512 * 1024
+
+
+class Param(NamedTuple):
+    name: str
+    type: TRef = None
+    #: How it is passed, in the language's own word (``ref``, ``params``, ``this``).
+    mode: str | None = None
+    default: Expr = None
+
+
+class Bound(NamedTuple):
+    """One constraint on a type parameter, with the associated types it fixes."""
+
+    param: str
+    type: TRef
+    assoc: tuple[tuple[str, TRef], ...] = ()
+
+
+class Member(NamedTuple):
+    """A function, constructor, field, property or indexer."""
+
+    name: str
+    kind: str
+    params: tuple[Param, ...] = ()
+    tparams: tuple[str, ...] = ()
+    bounds: tuple[Bound, ...] = ()
+    ret: TRef = None
+    mods: tuple[str, ...] = ()
+    #: The type an extension is written for.
+    receiver: TRef = None
+    symbol_id: str | None = None
+    line: int = 0
+    #: Which of the file's bodies is this member's.
+    body: int | None = None
+    #: The bodies that assign this field, for a language that types it from them.
+    writers: tuple[int, ...] = ()
+    decorators: tuple[Expr, ...] = ()
+
+
+class TypeDecl(NamedTuple):
+    """One declaration of a type. A partial type has several."""
+
+    name: str
+    kind: str
+    #: The namespace or module path it is declared in, "" for none.
+    space: str = ""
+    tparams: tuple[str, ...] = ()
+    #: ``in``, ``out`` or "" for each type parameter.
+    variance: tuple[str, ...] = ()
+    bounds: tuple[Bound, ...] = ()
+    bases: tuple[TRef, ...] = ()
+    #: The index of the type it is nested in, in :attr:`Header.types`.
+    outer: int | None = None
+    members: tuple[Member, ...] = ()
+    mods: tuple[str, ...] = ()
+    symbol_id: str | None = None
+    line: int = 0
+    #: What an ``impl`` extends, or an ``alias`` names.
+    target: TRef = None
+    decorators: tuple[Expr, ...] = ()
+
+
+class Header(NamedTuple):
+    """Everything another file can see."""
+
+    types: tuple[TypeDecl, ...] = ()
+    #: Members outside any type, a file's own statements among them.
+    members: tuple[Member, ...] = ()
+
+
+class Body(NamedTuple):
+    root: Expr
+    #: ``(start byte, line)`` of the name at each site.
+    sites: tuple[tuple[int, int], ...] = ()
+
+
+class FileFacts(NamedTuple):
+    header: Header
+    bodies: tuple[Body, ...] = ()
+
+
+def plain(value: Any) -> Any:
+    """*value* with each record as a bare tuple: smaller, and it loads faster.
+    A lowering calls this for a record it puts inside an expression."""
+    return tuple(map(plain, value)) if isinstance(value, tuple) else value
+
+
+def pack(facts: FileFacts) -> bytes:
+    """*facts* as bytes, the header readable without the bodies."""
+    header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
+    raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)
+    bodies = zlib.compress(raw, 1) if len(raw) <= MAX_BODY_BYTES else b""
+    return len(header).to_bytes(4, "big") + header + bodies
+
+
+def _split(packed: bytes) -> tuple[bytes, bytes]:
+    end = 4 + int.from_bytes(packed[:4], "big")
+    return packed[4:end], packed[end:]
+
+
+def member_of(row: tuple[Any, ...]) -> Member:
+    """The :class:`Member` packed as the bare tuple *row*."""
+    made = Member(*row)
+    return made._replace(
+        params=tuple(Param(*p) for p in made.params), bounds=tuple(Bound(*b) for b in made.bounds)
+    )
+
+
+def _type_of(row: tuple[Any, ...]) -> TypeDecl:
+    made = TypeDecl(*row)
+    return made._replace(
+        bounds=tuple(Bound(*b) for b in made.bounds), members=tuple(map(member_of, made.members))
+    )
+
+
+def unpack_header(packed: bytes) -> Header:
+    # The parse cache's seal is checked before these bytes are read.
+    raw = zlib.decompress(_split(packed)[0])
+    types, members = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
+    return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
+
+
+def unpack_bodies(packed: bytes) -> tuple[Body, ...] | None:
+    """The file's bodies, None where they were too large to keep."""
+    blob = _split(packed)[1]
+    if not blob:
+        return None
+    rows = pickle.loads(zlib.decompress(blob))  # repowise-security-ignore: pickle_loads
+    return tuple(Body(*row) for row in rows)
+
+
+def digest(value: Any) -> str:
+    """A hash that two equal values share, which their pickle bytes need not."""
+    return hashlib.sha256(repr(plain(value)).encode()).hexdigest()
