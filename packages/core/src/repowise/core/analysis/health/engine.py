@@ -541,6 +541,26 @@ class HealthAnalyzer:
             timings=timings,
         )
 
+    def analyze_function_blame(self, config: dict | None = None) -> list[dict]:
+        """Roll up every live blame index without widening health scoring.
+
+        A complete Git-history refresh covers unchanged functions too. Reuse
+        the native walker/cache and configured vocabulary, but do not run
+        biomarkers, duplication or refactoring for that wider population.
+        """
+        targets = [
+            pf
+            for pf in self._target_files(None)
+            if isinstance(
+                (self.git_meta_map.get(pf.file_info.path) or {}).get("blame_index"),
+                BlameIndex,
+            )
+        ]
+        if not targets:
+            return []
+        walked = self._walk_files(targets, _RunConfig.read(config).vocab, None, partial=True)
+        return self._function_blame_rows(walked)
+
     async def analyze_async(
         self,
         config: dict | None = None,

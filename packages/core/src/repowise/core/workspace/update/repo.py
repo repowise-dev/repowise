@@ -301,6 +301,7 @@ async def _incremental_repo_update(
         git_meta_map,
         health=not rescore_health,
         timings=timings,
+        full_git_history=bool(full_git_summaries),
     )
 
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
@@ -531,6 +532,7 @@ async def _partial_analysis(
     *,
     health: bool = True,
     timings: Any = None,
+    full_git_history: bool = False,
 ) -> tuple[Any, Any, Any]:
     """Partial health, dead-code and doc-drift reports over the changed files.
 
@@ -579,6 +581,7 @@ async def _partial_analysis(
         health=health,
         timings=timings,
         base_ref=base_ref,
+        full_git_history=full_git_history,
     )
     doc_drift_report = run_doc_drift_partial(
         graph_builder,

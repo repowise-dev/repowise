@@ -331,6 +331,7 @@ def _run_partial_analysis(
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
     base_ref: str | None = None,
+    full_git_history: bool = False,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -363,6 +364,7 @@ def _run_partial_analysis(
         timings=timings,
         dead_code=dead_code,
         base_ref=base_ref,
+        full_git_history=full_git_history,
     )
 
 

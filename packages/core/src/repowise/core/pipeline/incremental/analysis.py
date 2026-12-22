@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,7 @@ def run_partial_analysis(
     dead_code: bool = True,
     health: bool = True,
     base_ref: str | None = None,
+    full_git_history: bool = False,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -94,6 +96,10 @@ def run_partial_analysis(
     ``dead_code=False`` skips the dead-code pass and returns ``None`` for it,
     which keeps the stored findings. ``health=False`` skips the health pass
     the same way, for a caller that re-scores every file afterwards.
+
+    ``full_git_history`` rolls up all live function blame before its transient
+    indexes are dropped, without widening findings or metric scope. The report
+    may then contain only blame rows when no source file changed.
     """
     log = log or _noop_log
 
@@ -102,7 +108,7 @@ def run_partial_analysis(
     # The full file-list is needed because duplication is cross-file —
     # but only files in ``changed_paths`` produce new findings/metrics.
     partial_health_report = None
-    if health:
+    if health or full_git_history:
         if timings is not None:
             timings.start("analysis.health")
         try:
@@ -149,7 +155,8 @@ def run_partial_analysis(
                 repo_root=repo_path,
                 coverage_map=coverage_map,
             )
-            if _health_scope:
+            _analyzer_config = None
+            if _health_scope or full_git_history:
                 _hcfg = HealthConfig.load(repo_path)
                 _analyzer_config = (
                     _hcfg.to_analyzer_config([pf.file_info.path for pf in parsed_files])
@@ -159,6 +166,7 @@ def run_partial_analysis(
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
                 )
+            if _health_scope:
                 partial_health_report = _health_analyzer.analyze(
                     _analyzer_config,
                     changed_files=_health_scope,
@@ -224,6 +232,14 @@ def run_partial_analysis(
                     f"Health analysis (partial): [cyan]{len(_health_changed)} changed[/cyan], "
                     f"[cyan]{len(_performance_changed)} performance-affected[/cyan], "
                     f"[yellow]{len(partial_health_report.findings)} findings[/yellow]"
+                )
+            if full_git_history:
+                from repowise.core.analysis.health.models import HealthReport
+
+                if partial_health_report is None:
+                    partial_health_report = HealthReport(repo_id="", analyzed_at=datetime.now(UTC))
+                partial_health_report.function_blame_rows = _health_analyzer.analyze_function_blame(
+                    _analyzer_config
                 )
         except Exception as exc:
             log(f"[yellow]Health analysis skipped: {exc}[/yellow]")

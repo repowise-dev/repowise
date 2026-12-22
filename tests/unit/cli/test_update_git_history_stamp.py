@@ -8,6 +8,8 @@ update, and nothing else: no page is regenerated for it.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -63,6 +65,162 @@ def _current(repo, **extra) -> None:
         repo,
         {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION, **extra},
     )
+
+
+def _indexed_functions(tmp_path: Path, *, fast: bool = False) -> tuple[Path, str]:
+    from repowise.core.pipeline.full_index import index_repo_full
+
+    repo = tmp_path / "functions"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    git("config", "commit.gpgsign", "false")
+    (repo / "a.py").write_text("def changed(value):\n    return value + 1\n")
+    (repo / "b.py").write_text("def untouched(value):\n    return value * 2\n")
+    git("add", ".")
+    git("commit", "-m", "initial functions")
+    # FULL-tier blame is retained only after five commits touch a file.
+    for revision in range(2, 7):
+        (repo / "a.py").write_text(f"def changed(value):\n    return value + {revision}\n")
+        (repo / "b.py").write_text(f"def untouched(value):\n    return value * {revision}\n")
+        git("commit", "-am", f"change functions {revision}")
+    head = git("rev-parse", "HEAD")
+    if fast:
+        from click.testing import CliRunner
+
+        from repowise.cli.main import cli
+
+        result = CliRunner().invoke(cli, ["init", str(repo), "--mode", "fast", "--yes"])
+        assert result.exit_code == 0, result.output
+        assert load_state(repo)["git_tier"] == "essential"
+        return repo, head
+    asyncio.run(index_repo_full(repo, require_git_success=True, require_health_success=True))
+    save_state(
+        repo,
+        {
+            "last_sync_commit": head,
+            "last_docs_commit": head,
+            "docs_enabled": False,
+            "health_analyzer_version": HEALTH_ANALYZER_VERSION,
+            GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION,
+        },
+    )
+    return repo, head
+
+
+def _git_table_rows(repo: Path, *, clear: bool = False) -> dict[str, list[tuple]]:
+    from sqlalchemy import delete, select
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import (
+        GitCommit,
+        GitCommitFile,
+        GitFunctionBlame,
+        GitMetadata,
+    )
+
+    async def read() -> dict[str, list[tuple]]:
+        engine = create_engine(resolve_db_url(repo))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                tables = {}
+                for model in (GitFunctionBlame, GitCommitFile, GitCommit, GitMetadata):
+                    columns = [
+                        column
+                        for column in model.__table__.columns
+                        if column.name not in {"id", "repository_id", "created_at", "updated_at"}
+                    ]
+                    rows = (await session.execute(select(*columns))).all()
+                    tables[model.__tablename__] = sorted(map(tuple, rows), key=repr)
+                    if clear:
+                        await session.execute(delete(model))
+                return tables
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(read())
+
+
+@pytest.mark.parametrize("analyzer_current", [True, False])
+@pytest.mark.parametrize("workspace", [False, True])
+def test_history_rewalk_restores_all_git_rows_without_source_changes(
+    tmp_path: Path, analyzer_current: bool, workspace: bool
+) -> None:
+    repo, head = _indexed_functions(tmp_path)
+    expected = _git_table_rows(repo, clear=True)
+    assert all(expected.values())
+    assert len(expected["git_function_blame"]) == 2
+    assert not any(_git_table_rows(repo).values())
+    _current(
+        repo,
+        health_analyzer_version=HEALTH_ANALYZER_VERSION - int(not analyzer_current),
+        **{GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION - 1},
+    )
+
+    if workspace:
+        from repowise.core.workspace.update import update_single_repo_index
+
+        result = asyncio.run(update_single_repo_index(repo))
+        assert result.updated and result.git_history_refreshed
+    else:
+        assert "Git history rules changed" in _invoke_update(repo)
+
+    assert load_state(repo)["last_sync_commit"] == head
+    assert _git_table_rows(repo) == expected
+
+
+def test_incremental_update_preserves_unchanged_function_blame(tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import GitFunctionBlame
+
+    repo, _ = _indexed_functions(tmp_path)
+
+    async def retain_owner() -> None:
+        engine = create_engine(resolve_db_url(repo))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                row = (
+                    await session.execute(
+                        select(GitFunctionBlame).where(GitFunctionBlame.file_path == "b.py")
+                    )
+                ).scalar_one()
+                row.owner_name = "Preserved owner"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(retain_owner())
+    before = [row for row in _git_table_rows(repo)["git_function_blame"] if row[1] == "b.py"]
+    (repo / "a.py").write_text("def changed(value):\n    return value + 99\n")
+    subprocess.run(
+        ["git", "commit", "-am", "change only a"], cwd=repo, check=True, capture_output=True
+    )
+
+    _invoke_update(repo)
+
+    after = [row for row in _git_table_rows(repo)["git_function_blame"] if row[1] == "b.py"]
+    assert after == before
+
+
+def test_fast_history_rewalk_does_not_add_function_blame(tmp_path: Path) -> None:
+    repo, _ = _indexed_functions(tmp_path, fast=True)
+    assert not _git_table_rows(repo)["git_function_blame"]
+    _current(repo, **{GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION - 1})
+
+    assert "Git history rules changed" in _invoke_update(repo)
+
+    assert load_state(repo)["git_tier"] == "essential"
+    assert not _git_table_rows(repo)["git_function_blame"]
 
 
 @pytest.mark.parametrize("stored", [None, GIT_HISTORY_VERSION - 1])
