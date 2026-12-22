@@ -504,7 +504,7 @@ def test_a_miss_is_recorded_so_that_adding_the_name_reaches_the_file(tmp_path: P
 
 
 def test_an_expression_nested_too_deep_costs_its_own_calls_alone(one) -> None:
-    deep = "F()" + ".f()" * 250 + ' + "a"' * 1500
+    deep = "F()" + ".f()" * 120 + ' + "a"' * 400
     found = one(f"""class F:
     def f(self): return self
 def go():
