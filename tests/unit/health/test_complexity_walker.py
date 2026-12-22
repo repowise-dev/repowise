@@ -1772,9 +1772,14 @@ def test_functions_sharing_one_minified_line_have_no_body_digest():
     """Bodies are read by line, so each would be the digest of the whole bundle."""
     minified = "".join(f"function m{i}(a,b){{return a*b-{i}}}" for i in range(80))
     assert len(minified) > 2_000
-    source = f"{minified}\nfunction own(a) {{\n  return a;\n}}\n".encode()
+    source = (
+        f"{minified}function last(a){{\n  return a;\n}}\nfunction own(a) {{\n  return a;\n}}\n"
+    ).encode()
     results = walk_file_complexity("app.js", "javascript", source)
     if not results:
         pytest.skip("tree-sitter language pack missing for javascript")
-    assert len(results) == 81
-    assert {fc.name for fc in results if fc.body_digest is not None} == {"own"}
+    assert len(results) == 82
+    assert {fc.name for fc in results if fc.body_digest is not None} == {
+        "last",  # starts on the shared line, and has lines of its own
+        "own",
+    }

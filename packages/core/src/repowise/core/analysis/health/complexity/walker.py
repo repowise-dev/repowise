@@ -329,10 +329,12 @@ def _stamp_bodies(
     """Give each function its normalized body digest and token count (``analysis.symbol_body``).
 
     One pass over the tree already parsed, sliced per function by lines. Functions
-    that share one over-long line get neither (:func:`crowded_long_lines`).
+    wholly inside one over-long line they share get neither (:func:`crowded_long_lines`).
     """
     crowded = crowded_long_lines(source, (fc.start_line for fc in functions))
-    readable = [fc for fc in functions if fc.start_line not in crowded]
+    readable = [
+        fc for fc in functions if fc.start_line not in crowded or fc.end_line > fc.start_line
+    ]
     if not readable:
         return
     rows = body_rows(root, prepared)
