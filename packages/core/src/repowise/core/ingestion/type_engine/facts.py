@@ -185,9 +185,9 @@ def unpack_header(packed: bytes) -> Header:
 
 def unpack_bodies(packed: bytes) -> tuple[Body, ...]:
     """The file's bodies, one that was too large to keep without root and sites."""
-    rows = pickle.loads(
-        zlib.decompress(_split(packed)[1])
-    )  # repowise-security-ignore: pickle_loads
+    # The parse cache's seal is checked before these bytes are read.
+    raw = zlib.decompress(_split(packed)[1])
+    rows = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
     return tuple(Body(*row) for row in rows)
 
 
