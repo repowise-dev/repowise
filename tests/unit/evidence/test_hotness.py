@@ -679,6 +679,25 @@ def test_a_run_without_a_positive_total_has_no_wait_share(total: float | None) -
     assert row["wait_share"] is None
 
 
+@pytest.mark.parametrize("flags", [{"dirty": True}, {"truncated": 1}, {}])
+def test_wait_share_follows_the_retained_basis_after_a_newer_run(flags) -> None:
+    old = _run("old", day=1, workload="w", split=(10, 900, 80), samples=1890)
+    new = _run("new", day=2, workload="w", **flags)
+    costs = {
+        "old": [_waiter("fetch", total=660, wait=0.99, samples=1)],
+        "new": [_cost("other", 100, samples=100)],
+    }
+    row = _derive([old, new], costs)["src/m.py::fetch"]
+    assert row["run_id"] == "old"
+    if flags:
+        assert row["rank"] == 1
+        assert row["own_wait_share"] == pytest.approx(0.6534)
+        assert row["wait_share"] == 0.9
+    else:
+        assert row["freshness"] == "superseded"
+        assert row["own_wait_share"] is None
+
+
 def test_a_wait_owner_past_the_top_keeps_its_place_but_is_not_ranked() -> None:
     rules = HotnessRules(top_n=1, min_samples=30, lead_min_share=0.025,
                          lead_min_lower_bound=0.02, lead_min_runs=2)

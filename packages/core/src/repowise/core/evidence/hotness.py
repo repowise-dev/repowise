@@ -311,6 +311,7 @@ SUPERSEDED = "superseded"
 #: step; the numbers stay as that run's history.
 _SUPERSEDED: Mapping[str, Any] = {
     "freshness": SUPERSEDED,
+    "own_wait_share": None,
     "tier": "measured",
     "rank": None,
     "inside_json": None,
@@ -775,6 +776,7 @@ def _stored(row: _Row, *, run_count: int) -> dict[str, Any]:
         "share_low": row.share.low if row.share is not None else None,
         "share_high": row.share.high if row.share is not None else None,
         "samples": row.samples,
+        "own_wait_share": _share(row.waits, run.total_value),
         "run_samples": run_samples(run),
         "rank": row.rank,
         "explained_share": run_share(run.total_value, run.explained_value),
