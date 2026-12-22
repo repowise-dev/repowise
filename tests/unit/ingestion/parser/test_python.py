@@ -255,12 +255,13 @@ class TestPythonParser:
         }
         assert all(s.kind == "function" and s.visibility == "private" for s in nested.values())
 
-    def test_nested_class_inside_function_not_extracted(self, parser: ASTParser) -> None:
+    def test_nested_class_inside_function_belongs_to_it(self, parser: ASTParser) -> None:
         src = b"def make():\n    class Helper:\n        def m(self): pass\n"
         fi = _make_file_info("pkg/factories.py", "python")
         result = parser.parse_file(fi, src)
-        names = {s.name for s in result.symbols}
-        assert names == {"make"}
+        assert {s.name: s.parent_name for s in result.symbols} == {
+            "make": None, "Helper": "make", "m": "make::Helper",
+        }
 
     def test_function_docstring(self, parser: ASTParser) -> None:
         fi = _make_file_info("pkg/calc.py", "python")

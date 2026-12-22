@@ -720,3 +720,23 @@ def test_a_planner_failure_falls_back_to_the_full_build(
     assert not patched.patch_plan.eligible
     assert "patch planning failed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path)
+
+
+_NAMED_TWICE = {
+    "file": "class make:\n    class Store:\n        def load(self):\n            return 1\n",
+    "function": "def make():\n    class Store:\n        def save(self):\n            return 1\n    return Store().save()\n",
+}
+
+
+@pytest.mark.parametrize("before", ["file", "function", "file+function", "function+file"])
+@pytest.mark.parametrize("after", ["file", "function", "file+function", "function+file"])
+def test_a_python_class_and_a_local_one_with_the_same_id(
+    before: str, after: str, tmp_path: Path
+) -> None:
+    def text(which: str) -> str:
+        return "\n\n".join(_NAMED_TWICE[part] for part in which.split("+"))
+
+    use = "from pkg.made import make\n\ndef run():\n    return make()\n"
+    tree, seed = _index(tmp_path, {**_PY, "pkg/made.py": text(before), "app/use.py": use})
+    (tree / "pkg/made.py").write_text(text(after) + "\nLAST = 1\n")
+    _assert_equals_full(tree, _patch(tree, seed), tmp_path)

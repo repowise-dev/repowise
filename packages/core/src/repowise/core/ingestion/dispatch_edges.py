@@ -41,6 +41,7 @@ from collections import defaultdict
 import structlog
 
 from .heritage_resolver import heritage_ancestors
+from .lang_helpers.python import is_local
 from .languages.go_interface_satisfaction import GO_METHOD_SET_HINT
 from .symbol_identity import id_segment_name, symbol_id_arity
 from .type_names import bare_type_name
@@ -67,7 +68,8 @@ _MAX_EXPAND_DEPTH = 3
 # too broad to say anything useful about — every implementation would gain an
 # incoming edge from it and the base would gain the out-degree of a hub it is
 # not. Refused whole rather than truncated, so the cap cannot be mistaken for
-# a complete answer.
+# a complete answer. Classes local to a Python function do not count: only that
+# function can name them, so they never cost the base its other implementations.
 _MAX_IMPLEMENTATIONS = 24
 
 # Name-matched, no signature compared, so the relation is a possible dispatch
@@ -179,6 +181,13 @@ def _same_overload(base: str, impl: str) -> bool:
     return base_arity is None or impl_arity is None or base_arity == impl_arity
 
 
+def _within_cap(graph, impls: set[str], cap: int) -> set[str]:
+    """*impls*, those left without the classes local to a function, or none over *cap*."""
+    if len(impls) > cap:
+        impls = {impl for impl in impls if not is_local(graph.nodes[impl])}
+    return impls if len(impls) <= cap else set()
+
+
 def resolve_override_dispatch(
     graph,
     *,
@@ -250,9 +259,9 @@ def resolve_override_dispatch(
     added = 0
     refused = 0
     for base in sorted(candidates):
-        impls = candidates[base]
-        if len(impls) > max_implementations:
-            refused += 1
+        impls = _within_cap(graph, candidates[base], max_implementations)
+        if not impls:
+            refused += bool(candidates[base])
             continue
         for impl in sorted(impls):
             if graph.has_edge(base, impl):
