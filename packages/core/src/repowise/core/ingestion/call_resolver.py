@@ -2121,14 +2121,14 @@ class CallResolver(
         local = self._import_maps.local_binding(file_path, target_name, call.line)
         if local is not None and local[1]:
             return self._module_star_import_call(file_path, call, caller_id) or _guessed(
-                self._bound_import_call(call, caller_id, local[0])[1]
+                self._bound_import_call(file_path, call, caller_id, local[0])[1]
             )
         binding = (
             local[0]
             if local is not None
             else self._import_bindings.get(file_path, {}).get(target_name)
         )
-        handled, hit = self._bound_import_call(call, caller_id, binding)
+        handled, hit = self._bound_import_call(file_path, call, caller_id, binding)
         if handled:
             return hit
         # A static import names one repo type's member, declared or inherited. When
@@ -2410,12 +2410,17 @@ class CallResolver(
 
     def _bound_import_call(
         self,
+        file_path: str,
         call: CallSite,
         caller_id: str,
         binding: NamedBinding | None,
     ) -> tuple[bool, ResolvedCall | None]:
         """2a: the specific imported name, binding-aware."""
         published = self._imported_symbol(binding, call.target_name, caller_id)
+        if published is not None and binding is not None and binding.candidate_files:
+            published = self._imported_extension_by_receiver(file_path, call, binding, published)
+            if published is None:
+                return True, None
         return self._scoped_import_result(caller_id, call.line, published)
 
     def _imported_symbol(
