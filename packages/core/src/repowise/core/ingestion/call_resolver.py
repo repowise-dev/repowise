@@ -99,7 +99,7 @@ from .call_rust_paths import RustPathCallsMixin
 from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
-from .lang_helpers.python import is_nested_function
+from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
     get_builtin_types,
@@ -544,7 +544,7 @@ class CallResolver(
 
         # Global symbol index: {name: [symbol_ids]} — for Tier 3
         self._global_symbols: dict[str, list[str]] = defaultdict(list)
-        # Lexical closures are neither module exports nor receiver methods.
+        # What a function defines is neither a module export nor a receiver method.
         self._python_nested: dict[tuple[str, str], str] = {}
 
         # Overload sets whose members have their own ids. Every index above
@@ -813,8 +813,9 @@ class CallResolver(
         self._file_methods[path] = file_methods
 
     def _index_python_nested(self, path: str, sym: Symbol, index_id: str) -> bool:
-        """Index a Python closure by lexical owner, returning whether it was handled."""
-        if not is_nested_function(sym):
+        """Index what a Python function defines by its lexical owner, returning whether
+        *sym* is such a definition."""
+        if not is_local_definition(sym):
             return False
         self._python_nested[(f"{path}::{sym.parent_name}", sym.name)] = index_id
         self._record_callability(index_id, False)
@@ -2196,24 +2197,39 @@ class CallResolver(
         """A bare Python name in the caller's lexical functions, innermost first."""
         if self._language_of(file_path) != "python" or call.receiver_name:
             return False, None
-        scope_id = caller_id
+        handled, target = self._python_local_named(file_path, call.target_name, caller_id)
+        if target is None or (
+            target == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
+        ):
+            return handled, None
+        return True, ResolvedCall(caller_id, target, 0.95, call.line, "same_file")
+
+    def _python_local_named(
+        self, file_path: str, name: str, caller_id: str
+    ) -> tuple[bool, str | None]:
+        """Whether a function around the code of *caller_id* binds *name*, and the
+        function or class it defines as that. None is a value nobody read."""
+        scope_id: str | None = caller_id
+        scope = self._symbols_by_id.get(caller_id)
+        if (
+            scope is None
+            or scope.kind not in _FUNCTION_KINDS
+            or self._symbol_paths_by_id.get(caller_id) != file_path
+        ):
+            return False, None
         chains = self._scope_chains(file_path, "python")
-        while (scope := self._symbols_by_id.get(scope_id)) is not None:
-            if scope.kind not in _FUNCTION_KINDS:
-                break
+        while scope_id is not None:
             scopes = chains.get(scope_id, ())
-            if scopes and call.target_name in scopes[0].escaped:
+            if scopes and name in scopes[0].escaped:
                 break  # ``global`` deliberately bypasses enclosing functions.
-            if scopes and call.target_name in scopes[0].first_bound:
-                return True, None  # this scope rebinds it to an unread value
-            target = self._python_nested.get((scope_id, call.target_name))
+            if scopes and name in scopes[0].first_bound:
+                return True, None
+            target = self._python_nested.get((scope_id, name))
             if target is not None:
-                if target == caller_id and not self._is_bare_recursion(file_path, call, caller_id):
-                    return True, None
-                return True, ResolvedCall(caller_id, target, 0.95, call.line, "same_file")
-            if not is_nested_function(scope):
+                return True, target
+            if not is_local_definition(self._symbols_by_id[scope_id]):
                 break
-            scope_id = f"{file_path}::{scope.parent_name}"
+            scope_id = self._python_function_around(scope_id)
         return False, None
 
     def _first_strategy_hit(
@@ -2850,6 +2866,13 @@ class CallResolver(
         handled, hit = self._python_local_self_call(file_path, call, caller_id)
         if handled:
             return True, hit
+        if self._language_of(file_path) == "python":
+            _, local = self._python_local_named(file_path, receiver_name, caller_id)
+            if local is not None:
+                method = self._declares(local, method_name)
+                if method is None or self._refuses_recursion(method, caller_id, call):
+                    return True, None
+                return True, ResolvedCall(caller_id, method, 0.93, call.line, "receiver_same_file")
 
         hit = self._first_strategy_hit(
             self._strategies_for(file_path).constructor, file_path, call, caller_id
@@ -2919,16 +2942,23 @@ class CallResolver(
     def _python_local_self_call(
         self, file_path: str, call: CallSite, caller_id: str
     ) -> tuple[bool, ResolvedCall | None]:
-        """A closure's own ``self`` binding cannot name its enclosing instance."""
+        """A closure's own ``self`` binding cannot name its enclosing instance, and one
+        that a method of a local class does not bind is that of the method around it."""
         receiver = call.receiver_name or ""
         if self._language_of(file_path) != "python" or (
             receiver != "self" and not receiver.startswith("self.")
         ):
             return False, None
         chains = self._scope_chains(file_path, "python")
-        scope_id = caller_id
-        while (symbol := self._symbols_by_id.get(scope_id)) is not None and is_nested_function(symbol):
+        scope_id: str | None = caller_id
+        left_class = False
+        while scope_id is not None and is_local_definition(self._symbols_by_id[scope_id]):
+            symbol = self._symbols_by_id[scope_id]
             own = chains[scope_id][0]
+            if symbol.kind == "method":
+                if "self" in own.first_bound:
+                    break
+                left_class = True
             if "self" in own.escaped:
                 return True, None
             if "self" in own.first_bound:
@@ -2945,7 +2975,10 @@ class CallResolver(
                     return True, self._call_typed_receiver(file_path, call, caller_id, type_name)
                 found = self._typed_receiver_target(typing_file, call, caller_id, type_name)
                 return True, self._body_typed_call(caller_id, *found, call.line) if found else None
-            scope_id = f"{file_path}::{symbol.parent_name}"
+            scope_id = self._python_function_around(scope_id)
+        if left_class and scope_id is not None:
+            handled, hit = self._resolve_member_call(file_path, call, scope_id)
+            return handled, replace(hit, caller_id=caller_id) if hit is not None else None
         return False, None
 
     def _bodiless_callee_named(self, file_path: str, method_name: str) -> bool:
@@ -3290,6 +3323,11 @@ class CallResolver(
             enclosing_class = self._symbols_by_id.get(self._caller_class_id(caller_id))
             if enclosing_class is not None:
                 caller_class = enclosing_class.name
+                if is_local_definition(enclosing_class):
+                    sym_id = self._declares(enclosing_class.id, call.target_name)
+                    if sym_id is None or self._refuses_recursion(sym_id, caller_id, call):
+                        return None
+                    return ResolvedCall(caller_id, sym_id, 0.95, call.line, "self_scope")
         if not caller_class:
             return None
         sym_id = self._file_methods.get(file_path, {}).get(

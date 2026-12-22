@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
 from ..lang_helpers.anonymous_classes import is_anonymous_member
-from ..lang_helpers.python import is_nested_function
+from ..lang_helpers.python import is_local_definition, is_nested_function
 from ..languages.receiver_types import (
     BINDING_LANGUAGES,
     CALL_SHADOW_LANGUAGES,
@@ -694,6 +694,11 @@ class ReceiverTypingMixin(
         A Java name is read in the caller's scope (``_read_java_type``) unless
         it arrives already read, as a type id.
         """
+        if self._language_of(file_path) == "python":
+            _, local = self._python_local_named(file_path, type_name, caller_id)
+            if local is not None:
+                method = self._declares(local, call.target_name)
+                return None if method is None else (method, "same_file")
         if self._language_of(file_path) == "java":
             type_name = self._read_java_type(file_path, caller_id, type_name)
             if "::" in type_name:
@@ -1390,7 +1395,7 @@ class ReceiverTypingMixin(
         )
         nested_spans: dict[str, list[tuple[int, int]]] = {}
         for symbol in symbols:
-            if is_nested_function(symbol):
+            if is_local_definition(symbol):
                 parent = f"{file_path}::{symbol.parent_name}"
                 nested_spans.setdefault(parent, []).append((symbol.start_line, symbol.end_line))
         for symbol in symbols:
@@ -1398,8 +1403,8 @@ class ReceiverTypingMixin(
                 open_functions.pop()
             children = merge_spans(nested_spans.get(symbol.id, ()))
             if children:
-                # A closure's parameters, assignments and ``global`` statements
-                # belong to that closure, not to its enclosing function.
+                # What a local definition binds, its own name included, belongs to
+                # its symbol, not to the enclosing function's variables.
                 own_bindings = tuple(
                     b for b in _in_lines(bindings, symbol.start_line, symbol.end_line)
                     if not in_spans(children, b[0])
@@ -1773,15 +1778,16 @@ class ReceiverTypingMixin(
         return types_in_span(declarations, start, end)
 
     def _capturing_function(self, caller_id: str) -> str | None:
-        """The function an anonymous class member *caller_id* is declared in.
+        """The function an anonymous class member *caller_id* is declared in, or a
+        Python closure or method of a local class.
 
         Found by walking up the member's id to the first symbol. A class there
         (a field initializer's anonymous class) or an overloaded function,
         whose id carries a signature the holder segment does not, answers None.
         """
         caller = self._symbols_by_id.get(caller_id)
-        if caller is not None and is_nested_function(caller):
-            return _enclosing_id(caller_id)
+        if caller is not None and is_local_definition(caller):
+            return self._python_function_around(caller_id)
         if caller is None or not is_anonymous_member(caller):
             return None
         scope = _enclosing_id(caller_id)
@@ -1790,6 +1796,18 @@ class ReceiverTypingMixin(
             holder = self._symbols_by_id.get(scope)
             if holder is not None:
                 return scope if holder.kind in _FUNCTION_KINDS else None
+        return None
+
+    def _python_function_around(self, symbol_id: str) -> str | None:
+        """The function a Python local definition sits in, past the classes in
+        between: their names are not seen from inside a method."""
+        scope_id = _enclosing_id(symbol_id)
+        while (scope := self._symbols_by_id.get(scope_id)) is not None:
+            if scope.kind in _FUNCTION_KINDS:
+                return scope_id
+            if not is_local_definition(scope):
+                break
+            scope_id = _enclosing_id(scope_id)
         return None
 
     def _caller_class_id(self, caller_id: str) -> str:

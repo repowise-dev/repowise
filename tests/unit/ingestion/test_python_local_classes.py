@@ -1,0 +1,347 @@
+"""Classes that a Python function defines: their symbols, calls, bases and uses."""
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from repowise.core.analysis.dead_code.analyzer import DeadCodeAnalyzer
+from repowise.core.analysis.public_api import public_symbols
+from repowise.core.ingestion.graph import GraphBuilder
+from repowise.core.ingestion.models import FileInfo
+from repowise.core.ingestion.parser import parse_file
+
+
+def _parse(tmp_path: Path, source: str, name: str = "sample.py"):
+    path = tmp_path / name
+    path.write_text(source)
+    return parse_file(
+        FileInfo(
+            path=name, abs_path=str(path), language="python", size_bytes=path.stat().st_size,
+            git_hash="", last_modified=datetime.now(), is_test=False, is_config=False,
+            is_api_contract=False, is_entry_point=False,
+        ),
+        source.encode(),
+    )
+
+
+def _graph(tmp_path: Path, *files):
+    builder = GraphBuilder(tmp_path)
+    for file in files:
+        builder.add_file(file)
+    return builder.build()
+
+
+def _edges(graph, *kinds):
+    return {
+        (source.removeprefix("sample.py::"), target.removeprefix("sample.py::"))
+        for source, target, data in graph.edges(data=True)
+        if data.get("edge_type") in kinds
+    }
+
+
+def _unused(graph):
+    return {f.symbol_name for f in DeadCodeAnalyzer(graph, {}).analyze().findings if f.symbol_name}
+
+
+def test_a_local_class_and_its_methods_are_symbols_of_their_function(tmp_path):
+    parsed = _parse(tmp_path, """def make(name):
+    class Store:
+        def save(self):
+            def inner():
+                return 1
+            return inner()
+
+        @property
+        def size(self):
+            return 2
+
+        @size.setter
+        def size(self, value):
+            pass
+    return Store()
+""")
+    found = {s.id.removeprefix("sample.py::"): (s.kind, s.parent_name) for s in parsed.symbols}
+    assert found == {
+        "make": ("function", None),
+        "make::Store": ("class", "make"),
+        "make::Store::save": ("method", "make::Store"),
+        "make::Store::save::inner": ("function", "make::Store::save"),
+        "make::Store::size": ("method", "make::Store"),
+        "make::Store::size#setter": ("method", "make::Store"),
+    }
+    assert len(parsed.symbols) == len(found)
+    assert {s.visibility for s in parsed.symbols if s.name != "make"} == {"private"}
+    assert next(s for s in parsed.symbols if s.name == "save").qualified_name == (
+        "sample.make.Store.save"
+    )
+
+
+def test_classes_nested_in_classes_keep_their_ids(tmp_path):
+    parsed = _parse(tmp_path, """class Outer:
+    class Inner:
+        def run(self):
+            pass
+    def run(self):
+        pass
+""")
+    assert [s.id for s in parsed.symbols] == [
+        "sample.py::Outer", "sample.py::Outer::Inner", "sample.py::Inner::run", "sample.py::Outer::run",
+    ]
+
+
+def test_calls_belong_to_the_method_and_the_class_body_to_the_function(tmp_path):
+    parsed = _parse(tmp_path, """def build():
+    return 1
+
+def load():
+    return 2
+
+def make():
+    class Store:
+        kind = build()
+
+        def save(self):
+            return load()
+    return Store()
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == {
+        ("make", "build"), ("make::Store::save", "load"), ("make", "make::Store"),
+    }
+
+
+def test_a_local_class_is_found_from_inside_it_and_nowhere_else(tmp_path):
+    parsed = _parse(tmp_path, """class Store:
+    pass
+
+def make():
+    class Store:
+        def copy(self):
+            return Store()
+    return Store
+
+def other():
+    return Store()
+""")
+    far = _parse(tmp_path, "def far():\n    return Local()\n", "far.py")
+    local = _parse(tmp_path, "def near():\n    class Local: pass\n    return Local\n", "near.py")
+    assert _edges(_graph(tmp_path, parsed, far, local), "calls") == {
+        ("make::Store::copy", "make::Store"), ("other", "Store"),
+    }
+
+
+def test_a_method_does_not_call_its_class_s_other_methods_by_bare_name(tmp_path):
+    parsed = _parse(tmp_path, """def load():
+    return 1
+
+def make():
+    class Store:
+        def load(self):
+            return 2
+        def save(self):
+            return load()
+    return Store
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == {("make::Store::save", "load")}
+
+
+def test_a_later_assignment_still_hides_a_local_class(tmp_path):
+    parsed = _parse(tmp_path, """def make(other):
+    class Store:
+        pass
+    Store = other
+    return Store()
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == set()
+
+
+def test_bases_are_looked_up_where_the_class_stands(tmp_path):
+    parsed = _parse(tmp_path, """class Base:
+    pass
+
+class Other:
+    pass
+
+class Store(Base):
+    pass
+
+def make():
+    class Store(Other):
+        pass
+    class Leaf(Store):
+        pass
+    return Leaf
+
+def two():
+    class Store(Store):
+        pass
+    return Store
+
+class Last(Store):
+    pass
+""")
+    edges = _edges(_graph(tmp_path, parsed), "extends")
+    assert edges == {
+        ("Store", "Base"),
+        ("make::Store", "Other"),
+        ("make::Leaf", "make::Store"),
+        ("two::Store", "Store"),
+        ("Last", "Store"),
+    }
+
+
+def test_a_local_class_is_not_published(tmp_path):
+    parsed = _parse(tmp_path, """def make():
+    class Store:
+        def save(self): pass
+    return Store
+""", "__init__.py")
+    assert set(public_symbols({"__init__.py": parsed})) == {"__init__.py::make"}
+    assert parsed.exports == ["make"]
+
+
+@pytest.mark.parametrize("use", [
+    "return made",
+    "return [1, made]",
+    "register(made)",
+    "table['x'] = made",
+    "return lambda: made",
+    "value: made = 1",
+])
+@pytest.mark.parametrize("definition", ["def made(): pass", "class made: pass"])
+def test_a_local_definition_its_function_reads_is_used(tmp_path, definition, use):
+    parsed = _parse(tmp_path, f"def make(register, table):\n    {definition}\n    {use}\n")
+    assert "made" not in _unused(_graph(tmp_path, parsed))
+
+
+@pytest.mark.parametrize("definition", [
+    "def made(): return made",
+    "class made:\n        def copy(self): return made",
+])
+def test_a_local_definition_only_it_reads_itself_is_unused(tmp_path, definition):
+    parsed = _parse(tmp_path, f"def make():\n    {definition}\n\ndef other(made):\n    return made\n")
+    assert "made" in _unused(_graph(tmp_path, parsed))
+
+
+def test_the_methods_of_a_local_class_are_not_judged(tmp_path):
+    parsed = _parse(tmp_path, """def make():
+    class Store:
+        def save(self): return self._load()
+        def _load(self): return 1
+    return Store()
+""")
+    assert not {"save", "_load"} & _unused(_graph(tmp_path, parsed))
+
+
+_CLIENT = "class Client:\n    def get(self): pass\n"
+
+
+@pytest.mark.parametrize(("source", "caller"), [
+    ("def make():\n    c = Client()\n    class H:\n        def run(self): c.get()\n    return H\n", "run"),
+    ("def make(c: Client):\n    class H:\n        def run(self): c.get()\n    return H\n", "run"),
+    ("def make(c: Client):\n    class H:\n        def run(self):\n            def go(): c.get()\n"
+     "            return go\n    return H\n", "run::go"),
+])
+def test_a_method_reads_the_variables_of_the_function_around_its_class(tmp_path, source, caller):
+    graph = _graph(tmp_path, _parse(tmp_path, _CLIENT + source))
+    assert (f"make::H::{caller}", "Client::get") in _edges(graph, "calls")
+
+
+def test_self_is_the_innermost_method_that_binds_it(tmp_path):
+    parsed = _parse(tmp_path, """class A:
+    def help(self): pass
+    def make(self):
+        class H:
+            def help(self): pass
+            def run(this): self.help()
+            def go(self): self.help()
+        return H
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == {
+        ("A::make::H::run", "A::help"), ("A::make::H::go", "A::make::H::help"),
+    }
+
+
+def test_a_call_on_a_local_class_does_not_reach_a_namesake(tmp_path):
+    parsed = _parse(tmp_path, """class Store:
+    def save(self): pass
+    def load(self): pass
+
+def make():
+    class Store:
+        def save(self): pass
+        def run(self): self.save()
+    store = Store()
+    store.save()
+    store.load()
+    return store
+
+def other():
+    store = Store()
+    store.save()
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == {
+        ("make::Store::run", "make::Store::save"),
+        ("make", "make::Store"),
+        ("make", "make::Store::save"),
+        ("other", "Store"),
+        ("other", "Store::save"),
+    }
+
+
+def test_self_reaches_an_override_before_the_base(tmp_path):
+    parsed = _parse(tmp_path, """class Base:
+    def run(self): pass
+    def stop(self): pass
+
+def make():
+    class Leaf(Base):
+        def run(self): pass
+        def go(self):
+            self.run()
+            self.stop()
+    return Leaf
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == {
+        ("make::Leaf::go", "make::Leaf::run"), ("make::Leaf::go", "Base::stop"),
+    }
+
+
+def test_a_base_is_not_a_name_of_a_class_further_out_nor_another_module_s(tmp_path):
+    parsed = _parse(tmp_path, """from other import thing
+
+class Base:
+    pass
+
+def make():
+    class Outer:
+        class Base:
+            pass
+        class Near(Base):
+            pass
+        def build(self):
+            class Leaf(Base):
+                pass
+            return Leaf
+    return Outer
+
+def two():
+    class Mid:
+        pass
+    class Leaf(thing.Mid):
+        pass
+    return Leaf, Mid
+""")
+    assert _edges(_graph(tmp_path, parsed), "extends") == {
+        ("make::Outer::Near", "make::Outer::Base"), ("make::Outer::build::Leaf", "Base"),
+    }
+
+
+def test_a_class_nested_in_a_local_class_is_not_judged(tmp_path):
+    parsed = _parse(tmp_path, """def make(Model):
+    class Form(Model):
+        class Meta:
+            fields = 1
+    return Form
+""")
+    assert "Meta" not in _unused(_graph(tmp_path, parsed))

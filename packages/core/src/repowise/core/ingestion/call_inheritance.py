@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
+from .lang_helpers.python import is_local_definition
 from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
 from .symbol_identity import outer_scope
@@ -336,6 +337,9 @@ class InheritanceMixin:
         in ``path``. A missed lookup would hide an ancestor from
         ``_ancestor_method``'s ambiguity check and let a wrong single candidate through.
         """
+        symbol = self._symbols_by_id.get(class_id)
+        if symbol is not None and is_local_definition(symbol):
+            return self._python_nested.get((class_id, method_name))
         file_path, _, name = class_id.partition("::")
         return self._file_methods.get(file_path, {}).get((name.rpartition("::")[2], method_name))
 

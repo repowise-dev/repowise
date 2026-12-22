@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
+from repowise.core.ingestion.lang_helpers.python import LOCAL
+from repowise.core.ingestion.python_local_refs import local_ref_key
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from ..cobol_paragraphs import unreachable_paragraph_findings
@@ -99,6 +101,10 @@ class UnusedInternalPass:
             make_symbol_id(file_path, sym_name, sym_name)
         ):
             return True
+        # A closure or local class that its function returns, stores or passes on.
+        local_refs = self.graph.nodes.get(file_path, {}).get("local_refs") or ()
+        if local_ref_key(node_data.get("parent_name"), sym_name) in local_refs:
+            return True
         if node_data.get("kind") in _TYPE_DECLARATION_KINDS and self._used_through_a_member(
             node, file_path, sym_name
         ):
@@ -185,6 +191,11 @@ class UnusedInternalPass:
         # non-callable kinds bypass the call-edge pass by design.
         if "." in sym_name:
             return False
+        # What code outside does with an object of a local class is not followed.
+        if LOCAL in (node_data.get("modifiers") or ()):
+            around = make_symbol_id(node_data["file_path"], node_data.get("parent_name"))
+            if self.graph.nodes.get(around, {}).get("kind") == "class":
+                return False
         # No source declares a generator's output, as in the export pass.
         if node_data.get("is_synthesized"):
             return False
