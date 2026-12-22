@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ...resolvers.dotnet.global_usings import is_implicit_using
 from ...resolvers.dotnet.type_catalog import type_catalog, with_enclosing
 from ...resolvers.dotnet.type_scope import AliasName, FileScope, Found, FoundInRepo, NamespaceName
-from ..facts import Expr
+from ..facts import Expr, TRef
 from ..frontend import LIBRARY, UNDECIDED, Place
-from ..index import Index, MemberInfo, TypeInfo
+from ..index import Ancestors, Index, MemberInfo, TypeInfo
 from ..neighbours import NEIGHBOUR
-from ..types import NULL, Type, bounded
-from ..values import Namespace, TypeName, Value
+from ..types import NULL, Type, bounded, substitute
+from ..values import Held, Namespace, TypeName, Value
+from ..walk import Env, Walker
 
 if TYPE_CHECKING:
+    from ..evaluate import Evaluator
     from ..relate import Relations
-    from ..walk import Env, Walker
 
 _STUBS = f"{LIBRARY}|"
 
@@ -90,6 +91,8 @@ class CSharp:
     root: Type = _ROOT
     void: Type = _VOID
     truth: Type = _BOOL
+    indexer = "this[]"
+    adder = "Add"
 
     def __init__(
         self,
@@ -105,7 +108,13 @@ class CSharp:
         self._stub_spaces: frozenset[str] | None = None
         self._neighbour_spaces: frozenset[str] | None = None
 
+    def reader(self, index: Index, member: MemberInfo) -> Walker:
+        return Walker(index, member)
+
     # -- Names -------------------------------------------------------------
+
+    def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
+        return None
 
     def aliased(self, ref: tuple[Any, ...], at: Place, index: Index) -> Value:
         if ref[0] == "n":
@@ -196,7 +205,7 @@ class CSharp:
             return None
         home = self._home_of(at.path)
         seen = same[0].library or same[0].home == home
-        if seen or same[0].home in self._homes_seen_from(home):
+        if seen or same[0].home in self._projects_of(home, index):
             return TypeName(("c", same[0].key, targs))
         return None
 
@@ -230,7 +239,7 @@ class CSharp:
         while owner is not None:
             if owner.name == name and len(owner.params) == len(targs):
                 return ("c", owner.key, self._outer_args(owner, at) + targs)
-            nested = index.nested(owner.instance, name, len(targs))
+            nested = index.nested(index.instance(owner), name, len(targs))
             if nested is not None:
                 info, outer = nested
                 return ("c", info.key, outer + targs)
@@ -285,10 +294,16 @@ class CSharp:
                         and (t.outer.name if t.outer is not None else None) == owner
                     ],
                     at,
+                    index,
                 )
             if info is not None:
                 return TypeName(("c", info.key, self._outer_args(info, at) + targs))
         return None
+
+    def _projects_of(self, home: str, index: Index) -> Iterable[str]:
+        """The projects the one at *home* references."""
+        index.log.ask(("project", home))
+        return self._homes_seen_from(home)
 
     def _neighbour_space(self, name: str, index: Index) -> Value:
         if self._neighbour_spaces is None:
@@ -304,18 +319,18 @@ class CSharp:
         same = index.declared(name, len(targs)) or index.declared(name, 0)
         home = self._home_of(at.path)
         # No project file says which F# project a file is of.
-        seen = {home, "", *self._homes_seen_from(home)}
+        seen = {home, "", *self._projects_of(home, index)}
         held = [t for t in same if NEIGHBOUR in t.mods and _is_imported(t, spaces)]
-        info = self._chosen([t for t in held if not home or t.home in seen], at)
+        info = self._chosen([t for t in held if not home or t.home in seen], at, index)
         return TypeName(("c", info.key, targs)) if info is not None else None
 
-    def _chosen(self, types: list[TypeInfo], at: Place) -> TypeInfo | None:
+    def _chosen(self, types: list[TypeInfo], at: Place, index: Index) -> TypeInfo | None:
         """The one of several projects' types of one name that the file at *at* sees."""
         if len(types) < 2:
             return types[0] if types else None
         home = self._home_of(at.path)
         own = [t for t in types if t.home == home]
-        seen = own or [t for t in types if t.home in self._homes_seen_from(home)]
+        seen = own or [t for t in types if t.home in self._projects_of(home, index)]
         return seen[0] if len(seen) == 1 else None
 
     def member_imports(self, at: Place, index: Index) -> tuple[Type, ...]:
@@ -358,6 +373,69 @@ class CSharp:
             self._namespaces[key] = scope.namespaces_at(at.line) | set(scope.statics_at(at.line))
         return self._namespaces[key]
 
+    # -- What a type declares ----------------------------------------------
+
+    def type_parameters(self, info: TypeInfo, index: Index) -> tuple[Type, ...]:
+        return info.all_params
+
+    def parameter_type(self, member: MemberInfo, position: int, index: Index) -> Type:
+        return None
+
+    def ancestors(self, t: Type, index: Index) -> Ancestors | None:
+        return None
+
+    def constructors(self, info: TypeInfo, index: Index) -> Sequence[MemberInfo]:
+        return index.own(info, ".ctor")
+
+    def conversions(self, info: TypeInfo, index: Index) -> Sequence[MemberInfo]:
+        return index.own(info, "implicit")
+
+    def undeclared(self, t: Type, name: str, index: Index) -> Value:
+        if t is None or t[0] != "t":
+            called = name == "Invoke" and index.function_type(t) is not None
+            return Held(t, None) if called else None
+        _, elems, names = t
+        number = name.removeprefix("Item")
+        found: Type = None
+        if names and name in names:
+            found = elems[names.index(name)]
+        elif number.isdigit() and 0 < int(number) <= len(elems):
+            found = elems[int(number) - 1]
+        return found
+
+    def taken_apart(self, t: Type, count: int, index: Index) -> tuple[Type, ...] | None:
+        for hit in index.members(t, "Deconstruct").hits:
+            params = index.signature(hit.member).params
+            if len(params) == count:
+                return tuple(substitute(p, hit.bindings) for p in params)
+        info = index.info(t)
+        if info is None or t is None or info.kind != "record":
+            return None
+        for made in index.own(info, ".ctor"):
+            params = index.signature(made).params
+            if "primary" in made.decl.mods and len(params) == count:
+                fixed = index.bindings(info, t)
+                return tuple(substitute(p, fixed) for p in params)
+        return None
+
+    def captured(self, member: MemberInfo, index: Index) -> Mapping[str, Type]:
+        """The parameters of the type's own header, which every member may read."""
+        owner = member.owner
+        if owner is None:
+            return {}
+        return {
+            param.name: t
+            for made in index.own(owner, ".ctor")
+            if "primary" in made.decl.mods and made is not member
+            for param, t in zip(made.decl.params, index.signature(made).params, strict=True)
+            if not index.own(owner, param.name)
+        }
+
+    def distinct(self, members: Sequence[MemberInfo]) -> Sequence[MemberInfo]:
+        if not all("partial" in m.decl.mods for m in members):
+            return members
+        return [m for m in members if m.decl.body is not None] or members[:1]
+
     # -- What its types are for --------------------------------------------
 
     def optional(self, t: Type, index: Index) -> Type:
@@ -366,6 +444,9 @@ class CSharp:
     def _is_value(self, t: Type, index: Index) -> bool:
         if t is not None and t[0] == "v":
             return _VALUE in index.bounds(t)
+        return self.is_value_type(t, index)
+
+    def is_value_type(self, t: Type, index: Index) -> bool:
         info = index.info(t)
         if info is None:
             return t is not None and t[0] == "t"
@@ -378,8 +459,8 @@ class CSharp:
             _system("Array"),
         )
 
-    def callable_member(self, info: TypeInfo) -> MemberInfo | None:
-        return info.members["Invoke"][0] if info.kind == "delegate" else None
+    def callable_member(self, info: TypeInfo, index: Index) -> MemberInfo | None:
+        return index.own(info, "Invoke")[0] if info.kind == "delegate" else None
 
     def unwrapped(self, t: Type) -> Type:
         if t is not None and t[0] == "c" and t[1] == _EXPRESSION:
@@ -548,13 +629,13 @@ class CSharp:
         asked = wanted[1] if wanted is not None and wanted[0] == "c" else None
         return bounded(("c", asked if asked == _VALUE_TASK else _TASK, (result,)))
 
-    def binary(self, op: str, left: Type, right: Type, walker: Walker) -> Type:
+    def binary(self, op: str, left: Type, right: Type, evaluator: Evaluator) -> Type:
         if op in _COMPARISONS:
             return _BOOL
         a, b = self.receiver(left, ""), self.receiver(right, "")
         if op == "+" and _STRING in (a, b):
             return _STRING
-        declared = self._operator(op, a, b, walker)
+        declared = self._operator(op, a, b, evaluator)
         if declared is not None:
             return declared
         if a in _WIDENINGS and b in _WIDENINGS:
@@ -564,9 +645,9 @@ class CSharp:
         return a if a == b else None
 
     @staticmethod
-    def _operator(op: str, a: Type, b: Type, walker: Walker) -> Type:
+    def _operator(op: str, a: Type, b: Type, evaluator: Evaluator) -> Type:
         """What the operator *op* one of the operands declares gives."""
-        index, relations = walker.index, walker.relations
+        index, relations = evaluator.index, evaluator.relations
         given: set[Type] = set()
         for t in (a, b):
             if t is None or t[0] != "c":

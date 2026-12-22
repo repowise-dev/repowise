@@ -56,10 +56,14 @@ UNREAD: TRef = ("unread",)
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
+#: The mode of a last parameter that takes the rest of the arguments one by one.
+REST = "rest"
+
+
 class Param(NamedTuple):
     name: str
     type: TRef = None
-    #: How it is passed, in the language's own word (``ref``, ``params``, ``this``).
+    #: :data:`REST`, or how it is passed in the language's own word (``ref``, ``this``).
     mode: str | None = None
     default: Expr = None
 
@@ -88,9 +92,11 @@ class Member(NamedTuple):
     line: int = 0
     #: Which of the file's bodies is this member's.
     body: int | None = None
-    #: The bodies that assign this field, for a language that types it from them.
-    writers: tuple[int, ...] = ()
     decorators: tuple[Expr, ...] = ()
+    #: What it holds or hands back, for a language that works it out.
+    value: Expr = None
+    #: The names of the signatures it implements (Python's ``@overload``), in order.
+    overloads: tuple[str, ...] = ()
 
 
 class TypeDecl(NamedTuple):
@@ -143,9 +149,18 @@ def plain(value: Any) -> Any:
     return tuple([plain(v) if isinstance(v, tuple) else v for v in value])
 
 
+def _shared(value: tuple[Any, ...], held: dict[Any, tuple[Any, ...]]) -> tuple[Any, ...]:
+    """*value* as bare tuples, equal ones the same object: a pickle writes it once, and
+    it is one object again when it is read."""
+    made = tuple([_shared(v, held) if isinstance(v, tuple) else v for v in value])
+    # Parts are shared already, so their identity tells ``(1,)`` from ``(True,)``.
+    key = tuple([(type(v), id(v) if isinstance(v, tuple) else v) for v in made])
+    return held.setdefault(key, made)
+
+
 def pack(facts: FileFacts) -> bytes:
     """*facts* as bytes, the header readable without the bodies."""
-    header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
+    header = zlib.compress(pickle.dumps(_shared(facts.header, {}), 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)
     if len(raw) > MAX_BODY_BYTES:
         kept = [
