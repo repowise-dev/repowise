@@ -61,6 +61,17 @@ def test_a_moved_row_is_named(before: Path, tmp_path: Path, after: list, expecte
     assert store_diff.differences(before, _store(tmp_path / "after.db", after)) == [expected]
 
 
+def test_a_table_of_ids_only_is_compared_by_its_number_of_rows(tmp_path: Path) -> None:
+    def store(name: str, ids: str) -> Path:
+        extra = f"CREATE TABLE seen (id TEXT); INSERT INTO seen VALUES {ids};"
+        return _store(tmp_path / name, BEFORE, extra)
+
+    before = store("before.db", "('a'), ('b')")
+    assert store_diff.differences(before, store("same.db", "('c'), ('d')")) == []
+    fewer = store_diff.differences(before, store("fewer.db", "('c')"))
+    assert fewer == ["seen: 1 rows gone, 0 new, of 2"]
+
+
 def test_ids_and_clocks_inside_json_do_not_count(tmp_path: Path) -> None:
     def store(name: str, run: str, clock: str) -> Path:
         data = f'{{"health": {{"run_id": "{run}", "at": "{clock}", "score": 4}}}}'

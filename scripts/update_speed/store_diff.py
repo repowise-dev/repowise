@@ -43,8 +43,8 @@ def _tables(store: sqlite3.Connection) -> set[str]:
 def _rows(store: sqlite3.Connection, table: str) -> Counter[tuple[Any, ...]]:
     columns = [row[1] for row in store.execute(f'PRAGMA table_info("{table}")')]
     kept = ", ".join(f'"{name}"' for name in columns if name != "id")
-    if not kept:
-        return Counter()
+    if not kept:  # only ids: their number is all there is to compare
+        return Counter(() for _ in store.execute(f'SELECT 1 FROM "{table}"'))
     return Counter(
         tuple(map(_value, row)) for row in store.execute(f'SELECT {kept} FROM "{table}"')
     )
