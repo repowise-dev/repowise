@@ -329,6 +329,9 @@ class NamedBinding:
     # it is not read as a shadowing local.
     line: int | None = None
     column: int | None = None
+    # Every file the import resolved to, in rank order, when there is more than
+    # one (a Go package, a Kotlin name declared in several files of its package).
+    candidate_files: tuple[str, ...] = ()
 
 
 @dataclass

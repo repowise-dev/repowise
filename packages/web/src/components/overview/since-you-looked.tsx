@@ -35,7 +35,7 @@ import type {
   BriefingWindowKind,
   ChangeBriefingResponse,
 } from "@/lib/api/changes";
-import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
+import { briefingPending, useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { pageHref } from "@/lib/utils/page-href";
 import { useCanAsk } from "@/components/setup/use-setup";
 import { apiAnchor, commitsViewHref } from "@/lib/changes";
@@ -185,7 +185,19 @@ export function BriefingPanel({
   const modelOff = current?.prose_status === "off";
   // Technical picked before the answer said there is no model reads as Plain.
   const shownDepth = modelOff ? "plain" : depth;
-  const controls = <BriefingControls kind={kind} depth={shownDepth} marker={marker} modelOff={modelOff} onKind={onKind} onDepth={onDepth} />;
+  // Structure still being read or the summary still being written: say the section is refreshing.
+  const refreshing = !!current && briefingPending(current) && !stalled;
+  const controls = (
+    <div className="flex flex-wrap items-center gap-3">
+      {refreshing && (
+        <span role="status" className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+          <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-[var(--color-accent-primary)]" />
+          {t("refreshing")}
+        </span>
+      )}
+      <BriefingControls kind={kind} depth={shownDepth} marker={marker} modelOff={modelOff} onKind={onKind} onDepth={onDepth} />
+    </div>
+  );
   return (
     <OverviewSection
       title={t("title")}
@@ -353,6 +365,8 @@ export function coverageLine(b: Briefing, t: T): string {
 export function noBreaksText(b: Briefing, t: T): string {
   const cov = apiCoverage(b);
   if (!cov) return t("noneFound");
+  // Nothing compared yet is not "none found": say it is not checked, and why.
+  if (cov.checked === 0 && !cov.complete) return b.coverage.structure_pending > 0 ? t("notCheckedYet") : t("notChecked");
   return cov.complete ? t("mightBreakNone") : t("noneFoundChecked", { checked: cov.checked });
 }
 
@@ -360,7 +374,11 @@ export function noBreaksText(b: Briefing, t: T): string {
 function breaksText(b: Briefing, t: T): string {
   const total = b.might_break_total ?? b.might_break.length;
   if (total > 0) return t("summaryBreaks", { count: total });
-  return apiCoverage(b)?.complete ? t("summaryNoBreaks") : t("summaryNoneFound");
+  const cov = apiCoverage(b);
+  if (cov && cov.checked === 0 && !cov.complete) {
+    return b.coverage.structure_pending > 0 ? t("summaryNotCheckedYet") : t("summaryNotChecked");
+  }
+  return cov?.complete ? t("summaryNoBreaks") : t("summaryNoneFound");
 }
 
 /** A cited change as the reader's forge writes it: the server's stored ref, or null (then not shown). */
@@ -578,8 +596,10 @@ function BriefingBody({
 function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
   // History rewritten (a force-push) since the visit: the window is what is stored now.
-  const w = b.window as Briefing["window"] & { history_reset?: boolean; history_from?: string | null };
-  if (w.history_reset) notes.push(t("historyReset"));
+  const w = b.window as Briefing["window"] & { history_reset?: boolean; history_rebuilt?: boolean; history_from?: string | null };
+  // A rebuilt store lost the reader's place: the window is by merge date, so say so.
+  if (w.history_rebuilt) notes.push(t("historyRebuilt", { date: formatDate(w.since) }));
+  else if (w.history_reset) notes.push(t("historyReset"));
   // Indexed history starts inside the window: say what it really covers.
   if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
   if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
@@ -1130,6 +1150,15 @@ export function signalsText(signals: Record<string, number>, t: T): string {
 
 function shapeText(b: Briefing, t: T): string {
   const files = b.shape.files;
+  // The counts are over the changes read for structure; a server that says how many scopes them.
+  const scope = b.shape as Briefing["shape"] & { read?: number; dependencies_unread?: number; links_unread?: number };
+  const read = scope.read;
+  // A fact a read change could not measure is "not measured", never none (as the server's line says it).
+  const unread = (count: number, measured: string | null, all: string, some: string): string | null => {
+    if (!count) return measured;
+    if (measured) return `${measured} ${t("shapeNotMeasuredIn", { count, read: read ?? count })}`;
+    return read === undefined || count >= read ? t(all) : t(some, { count, read });
+  };
   // The list stops at the first rows; a server that counts them all says how many.
   const listed = b.shape.dependencies.length;
   const total = (b.shape as Briefing["shape"] & { dependencies_total?: number }).dependencies_total;
@@ -1140,13 +1169,25 @@ function shapeText(b: Briefing, t: T): string {
     (files.removed ?? 0) > 0 ? t("shapeRemoved", { count: files.removed ?? 0 }) : null,
     (files.renamed ?? 0) > 0 ? t("shapeRenamed", { count: files.renamed ?? 0 }) : null,
     // The list is capped, so a full one reads as "20+", never an exact count.
-    deps > 0
-      ? t("shapeDependencies", {
-          count: deps,
-          shown: total === undefined && listed >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps),
-        })
-      : null,
-    links > 0 ? t("shapeLinks", { count: links }) : null,
+    unread(
+      scope.dependencies_unread ?? 0,
+      deps > 0
+        ? t("shapeDependencies", {
+            count: deps,
+            shown: total === undefined && listed >= FACT_ROWS ? `${formatNumber(deps)}+` : formatNumber(deps),
+          })
+        : null,
+      "shapeDependenciesUnread",
+      "shapeDependenciesUnreadIn",
+    ),
+    unread(scope.links_unread ?? 0, links > 0 ? t("shapeLinks", { count: links }) : null, "shapeLinksUnread", "shapeLinksUnreadIn"),
   ].filter((p): p is string => p != null);
-  return parts.length ? parts.join(", ") : t("shapeNone");
+  const scoped = read !== undefined && read < b.window.changes;
+  if (!parts.length) {
+    if (scoped && read === 0) {
+      return b.coverage.structure_pending > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
+    }
+    return scoped ? t("shapeNoneScoped", { read, total: b.window.changes }) : t("shapeNone");
+  }
+  return (scoped ? `${t("shapeScope", { read, total: b.window.changes })} ` : "") + parts.join(", ");
 }

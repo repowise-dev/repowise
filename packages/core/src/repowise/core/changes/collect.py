@@ -1060,16 +1060,35 @@ def _own_paths(pair: Any, row: Any) -> Any:
     return pair if len(kept) == len(pair.changes) else replace(pair, changes=kept)
 
 
-async def change_structure(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Any:
+async def change_structure(
+    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, history: bool = False
+) -> Any:
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
-    rest of its checklist: what a summary is told, so it never contradicts them."""
+    rest of its checklist: what a summary is told, so it never contradicts them.
+    *history* also reads when the main line gained each measured symbol, which
+    only a window's ranking uses (``api_history``)."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
+    from repowise.core.changes import structure as st
+    from repowise.core.utc import as_utc
 
     root = str(repo_root)
     pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
     api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
-    return await _structure(session, repo_id, root, pair, manifest, api)
+    facts = await _structure(session, repo_id, root, pair, manifest, api)
+    landed = getattr(row, "merged_at", None)
+    if not history or not facts.api or landed is None:
+        return facts
+    # When the main line gained each measured symbol, so a window can tell a
+    # symbol its reader never had from a real break (``ranking.mark_born``).
+    try:
+        found = await asyncio.to_thread(
+            st.api_history, root, pair, as_utc(landed).timestamp(), facts.api
+        )
+    except Exception as exc:  # the history is extra: losing it costs no other fact
+        logger.debug("change_history_failed", change=row.change_id, error=str(exc))
+        found = {}
+    return replace(facts, api_history=found)
 
 
 async def _production_links(
@@ -1139,6 +1158,8 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
         rows = await asyncio.to_thread(
             dependency_rows, GitRevisionSource(root), pair.base_sha or None, head, entries
         )
+    except ValueError as exc:  # the reader's own why: too many, unread or unparsed manifests
+        return None, str(exc)
     except Exception as exc:  # a manifest the parsers cannot read costs this fact only
         return None, f"could not be read: {type(exc).__name__}"
     return rows, None

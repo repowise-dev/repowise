@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -170,6 +171,7 @@ async def test_links_cross_components_through_added_files_only(monkeypatch):
         ("web/old.py", "web/new.py"),  # same component
         ("lib/untouched.py", "web/new.py"),  # importer outside the change: a later wiring
         ("lib/edited.py", "web/new.py"),  # importer edited in the change
+        ("web/new.py", "external:react"),  # an outside package: no component link
     ]
 
     async def _edges(session, repo_id, paths):
@@ -252,6 +254,132 @@ def test_a_dependency_another_manifest_already_declares_is_still_new_where_added
     assert [(r["change"], r["name"], r["manifest"]) for r in rows] == [
         ("added", "requests", "b/requirements.txt")
     ]
+
+
+class _Sides:
+    """A revision source over two dicts of manifest bytes, ``base`` and ``head``."""
+
+    def __init__(self, base: dict[str, bytes], head: dict[str, bytes]):
+        self.sides = {"base": base, "head": head}
+
+    def read(self, sha, paths):
+        side = self.sides[sha]
+        return {p: side[p] for p in paths if p in side}
+
+
+def _entry(path: str, status: str = "modified"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(base_path=path, head_path=path, path=path, status=status)
+
+
+_ROOT_BEFORE = """[project]
+name = "app"
+version = "1"
+dependencies = ["tree-sitter-language-pack>=1.14,<2"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1"]
+
+[tool.uv.workspace]
+members = ["packages/core"]
+"""
+
+_ROOT_AFTER = """[project]
+name = "app"
+version = "1"
+dependencies = [
+    "tree-sitter-language-pack>=1.14,<=1.29.0",
+    "app-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+]
+
+[project.optional-dependencies]
+all = ["app[mcp]"]
+mcp = ["mcp>=1"]
+
+[tool.uv.workspace]
+members = ["packages/core", "packages/grammars"]
+
+[tool.uv.sources]
+app-grammars = { workspace = true }
+"""
+
+
+def test_a_dependency_on_the_repositorys_own_new_package_is_a_dependency_added():
+    # The shape of a change that ships a new workspace package and makes the
+    # root depend on it, behind platform markers, in one go: the package's own
+    # manifest sits in the change too, which is what made it vanish before.
+    grammars = b'[project]\nname = "app-grammars"\nversion = "0.1.0"\ndependencies = []\n'
+    sides = _Sides(
+        {"pyproject.toml": _ROOT_BEFORE.encode()},
+        {"pyproject.toml": _ROOT_AFTER.encode(), "packages/grammars/pyproject.toml": grammars},
+    )
+    entries = [_entry("pyproject.toml"), _entry("packages/grammars/pyproject.toml", "added")]
+    rows = st.dependency_rows(sides, "base", "head", entries)
+    # The version bound change is not counted, and the extra the root gained
+    # (``app[mcp]``) names the package itself, so it is no dependency.
+    assert [(r["change"], r["name"], r["manifest"]) for r in rows] == [
+        ("added", "app-grammars", "pyproject.toml")
+    ]
+    # Read without the package's manifest, the same dependency is the same row.
+    alone = st.dependency_rows(sides, "base", "head", entries[:1])
+    assert [(r["change"], r["name"]) for r in alone] == [("added", "app-grammars")]
+
+
+def test_a_sibling_package_counts_the_same_whichever_manifests_the_change_touched():
+    root = b'{"name": "root", "private": true, "workspaces": ["packages/*"]}'
+    core = b'{"name": "@org/core", "version": "1.0.0"}'
+    before = b'{"name": "@org/web", "dependencies": {"react": "^18"}}'
+    after = (
+        b'{"name": "@org/web", "dependencies": {"react": "^18", "@org/core": "^1.0.0",'
+        b' "@org/ui": "workspace:*"}}'
+    )
+    web = "packages/web/package.json"
+    sides = _Sides(
+        {"package.json": root, "packages/core/package.json": core, web: before},
+        {"package.json": root, "packages/core/package.json": core, web: after},
+    )
+    every = [_entry("package.json"), _entry("packages/core/package.json"), _entry(web)]
+    for entries in (every, every[2:]):
+        rows = st.dependency_rows(sides, "base", "head", entries)
+        # A ``workspace:`` dependency is the repo's own code by construction: never read.
+        assert [(r["change"], r["name"]) for r in rows] == [("added", "@org/core")]
+
+
+def test_only_a_manifest_naming_itself_is_dropped_by_its_ecosystems_rules():
+    assert st._names_itself("pypi", "App_Grammars", "app-grammars")
+    # npm names are not PyPI names: ``foo.bar`` depending on ``foo-bar`` is a dependency.
+    assert not st._names_itself("npm", "foo-bar", "foo.bar")
+    assert st._names_itself("npm", "foo.bar", "foo.bar")
+    assert not st._names_itself("cargo", "serde", None)
+
+
+def test_more_manifests_than_are_read_leave_the_dependencies_unknown():
+    paths = [f"svc{i}/requirements.txt" for i in range(st.MAX_MANIFESTS + 1)]
+    sides = _Sides({p: b"flask\n" for p in paths}, {p: b"flask\n" for p in paths})
+    with pytest.raises(ValueError, match=f"over the {st.MAX_MANIFESTS} read"):
+        st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths])
+    # At the cap, every manifest is read.
+    assert st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths[:-1]]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_change_over_the_manifest_cap_reads_its_dependencies_as_not_measured():
+    from types import SimpleNamespace
+
+    from repowise.core.changes import collect
+
+    entries = [_entry(f"svc{i}/package.json") for i in range(st.MAX_MANIFESTS + 1)]
+    pair = SimpleNamespace(working_tree=False, head_sha="h", base_sha="b")
+    rows, reason = await collect._dependencies(".", pair, entries)
+    assert rows is None and reason == f"21 manifests, over the {st.MAX_MANIFESTS} read per change"
+    facts = st.StructureFacts(
+        dependencies=None, dependencies_reason=reason, manifests=[e.path for e in entries]
+    )
+    notes = [r for r in _structure(EvidenceInputs(structure=facts)).to_dict()["details"]
+             if r["kind"] == "note"]
+    # One note, the reason: no "read the first 20" beside it.
+    assert notes == [{"kind": "note", "fact": "dependencies", "reason": reason}]
 
 
 def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
@@ -618,3 +746,226 @@ def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
     # `Client` was imported before and `Server` inherited before: their
     # members may have been reachable already.
     assert st.api_added(inputs) == []
+
+
+def _commit(root: Path, files: dict[str, str | None], when: str, message: str) -> str:
+    for rel, text in files.items():
+        if text is None:
+            (root / rel).unlink()
+    _write(root, {k: v for k, v in files.items() if v is not None})
+    _git(root, "add", "-A")
+    # Author and committer at the same moment: the committer time is the main line's clock.
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Ann",
+        "GIT_AUTHOR_EMAIL": "ann@example.com",
+        "GIT_COMMITTER_NAME": "Ann",
+        "GIT_COMMITTER_EMAIL": "ann@example.com",
+        "GIT_AUTHOR_DATE": when,
+        "GIT_COMMITTER_DATE": when,
+    }
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, env=env, check=True)
+    return _git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_break(tmp_path):
+    # The history behind #7569 and #7607: before the window, paths.py has
+    # `is_test_path` and `old_api`. Inside it, a small change edits the file,
+    # a second small change adds `is_test_project_dir`, and a large change
+    # removes both it and `old_api`. Only the large change is read (the
+    # briefing reads the 30 largest), so the birth is in no read shape.
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from repowise.core.changes import ranking as rk
+    from repowise.core.changes.collect import change_structure
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import get_session
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    path = "src/lib/paths.py"
+    base = "def is_test_path(p):\n    return 'test' in p\n\n\ndef old_api():\n    return 1\n"
+    seed = _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
+    edited = base + "\n\ndef other():\n    return 2\n"
+    edit = _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
+    added = edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    add = _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
+    removed = (
+        "def is_test_path(p):\n    return _is_test_project_dir(p)\n\n\n"
+        "def other():\n    return 2\n\n\n"
+        "def _is_test_project_dir(s):\n    return s.endswith('.Tests')\n"
+    )
+    head = _commit(root, {path: removed}, "2026-02-03T00:00:00Z", "remove")
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo_row = await upsert_repository(session, name="repo", local_path=str(root))
+            big = SimpleNamespace(
+                change_id="pr-3",
+                head_sha=head,
+                identity_kind=None,
+                merged_at=datetime(2026, 2, 3, tzinfo=UTC),
+            )
+            facts = await change_structure(session, repo_row.id, root, big, history=True)
+    finally:
+        await engine.dispose()
+    assert {(r["symbol"], r["certainty"]) for r in facts.api} == {
+        ("is_test_project_dir", "measured"),
+        ("old_api", "measured"),
+    }
+    jan1, feb2 = 1767225600, 1769990400
+    assert facts.api_history == {
+        f"{path}::is_test_project_dir": {"commit": add, "gained": feb2, "since": 0},
+        f"{path}::old_api": {"commit": seed, "gained": jan1, "since": 0},
+    }
+
+    def change(cid: str, sha: str, day: int):
+        return SimpleNamespace(
+            change_id=cid,
+            head_sha=sha,
+            merged_at=datetime(2026, 2, day),
+            files_json=json.dumps([{"path": path}]),
+            files_changed=1,
+        )
+
+    window = [change("pr-3", head, 3), change("pr-2", add, 2), change("pr-1", edit, 1)]
+    marked = rk.mark_born({"pr-3": rk.shape_from_facts(facts)}, window)["pr-3"].api
+    assert {(r["symbol"], r["certainty"]) for r in marked} == {
+        ("is_test_project_dir", "uncertain"),  # the window's reader never had it
+        ("old_api", "measured"),  # a real break: it was there at the start
+    }
+
+
+def _history_repo(tmp_path: Path, steps: list[dict[str, str | None]]) -> tuple[Path, list[str]]:
+    root = tmp_path / "hist"
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    shas = [
+        _commit(root, files, f"2026-01-{day:02d}T00:00:00Z", f"step {day}")
+        for day, files in enumerate(steps, start=1)
+    ]
+    return root, shas
+
+
+def _history(root: Path, head: str, *sids: str, landed: int | None = None) -> dict:
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    pair = GitRevisionSource(str(root)).resolve(head)
+    when = int(_git(root, "log", "-1", "--format=%ct", head)) if landed is None else landed
+    rows = []
+    for sid in sids:
+        path, *rest = sid.split("::")
+        rows.append({"symbol_id": sid, "path": path, "symbol": rest[-1], "certainty": "measured"})
+    return st.api_history(str(root), pair, when, rows)
+
+
+def test_a_symbol_brought_in_from_elsewhere_has_no_history_that_says_born(tmp_path):
+    # Moved in from another file (one with a non-ASCII name, which git quotes
+    # unless asked not to), bound by a wildcard import or exported under an
+    # alias before, or added to a class that inherited until just before: the
+    # reader may have had it, so its absence is known from no time at all.
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {
+                "src/café.py": "def foo():\n    return 1\n",
+                "w.py": "from impl import *\n",
+                "k.py": "from base import Base\n\n\nclass K(Base):\n    pass\n",
+                "api.ts": "function impl() {}\nexport { impl as baz };\n",
+            },
+            {"src/café.py": "X = 1\n", "b.py": "def foo():\n    return 1\n"},
+            {"w.py": "def bar():\n    return 1\n", "k.py": "class K:\n    pass\n"},
+            {"k.py": "class K:\n    def run(self):\n        return 2\n"},
+            {"c.py": "def fresh():\n    return 3\n", "api.ts": "export function baz() {}\n"},
+            {"e.py": "X = 0\n"},
+        ],
+    )
+    sids = ("b.py::foo", "w.py::bar", "api.ts::baz", "k.py::K::run", "c.py::fresh")
+    got = _history(root, shas[-1], *sids)
+    for sid in ("b.py::foo", "w.py::bar", "api.ts::baz"):
+        assert got[sid]["since"] == got[sid]["gained"], sid
+    day = 86400
+    assert got["c.py::fresh"] == {"commit": shas[4], "gained": 1767225600 + 4 * day, "since": 0}
+    # `run`'s file lacked it cleanly only from step 3 on (step 1 inherited).
+    assert got["k.py::K::run"]["since"] == 1767225600 + 2 * day
+    # A change whose head is not where it landed (split out of a merge) reads none.
+    assert _history(root, shas[-1], "c.py::fresh", landed=1) == {}
+
+
+def test_a_declaration_lost_without_its_name_count_changing_still_ends_its_run(tmp_path):
+    # `def foo` became `# foo`: the name's count holds, so `git log -S` would
+    # skip the loss and take step 1 as the last gain. Every line naming it
+    # counts, so the gain is step 3's, and step 2's comment means the reader
+    # may have had it (the name was in the file just before).
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "# foo\n"},
+            {"a.py": "# foo\n\n\ndef foo():\n    return 2\n"},
+            {"z.py": "Y = 2\n"},
+        ],
+    )
+    got = _history(root, shas[-1], "a.py::foo")["a.py::foo"]
+    assert got["commit"] == shas[2] and got["since"] == got["gained"]
+
+
+def test_a_declaration_whose_name_was_already_in_the_file_still_reads_its_history(tmp_path):
+    # `# foo` then `def foo`: the name's count holds, so `git log -S` would
+    # skip the declaration's arrival. Here `foo` was declared, dropped, and
+    # declared again. The file lacked it from step 3 on, so a window whose
+    # oldest change is step 4 began without it; one whose oldest change is
+    # step 3 began on step 2's file, which had it (``since`` is not before).
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {"a.py": "# foo\n"},
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "X = 1\n"},
+            {"a.py": "def foo():\n    return 2\n"},
+            {"z.py": "Y = 2\n"},
+        ],
+    )
+    got = _history(root, shas[-1], "a.py::foo")["a.py::foo"]
+    assert got["commit"] == shas[3] and got["since"] == 1767225600 + 2 * 86400
+
+
+def test_a_shallow_clone_reads_no_birth_at_its_cut(tmp_path):
+    # In a clone cut short, the oldest commit has no parent but is no first
+    # commit: a symbol there since long before reads not known, never born.
+    root, shas = _history_repo(
+        tmp_path,
+        [{"a.py": "def old():\n    return 1\n"}, {"b.py": "X = 1\n"}, {"c.py": "Y = 2\n"}],
+    )
+    assert _history(root, shas[-1], "a.py::old")["a.py::old"]["since"] == 0
+    clone = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "2", root.as_uri(), str(clone))
+    assert _history(clone, shas[-1], "a.py::old") == {}
+    # Cut where the file lacked it: that version is no first version, so the
+    # lack is known only from its time (the full history agrees here).
+    root, shas = _history_repo(
+        tmp_path / "cut",
+        [
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "X = 1\n"},
+            {"a.py": "def foo():\n    return 2\n"},
+            {"b.py": "Y = 2\n"},
+        ],
+    )
+    clone = tmp_path / "cut-shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "3", root.as_uri(), str(clone))
+    day2 = 1767225600 + 86400
+    assert _history(root, shas[-1], "a.py::foo")["a.py::foo"]["since"] == day2
+    assert _history(clone, shas[-1], "a.py::foo")["a.py::foo"]["since"] == day2

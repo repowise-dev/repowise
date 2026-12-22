@@ -429,6 +429,16 @@ class TestClientArgumentShapes:
         assert "unrecognized_arguments" not in result
 
     @pytest.mark.asyncio
+    async def test_unknown_key_is_refused_when_every_argument_is_optional(self, setup_mcp):
+        # Issue #7871's call: get_change_risk takes no required argument, so a
+        # dropped key used to review HEAD and answer as if nothing was wrong.
+        result = await _call("get_change_risk", {"ref": "HEAD~1", "baseline": 0})
+
+        assert result["unrecognized_arguments"] == ["ref"]
+        assert "revspec" in result["expected_arguments"]
+        assert "`ref`" in result["error"]
+
+    @pytest.mark.asyncio
     async def test_known_arguments_add_nothing_to_an_error(self, setup_mcp):
         result = await _call("get_risk", {"targets": [], "since": "soon"})
 

@@ -276,6 +276,11 @@ class BriefingWindow(BaseModel):
     #: The newest change seen at ``after`` is gone (history was rewritten) or
     #: the store was built afresh since: the reader's place is lost.
     history_reset: bool = False
+    #: With ``history_reset``: the store was built afresh (a new database, a
+    #: full re-index), so the reader's place is lost and the window is every
+    #: change merged since ``since``. Without it, ``history_reset`` means
+    #: history was rewritten and the window is the changes stored since.
+    history_rebuilt: bool = False
     #: Set when indexed history starts after ``since`` (the commit limit, a
     #: young repository): the window really covers ``history_from..until``.
     history_from: str | None = None
@@ -317,7 +322,8 @@ class BriefingTheme(BaseModel):
 
 
 class BriefingShape(BaseModel):
-    """What the window did to the code's shape, measured; each row names its change."""
+    """What the changes read for structure did to the code's shape, measured;
+    each row names its change. Counts cover the ``read`` changes only."""
 
     files: dict[str, int]
     files_added: list[dict[str, Any]]
@@ -325,8 +331,15 @@ class BriefingShape(BaseModel):
     links: list[dict[str, Any]]
     #: Every dependency change in the window; ``dependencies`` lists the first 20.
     dependencies_total: int = 0
-    #: Every new link in the window; ``links`` lists the first 20.
+    #: Every link between components with an added file at either end (each
+    #: row's ``component`` is its importer's); ``links`` lists the first 20.
     links_total: int = 0
+    #: Changes whose structure was read: every count above is over these, not the window.
+    read: int = 0
+    #: Read changes whose dependency manifests could not be compared: not measured, not none.
+    dependencies_unread: int = 0
+    #: Read changes whose links could not be read (no index): not measured, not none.
+    links_unread: int = 0
 
 
 class BriefingRanked(BaseModel):
@@ -382,8 +395,9 @@ class ChangeBriefingResponse(BaseModel):
     coverage: BriefingCoverage
     #: Markdown, written by the repository's model; null until written or without
     #: one. Cites changes as ``[pr-12]``; ``refs`` names each as its forge does.
-    #: Its "Might break for you" agrees with the measured rows (or is written
-    #: from them) and ends with how many changes were checked.
+    #: Its "Shape of the code" and "Might break for you" are written from the
+    #: measured facts, never by the model; the latter ends with how many
+    #: changes were checked.
     prose: str | None = None
     #: ``{change_id: forge ref}`` for every change the prose cites or the themes
     #: and might_break rows name.

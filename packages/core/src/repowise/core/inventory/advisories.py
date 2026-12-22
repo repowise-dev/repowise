@@ -275,7 +275,11 @@ _SEVERITIES = ("critical", "high", "medium", "low")
 
 def _cdx_score(rating: dict) -> float | None:
     """A CVSS rating's score, else its vector's; ``None`` for another method (OWASP, SSVC)."""
-    method, score, vector = _CDX_CVSS.get(str(rating.get("method"))), rating.get("score"), rating.get("vector")
+    method, score, vector = (
+        _CDX_CVSS.get(str(rating.get("method"))),
+        rating.get("score"),
+        rating.get("vector"),
+    )
     if method is None:
         return None
     if isinstance(score, (int, float)) and not isinstance(score, bool) and 0.0 < score <= 10.0:
@@ -314,7 +318,9 @@ def _cdx_advisory(vuln: dict, index: int) -> Advisory:
     return Advisory(
         name,
         tuple(dict.fromkeys(a for a in aliases if isinstance(a, str) and a and a != name)),
-        textwrap.shorten(description, 200, placeholder="...") if isinstance(description, str) else None,
+        textwrap.shorten(description, 200, placeholder="...")
+        if isinstance(description, str)
+        else None,
         severity=severity,
         score=score,
     )
@@ -340,7 +346,10 @@ def _cdx_target(ref: str, doc: dict, known: Collection[str]) -> str:
 def _cdx_refs(doc: dict) -> dict[str, dict]:
     """Every component by ``bom-ref``, the application (``metadata.component``) included."""
     meta = doc.get("metadata")
-    stack = [*_rows(doc.get("components")), *_rows([meta.get("component")] if isinstance(meta, dict) else None)]
+    stack = [
+        *_rows(doc.get("components")),
+        *_rows([meta.get("component")] if isinstance(meta, dict) else None),
+    ]
     out: dict[str, dict] = {}
     while stack:
         comp = stack.pop()
@@ -352,7 +361,9 @@ def _cdx_refs(doc: dict) -> dict[str, dict]:
 
 def _cdx_affects(vuln: dict) -> list[dict]:
     """The ``affects[]`` entries naming a component, or one placeholder when none does."""
-    entries = [t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"].strip()]
+    entries = [
+        t for t in _rows(vuln.get("affects")) if isinstance(t.get("ref"), str) and t["ref"].strip()
+    ]
     return entries or [{"ref": "(no component named)"}]
 
 
@@ -388,7 +399,8 @@ def _cyclonedx_vex(doc: dict) -> SourceDocument:
             else:
                 placed.setdefault(ref, []).append(advisory)
     mentions = [
-        replace(m, advisories=tuple(placed.pop(ref, ()))) if ref else m for ref, m in _cyclonedx(doc)
+        replace(m, advisories=tuple(placed.pop(ref, ()))) if ref else m
+        for ref, m in _cyclonedx(doc)
     ]
     for ref, advisories in placed.items():
         comp = components.get(ref, {})
@@ -420,23 +432,26 @@ def _entries_for(rec: dict, ecosystem: str | None, name: str) -> list[dict]:
     return out
 
 
-def _advisory(rec: dict, entries: Sequence[dict] = (), max_severity: Any = None) -> Advisory | None:
+def _advisory(
+    rec: dict,
+    entries: Sequence[dict] = (),
+    max_severity: Any = None,
+    records: dict[str, list[dict]] | None = None,
+) -> Advisory | None:
     """*rec* as it applies to the package its *entries* describe.
 
-    *max_severity* is OSV-Scanner's group score, used when no vector or label parses.
+    *records* are the document's records by id: the ones *rec* names as aliases
+    lend their severity when *rec* has none. *max_severity* is OSV-Scanner's
+    group score, used when *rec* and its aliases have no score and *rec* has
+    no label (it outranks an alias's label).
     """
     if not isinstance(rec.get("id"), str) or not rec["id"]:
         return None
-    score, label = severity_from_osv(rec)
-    if score is None and label == "unknown" and isinstance(max_severity, (str, int, float)):
-        try:
-            score = float(max_severity)
-        except ValueError:
-            score = None
-        if score is not None and 0.0 < score <= 10.0:
-            label = label_for_score(score)
-        else:
-            score = None
+    try:
+        group = float(max_severity) if isinstance(max_severity, (str, int, float)) else None
+    except ValueError:
+        group = None
+    score, label = severity_from_osv(rec, _alias_records(rec, records or {}), group)
     ranges = tuple(r for e in entries for r in affected_ranges(e))
     return Advisory(
         rec["id"],
@@ -451,7 +466,28 @@ def _advisory(rec: dict, entries: Sequence[dict] = (), max_severity: Any = None)
     )
 
 
-def _osv_record(rec: dict) -> list[PackageMention]:
+def _alias_records(rec: dict, records: dict[str, list[dict]]) -> list[dict]:
+    """The records in *records* that *rec* names as aliases."""
+    aliases = rec.get("aliases")
+    return [
+        r
+        for a in (aliases if isinstance(aliases, list) else [])
+        if isinstance(a, str)
+        for r in records.get(a, ())
+        if r is not rec
+    ]
+
+
+def _by_id(records: Sequence[dict]) -> dict[str, list[dict]]:
+    """*records* by id; a repeated id keeps every copy, so none is chosen by order."""
+    out: dict[str, list[dict]] = {}
+    for r in records:
+        if isinstance(r.get("id"), str) and r["id"]:
+            out.setdefault(r["id"], []).append(r)
+    return out
+
+
+def _osv_record(rec: dict, records: dict[str, list[dict]] | None = None) -> list[PackageMention]:
     if not isinstance(rec.get("id"), str) or not rec["id"]:
         return []
     # One mention per package, however many affected[] entries name it.
@@ -465,13 +501,28 @@ def _osv_record(rec: dict) -> list[PackageMention]:
             packages.setdefault((m.ecosystem, _canonical(m.ecosystem, m.name)), m)
     out = []
     for m in packages.values():
-        advisory = _advisory(rec, _entries_for(rec, m.ecosystem, m.name))
+        advisory = _advisory(rec, _entries_for(rec, m.ecosystem, m.name), records=records)
         if advisory is not None:
             out.append(PackageMention(m.name, m.ecosystem, None, (advisory,)))
     return out
 
 
+def _osv_records(records: Sequence[Any]) -> tuple[PackageMention, ...]:
+    """Mentions from a list of OSV records, each able to borrow its aliases' severity."""
+    rows = [r for r in records if isinstance(r, dict)]
+    by_id = _by_id(rows)
+    return tuple(m for r in rows for m in _osv_record(r, by_id))
+
+
 def _osv_scanner(doc: dict) -> list[PackageMention]:
+    by_id = _by_id(
+        [
+            v
+            for result in _rows(doc.get("results"))
+            for entry in _rows(result.get("packages"))
+            for v in _rows(entry.get("vulnerabilities"))
+        ]
+    )
     out = []
     for result in doc.get("results") or []:
         for entry in (result.get("packages") or []) if isinstance(result, dict) else []:
@@ -492,7 +543,12 @@ def _osv_scanner(doc: dict) -> list[PackageMention]:
             for v in entry.get("vulnerabilities") or []:
                 if not isinstance(v, dict):
                     continue
-                a = _advisory(v, _entries_for(v, m.ecosystem, m.name), group_score.get(v.get("id")))
+                a = _advisory(
+                    v,
+                    _entries_for(v, m.ecosystem, m.name),
+                    group_score.get(v.get("id")),
+                    records=by_id,
+                )
                 if a is not None:
                     advisories.append(a)
             out.append(PackageMention(m.name, m.ecosystem, m.version, tuple(advisories)))
@@ -502,7 +558,7 @@ def _osv_scanner(doc: dict) -> list[PackageMention]:
 def parse_document(data: Any) -> SourceDocument:
     """Recognise and read one decoded document; ``ValueError`` when it is none of the four."""
     if isinstance(data, list):
-        return SourceDocument("osv", tuple(m for r in data if isinstance(r, dict) for m in _osv_record(r)))
+        return SourceDocument("osv", _osv_records(data))
     if not isinstance(data, dict):
         raise ValueError("not a Syft, SPDX, CycloneDX or OSV JSON document")
     if "artifacts" in data and ("descriptor" in data or "source" in data):
@@ -517,8 +573,7 @@ def parse_document(data: Any) -> SourceDocument:
     if isinstance(data.get("results"), list):
         return SourceDocument("osv", tuple(_osv_scanner(data)))
     if isinstance(data.get("vulns"), list):
-        records = [r for r in data["vulns"] if isinstance(r, dict)]
-        return SourceDocument("osv", tuple(m for r in records for m in _osv_record(r)))
+        return SourceDocument("osv", _osv_records(data["vulns"]))
     if isinstance(data.get("id"), str) and isinstance(data.get("affected"), list):
         return SourceDocument("osv", tuple(_osv_record(data)))
     raise ValueError("not a Syft, SPDX, CycloneDX or OSV JSON document")
@@ -683,7 +738,12 @@ def _verdict(
 
 
 def _advisory_row(
-    advisory: Advisory, ecosystem: str | None, affected: bool | None, version: str | None, basis: str
+    advisory: Advisory,
+    ecosystem: str | None,
+    name: str,
+    affected: bool | None,
+    version: str | None,
+    basis: str,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {"id": advisory.id, "aliases": list(advisory.aliases)}
     if advisory.summary:
@@ -694,7 +754,7 @@ def _advisory_row(
         row["score"] = advisory.score
     if advisory.fixed:
         row["fixed"] = list(advisory.fixed)
-        if version and (fix := pick_fixed(ecosystem, advisory.fixed, version)):
+        if version and (fix := pick_fixed(ecosystem, advisory.fixed, version, package=name)):
             # The smallest fix above the version in use.
             row["fix"] = fix
     if advisory.affected:
@@ -753,7 +813,9 @@ async def join_usage(
             if affected is False:
                 clear.append({"id": a.id, "version": version})
             else:
-                advisories.append(_advisory_row(a, pkg.ecosystem, affected, version, basis))
+                advisories.append(
+                    _advisory_row(a, pkg.ecosystem, pkg.name, affected, version, basis)
+                )
         if advisories:
             row["advisories"] = advisories
         if clear:
