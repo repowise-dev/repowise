@@ -328,7 +328,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "type_only": false
           }
         ],
         "is_reexport": false,
@@ -358,7 +359,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "type_only": false
           }
         ],
         "is_reexport": false,
@@ -582,6 +584,11 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "arkts"
+    "grammar_tag": "arkts",
+    "local_export_bindings": {
+      "CardItem": "CardItem",
+      "badge": "badge",
+      "ItemCard": "ItemCard"
+    }
   }
 }

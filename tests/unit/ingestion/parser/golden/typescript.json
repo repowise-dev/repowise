@@ -805,7 +805,8 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {}
   },
   "typescript/classes.ts": {
     "file_info": {
@@ -1145,7 +1146,8 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {}
   },
   "typescript/conditionals.ts": {
     "file_info": {
@@ -1262,7 +1264,12 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {
+      "threeOps": "threeOps",
+      "sixOps": "sixOps",
+      "twoOps": "twoOps"
+    }
   },
   "typescript/nested.ts": {
     "file_info": {
@@ -1352,7 +1359,11 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {
+      "deeplyNested": "deeplyNested",
+      "shallow": "shallow"
+    }
   },
   "typescript/perf_io_in_loop.ts": {
     "file_info": {
@@ -1520,7 +1531,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "type_only": false
           }
         ],
         "is_reexport": false,
@@ -1628,7 +1640,8 @@
     ],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {}
   },
   "typescript/ts_class_modifiers.ts": {
     "file_info": {
@@ -2101,7 +2114,11 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {
+      "Service": "Service",
+      "Repository": "Repository"
+    }
   },
   "typescript/ts_module_consts.ts": {
     "file_info": {
@@ -2315,7 +2332,12 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {
+      "SLUG_PATTERN": "SLUG_PATTERN",
+      "mode": "mode",
+      "limit": "limit"
+    }
   },
   "typescript/ts_overload_fn_method.ts": {
     "file_info": {
@@ -2687,6 +2709,11 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "typescript"
+    "grammar_tag": "typescript",
+    "local_export_bindings": {
+      "parse": "parse",
+      "Client": "Client",
+      "Transport": "Transport"
+    }
   }
 }

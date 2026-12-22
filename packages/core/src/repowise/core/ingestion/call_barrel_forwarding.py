@@ -16,8 +16,10 @@ comes from.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
+from functools import cache
 
-from ..analysis.public_api import import_reexports
+from ..analysis.public_api import forwards, import_reexports
 from .models import TS_JS_LANGUAGES, Import, NamedBinding, ParsedFile
 
 
@@ -60,6 +62,99 @@ def _renames_on_the_way(binding: NamedBinding | None, name: str) -> bool:
     return binding is not None and (binding.exported_name or name) != name
 
 
+def _value_imports(
+    parsed: ParsedFile, parsed_files: dict[str, ParsedFile]
+) -> Iterator[tuple[NamedBinding, str]]:
+    for imp in parsed.imports:
+        source = imp.resolved_file
+        if source is None or source not in parsed_files or imp.type_only or imp.deferred:
+            continue
+        if forwards(imp, parsed):
+            continue
+        yield from ((b, source) for b in imp.bindings if not b.type_only)
+
+
+def _value_reexports(
+    parsed: ParsedFile, parsed_files: dict[str, ParsedFile]
+) -> Iterator[tuple[str | None, str | None, str]]:
+    for imp in parsed.imports:
+        if imp.type_only or not forwards(imp, parsed):
+            continue
+        types = {b.local_name for b in imp.bindings if b.type_only}
+        for public, wanted, source in import_reexports(imp, parsed, parsed_files):
+            if public not in types:
+                yield public, wanted, source
+    if parsed.local_export_bindings:
+        yield from _local_reexports(parsed, parsed_files)
+
+
+def _local_reexports(
+    parsed: ParsedFile, parsed_files: dict[str, ParsedFile]
+) -> Iterator[tuple[str, str | None, str]]:
+    imports = {b.local_name: (b, source) for b, source in _value_imports(parsed, parsed_files)}
+    for public, local in parsed.local_export_bindings.items():
+        if local in imports:
+            binding, source = imports[local]
+            if binding.is_module_alias or binding.exported_name:
+                yield public, binding.exported_name, source
+
+
+class _NamespaceExports:
+    def __init__(self, parsed_files: dict[str, ParsedFile]) -> None:
+        self._files = parsed_files
+        self._named: dict[tuple[str, str], tuple[str, str | None]] = {}
+        self._stars: dict[str, list[str]] = defaultdict(list)
+        for path, parsed in parsed_files.items():
+            if parsed.file_info.language not in TS_JS_LANGUAGES:
+                continue
+            for public, wanted, source in _value_reexports(parsed, parsed_files):
+                if public is None:
+                    self._stars[path].append(source)
+                else:
+                    self._named[path, public] = source, wanted
+
+    def resolve(self, path: str, name: str) -> tuple[str, str | None] | None:
+        pending = [(path, name)]
+        seen: set[tuple[str, str]] = set()
+        targets: set[tuple[str, str | None]] = set()
+        while pending:
+            key = pending.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            path, name = key
+            if key in self._named:
+                source, wanted = self._named[key]
+                if wanted is None:
+                    targets.add((source, None))
+                else:
+                    pending.append((source, wanted))
+            elif local := self._files[path].local_export_bindings.get(name):
+                targets.add((path, local))
+            elif name != "default":
+                pending.extend((source, name) for source in self._stars.get(path, ()))
+        return targets.pop() if len(targets) == 1 else None
+
+    def _namespace(self, source: str, name: str) -> str | None:
+        target = self.resolve(source, name)
+        return target[0] if target and target[1] is None else None
+
+    def imports(self) -> dict[tuple[str, str], str]:
+        aliases: dict[tuple[str, str], str] = {}
+        if not any(wanted is None for _, wanted in self._named.values()):
+            return aliases
+        names = {public for _, public in self._named}
+        namespace = cache(self._namespace)
+        for path, parsed in self._files.items():
+            if parsed.file_info.language not in TS_JS_LANGUAGES:
+                continue
+            for binding, source in _value_imports(parsed, self._files):
+                name = binding.exported_name
+                if name in names and (target := namespace(source, name)):
+                    aliases[path, binding.local_name] = target
+        return aliases
+
+
 class BarrelForwardingMixin:
     """Barrel origin maps, built once at construction."""
 
@@ -71,6 +166,8 @@ class BarrelForwardingMixin:
         When downstream code imports from the barrel, we follow chains to
         find the actual defining file.
         """
+        self._namespace_exports = _NamespaceExports(self._parsed_files)
+        self._namespace_imports = self._namespace_exports.imports()
         self._barrel_clauses = {
             path: clauses
             for path, parsed in self._parsed_files.items()
@@ -129,9 +226,7 @@ class BarrelForwardingMixin:
                 self._forward_published_names(path, resolved, file_syms)
         return wildcard_sources
 
-    def _forward_published_names(
-        self, path: str, resolved: str, file_syms: dict[str, str]
-    ) -> None:
+    def _forward_published_names(self, path: str, resolved: str, file_syms: dict[str, str]) -> None:
         source_syms = self._file_symbols.get(resolved, {})
         source_parsed = self._parsed_files.get(resolved)
         # ``export * from`` re-exports every name except ``default``.

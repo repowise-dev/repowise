@@ -329,6 +329,7 @@ class NamedBinding:
     # it is not read as a shadowing local.
     line: int | None = None
     column: int | None = None
+    type_only: bool = False
 
 
 @dataclass
@@ -344,7 +345,9 @@ class Import:
     is_reexport: bool = False  # True for `pub use` (Rust) or re-export patterns
     # Rust ``mod child;``: declares the child module, uses nothing from it.
     is_module_declaration: bool = False
-    type_only: bool = False  # True when the statement is purely type-level (e.g. TypeScript import type)
+    type_only: bool = (
+        False  # True when the statement is purely type-level (e.g. TypeScript import type)
+    )
     # Inside a function or lambda body: runs on first call, not at module load.
     deferred: bool = False
     # Python: in a ``try`` body with an ``except ImportError`` handler; runs at
@@ -442,7 +445,9 @@ class CallSite:
     line: int  # 1-indexed line number of the call
     argument_count: int | None  # number of arguments (None if unknown)
     receiver_call: CallReceiver | None = None  # set only for a captured chained call
-    start_byte: int = field(default=0, compare=False)  # 0-indexed start byte offset of the call node in the source file
+    start_byte: int = field(
+        default=0, compare=False
+    )  # 0-indexed start byte offset of the call node in the source file
     # C++ `Ns::f()` / `Class::m()`: the qualifier as written. Kept apart from
     # ``receiver_name`` because that field routes to the member strategies,
     # and cpp has none -- a scoped call must stay on the free-call path. Java
@@ -453,7 +458,9 @@ class CallSite:
     # one; ``::a`` when one is absolute. None when there are none.
     namespace: str | None = None
     edge_type: CallSiteEdgeType = "calls"  # see ``CallSiteEdgeType``
-    supplied_props: set[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
+    supplied_props: set[str] | None = (
+        None  # prop names supplied in JSX element (None if unknown/spread)
+    )
     # The grammar's bare-call pattern also matched this member call (Java
     # ``obj.m()``, Ruby ``obj.m(x)``). Its bare-name reading is asked only
     # when no receiver strategy answers, never beside one. With no receiver
@@ -870,9 +877,7 @@ class TypeReference:
 #: member path read in an expression (``HttpContext.Current``), which starts with
 #: a type only if the binder says so, and ``variable`` a name a body declares with
 #: no type written (``var x``, ``x => ..``) or under which a type could be misread.
-TypeMentionKind = Literal[
-    "type", "annotation", "extends", "new", "parameter", "member", "variable"
-]
+TypeMentionKind = Literal["type", "annotation", "extends", "new", "parameter", "member", "variable"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -965,6 +970,7 @@ class ParsedFile:
     # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
     # as TSX because it holds JSX. Empty where no grammar read the file.
     grammar_tag: str = ""
+    local_export_bindings: dict[str, str] = field(default_factory=dict)
 
     @property
     def symbol_count(self) -> int:
