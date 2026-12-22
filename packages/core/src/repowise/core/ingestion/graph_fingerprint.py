@@ -21,6 +21,7 @@ GRAPH_SOURCES = (
     "ingestion",
     # Data a resolver loads. The ``.scm`` queries are in ``parser_fingerprint()``.
     "ingestion/resolvers/dotnet/_data/types.json.gz",
+    "ingestion/type_engine/stubs/csharp.cs",
     # The planner: a graph patched under an older one may lack what it missed.
     "pipeline/incremental",
     "pipeline/phases/ingestion.py",
