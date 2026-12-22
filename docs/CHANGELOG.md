@@ -201,6 +201,7 @@ Thank you to everyone who built this release with us.
 - A tool call without `repo` on a shared multi-repo MCP server answers about the caller's repo, taken from the URL's `?repo=` or the client's roots, instead of the workspace default (#6638).
 - An in-process MCP call with a numeric-string `limit` reads the number, and a non-numeric one falls back to the default and is named in the reply (#7720).
 - Markdown files with any Markdown extension (`.markdown`, `.mdx` and others) get searchable sections (#7702).
+- `get_change_risk` refuses an argument it does not take (such as `ref` for `revspec`) with `invalid_args`, naming the key and the arguments it takes, so a mistyped argument no longer reviews HEAD as if it had been read (#7875).
 - Tool descriptions and response hints name only the tools the session's `tools/list` showed, the credential's tool scope included, so a client on the core profile (Cursor, Codex, VS Code) or the lean profile is no longer pointed at a tool it cannot call. A description names a tool outside a profile only as "if listed" (#7824).
 
 #### CLI, update and server
