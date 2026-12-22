@@ -26,7 +26,11 @@ def _details(comp: dict[str, Any]) -> list[str]:
         [
             *([f"languages: {langs}"] if langs else []),
             *(f"entry point: {p}" for p in comp["entry_points"]),
-            *(f"package: {p['package_key']} ({p['files']} file(s))" for p in comp["packages"]),
+            *(
+                f"package: {p['package_key']} ({p['files']} file(s)"
+                f"{', dev' if p.get('dev') else ''})"
+                for p in comp["packages"]
+            ),
             *(f"test-only package: {k}" for k in comp.get("test_only_packages", [])),
         ]
     )
@@ -60,6 +64,8 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             details=capped(
                 [
                     *(f"declared, no linked import: {k}" for k in packages["declared_not_imported"]),
+                    *(f"test-only package: {k}" for k in packages.get("test_only", [])),
+                    *(f"dev dependency: {k}" for k in packages.get("dev", [])),
                     *(f"team directory: {issue}" for issue in inv["directory_issues"]),
                 ]
             ),

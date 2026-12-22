@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.components.resolve import repo_wide_when_flat
 from repowise.core.inventory.components import component_inventory
 from repowise.core.inventory.cyclonedx import cyclonedx_bom, purl
 from repowise.core.inventory.usage import package_usage, package_usages, parse_query
@@ -51,10 +50,8 @@ async def test_sites_carry_line_component_owners_and_reachability(session, tmp_p
     assert legacy["owners"] == []  # an individual CODEOWNERS entry is never named
     assert legacy["owner_counts"] == {"individual": 1}  # but it is counted
     assert "owner_counts" not in util
-    # Only src/ and tests/ divide the repo, so what the catalog leaves goes to
-    # the derived component for the whole repo.
-    whole = repo_wide_when_flat([], ["x.py"], tmp_path.name)[0].name
-    assert legacy["component"] == whole
+    # src/, tests/ and scripts/ are layout, so each becomes a derived component.
+    assert legacy["component"] == "src"
 
     assert sites["tests/test_util.py"]["reachability"]["state"] == "test"
     assert doc["summary"]["reachability"] == {
@@ -63,7 +60,7 @@ async def test_sites_carry_line_component_owners_and_reachability(session, tmp_p
         "test": 1,
         "unknown": 1,
     }
-    assert sorted(c["name"] for c in doc["components"]) == sorted(["app", "jobs", whole])
+    assert sorted(c["name"] for c in doc["components"]) == sorted(["app", "jobs", "src", "tests"])
 
 
 async def test_import_name_alone_is_inferred_and_ecosystem_scoped(session, tmp_path):  # noqa: F811
@@ -165,9 +162,11 @@ async def test_component_inventory(session, tmp_path):  # noqa: F811
     assert app["owners"]["teams"] == [{"team": "platform", "files": 2}]
     assert app["languages"] == {"python": 2}
     assert app["entry_points"] == ["src/app/main.py"]
-    assert app["packages"] == [{"package_key": "pypi:requests", "files": 1}]
+    assert app["packages"] == [{"package_key": "pypi:requests", "files": 1, "dev": False}]
     assert comps["jobs"]["owners"]["teams"] == [{"team": "batch-team", "files": 1}]
-    assert inv["packages"]["declared_not_imported"] == ["pypi:pytest", "pypi:pyyaml"]
+    assert inv["packages"]["declared_not_imported"] == ["pypi:pyyaml"]
+    assert inv["packages"]["test_only"] == ["pypi:pytest", "pypi:requests"]
+    assert inv["packages"]["dev"] == ["pypi:pytest"]
     assert inv["packages"]["declared"] == 3  # PyYAML and pyyaml are one package
     text = repr(inv)
     assert "someone" not in text  # individuals never appear
