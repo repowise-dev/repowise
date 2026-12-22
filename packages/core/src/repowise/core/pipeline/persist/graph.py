@@ -301,14 +301,14 @@ async def persist_incremental_symbols(
     """
     if not parsed_files:
         return
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence.crud import reconcile_symbols_for_files
 
     # An extraction change can re-key symbols in files git did not touch (an
     # overload gaining its own id), so it widens to the whole parsed set on the
     # same check that widens edges. The stamp is written once, by
     # :func:`persist_incremental_edges`, which runs after this.
-    if await _stored_edges_parser_fingerprint(session, repo_id) != parser_fingerprint():
+    if await _stored_edges_parser_fingerprint(session, repo_id) != graph_fingerprint():
         changed_paths = [pf.file_info.path for pf in parsed_files]
     reconcile_paths, symbols = _changed_file_symbols(parsed_files, changed_paths)
     if not reconcile_paths:
@@ -573,7 +573,7 @@ async def has_graph_edges(session: Any, repo_id: str) -> bool:
 
 
 async def _stored_edges_parser_fingerprint(session: Any, repo_id: str) -> str | None:
-    """The ``parser_fingerprint()`` recorded when this repo's edges were written.
+    """The ``graph_fingerprint()`` recorded when this repo's edges were written.
 
     ``None`` on a store written before the column existed, which is what makes
     every already-shipped store take the widen once.
@@ -628,7 +628,7 @@ async def persist_incremental_edges(
     changes: a call resolves to a symbol a new file defines, or stops resolving
     to one that moved. Those files are found without reading the whole table
     (:func:`_drifted_files`), so the store work follows the change rather than
-    the repository. An extraction change (``parser_fingerprint``) alters every
+    the repository. An extraction change (``graph_fingerprint``) alters every
     file's edges at once, so it reconciles every parsed file, once.
 
     The files outside the change set keep the old scoping when the graph is
@@ -645,10 +645,10 @@ async def persist_incremental_edges(
     # reconcile, and it must be stamped, or a missing stamp re-parses it forever.
     if graph_builder is None or parsed_files is None:
         return
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence.crud import reconcile_edges_for_files
 
-    fingerprint = parser_fingerprint()
+    fingerprint = graph_fingerprint()
     parser_changed = await _stored_edges_parser_fingerprint(session, repo_id) != fingerprint
     if parser_changed:
         logger.info("graph_edges_parser_backfill", repo_id=repo_id, files=len(parsed_files))
