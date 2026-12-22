@@ -302,3 +302,69 @@ def test_directory_build_props_is_a_version_input_not_a_manifest():
         assert not is_manifest_path(name)
     assert not affects_packages("Directory.Build.targets")
     assert affects_packages("Directory.Packages.props")
+
+
+def test_cargo_workspace_dependencies_are_inherited(tmp_path):
+    _write(
+        tmp_path,
+        "Cargo.toml",
+        """
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+serde = { version = "1.0.200", features = ["derive"] }
+tokio = "=1.38.0"
+pg = { package = "tokio-postgres", version = "0.7" }
+fork = { git = "https://example.com/fork" }
+core = { path = "crates/core" }
+""",
+    )
+    _write(tmp_path, "crates/core/Cargo.toml", '[package]\nname = "my-core"\n')
+    _write(
+        tmp_path,
+        "crates/api/Cargo.toml",
+        """
+[package]
+name = "api"
+
+[dependencies]
+serde.workspace = true
+pg = { workspace = true, optional = true }
+fork.workspace = true
+core.workspace = true
+missing.workspace = true
+regex = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+""",
+    )
+    records = extract_external_systems(tmp_path)
+    assert [(r.name, r.version, r.package, r.is_dev_dep) for r in records] == [
+        ("serde", "1.0.200", None, False),
+        ("pg", "0.7", "tokio-postgres", False),
+        ("missing", None, None, False),
+        ("regex", "1", None, False),
+        ("tokio", "=1.38.0", None, True),
+    ]
+
+
+def test_cargo_nested_workspace_uses_its_own_dependencies(tmp_path):
+    _write(tmp_path, "Cargo.toml", '[workspace]\n[workspace.dependencies]\nserde = "1.0.1"\n')
+    _write(
+        tmp_path,
+        "tools/Cargo.toml",
+        """
+[package]
+name = "tools"
+
+[workspace.dependencies]
+serde = "1.0.2"
+
+[dependencies]
+serde.workspace = true
+""",
+    )
+    records = extract_external_systems(tmp_path)
+    assert [(r.name, r.version) for r in records] == [("serde", "1.0.2")]
