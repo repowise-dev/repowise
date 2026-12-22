@@ -171,6 +171,14 @@ def test_catalog_versions_come_from_a_bun_root_manifest(tmp_path, nested):
     assert (versions["web react"], versions["next react"]) == ("^18.3.1", "^19.0.0")
 
 
+def test_an_unquoted_catalog_version_is_kept_as_written(tmp_path):
+    (tmp_path / "pnpm-workspace.yaml").write_text(
+        "catalog:\n  react: 18\n  vite: 5.10\n", encoding="utf-8"
+    )
+    versions = _catalog_member(tmp_path)
+    assert (versions["web react"], versions["web vite"]) == ("18", "5.10")
+
+
 def test_an_unreadable_workspace_file_leaves_the_catalog_reference(tmp_path):
     (tmp_path / "pnpm-workspace.yaml").write_text("catalog: [", encoding="utf-8")
     assert _catalog_member(tmp_path)["web react"] == "catalog:"

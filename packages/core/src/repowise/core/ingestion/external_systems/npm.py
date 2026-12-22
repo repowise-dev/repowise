@@ -131,7 +131,9 @@ def _read_catalogs(folder: Path) -> _Catalogs:
 
     for filename in (PNPM_WORKSPACE_FILENAME, _YARN_CONFIG):
         try:
-            found = _catalogs(yaml.safe_load((folder / filename).read_text(encoding="utf-8")))
+            text = (folder / filename).read_text(encoding="utf-8")
+            # BaseLoader keeps an unquoted ``3.10`` as written instead of the number 3.1.
+            found = _catalogs(yaml.load(text, Loader=yaml.BaseLoader))
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
             continue
         if found:
