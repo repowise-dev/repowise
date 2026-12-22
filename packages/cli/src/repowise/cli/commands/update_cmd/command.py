@@ -1197,7 +1197,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -1467,7 +1467,9 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
     else:
         try:
             with timed(run.timings, "detect_changes"):
-                changed = run.detector.get_changed_files(run.base_ref, run.head or "HEAD")
+                changed = run.detector.get_update_changes(
+                    run.base_ref, run.head or "HEAD", include_working_tree=opts.include_working_tree
+                )
         except Exception as exc:
             release_update_lock(run.repo_path)
             _raise_git_diff_failed(run, exc)
@@ -1491,6 +1493,12 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
 
 
 def _raise_git_diff_failed(run: UpdateRun, exc: Exception) -> None:
+    from repowise.core.ingestion.change_detector import OverlappingEditsError
+
+    if isinstance(exc, OverlappingEditsError):
+        if run.emitter is not None:
+            run.emitter.error(str(exc))
+        raise reasoned_error(str(exc), reason="overlapping_edits") from exc
     message = (
         f"Git diff from '{run.base_ref}' to '{run.head or 'HEAD'}' failed: {exc}. "
         "Run 'repowise update --since <reachable ref>' or 'repowise init'."
@@ -1909,11 +1917,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 

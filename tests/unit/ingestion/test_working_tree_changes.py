@@ -495,3 +495,45 @@ class TestExtensionlessShebangScripts:
         paths = {d.path for d in ChangeDetector(script_repo).get_working_tree_changes()}
 
         assert "bin/notes" not in paths
+
+
+def test_workspace_update_checks_only_overlapping_source_paths(repo: Path) -> None:
+    from repowise.core.ingestion.change_detector import OverlappingEditsError
+    from repowise.core.workspace.update.repo import _changed_file_diffs
+
+    with gitpython.Repo(repo) as checkout:
+        base = checkout.head.commit.hexsha
+        (repo / "main.py").write_text("def committed(): pass\n")
+        checkout.index.add(["main.py"])
+        checkout.index.commit("rename alpha")
+        (repo / "util.py").write_text("def unrelated(): pass\n")
+        changed, paths = _changed_file_diffs(repo, {}, base, False)
+        assert [diff.path for diff in changed] == ["main.py"]
+        assert paths is None
+
+        (repo / "main.py").write_text("def staged(): pass\n")
+        checkout.index.add(["main.py"])
+        with pytest.raises(OverlappingEditsError, match=r"main\.py"):
+            _changed_file_diffs(repo, {}, base, False)
+        _, paths = _changed_file_diffs(repo, {}, base, True)
+        assert paths == ["main.py", "util.py"]
+
+
+def test_nested_update_checks_module_relative_paths(repo: Path) -> None:
+    from repowise.core.ingestion.change_detector import OverlappingEditsError
+
+    module = repo / "nested"
+    module.mkdir()
+    source = module / "main.py"
+    with gitpython.Repo(repo) as checkout:
+        base = checkout.head.commit.hexsha
+        source.write_text("def committed(): pass\n")
+        checkout.index.add(["nested/main.py"])
+        head = checkout.index.commit("add module").hexsha
+        (repo / "main.py").write_text("def outside(): pass\n")
+        detector = ChangeDetector(module)
+        changes = detector.get_update_changes(base, head, include_working_tree=False)
+        assert [diff.path for diff in changes] == ["main.py"]
+        source.unlink()
+        with pytest.raises(OverlappingEditsError, match=r"main\.py"):
+            detector.get_update_changes(base, head, include_working_tree=False)

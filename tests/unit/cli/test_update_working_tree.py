@@ -299,3 +299,40 @@ def test_working_tree_update_after_a_config_change_still_rescores(
     result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace", "--working-tree"])
     assert result.exit_code == 0, result.output
     assert analysis
+
+
+def test_plain_update_retries_overlapping_edits_after_restore(tmp_path: Path) -> None:
+    from repowise.cli.helpers import load_state, save_state
+    from repowise.core.workspace.update.repo import update_single_repo_index
+
+    repo = _make_git_repo(tmp_path)
+    _index_full(repo)
+    base = _git(repo, "rev-parse", "HEAD")
+    save_state(repo, {"last_sync_commit": base, "docs_enabled": False, **CURRENT_GIT_HISTORY})
+    path = repo / "a.py"
+    path.write_text("def committed_total():\n    return 2\n")
+    _git(repo, "commit", "-am", "rename alpha")
+    head = _git(repo, "rev-parse", "HEAD")
+    assert head != base
+    path.write_text("def temporary_total():\n    return 3\n")
+    args = ["update", str(repo), "--no-workspace"]
+    runner = CliRunner()
+    held = runner.invoke(cli, args)
+    assert held.exit_code != 0, held.output
+    assert "a.py" in held.output and "--working-tree" in held.output
+    assert load_state(repo)["last_sync_commit"] == base
+    assert "a.py::temporary_total" not in asyncio.run(_symbols_and_call_edges(repo))[0]
+
+    workspace = asyncio.run(update_single_repo_index(repo))
+    assert not workspace.updated
+    assert workspace.error and "a.py" in workspace.error
+    assert load_state(repo)["last_sync_commit"] == base
+
+    _git(repo, "restore", "a.py")
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert load_state(repo)["last_sync_commit"] == head
+    view = asyncio.run(_store_view(repo))
+    assert "a.py::committed_total" in view["nodes"]
+    assert "a.py::temporary_total" not in view["nodes"]
+    assert {row[1] for row in view["symbols"] if row[0] == "a.py"} == {"a.py::committed_total"}

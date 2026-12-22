@@ -514,7 +514,7 @@ def _changed_file_diffs(
         working_tree_paths = sorted(dirty)
 
     file_diffs = merge_file_diffs(
-        detector.get_changed_files(base_ref, head),
+        detector.get_update_changes(base_ref, head, include_working_tree=include_working_tree),
         working_tree_diffs,
     )
     return detector.with_claim_changes(file_diffs, claim_changes), working_tree_paths
@@ -723,7 +723,9 @@ async def update_single_repo_index(
 
     # A recorded refusal is never a reason to silently switch to a full index.
     if PRUNE_REFUSED_AT in state:
-        return RepoUpdateResult(alias=alias, updated=False, error=PRUNE_HOLD_MESSAGE, prune_refused=True)
+        return RepoUpdateResult(
+            alias=alias, updated=False, error=PRUNE_HOLD_MESSAGE, prune_refused=True
+        )
     if not full_index_fallback:
         _log.info("workspace_update: %s needs a full index (%s)", alias, reason)
         return RepoUpdateResult(
@@ -828,6 +830,7 @@ async def _try_incremental_update(
     rescan_security: bool = False,
 ) -> tuple[RepoUpdateResult | None, str | None]:
     """The incremental update's result, or ``None`` and the error to fall back on."""
+    from ...ingestion.change_detector import OverlappingEditsError
     from ...ingestion.document_extractors import DocumentExtractionError
 
     try:
@@ -845,10 +848,15 @@ async def _try_incremental_update(
             or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
             rescan_security=rescan_security,
         )
+    except OverlappingEditsError as exc:
+        return RepoUpdateResult(alias=repo_path.name, updated=False, error=str(exc)), None
     except PruneHoldError as exc:
         return RepoUpdateResult(
-            alias=repo_path.name, updated=False, error=str(exc),
-            prune_refused=True, failed_steps=list(exc.failed_steps),
+            alias=repo_path.name,
+            updated=False,
+            error=str(exc),
+            prune_refused=True,
+            failed_steps=list(exc.failed_steps),
         ), None
     except DocumentExtractionError:
         raise
