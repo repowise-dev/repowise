@@ -25,6 +25,7 @@ from ..models import (
     _now_utc,
 )
 from ._shared import _BATCH_SIZE, _parse_dt
+from .tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
 # ---------------------------------------------------------------------------
 # Page CRUD (with versioning)
@@ -384,15 +385,25 @@ async def load_prior_pages(
 
 
 async def _prior_rows(
-    session: AsyncSession, repository_id: str, page_ids: list[str] | None,
+    session: AsyncSession,
+    repository_id: str,
+    page_ids: list[str] | None,
     include_content: bool = True,
 ) -> list[Page]:
     query = select(Page).where(Page.repository_id == repository_id)
     if not include_content:
-        query = query.options(load_only(
-            Page.id, Page.source_hash, Page.content_hash, Page.model_name,
-            Page.metadata_json, Page.provider_name, Page.freshness_status, Page.title,
-        ))
+        query = query.options(
+            load_only(
+                Page.id,
+                Page.source_hash,
+                Page.content_hash,
+                Page.model_name,
+                Page.metadata_json,
+                Page.provider_name,
+                Page.freshness_status,
+                Page.title,
+            )
+        )
     if page_ids is None:
         return list((await session.execute(query)).scalars())
     rows: list[Page] = []
@@ -626,9 +637,7 @@ async def upsert_pages_from_generated(
             _apply_page_upsert(
                 session,
                 existing_by_id.get(gp.page_id),
-                keep_existing_prose=_would_bury_prose(
-                    existing_by_id.get(gp.page_id), gp.metadata
-                ),
+                keep_existing_prose=_would_bury_prose(existing_by_id.get(gp.page_id), gp.metadata),
                 page_id=gp.page_id,
                 repository_id=repository_id,
                 page_type=gp.page_type,
@@ -771,9 +780,7 @@ async def backfill_related_pages(
         page_rows = (
             (
                 await session.execute(
-                    select(Page).where(
-                        Page.repository_id == repository_id, Page.id.in_(batch)
-                    )
+                    select(Page).where(Page.repository_id == repository_id, Page.id.in_(batch))
                 )
             )
             .scalars()
@@ -957,6 +964,9 @@ def _filter_page_listing(q: Any, repository_id: str, listing: PageListing) -> An
     q = q.where(Page.repository_id == repository_id)
     if listing.page_type is not None:
         q = q.where(Page.page_type == listing.page_type)
+    else:
+        # Section rows exist for search; the Docs tree and listings never show them.
+        q = q.where(Page.page_type != SEARCH_ONLY_PAGE_TYPE)
     if not listing.include_tombstones:
         q = q.where(Page.freshness_status != "tombstone")
     if listing.has_prose is not None:

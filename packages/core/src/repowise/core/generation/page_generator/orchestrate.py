@@ -670,9 +670,7 @@ class _GenerationRun:
         self.layer_order_ids = compute_layer_order(file_layers, import_edges)
         # Tests keep their place in the tree but are not a layer of the stack.
         self.layer_order = [
-            display_of.get(lid, lid)
-            for lid in self.layer_order_ids
-            if not is_adjacent_layer(lid)
+            display_of.get(lid, lid) for lid in self.layer_order_ids if not is_adjacent_layer(lid)
         ]
 
     # ------------------------------------------------------------------
@@ -822,6 +820,9 @@ class _GenerationRun:
                                 self.on_embed(len(embed_items), True)
                         except Exception as e:
                             self.gen.embed_failed_pages += len(embed_items)
+                            self.gen.embed_error_type = (
+                                getattr(self.gen, "embed_error_type", None) or type(e).__name__
+                            )
                             log.warning(
                                 "rag.embed_batch_failed",
                                 level=level,
@@ -888,7 +889,9 @@ class _GenerationRun:
                 from .render_budget import select_render_batch
 
                 await select_render_batch(
-                    self, self.render_budget, self.changed_paths,
+                    self,
+                    self.render_budget,
+                    self.changed_paths,
                     template_changed=self.template_changed,
                 )
                 if self.render_stats is not None:
@@ -1017,9 +1020,11 @@ class _GenerationRun:
                 self.gen._tag_promoted_pages(all_pages)
                 for page in all_pages:
                     if page.page_type == "repo_overview":
-                        page.metadata.update(guided_tour=self.tour_stops,
-                                             layer_order=self.layer_order,
-                                             layer_order_ids=self.layer_order_ids)
+                        page.metadata.update(
+                            guided_tour=self.tour_stops,
+                            layer_order=self.layer_order,
+                            layer_order_ids=self.layer_order_ids,
+                        )
 
             # Place every page in the tree that MCP, the web app and the editor
             # extension all read, instead of each deriving its own from paths.
@@ -1079,10 +1084,12 @@ class _GenerationRun:
 
                 if checkpoint:
                     for page in all_pages:
-                        prose_targets = {link["target_page_id"]
-                                         for link in page.metadata.get("wiki_links", [])}
+                        prose_targets = {
+                            link["target_page_id"] for link in page.metadata.get("wiki_links", [])
+                        }
                         page.metadata["related_pages"] = [
-                            link for link in self.render_related_pages.get(page.page_id, [])
+                            link
+                            for link in self.render_related_pages.get(page.page_id, [])
                             if link["target_page_id"] not in prose_targets
                         ]
                 else:
@@ -1105,12 +1112,15 @@ class _GenerationRun:
                     from ..kg_enrichment import enrich_tour_with_wiki_links
 
                     rp = (
-                        Path(self.repo_path) if not isinstance(self.repo_path, Path) else self.repo_path
+                        Path(self.repo_path)
+                        if not isinstance(self.repo_path, Path)
+                        else self.repo_path
                     )
                     kg_path = rp / ".repowise" / "knowledge-graph.json"
                     if kg_path.exists():
-                        enrich_tour_with_wiki_links(kg_path, all_pages,
-                                                    preserve_existing=checkpoint)
+                        enrich_tour_with_wiki_links(
+                            kg_path, all_pages, preserve_existing=checkpoint
+                        )
                 except Exception as exc:
                     log.debug("kg_enrichment.failed", error=str(exc))
 
@@ -1240,9 +1250,7 @@ async def _new_vectors_only(run: Any, items: list, pages: list) -> list:
         return items
     if run._stored_vector_ids is None:
         current_width = await run.vector_store.holds_current_vectors()
-        run._stored_vector_ids = (
-            await run.vector_store.list_page_ids() if current_width else set()
-        )
+        run._stored_vector_ids = await run.vector_store.list_page_ids() if current_width else set()
     current = same & run._stored_vector_ids
     return [item for item in items if item[0] not in current]
 

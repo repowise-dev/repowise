@@ -13,7 +13,10 @@ Three verdicts:
   nothing it names went away (``quote_present``).
 * ``drifted``: something the rule rests on is gone: the comment it was read
   from (``quote_gone``), a name it cites (``symbol_gone:<name>``), or a literal
-  it states, removed by a change to the code it points at (``literal_gone:<text>``).
+  it states, removed by a change to the code it points at (``literal_gone:<text>``);
+  or, for a record in force, the code it describes is not in the repository:
+  two or more of the paths, names and literals it states are in no file at
+  HEAD outside tests, docs and data (``not_in_code:<a>, <b>``, see :func:`unbuilt_rules`).
 * ``unknown``: the rule names nothing checkable, or its code was touched and
   nothing provably went away. The caller keeps the churn verdict for it.
 
@@ -26,7 +29,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,16 +44,30 @@ from repowise.core.analysis.decisions.lifecycle import (
     RULE_HOLDS as HOLDS,
 )
 from repowise.core.analysis.decisions.lifecycle import (
+    RULE_NOT_IN_CODE as NOT_IN_CODE,
+)
+from repowise.core.analysis.decisions.lifecycle import (
     RULE_UNKNOWN as UNKNOWN,
 )
 from repowise.core.analysis.decisions.provenance import normalize_text
 from repowise.core.analysis.git_cat_file import cat_file_batch
 from repowise.core.analysis.git_cli import run_git
+from repowise.core.code_origin import path_origin
+from repowise.core.support_paths import DOC_EXTENSIONS
 from repowise.core.symbol_spans import symbol_at
 
 logger = structlog.get_logger(__name__)
 
-__all__ = ["CODE_QUOTE_SOURCES", "RuleCheck", "RuleClaim", "check_rules", "commit_times"]
+__all__ = [
+    "CODE_QUOTE_SOURCES",
+    "NOT_IN_CODE",
+    "RuleCheck",
+    "RuleClaim",
+    "built_anchors",
+    "check_rules",
+    "commit_times",
+    "unbuilt_rules",
+]
 
 #: Evidence sources whose quote is text in a code file, so it can be looked for
 #: there. Everything else (pr, commit, session, agent, cli, adr) is prose.
@@ -88,6 +105,8 @@ class RuleClaim:
     scope: tuple[str, ...]
     #: When the record was last known to hold: birth, landing or latest grant.
     anchor: datetime
+    #: The options the record rejected: what they name is not what the code holds.
+    set_aside: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +167,156 @@ def cited_literals(texts: Iterable[str]) -> set[str]:
             if " " not in value.strip():
                 out.add(value)
     return out
+
+
+#: A sentence that names something to set aside: a rejected option, what the
+#: decision replaces, or what it only allows for. What it names is not what the
+#: code has to hold.
+_SET_ASIDE_RE = re.compile(
+    r"\b(?:instead of|rather than|not|never|no longer|nor|avoid\w*|reject\w*|"
+    r"if|unless|until|may|might|could|would|say|optional\w*|future|legacy|old|former\w*|dies?|gone|"
+    r"replac\w*|deprecat\w*|remov\w*|drop\w*|delet\w*|retir\w*|supersed\w*|collaps\w*|"
+    r"renam\w*|merg\w*|becom\w*|los[et]s?|(?:is|are|has|have|was|were) no|none|without|over|unlike|"
+    r"don't|doesn't|won't|isn't|aren't)\b",
+    re.IGNORECASE,
+)
+#: A heading or lead-in line opening a list of the options a decision weighed:
+#: everything after it names what was not chosen.
+_OPTIONS_LEAD_RE = re.compile(
+    r"^[ \t>*_]*(?:#+[^\n]*|[^\n]*:[ \t*_]*)$(?<=\S)",
+    re.MULTILINE,
+)
+_OPTIONS_WORD_RE = re.compile(
+    r"\b(?:alternatives?|options?|rejected|considered|out of scope|non-goals?|future)\b",
+    re.IGNORECASE,
+)
+#: A fenced example, and a table row: usage sketches and mappings onto other
+#: tools' settings, not names the code is held to.
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*$", re.MULTILINE)
+#: A link target or bare URL: its words name a page, not code.
+_URL_TEXT_RE = re.compile(r"\]\([^)\s]*\)|<?\b\w+://\S+")
+#: A name on the old side of a rename (``MaterialState`` => ``WidgetState``).
+_RENAMED_RE = re.compile(r"`[^`\n]+`\s*(?:=>|->|\u2192)")
+#: A template slot (``TW-XXXX``, ``vMAJOR.MINOR.PATCH``): three capitals in a row.
+_TEMPLATE_RE = re.compile(r"[A-Z]{3}")
+#: Sentence ends, blank lines and list items. A single newline is a wrapped
+#: line inside a sentence, so the words that set a name aside stay with it.
+_SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n\s*\n|\n(?=[ \t]*(?:[-*+]|\d+[.)]|#)[ \t])")
+#: Where a path a rule names stops being literal: a placeholder or a glob.
+_PATH_STOP_RE = re.compile(r"[<{\[*$%]")
+_URL_RE = re.compile(r"^\w+://")
+
+
+def _path_anchor(span: str) -> str | None:
+    """What of a repository path a rule names code would hold, or None.
+
+    A folder (``.app/locks/<name>.lock`` is ``.app/locks/``) reads whole; a file
+    by its name (``.app/state/index.db`` is ``index.db``), since code joins a
+    path from parts. A home or absolute path, a URL, and a ``type/subtype`` or
+    ``this/that`` pair name no repository path.
+    """
+    span = span.strip().strip("\"'").removeprefix("./")
+    if "/" not in span or span[0] in "~/" or any(c.isspace() for c in span) or _URL_RE.match(span):
+        return None
+    head = _PATH_STOP_RE.split(span, maxsplit=1)[0]
+    if path_origin(head + "_" if head.endswith("/") else head) in _NO_CODE_ORIGINS:  # tests, docs
+        return None
+    if head.endswith("/"):
+        return head if len(head.strip("./")) >= 4 else None
+    return _file_name(span) if head == span else None
+
+
+def _file_name(path: str) -> str | None:
+    """The name of the file *path* names, or None when it has no extension."""
+    name = path.rsplit("/", 1)[-1]
+    stem, dot, ext = name.rpartition(".")
+    return name if dot and stem and ext.isalnum() else None
+
+
+def _anchor_of(token: str) -> str | None:
+    """What of a cited identifier code would hold: a dotted call reads by its own name."""
+    # ``fs.open`` is ``open``, too generic to count; ``pool.acquire_lease`` is ``acquire_lease``.
+    # One with no lower-case letter and no underscore (``X4EU3J``) is an id, not a name.
+    leaf = token.rsplit(".", 1)[-1]
+    readable = "_" in leaf.strip("_") or any(c.islower() for c in leaf)
+    return leaf if readable and _code_shaped(leaf) else None
+
+
+def _literal_anchor(lit: str) -> bool:
+    """Whether a stated literal is one code would hold verbatim.
+
+    One with a digit, a placeholder or an ``=`` is an example value or setting; an identifier-shaped
+    one is read as a name, and a call (``get_user(id)``) by its callee.
+    """
+    return (
+        len(lit) >= 4
+        and not any(c.isdigit() or c.isspace() or c in "/<>():=\u2026" for c in lit)
+        and not _PATH_STOP_RE.search(lit)
+        and not _TEMPLATE_RE.search(lit)
+        and not _IDENT_FULL.fullmatch(lit.removesuffix("()"))
+    )
+
+
+#: A call's argument list: ``get_user(id)`` names ``get_user``.
+_CALLEE_RE = re.compile(r"\(.*\)$")
+
+
+def _bare_names(text: str) -> set[str]:
+    """Names outside code spans that read as code: snake case, or called (``pruneStale()``).
+
+    A camel word in prose is as often a product (``GitHub``, ``macOS``) as code.
+    """
+    out: set[str] = set()
+    for word in _WORD_RE.finditer(text):
+        leaf = word.group().rsplit(".", 1)[-1]
+        called = text[word.end() : word.end() + 1] == "("
+        if len(leaf) >= 4 and ("_" in leaf.strip("_") or (called and _code_shaped(leaf))):
+            out.add(leaf)
+    return out
+
+
+def _anchors_in(sentence: str) -> set[str]:
+    spans = _BACKTICK_RE.findall(sentence)
+    out = {a for s in spans if (a := _path_anchor(s))}
+    callees = (_CALLEE_RE.sub("", s) for s in spans)
+    out |= {a for i in cited_identifiers(f"`{s}`" for s in callees) if (a := _anchor_of(i))}
+    out |= _bare_names(_BACKTICK_RE.sub(" ", sentence))
+    out |= {s for lit in cited_literals([sentence]) if _literal_anchor(s := lit.strip("\"'"))}
+    # A document's name is a reference to prose, never code.
+    return {a for a in out if not _a_document(a)}
+
+
+def _a_document(name: str) -> bool:
+    return "." in name and f".{name.rsplit('.', 1)[-1].lower()}" in DOC_EXTENSIONS
+
+
+def _chosen(text: str) -> str:
+    """*text* up to a line that opens the options it weighed (``Rejected alternatives:``),
+    without its fenced examples and tables."""
+    text = _TABLE_ROW_RE.sub("", _FENCE_RE.sub("", text))
+    text = _RENAMED_RE.sub(" ", _URL_TEXT_RE.sub(" ", text))
+    for lead in _OPTIONS_LEAD_RE.finditer(text):
+        if _OPTIONS_WORD_RE.search(lead.group()):
+            return text[: lead.start()]
+    return text
+
+
+def built_anchors(texts: Iterable[str], set_aside: Iterable[str] = ()) -> set[str]:
+    """What the code a decision describes has to contain: the paths, names and
+    literals its text states, less any named only beside a rejected option.
+
+    A name is kept when one sentence states it plainly; one that only ever sits
+    in a sentence setting something aside, or in *set_aside* (the record's
+    alternatives), says what the code should not hold.
+    """
+    stated: set[str] = set()
+    for text in texts:
+        for sentence in _SENTENCE_RE.split(_chosen(text or "")):
+            if not _SET_ASIDE_RE.search(_BACKTICK_RE.sub(" ", sentence)):
+                stated |= _anchors_in(sentence)
+    rejected = {a for text in set_aside for a in _anchors_in(text or "")}
+    return stated - rejected
 
 
 def _word_re(token: str) -> re.Pattern[str]:
@@ -637,3 +806,228 @@ def check_rules(
     out = _read_verdicts(repo, head_sha, claims)
     unread = RuleCheck(UNKNOWN, "unread")
     return {cid: replace(out.get(cid, unread), commit=head_sha) for cid in claims}
+
+
+# ---------------------------------------------------------------------------
+# Whether the code a rule describes is there at all
+# ---------------------------------------------------------------------------
+
+#: Distinct anchors that must be missing from every code file before a
+#: rule reads as describing code that is not there. One alone is a renamed
+#: constant or a paraphrase; two independent ones missing is the code itself.
+UNBUILT_MIN = 2
+#: Anchors named in a ``not_in_code`` basis.
+_UNBUILT_NAMED = 3
+
+
+def _tracked(repo: str, head: str) -> list[str] | None:
+    shown = run_git(["ls-tree", "-r", "--name-only", "-z", head], repo)
+    return shown.stdout.split("\0") if shown.returncode == 0 else None
+
+
+_ERE_SPECIAL_RE = re.compile(r"([.\[\]()*+?{}|^$\\])")
+
+
+#: Characters of one ``grep`` pattern: Windows caps a whole command line at 32k.
+_PATTERN_CHARS = 16_000
+
+
+def _pattern_chunks(anchors: list[str]) -> Iterable[list[str]]:
+    chunk: list[str] = []
+    size = 0
+    for anchor in anchors:
+        if chunk and size + len(anchor) * 2 > _PATTERN_CHARS:  # escaping at most doubles it
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(anchor)
+        size += len(anchor) * 2 + 1
+    if chunk:
+        yield chunk
+
+
+def _found_in(repo: str, head: str, anchors: list[str]) -> set[tuple[str, str]] | None:
+    """``(path, anchor)`` for each file at *head* whose text holds an anchor; None if git failed.
+
+    Plain substring matches: an anchor inside a longer word counts as present,
+    which can only keep a rule from reading as unbuilt. One alternation, not one
+    ``-e`` per anchor: git runs a list of fixed strings once each, several times
+    slower over a large tree.
+    """
+    rows: set[tuple[str, str]] = set()
+    for chunk in _pattern_chunks(anchors):
+        either = "|".join(_ERE_SPECIAL_RE.sub(r"\\\1", a) for a in chunk)
+        shown = run_git(["grep", "-z", "-o", "-I", "-E", "-e", either, head, "--"], repo)
+        if shown.returncode > 1:  # 1 is "no match"
+            return None
+        matches: dict[str, set[str]] = {}
+        for line in shown.stdout.splitlines():
+            spec, _, match = line.partition("\0")
+            matches.setdefault(match, set()).add(spec.split(":", 1)[-1])
+        # The longest alternative wins a match, so a shorter anchor inside it is there too.
+        rows.update(
+            (path, a)
+            for match, paths in matches.items()
+            for a in chunk
+            if a in match
+            for path in paths
+        )
+    return rows
+
+
+def _a_tracked_path(anchor: str, tracked: list[str]) -> bool:
+    """Whether *anchor* is a path the tree holds: a folder some file sits in, or a file's name."""
+    if "/" not in anchor:
+        return any(p == anchor or p.endswith("/" + anchor) for p in tracked)
+    rooted = "/" + anchor.lstrip("/")
+    return any(("/" + p).find(rooted) >= 0 for p in tracked)
+
+
+def unbuilt_rules(
+    repo_path: Path | str,
+    claims: Mapping[str, RuleClaim],
+    origin_of: Callable[[str], str],
+    *,
+    head: str = "HEAD",
+) -> dict[str, RuleCheck] | None:
+    """``drifted`` for each claim whose code is not in the repository at *head*.
+
+    A rule in force describes code. When at least :data:`UNBUILT_MIN` of the
+    paths, names and literals its own text states (see :func:`built_anchors`)
+    are in no code file at *head*, and no path the repository tracks holds a
+    path it names, the code it describes is not there: never written, written
+    on a branch that never merged, or since taken out. *origin_of* gives a
+    path's ``code_origin`` (``docs_example`` for a prose document): docs and
+    data never hold code, so the record's own ADR cannot hold it up. A name
+    only a test holds counts neither way, since decisions name their tests.
+
+    Claims the check clears are absent from the result; None when git cannot
+    answer, so a caller never reads a failed read as code that landed. One blob read of the claims' files, then one ``ls-tree``
+    and one ``grep`` over the tree for the anchors those files lack, for all
+    claims together.
+    """
+    repo = str(repo_path)
+    if not claims:
+        return {}
+    if _partial_clone(repo):  # a tree-wide grep there fetches every missing blob
+        return None
+    head_sha = _rev_parse(repo, head)
+    holds_code = _code_reader(origin_of)
+    wanted = _not_in_scope(repo, head_sha, claims, holds_code) if head_sha else None
+    if wanted is None:
+        return None
+    absent = _absent(repo, head_sha, wanted, origin_of)
+    if absent is None:
+        return None
+    out: dict[str, RuleCheck] = {}
+    for cid, names in wanted.items():
+        missing = sorted(names & absent)
+        if len(missing) >= UNBUILT_MIN:
+            basis = f"{NOT_IN_CODE}:{', '.join(missing[:_UNBUILT_NAMED])}"
+            out[cid] = RuleCheck(DRIFTED, basis, head_sha)
+    return out
+
+
+def _absent(
+    repo: str, head: str, wanted: dict[str, set[str]], origin_of: Callable[[str], str]
+) -> set[str] | None:
+    """The anchors of *wanted* no code or test file at *head* holds; None if git failed."""
+    anchors = {a for names in wanted.values() for a in names}
+    absent = _absent_from_tree(repo, head, anchors, origin_of) if anchors else set()
+    if absent is None:
+        return None
+    # Only names that would decide a verdict are asked again, alone.
+    deciding = set().union(*(n & absent for n in wanted.values() if len(n & absent) >= UNBUILT_MIN))
+    return _confirm_absent(repo, head, deciding, origin_of)
+
+
+#: Origins whose files never hold a decision's code.
+_NO_CODE_ORIGINS = frozenset({"test", "docs_example", "data"})
+
+
+def _code_reader(origin_of: Callable[[str], str]) -> Callable[[str], bool]:
+    return lambda path: origin_of(path) not in _NO_CODE_ORIGINS
+
+
+def _held(path: str, origin_of: Callable[[str], str]) -> bool:
+    """Whether a match in *path* keeps a name from counting as missing: code, or a test."""
+    origin = origin_of(path)
+    return origin == "test" or origin not in _NO_CODE_ORIGINS
+
+
+def _partial_clone(repo: str) -> bool:
+    import contextlib
+
+    from git.exc import GitError
+
+    from repowise.core.git_repo import Repo
+    from repowise.core.ingestion.git_indexer.indexer import GitIndexer
+
+    try:
+        handle = Repo(repo, search_parent_directories=True)
+    except (GitError, OSError):
+        return False
+    try:
+        return GitIndexer._partial_clone_filter(handle) is not None
+    finally:
+        with contextlib.suppress(Exception):
+            handle.close()
+
+
+def _absent_from_tree(
+    repo: str, head: str, anchors: set[str], origin_of: Callable[[str], str]
+) -> set[str] | None:
+    """Which *anchors* no code or test file at *head* holds and no tracked path is; None if git failed."""
+    tracked = _tracked(repo, head)
+    found = _found_in(repo, head, sorted(anchors)) if tracked is not None else None
+    if found is None:
+        return None
+    holds_code = _code_reader(origin_of)
+    present = {anchor for path, anchor in found if _held(path, origin_of)}
+    # A folder counts wherever it is; a file only as code (not ``tests/src/x.py``).
+    code_files = [p for p in tracked if holds_code(p)]
+    return {
+        a for a in anchors - present if not _a_tracked_path(a, tracked if a.endswith("/") else code_files)
+    }
+
+
+def _confirm_absent(
+    repo: str, head: str, absent: set[str], origin_of: Callable[[str], str]
+) -> set[str] | None:
+    """*absent* less any anchor a grep of its own finds.
+
+    One alternation reports the longest of two anchors that overlap in a line
+    (``foo_bar`` in ``foo_bar_baz`` hides ``bar_baz``), so each anchor read as
+    absent is asked again alone. Few are: only those that would decide a verdict.
+    """
+    out: set[str] = set()
+    for anchor in sorted(absent):
+        shown = run_git(["grep", "-z", "-l", "-I", "-F", "-e", anchor, head, "--"], repo)
+        if shown.returncode > 1:
+            return None
+        paths = (spec.split(":", 1)[-1] for spec in shown.stdout.split("\0") if spec.strip())
+        if not any(_held(p, origin_of) for p in paths):
+            out.add(anchor)
+    return out
+
+
+def _not_in_scope(
+    repo: str, head: str, claims: Mapping[str, RuleClaim], holds_code: Callable[[str], bool]
+) -> dict[str, set[str]] | None:
+    """Each claim's anchors its own files at *head* do not hold, for claims missing enough.
+
+    The record's files are the first place its code would be, and reading them
+    is a blob batch; the tree-wide grep, whose cost grows with the anchors
+    asked, then only asks for what they lacked.
+    """
+    texts = _blobs(repo, head, {p for c in claims.values() for p in c.scope})
+    if texts is None:
+        return None
+    out: dict[str, set[str]] = {}
+    for cid, claim in claims.items():
+        own = [texts[p] for p in claim.scope if p in texts and holds_code(p)]
+        missing = {
+            a for a in built_anchors(claim.texts, claim.set_aside) if not any(a in t for t in own)
+        }
+        if len(missing) >= UNBUILT_MIN:
+            out[cid] = missing
+    return out

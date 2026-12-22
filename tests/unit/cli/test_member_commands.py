@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import click
@@ -20,6 +19,7 @@ from click.testing import CliRunner
 from repowise.core.analysis import next_call
 from repowise.core.analysis.next_call import for_member, view_for_member
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+from repowise.core.workspace.registry import RepoRegistry, caller_alias
 
 
 @pytest.mark.parametrize(
@@ -134,7 +134,7 @@ def _registry(root: Path) -> Any:
         ],
         default_repo="api",
     )
-    return SimpleNamespace(ws_config=ws, workspace_root=root, get_default_alias=lambda: "api")
+    return RepoRegistry(root, ws)
 
 
 def test_mcp_names_a_member_only_when_it_is_not_the_default(
@@ -151,6 +151,12 @@ def test_mcp_names_a_member_only_when_it_is_not_the_default(
     assert member_command(command, tmp_path / "api") == command  # the default repo
     assert member_command(command, tmp_path / "elsewhere") == command
     assert member_command(command, None) == command
+    # A session working in web still runs the CLI, whose default is api.
+    token = caller_alias.set("web")
+    try:
+        assert member_command(command, tmp_path / "web") == f"{command} --path web"
+    finally:
+        caller_alias.reset(token)
 
 
 def test_next_for_a_member_names_it_in_its_commands(

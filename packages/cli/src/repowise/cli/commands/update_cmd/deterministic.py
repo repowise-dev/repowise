@@ -67,11 +67,15 @@ def load_prior_page_ids(
     *load_revisions* reads all revision metadata without page bodies. Bounded
     rendering loads its selected bodies after planning.
     """
-    return run_async(_load_prior_page_ids(repo_path, page_types, set(content_paths), load_revisions))
+    return run_async(
+        _load_prior_page_ids(repo_path, page_types, set(content_paths), load_revisions)
+    )
 
 
 async def _load_prior_page_ids(
-    repo_path: Path, page_types: Iterable[str] | None, content_paths: set[str],
+    repo_path: Path,
+    page_types: Iterable[str] | None,
+    content_paths: set[str],
     load_revisions: bool = False,
 ) -> dict:
     from repowise.cli.helpers import get_db_url_for_repo
@@ -90,11 +94,15 @@ async def _load_prior_page_ids(
             rows = (await session.execute(query)).all()
             prior: dict = dict.fromkeys((r[0] for r in rows), None)
             if load_revisions:
-                prior.update(await _prior_bodies(
-                    session, repo_path, list(prior), include_content=False,
-                ))
-            wanted = [pid for pid, tp in rows
-                      if (tp or "").split("::", 1)[0] in content_paths]
+                prior.update(
+                    await _prior_bodies(
+                        session,
+                        repo_path,
+                        list(prior),
+                        include_content=False,
+                    )
+                )
+            wanted = [pid for pid, tp in rows if (tp or "").split("::", 1)[0] in content_paths]
             prior.update(await _prior_bodies(session, repo_path, wanted))
             return prior
     except Exception:
@@ -104,7 +112,11 @@ async def _load_prior_page_ids(
 
 
 async def _prior_bodies(
-    session: Any, repo_path: Path, page_ids: list[str], *, include_content: bool = True,
+    session: Any,
+    repo_path: Path,
+    page_ids: list[str],
+    *,
+    include_content: bool = True,
 ) -> dict:
     """Stored bodies of *page_ids*. Best effort: without them every page re-embeds."""
     if not page_ids:
@@ -113,8 +125,15 @@ async def _prior_bodies(
 
     try:
         repo = await get_repository_by_path(session, str(repo_path))
-        return {} if repo is None else await load_prior_pages(
-            session, repo.id, page_ids=page_ids, include_content=include_content,
+        return (
+            {}
+            if repo is None
+            else await load_prior_pages(
+                session,
+                repo.id,
+                page_ids=page_ids,
+                include_content=include_content,
+            )
         )
     except Exception:
         return {}
@@ -135,7 +154,7 @@ def regenerate_deterministic_pages(
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
     full_scope: bool = False,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
     render_budget: int | None = None,
     changed_paths: set[str] | None = None,
@@ -192,7 +211,7 @@ def regenerate_deterministic_page_ids(
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
     vector_store: Any = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
     """Render exact deterministic page ids from the complete repository view.
@@ -275,7 +294,7 @@ def _render_pages(
     full_scope: bool = False,
     only_page_ids: set[str] | None = None,
     vector_store: Any = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
     render_budget: int | None = None,
     changed_paths: set[str] | None = None,
@@ -365,6 +384,7 @@ def _render_pages(
             prior_pages=prior_page_ids or {},
             repo_path=repo_path,
         )
+
         # Selection still owns file caps and complete repository context.
         async def generate() -> list:
             from .persistence import PageCheckpointer
@@ -414,6 +434,9 @@ def _render_pages(
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
+            error_type = getattr(generator, "embed_error_type", None)
+            if error_type and not stats_out.get("embed_error_type"):
+                stats_out["embed_error_type"] = error_type
         return pages
     except Exception as exc:
         degraded.append(f"{degrade_label}: {exc}")

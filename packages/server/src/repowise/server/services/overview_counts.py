@@ -38,9 +38,7 @@ async def _decisions(session: AsyncSession, repo_id: str) -> dict[str, int]:
     lanes = await crud.count_decisions_by_lane(session, repo_id)
     return {
         "total": int(lanes.get("total", 0)),
-        "accepted": int(
-            lanes.get("active", 0) + lanes.get("needs_review", 0) + lanes.get("uncheckable", 0)
-        ),
+        "accepted": int(lanes.get("in_force", 0)),
         "candidates": int(lanes.get("candidates", 0)),
         "needs_review": int(lanes.get("needs_review", 0)),
     }

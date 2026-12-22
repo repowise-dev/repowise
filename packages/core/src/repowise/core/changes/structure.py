@@ -1,0 +1,1106 @@
+"""What a change did to the shape of the code, read from git and the index.
+
+Four facts, each from the source that already knows it:
+
+* files the change added, removed or renamed: the review's own manifest;
+* dependencies it declared or dropped: the touched dependency manifests, read
+  at both sides by the parsers indexing uses (:mod:`repowise.core.ingestion.external_systems`);
+* links between components it made: import edges in the indexed graph that
+  touch a file the change added, where the two ends sit in different
+  components (:mod:`.collect` keeps those whose ends are production code). A file the change only edited is not read: which of its imports
+  are new would take the resolver at the change's base, which the index does
+  not keep. Ceiling: the update's edge diff could add edited files for the
+  newest change;
+* public API it removed or changed incompatibly: the contract lane
+  (:mod:`repowise.core.analysis.change_contracts`) over the change's
+  production files, parsed at both sides. Test, example, tooling and other
+  non-production files never count, by their ``code_origin``.
+
+Everything is bounded by the change's own files: :data:`MAX_PARSED_FILES` code
+files are parsed per side, :data:`MAX_MANIFESTS` manifests per change (past it the dependencies read unknown).
+Nothing here writes; :mod:`.collect` keeps the result on the checklist.
+"""
+
+from __future__ import annotations
+
+import re
+import tempfile
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+#: Code files parsed per side for the API comparison; past it the lane reads unknown.
+MAX_PARSED_FILES = 200
+
+#: Dependency manifests read per change; past it the dependencies read unknown.
+MAX_MANIFESTS = 20
+
+#: Rows kept per fact; the value still counts all of them.
+MAX_ROWS = 50
+
+#: Statuses the files fact lists; a plain edit is the files table's business.
+_SHAPE_STATUSES = ("added", "deleted", "renamed")
+
+
+@dataclass(frozen=True, slots=True)
+class ApiInputs:
+    """Both sides' production parses and the graph the contract lane compares over."""
+
+    graph: dict
+    base_parsed: list[Any]
+    head_parsed: list[Any]
+    #: Ids of symbols the base side declares public (and whose parent is public).
+    public: frozenset[str] = frozenset()
+    #: The change's production paths (head side, base side for a deleted file).
+    production: tuple[str, ...] = ()
+    #: Production files parsed on one side only, so compared on neither.
+    unparsed: tuple[str, ...] = ()
+    #: Production paths no outside consumer can import (:func:`closed_paths`).
+    closed: frozenset[str] = frozenset()
+    #: Head-side text of each parsed production file, for what the parser
+    #: keeps no symbol of (an attribute a class assigns).
+    head_text: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class StructureFacts:
+    """The gathered facts; each is ``None`` when it could not be read, with why."""
+
+    files: list[dict[str, Any]] = field(default_factory=list)
+    dependencies: list[dict[str, Any]] | None = None
+    dependencies_reason: str | None = None
+    manifests: list[str] = field(default_factory=list)
+    links: list[dict[str, Any]] | None = None
+    links_reason: str | None = None
+    api: list[dict[str, Any]] | None = None
+    api_reason: str | None = None
+    #: Ids of public symbols the change added to a file that was already there
+    #: (:func:`api_added`): a later removal in the same window breaks nobody.
+    api_added: list[str] = field(default_factory=list)
+    #: ``{symbol_id: {"commit", "gained", "since"}}`` for measured API rows
+    #: (:func:`api_history`): when the main line last gained the symbol.
+    api_history: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+# -- files --------------------------------------------------------------------
+
+
+def file_rows(manifest: Iterable[Any]) -> list[dict[str, Any]]:
+    """``{kind: file, status, path[, from]}`` for each added, removed or renamed file."""
+    rows = []
+    for e in manifest:
+        if e.status not in _SHAPE_STATUSES:
+            continue
+        row = {"kind": "file", "status": "removed" if e.status == "deleted" else e.status}
+        row["path"] = e.path
+        if e.status == "renamed" and e.base_path:
+            row["from"] = e.base_path
+        rows.append(row)
+    return rows
+
+
+# -- dependencies ---------------------------------------------------------------
+
+
+def touched_manifests(manifest: Iterable[Any]) -> list[Any]:
+    """The manifest entries naming a dependency manifest, on either side."""
+    from repowise.core.ingestion.external_systems import is_manifest_path
+
+    return [e for e in manifest if is_manifest_path(e.head_path or e.base_path or e.path)]
+
+
+def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """``{(ecosystem, name, manifest): record}`` the indexing parsers read from *blobs*.
+
+    A dependency on one of the repository's own packages counts: it is a
+    declared dependency, which a reader installs, even though it is no
+    external system. Indexing drops those, but over *blobs* alone it could only
+    drop the ones whose package manifest the change also touched, so the same
+    dependency would count or not by which files sat in the change. Only a
+    manifest naming itself (``pkg[extra]`` among its own extras) is dropped.
+    The parsers already skip the forms that are the repo's own code by
+    construction (npm ``workspace:``, Cargo and Gemfile ``path``, the Gemfile
+    ``gemspec`` line). Ceiling: a manifest whose own name is not read here
+    (a gemspec, ``composer.json``, Maven, Gradle) naming itself would count.
+    """
+    from repowise.core.ingestion.external_systems import extract_external_systems
+    from repowise.core.ingestion.workspace_members import manifest_package_name
+
+    if not blobs:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="repowise-deps-") as tmp:
+        root = Path(tmp)
+        paths = []
+        for rel, raw in blobs.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            paths.append(target)
+        records = extract_external_systems(root, paths, keep_first_party=True)
+        itself = {rel: manifest_package_name(root / rel) for rel in blobs}
+    # Keyed by manifest too: in a monorepo each package's manifest is its own
+    # declaration, and a dependency one package gains is new there.
+    return {
+        (r.ecosystem, r.package or r.name, r.declared_in): {
+            "name": r.package or r.name,
+            "ecosystem": r.ecosystem,
+            "manifest": r.declared_in,
+            "dev": r.is_dev_dep,
+        }
+        for r in records
+        if not _names_itself(r.ecosystem, r.package or r.name, itself.get(r.declared_in))
+    }
+
+
+def _names_itself(ecosystem: str, name: str, own: str | None) -> bool:
+    """Whether *name* is the package its manifest declares (*own*): compared as
+    PyPI compares names for Python, exactly elsewhere (npm's ``foo.bar`` is
+    not ``foo-bar``)."""
+    from repowise.core.ingestion.external_systems import _dist_key
+
+    if not own:
+        return False
+    if ecosystem == "pypi":
+        return _dist_key(name) == _dist_key(own)
+    return name == own
+
+
+def dependency_rows(
+    source: Any, base_sha: str | None, head_sha: str | None, entries: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """``{kind: dependency, change, name, ecosystem, manifest, dev}`` per dependency
+    the touched manifests declare at head and not at base, or the reverse.
+
+    More than :data:`MAX_MANIFESTS` touched manifests raise: reading only the
+    first of them would say no dependency changed in the rest.
+    """
+    entries = list(entries)
+    if len(entries) > MAX_MANIFESTS:
+        raise ValueError(f"{len(entries)} manifests, over the {MAX_MANIFESTS} read per change")
+    status = {id(e): getattr(e, "status", None) for e in entries}
+    base_paths = (
+        [e.base_path for e in entries if e.base_path and status[id(e)] != "added"]
+        if base_sha
+        else []
+    )
+    head_paths = [e.head_path for e in entries if e.head_path and status[id(e)] != "deleted"]
+    base_raw = source.read(base_sha, base_paths) if base_paths else {}
+    head_raw = _head_bytes(source, head_sha, head_paths)
+    # A manifest the change names but whose blob did not come back is unread,
+    # not emptied: every dependency it declares would read as dropped (or added).
+    missing = (set(base_paths) - set(base_raw)) | (set(head_paths) - set(head_raw))
+    if missing:
+        raise ValueError(
+            f"{len(missing)} manifest(s) could not be read: {', '.join(sorted(missing)[:3])}"
+        )
+    _well_formed(base_raw)
+    _well_formed(head_raw)
+    base, head = _declared(base_raw), _declared(head_raw)
+    rows = [{"kind": "dependency", "change": "added", **head[k]} for k in head.keys() - base.keys()]
+    rows += [
+        {"kind": "dependency", "change": "removed", **base[k]} for k in base.keys() - head.keys()
+    ]
+    return sorted(rows, key=lambda r: (r["change"], r["ecosystem"], r["name"]))
+
+
+def _well_formed(blobs: Mapping[str, bytes]) -> None:
+    """Raise when a JSON or TOML manifest does not parse: its parser reads it
+    as declaring nothing, which would turn every dependency into a removal.
+
+    Ceiling: other formats (XML, Gradle, requirements) are read as their
+    parsers read them; a check per format is the upgrade path.
+    """
+    import json
+    import tomllib
+
+    for path, raw in blobs.items():
+        try:
+            # Decoded as the extractors decode it, so a BOM they cannot read
+            # reads unknown here too.
+            if path.endswith(".json"):
+                json.loads(raw.decode("utf-8"))
+            elif path.endswith(".toml"):
+                tomllib.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValueError(f"{path} does not parse") from exc
+
+
+def _head_bytes(source: Any, head_sha: str | None, paths: list[str]) -> dict[str, bytes]:
+    if not paths:
+        return {}
+    return source.read(head_sha, paths) if head_sha else source.read_working_tree(paths)
+
+
+# -- links between components -----------------------------------------------------
+
+
+async def link_rows(
+    session: Any, repo_id: str, repo_root: Path, added: Sequence[str], changed: Sequence[str]
+) -> list[dict[str, Any]]:
+    """``{kind: link, from, to, from_component, to_component}`` per import edge
+    touching a file the change added, across two components.
+
+    An edge into an added file counts only when its importer is in the change
+    too: an importer the change did not touch was wired up by a later change.
+    An import of an outside package (an ``external:`` node) is no link between
+    the repository's components: the catalog would place it under whichever
+    component holds the root.
+    """
+    from repowise.core.analysis.external_systems import EXTERNAL_NODE_PREFIX
+    from repowise.core.persistence.crud import get_import_edges_touching
+
+    if not added:
+        return []
+    importers = set(added) | set(changed)
+    found = await get_import_edges_touching(session, repo_id, added)
+    edges = {
+        (src, dst)
+        for src, dst in found
+        if src in importers and not dst.startswith(EXTERNAL_NODE_PREFIX)
+    }
+    if not edges:
+        return []
+    owner = await _component_of(session, repo_id, repo_root, {p for e in edges for p in e})
+    rows = [
+        {"kind": "link", "from": src, "to": dst, "from_component": a, "to_component": b}
+        for src, dst in sorted(edges)
+        if (a := owner.get(src)) and (b := owner.get(dst)) and a != b
+    ]
+    return rows
+
+
+async def _component_of(
+    session: Any, repo_id: str, repo_root: Path, paths: set[str]
+) -> dict[str, str]:
+    """``{path: component name}`` under the repository's catalog; unassigned paths are absent."""
+    return (await components_of(session, repo_id, repo_root, paths))[0]
+
+
+async def components_of(
+    session: Any, repo_id: str, repo_root: Path | str, paths: Iterable[str]
+) -> tuple[dict[str, str], list[Any]]:
+    """``({path: component name}, the catalog's components)``. *paths* are
+    resolved themselves, so a path the index no longer holds still lands."""
+    from repowise.core.components import resolve_components
+    from repowise.core.components.store import load_repo_components
+
+    known = (await load_repo_components(session, repo_id, repo_root)).resolved.components
+    mine = resolve_components(
+        [c for c in known if c.declared], [c for c in known if not c.declared], paths
+    )
+    return {path: name for name, files in mine.files.items() for path in files}, known
+
+
+# -- public API -------------------------------------------------------------------
+
+
+def _parse(sources: Mapping[str, bytes]) -> list[Any]:
+    """The files the change-health pass would parse, parsed the same way."""
+    from repowise.core.analysis.change_health.analyzer import (
+        RevisionHealthAnalyzer,
+        _file_info,
+        _parse_one,
+        language_for,
+    )
+
+    parsed = []
+    for path, raw in sorted(sources.items()):
+        if RevisionHealthAnalyzer._reject(path, raw) is not None:
+            continue
+        try:
+            parsed.append(_parse_one(_file_info(path, language_for(path) or "", raw), raw, None))
+        except Exception:  # one unparseable file costs its own symbols only
+            continue
+    return parsed
+
+
+def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
+    """Ids of symbols declared public whose enclosing class (if any) is public too."""
+    out: set[str] = set()
+    for pf in parsed:
+        symbols = list(getattr(pf, "symbols", None) or [])
+        # A parent is hidden only when no public symbol shares its name: a
+        # private helper named like a public class never hides its members.
+        hidden = {s.name for s in symbols if s.visibility != "public"} - {
+            s.name for s in symbols if s.visibility == "public"
+        }
+        out.update(
+            s.id
+            for s in symbols
+            if s.visibility == "public" and (s.parent_name or "") not in hidden
+        )
+    return frozenset(out)
+
+
+async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> dict:
+    """The indexed ``calls`` edges into symbols of *paths*, as a node-link dict."""
+    from repowise.core.persistence.crud import get_call_edges_into_files
+
+    found = await get_call_edges_into_files(session, repo_id, paths)
+    return {"links": [{"source": s, "target": t, "edge_type": "calls"} for s, t in found]}
+
+
+def _parsed_sides(
+    source: Any, pair: Any, production: Sequence[str]
+) -> tuple[list, list, list[str], dict[str, str]]:
+    """``(base, head, unparsed, head text)`` for *production*; blocking (git
+    reads and parsing)."""
+    wanted = set(production)
+    mine = [c for c in pair.changes if c.path in wanted]
+    heads = [c.head_path for c in mine if c.head_path]
+    bases = [c.base_path for c in mine if c.base_path]
+    head_raw = _head_bytes(source, None if pair.working_tree else pair.head_sha, heads)
+    base_raw = source.read(pair.base_sha, bases) if pair.base_sha and bases else {}
+    # The contract lane pairs symbols by id, which carries the path: a renamed
+    # file's base side is read under its new name, so its symbols pair.
+    rename = pair.rename_map()
+    base_raw = {rename.get(p, p): raw for p, raw in base_raw.items()}
+    base, head = _parse(base_raw), _parse(head_raw)
+    # A file read on one side only, because the other side failed to parse,
+    # was rejected or its blob could not be read, would read every symbol as
+    # removed (or none as changed): such a file is compared on neither side.
+    # Which sides must exist comes from the change itself, not from what the
+    # reads returned: a deleted file has no head side, an added one no base.
+    # A side that parsed with errors where the other did not (a syntax error
+    # left mid-edit) measures no removal either.
+    want_head = {c.path for c in mine if c.head_path and not c.is_deleted}
+    want_base = {c.path for c in mine if c.base_path and not c.is_new} if pair.base_sha else set()
+    base_ok = {pf.file_info.path: bool(pf.parse_errors) for pf in base}
+    head_ok = {pf.file_info.path: bool(pf.parse_errors) for pf in head}
+    lost = (want_head - head_ok.keys()) | (want_base - base_ok.keys())
+    lost |= {p for p in want_head & want_base if head_ok.get(p, False) != base_ok.get(p, False)}
+    text = {p: raw.decode("utf-8", "replace") for p, raw in head_raw.items() if p in head_ok}
+    return (
+        [pf for pf in base if pf.file_info.path not in lost],
+        [pf for pf in head if pf.file_info.path not in lost],
+        sorted(lost),
+        text,
+    )
+
+
+def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> frozenset[str]:
+    """The *paths* no consumer outside the repository could import before the
+    change, read at its base (a break is to what consumers had).
+
+    * JavaScript or TypeScript under a ``package.json`` that says
+      ``"private": true`` (an app, or a workspace package never published);
+    * Go under an ``internal/`` directory (the toolchain refuses the import
+      from outside its parent).
+
+    Ceiling: a JS/TS file of a published package still counts even when the
+    package's entry (``exports``/``main``) never reaches it; reading that
+    reachability is the upgrade path. A nearest manifest that does not
+    parse leaves its files open. Python has no such marker: an
+    underscore module (``pkg/_core.py``) is often the public API re-exported
+    by ``pkg/__init__.py``, so it is not closed.
+    """
+    import json
+    import posixpath
+
+    def dirs(path: str) -> list[str]:
+        parts = path.split("/")[:-1]
+        return ["/".join(parts[:i]) for i in range(len(parts), -1, -1)]
+
+    def manifest(d: str) -> str:
+        return posixpath.join(d, "package.json") if d else "package.json"
+
+    js = [
+        p
+        for p in paths
+        if p.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"))
+    ]
+    wanted = sorted({manifest(d) for p in js for d in dirs(p)})
+    private: dict[str, bool] = {}
+    for rel, raw in (source.read(base_sha, wanted) if wanted and base_sha else {}).items():
+        try:
+            private[rel] = json.loads(raw).get("private") is True
+        except (ValueError, AttributeError):
+            private[rel] = False  # unreadable: nothing says it is closed
+    out = set()
+    for p in paths:
+        segments = p.split("/")
+        if p.endswith(".go") and "internal" in segments[:-1]:
+            out.add(p)
+        elif p in js:
+            nearest = next((manifest(d) for d in dirs(p) if manifest(d) in private), None)
+            if nearest is not None and private[nearest]:
+                out.add(p)
+    return frozenset(out)
+
+
+async def api_inputs(
+    session: Any, repo_id: str, source: Any, pair: Any, production: Sequence[str]
+) -> ApiInputs | str:
+    """Both sides of the change's *production* files, parsed, with their callers;
+    or why the comparison is not made."""
+    import asyncio
+
+    from repowise.core.analysis.change_health.analyzer import language_for
+
+    # Only files a parser reads count toward the ceiling.
+    production = [p for p in production if language_for(p) is not None]
+    if len(production) > MAX_PARSED_FILES:
+        return f"{len(production)} production code files changed, over the {MAX_PARSED_FILES}-file ceiling"
+    base_parsed, head_parsed, unparsed, head_text = await asyncio.to_thread(
+        _parsed_sides, source, pair, production
+    )
+    closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
+    graph = await _callers_graph(session, repo_id, list(production))
+    return ApiInputs(
+        graph,
+        base_parsed,
+        head_parsed,
+        public_ids(base_parsed),
+        tuple(production),
+        tuple(unparsed),
+        closed,
+        head_text,
+    )
+
+
+def api_impact(inputs: ApiInputs) -> Any:
+    """The contract lane over the production paths, a deleted file's included."""
+    from repowise.core.analysis.change_contracts import analyze_contract_impact
+
+    return analyze_contract_impact(
+        graph=inputs.graph,
+        base_parsed=inputs.base_parsed,
+        head_parsed=inputs.head_parsed,
+        changed_set=set(inputs.production),
+        added_ranges_by_file={},
+    )
+
+
+#: ``certainty`` of an API row: the old way to reach the symbol is measured
+#: gone or broken, or the row is a possibility nothing here could confirm.
+MEASURED = "measured"
+UNCERTAIN = "uncertain"
+
+#: Symbol kinds that hold members, so a member row folds into theirs.
+_CONTAINERS = frozenset({"class", "interface", "trait", "struct", "enum", "impl"})
+
+
+def certainty_of(row: Mapping[str, Any]) -> str:
+    """A row's ``certainty``; a row kept before it was written derives it: a
+    removal or a breaking signature reads measured, anything else uncertain."""
+    if row.get("certainty") in (MEASURED, UNCERTAIN):
+        return row["certainty"]
+    if row.get("change") == "removed" or row.get("effect") == "breaking":
+        return MEASURED
+    return UNCERTAIN
+
+
+@dataclass(frozen=True, slots=True)
+class _Head:
+    """What the head side still offers, read once per change."""
+
+    files: dict[str, Any]
+    ids: frozenset[str]
+    #: ``{(class name, member name): symbol}`` declared at head, in any of the change's files.
+    members: dict[tuple[str, str], Any]
+    #: ``{(file, class name): base names}`` as the head side declares them.
+    bases: dict[tuple[str, str], list[str]]
+    #: ``{class name: base names}`` across the head side, for the next hops.
+    bases_by_name: dict[str, list[str]]
+    #: ``{local id: files}`` of symbols the head side declares and the base side did not.
+    new: dict[str, set[str]]
+    by_id: dict[str, Any]
+
+
+def _head_view(inputs: ApiInputs) -> _Head:
+    base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
+    files, by_id, members, new = {}, {}, {}, defaultdict(set)
+    bases: dict[tuple[str, str], list[str]] = defaultdict(list)
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for pf in inputs.head_parsed:
+        path = pf.file_info.path
+        files[path] = pf
+        for s in pf.symbols or ():
+            by_id[s.id] = s
+            if s.parent_name:
+                members.setdefault((s.parent_name, s.name), s)
+            if s.id not in base_ids:
+                new[_local(s.id)].add(path)
+        for h in getattr(pf, "heritage", None) or ():
+            base = _bare(h.parent_name)
+            bases[(path, h.child_name)].append(base)
+            by_name[h.child_name].append(base)
+    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id)
+
+
+def _bare(name: str) -> str:
+    """A base class as declared, without module, generics or call: ``ForgeApi``."""
+    for cut in ("[", "<", "("):
+        name = name.split(cut, 1)[0]
+    return name.strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+
+
+def _inherited(head: _Head, path: str, cls: str, name: str) -> Any:
+    """The member *name* a base of *cls* (in *path*, at head) declares, a few
+    hops up; ``None`` when none does.
+
+    Ceilings: only bases the change's own head files declare are read; a base
+    the change did not touch is not looked up in the index (it may since have
+    moved), so a method removed in favour of an untouched base's still reads
+    removed. Looking the base up at the change's head commit is the upgrade
+    path. Bases pair by bare class name, so two same-named classes in the
+    change's files can stand in for each other; resolving the base through
+    the file's imports is the upgrade path.
+    """
+    seen, todo = set(), list(head.bases.get((path, cls), ()))
+    while todo and len(seen) < 32:
+        base = todo.pop()
+        if base in seen:
+            continue
+        seen.add(base)
+        if (found := head.members.get((base, name))) is not None:
+            return found
+        todo.extend(head.bases_by_name.get(base, ()))
+    return None
+
+
+def _inherited_effect(c: Any, base: Any, found: Any) -> tuple[str, str | None] | None:
+    """``None`` when the inherited *found* serves every call the removed *base*
+    member took; else ``(uncertain, why)``."""
+    from repowise.core.analysis.change_contracts import _language
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+        classify_signature_change,
+    )
+
+    owner = getattr(found, "parent_name", None) or "a base class"
+    if getattr(found, "visibility", "public") != "public":
+        return UNCERTAIN, f"now inherited from {owner}, where it is not public"
+    old, new = getattr(base, "signature", "") or "", getattr(found, "signature", "") or ""
+    effect = classify_signature_change(old, new, _language(c.file), c.kind)
+    if effect.effect in (EFFECT_NONE, EFFECT_COMPATIBLE):
+        return None
+    return UNCERTAIN, f"now inherited from {owner}" + (
+        f"; {effect.reason}" if effect.reason else ""
+    )
+
+
+def _is_property(sym: Any) -> bool:
+    return any(
+        str(d).lstrip("@").split("(", 1)[0].rsplit(".", 1)[-1] in ("property", "cached_property")
+        for d in getattr(sym, "decorators", None) or ()
+    )
+
+
+def _assigned(head: _Head, path: str, cls: str, name: str, inputs: ApiInputs) -> bool:
+    """Whether Python class *cls* still offers *name* as an attribute at head
+    (``name: T`` or ``name = ...`` at the class body's own indent, or
+    ``self.name = ...``): a property that became an attribute reads the same
+    to a caller (a plain method did not: its callers call it). A keyword
+    argument or a local in a method body, indented deeper, is no attribute."""
+    import re
+
+    text = inputs.head_text.get(path)
+    if not text or not path.endswith(".py"):
+        return False
+    symbols = getattr(head.files.get(path), "symbols", None) or ()
+    holder = next((s for s in symbols if s.name == cls and s.kind in _CONTAINERS), None)
+    if holder is None:
+        return False
+    lines = text.splitlines()[holder.start_line : holder.end_line]
+    first = next((ln for ln in lines if ln.strip()), "")
+    indent = re.escape(first[: len(first) - len(first.lstrip())])
+    word, bind = re.escape(name), r"\s*(?::|=(?!=))"
+    pattern = rf"(?m)^{indent}{word}{bind}|\bself\.{word}{bind}"
+    return re.search(pattern, "\n".join(lines)) is not None
+
+
+def _still_bound(pf: Any, name: str) -> bool:
+    """Whether head file *pf* still binds *name* at module level: an import
+    (``from x import y as name``), an export alias or a module-level name."""
+    if pf is None:
+        return False
+    if name in (getattr(pf, "exports", None) or ()) or name in (
+        getattr(pf, "export_aliases", None) or {}
+    ):
+        return True
+    # A Python module-level import is an attribute of the module, so importing
+    # the name from it still works; elsewhere only a re-export publishes it.
+    # A type-only import binds nothing at run time.
+    python = pf.file_info.path.endswith(".py")
+    return any(
+        b.local_name == name
+        for imp in getattr(pf, "imports", None) or ()
+        if not getattr(imp, "type_only", False)
+        and (
+            (python and not getattr(imp, "deferred", False))
+            or getattr(imp, "is_reexport", False)
+            or str(getattr(imp, "raw_statement", "")).lstrip().startswith("export")
+        )
+        for b in getattr(imp, "bindings", None) or ()
+    )
+
+
+def _re_exported(head: _Head, name: str, old: str, skip: str) -> bool:
+    """Whether a package face (a barrel: ``__init__.py``, ``index.ts`` ...) of the change,
+    in the moved symbol's own package or one above it, binds *name*: a move
+    behind it keeps the package's public path (``from pkg.old import x``
+    still breaks; the package's own path is the one its users import)."""
+
+    from repowise.core.ingestion.barrels import BARREL_FILENAMES
+
+    def folder(path: str) -> str:
+        return path.rsplit("/", 1)[0] if "/" in path else ""
+
+    home = folder(old)
+    return any(
+        path.rsplit("/", 1)[-1] in BARREL_FILENAMES
+        and (folder(path) == "" or home == folder(path) or home.startswith(folder(path) + "/"))
+        and _still_bound(pf, name)
+        for path, pf in head.files.items()
+        if path != skip
+    )
+
+
+def _framework_registered(sym: Any) -> bool:
+    """A decorator wires *sym* into a framework (a route, a CLI command): its
+    callers are the framework, whose contract is not the Python signature."""
+    from repowise.core.analysis.dead_code.decorator_rules import _is_framework_registered
+
+    return bool(getattr(sym, "decorators", None)) and _is_framework_registered(list(sym.decorators))
+
+
+def _removal(
+    c: Any, head: _Head, inputs: ApiInputs, gone: set[tuple[str, str]], base: Any
+) -> tuple[str, str | None] | None:
+    """``(certainty, reason)`` for a public symbol the contract lane reads
+    removed, or ``None`` when the old way to reach it still works."""
+    if c.symbol_id in head.ids:  # still declared there, as another kind
+        return None
+    parent = getattr(base, "parent_name", None)
+    if parent:
+        if (c.file, parent) in gone:  # the class row says it for its members
+            return None
+        if (found := _inherited(head, c.file, parent, c.name)) is not None:
+            return _inherited_effect(c, base, found)
+        if _is_property(base) and _assigned(head, c.file, parent, c.name, inputs):
+            return None
+    elif _still_bound(head.files.get(c.file), c.name):  # an alias or re-export kept the name
+        return None
+    if c.file in inputs.closed:
+        # Nothing outside the repository can import it. Ceiling: an importer
+        # inside the repository the change left alone breaks the repository's
+        # own build, which its CI catches; the index (newer than the change)
+        # keeps no edge into a removed symbol to count such importers.
+        return None
+    landed = sorted(
+        p
+        for p in head.new.get(_local(c.symbol_id), ())
+        if p != c.file and _same_contract(c, base, head.by_id.get(f"{p}::{_local(c.symbol_id)}"))
+    )
+    if landed:
+        if _re_exported(head, c.name, c.file, landed[0]):
+            return None
+        # The code lives on; only an import of the old path breaks.
+        return UNCERTAIN, f"moved to {landed[0]}"
+    return MEASURED, None
+
+
+def _same_contract(c: Any, base: Any, new: Any) -> bool:
+    """Whether *new*, a symbol of the same qualified name another file gained,
+    is the removed one moved: same kind, and every old call still fits. An
+    unrelated function that happens to share the name is no move."""
+    from repowise.core.analysis.change_contracts import _language
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+        classify_signature_change,
+    )
+
+    if new is None or base is None or new.kind != getattr(base, "kind", c.kind):
+        return False
+    old_sig, new_sig = getattr(base, "signature", "") or "", new.signature or ""
+    effect = classify_signature_change(old_sig, new_sig, _language(c.file), c.kind)
+    return effect.effect in (EFFECT_NONE, EFFECT_COMPATIBLE)
+
+
+def _signature(c: Any, head: _Head, inputs: ApiInputs) -> str | None:
+    """The certainty of a signature change not known to be safe, or ``None``
+    when it cannot break anybody outside."""
+    from repowise.core.analysis.signature_effect import (
+        EFFECT_BREAKING,
+        EFFECT_COMPATIBLE,
+        EFFECT_NONE,
+    )
+
+    if c.signature_effect in (EFFECT_NONE, EFFECT_COMPATIBLE):
+        return None
+    if c.file in inputs.closed:
+        # No outside consumer; one inside the repository the change left alone is still worth a look.
+        return UNCERTAIN if c.outside_production_callers_total else None
+    if _framework_registered(head.by_id.get(c.symbol_id)):
+        return UNCERTAIN
+    return MEASURED if c.signature_effect == EFFECT_BREAKING else UNCERTAIN
+
+
+def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
+    """``{kind: api, change, path, symbol, qualified, symbol_id, effect, reason,
+    callers, certainty}`` for each public symbol the change removed, or whose
+    signature changed in a way not known to be safe.
+
+    Left out: a member a head-side base class still declares with a
+    signature every old call fits, a property that became an attribute, a name an alias or re-export keeps, a member of a
+    class whose own row is listed, a move a package face re-exports, and
+    anything in a path no outside consumer can import (:func:`closed_paths`).
+    ``uncertain``: a move (only the old import path breaks), an ``unknown``
+    signature effect, a framework-registered handler's signature (the route or
+    command is the contract) and a closed path's change with callers left
+    outside it. ``callers`` counts production callers outside the change in
+    the index; a removed symbol has none left there to count, so it reads ``None``."""
+    from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
+
+    head = _head_view(inputs)
+    base_by_id = {s.id: s for pf in inputs.base_parsed for s in pf.symbols or ()}
+    # Classes whose own removal row stands: their members fold into it.
+    gone = {
+        (c.file, c.name)
+        for c in impact.changes
+        if c.change == CHANGE_REMOVED
+        and c.kind in _CONTAINERS
+        and c.symbol_id in inputs.public
+        and _removal(c, head, inputs, set(), base_by_id.get(c.symbol_id)) is not None
+    }
+    rows = []
+    for c in impact.changes:
+        if c.symbol_id not in inputs.public:
+            continue
+        removed = c.change == CHANGE_REMOVED
+        reason = c.signature_reason
+        if removed:
+            got = _removal(c, head, inputs, gone, base_by_id.get(c.symbol_id))
+            if got is None:
+                continue
+            certainty, reason = got
+        elif c.change == CHANGE_SIGNATURE:
+            certainty = _signature(c, head, inputs)
+            if certainty is None:
+                continue
+        else:
+            continue
+        rows.append(
+            {
+                "kind": "api",
+                "change": c.change,
+                "path": c.file,
+                "symbol": c.name,
+                "qualified": _local(c.symbol_id).replace("::", "."),
+                "symbol_id": c.symbol_id,
+                "effect": None if removed else c.signature_effect,
+                "reason": reason,
+                "callers": None if removed else c.outside_production_callers_total,
+                "certainty": certainty,
+            }
+        )
+    return rows
+
+
+def api_added(inputs: ApiInputs) -> list[str]:
+    """Ids of the public symbols the change brought into being: declared at
+    head, in a file it created or one already there, and nowhere on its base
+    side. Left out, so a later break of them still shows:
+
+    * a name the change's base side declared in any of its files (a move:
+      the code already existed, only its home changed);
+    * a top-level name its file already bound by an import;
+    * a member of a class that existed before and declared bases on either
+      side (it may have been inherited already: an override is no new API),
+      or whose name the file bound by import before (a class brought in).
+    """
+    head_public = public_ids(inputs.head_parsed)
+    base_ids = {s.id for pf in inputs.base_parsed for s in pf.symbols or ()}
+    base_locals = {_local(i) for i in base_ids}
+    base_files = {pf.file_info.path: pf for pf in inputs.base_parsed}
+    out = []
+    for pf in inputs.head_parsed:
+        before = base_files.get(pf.file_info.path)
+        held = _held_before(pf, before, base_ids)
+        out += [
+            sym.id
+            for sym in pf.symbols or ()
+            if sym.id in head_public
+            and sym.id not in base_ids
+            and _local(sym.id) not in base_locals
+            and (sym.parent_name or "") not in held
+            and not (sym.parent_name is None and _still_bound(before, sym.name))
+        ]
+    return sorted(out)
+
+
+def _held_before(pf: Any, before: Any, base_ids: set[str]) -> set[str]:
+    """Classes of *pf* whose members may have been reachable before the change:
+    one that existed and declared bases on either side (a member may have
+    been inherited), or whose name *before* bound by import."""
+    inherits = {
+        h.child_name for side in (pf, before) for h in getattr(side, "heritage", None) or ()
+    }
+    imported = {
+        b.local_name
+        for imp in getattr(before, "imports", None) or ()
+        for b in getattr(imp, "bindings", None) or ()
+    }
+    existing = {s.name for s in pf.symbols or () if s.kind in _CONTAINERS and s.id in base_ids}
+    return (inherits & existing) | imported
+
+
+def _local(symbol_id: str) -> str:
+    """A symbol id without its file: ``Class::method``."""
+    return symbol_id.split("::", 1)[-1]
+
+
+# -- when the main line gained a symbol ---------------------------------------------
+
+#: Measured rows per change whose history is read; the rest read not known.
+MAX_HISTORY_ROWS = 20
+
+#: Versions of a file parsed per row on each side of the last gain; past it
+#: the gain reads not known, or its absence before is known only that far.
+MAX_HISTORY_VERSIONS = 20
+
+#: A name ``git log -G`` can match as written (no regex metacharacters).
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def api_history(
+    root: str, pair: Any, landed: float, rows: Sequence[Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """``{symbol_id: {"commit", "gained", "since"}}`` for the change's measured
+    *rows*: the main-line commit that last gained the symbol at its path, up
+    to the change's base, when (epoch seconds), and since when the file was
+    checked to lack it before that (``0``: since the file began). A window
+    whose own changes include that commit, and which starts after
+    ``since``, began without the symbol: its removal or change breaks
+    nobody who was there at the start, whichever of the window's changes
+    were read. Blocking (git reads and parsing).
+
+    Read only for a change on HEAD's first-parent line whose head commit time
+    is the *landed* time it stores: one split out of a merge has a base on
+    another branch, whose history is not the main line's.
+
+    A row reads not known (left out, so it keeps its certainty) when the
+    versions where a line naming it changed (``git log -G``) are more than
+    :data:`MAX_HISTORY_VERSIONS` and all declare it, one does not parse
+    cleanly, the newest does not declare it, or git fails.
+
+    ``since`` is the gain's own time (absent from no time at all: the reader
+    may have had it) when the symbol may have been reachable just before the
+    gain: a file the gain changed named it before (a move, an import, a
+    whole-file rename), or the file's version before the gain does not
+    cleanly lack it (:func:`_lacks`). Older versions are checked the same
+    way, and the first that fails ends ``since`` there.
+
+    Ceilings: a symbol whose id changed without a line naming it (its class
+    renamed) reads not known; presence is by declaration, so a name made
+    public inside the window (a TypeScript ``export`` added) reads as
+    existing. Only the first :data:`MAX_HISTORY_ROWS` measured rows are read;
+    grouping a file's rows over one walk of its versions is the upgrade.
+    """
+    if not pair.base_sha or pair.working_tree:
+        return {}
+    head = _git_lines(root, ["log", "-1", "--format=%ct", pair.head_sha])
+    shallow = _git_lines(root, ["rev-parse", "--is-shallow-repository"])
+    if not head or int(head[0]) != int(landed) or shallow is None:
+        return {}
+    # And on HEAD's first-parent line: a change split out of a merge takes the
+    # merge's time, which its own commit can share to the second.
+    line = _git_lines(root, ["rev-list", "--first-parent", f"--since={int(landed) - 1}", "HEAD"])
+    if line is None or pair.head_sha not in line:
+        return {}
+    # A shallow clone's oldest commit has no parent but is no first commit.
+    walk = _Walk(root, pair.base_sha, shallow != ["false"])
+    back = {new: old for old, new in pair.rename_map().items()}
+    out: dict[str, dict[str, Any]] = {}
+    measured = [r for r in rows if r.get("certainty") == MEASURED and r.get("symbol_id")]
+    for row in measured[:MAX_HISTORY_ROWS]:
+        try:
+            found = walk.gain(back.get(row["path"], row["path"]), row)
+        except Exception:  # one unreadable history costs its own row only
+            found = None
+        if found:
+            out[row["symbol_id"]] = found
+    return out
+
+
+def _git(root: str, args: list[str]) -> Any:
+    from repowise.core.analysis.git_cli import run_git
+
+    return run_git(["-C", root, "--literal-pathspecs", *args])
+
+
+def _git_lines(root: str, args: list[str]) -> list[str] | None:
+    """A git call's output lines, or ``None`` when it failed."""
+    proc = _git(root, args)
+    return None if proc.returncode != 0 else [ln for ln in proc.stdout.splitlines() if ln]
+
+
+#: ``git log`` over the main line as it saw each commit (merges against their
+#: first parent; spelled out, so a git without the option fails: not known).
+_MAIN_LINE = ("log", "--first-parent", "--diff-merges=first-parent", "--no-patch")
+
+
+@dataclass(slots=True)
+class _Walk:
+    """One change's history reads, sharing each parsed version across rows."""
+
+    root: str
+    base_sha: str
+    shallow: bool
+    #: ``{(sha, path): parsed file}``; ``None`` absent there, ``False`` unparseable.
+    seen: dict[tuple[str, str], Any] = field(default_factory=dict)
+
+    def gain(self, path: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        """When the main line last gained *row*'s symbol at *path*, and since
+        when it was checked to lack it before; ``None`` when not known."""
+        name, local = row["symbol"], _local(row["symbol_id"])
+        gained = self._last_gain(path, name, local) if _PLAIN_NAME.fullmatch(name) else None
+        if gained is None:
+            return None
+        sha, at = gained
+        parents = _git_lines(self.root, ["rev-list", "--parents", "-n", "1", sha])
+        if parents is None:
+            return None
+        parent = (parents[0].split()[1:2] or [None])[0]
+        if parent is None:
+            # The first commit: nothing came before it, unless the clone is
+            # shallow and this is only where its history was cut.
+            return None if self.shallow else {"commit": sha, "gained": at, "since": 0}
+        since = self._lacked_since(path, parent, name, local)
+        if since is None or not self._made_there(parent, sha, name):
+            # Read, but the symbol may have been reachable before the gain:
+            # known to be absent from no time at all, which says "the reader
+            # may have had it" (and overrules a birth read any other way).
+            since = at
+        return {"commit": sha, "gained": at, "since": since}
+
+    def _last_gain(self, path: str, name: str, local: str) -> tuple[str, int] | None:
+        """The newest version of the run that declares the symbol up to the
+        base, read over every version where a line naming it was added or
+        removed: a declaration cannot come or go without one, so between
+        them its presence holds. ``None`` when that cannot be read cleanly."""
+        named = self._versions(path, self.base_sha, f"-G{name.replace('$', '[$]')}")
+        if not named:
+            return None
+        self._fetch(path, [sha for sha, _ in named])
+        gained = None
+        for sha, at in named:  # newest first
+            here = _declares(self._parsed(sha, path), local)
+            if here is None:
+                return None  # a version that did not parse cleanly says nothing
+            if not here:
+                # The base declares it: a newest version without it missed a step.
+                return gained
+            gained = (sha, at)
+        # Declared in every version read: the gain is older, unless that was all.
+        return gained if len(named) <= MAX_HISTORY_VERSIONS else None
+
+    def _versions(self, path: str, tip: str, *pick: str) -> list[tuple[str, int]] | None:
+        args = [*_MAIN_LINE, "--format=%H %ct", f"-n{MAX_HISTORY_VERSIONS + 1}", *pick, tip]
+        lines = _git_lines(self.root, [*args, "--", path])
+        return None if lines is None else [(s, int(t)) for s, t in (ln.split() for ln in lines)]
+
+    def _fetch(self, path: str, shas: Sequence[str]) -> None:
+        """Read and parse *path* at each of *shas* not read yet, in one git call."""
+        from repowise.core.analysis.change_health.sources import read_blobs
+
+        wanted = [(sha, path) for sha in shas if (sha, path) not in self.seen]
+        blobs = read_blobs(self.root, wanted) if wanted else {}
+        if blobs is None:
+            raise OSError("git could not read the file's versions")
+        for key in wanted:
+            raw = blobs.get(key)
+            parsed = _parse({path: raw}) if raw is not None else []
+            self.seen[key] = None if raw is None else (parsed[0] if parsed else False)
+
+    def _parsed(self, sha: str, path: str) -> Any:
+        self._fetch(path, [sha])
+        return self.seen[(sha, path)]
+
+    def _made_there(self, parent: str, sha: str, name: str) -> bool:
+        """Whether commit *sha* made the symbol rather than brought it in: none
+        of the files it changed named it at *parent* (a move from another
+        file, a name bound by import, a rename of the whole file). The name is
+        read as text, so a mention anywhere counts as having been there."""
+        diff = _git(self.root, ["diff", "--name-only", "-z", "--no-renames", parent, sha])
+        files = [f for f in diff.stdout.split("\0") if f] if diff.returncode == 0 else None
+        if files is None or len(files) > MAX_PARSED_FILES:
+            return False
+        grep = ["grep", "-q", "-w", "-F", "-e", name, parent, "--", *files]
+        return _git(self.root, grep).returncode == 1  # 0: named before; else git failed
+
+    def _lacked_since(self, path: str, parent: str, name: str, local: str) -> int | None:
+        """Since when the file was checked to lack the symbol, up to *parent*
+        (the gain's): ``0`` back to its first version, else the time of the
+        oldest version checked (it held from then on); ``None`` when the
+        version at *parent* fails. In a shallow clone the oldest version is
+        only where history was cut, so it never reads as the first."""
+        before = self._versions(path, parent)
+        if before is None or (not before and self.shallow):
+            return None
+        cls = local.split("::", 1)[0] if "::" in local else None
+        self._fetch(path, [sha for sha, _ in before[:MAX_HISTORY_VERSIONS]])
+        since: int | None = 0 if not before else None
+        for i, (sha, at) in enumerate(before[:MAX_HISTORY_VERSIONS]):  # newest first
+            if not _lacks(self._parsed(sha, path), name, local, cls):
+                break  # checked this far only
+            first = i == len(before) - 1 and not self.shallow
+            since = 0 if first else at
+        return since
+
+
+def _declares(pf: Any, local: str) -> bool | None:
+    """Whether a version of the file (``None``: not there) declares the
+    symbol; ``None`` when it did not parse cleanly."""
+    if pf is None:
+        return False
+    if pf is False or pf.parse_errors:
+        return None
+    return local in {_local(s.id) for s in pf.symbols or ()}
+
+
+def _lacks(pf: Any, name: str, local: str, cls: str | None) -> bool:
+    """Whether a version of the file (``None``: not there) cleanly lacks the
+    symbol and any other way to reach it: no wildcard import, no import,
+    export or export alias of the name, and for a member, no bases on its
+    class and no import of the class."""
+    if _declares(pf, local) is not False:
+        return False
+    return pf is None or not _reachable(pf, name, cls)
+
+
+def _reachable(pf: Any, name: str, cls: str | None) -> bool:
+    """Whether a version that does not declare the symbol could still reach
+    it: a wildcard import, an import of the name (or its class), an export or
+    export alias of a top-level name, or bases on a member's class."""
+    bound = {b.local_name for imp in pf.imports or () for b in imp.bindings or ()}
+    if "*" in bound or (cls or name) in bound:
+        return True
+    if cls is None:
+        return _still_bound(pf, name)
+    return any(h.child_name == cls for h in pf.heritage or ())
+
+
+__all__ = [
+    "MAX_MANIFESTS",
+    "MAX_PARSED_FILES",
+    "MAX_ROWS",
+    "ApiInputs",
+    "StructureFacts",
+    "api_added",
+    "api_history",
+    "api_impact",
+    "api_inputs",
+    "api_rows",
+    "components_of",
+    "dependency_rows",
+    "file_rows",
+    "link_rows",
+    "public_ids",
+    "touched_manifests",
+]

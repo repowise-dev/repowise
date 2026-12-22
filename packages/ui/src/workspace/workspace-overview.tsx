@@ -9,40 +9,57 @@ import { ContractTypeBadge } from "./contract-type-badge";
 
 /**
  * The workspace overview's section order, shared so every host renders the
- * same page: the lede (how many repositories, and which need fixing), the
- * cross-repo ribbon, the repositories, "Do next" folded to one line, then
- * contracts and co-changes.
+ * same page. It reads as triage, in the order a lead asks:
  *
- * "Do next" used to sit above the repositories and, open, ran two actions per
- * repository, which pushed the list the page exists for below the first
- * screen. It sits after them because its actions belong to them.
+ *   1. `lede`: which workspace, how big, how current.
+ *   2. `attention`: stale indexes, missing directories, failed or unchecked
+ *      analysis, before any total that would mislead without it. Omitted
+ *      when nothing needs saying.
+ *   3. `ribbon`: the cross-repository figures, each with its unit.
+ *   4. `nextActions`: three recommendations and the route to the rest.
+ *   5. `repositories`: the comparison list, needs attention first.
+ *   6. `connections`: contracts and co-changes under one heading (or the
+ *      older `contracts` and `coChanges` slots, for a host that splits them).
+ *   7. `details`: root path, index totals and workspace setup.
  *
  * Slots, not data: each host fetches and words its own sections. A slot left
  * out renders nothing. No `"use client"`, so a server page stays a server page.
  */
 export function WorkspaceOverviewSections({
   lede,
+  attention,
   ribbon,
   repositories,
   nextActions,
+  connections,
   contracts,
   coChanges,
+  details,
 }: {
   lede?: ReactNode;
+  attention?: ReactNode;
   ribbon?: ReactNode;
   repositories: ReactNode;
   nextActions?: ReactNode;
+  connections?: ReactNode;
   contracts?: ReactNode;
   coChanges?: ReactNode;
+  details?: ReactNode;
 }) {
   return (
     <>
       {lede}
+      {attention}
       {ribbon}
-      {repositories}
       {nextActions}
-      {contracts}
-      {coChanges}
+      {repositories}
+      {connections ?? (
+        <>
+          {contracts}
+          {coChanges}
+        </>
+      )}
+      {details}
     </>
   );
 }

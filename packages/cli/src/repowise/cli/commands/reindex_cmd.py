@@ -26,7 +26,17 @@ _INPUT_TOO_LONG_RETRIES = 4
 @click.option(
     "--embedder",
     type=click.Choice(
-        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock", "auto"]
+        [
+            "gemini",
+            "openai",
+            "openrouter",
+            "ollama",
+            "fastembed",
+            "edenai",
+            "litellm",
+            "mock",
+            "auto",
+        ]
     ),
     default="auto",
     help="Embedder to use. 'auto' keeps the repo's embedder, or detects one from env keys "
@@ -132,9 +142,7 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
     from repowise.core.persistence.vector_store import numpy_store
 
     if isinstance(vector_store, numpy_store.NumpyVectorStore):
-        # Every row is written again below. A store that cannot be read would
-        # fail each of those writes, and one holding another model's vectors
-        # would keep them beside the new ones, so either is replaced first.
+        vector_store.enable_reindex_replacement()
         try:
             await vector_store.open()
             other_model = await vector_store.holds_other_model()
@@ -144,11 +152,8 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
         else:
             if other_model:
                 console.print("[yellow]Replacing vectors written by another model.[/yellow]")
-                await vector_store.reset()
-            else:
-                # Segments no manifest names (a write killed before its
-                # commit): reclaimed before the writes below need the space.
-                await vector_store.reclaim()
+            # Reclaim abandoned segments while keeping the published view.
+            await vector_store.reclaim()
 
     # --- Open database ---
     db_url = get_db_url_for_repo(repo_path)
@@ -181,7 +186,9 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
 
     if total == 0:
         console.print("[yellow]Nothing to index. Run 'repowise init' first.[/yellow]")
+        await vector_store.close()
         await engine.dispose()
+        _reconcile_empty_store(repo_path, store_dir)
         # Nothing left to re-embed, so ``update`` must stop proposing it.
         clear_keyless_store_mark(store_dir)
         return
@@ -191,7 +198,11 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
     )
     await vector_store.close()
     await engine.dispose()
+    if not indexed:
+        _reconcile_empty_store(repo_path, store_dir)
     if provider_error is not None:
+        if indexed:
+            _record_embedder(Path(repo_path), embedder_name, clean=False)
         raise _circuit_error(provider_error)
     # Nothing failed, so the keyless marker has done its job; kept, it would
     # propose this re-embed on every ``update`` of a wiki whose pages all sit
@@ -491,7 +502,15 @@ def _warn_model_pin_change(old: str, used: str | None, pinned: str, embedder_nam
         )
 
 
-def _stamp_scope(repo_path, embedder_name: str, *, clean: bool) -> None:
+def _reconcile_empty_store(repo_path, store_dir) -> None:
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
+
+    manifest = read_vector_manifest(store_dir)
+    if not manifest or not manifest.get("rows"):
+        _stamp_scope(repo_path, None, clean=False)
+
+
+def _stamp_scope(repo_path, embedder_name: str | None, *, clean: bool) -> None:
     """Name the embedder in the index scope, and what it leaves of semantic search."""
     from repowise.cli.helpers import load_config, load_state, save_state
     from repowise.cli.providers import semantic_search_command
@@ -501,9 +520,10 @@ def _stamp_scope(repo_path, embedder_name: str, *, clean: bool) -> None:
     if "index_scope" not in state:
         return
     # The stored embedder outranks the config in the scope, so name it here.
-    updates: dict = {"provider": {"embedder": embedder_name}}
-    if embedder_name == "mock":
-        # Test vectors answer no query: say so, the way init does.
+    updates: dict = {}
+    if embedder_name is not None:
+        updates["provider"] = {"embedder": embedder_name}
+    if embedder_name is None or embedder_name == "mock":
         updates["search"] = {
             "semantic": "unavailable",
             "next_command": semantic_search_command(repo_path),
@@ -608,7 +628,11 @@ async def _embed_one_with_input_recovery(
     from repowise.core.persistence.vector_store import cap_embed_text
 
     page_id, text, metadata = item
-    candidate = cap_embed_text(page_id, text)
+    candidate = cap_embed_text(
+        page_id,
+        text,
+        embedder=getattr(vector_store, "_embedder", None),
+    )
     for attempt in range(_INPUT_TOO_LONG_RETRIES + 1):
         try:
             await vector_store.embed_and_upsert(page_id, candidate, metadata)  # type: ignore[attr-defined]

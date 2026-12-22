@@ -58,6 +58,7 @@ from repowise.server.mcp_server.tool_answer.payload import (
 from repowise.server.mcp_server.tool_answer.retrieval import (
     serialize_hits as _serialize_hits,
 )
+from repowise.server.mcp_server.tool_answer.withheld import withheld_range
 
 _log = logging.getLogger("repowise.mcp.answer")
 
@@ -451,11 +452,12 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
         repository,
         exclude_spec,
     )
+    at = withheld_range(cut, hint_id) if hint_id else None
+    if hint_id:
+        # A symbol outside the cut has no range here; it keeps its lookup.
+        step = f"read {at}" if at else f"call get_symbol id='{hint_id}'"
+        return f"{cut['name']} was served through line {cut['lines'][1]}; {step} for the withheld body."
     return (
-        f"{cut['name']} was served through line {cut['lines'][1]}; call get_symbol "
-        + (
-            f"id='{hint_id}' for the withheld body."
-            if hint_id
-            else f"id='{cut['continuation']}' for the rest of it."
-        )
+        f"{cut['name']} was served through line {cut['lines'][1]}; read "
+        f"{cut['continuation']} for the rest of it."
     )

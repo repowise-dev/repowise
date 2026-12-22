@@ -23,7 +23,8 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from repowise.core.registry import ToolEntry, mcp_tool_registry
@@ -258,6 +259,25 @@ def session_tool_names(client: str) -> frozenset[str] | None:
         client=client,
     )
     return frozenset(names) & _selected_surface[1]
+
+
+#: Whether the session the running tool call serves lists a tool, the same
+#: test its ``tools/list`` applied (``call_tool`` sets it); None outside an
+#: MCP session: the CLI, a host serving the tools itself, tests.
+call_listing: ContextVar[Callable[[str], bool] | None] = ContextVar(
+    "repowise_mcp_call_listing", default=None
+)
+
+
+def tool_listed(name: str) -> bool:
+    """Whether the session of the running call lists the tool *name*.
+
+    A response names another tool only where the agent can call it: a hint to
+    a tool its profile or credential leaves out (get_risk on the core profile)
+    sends it to a call it cannot make. True outside a session.
+    """
+    listing = call_listing.get()
+    return listing is None or listing(name)
 
 
 def client_tool_names(

@@ -403,7 +403,9 @@ _ANSWER_COVERAGE_FLOOR = 0.5
 # 36: the synthesis prompt asks for 80-200 words instead of 150-400.
 # 37: a closing caveat grades low only when the gap it admits is the question
 #     (weighty unserved words, or an admission naming one), not one stray word.
-_ANSWER_SCHEMA_VERSION = 37
+# 38: retrieval fuses a name-document leg (each production file's path and
+#     defined names), so cached citations and candidates rank differently.
+_ANSWER_SCHEMA_VERSION = 38
 
 # Above this a whole-file Read costs more than the answer, so the low-confidence
 # hint names a ranged Read or a skeleton instead.

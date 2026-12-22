@@ -305,3 +305,42 @@ def test_a_landing_grants_nothing_outside_full(repo: Path, mode: str) -> None:
 
     assert _run(repo, "config", "mode", "full").exit_code == 0
     assert accept_landed_decisions(repo) == 1
+
+
+def test_agent_acceptance_off_holds_a_landed_decision_for_a_person(repo: Path) -> None:
+    assert _run(repo, "config", "agent-acceptance", "--off").exit_code == 0
+    decision_id, _ = _branch_decision(repo)
+    _squash(repo)
+
+    assert accept_landed_decisions(repo) == 0
+    assert _signature(repo, decision_id) is None
+
+    assert _run(repo, "config", "agent-acceptance", "--on").exit_code == 0
+    assert accept_landed_decisions(repo) == 1
+
+
+def test_a_landing_grants_nothing_while_capture_is_disabled(repo: Path) -> None:
+    from repowise.core.analysis.decisions.policy_store import write_setting
+
+    decision_id, _ = _branch_decision(repo)
+    _squash(repo)
+    write_setting(repo, "enabled", False)
+
+    assert accept_landed_decisions(repo) == 0
+    assert _signature(repo, decision_id) is None
+
+
+def test_a_landed_decision_with_no_decision_text_stays_a_candidate(repo: Path) -> None:
+    import sqlite3
+
+    decision_id, _ = _branch_decision(repo)
+    _squash(repo)
+    db = sqlite3.connect(repo / ".repowise" / "wiki.db")
+    try:
+        db.execute("UPDATE decision_records SET decision = '' WHERE id = ?", (decision_id,))
+        db.commit()
+    finally:
+        db.close()
+
+    assert accept_landed_decisions(repo) == 0
+    assert _signature(repo, decision_id) is None

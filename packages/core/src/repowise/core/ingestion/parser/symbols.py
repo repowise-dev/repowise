@@ -25,7 +25,10 @@ from ..extractors import (
 )
 from ..extractors.cobol import cobol_condition_parent
 from ..extractors.synthetic_symbols import extract_synthetic_symbols
-from ..extractors.synthetic_symbols.csharp_extension_blocks import drop_extension_block_symbols
+from ..extractors.synthetic_symbols.csharp_extension_blocks import (
+    drop_extension_block_symbols,
+    rewrite_extension_block_members,
+)
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
@@ -57,6 +60,7 @@ from ..parser_helpers import (
     _objc_container_parent,
     _qualified_cpp_parent,
     _qualified_pascal_parent,
+    _ruby_definition_scope,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -68,6 +72,7 @@ from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
     split_python_property_mutators,
+    split_type_value_twins,
     symbol_discriminator,
 )
 from .symbol_rules import (
@@ -630,6 +635,13 @@ def _resolve_parent_name(
         export_parents = export_type_parents if no_export_type else None
         return _cpp_parent_name(def_node, config, name_nodes, src, export_parents)
 
+    # Ruby ``class Api::UsersController``: the parent is the namespace written
+    # in the name, the same path its methods' parent (the whole name) carries.
+    if language == "ruby" and name_nodes:
+        scope = _ruby_definition_scope(name_nodes[0], src)
+        if scope is not None:
+            return scope
+
     parent_name = _find_parent(def_node, config, receiver_nodes, src)
     if parent_name is not None:
         return parent_name
@@ -793,12 +805,15 @@ def _finalize_symbols(
         existing = {(s.id, symbol_discriminator(s)) for s in symbols}
         symbols.extend(s for s in synthetic if (s.id, symbol_discriminator(s)) not in existing)
     if lang == "csharp":
+        symbols = rewrite_extension_block_members(symbols, root, src, file_info)
         # The grammar reads a C# 14 extension block as a constructor
         # named ``extension``; its members were added above instead.
         symbols = drop_extension_block_symbols(symbols, root, src)
     if lang == "python":
         symbols = _drop_python_rebindings(symbols)
         split_python_property_mutators(symbols)
+    if lang in _TS_JS_LANGUAGES:
+        split_type_value_twins(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]

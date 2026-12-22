@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 #: How much of the file a sniffer sees.
 SNIFF_BYTES = 4096
+MAX_SNIFF_BYTES = 64 * 1024
 #: A recorded time before this is no wall-clock time (a zero, a clock counting from boot).
 _EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 #: How far past now a recorded time may lie (another machine's clock skew); later is no run's.
@@ -67,6 +68,10 @@ class Stack:
     weight: float
     #: Samples taken on this stack; None when the format records durations only.
     samples: int | None
+    #: Sampled while another profile of the same run was busy (merged V8
+    #: profiles, :func:`~repowise.core.evidence.profile_convert.merge_runs`): a
+    #: wait on this stack is on work the run holds elsewhere.
+    handed: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,29 +98,37 @@ class ProfileRun:
     #: How many processes the file sampled, when it names them (py-spy's speedscope
     #: ``Process <pid> Thread <tid>``); None when it does not say.
     processes: int | None = None
+    #: Each sample's stack, start and weight, in microseconds on the runtime's
+    #: monotonic clock: V8 profiles only, whose processes and worker threads on
+    #: one machine share that clock. Empty for other formats and after a merge.
+    timeline: tuple[tuple[tuple[int, ...], float, float], ...] = ()
 
 
 class StackTally:
     """Weights per distinct stack, merged as a reader walks its samples."""
 
     def __init__(self) -> None:
-        self._weights: dict[tuple[int, ...], float] = {}
-        self._samples: Counter[tuple[int, ...]] = Counter()
+        # Keyed by the frames and :attr:`Stack.handed`.
+        self._weights: dict[tuple[tuple[int, ...], bool], float] = {}
+        self._samples: Counter[tuple[tuple[int, ...], bool]] = Counter()
         #: Stacks some weight reached without a sample count (an evented profile).
-        self._uncounted: set[tuple[int, ...]] = set()
+        self._uncounted: set[tuple[tuple[int, ...], bool]] = set()
 
-    def add(self, frames: tuple[int, ...], weight: float, samples: int | None = 1) -> None:
-        self._weights[frames] = self._weights.get(frames, 0.0) + weight
+    def add(
+        self, frames: tuple[int, ...], weight: float, samples: int | None = 1, *, handed: bool = False
+    ) -> None:
+        key = (frames, handed)
+        self._weights[key] = self._weights.get(key, 0.0) + weight
         if samples is None:
-            self._uncounted.add(frames)
+            self._uncounted.add(key)
         else:
-            self._samples[frames] += samples
+            self._samples[key] += samples
 
     def stacks(self) -> tuple[Stack, ...]:
         """The merged stacks; a stack's sample count is None once any of its weight had none."""
         return tuple(
-            Stack(frames, weight, None if frames in self._uncounted else self._samples[frames])
-            for frames, weight in self._weights.items()
+            Stack(key[0], weight, None if key in self._uncounted else self._samples[key], key[1])
+            for key, weight in self._weights.items()
         )
 
 

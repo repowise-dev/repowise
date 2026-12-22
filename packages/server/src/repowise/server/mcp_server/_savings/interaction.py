@@ -73,6 +73,12 @@ class Interaction:
     #: call graded the answer (not on a cache hit or an answer built before
     #: synthesis).
     grade_reason: str | None = None
+    #: Why get_answer's model call gave no answer, from :data:`SYNTHESIS_FAILURES`.
+    synthesis_failure: str | None = None
+    #: get_why's call shape and the repository's decisions in force, as the
+    #: fixed labels of :data:`WHY_MODES` and :data:`WHY_IN_FORCE_BUCKETS`.
+    why_mode: str | None = None
+    why_in_force: str | None = None
     #: Files this call served in place of a Read, with one Read's tokens each,
     #: noted where the counterfactual already sized them. Capped like the
     #: ledger's per-event list (``MAX_AVOIDED_FILES``); first size per path wins.
@@ -112,8 +118,9 @@ _CURRENT: ContextVar[Interaction | None] = ContextVar("_repowise_mcp_interaction
 #: it rather than accumulating for the life of the server.
 _SESSIONS: WeakKeyDictionary[Any, tuple[str, dict[str, str], str]] = WeakKeyDictionary()
 
-#: File reads each connection has already been credited with. Weak for the same
-#: reason as :data:`_SESSIONS`: the record ends with the connection.
+#: Keys each connection has already seen once: the file reads it was credited
+#: with (sha256 digests), and the once-a-session notes a tool adds. Weak for the
+#: same reason as :data:`_SESSIONS`: the record ends with the connection.
 _CREDITED_READS: WeakKeyDictionary[Any, set[bytes]] = WeakKeyDictionary()
 
 
@@ -123,20 +130,26 @@ def current() -> Interaction | None:
 
 
 def first_credit(read: bytes) -> bool:
-    """Whether this connection is being credited with *read* for the first time.
+    """Whether this connection is being credited with *read* for the first time."""
+    return first_in_session(read)
 
-    A call with no session to remember it by always counts as the first.
+
+def first_in_session(key: bytes, *, without_session: bool = True, remember: bool = True) -> bool:
+    """Whether this connection sees *key* for the first time, remembering it unless told not to.
+
+    A call with no session to remember it by answers *without_session*.
     """
     session = _session()
     if session is None:
-        return True
+        return without_session
     try:
-        credited = _CREDITED_READS.setdefault(session, set())
+        seen = _CREDITED_READS.setdefault(session, set())
     except TypeError:  # a session that cannot be weak-referenced
-        return True
-    if read in credited:
+        return without_session
+    if key in seen:
         return False
-    credited.add(read)
+    if remember:
+        seen.add(key)
     return True
 
 
@@ -246,6 +259,34 @@ GRADE_REASONS = frozenset(
         "retrieval",
     }
 )
+
+
+#: Why a synthesis call gave no answer: our deadline cancelled it, the provider
+#: refused the key, rate limited it, raised anything else, or returned no text.
+SYNTHESIS_FAILURES = frozenset({"timeout", "key_rejected", "rate_limited", "error", "empty"})
+
+
+def note_synthesis_failure(kind: str) -> None:
+    """Record why the call in flight's synthesis gave no answer. Never raises."""
+    live = _CURRENT.get()
+    if live is not None and kind in SYNTHESIS_FAILURES:
+        live.synthesis_failure = kind
+
+
+#: get_why's call shapes: the dashboard, a path, a question, every repository.
+WHY_MODES = frozenset({"health", "path", "query", "workspace"})
+#: Decisions in force in the served repository, as a range.
+WHY_IN_FORCE_BUCKETS = frozenset({"0", "1-9", "10+"})
+
+
+def note_why_call(mode: str, in_force: int | None = None) -> None:
+    """Record get_why's call shape and the decisions in force, bucketed. Never raises."""
+    live = _CURRENT.get()
+    if live is None or mode not in WHY_MODES:
+        return
+    live.why_mode = mode
+    if isinstance(in_force, int) and in_force >= 0:
+        live.why_in_force = "0" if in_force == 0 else "1-9" if in_force < 10 else "10+"
 
 
 def note_grade_reason(reason: str | None) -> None:

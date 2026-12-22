@@ -29,6 +29,8 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from repowise.core.analysis.public_api import forwards
+
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
 # Shell and Dockerfile resolve through no language pass of their own: their
@@ -171,7 +173,7 @@ def surface_fingerprint(parsed: Any) -> str:
         parsed.module_name,
         sorted((_symbol_key(s) for s in parsed.symbols), key=repr),
         sorted(
-            ((r.child_name, r.parent_name, str(r.kind)) for r in parsed.heritage),
+            ((r.child_name, r.parent_name, str(r.kind), r.written) for r in parsed.heritage),
             key=repr,
         ),
         sorted(parsed.exports),
@@ -187,6 +189,8 @@ def surface_fingerprint(parsed: Any) -> str:
                     i.is_module_declaration,
                     i.type_only,
                     i.deferred,
+                    # ``export { x } from`` forwards ``x``; ``import { x } from`` does not.
+                    forwards(i, parsed),
                     tuple(
                         (
                             b.local_name,

@@ -4,9 +4,12 @@
  * filter bar read and write the same query string.
  *
  * URL: `?health=better|worse|none&hotspots=1&window=week|quarter|all|custom`
- * `&since=YYYY-MM-DD&until=YYYY-MM-DD&author=&area=`. The past month is the
- * default window and stays out of the URL, so `/commits` and
- * `/commits?commit=<sha>` keep working as before.
+ * `&since=YYYY-MM-DD&until=YYYY-MM-DD&author=&area=`. With no `window` the
+ * page opens on the past month, or on all time when the past month holds no
+ * commit (`widenEmptyDefault`), so `/commits` and `/commits?commit=<sha>`
+ * never land on an empty list over a repo with history. A window the reader
+ * picks is always written, past month included: left out, it would read as
+ * "no choice made" and widen again.
  */
 import type { DeltaFilter, HistoryFilters } from "@repowise-dev/types/history";
 import type {
@@ -123,10 +126,41 @@ export function commitFiltersQuery(current: URLSearchParams, patch: Partial<Hist
   const set = (k: string, v: string | undefined) => (v ? out.set(k, v) : out.delete(k));
   set("health", next.impact === "all" ? undefined : next.impact);
   set("hotspots", next.hotspots ? "1" : undefined);
-  set("window", next.window === DEFAULT_WINDOW ? undefined : next.window);
+  if (patch.window !== undefined) set("window", next.window);
+  else if (next.window === DEFAULT_WINDOW && current.get("window") !== DEFAULT_WINDOW) set("window", undefined);
   set("since", next.window === "custom" ? next.since : undefined);
   set("until", next.window === "custom" ? next.until : undefined);
   set("author", next.author);
   set("area", next.area);
   return out.toString();
+}
+
+/**
+ * The query to send a reader to when the default window came back empty:
+ * the same parameters with the whole history. Null when the window was
+ * picked (kept as asked), when another filter narrows the list, when the
+ * default window holds commits, or when the repo has none at all (the page's
+ * own empty state covers that).
+ */
+export function widenEmptyDefault(
+  sp: Params,
+  windowTotal: number,
+  /** Undefined when the repo-wide count did not load: widen anyway, since
+   *  all time is never emptier than the month. */
+  repoTotal: number | undefined,
+): string | null {
+  const picked = one(sp.window);
+  if ((picked && (WINDOWS as readonly string[]).includes(picked)) || windowTotal > 0 || repoTotal === 0) return null;
+  // Only the landing view widens. Under another filter the empty month is
+  // that filter's answer, and a click on it must not move the window.
+  const f = parseCommitFilters(sp);
+  if (f.impact !== "all" || f.hotspots || f.author || f.area) return null;
+  // One value per key, the one `parseCommitFilters` read above, so the
+  // redirect carries the filters the check saw.
+  const current = new URLSearchParams();
+  for (const [k, v] of Object.entries(sp)) {
+    const first = Array.isArray(v) ? v[0] : v;
+    if (first !== undefined) current.set(k, first);
+  }
+  return commitFiltersQuery(current, { window: "all" });
 }
