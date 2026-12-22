@@ -80,6 +80,7 @@ def _make_ws_config():
     repo2.last_commit_at_index = None
 
     ws_config = MagicMock()
+    ws_config.name = None
     ws_config.repos = [repo1, repo2]
     ws_config.default_repo = "backend"
     return ws_config
@@ -332,6 +333,22 @@ class TestGetWorkspace:
         assert data["repos"][0]["is_primary"] is True
         assert data["default_repo"] == "backend"
         assert data["workspace_root"] == "/projects/myworkspace"
+        assert data["workspace_name"] == "myworkspace"
+
+    @pytest.mark.asyncio
+    async def test_workspace_mode_uses_configured_name(self, tmp_path: Path) -> None:
+        """Configured ws_config.name overrides raw workspace directory name."""
+        ws_config = _make_ws_config()
+        ws_config.name = "Advanced Requirements Collection System (ARCOS)"
+        app = _make_workspace_app(
+            ws_config=ws_config,
+            workspace_root="/projects/product-1",
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            resp = await c.get("/api/workspace")
+        assert resp.status_code == 200
+        assert resp.json()["workspace_name"] == "Advanced Requirements Collection System (ARCOS)"
 
     @pytest.mark.asyncio
     async def test_repo_entry_counts_fresh_pages(self, tmp_path: Path) -> None:

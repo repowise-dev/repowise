@@ -278,6 +278,7 @@ class WorkspaceConfig:
     """Workspace-level configuration stored in ``.repowise-workspace.yaml``."""
 
     version: int = CURRENT_VERSION
+    name: str | None = None
     repos: list[RepoEntry] = field(default_factory=list)
     default_repo: str | None = None
     contracts: ContractConfig = field(default_factory=ContractConfig)
@@ -289,11 +290,11 @@ class WorkspaceConfig:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to a plain dict suitable for ``yaml.dump``."""
-        d: dict[str, Any] = {
-            "version": self.version,
-            "default_repo": self.default_repo,
-            "repos": [r.to_dict() for r in self.repos],
-        }
+        d: dict[str, Any] = {"version": self.version}
+        if self.name:
+            d["name"] = self.name
+        d["default_repo"] = self.default_repo
+        d["repos"] = [r.to_dict() for r in self.repos]
         # Only include contracts section if non-default. Compared whole, so a
         # setting added later is never dropped from the file on save.
         contracts_d = self.contracts.to_dict()
@@ -308,6 +309,8 @@ class WorkspaceConfig:
     def from_dict(cls, data: dict[str, Any]) -> WorkspaceConfig:
         """Construct from a parsed YAML dict."""
         version = int(data.get("version", CURRENT_VERSION))
+        raw_name = data.get("name")
+        name = str(raw_name).strip() or None if raw_name is not None else None
         default_repo = data.get("default_repo")
 
         repos: list[RepoEntry] = []
@@ -319,6 +322,7 @@ class WorkspaceConfig:
 
         return cls(
             version=version,
+            name=name,
             repos=repos,
             default_repo=str(default_repo) if default_repo else None,
             contracts=contracts,

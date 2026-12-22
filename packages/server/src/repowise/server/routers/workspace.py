@@ -202,10 +202,16 @@ async def get_workspace(
             cs = enricher.get_contract_summary()
             contract_summary = WorkspaceContractSummary(**cs)
 
+    configured_name = getattr(ws_config, "name", None)
+    workspace_name = (
+        configured_name
+        if isinstance(configured_name, str) and configured_name.strip()
+        else (Path(ws_root_path).name if ws_root_path else None)
+    )
     return WorkspaceResponse(
         is_workspace=True,
         workspace_root=ws_root,
-        workspace_name=Path(ws_root_path).name if ws_root_path else None,
+        workspace_name=workspace_name,
         repos=repo_entries,
         default_repo=ws_config.default_repo,
         cross_repo_summary=cross_repo_summary,

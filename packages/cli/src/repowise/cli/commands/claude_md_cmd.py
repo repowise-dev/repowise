@@ -299,7 +299,7 @@ def _generate_workspace(
         )
 
     data = WorkspaceEditorFileData(
-        workspace_name=ws_root.name,
+        workspace_name=ws_config.name or ws_root.name,
         workspace_root=str(ws_root),
         repos=repo_summaries,
         default_repo=ws_config.default_repo or "",
