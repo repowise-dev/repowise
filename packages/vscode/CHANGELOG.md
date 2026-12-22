@@ -33,6 +33,8 @@ repowise counts.
   findings (#7541).
 - Ages past 30 days read as a short date ("Nov 23"), and agent prompts point at
   the line range to read (#7686, #7711).
+- Do next names the 7 and 90 day time frames its tabs show, and an empty
+  Decisions section reads as a sentence, "Nothing in force" (#7821, #7858).
 
 ## 0.18.0
 
