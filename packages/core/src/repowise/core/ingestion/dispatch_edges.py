@@ -181,6 +181,13 @@ def _same_overload(base: str, impl: str) -> bool:
     return base_arity is None or impl_arity is None or base_arity == impl_arity
 
 
+def _within_cap(graph, impls: set[str], cap: int) -> set[str]:
+    """*impls*, those left without the classes local to a function, or none over *cap*."""
+    if len(impls) > cap:
+        impls = {impl for impl in impls if not is_local(graph.nodes[impl])}
+    return impls if len(impls) <= cap else set()
+
+
 def resolve_override_dispatch(
     graph,
     *,
@@ -252,11 +259,9 @@ def resolve_override_dispatch(
     added = 0
     refused = 0
     for base in sorted(candidates):
-        impls = candidates[base]
-        if len(impls) > max_implementations:
-            impls = {impl for impl in impls if not is_local(graph.nodes[impl])}
-        if len(impls) > max_implementations:
-            refused += 1
+        impls = _within_cap(graph, candidates[base], max_implementations)
+        if not impls:
+            refused += bool(candidates[base])
             continue
         for impl in sorted(impls):
             if graph.has_edge(base, impl):

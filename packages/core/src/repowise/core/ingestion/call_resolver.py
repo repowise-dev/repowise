@@ -2959,19 +2959,33 @@ class CallResolver(
             receiver != "self" and not receiver.startswith("self.")
         ):
             return False, None
+        holder = self._python_self_holder(file_path, caller_id)
+        if holder is None:
+            return False, None
+        symbol, scope, left_class = holder
+        if symbol.kind != "method" and is_local_definition(symbol):
+            return True, self._closure_self_call(file_path, call, caller_id, scope)
+        if not left_class:
+            return False, None
+        handled, hit = self._resolve_member_call(file_path, call, symbol.id)
+        return handled, replace(hit, caller_id=caller_id) if hit is not None else None
+
+    def _python_self_holder(
+        self, file_path: str, caller_id: str
+    ) -> tuple[Symbol, _Scope, bool] | None:
+        """The function whose ``self`` the code of *caller_id* reads, its scope, and
+        whether a method of a local class lies between."""
         left_class = False
         for symbol, scope in self._python_scopes(file_path, caller_id):
-            binds = "self" in scope.first_bound
-            if symbol.kind != "method" and is_local_definition(symbol):
-                if binds or "self" in scope.escaped:
-                    return True, self._closure_self_call(file_path, call, caller_id, scope)
-            elif binds or not is_local_definition(symbol):
-                if not left_class:
-                    break
-                handled, hit = self._resolve_member_call(file_path, call, symbol.id)
-                return handled, replace(hit, caller_id=caller_id) if hit is not None else None
-            left_class = left_class or symbol.kind == "method"
-        return False, None
+            method = symbol.kind == "method"
+            if (
+                "self" in scope.first_bound
+                or not is_local_definition(symbol)
+                or (not method and "self" in scope.escaped)
+            ):
+                return symbol, scope, left_class
+            left_class = left_class or method
+        return None
 
     def _closure_self_call(
         self, file_path: str, call: CallSite, caller_id: str, scope: _Scope
