@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import structlog
 
 from repowise.core.analysis.changed_lines import shallow_roots
+from repowise.core.author_identity import clean_git_text
 from repowise.core.forges import detect_forge
 from repowise.core.procutils import available_memory_bytes as _available_memory_bytes
 from repowise.core.settings.model import flag
@@ -1548,7 +1549,7 @@ class GitIndexer:
                 from repowise.core.git_repo import Repo
 
                 repo = Repo(self.repo_path, search_parent_directories=True)
-                repo.git.set_persistent_git_options(c=list(_PACK_WINDOW_OPTIONS))
+                repo.set_config(*_PACK_WINDOW_OPTIONS)
                 if git_env:
                     repo.git.update_environment(**git_env)
                 tls.repo = repo
@@ -1569,7 +1570,7 @@ class GitIndexer:
             from repowise.core.git_repo import Repo
 
             repo = Repo(self.repo_path, search_parent_directories=True)
-            repo.git.set_persistent_git_options(c=list(_PACK_WINDOW_OPTIONS))
+            repo.set_config(*_PACK_WINDOW_OPTIONS)
             return repo
         except Exception as exc:
             logger.warning(
@@ -1643,7 +1644,8 @@ class GitIndexer:
         try:
             prefix = self._scope_prefix(repo)
             output = repo.git.ls_files("--", prefix) if prefix else repo.git.ls_files()
-            paths = [f for f in output.splitlines() if f.strip()]
+            # A name that is not valid UTF-8 cannot be a row's key.
+            paths = [f for f in output.splitlines() if f.strip() and clean_git_text(f) == f]
             if self._exclude.patterns:
                 paths = [p for p in paths if not self._exclude.match_file(p)]
             return paths
