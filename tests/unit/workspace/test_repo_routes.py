@@ -569,8 +569,7 @@ async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
 
 
 async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
+    from repowise.core.ingestion import GraphBuilder
     from repowise.core.pipeline.incremental.routes import held_files
     from repowise.core.workspace.extractors import base
 
@@ -591,13 +590,16 @@ async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monke
 
     # A file that failed to parse is held without its bytes.
     held = {rel: text.encode() for rel, text in files.items() if rel != "web/server.js"}
-    builder = SimpleNamespace(traversed_file_paths=set(files), _prune_nested_git=True)
+    builder = GraphBuilder(tmp_path)
+    builder.traversed_file_paths = set(files)
     monkeypatch.setattr(base, "walk_source_files", lambda *_a, **_k: 1 / 0)
     assert await read_routes(tmp_path, None, held_files(builder, held)) == walked
 
     # A build that took in submodules or nested repos holds files the route table leaves out.
-    builder._prune_nested_git = False
-    assert held_files(builder, held) is None
+    for wider in ({"include_submodules": True}, {"include_nested_repos": True}):
+        builder = GraphBuilder(tmp_path, **wider)
+        builder.traversed_file_paths = set(files)
+        assert held_files(builder, held) is None
 
 
 def test_routes_alone_are_the_providers_of_the_full_read(tmp_path: Path) -> None:
