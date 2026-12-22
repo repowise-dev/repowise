@@ -298,10 +298,24 @@ def _seeded_init(base_repo: Path, tmp_path: Path, monkeypatch, **flags) -> dict:
     monkeypatch.delenv("REPOWISE_SKIP_EDITOR_SETUP", raising=False)
     fields = {name: None for name in InitOptions.__dataclass_fields__}
     fields.update(
-        exclude=(), coverage_report=(), run_mode="standard", concurrency=10,
-        onboarding=True, editor_setup=True, save_key=True, yes=True, index_only=False,
-        follow_renames=False, skip_tests=False, skip_infra=False, no_seed=False,
-        force=False, dry_run=False, no_workspace=False, verbose=False, progress="rich",
+        exclude=(),
+        coverage_report=(),
+        run_mode="standard",
+        concurrency=10,
+        onboarding=True,
+        editor_setup=True,
+        save_key=True,
+        yes=True,
+        index_only=False,
+        follow_renames=False,
+        skip_tests=False,
+        skip_infra=False,
+        no_seed=False,
+        force=False,
+        dry_run=False,
+        no_workspace=False,
+        verbose=False,
+        progress="rich",
         no_cost_tracking=False,
     )
     fields.update(flags)
@@ -345,3 +359,64 @@ def test_seeded_init_records_no_editor_setup_before_update(
 
     assert seen["config"].get("editor_setup") is False
     assert not (tmp_path / "wt" / ".claude").exists()
+
+
+def test_seed_keeps_worktree_inputs_and_replaces_only_index_artifacts(
+    base_repo: Path, tmp_path: Path
+) -> None:
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, head = _base_moved_past_worktree(base_repo, tmp_path)
+    source = base_repo / ".repowise"
+    target = wt / ".repowise"
+    target.mkdir()
+    (source / "config.yaml").write_text("exclude_patterns: [base/]\n")
+    (source / "decisions.yaml").write_text("version: 1\ndecisions: []\n")
+    (source / "health-rules.json").write_text("{}")
+    (target / "config.yaml").write_text("exclude_patterns: [branch/]\n")
+    _git(["add", "-f", ".repowise/config.yaml"], wt)
+    _git(["commit", "-m", "branch config"], wt)
+    (target / "config.yaml").write_text("exclude_patterns: [branch/, local/]\n")
+    (target / "decisions.yaml").write_text("version: 1\ndecisions: [{id: outbox}]\n")
+    (target / "drafts").mkdir()
+    (target / "drafts" / "notes.txt").write_bytes(b"local draft\r\n")
+    (target / "wiki.db").write_bytes(b"stale")
+    (target / "wiki.db-wal").write_bytes(b"stale")
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert (target / "config.yaml").read_text() == "exclude_patterns: [branch/, local/]\n"
+    assert (target / "decisions.yaml").read_text() == "version: 1\ndecisions: [{id: outbox}]\n"
+    assert (target / "drafts" / "notes.txt").read_bytes() == b"local draft\r\n"
+    assert not (target / "health-rules.json").exists()
+    assert not (target / "wiki.db-wal").exists()
+    assert head in (target / "state.json").read_text()
+    assert (target / "wiki.db").read_bytes().startswith(b"SQLite format")
+    assert (source / "config.yaml").read_text() == "exclude_patterns: [base/]\n"
+
+
+def test_seed_restores_worktree_files_if_preservation_fails(
+    base_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    import shutil
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    target = wt / ".repowise"
+    target.mkdir()
+    (target / "decisions.yaml").write_bytes(b"local draft")
+    original = shutil.copytree
+
+    def fail_for_backup(src, dst, *args, **kwargs):
+        if Path(src).name.startswith(".repowise.bak."):
+            raise OSError("disk full")
+        return original(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copytree", fail_for_backup)
+    with pytest.raises(OSError, match="disk full"):
+        seed_index_from_base(root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False)
+    assert (target / "decisions.yaml").read_bytes() == b"local draft"
+    assert not (target / "state.json").exists()
+    assert not list(wt.glob(".repowise.bak.*"))
+    assert not list(wt.glob(".repowise-seed-*"))
