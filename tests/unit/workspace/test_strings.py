@@ -333,7 +333,6 @@ class TestJsLocalValueBindings:
             "try { go(); } catch ({ message: options }) {\n",
             "class S {\n  save<T>(options: T): void {\n",
             "for (const options of list)\n  go(options) %\n  ",
-            "xs.map((options: Opts): Promise<Row> => {\n",
         ],
     )
     def test_a_binding_that_holds_at_the_use_refuses(self, between: str) -> None:
@@ -368,7 +367,6 @@ class TestJsLocalValueBindings:
             "for (const options of list) go(options)\n",
             "for await (const options of stream) {\n  go(options);\n}\n",
             "const body = flag ?\n  build(options) : name ? { a: 1 } : null;\n",
-            "const c = <Row options={options} />;\n",
         ],
     )
     def test_a_binding_that_does_not_hold_at_the_use_does_not_refuse(self, between: str) -> None:

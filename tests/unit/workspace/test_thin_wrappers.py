@@ -107,15 +107,6 @@ def test_a_config_object_wrapper_with_an_imported_base(tmp_path: Path, op: str) 
     }
 
 
-def test_a_name_set_in_a_comment_or_a_string_is_still_the_import(tmp_path: Path) -> None:
-    files = {
-        "src/config.js": "export const API = 'https://h.example.com/api';\n",
-        "src/api.js": "import { API } from './config';\n// API = 'old'\nconst note = 'API = x';\n"
-        + "const get = p => fetch(`${API}${p}`);\nget('/polls');\n",
-    }
-    assert _calls(_write(tmp_path, files)) == {("src/api.js", 5, "GET", "/api/polls")}
-
-
 def test_a_url_constant_exported_by_a_clause_is_the_base_of_a_wrapper(tmp_path: Path) -> None:
     files = {
         "src/config.js": "const API = 'https://h.example.com/api';\nexport { API };\n",
@@ -231,19 +222,6 @@ def test_a_wrapper_base_imported_through_a_re_export_gives_its_variable(tmp_path
         {"src/config.ts": "export let E = process.env.API;\nE = 'https://x';\n"},
         {"src/config.ts": _X + "export { X as Q };\nmodule.exports = { E: X };\n"},
         {"src/config.ts": _X + "export { X as Q };\nexports.E = X;\n"},
-        *(
-            {"src/config.ts": _SETTING, "src/a.ts": _CALLER + code}
-            for code in [
-                "function f() { const { host } = a; }\n",
-                "const f = (host): { a: 1 } => host;\n",
-                "const f = (a,\n  host) => host;\n",
-                "function f(a,\n  host): void {}\n",
-                "class C { save(a,\n  host) {} }\n",
-                "[1].map(host => host);\n",
-                "Object.assign(host, {});\n",
-                "const k = { function: 1 };\nhost = 'h';\ng();\n",
-            ]
-        ),
         {"src/config.ts": _SETTING, "tsconfig.json": '{"compilerOptions": {"baseUrl": 7}}'},
         {"src/config.ts": "export { E } from './config';\n"},
     ],
@@ -253,19 +231,6 @@ def test_an_exported_setting_that_no_code_settles_keeps_its_name(
 ) -> None:
     files = {"package.json": "{}", "src/a.ts": _CALLER, **files}
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "host")}
-
-
-def test_only_the_imported_name_that_the_file_binds_again_keeps_its_name(tmp_path: Path) -> None:
-    files = {
-        "package.json": "{}",
-        "src/config.ts": _SETTING + "export const F = process.env.OTHER;\n",
-        "src/a.ts": _CALLER + "import { F } from '@/config';\naxios.get(`${F}/users`);\n"
-        "function f(F) {}\nfunction g(a = o.host) {}\nif (\n  host\n) {}\n",
-    }
-    assert _tokens(_write(tmp_path, files)) == {
-        ("src/a.ts", "/orders", "API"),
-        ("src/a.ts", "/users", "F"),
-    }
 
 
 def test_the_resolver_is_built_once_and_only_where_a_file_asks(tmp_path: Path) -> None:

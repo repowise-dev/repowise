@@ -34,7 +34,7 @@ comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from itertools import pairwise
@@ -946,9 +946,6 @@ def object_members(
     return {name[1:]: value for name, value in seen.items()}
 
 
-# A JS name that is not a member (``o.name``).
-JS_NAME_RE = re.compile(rf"(?<![\w$.]){_BARE_NAME_RE.pattern}")
-
 # How far above a use a JS local's declaration is looked for.
 _JS_LOCAL_WINDOW = 2_000
 
@@ -959,30 +956,24 @@ def _js_declaration_re(name: str) -> re.Pattern[str]:
 
 
 @cache
-def _js_rebinding_re(name: str | None) -> re.Pattern[str]:
-    """An assignment to *name* or a member of it, or a parameter of that name; with ``None``, of any
-    name, each group holding the text that names it.
+def _js_rebinding_re(name: str) -> re.Pattern[str]:
+    """An assignment to *name* or a member of it, or a parameter of that name.
 
     A parameter is found with no scope: a function above the use that names it refuses, closed or not.
     A method with a return type that holds a brace or a ``?``, or that follows other text on its
-    line, or whose brace is on a later line, is not read; nor is an arrow's return type that holds a
-    brace or a parenthesis. ``x={`` is a JSX attribute, not an assignment.
+    line, or whose brace is on a later line, is not read.
     """
-    n = re.escape(name) if name else _BARE_NAME_RE.pattern
-    has = rf"[^()]*(?<![\w$.]){n}(?![\w$])[^()]*" if name else "[^()]*"
-    has_any = rf"[^)]*(?<![\w$.]){n}(?![\w$])[^)]*" if name else "[^)]*"
+    n = re.escape(name)
     head = (  # `save<T>(a, x)` up to the closing parenthesis and the space after it
         rf"(?!(?:if|for|while|switch|catch|with|await)\b)[A-Za-z_$][\w$]*\s*"
         rf"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>\s*)?"
-        rf"\(({has})\)\s*"
+        rf"\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*"
     )
-    pattern = (
-        # `x =`, `x.uri =`, `x['uri'] =`
-        rf"(?<![\w$.])({n})(?!={{)\s*(?:\.\s*[\w$]+\s*|\[[^\]]*\]\s*)?[-+*/|&?]?=(?![=>])"
-        rf"|Object\.assign\s*\(\s*({n})(?![\w$])"
-        rf"|function(?![\w$])[^(]*\(({has_any})\)"  # `function (err, x)`
-        # `x =>`, `(a, x) =>`, `(x: T): R =>`
-        rf"|(?<![\w$.])({n})\s*=>|\(({has})\)\s*(?::[^=;{{}}()\n]*)?=>"
+    return re.compile(
+        rf"(?<![\w$.]){n}\s*(?:\.\s*[\w$]+\s*|\[[^\]]*\]\s*)?[-+*/|&?]?=(?![=>])"  # `x =`, `x.uri =`, `x['uri'] =`
+        rf"|Object\.assign\s*\(\s*{n}(?![\w$])"
+        rf"|function(?![\w$])[^(]*\([^)]*(?<![\w$.]){n}(?![\w$])[^)]*\)"  # `function (err, x)`
+        rf"|(?<![\w$.]){n}\s*=>|\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*=>"  # `x =>`, `(a, x) =>`
         # A method shorthand `save(x) {`, with type parameters; a control header (`if (x) {`) is not one.
         rf"|(?<![\w$.]){head}\{{"
         # A return type (`save<T>(x: T): void {`) is read only where a class member starts, a line that
@@ -992,7 +983,6 @@ def _js_rebinding_re(name: str | None) -> re.Pattern[str]:
         rf"|(?m:^)[ \t]*(?:(?:public|private|protected|static|async|override|readonly|abstract)\s+)*"
         rf"{head}:[ \t]*[\w$][^{{}};=()?\n]*?\{{"
     )
-    return re.compile(pattern if name else f"(?={pattern})")  # read where matches overlap
 
 
 def js_local_value(content: str, name: str, pos: int) -> str | None:
@@ -1152,13 +1142,6 @@ def _bound_after(content: str, name: str, after: int, pos: int) -> bool:
         name in b.names and after < b.start <= pos < b.end and not on_comment_line(content, b.head)
         for b in _js_bindings(content)
     )
-
-
-def js_binds(content: str, names: Iterable[str]) -> frozenset[str]:
-    """Which of *names* the JS *content* declares, assigns or takes as a parameter, anywhere."""
-    found = _js_rebinding_re(None).finditer(content)
-    bound = {n for m in found for text in m.groups() if text for n in JS_NAME_RE.findall(text)}
-    return frozenset(names) & bound.union(*(b.names for b in _js_bindings(content)))
 
 
 # A typed local declaration (`var uri = `, `string url = `, `Uri? u = `). The
@@ -1617,7 +1600,6 @@ __all__ = [
     "FALLBACK_OP_RE",
     "GO_SYNTAX",
     "JAVA_SYNTAX",
-    "JS_NAME_RE",
     "JS_SYNTAX",
     "KOTLIN_SYNTAX",
     "NAME_RE",
@@ -1635,7 +1617,6 @@ __all__ = [
     "fallback",
     "fallback_operands",
     "inline_names",
-    "js_binds",
     "js_class_fields",
     "js_first_parameter_scope",
     "js_local_value",

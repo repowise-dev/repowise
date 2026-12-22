@@ -70,7 +70,6 @@ useNested();
 <script setup lang="ts">
 const fmt = (titleCase: (s: string) => string) => titleCase("a");
 const img = RecipeCard();
-const run = (useUser) => useUser();
 </script>
 """,
     "frontend/server/api/ping.ts": "export default () => useToast();\n",
@@ -186,7 +185,6 @@ def test_no_binding_where_nuxt_would_not_import(nuxt_app) -> None:
     ) not in edges
     # A parameter shadows a util; a script call is not a component tag.
     assert ("frontend/app/pages/param.vue", "frontend/app/composables/use-utils.ts") not in edges
-    assert ("frontend/app/pages/param.vue", "frontend/app/composables/use-user.ts") not in edges
     assert ("frontend/app/pages/param.vue", f"{_C}/Domain/Recipe/RecipeCard.vue") not in edges
     # server/ belongs to Nitro, which has its own auto-imports.
     assert ("frontend/server/api/ping.ts", "frontend/app/composables/use-toast.ts") not in edges

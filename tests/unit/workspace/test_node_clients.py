@@ -171,16 +171,10 @@ class TestInstances:
             ("axios", "GET", "/shop/items", "API_ENDPOINT"),
         }
 
-    @pytest.mark.parametrize(
-        ("host", "extra"),
-        [("process.env.API", "const f = (host) => 1;\n"), ("'https://h.example.com'", "")],
-    )
-    def test_a_condition_on_a_host_that_no_code_settles_keeps_its_name(
-        self, tmp_path: Path, host: str, extra: str
-    ) -> None:
+    def test_a_condition_on_an_imported_url_keeps_its_name(self, tmp_path: Path) -> None:
         files = {
-            "config.ts": f"export const ENDPOINT = {host};\n",
-            "client.ts": self._CLIENT + extra + "client.get('/own');\n",
+            "config.ts": "export const ENDPOINT = 'https://h.example.com';\n",
+            "client.ts": self._CLIENT + "client.get('/own');\n",
             "orders.ts": "import c from './client';\nc.get('/orders');\n",
         }
         assert _calls(_write(tmp_path, files)) == {

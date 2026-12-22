@@ -58,7 +58,6 @@ from .client_calls import VERBS, is_rooted_url, join_base, method_from_argument,
 from .commonjs import imported_exports
 from .dialect import build_consumer_contract, js_first_parameter_scope
 from .thin_wrappers import (
-    _binds,
     _import_keys,
     _imported_constant,
     _imported_constants,
@@ -507,9 +506,8 @@ def client_mounts(ctx: ScanContext) -> dict[str, str]:
     for name, client in exported.items():
         if (found := client.fallback) is None:
             continue
-        key = setting_of(found.key, strings.constants)  # a setting of the file itself is its text
-        if key is None and found.key not in _binds(ctx, (found.key,)):
-            key = dict(_import_keys(ctx)).get(found.key)
+        # A setting of the file itself is its text; one it imports is the key of its constant.
+        key = setting_of(found.key, strings.constants) or dict(_import_keys(ctx)).get(found.key)
         if key:
             out |= {f"{_MOUNT_SETTING}{path}:{name}": f"{key}\n{found.tail}", _SETTING_ANY: ""}
     return out

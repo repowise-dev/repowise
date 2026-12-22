@@ -31,12 +31,11 @@ Ceilings: a path built conditionally (``slug ? `${r}/${slug}` : r``) is no
 template, so that wrapper is not read. A class method is left to the readers of
 ``this.http`` clients. An import is followed to the file the graph build resolves it to.
 ``export default X``, ``export *``, ``export let``, ``export var`` and a CommonJS export carry no
-setting. ``import type { E }`` settles ``E`` as a value import does. An imported name inside
-parentheses on one line before ``:``, ``{`` or ``=>`` (``if (API) {``) is taken as a parameter
-there, and keeps its name in the whole file. A binding of an imported name that the reader does
-not see leaves the import settled where that binding holds: a parameter after one whose type or
-default holds parentheses (``(cb: (x) => void, E)``), a rest parameter (``...E``), ``let E;``
-with no value, an inner ``function E`` or ``class E``, a destructuring assignment (``[E] = a``).
+setting. ``import type { E }`` settles ``E`` as a value import does. An imported constant is
+read with no scope: ``${API}`` in a template is the import also where a parameter ``API`` holds,
+so a wrapper whose own parameter has that name (``API => fetch(`${API}/x`)``) is not read.
+A wrapper that spreads its caller's options (``fetch(url, {...options, headers})``) or names them
+first (``const config = {...options}``) gives ``GET``, whatever method the caller passes.
 """
 
 from __future__ import annotations
@@ -46,7 +45,6 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from repowise.core.ingestion.js_parameter_lists import PARAMETER_LIST_RE
 from repowise.core.ingestion.models import Import
 from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.workspace.origins import ContractOrigin
@@ -57,11 +55,9 @@ from ..langs import JS_EXTENSION_RE
 from ..strings import (
     ENV_READ_RE,
     FALLBACK_OP_RE,
-    JS_NAME_RE,
     JS_SYNTAX,
     Arg,
     call_arguments,
-    js_binds,
     match_paren,
     select_argument,
     setting_text,
@@ -73,7 +69,7 @@ from .express import _exported_locals
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Mapping
 
     from repowise.core.workspace.contracts import Contract
 
@@ -574,18 +570,7 @@ def _imported_constant(mounts: Mapping[str, str], key: str) -> str | None:
 def _imported_constants(ctx: ScanContext) -> dict[str, str]:
     if _ANY not in ctx.mounts:
         return {}
-    found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
-    # A name the file binds again is not the import where that binding holds; its scope is not read.
-    bound = _binds(ctx, found)
-    return {name: t for name, t in found.items() if name not in bound}
-
-
-def _binds(ctx: ScanContext, names: Iterable[str]) -> frozenset[str]:
-    code = mask_source(ctx.content, ctx.suffix, strings=True)
-    # Also a name of a parameter list on one line, in a form the reader may miss.
-    lists = (m[1] for m in PARAMETER_LIST_RE.finditer(code) if "\n" not in m[0])
-    listed = {n for text in lists for n in JS_NAME_RE.findall(text)}
-    return js_binds(code, names) | listed.intersection(names)
+    return {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
 
 
 def _imported(ctx: ScanContext, strings: FileStrings) -> dict[str, Wrapper]:
