@@ -65,8 +65,9 @@ def _fill_node_attrs(node: dict[str, Any], attrs: dict[str, Any], rescoped: bool
 
 # Import edges the build adds after it has read every file's import targets:
 # a seeded one must not reach the targets a full build would not have seen.
-# Ceiling: the scope-scan sibling passes (JVM, .NET, PHP, Swift) share hints
-# with import resolution and still count; upgrade by stamping an edge's pass.
+# The same-package passes (JVM, .NET, PHP, Swift) share hints with import
+# resolution and cannot be told apart here, so a file's own import targets come
+# from its saved resolutions (``_seed_import_targets``).
 _LATE_IMPORT_HINTS = frozenset({"header_source_pair", "spec_mirror", "partial_class"})
 
 
@@ -101,6 +102,8 @@ def _parse_owns_edge(graph: Any, source: str, attrs: dict[str, Any], rescoped: s
 class _ScopedGraphHost(Protocol):
     _graph: Any
     _parsed_files: dict[str, Any]
+    _implicit_imports: dict[str, list[Any]]
+    import_resolutions: dict[str, list[tuple[str, ...]]]
     _stashed_co_changes: list[tuple[str, str, dict[str, Any]]]
     _seeded_pairings: dict[str, str] | None
 
@@ -200,14 +203,27 @@ class ScopedBuildMixin:
         import_targets: dict[str, set[str]],
         scope: frozenset[str],
     ) -> None:
-        """Fill unchanged files' import-like target sets from the seeded graph."""
+        """Fill unchanged files' import targets with what a full build reads.
+
+        That is what each import resolved to, which the last build saved, and
+        the type references that widen it. The graph's ``imports`` edges also
+        hold the ones the same-package passes draw later, so they are read only
+        for a file with no saved resolution.
+        """
         graph = self._graph
         for path in self._parsed_files:
             if path in scope:
                 continue
-            import_targets[path] = {
-                target for target, data in graph[path].items() if is_import_target_edge(data)
+            resolved = self.import_resolutions.get(path)
+            targets = {
+                target
+                for target, data in graph[path].items()
+                if is_import_target_edge(data)
+                and (resolved is None or data.get("edge_type") == "type_use")
             }
+            targets.update(target for found in resolved or () for target in found)
+            targets.update(imp.resolved_file for imp in self._implicit_imports.get(path, ()))
+            import_targets[path] = targets
 
     def _clear_global_pass_edges(self: _ScopedGraphHost) -> None:
         """Drop seeded edges the whole-graph passes of a refreshing patch re-derive.
