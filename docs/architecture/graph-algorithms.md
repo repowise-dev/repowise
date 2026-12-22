@@ -83,7 +83,7 @@ an argument; the last is captured as a reference, since passing a handler is
 not invoking it.
 
 **Resolution** turns a captured name and receiver (`save` on `repo` in
-`repo.save(draft)`) into one declaration in one file. This is where the 40
+`repo.save(draft)`) into one declaration in one file. This is where the 41
 resolution origins live.
 
 A missed capture is silent, since nothing internal knows the call existed, so
