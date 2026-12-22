@@ -330,6 +330,24 @@ async def test_an_update_scans_its_own_commits_first_and_few_older_ones(
         await engine.dispose()
 
 
+async def test_an_update_without_git_input_scans_a_few_older_commits(
+    repo, monkeypatch, spawned
+) -> None:
+    """The capture step does not run then, which is no reason to scan the window."""
+    _capture_commits(monkeypatch)
+    monkeypatch.setattr(scan_mod, "scan_commits", _scanner(str(repo), 0))
+    await _persist(repo)
+    monkeypatch.setenv(drain_mod.BACKGROUND_ENV, "1")
+
+    monkeypatch.setattr(scan_mod, "scan_commits", _scanner(str(repo)))
+    await persist_incremental_index(
+        repo, object(), {}, None, None, [], log=lambda _msg: None, degraded=[]
+    )
+
+    assert await _stored_shas(repo) == set(_SHAS[-2:])
+    assert len(spawned) == 1
+
+
 async def test_a_backlog_drains_when_no_background_process_survives(
     repo, monkeypatch, spawned
 ) -> None:

@@ -70,7 +70,7 @@ class IncrementalPersist(PersistRun):
     swept_page_ids: list[str] = field(default_factory=list)
     deselected_page_ids: list[str] = field(default_factory=list)
     #: The commits this run added; ``None`` when it replaced the whole history.
-    captured_shas: list[str] | None = None
+    captured_shas: list[str] | None = field(default_factory=list)
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
@@ -272,10 +272,12 @@ def _deleted_paths(ctx: IncrementalPersist) -> set[str]:
 
 async def capture_commits(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.commits"):
-        if ctx.full_git_summary is None:
-            ctx.captured_shas = await persist_incremental_commits(
-                ctx.session, ctx.repo_id, ctx.repo_path, timings=ctx.timings
-            )
+        if ctx.full_git_summary is not None:
+            ctx.captured_shas = None
+            return
+        ctx.captured_shas = await persist_incremental_commits(
+            ctx.session, ctx.repo_id, ctx.repo_path, timings=ctx.timings
+        )
 
 
 async def persist_dead_code(ctx: IncrementalPersist) -> None:
