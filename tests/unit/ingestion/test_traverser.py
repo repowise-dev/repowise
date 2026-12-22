@@ -2513,3 +2513,16 @@ def test_a_name_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:
 
     assert [f.path for f in traverser.traverse()] == ["app.py"]
     assert traverser.stats.skipped_undecodable_name == 2
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+def test_a_package_in_a_directory_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:
+    root = os.fsencode(tmp_path)
+    for folder in (b"web", b"d\xe9r"):
+        os.makedirs(os.path.join(root, folder))
+        with open(os.path.join(root, folder, b"package.json"), "w") as f:
+            f.write('{"name": "x"}')
+
+    structure = FileTraverser(tmp_path).get_repo_structure()
+
+    assert [p.path for p in structure.packages] == ["web"]

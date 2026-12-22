@@ -1333,8 +1333,9 @@ class FileTraverser:
         """True if *rel_dir* (or any ancestor) would be pruned by ``_walk``.
 
         Reuses :meth:`_should_skip_dir` level by level, including each level's
-        nested ignore spec, so monorepo package detection has exactly the same
-        boundary semantics as file traversal.
+        nested ignore spec, and drops a name that is not valid UTF-8, so
+        monorepo package detection has exactly the same boundary semantics as
+        file traversal.
         """
         if not rel_dir.parts:
             return False
@@ -1342,8 +1343,12 @@ class FileTraverser:
         skipped = self._dir_skipped.get(key)
         if skipped is None:
             parent = rel_dir.parent
-            skipped = self.dir_chain_skipped(parent) or self._should_skip_dir(
-                rel_dir.name, rel_dir, self._get_dir_ignore(self.repo_root / parent)
+            skipped = (
+                self.dir_chain_skipped(parent)
+                or clean_git_text(rel_dir.name) != rel_dir.name
+                or self._should_skip_dir(
+                    rel_dir.name, rel_dir, self._get_dir_ignore(self.repo_root / parent)
+                )
             )
             self._dir_skipped[key] = skipped
         return skipped
