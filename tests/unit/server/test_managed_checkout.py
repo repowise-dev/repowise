@@ -102,6 +102,11 @@ async def _run_job(session_factory, app_state, repo_id: str, mode: str):
         return await get_generation_job(session, job_id)
 
 
+async def _indexed_commit(session_factory, repo_id: str) -> str | None:
+    async with session_factory() as session:
+        return await session.scalar(select(Repository.head_commit).where(Repository.id == repo_id))
+
+
 async def _indexed_files(session_factory, repo_id: str) -> set[str]:
     async with session_factory() as session:
         rows = await session.execute(
@@ -170,7 +175,8 @@ async def test_poller_finds_a_push_to_a_managed_checkout_and_syncs_it(
     assert job.status == "completed", job.error_message
 
     poll = next(
-        j for j in setup_scheduler(session_factory, app_state=app.state).get_jobs()
+        j
+        for j in setup_scheduler(session_factory, app_state=app.state).get_jobs()
         if j.id == "polling_fallback"
     )
     # Nothing pushed: the remote head is the indexed commit, so no job.
@@ -199,7 +205,8 @@ async def test_a_working_tree_is_never_fetched_or_moved(
 
     pushed = _commit(remote.seed, "b.py", "def b():\n    return 2\n")
     poll = next(
-        j for j in setup_scheduler(session_factory, app_state=app.state).get_jobs()
+        j
+        for j in setup_scheduler(session_factory, app_state=app.state).get_jobs()
         if j.id == "polling_fallback"
     )
     await poll.func()
@@ -344,3 +351,108 @@ def test_ssh_runs_in_batch_mode_unless_the_checkout_chose_a_command(remote, monk
 
     _git(checkout, "config", "core.sshCommand", "ssh -i /srv/keys/deploy")
     assert "GIT_SSH_COMMAND" not in _remote_call_env(checkout)
+
+
+@pytest.mark.parametrize("mode", ["initial_index", "index_only"])
+async def test_poll_indexes_the_commit_that_landed_during_publication(
+    app, session_factory, remote, no_provider, mode
+) -> None:
+    from repowise.server.job_executor import publish_index_persistence
+
+    checkout = _checkout(remote, managed=False)
+    repo_id = await _register(session_factory, checkout)
+
+    async def publish_then_commit(repo_id, path):
+        await publish_index_persistence(repo_id, path)
+        _commit(path, "payment.py", "def refund(): return 5\n")
+
+    with patch(
+        "repowise.server.job_executor.publish_index_persistence", side_effect=publish_then_commit
+    ):
+        job = await _run_job(session_factory, app.state, repo_id, mode)
+
+    assert job.status == "completed", job.error_message
+    late = _git(checkout, "rev-parse", "HEAD")
+    assert late != remote.first
+    assert _state_commit(checkout) == remote.first
+    assert await _indexed_commit(session_factory, repo_id) == remote.first
+    assert "payment.py" not in await _indexed_files(session_factory, repo_id)
+
+    poll = setup_scheduler(session_factory, app_state=app.state).get_job("polling_fallback")
+    await poll.func()
+    await _drain(app.state)
+    assert _state_commit(checkout) == late
+    assert await _indexed_commit(session_factory, repo_id) == late
+    assert "payment.py" in await _indexed_files(session_factory, repo_id)
+
+
+@pytest.mark.parametrize("mode", ["initial_index", "sync"])
+async def test_checkout_change_during_index_keeps_the_previous_graph(
+    app, session_factory, remote, no_provider, mode
+) -> None:
+    from repowise.core.pipeline._run.analysis import run_analysis_phase
+    from repowise.core.update_lock import read_update_lock
+
+    checkout = _checkout(remote, managed=False)
+    repo_id = await _register(session_factory, checkout)
+    first = await _run_job(session_factory, app.state, repo_id, "index_only")
+    assert first.status == "completed", first.error_message
+    _commit(checkout, "b.py", "def b(): return 2\n")
+
+    async def read_then_commit(run):
+        await run_analysis_phase(run)
+        _commit(checkout, "c.py", "def c(): return 3\n")
+
+    with patch(
+        "repowise.core.pipeline._run.analysis.run_analysis_phase", side_effect=read_then_commit
+    ):
+        job = await _run_job(session_factory, app.state, repo_id, mode)
+
+    assert job.status == "failed"
+    assert "HEAD changed" in job.error_message
+    assert _state_commit(checkout) == remote.first
+    assert await _indexed_files(session_factory, repo_id) == {"a.py"}
+    assert read_update_lock(checkout) is None
+
+
+async def test_poll_retries_a_rejected_first_index_before_generating_vectors(
+    app, session_factory, remote, no_provider
+) -> None:
+    checkout = _checkout(remote, managed=False)
+    repo_id = await _register(session_factory, checkout)
+
+    async def advance_checkout(run):
+        _commit(checkout, "b.py", "def b(): return 2\n")
+
+    with (
+        patch("repowise.server.job_executor._resolve_llm_client", return_value=(object(), None)),
+        patch(
+            "repowise.core.pipeline._run.analysis.run_analysis_phase", side_effect=advance_checkout
+        ),
+        patch("repowise.core.pipeline._run.generation.run_generation_phase") as generate,
+    ):
+        rejected = await _run_job(session_factory, app.state, repo_id, "initial_index")
+
+    assert rejected.status == "failed", rejected.error_message
+    assert "HEAD changed" in rejected.error_message
+    assert _state_commit(checkout) is None
+    poll = setup_scheduler(session_factory, app_state=app.state).get_job("polling_fallback")
+    await poll.func()
+    await _drain(app.state)
+
+    async with session_factory() as session:
+        retry = (
+            await session.scalars(
+                select(GenerationJob).where(
+                    GenerationJob.repository_id == repo_id, GenerationJob.id != rejected.id
+                )
+            )
+        ).one()
+        assert retry.status == "completed", retry.error_message
+        config = json.loads(retry.config_json)
+        assert config["mode"] == "initial_index"
+        assert config["docs_mode"] == "deterministic"
+
+    generate.assert_not_awaited()
+    assert _state_commit(checkout) == _git(checkout, "rev-parse", "HEAD")
+    assert "b.py" in await _indexed_files(session_factory, repo_id)

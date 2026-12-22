@@ -374,7 +374,9 @@ def test_job_fts_skips_the_primary_index_for_a_member_without_its_own():
 
     primary = MagicMock(name="primary_fts")
     spec = SimpleNamespace(repo_id="member")
-    member_state = SimpleNamespace(fts=primary, workspace_fts={}, workspace_sessions={"member": object()})
+    member_state = SimpleNamespace(
+        fts=primary, workspace_fts={}, workspace_sessions={"member": object()}
+    )
     single_state = SimpleNamespace(fts=primary)
 
     assert _resolve_job_fts(member_state, spec) is None
@@ -404,9 +406,6 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
         git_meta_map={},
     )
 
-    # Stub git HEAD lookup to a sha != base so regen proceeds.
-    head_proc = SimpleNamespace(returncode=0, stdout="head-sha\n")
-
     # Detector reports one changed/affected file so generation runs.
     detector = MagicMock()
     detector.get_changed_files.return_value = [object()]
@@ -417,7 +416,6 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
     generator.generate_all = AsyncMock(return_value=[])
 
     with (
-        patch("subprocess.run", return_value=head_proc),
         patch(
             "repowise.core.ingestion.ChangeDetector",
             return_value=detector,
@@ -438,8 +436,10 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
             llm_client=object(),
             job_config={},
             progress=None,
+            indexed_commit="indexed-sha",
         )
 
+    detector.get_changed_files.assert_called_once_with("base-sha", "indexed-sha")
     generator.generate_all.assert_awaited_once()
     assert generator.generate_all.await_args.kwargs["repo_path"] == Path(repo_path)
 
@@ -464,6 +464,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
             llm_client=object(),
             job_config={"before": "base-sha"},
             progress=None,
+            indexed_commit="indexed-sha",
             session_factory=session_factory,
             repo_id="repo-id",
         )
@@ -475,6 +476,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
         result,
         {"before": "base-sha"},
         stale_pages,
+        "indexed-sha",
     )
 
 
@@ -503,8 +505,6 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
         git_meta_map={},
     )
 
-    head_proc = SimpleNamespace(returncode=0, stdout="head-sha\n")
-
     detector = MagicMock()
     detector.get_changed_files.return_value = [object()]
     detector.get_affected_pages.return_value = SimpleNamespace(regenerate=["foo.py"])
@@ -515,7 +515,6 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
 
     # GenerationConfig is left unpatched so we inspect the real one.
     with (
-        patch("subprocess.run", return_value=head_proc),
         patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
         patch(
             "repowise.core.ingestion.change_detector.compute_adaptive_budget",
@@ -532,6 +531,7 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
             llm_client=object(),
             job_config={},
             progress=None,
+            indexed_commit="indexed-sha",
         )
 
     # PageGenerator(llm_client, assembler, generation_config, ...)
@@ -575,7 +575,6 @@ async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
     page_generator_cls = MagicMock(return_value=generator)
 
     with (
-        patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="head-sha\n")),
         patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
         patch(
             "repowise.core.ingestion.change_detector.compute_adaptive_budget",
@@ -587,7 +586,12 @@ async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
         patch("repowise.core.repo_config.load_repo_config", return_value={}),
     ):
         await _incremental_page_regen(
-            Path(repo_path), result, llm_client=object(), job_config={}, progress=None
+            Path(repo_path),
+            result,
+            llm_client=object(),
+            job_config={},
+            progress=None,
+            indexed_commit="indexed-sha",
         )
 
     cycle_id = compute_page_id("scc_page", scc_page_slug(sorted(cycle)))
@@ -1001,6 +1005,43 @@ async def _job_row(session_factory, job_id: str):
         return await get_generation_job(session, job_id)
 
 
+@pytest.mark.parametrize(
+    ("reads", "error"),
+    [
+        (["a", None, "a"], None),
+        (["a", None, "b"], "HEAD changed"),
+        (["a", None, None], "Could not verify Git HEAD"),
+        ([None, "b"], "Could not verify Git HEAD"),
+        ([None, None], None),
+    ],
+)
+async def test_index_checks_head_before_persisting(session_factory, tmp_path, reads, error):
+    _write_state(tmp_path, {"last_sync_commit": "old"})
+    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": "index_only"})
+    app = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
+
+    with (
+        patch("repowise.server.job_executor._read_head_sha", side_effect=["a", *reads]),
+        patch("repowise.server.job_executor.run_pipeline", return_value=_fake_result()) as pipeline,
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()) as persist,
+        _no_provider(),
+    ):
+        await execute_job(job_id, app)
+
+    pipeline.assert_awaited_once()
+    job = await _job_row(session_factory, job_id)
+    state = json.loads((tmp_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
+    if error:
+        assert job.status == "failed"
+        assert error in job.error_message
+        persist.assert_not_awaited()
+        assert state["last_sync_commit"] == "old"
+    else:
+        assert job.status == "completed", job.error_message
+        persist.assert_awaited_once()
+        assert state["last_sync_commit"] == (reads[0] or "old")
+
+
 @pytest.mark.asyncio
 async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_factory, tmp_path):
     import json
@@ -1021,7 +1062,7 @@ async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_fa
     with (
         patch("repowise.server.job_executor.run_pipeline", side_effect=pipeline),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)
@@ -1052,7 +1093,9 @@ async def test_job_does_not_run_while_a_cli_update_holds_the_lock(session_factor
         with (
             patch("repowise.server.job_executor.run_pipeline", run_pipeline_mock),
             patch("repowise.server.job_executor._run_generate_job", run_generate_mock),
-            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
+            patch(
+                "repowise.server.provider_config.get_chat_provider_instance", return_value=object()
+            ),
         ):
             await execute_job(job_id, app_state)
         # The CLI's lock is left in place for its owner.
@@ -1069,13 +1112,16 @@ async def test_job_does_not_run_while_a_cli_update_holds_the_lock(session_factor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["sync", "generate", "single_page"])
-async def test_job_recovers_pending_decision_vectors_before_writing(session_factory, tmp_path, mode):
+async def test_job_recovers_pending_decision_vectors_before_writing(
+    session_factory, tmp_path, mode
+):
     import json
     from uuid import uuid4
 
     from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
     from repowise.core.update_lock import read_update_lock
+
     job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": mode})
     job = await _job_row(session_factory, job_id)
     embedder = MockEmbedder()
@@ -1100,8 +1146,11 @@ async def test_job_recovers_pending_decision_vectors_before_writing(session_fact
 
     async def writer(*args, **kwargs):
         writes.append(
-            (read_update_lock(tmp_path) is not None, journal.exists(),
-             await store.snapshot_vectors({key}))
+            (
+                read_update_lock(tmp_path) is not None,
+                journal.exists(),
+                await store.snapshot_vectors({key}),
+            )
         )
         return _fake_result()
 
@@ -1110,7 +1159,9 @@ async def test_job_recovers_pending_decision_vectors_before_writing(session_fact
             patch("repowise.server.job_executor.run_pipeline", side_effect=writer),
             patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
             patch("repowise.server.job_executor._run_generate_job", side_effect=writer),
-            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
+            patch(
+                "repowise.server.provider_config.get_chat_provider_instance", return_value=object()
+            ),
         ):
             await execute_job(job_id, app_state, session_factory_override=session_factory)
         assert writes == [(True, False, before)]
@@ -1207,7 +1258,7 @@ async def test_sync_job_without_a_health_report_keeps_the_stored_stamp(session_f
     with (
         patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=_fake_result())),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)

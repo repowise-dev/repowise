@@ -703,22 +703,39 @@ async def _recover_job_decision_vectors(run: _JobRun) -> None:
             await recover_decision_vector_undo(session, run.spec.repo_id, store)
 
 
+def _verify_index_checkout(repo_path: Path, indexed_commit: str | None) -> None:
+    _refuse_older_analyzer(repo_path)
+    current = _read_head_sha(repo_path)
+    if current is None and indexed_commit is not None:
+        current = _read_head_sha(repo_path)
+    if current == indexed_commit:
+        return
+    if current is None or indexed_commit is None:
+        raise RuntimeError(
+            "Could not verify Git HEAD for this index. Check Git and retry the sync."
+        )
+    raise RuntimeError(
+        "Git HEAD changed while the server was indexing. Retry the sync on a stable checkout."
+    )
+
+
 async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     """Index the repository, persist everything, and record the outcome."""
     spec = run.spec
     docs = _DocsPlan.for_job(spec, run.llm_client)
-    result = await _run_index_pipeline(run, docs)
-    incremental_pages = await _sync_incremental_pages(run, result)
-    # Check again at the persistence boundary after the pipeline's read phase.
-    await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
-    swept_page_ids = await _persist_index_result(run, result, incremental_pages)
+    repo_path = Path(spec.repo_path)
+    indexed_commit = await asyncio.to_thread(_read_head_sha, repo_path)
+    result = await _run_index_pipeline(run, docs, indexed_commit)
+    incremental_pages = await _sync_incremental_pages(run, result, indexed_commit)
+    await asyncio.to_thread(_refuse_older_analyzer, repo_path)
+    swept_page_ids = await _persist_index_result(run, result, incremental_pages, indexed_commit)
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
     await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
     await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
-    await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
+    await publish_index_persistence(spec.repo_id, repo_path)
 
     # Stop progress updates first, so none overwrites "completed".
     await run.progress.drain_and_stop()
@@ -728,6 +745,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     await _write_index_state(
         run,
         docs,
+        indexed_commit=indexed_commit,
         total_pages=len(all_pages),
         health_rescored=getattr(result, "health_report", None) is not None,
     )
@@ -747,7 +765,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     )
 
 
-async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
+async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan, indexed_commit: str | None) -> Any:
     spec = run.spec
     if spec.is_initial_index:
         # First index of an API-registered repo: make sure the repo-local
@@ -761,8 +779,12 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
                 "run a full resync to write the wiki with a model.",
             )
 
-    return await run_pipeline(
+    async def verify_checkout() -> None:
+        await asyncio.to_thread(_verify_index_checkout, Path(spec.repo_path), indexed_commit)
+
+    result = await run_pipeline(
         Path(spec.repo_path),
+        before_generation=verify_checkout if docs.generate else None,
         generate_docs=docs.generate,
         llm_client=run.llm_client,
         vector_store=run.vector_store,
@@ -771,9 +793,12 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
         wiki_style=spec.wiki_style,
         mode=docs.pipeline_mode,
     )
+    if not docs.generate:
+        await verify_checkout()
+    return result
 
 
-async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
+async def _sync_incremental_pages(run: _JobRun, result: Any, indexed_commit: str | None) -> list:
     """Incremental page regeneration for sync mode.
 
     Sync indexes without docs, then regenerates only the pages affected by
@@ -795,6 +820,7 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
         spec.config,
         run.progress,
         repo_wiki_style=spec.wiki_style,
+        indexed_commit=indexed_commit,
         vector_store=run.vector_store,
         prior_pages=prior_pages,
         session_factory=run.session_factory,
@@ -802,11 +828,17 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
     )
 
 
-async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: list) -> Any:
+async def _persist_index_result(
+    run: _JobRun, result: Any, incremental_pages: list, indexed_commit: str | None
+) -> Any:
     """Write the pipeline result and any regenerated pages; return the swept page ids."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
         swept_page_ids = await persist_pipeline_result(result, session, repo_id)
+        if indexed_commit:
+            repo = await get_repository(session, repo_id)
+            if repo is not None:
+                repo.head_commit = indexed_commit
 
         if incremental_pages:
             from repowise.core.persistence import upsert_pages_from_generated
@@ -907,7 +939,12 @@ async def _record_index_completion(
 
 
 async def _write_index_state(
-    run: _JobRun, docs: _DocsPlan, *, total_pages: int, health_rescored: bool = False
+    run: _JobRun,
+    docs: _DocsPlan,
+    *,
+    indexed_commit: str | None,
+    total_pages: int,
+    health_rescored: bool = False,
 ) -> None:
     """Update state.json so CLI incremental updates know the new baseline.
 
@@ -921,6 +958,7 @@ async def _write_index_state(
             await asyncio.to_thread(
                 _persist_initial_index_state,
                 Path(spec.repo_path),
+                indexed_commit=indexed_commit,
                 llm_client=run.llm_client,
                 docs_mode=docs.docs_mode,
                 docs_skip_reason=run.docs_skip_reason,
@@ -931,7 +969,10 @@ async def _write_index_state(
             )
         else:
             await asyncio.to_thread(
-                _stamp_last_sync_commit, Path(spec.repo_path), health_rescored=health_rescored
+                _stamp_last_sync_commit,
+                Path(spec.repo_path),
+                indexed_commit=indexed_commit,
+                health_rescored=health_rescored,
             )
     except Exception:
         logger.debug("state_json_update_failed", job_id=spec.job_id, exc_info=True)

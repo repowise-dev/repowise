@@ -48,17 +48,17 @@ def _save_state(repo_path: Path, state: dict) -> None:
     state_path = repo_path / ".repowise" / "state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    # The job's persist never moves the row's head_commit; keep it on the sync commit.
     restamp_changed_sync_commit(repo_path, previous, state.get("last_sync_commit"))
 
 
-def _stamp_last_sync_commit(repo_path: Path, *, health_rescored: bool = False) -> None:
+def _stamp_last_sync_commit(
+    repo_path: Path, *, indexed_commit: str | None, health_rescored: bool = False
+) -> None:
     """Record the synced HEAD so CLI incremental updates know the baseline."""
-    head = _read_head_sha(repo_path)
-    if not head:
+    if not indexed_commit:
         return
     state = _load_state(repo_path)
-    state["last_sync_commit"] = head
+    state["last_sync_commit"] = indexed_commit
     if health_rescored:
         _stamp_health_analyzer(state)
     _save_state(repo_path, state)
@@ -97,6 +97,7 @@ def newer_health_analyzer(repo_path: Path) -> int | None:
 def _persist_initial_index_state(
     repo_path: Path,
     *,
+    indexed_commit: str | None,
     llm_client: Any,
     docs_mode: DocsMode,
     docs_skip_reason: str | None,
@@ -128,9 +129,8 @@ def _persist_initial_index_state(
 
     # ---- state.json ----
     state = _load_state(repo_path)
-    head = _read_head_sha(repo_path)
-    if head:
-        state["last_sync_commit"] = head
+    if indexed_commit:
+        state["last_sync_commit"] = indexed_commit
     state.update(docs_mode_state_fields(docs_mode))
     if docs_skip_reason and docs_mode == "none":
         state["docs_skip_reason"] = docs_skip_reason

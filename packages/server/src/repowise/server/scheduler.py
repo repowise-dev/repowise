@@ -9,6 +9,7 @@ Two recurring jobs:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from pathlib import Path
@@ -22,6 +23,8 @@ from repowise.core.update_lock import read_update_lock
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from repowise.core.persistence.models import GenerationJob
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +60,6 @@ def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
     This helper is intentionally synchronous so the scheduler can offload the
     complete filesystem + Git inspection as one unit with ``asyncio.to_thread``.
     """
-    import json
     import subprocess
 
     from repowise.server.managed_checkout import (
@@ -112,6 +114,39 @@ async def _repo_sessions(app_state: Any, primary):
     for factory in repo_session_factories(app_state, primary):
         async with get_session(factory) as session:
             yield factory, session
+
+
+def _poll_job_query(repo_id: str, stored_commit: str | None):
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GenerationJob
+
+    active = GenerationJob.status.in_(["pending", "running"])
+    query = select(GenerationJob).where(GenerationJob.repository_id == repo_id)
+    if stored_commit:
+        return query.where(active).limit(1)
+    return query.order_by(active.desc(), GenerationJob.created_at.desc()).limit(1)
+
+
+def _poll_config(
+    last: GenerationJob | None, stored_commit: str | None, current_head: str
+) -> dict[str, Any]:
+    config: dict[str, Any] = {
+        "mode": "sync",
+        "trigger": "polling_fallback",
+        "before": stored_commit or "",
+        "after": current_head,
+    }
+    if stored_commit or last is None or last.status != "failed":
+        return config
+    try:
+        previous = json.loads(last.config_json)
+    except json.JSONDecodeError:
+        logger.warning("Invalid configuration for failed job %s", last.id)
+        return config
+    if isinstance(previous, dict) and previous.get("mode") == "initial_index":
+        config.update(mode="initial_index", generate_docs=previous.get("generate_docs", True))
+    return config
 
 
 def setup_scheduler(
@@ -175,7 +210,7 @@ def setup_scheduler(
         from sqlalchemy import select
 
         from repowise.core.persistence import crud
-        from repowise.core.persistence.models import GenerationJob, Repository
+        from repowise.core.persistence.models import Repository
 
         # A repo registered through the API also has a mirror row in the
         # primary database, read last: poll each checkout once, on its own db.
@@ -204,14 +239,8 @@ def setup_scheduler(
                     if await asyncio.to_thread(read_update_lock, Path(repo.local_path)):
                         continue
 
-                    # Check no active job already
-                    active = await session.execute(
-                        select(GenerationJob.id)
-                        .where(GenerationJob.repository_id == repo.id)
-                        .where(GenerationJob.status.in_(["pending", "running"]))
-                        .limit(1)
-                    )
-                    if active.scalar_one_or_none() is not None:
+                    last = await session.scalar(_poll_job_query(repo.id, stored_commit))
+                    if last is not None and last.status in ("pending", "running"):
                         continue
 
                     # Enqueue a sync job
@@ -219,12 +248,7 @@ def setup_scheduler(
                         session,
                         repository_id=repo.id,
                         status="pending",
-                        config={
-                            "mode": "sync",
-                            "trigger": "polling_fallback",
-                            "before": stored_commit or "",
-                            "after": current_head,
-                        },
+                        config=_poll_config(last, stored_commit, current_head),
                     )
                     await session.commit()
 

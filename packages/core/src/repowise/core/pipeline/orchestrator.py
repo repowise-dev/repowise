@@ -15,7 +15,7 @@ Callers:
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -223,6 +223,7 @@ async def run_pipeline(
     generation_config: Any | None = None,
     wiki_style: str | None = None,
     existing_kg_fingerprint: str | None = None,
+    before_generation: Callable[[], Awaitable[None]] | None = None,
     on_page_ready: Any | None = None,
     resume_controller: ResumeController | None = None,
     coverage_report_paths: list[Path] | None = None,
@@ -266,6 +267,9 @@ async def run_pipeline(
         Optional ``GenerationConfig`` used for page generation. When omitted,
         generation uses repo-local config such as ``reasoning`` from
         ``.repowise/config.yaml`` and ``REPOWISE_REASONING``.
+
+    before_generation:
+        Optional check after analysis, before wiki generation can write vectors.
 
     derive_environment_facts:
         Derive the structural facts that describe the *machine* this index runs
@@ -338,6 +342,8 @@ async def run_pipeline(
     try:
         await run_index_phase(run)
         await run_analysis_phase(run)
+        if before_generation is not None:
+            await before_generation()
         await run_generation_phase(run)
         await trace_execution_flows(run)
     finally:
@@ -393,4 +399,3 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         preserved_page_ids=run.preserved_page_ids,
         issue_links=run.issue_links,
     )
-

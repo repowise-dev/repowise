@@ -312,6 +312,7 @@ def _persist_first_index(repo_dir: Path, provider: str, model: str) -> tuple[dic
 
     _persist_initial_index_state(
         repo_dir,
+        indexed_commit=None,
         llm_client=SimpleNamespace(provider_name=provider, model_name=model),
         docs_mode="llm",
         docs_skip_reason=None,
