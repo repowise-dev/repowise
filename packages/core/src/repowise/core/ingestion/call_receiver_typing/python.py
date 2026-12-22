@@ -115,6 +115,34 @@ def _name_returned(expr: str) -> str | None:
     return None if name is None else name.group(1)
 
 
+def _import_sources(parsed: ParsedFile) -> dict[str, set[str]]:
+    """``{name a file's imports bind: what each import binds it to, as written}``."""
+    out: dict[str, set[str]] = {}
+    for imp in parsed.imports:
+        out.setdefault(imp.module_path, set()).add(imp.module_path)
+        for binding in imp.bindings:
+            source = f"{imp.module_path}:{binding.exported_name}"
+            out.setdefault(binding.local_name, set()).add(source)
+    return out
+
+
+def _telling_return(
+    symbol: Symbol, own: list[int], lines: list[str], imported: dict[str, set[str]]
+) -> str | None:
+    """What the body lines *own* of *symbol* return when it types a call, else None."""
+    if not _ends_in_return(lines, own, symbol.start_line):
+        return None
+    body = [lines[n - 1] for n in own if n <= len(lines)]
+    if _returns_only_cls_calls(body):
+        if any(_CLS_REBOUND.search(line) for line in lines[symbol.start_line : symbol.end_line]):
+            return None
+        return " ".join(["cls", *(decorator_base(d) for d in symbol.decorators)])
+    names = {_name_returned(ret.group(1)) for line in body if (ret := _RETURN.match(line))}
+    if not names or not names <= imported.keys() or any(_YIELD.search(line) for line in body):
+        return None
+    return " ".join(sorted({source for name in names for source in imported[name]}))
+
+
 def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
     """``{function name: what its body returns}`` where another file's call is typed by it.
 
@@ -126,12 +154,7 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
     if parsed.file_info.language != "python":
         return {}
     lines = text.splitlines()
-    imported: dict[str, set[str]] = {}
-    for imp in parsed.imports:
-        imported.setdefault(imp.module_path, set()).add(imp.module_path)
-        for binding in imp.bindings:
-            source = f"{imp.module_path}:{binding.exported_name}"
-            imported.setdefault(binding.local_name, set()).add(source)
+    imported = _import_sources(parsed)
     # Few functions return either, so only those have their body cut out.
     telling = [
         n
@@ -142,30 +165,13 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for symbol in parsed.symbols:
         at = bisect_left(telling, symbol.start_line)
-        if (
-            symbol.kind not in _FUNCTION_KINDS
-            or at == len(telling)
-            or telling[at] > symbol.end_line
+        if symbol.kind not in _FUNCTION_KINDS or not any(
+            n <= symbol.end_line for n in telling[at : at + 1]
         ):
             continue
-        own = _own_body(symbol, parsed.symbols)
-        body = [lines[n - 1] for n in own if n <= len(lines)]
-        if not _ends_in_return(lines, own, symbol.start_line):
-            continue
-        if _returns_only_cls_calls(body):
-            if any(_CLS_REBOUND.search(line) for line in lines[symbol.start_line : symbol.end_line]):
-                continue
-            found = " ".join(["cls", *(decorator_base(d) for d in symbol.decorators)])
-        else:
-            names = {_name_returned(ret.group(1)) for line in body if (ret := _RETURN.match(line))}
-            if (
-                not names
-                or any(_YIELD.search(line) for line in body)
-                or not names <= imported.keys()
-            ):
-                continue
-            found = " ".join(sorted({source for name in names for source in imported[name]}))
-        out[symbol.name] = f"{out[symbol.name]}|{found}" if symbol.name in out else found
+        found = _telling_return(symbol, _own_body(symbol, parsed.symbols), lines, imported)
+        if found is not None:
+            out[symbol.name] = f"{out[symbol.name]}|{found}" if symbol.name in out else found
     return out
 
 
