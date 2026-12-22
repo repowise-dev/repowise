@@ -9,7 +9,7 @@ import type { PerformanceViewAdapter } from "../adapter";
 import { useMeasuredOverview } from "../runtime";
 import { isMeasuredHotspot } from "../presentation";
 import { EvidenceWordTag } from "../tags";
-import { intervalText, plural, shareText, workloadClassLabel } from "../measured-format";
+import { intervalText, plural, rankedCost, shareText, workloadClassLabel } from "../measured-format";
 import { Section } from "./layout";
 
 /**
@@ -27,16 +27,16 @@ const FRESHNESS: Record<NonNullable<MeasuredFunction["freshness"]>, string> = {
   superseded: "not in the newest run",
 };
 
-function basisLine(fn: MeasuredFunction): string {
+function basisLine(fn: MeasuredFunction, cost: ReturnType<typeof rankedCost>): string {
   const parts: string[] = [];
-  if (fn.samples != null) {
+  if (cost.samples != null) {
     parts.push(
       fn.run_samples != null
-        ? `${formatNumber(fn.samples)} of ${formatNumber(fn.run_samples)} samples`
-        : plural(fn.samples, "sample"),
+        ? `${formatNumber(cost.samples)} of ${formatNumber(fn.run_samples)} samples`
+        : plural(cost.samples, "sample"),
     );
   }
-  parts.push("self with libraries");
+  parts.push(cost.label);
   const commit = fn.evidence_commit_sha?.slice(0, 7);
   if (commit) parts.push(commit);
   if (fn.freshness) parts.push(FRESHNESS[fn.freshness]);
@@ -46,13 +46,14 @@ function basisLine(fn: MeasuredFunction): string {
 }
 
 function RunLine({ fn }: { fn: MeasuredFunction }) {
-  const interval = intervalText(fn.share_low, fn.share_high);
+  const measurement = rankedCost(fn);
+  const interval = intervalText(measurement.share_low, measurement.share_high);
   const cost =
-    fn.ordering_only || fn.self_share == null
+    fn.ordering_only || measurement.share == null
       ? fn.rank != null
         ? `rank ${formatNumber(fn.rank)}`
         : "measured"
-      : shareText(fn.self_share);
+      : `${measurement.prefix}${shareText(measurement.share)}`;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-y border-[var(--color-border-default)] py-2.5 text-xs">
       <span className="font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
@@ -66,7 +67,7 @@ function RunLine({ fn }: { fn: MeasuredFunction }) {
         ) : null}
       </span>
       <span className="col-span-2 font-mono text-[11px] text-[var(--color-text-tertiary)]">
-        {basisLine(fn)}
+        {basisLine(fn, measurement)}
         {fn.freshness === "stale" ? (
           <span className="ml-1.5">
             <EvidenceWordTag>changed since</EvidenceWordTag>
@@ -111,12 +112,14 @@ export function MeasuredRunsSection({
     ) : null;
   }
   const others = (fn.run_count ?? 1) - 1;
-  const ranked = fn.rank != null && !fn.ordering_only;
+  const rankBasis = fn.own_wait_share != null
+    ? "The rank is by time spent waiting."
+    : "The rank is by self time, with the libraries it calls.";
   const notes = [
     fn.total_share != null && fn.workload_name
       ? `Inclusive share in ${fn.workload_name}: ${shareText(fn.total_share)}, for context.`
       : null,
-    ranked ? "The rank is by self time, with the libraries it calls." : "The run orders functions within itself only.",
+    fn.rank != null && !fn.ordering_only ? rankBasis : "The run orders functions within itself only.",
     others > 0
       ? `${plural(others, "other run")} also measured it; this is the run its figures come from.`
       : null,

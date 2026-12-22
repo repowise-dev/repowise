@@ -1,4 +1,4 @@
-import type { BenchmarkRow, MeasuredRow } from "@repowise-dev/types/runtime-evidence";
+import type { BenchmarkRow, MeasuredFunction, MeasuredRow } from "@repowise-dev/types/runtime-evidence";
 
 import { formatNumber, formatPercent } from "../../lib/format";
 import { humanizeToken, symbolSubject } from "./presentation";
@@ -19,18 +19,21 @@ export function shareText(share: number): string {
 }
 
 /** A wait rank has no self-time interval or sample count of its own. */
-export function rankedCost(row: MeasuredRow) {
-  if (row.wait_share != null) {
+export function rankedCost(row: MeasuredRow | MeasuredFunction) {
+  // On function details wait_share is the whole run's split.
+  const waits = "self_share" in row ? row.own_wait_share : row.wait_share;
+  if (waits != null) {
     return {
       label: "waits",
       prefix: "waits ",
-      share: row.wait_share,
+      share: waits,
       share_low: null,
       share_high: null,
       samples: null,
     };
   }
-  const { share, share_low, share_high, samples } = row;
+  const share = "self_share" in row ? row.self_share : row.share;
+  const { share_low, share_high, samples } = row;
   return { label: "self with libraries", prefix: "", share, share_low, share_high, samples };
 }
 

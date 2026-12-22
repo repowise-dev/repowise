@@ -179,11 +179,16 @@ async def test_rebuilding_a_wait_owner_with_a_self_rank_clears_its_wait_share(as
     assert round(row["wait_share"], 4) == 0.44
     assert row["share"] == 0.01
 
+    fn = (await hotness_for_symbols(async_session, repo.id, [sid]))[sid]
+    assert round(fn.own_wait_share, 4) == 0.44
+    assert fn.wait_share == 0.6
+
     # The same run and symbol now qualify on self time alone.
     await rebuild_symbol_hotness(
         async_session, repo.id, head_commit=HEAD, rules=replace(RULES, min_samples=10)
     )
     [(_, [stored])] = await ranked_by_workload(async_session, repo.id)
+    assert (await hotness_for_symbols(async_session, repo.id, [sid]))[sid].own_wait_share is None
     assert stored.wait_share is None
     assert (stored.symbol_id, stored.rank, stored.self_share) == (sid, 1, 0.01)
 

@@ -155,6 +155,10 @@ them. Its measurement shows its own waits as a share of the whole run, for
 example `waits 65% of the run`. The interval and sample count describe self
 time, so they appear only on self-time rows.
 
+In the measured table and compact MCP rows, `wait_share` on a function is
+the share that earned its rank. The function detail endpoint calls this
+`own_wait_share` because its `wait_share` describes the whole basis run.
+
 ### Verdicts
 
 A row with no next step carries a verdict and a plain reason.
