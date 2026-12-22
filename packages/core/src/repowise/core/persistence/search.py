@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.sql import bindparam, text
 
 from repowise.core.fts_query import DF_CEILING as _DF_CEILING
@@ -138,6 +138,59 @@ _REMEMBER_SECTION_LENGTH_SQL = (
     "AND freshness_status = 'fresh' AND content = :content AND COALESCE(digest, '') = :digest "
     "AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json) = 'object' ELSE 0 END"
 )
+
+# A disposable SQLite index checkpoint. No row means reconciliation is due.
+# Use a separate table so a repository settings edit cannot restore a checkpoint
+# that a concurrent index job just invalidated.
+_SECTION_FTS_CHECKPOINT_DDL = """
+CREATE TABLE IF NOT EXISTS section_fts_checkpoints (
+    repository_id TEXT PRIMARY KEY NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    floor TEXT NOT NULL
+)
+"""
+
+
+async def prepare_section_fts(
+    session: AsyncSession, repository_id: str, sections_changed: bool
+) -> tuple[bool, int | None]:
+    """Decide whether to reconcile and invalidate the checkpoint before committing pages."""
+    if session.get_bind().dialect.name != "sqlite":
+        return False, None
+
+    floor = information_floor()
+    exists = await session.scalar(
+        text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'section_fts_checkpoints'")
+    )
+    if not exists:
+        # Older stores have no witness. Reconcile once even on an unchanged run.
+        await session.execute(text(_SECTION_FTS_CHECKPOINT_DDL))
+        return True, floor
+
+    params = {"repo": repository_id}
+    previous = await session.scalar(
+        text("SELECT floor FROM section_fts_checkpoints WHERE repository_id = :repo"), params
+    )
+    if sections_changed and previous is not None:
+        await session.execute(
+            text("DELETE FROM section_fts_checkpoints WHERE repository_id = :repo"), params
+        )
+    repair = previous != str(floor)
+    return repair, floor if repair or sections_changed else None
+
+
+async def record_section_fts_checkpoint(
+    session: AsyncSession, repository_id: str, floor: int
+) -> None:
+    """Record successful publication after the SQLite FTS writes commit."""
+    await session.execute(
+        text(
+            "INSERT INTO section_fts_checkpoints (repository_id, floor) "
+            "SELECT id, :floor FROM repositories WHERE id = :repo "
+            "ON CONFLICT(repository_id) DO UPDATE SET floor = excluded.floor"
+        ),
+        {"repo": repository_id, "floor": str(floor)},
+    )
+
 
 # SQLite allows 999 host parameters per statement by default.
 _ID_CHUNK = 500

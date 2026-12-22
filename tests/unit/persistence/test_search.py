@@ -357,6 +357,32 @@ async def test_section_repair_is_a_noop_for_postgresql():
     await FullTextSearch(engine).repair_missing_sections("one")
 
 
+async def test_section_fts_checkpoint_survives_transactions(async_session, monkeypatch):
+    from repowise.core.persistence import crud
+    from repowise.core.persistence.search import prepare_section_fts, record_section_fts_checkpoint
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "30")
+    await crud.upsert_repository(
+        async_session, name="one", local_path="/tmp/one", repo_id="one"
+    )
+    assert await prepare_section_fts(async_session, "one", False) == (True, 30)
+    await async_session.commit()
+    await record_section_fts_checkpoint(async_session, "one", 30)
+    await async_session.commit()
+    assert await prepare_section_fts(async_session, "one", False) == (False, None)
+
+    # A healthy update indexes the new sections directly. If publication fails,
+    # the committed invalidation makes the next unchanged job reconcile.
+    assert await prepare_section_fts(async_session, "one", True) == (False, 30)
+    await async_session.commit()
+    assert await prepare_section_fts(async_session, "one", False) == (True, 30)
+
+    await record_section_fts_checkpoint(async_session, "one", 30)
+    await async_session.commit()
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "17")
+    assert await prepare_section_fts(async_session, "one", False) == (True, 17)
+
+
 async def test_full_text_search_repository_id_filter(async_engine, async_session):
     """When repository_id is given, only pages belonging to that repository are returned."""
     from repowise.core.persistence import crud
