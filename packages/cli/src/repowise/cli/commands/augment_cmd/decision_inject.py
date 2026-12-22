@@ -185,9 +185,11 @@ def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
     try:
         # A status past the timeout is stopped, never killed holding the index lock.
         out = run_git_bounded(
-            ["git", "--no-optional-locks", *args],
+            # A path with a non-ASCII byte prints quoted by default, a name no file has.
+            ["git", "--no-optional-locks", "-c", "core.quotepath=off", *args],
             cwd=str(repo_path),
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             stdin=subprocess.DEVNULL,
         )

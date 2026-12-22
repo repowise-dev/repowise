@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -869,6 +870,13 @@ def test_dirty_files_parses_porcelain_branch_and_renames(tmp_path, monkeypatch):
     files, branch = decision_inject._dirty_files_and_branch(tmp_path)
     assert files == ["src/a.py", "new.py", "sp ace.py"]
     assert branch == "feat/x"
+
+
+def test_a_dirty_file_with_a_non_ascii_name_is_named_as_it_is(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "café.py").write_text("x = 1\n", encoding="utf-8")
+    files, _ = decision_inject._dirty_files_and_branch(tmp_path)
+    assert files == ["café.py"]
 
 
 def test_detached_head_yields_no_branch(tmp_path, monkeypatch):

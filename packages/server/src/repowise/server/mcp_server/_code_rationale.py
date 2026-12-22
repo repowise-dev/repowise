@@ -547,6 +547,9 @@ def grep_comment_candidates(
             [
                 "git",
                 "--no-pager",
+                # A path with a non-ASCII byte prints quoted, a name no file has.
+                "-c",
+                "core.quotepath=off",
                 "grep",
                 # --no-color: this output is parsed, so a user's
                 # ``color.ui=always`` git config must not wrap paths in ANSI

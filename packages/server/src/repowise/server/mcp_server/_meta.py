@@ -263,6 +263,9 @@ def _changed_files_between(
                 "-C",
                 local_path,
                 "--no-pager",
+                "-c",
+                # A name with a non-ASCII byte prints quoted, matching no target.
+                "core.quotepath=off",
                 "diff",
                 "--name-only",
                 indexed_full,
