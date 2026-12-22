@@ -70,10 +70,10 @@ def _delta_row(sha: str, repo_path: str) -> dict:
 def _scanner(repo_path: str, per_run: int | None = None, seen: list | None = None):
     """A scan that covers at most *per_run* commits, as a spent budget would."""
 
-    def scan(path, shas, *, budget_seconds=0.0, **_kwargs):
+    def scan(path, shas, *, budget_seconds=0.0, enough=None, **_kwargs):
         if seen is not None:
             seen.append((list(shas), budget_seconds))
-        done = shas if per_run is None else shas[:per_run]
+        done = shas[: enough if per_run is None else per_run]
         return CommitHealthScan(
             delta_rows=[_delta_row(sha, repo_path) for sha in done],
             scanned=len(done),
@@ -304,14 +304,15 @@ async def test_only_a_spent_budget_hands_off_to_the_background(
 @pytest.mark.parametrize(
     ("drains", "captured", "inline", "spawns"),
     [
-        ("1", _SHAS[-1:], _SHAS[-1:], 1),  # its own commit now, the backlog later
+        ("1", _SHAS[-1:], _SHAS[-3:], 1),  # its own commit and two older ones now
+        ("1", _SHAS[:1], [_SHAS[0], *_SHAS[-2:]], 1),  # its own even when others are newer
         ("1", _SHAS, _SHAS, 0),  # nothing older waits
-        ("1", [], [], 1),  # no new commit, so no inline scan at all
+        ("1", [], _SHAS[-2:], 1),  # no new commit
         ("1", None, _SHAS, 0),  # the run cannot say what is new
         ("0", _SHAS[-1:], _SHAS, 0),  # no drain would take the rest
     ],
 )
-async def test_an_update_scans_its_own_commits_and_leaves_older_ones_to_the_drain(
+async def test_an_update_scans_its_own_commits_first_and_few_older_ones(
     repo, monkeypatch, spawned, drains, captured, inline, spawns
 ) -> None:
     monkeypatch.setenv(drain_mod.BACKGROUND_ENV, drains)
@@ -325,6 +326,51 @@ async def test_an_update_scans_its_own_commits_and_leaves_older_ones_to_the_drai
 
         assert await _stored_in(sf, repo_id) == set(inline)
         assert spawned == [(str(repo), repo_id)] * spawns
+    finally:
+        await engine.dispose()
+
+
+async def test_a_backlog_drains_when_no_background_process_survives(
+    repo, monkeypatch, spawned
+) -> None:
+    monkeypatch.setenv(drain_mod.BACKGROUND_ENV, "1")
+    engine, sf, repo_id = await _store_with_commits(repo)
+    try:
+        monkeypatch.setattr(scan_mod, "scan_commits", _scanner(str(repo)))
+        for _update in range(3):
+            await refresh_commit_health_after_update(
+                sf, repo_id, str(repo), background=True, captured=[]
+            )
+        assert await _stored_in(sf, repo_id) == set(_SHAS)
+        assert len(spawned) == 2  # the third update left nothing
+    finally:
+        await engine.dispose()
+
+
+async def test_a_commit_that_always_fails_blocks_no_other_and_starts_no_drain(
+    repo, monkeypatch, spawned
+) -> None:
+    """A shallow clone's oldest commit has no parent to compare with."""
+    monkeypatch.setenv(drain_mod.BACKGROUND_ENV, "1")
+    failing = set(_SHAS[-3:])  # more than one update's share, and the newest
+
+    def compare(scan, service, sha, pair, *, repo_path, **_kwargs):
+        if sha in failing:
+            scan.skipped += 1
+        else:
+            scan.delta_rows.append(_delta_row(sha, repo_path))
+
+    monkeypatch.setattr(scan_mod, "_compare_into", compare)
+    monkeypatch.setattr(scan_mod, "_over_file_cap", lambda *_args: False)
+    monkeypatch.setattr(scan_mod, "_fit", lambda *_args: (None, None))
+    engine, sf, repo_id = await _store_with_commits(repo)
+    try:
+        for _update in range(2):
+            await refresh_commit_health_after_update(
+                sf, repo_id, str(repo), background=True, captured=[]
+            )
+        assert await _stored_in(sf, repo_id) == set(_SHAS) - failing
+        assert spawned == []
     finally:
         await engine.dispose()
 
