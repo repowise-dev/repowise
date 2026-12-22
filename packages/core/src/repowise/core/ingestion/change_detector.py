@@ -193,6 +193,15 @@ class ChangeDetector:
             self._check_update_paths(head, {change.path for change in changes})
         return changes
 
+    def check_rebuild_overlap(self, base: str, head: str) -> None:
+        repo = self._get_repo()
+        if repo is None or base == head:
+            return
+        incoming = repo.commit(base).diff(repo.commit(head), paths=self._prefix or None)
+        paths = {path for item in incoming if (path := self._within(item.b_path))}
+        if paths:
+            self._check_update_paths(head, paths)
+
     def _check_update_paths(self, head: str, paths: set[str]) -> None:
         repo = self._get_repo()
         if repo is None:

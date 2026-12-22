@@ -744,6 +744,7 @@ async def update_single_repo_index(
         repo_follow_renames,
         drift,
         progress,
+        overlap_base=base_ref if has_persisted_index and not include_working_tree else None,
     )
 
 
@@ -874,11 +875,20 @@ async def _full_index_update(
     follow_renames: bool,
     drift: _ConfigDrift,
     progress: Any | None,
+    *,
+    overlap_base: str | None,
 ) -> RepoUpdateResult:
     """Run the full index-only pipeline; a failure becomes an error result."""
     alias = repo_path.name
     try:
+        from ...ingestion.change_detector import ChangeDetector
         from ...pipeline.full_index import index_repo_full
+
+        if drift.requires_full_reindex and overlap_base and commit_exists(repo_path, overlap_base):
+            detector = ChangeDetector(repo_path, exclude_patterns=merged_excludes)
+            await asyncio.to_thread(
+                detector.check_rebuild_overlap, overlap_base, get_head_commit(repo_path) or "HEAD"
+            )
 
         result = await index_repo_full(
             repo_path,
