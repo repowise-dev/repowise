@@ -62,32 +62,37 @@ def _findings(root: Path, parsed, graph, only: set[str] | None = None):
     }
 
 
-def _scope(tmp_path: Path, after: dict[str, str], renamed: dict[str, str] | None = None):
-    """The scope of going from ``FILES`` to *after*, checked against a full pass."""
+def _scope(
+    tmp_path: Path,
+    after: dict[str, str],
+    renamed: dict[str, str] | None = None,
+    before: dict[str, str] = FILES,
+):
+    """The scope of going from *before* to *after*, checked against a full pass."""
     renamed = renamed or {}
-    old_parsed, old_graph, old_index = _index(tmp_path / "old", FILES)
+    old_parsed, old_graph, old_index = _index(tmp_path / "old", before)
     parsed, graph, index = _index(tmp_path / "new", after)
     stored = {(s, t) for s, targets in old_index.forward.items() for t in targets}
     diffs = [
         SimpleNamespace(
             path=path,
             old_path=renamed.get(path),
-            status="renamed" if path in renamed else "modified" if path in FILES else "added",
+            status="renamed" if path in renamed else "modified" if path in before else "added",
             old_parsed=old_parsed.get(renamed.get(path, path)),
             new_parsed=parsed[path],
         )
         for path in after
-        if FILES.get(path) != after[path]
+        if before.get(path) != after[path]
     ]
     diffs += [
         SimpleNamespace(
             path=path, old_path=None, status="deleted", old_parsed=old_parsed[path], new_parsed=None
         )
-        for path in FILES
+        for path in before
         if path not in after and path not in renamed.values()
     ]
     analyzer = HealthAnalyzer(graph, parsed_files=list(parsed.values()), repo_root=tmp_path / "new")
-    old_texts = {path: source.encode() for path, source in FILES.items()}
+    old_texts = {path: source.encode() for path, source in before.items()}
     affected = affected_by_moved_symbols(index, stored, diffs, old_texts, analyzer)
     if affected is None:
         return None
@@ -131,6 +136,21 @@ def test_a_new_call_in_the_middle_reaches_the_loop_above_it(tmp_path: Path) -> N
 def test_a_removed_file_reaches_what_called_it(tmp_path: Path) -> None:
     after = {path: source for path, source in FILES.items() if path != "db.py"}
     assert _scope(tmp_path, after) == {"service.py", "names.py"}
+
+
+def test_a_removed_caller_reaches_the_function_it_called(tmp_path: Path) -> None:
+    """Two callers make the blocking call hot, one does not."""
+    caller = "from tool import run\n\ndef start(cmd):\n    return run(cmd)\n"
+    before = {
+        "tool.py": "import subprocess\n\ndef run(cmd):\n    return subprocess.run(cmd).returncode\n",
+        "one.py": caller,
+        "two.py": caller.replace("start", "begin"),
+    }
+    parsed, graph, _ = _index(tmp_path / "check", before)
+    kinds = {f[:2] for f in _findings(tmp_path / "check", parsed, graph)}
+    assert kinds == {("tool.py", "hot_path_sync_io")}
+    after = {path: source for path, source in before.items() if path != "two.py"}
+    assert "tool.py" in _scope(tmp_path, after, before=before)
 
 
 def test_a_renamed_file_reaches_what_called_it(tmp_path: Path) -> None:
