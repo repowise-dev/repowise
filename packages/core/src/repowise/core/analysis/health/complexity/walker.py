@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ...symbol_body import body_digest, body_parts, body_rows, rows_between
+from ...symbol_body import body_digest, body_parts, body_rows, crowded_long_lines, rows_between
 from ..asserts.lexicon import assert_dialect as _assert_dialect
 from ..mocks.lexicon import mock_dialect as _mock_dialect
 from ..perf.eager_defaults import eager_defaults
@@ -328,13 +328,16 @@ def _stamp_bodies(
 ) -> None:
     """Give each function its normalized body digest and token count (``analysis.symbol_body``).
 
-    One pass over the tree already parsed, sliced per function by lines.
+    One pass over the tree already parsed, sliced per function by lines. Functions
+    that share one over-long line get neither (:func:`crowded_long_lines`).
     """
-    if not functions:
+    crowded = crowded_long_lines(source, (fc.start_line for fc in functions))
+    readable = [fc for fc in functions if fc.start_line not in crowded]
+    if not readable:
         return
     rows = body_rows(root, prepared)
     starts = [row[0] for row in rows]
-    for fc in functions:
+    for fc in readable:
         span = rows_between(rows, starts, fc.start_line, fc.end_line)
         if span:
             parts = body_parts(span, source, fc.name)

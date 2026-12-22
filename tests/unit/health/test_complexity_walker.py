@@ -1766,3 +1766,15 @@ def test_walk_accepts_a_stand_in_body_without_a_node_type():
     stand_in = _Siblings([])
     assert _is_decision_body(stand_in, lmap) is False  # type: ignore[arg-type]
     assert _walk_function_body(stand_in, lmap)[0] == 1  # type: ignore[arg-type]
+
+
+def test_functions_sharing_one_minified_line_have_no_body_digest():
+    """Bodies are read by line, so each would be the digest of the whole bundle."""
+    minified = "".join(f"function m{i}(a,b){{return a*b-{i}}}" for i in range(80))
+    assert len(minified) > 2_000
+    source = f"{minified}\nfunction own(a) {{\n  return a;\n}}\n".encode()
+    results = walk_file_complexity("app.js", "javascript", source)
+    if not results:
+        pytest.skip("tree-sitter language pack missing for javascript")
+    assert len(results) == 81
+    assert {fc.name for fc in results if fc.body_digest is not None} == {"own"}
