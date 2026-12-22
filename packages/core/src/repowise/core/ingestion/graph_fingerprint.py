@@ -19,6 +19,8 @@ log = structlog.get_logger(__name__)
 #: of modules that decide nothing about the graph.
 GRAPH_SOURCES = (
     "ingestion",
+    # Data a resolver loads. The ``.scm`` queries are in ``parser_fingerprint()``.
+    "ingestion/resolvers/dotnet/_data/types.json.gz",
     # The planner: a graph patched under an older one may lack what it missed.
     "pipeline/incremental",
     "pipeline/phases/ingestion.py",

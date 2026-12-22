@@ -16,9 +16,10 @@ _CORE = Path(__file__).resolve().parent
 
 @lru_cache(maxsize=32)
 def code_digest(*sources: str, skip: tuple[str, ...] = ()) -> str:
-    """Hex digest of the Python source under each of *sources*.
+    """Hex digest of each of *sources*.
 
-    A source is a module or a package directory, relative to ``repowise.core``
+    A source is a file, or a package directory standing for the ``.py`` files
+    below it; name a data file the code loads on its own. Both are relative to ``repowise.core``
     with forward slashes (``"ids.py"``, ``"ingestion/graph"``). *skip* leaves
     out files and directories below them, spelled the same way. A checkout and
     an installed wheel of the same code give the same digest: line endings are
@@ -39,7 +40,7 @@ def _source_files(sources: tuple[str, ...], skip: tuple[str, ...]) -> list[tuple
         root = _CORE / source
         files = root.rglob("*.py") if root.is_dir() else [root]
         kept = {
-            rel: path.read_bytes().replace(b"\r\n", b"\n")
+            rel: _content(path)
             for path in files
             if not f"{(rel := path.relative_to(_CORE).as_posix())}/".startswith(skipped)
         }
@@ -47,3 +48,9 @@ def _source_files(sources: tuple[str, ...], skip: tuple[str, ...]) -> list[tuple
             raise FileNotFoundError(f"no source under {source}")
         found.update(kept)
     return sorted(found.items())
+
+
+def _content(path: Path) -> bytes:
+    """The file's bytes; Python source with ``\n`` line endings, data as it is."""
+    data = path.read_bytes()
+    return data.replace(b"\r\n", b"\n") if path.suffix == ".py" else data

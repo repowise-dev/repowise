@@ -81,6 +81,15 @@ def test_line_endings_other_files_and_order_do_not(tree: Path) -> None:
     assert _digest("one.py", "pkg", "pkg/a.py") == before
 
 
+def test_a_named_data_file_counts_byte_for_byte(tree: Path) -> None:
+    data = tree / "pkg" / "types.gz"
+    data.write_bytes(b"1\n")
+    before = _digest("pkg", "pkg/types.gz")
+    data.write_bytes(b"1\r\n")
+
+    assert _digest("pkg", "pkg/types.gz") != before
+
+
 def test_a_skipped_directory_does_not_count(tree: Path) -> None:
     before = _digest("pkg", skip=("pkg/sub",))
     (tree / "pkg" / "sub" / "b.py").write_bytes(b"y = 3\n")
@@ -162,7 +171,11 @@ def test_every_module_ingestion_uses_is_a_graph_source_or_decides_nothing() -> N
     known = {path.relative_to(_CORE).as_posix() for path in _CORE.rglob("*.py")}
     used: set[str] = set()
     for rel in covered:
-        if rel.startswith("ingestion/") and rel.rsplit("/", 1)[-1] not in _METRIC_MODULES:
+        if (
+            rel.startswith("ingestion/")
+            and rel.endswith(".py")
+            and rel.rsplit("/", 1)[-1] not in _METRIC_MODULES
+        ):
             used |= _imported_files(_CORE / rel, known)
     unlisted = {
         rel
@@ -171,3 +184,14 @@ def test_every_module_ingestion_uses_is_a_graph_source_or_decides_nothing() -> N
     }
 
     assert not unlisted, "add to GRAPH_SOURCES, or to _NOT_GRAPH_SOURCES if no graph depends on it"
+
+
+def test_every_data_file_beside_a_graph_source_is_named() -> None:
+    beside = {
+        path.relative_to(_CORE).as_posix()
+        for source in graph.GRAPH_SOURCES
+        for path in (_CORE / source).rglob("*")
+        if path.is_file() and path.suffix not in {".py", ".pyc", ".md", ".scm"}
+    }
+
+    assert beside <= set(graph.GRAPH_SOURCES)
