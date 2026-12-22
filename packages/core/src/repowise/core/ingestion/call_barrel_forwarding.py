@@ -67,21 +67,30 @@ def _value_imports(
 ) -> Iterator[tuple[NamedBinding, str]]:
     for imp in parsed.imports:
         source = imp.resolved_file
-        if not source or source not in parsed_files or imp.type_only or imp.deferred:
+        if source is None or source not in parsed_files or imp.type_only or imp.deferred:
             continue
-        if not forwards(imp, parsed):
-            for binding in imp.bindings:
-                yield binding, source
+        if forwards(imp, parsed):
+            continue
+        yield from ((b, source) for b in imp.bindings if not b.type_only)
 
 
 def _value_reexports(
     parsed: ParsedFile, parsed_files: dict[str, ParsedFile]
 ) -> Iterator[tuple[str | None, str | None, str]]:
     for imp in parsed.imports:
-        if not imp.type_only:
-            yield from import_reexports(imp, parsed, parsed_files)
-    if not parsed.local_export_bindings:
-        return
+        if imp.type_only or not forwards(imp, parsed):
+            continue
+        types = {b.local_name for b in imp.bindings if b.type_only}
+        for public, wanted, source in import_reexports(imp, parsed, parsed_files):
+            if public not in types:
+                yield public, wanted, source
+    if parsed.local_export_bindings:
+        yield from _local_reexports(parsed, parsed_files)
+
+
+def _local_reexports(
+    parsed: ParsedFile, parsed_files: dict[str, ParsedFile]
+) -> Iterator[tuple[str, str | None, str]]:
     imports = {b.local_name: (b, source) for b, source in _value_imports(parsed, parsed_files)}
     for public, local in parsed.local_export_bindings.items():
         if local in imports:
@@ -104,14 +113,10 @@ class _NamespaceExports:
                 else:
                     self._named[path, public] = source, wanted
 
-    def _shadows_star(self, path: str, name: str) -> bool:
-        parsed = self._files.get(path)
-        return parsed is None or name in parsed.exports or name in parsed.local_export_bindings
-
-    def resolve(self, path: str, name: str) -> str | None:
+    def resolve(self, path: str, name: str) -> tuple[str, str | None] | None:
         pending = [(path, name)]
         seen: set[tuple[str, str]] = set()
-        modules: set[str] = set()
+        targets: set[tuple[str, str | None]] = set()
         while pending:
             key = pending.pop()
             if key in seen:
@@ -120,29 +125,34 @@ class _NamespaceExports:
             path, name = key
             if key in self._named:
                 source, wanted = self._named[key]
-                if wanted is not None:
-                    pending.append((source, wanted))
+                if wanted is None:
+                    targets.add((source, None))
                 else:
-                    modules.add(source)
-                continue
-            if self._shadows_star(path, name):
-                return None
-            if name != "default":
+                    pending.append((source, wanted))
+            elif local := self._files[path].local_export_bindings.get(name):
+                targets.add((path, local))
+            elif name != "default":
                 pending.extend((source, name) for source in self._stars.get(path, ()))
-        return modules.pop() if len(modules) == 1 else None
+        return targets.pop() if len(targets) == 1 else None
 
-    def bind(self, aliases: dict[str, dict[str, str]]) -> None:
+    def _namespace(self, source: str, name: str) -> str | None:
+        target = self.resolve(source, name)
+        return target[0] if target and target[1] is None else None
+
+    def imports(self) -> dict[tuple[str, str], str]:
+        aliases: dict[tuple[str, str], str] = {}
         if not any(wanted is None for _, wanted in self._named.values()):
-            return
+            return aliases
         names = {public for _, public in self._named}
-        resolve = cache(self.resolve)
+        namespace = cache(self._namespace)
         for path, parsed in self._files.items():
             if parsed.file_info.language not in TS_JS_LANGUAGES:
                 continue
             for binding, source in _value_imports(parsed, self._files):
                 name = binding.exported_name
-                if name and name in names and (module := resolve(source, name)):
-                    aliases[path][binding.local_name] = module
+                if name in names and (target := namespace(source, name)):
+                    aliases[path, binding.local_name] = target
+        return aliases
 
 
 class BarrelForwardingMixin:
@@ -156,7 +166,8 @@ class BarrelForwardingMixin:
         When downstream code imports from the barrel, we follow chains to
         find the actual defining file.
         """
-        _NamespaceExports(self._parsed_files).bind(self._module_aliases)
+        self._namespace_exports = _NamespaceExports(self._parsed_files)
+        self._namespace_imports = self._namespace_exports.imports()
         self._barrel_clauses = {
             path: clauses
             for path, parsed in self._parsed_files.items()

@@ -2793,6 +2793,10 @@ class CallResolver(
         if hit is not None:
             return True, hit
 
+        namespace = self._namespace_imports.get((file_path, receiver_name))
+        if namespace and not self._namespace_shadowed(file_path, call, caller_id, receiver_name):
+            return True, self._namespace_member_call(namespace, call, caller_id)
+
         # Every strategy below ends in a lookup keyed on the method name, so a
         # name the repo declares nowhere cannot resolve.
         if method_name not in self._global_symbols and not self._bodiless_callee_named(
@@ -3032,6 +3036,32 @@ class CallResolver(
                 lines[a.name].append(a.line)
             self._site_memo[key] = lines
         return lines
+
+    def _namespace_shadowed(
+        self, file_path: str, call: CallSite, caller_id: str, name: str
+    ) -> bool:
+        symbol = self._symbols_by_id.get(caller_id)
+        if symbol:
+            for param in signature_parameters(symbol.signature) or ():
+                if re.split(r"[:=?]", param, maxsplit=1)[0].strip().removeprefix("...") == name:
+                    return True
+        return self._binds_locally(
+            file_path,
+            caller_id,
+            self._language_of(file_path) or "",
+            name,
+            call.line,
+            call.start_byte or None,
+        )
+
+    def _namespace_member_call(
+        self, namespace: str, call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        target = self._namespace_exports.resolve(namespace, call.target_name)
+        if not target or target[1] is None:
+            return None
+        symbol = self._file_top_level.get(target[0], {}).get(target[1])
+        return self._resolved_callable(caller_id, symbol, 0.88, call.line, "module_alias")
 
     def _module_alias_call(
         self,

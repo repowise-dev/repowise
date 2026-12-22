@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.traverser import _detect_language
 from tests.unit.ingestion.parser._helpers import _make_file_info
@@ -50,6 +51,11 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
         row = dataclasses.asdict(parser.parse_file(info, source))
         for key in _VOLATILE_INFO:
             row["file_info"].pop(key)
+        if info.language not in TS_JS_LANGUAGES:
+            assert row.pop("local_export_bindings") == {}
+            for imp in row["imports"]:
+                for binding in imp["bindings"]:
+                    assert binding.pop("type_only") is False
         if info.language != "tcl":
             # Keep Tcl-only call metadata out of other languages' snapshots.
             for key in ("calls", "references"):

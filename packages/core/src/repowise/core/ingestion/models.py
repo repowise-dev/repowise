@@ -329,6 +329,7 @@ class NamedBinding:
     # it is not read as a shadowing local.
     line: int | None = None
     column: int | None = None
+    type_only: bool = False
 
 
 @dataclass

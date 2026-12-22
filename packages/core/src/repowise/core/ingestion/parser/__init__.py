@@ -312,7 +312,7 @@ class ASTParser:
             module_name=_go_package_name(root) if lang == "go" else None,
             export_aliases=ts_export_aliases(src) if lang in _TS_JS_LANGUAGES else {},
             local_export_bindings=(
-                local_export_bindings(root, src) if lang in _TS_JS_LANGUAGES and imports else {}
+                local_export_bindings(root, src) if lang in _TS_JS_LANGUAGES else {}
             ),
             calls=calls,
             heritage=extract_heritage(matches, config, file_info, src),

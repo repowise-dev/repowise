@@ -84,7 +84,8 @@
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "javascript"
+    "grammar_tag": "javascript",
+    "local_export_bindings": {}
   },
   "javascript/route.js": {
     "file_info": {
@@ -200,7 +201,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": 1,
-            "column": 6
+            "column": 6,
+            "type_only": false
           }
         ],
         "is_reexport": false,
@@ -620,6 +622,7 @@
     ],
     "schema_refs": [],
     "grammar_missing": false,
-    "grammar_tag": "javascript"
+    "grammar_tag": "javascript",
+    "local_export_bindings": {}
   }
 }

@@ -394,3 +394,93 @@ def test_no_call_through_unavailable_namespace(tmp_path: Path, barrel: str) -> N
         "caller.ts": 'import { util } from "./barrel"; export function run() { util.normalize(); }',
     }
     assert not _build_calls(tmp_path, files)
+
+
+def test_local_alias_conflicts_with_namespace_across_stars(tmp_path: Path) -> None:
+    files = {
+        "util.ts": "export function normalize() {}",
+        "left.ts": 'export * as util from "./util";',
+        "right.ts": "const foo = {}; export { foo as util };",
+        "barrel.ts": 'export * from "./left"; export * from "./right";',
+        "caller.ts": 'import { util } from "./barrel"; export function run() { util.normalize(); }',
+    }
+    assert not _build_calls(tmp_path, files)
+
+
+@pytest.mark.parametrize(
+    "forward,consumer",
+    [
+        ('export { type util, value } from "./inner";', 'import { util, value } from "./barrel";'),
+        ('export * from "./inner";', 'import { type util, value } from "./barrel";'),
+        (
+            'import { type util, value } from "./inner"; export { util, value };',
+            'import { util, value } from "./barrel";',
+        ),
+    ],
+)
+def test_mixed_type_specifiers_do_not_forward_a_namespace(
+    tmp_path: Path, forward: str, consumer: str
+) -> None:
+    files = {
+        "util.ts": "export function normalize() {}",
+        "inner.ts": 'export * as util from "./util"; export * as value from "./util";',
+        "barrel.ts": forward,
+        "caller.ts": (
+            f"{consumer}\n"
+            "export function typed() { util.normalize(); }\n"
+            "export function live() { value.normalize(); }"
+        ),
+    }
+    assert _build_calls(tmp_path, files) == {("caller.ts::live", "util.ts::normalize")}
+
+
+def test_reexported_namespace_respects_receiver_scope(tmp_path: Path) -> None:
+    files = {
+        "util.ts": "export function normalize() {}",
+        "barrel.ts": 'export * as util from "./util";',
+        "caller.ts": (
+            'import { util as u } from "./barrel";\n'
+            "export function param(u: {normalize(): string}) { return u.normalize(); }\n"
+            "export function local() { const u = { normalize() {} }; u.normalize(); }\n"
+            "export function live() { u.normalize(); }"
+        ),
+    }
+    edges = _build_calls(tmp_path, files)
+    assert {src for src, dst in edges if dst == "util.ts::normalize"} == {"caller.ts::live"}
+
+
+def test_reexported_namespace_exposes_only_published_members(tmp_path: Path) -> None:
+    files = {
+        "util.ts": (
+            "function normalize() {}\n"
+            "function format() {}\n"
+            "export default function fallback() {}\n"
+            "export const other = () => 1;\n"
+            "export { format as pretty };"
+        ),
+        "barrel.ts": 'export * as util from "./util";',
+        "caller.ts": (
+            'import { util } from "./barrel";\n'
+            "export function hidden() { util.normalize(); }\n"
+            "export function renamed() { util.format(); }\n"
+            "export function original() { util.fallback(); }\n"
+            "export function live() { util.pretty(); util.default(); util.other(); }"
+        ),
+    }
+    assert _build_calls(tmp_path, files) == {
+        ("caller.ts::live", "util.ts::format"),
+        ("caller.ts::live", "util.ts::fallback"),
+        ("caller.ts::live", "util.ts::other"),
+    }
+
+
+def test_namespace_follows_a_default_export_in_javascript(tmp_path: Path) -> None:
+    files = {
+        "util.js": "function normalize() {}\nexport default normalize;",
+        "barrel.js": 'export * as util from "./util.js";',
+        "caller.js": (
+            'import { util } from "./barrel.js";\nexport function run() { util.default(); }'
+        ),
+        "other.py": "def normalize(): pass",
+    }
+    assert _build_calls(tmp_path, files) == {("caller.js::run", "util.js::normalize")}
