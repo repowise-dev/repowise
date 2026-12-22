@@ -196,10 +196,10 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
         log.info("graph_seed_cache_skipped", reason="repository has no persisted graph edges")
         return None
     repo_id, edge_count, fingerprint = stamp
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
-    if not fingerprint or fingerprint != parser_fingerprint():
-        log.info("graph_seed_cache_skipped", reason="edge parser fingerprint mismatch")
+    if not fingerprint or fingerprint != graph_fingerprint():
+        log.info("graph_seed_cache_skipped", reason="graph fingerprint mismatch")
         return None
     # A patch re-resolves only its scope, so it can only maintain a package-call
     # table some full build already filled at this version.
@@ -626,7 +626,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
     whose graph equals the snapshot it loaded, and that replayed its metrics,
     puts that file back instead of writing it again.
     """
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     root = Path(repo_path).resolve()
     kept = root / ".repowise" / _KEPT_NAME
@@ -639,7 +639,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             "version": _CACHE_VERSION,
             "repo_id": repo_id,
             "edge_count": edge_count,
-            "parser_fingerprint": stored_fingerprint or parser_fingerprint(),
+            "parser_fingerprint": stored_fingerprint or graph_fingerprint(),
         }
         graph = graph_builder.graph()
         memo = _metric_memo(graph_builder)

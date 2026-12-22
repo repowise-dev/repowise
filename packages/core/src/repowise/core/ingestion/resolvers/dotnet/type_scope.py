@@ -1,9 +1,10 @@
-"""What a type name in a C# file means, when it names a type outside the repository.
+"""What a type name in a C# file means: a type of the repository or one outside it.
 
 A name is looked up as C# does: innermost namespace declaration first, and at
 each one the types of the namespace and of those around it, then its aliases,
 then the namespaces its ``using`` directives import. The namespaces' types come
-from :mod:`.type_catalog`. A repo type met on the way ends the search.
+from :mod:`.type_catalog`. The first type met ends the
+search, and :meth:`FileScope.bind` keeps only one outside the repository.
 
 An imported namespace that is neither the repo's nor catalogued (a NuGet
 package's) may hold any name. Two imports of one declaration holding a name
@@ -27,10 +28,12 @@ _GLOBAL = "global::"
 
 class RepoType(NamedTuple):
     """One repo declaration of a name: its namespace, and for a nested type its
-    outer type's name. A namespace of None may be any (another language's type)."""
+    outer type's name. A namespace of None may be any (another language's type).
+    The name is the declared one, without its arity, even where an alias is written."""
 
     namespace: str | None
     owner: str | None
+    name: str
 
 
 class RepoTypes(NamedTuple):
@@ -42,11 +45,13 @@ class RepoTypes(NamedTuple):
     #: The declarations of a name written with its arity (``Box`1``).
     named: Callable[[str], tuple[RepoType, ...]]
 
+    def top_level(self, namespace: str, name: str) -> RepoType | None:
+        """The type *name* that *namespace* declares, or may (one of any namespace)."""
+        placed = (t for t in self.named(name) if t.namespace == namespace and t.owner is None)
+        return next(placed, None) or next((t for t in self.named(name) if t.namespace is None), None)
+
     def declares(self, namespace: str, name: str) -> bool:
-        return any(
-            t.namespace is None or (t.namespace == namespace and t.owner is None)
-            for t in self.named(name)
-        )
+        return self.top_level(namespace, name) is not None
 
 
 class Block(NamedTuple):
@@ -62,6 +67,13 @@ class Found(NamedTuple):
     """A bound type and how many segments of the written path name it."""
 
     type: BoundType
+    used: int
+
+
+class FoundInRepo(NamedTuple):
+    """The same for a repo type. Its nested types are left to the caller."""
+
+    type: RepoType
     used: int
 
 
@@ -81,6 +93,12 @@ def _imports(usings: Usings, repo_type: RepoType) -> bool:
     if repo_type.owner is None:
         return repo_type.namespace in usings.namespaces
     return any(t.rpartition(".")[2] == repo_type.owner for t in usings.statics)
+
+
+def _only(types: Iterable[RepoType]) -> FoundInRepo | None:
+    """The one repo type a path's first segment names; None where several could be meant."""
+    held = tuple(types)
+    return FoundInRepo(held[0], 1) if len(held) == 1 else None
 
 
 def segments(written: str) -> list[str]:
@@ -117,14 +135,41 @@ class FileScope:
 
     # -- Public lookups ----------------------------------------------------
 
+    def lookup(self, written: str, scope: Scope, *, expression: bool) -> Found | FoundInRepo | None:
+        """The type *written* starts with, of the repo or outside it. None for no
+        type, and where more than one could be meant.
+
+        With *expression* the path may go on to a member.
+        """
+        parts = segments(written)
+        if written.startswith(_GLOBAL):
+            return self._absolute(parts, expression=expression)
+        declared = self._repo.named(parts[0])
+        found, settled = self._member_type(parts[0], declared, scope)
+        if settled:
+            return found
+        for chain, usings in self._levels_at(scope.line):
+            found, settled = self._in_namespaces(chain, parts, declared, expression=expression)
+            if not settled and parts[0] in usings.aliases:
+                target = usings.aliases[parts[0]]
+                found, settled = self._through_alias(target, parts, expression=expression), True
+            if not settled:
+                found, settled = self._imported(usings, parts, declared)
+            if settled:
+                return found
+        return None
+
     def bind(self, written: str, scope: Scope) -> BoundType | None:
         """The non-repo type *written* names where only a type can stand."""
-        found = self._resolve(written, scope, expression=False)
-        return found.type if found is not None and found.used == len(segments(written)) else None
+        found = self.lookup(written, scope, expression=False)
+        if isinstance(found, Found) and found.used == len(segments(written)):
+            return found.type
+        return None
 
     def bind_prefix(self, path: str, scope: Scope) -> Found | None:
         """The non-repo type a member path (``HttpContext.Current``) starts with."""
-        return self._resolve(path, scope, expression=True)
+        found = self.lookup(path, scope, expression=True)
+        return found if isinstance(found, Found) else None
 
     def is_catalogued(self, full_name: str) -> bool:
         return self._catalog.split(full_name) is not None
@@ -163,29 +208,15 @@ class FileScope:
             found = self._levels[line] = tuple(reversed(levels))
         return found
 
-    def _resolve(self, written: str, scope: Scope, *, expression: bool) -> Found | None:
-        parts = segments(written)
-        if written.startswith(_GLOBAL):
-            return self._absolute(parts, expression=expression)
-        declared = self._repo.named(parts[0])
-        if self._is_member_type(parts[0], declared, scope):
-            return None
-        for chain, usings in self._levels_at(scope.line):
-            found, settled = self._in_namespaces(chain, parts, declared, expression=expression)
-            if not settled and parts[0] in usings.aliases:
-                target = usings.aliases[parts[0]]
-                found, settled = self._through_alias(target, parts, expression=expression), True
-            if not settled:
-                found, settled = self._imported(usings, parts, declared)
-            if settled:
-                return found
-        return None
-
-    def _is_member_type(self, head: str, declared: tuple[RepoType, ...], scope: Scope) -> bool:
-        """Whether *head* may be a type nested in one around the scope or in a base of it."""
-        return any(
-            t.namespace is None or (t.owner and t.owner in scope.owners) for t in declared
-        ) or any(self._catalog.nested_in(base, head) for base in scope.bases)
+    def _member_type(
+        self, head: str, declared: tuple[RepoType, ...], scope: Scope
+    ) -> tuple[Found | FoundInRepo | None, bool]:
+        """The type nested in one around the scope, or in a base of it, that *head*
+        may be, and whether that ends the search."""
+        nested = [t for t in declared if t.namespace is None or t.owner in scope.owners]
+        if nested:
+            return _only(nested), True
+        return None, any(self._catalog.nested_in(base, head) for base in scope.bases)
 
     def _in_namespaces(
         self,
@@ -194,13 +225,14 @@ class FileScope:
         declared: tuple[RepoType, ...],
         *,
         expression: bool,
-    ) -> tuple[Found | None, bool]:
+    ) -> tuple[Found | FoundInRepo | None, bool]:
         """What the head of *parts* names in the namespaces of *chain*, and
         whether that ends the search."""
         head = parts[0]
         for namespace in chain:
-            if any(t.owner is None and t.namespace == namespace for t in declared):
-                return None, True
+            own = [t for t in declared if t.owner is None and t.namespace == namespace]
+            if own:
+                return _only(own), True
             if namespace and self._catalog.holds(namespace, head, self._frames) == "certain":
                 return self._nested(namespace, head, "namespace", parts), True
             inner = f"{namespace}.{head}" if namespace else head
@@ -211,12 +243,13 @@ class FileScope:
 
     def _imported(
         self, usings: Usings, parts: list[str], declared: tuple[RepoType, ...]
-    ) -> tuple[Found | None, bool]:
+    ) -> tuple[Found | FoundInRepo | None, bool]:
         """What one declaration's usings make of the head of *parts*, and
         whether that ends the search."""
         head = parts[0]
-        if any(_imports(usings, repo_type) for repo_type in declared):
-            return None, True
+        imported = [t for t in declared if _imports(usings, t)]
+        if imported:
+            return _only(imported), True
         held = {ns: self._catalog.holds(ns, head, self._frames) for ns in usings.namespaces}
         holding = [ns for ns, how in held.items() if how is not None]
         nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
@@ -228,20 +261,25 @@ class FileScope:
             return None, True
         return self._nested(holding[0], head, "namespace", parts), True
 
-    def _through_alias(self, target: str, parts: list[str], *, expression: bool) -> Found | None:
+    def _through_alias(
+        self, target: str, parts: list[str], *, expression: bool
+    ) -> Found | FoundInRepo | None:
         rest = parts[1:]
         if self._is_namespace(target):
             if not rest:
                 return None
             found = self._absolute([*segments(target), *rest], expression=expression)
-            return (
-                None
-                if found is None
-                else Found(found.type._replace(binding="explicit"), found.used - target.count("."))
-            )
+            if found is None:
+                return None
+            used = found.used - target.count(".")
+            if isinstance(found, FoundInRepo):
+                return found._replace(used=used)
+            return Found(found.type._replace(binding="explicit"), used)
         bound = self._alias_target(target, [] if expression else rest)
         if bound is None:
-            return None
+            namespace, _, name = target.rpartition(".")
+            repo_type = self._repo.top_level(namespace, name)
+            return FoundInRepo(repo_type, 1) if repo_type is not None else None
         if not self.is_catalogued(bound.fqn):
             return Found(bound, 1 if expression else len(parts))
         namespace = bound.package
@@ -267,13 +305,17 @@ class FileScope:
             target = ".".join([target, *rest])
         return BoundType(target, namespace, "explicit", self._node(target) or self._node(namespace))
 
-    def _absolute(self, parts: list[str], *, expression: bool, ahead: str = "") -> Found | None:
+    def _absolute(
+        self, parts: list[str], *, expression: bool, ahead: str = ""
+    ) -> Found | FoundInRepo | None:
         """The type a path from the global namespace names. *ahead* is the full
         name the written path's head stands for, whose outer part is not written."""
         offset = ahead.count(".")
         cuts = range(len(parts) - 1, 0, -1)
-        if any(self._repo.declares(".".join(parts[:i]), parts[i]) for i in cuts):
-            return None
+        for i in cuts:
+            repo_type = self._repo.top_level(".".join(parts[:i]), parts[i])
+            if repo_type is not None:
+                return FoundInRepo(repo_type, i + 1 - offset)
         for i in cuts:
             namespace = ".".join(parts[:i])
             if self._catalog.holds(namespace, parts[i]):
@@ -282,7 +324,9 @@ class FileScope:
         # Where the repo's namespaces reach as far, the name may be a generated repo type.
         outside, own = self._reach(parts)
         if outside <= own:
-            return None
+            # A head that is a namespace is no type of the same name.
+            repo_type = self._repo.top_level("", parts[0]) if not own else None
+            return FoundInRepo(repo_type, 1) if repo_type is not None else None
         namespace = ".".join(parts[:-1])
         # ``Serilog.Log.Logger.Write()``: with the last segment no known
         # namespace's own, the path may read a member, so it names no type.

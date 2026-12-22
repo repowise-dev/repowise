@@ -139,7 +139,7 @@ class Repository(Base):
     # not flip between ``init`` and ``update`` (issue #1484). NULL until the
     # first full index after this field landed, where the reader falls back.
     function_mod_p80: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # ``parser_fingerprint()`` of the build that last wrote this repo's
+    # ``graph_fingerprint()`` of the build that last wrote this repo's
     # ``graph_edges``. An incremental update only rewrites the git-changed
     # files' edges, so a query/extractor change would otherwise reach a file
     # only when that file happened to change. A mismatch here widens the next
