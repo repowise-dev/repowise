@@ -28,19 +28,28 @@ GUESSED_ORIGINS: frozenset[str] = frozenset(
     }
 )
 
+#: Counted beside the origins: a call the resolver knows it could not decide.
+UNDECIDED = "undecided"
+
 
 def guessed_share(origins: Mapping[str | None, int]) -> float | None:
-    """Share of call edges from a guessed origin, or None with no call edge."""
+    """Share of calls that are guessed or left undecided, or None with no call."""
     total = sum(origins.values())
     if not total:
         return None
-    return sum(n for origin, n in origins.items() if origin in GUESSED_ORIGINS) / total
+    weak = GUESSED_ORIGINS | {UNDECIDED}
+    return sum(n for origin, n in origins.items() if origin in weak) / total
 
 
 def call_origins_by_language(graph: Any) -> dict[str, dict[str | None, int]]:
-    """``{language: {resolution origin: call edges}}``, by the caller's language."""
+    """``{language: {resolution origin: call edges}}``, by the caller's language, with
+    the calls left :data:`UNDECIDED`, which have no edge."""
     out: dict[str, dict[str | None, int]] = {}
     nodes = graph.nodes
+    for node, count in nodes(data="undecided_calls"):
+        if count:
+            origins = out.setdefault(nodes[node].get("language") or "", {})
+            origins[UNDECIDED] = origins.get(UNDECIDED, 0) + count
     for source, _target, data in graph.edges(data=True):
         if data.get("edge_type") != "calls":
             continue

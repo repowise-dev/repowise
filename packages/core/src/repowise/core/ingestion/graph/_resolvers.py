@@ -772,6 +772,9 @@ class ResolveMixin:
             for caller, callees in resolver.refused_callees.items():
                 if caller in self._graph:
                     self._graph.nodes[caller]["refused_callees"] = sorted(callees)
+            for caller, count in resolver.undecided_calls.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["undecided_calls"] = count
             # While the resolver's per-file caches still hold this file.
             self._add_external_refs(resolver, (path,), external_sites)
             for rc in resolved or ():

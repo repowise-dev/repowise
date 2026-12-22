@@ -226,7 +226,8 @@ def _weakness(language: str, support: str, share: float | None) -> str | None:
     if share > WEAK_GUESSED_SHARE:
         return (
             f"{share:.0%} of {language} call edges in this repository are name "
-            "matches rather than resolved bindings, so no reference is not proof of disuse"
+            "matches or calls left undecided rather than resolved bindings, so no "
+            "reference is not proof of disuse"
         )
     return None
 

@@ -49,6 +49,11 @@ class CallEngine(Protocol):
         """The repo symbols one of which *call* runs, where nothing settles which."""
         ...
 
+    def undecided(self, file_path: str, call: CallSite) -> bool:
+        """Whether *call* may reach the repo and the engine could not say where, for want
+        of a certain choice or because the code is too large."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class _LanguageCallStrategies:

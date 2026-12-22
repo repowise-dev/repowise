@@ -3738,6 +3738,9 @@ class _StubEngine:
     def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         return ()
 
+    def undecided(self, file_path: str, call: CallSite) -> bool:
+        return False
+
 
 class TestLanguageEngine:
     """A language with an engine is answered by it alone; the shared steps still run."""
