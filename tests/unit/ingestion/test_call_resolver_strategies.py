@@ -19,9 +19,16 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.call_language_strategies import (
+    _LANGUAGE_CALL_STRATEGIES,
+    _LanguageCallStrategies,
+)
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.external_calls import ExternalCallSite
+from repowise.core.ingestion.models import CallSite, FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
+from repowise.core.ingestion.resolved_call import ResolvedCall
+from repowise.core.ingestion.symbol_identity import module_symbol_id
 
 
 def _file_info(rel: str, abs_: Path, lang: str) -> FileInfo:
@@ -270,8 +277,6 @@ class TestLanguageDispatch:
     """Which language-specific strategies a file reaches, and which it does not."""
 
     def test_every_registered_strategy_exists(self) -> None:
-        from repowise.core.ingestion.call_resolver import _LANGUAGE_CALL_STRATEGIES
-
         for strategies in _LANGUAGE_CALL_STRATEGIES.values():
             for name in strategies.free + strategies.member:
                 assert callable(getattr(CallResolver, name, None)), name
@@ -3712,3 +3717,155 @@ class TestBareCallSkipsMembersPyGoRs:
         content, caller, callee = bodies[lang]
         parsed = _parse_all(tmp_path, {f"m.{ext}": (lang, content)})
         assert (caller, callee, 0.95, "same_file") in _edges(parsed, tmp_path)
+
+
+class _StubEngine:
+    """Answers each called name from a fixed table, and records what it was asked."""
+
+    def __init__(self, answers: dict[str, tuple[str, ...]]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
+        self.asked.append(call.target_name)
+        assert call.caller_symbol_id is not None
+        return tuple(
+            ResolvedCall(call.caller_symbol_id, callee, 0.8, call.line, "same_file")
+            for callee in self.answers.get(call.target_name, ())
+        )
+
+
+class TestLanguageEngine:
+    """A language with an engine is answered by it alone; the shared steps still run."""
+
+    @staticmethod
+    def _with_requests(
+        parsed: dict[str, ParsedFile], tmp_path: Path
+    ) -> tuple[list[ResolvedCall], list[ExternalCallSite]]:
+        """Resolve ``a.py`` with its ``requests`` import bound to the package."""
+        for imp in parsed["a.py"].imports:
+            imp.resolved_file = "external:requests"
+            for binding in imp.bindings:
+                binding.source_file = "external:requests"
+        resolver = CallResolver(parsed, {"a.py": {"external:requests"}}, repo_path=str(tmp_path))
+        external: list[ExternalCallSite] = []
+        return resolver.resolve_file("a.py", parsed["a.py"].calls, external), external
+
+    @staticmethod
+    def _install(
+        monkeypatch: pytest.MonkeyPatch, language: str, answers: dict[str, tuple[str, ...]]
+    ) -> tuple[_StubEngine, list[str]]:
+        engine = _StubEngine(answers)
+        built: list[str] = []
+
+        def build(_resolver: CallResolver) -> _StubEngine:
+            built.append(language)
+            return engine
+
+        monkeypatch.setattr(CallResolver, "_stub_engine", build, raising=False)
+        monkeypatch.setitem(
+            _LANGUAGE_CALL_STRATEGIES,
+            language,
+            replace(
+                _LANGUAGE_CALL_STRATEGIES.get(language, _LanguageCallStrategies()),
+                engine="_stub_engine",
+            ),
+        )
+        return engine, built
+
+    def test_its_edges_win_and_it_is_built_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = "def helper():\n    pass\n\ndef other():\n    pass\n\ndef run():\n    helper()\n"
+        parsed = _parse_all(tmp_path, {"a.py": ("python", source), "b.py": ("python", source)})
+        assert ("a.py::run", "a.py::helper", 0.95, "same_file") in _edges(parsed, tmp_path)
+
+        _engine, built = self._install(
+            monkeypatch, "python", {"helper": ("a.py::other", "b.py::other")}
+        )
+        assert _edges(parsed, tmp_path) == [
+            (f"{caller}::run", f"{callee}::other", 0.8, "same_file")
+            for caller in ("a.py", "b.py")
+            for callee in ("a.py", "b.py")
+        ]
+        assert built == ["python"]
+
+    def test_a_module_level_call_reaches_it_with_the_module_as_caller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(tmp_path, {"a.py": ("python", "def helper():\n    pass\n\nhelper()\n")})
+        self._install(monkeypatch, "python", {"helper": ("a.py::helper",)})
+        assert _edges(parsed, tmp_path) == [
+            (module_symbol_id("a.py"), "a.py::helper", 0.8, "same_file")
+        ]
+
+    def test_an_empty_answer_goes_to_the_external_record_and_not_to_the_tiers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "a.py": (
+                    "python",
+                    "import requests\n\n"
+                    "def helper():\n    pass\n\n"
+                    "def run():\n    helper()\n    requests.get('/x')\n",
+                )
+            },
+        )
+        engine, _built = self._install(monkeypatch, "python", {})
+        edges, external = self._with_requests(parsed, tmp_path)
+        assert edges == []
+        assert engine.asked == ["helper", "get"]
+        assert [site.line for site in external] == [8]
+
+    def test_an_answered_call_is_no_external_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {"a.py": ("python", "import requests\n\ndef run():\n    requests.get('/x')\n")},
+        )
+        self._install(monkeypatch, "python", {"get": ("a.py::run",)})
+        edges, external = self._with_requests(parsed, tmp_path)
+        assert [edge.callee_id for edge in edges] == ["a.py::run"]
+        assert external == []
+
+    def test_what_the_call_syntax_says_is_stamped_on_its_edges(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path, {"a.py": ("python", "def helper():\n    pass\n\ndef run():\n    helper()\n")}
+        )
+        self._install(monkeypatch, "python", {"helper": ("a.py::helper",)})
+        call = replace(
+            parsed["a.py"].calls[0],
+            edge_type="references",
+            spawned=True,
+            supplied_props=frozenset({"title"}),
+        )
+        resolver = CallResolver(parsed, {"a.py": set()}, repo_path=str(tmp_path))
+        [edge] = resolver.resolve_file("a.py", [call])
+        assert (edge.edge_type, edge.spawned, edge.supplied_props) == (
+            "references",
+            True,
+            frozenset({"title"}),
+        )
+
+    def test_an_edge_fans_out_to_the_build_variants_of_its_callee(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "a.rs": (
+                    "rust",
+                    "#[cfg(unix)]\nfn open() {}\n\n#[cfg(windows)]\nfn open() {}\n\n"
+                    "fn run() {\n    open();\n}\n",
+                )
+            },
+        )
+        tiered = {callee for _caller, callee, _conf, _origin in _edges(parsed, tmp_path)}
+        assert len(tiered) == 2
+        self._install(monkeypatch, "rust", {"open": (sorted(tiered)[0],)})
+        assert {callee for _caller, callee, _conf, _origin in _edges(parsed, tmp_path)} == tiered

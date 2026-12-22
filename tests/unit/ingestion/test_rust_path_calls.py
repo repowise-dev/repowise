@@ -324,3 +324,115 @@ def test_an_attribute_in_macro_tokens_calls_nothing(tmp_path: Path) -> None:
     )
     edges = _rust_calls(tmp_path, {"src/lib.rs": lib})
     assert not any(caller == "src/lib.rs::top" for caller, _callee in edges)
+
+
+def _write_facade_workspace(
+    root: Path,
+    facade_lib: str,
+    caller_body: str,
+) -> None:
+    (root / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/grep", "crates/cli", "crates/app"]\n'
+    )
+    for rel, pkg in (
+        ("crates/grep", "grep"),
+        ("crates/cli", "grep-cli"),
+        ("crates/app", "app"),
+    ):
+        (root / rel / "src").mkdir(parents=True, exist_ok=True)
+        (root / rel / "Cargo.toml").write_text(
+            f'[package]\nname = "{pkg}"\nversion = "0.1.0"\n'
+        )
+    (root / "crates/grep/src/lib.rs").write_text(facade_lib)
+    (root / "crates/cli/src/lib.rs").write_text(
+        "pub struct CommandReaderBuilder;\n"
+        "impl CommandReaderBuilder {\n"
+        "    pub fn new() -> CommandReaderBuilder { CommandReaderBuilder }\n"
+        "    pub fn async_stderr(&mut self, yes: bool) -> &mut CommandReaderBuilder { self }\n"
+        "}\n"
+    )
+    (root / "crates/app/src/main.rs").write_text(f"fn run() {{\n{caller_body}\n}}\n")
+
+
+def _workspace_calls(root: Path, caller: str) -> set[str]:
+    from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+    traverser = FileTraverser(root)
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=root)
+    for fi in traverser.traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    graph = builder.build()
+    return {
+        str(t)
+        for s, t, d in graph.edges(data=True)
+        if d.get("edge_type") == "calls" and str(s) == caller
+    }
+
+
+def test_facade_pub_extern_crate_alias_resolves_local_and_chain(tmp_path: Path) -> None:
+    _write_facade_workspace(
+        tmp_path,
+        "pub extern crate grep_cli as cli;\n",
+        "    let mut cmd = grep::cli::CommandReaderBuilder::new();\n"
+        "    cmd.async_stderr(true);\n",
+    )
+    targets = _workspace_calls(tmp_path, "crates/app/src/main.rs::run")
+    assert targets == {
+        "crates/cli/src/lib.rs::CommandReaderBuilder::new",
+        "crates/cli/src/lib.rs::CommandReaderBuilder::async_stderr",
+    }
+
+
+def test_facade_pub_extern_crate_alias_resolves_chained_call(tmp_path: Path) -> None:
+    _write_facade_workspace(
+        tmp_path,
+        "pub extern crate grep_cli as cli;\n",
+        "    grep::cli::CommandReaderBuilder::new().async_stderr(true);\n",
+    )
+    targets = _workspace_calls(tmp_path, "crates/app/src/main.rs::run")
+    assert targets == {
+        "crates/cli/src/lib.rs::CommandReaderBuilder::new",
+        "crates/cli/src/lib.rs::CommandReaderBuilder::async_stderr",
+    }
+
+
+def test_facade_pub_extern_crate_without_alias_resolves(tmp_path: Path) -> None:
+    _write_facade_workspace(
+        tmp_path,
+        "pub extern crate grep_cli;\n",
+        "    grep::grep_cli::CommandReaderBuilder::new();\n",
+    )
+    targets = _workspace_calls(tmp_path, "crates/app/src/main.rs::run")
+    assert targets == {"crates/cli/src/lib.rs::CommandReaderBuilder::new"}
+
+
+def test_facade_private_extern_crate_alias_is_not_exported(tmp_path: Path) -> None:
+    _write_facade_workspace(
+        tmp_path,
+        "extern crate grep_cli as cli;\n",
+        "    grep::cli::CommandReaderBuilder::new();\n",
+    )
+    targets = _workspace_calls(tmp_path, "crates/app/src/main.rs::run")
+    assert targets == set()
+
+
+def test_facade_pub_crate_extern_crate_alias_is_not_exported(tmp_path: Path) -> None:
+    _write_facade_workspace(
+        tmp_path,
+        "pub(crate) extern crate grep_cli as cli;\n",
+        "    grep::cli::CommandReaderBuilder::new();\n",
+    )
+    targets = _workspace_calls(tmp_path, "crates/app/src/main.rs::run")
+    assert targets == set()
+
+
+def test_facade_unknown_alias_binds_nothing(tmp_path: Path) -> None:
+    _write_facade_workspace(
+        tmp_path,
+        "pub extern crate grep_cli as cli;\n",
+        "    grep::missing::CommandReaderBuilder::new();\n",
+    )
+    targets = _workspace_calls(tmp_path, "crates/app/src/main.rs::run")
+    assert targets == set()
+
