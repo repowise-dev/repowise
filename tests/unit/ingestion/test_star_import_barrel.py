@@ -33,11 +33,7 @@ def _build_calls(tmp_path: Path, files: dict[str, str]):
         data = Path(fi.abs_path).read_bytes()
         gb.add_file(parser.parse_file(fi, data))
     graph = gb.build()
-    return {
-        (src, dst)
-        for src, dst, d in graph.edges(data=True)
-        if d.get("edge_type") == "calls"
-    }
+    return {(src, dst) for src, dst, d in graph.edges(data=True) if d.get("edge_type") == "calls"}
 
 
 def test_call_through_star_import_barrel_resolves(tmp_path: Path) -> None:
@@ -101,9 +97,7 @@ def test_a_nested_namespace_reexport_is_not_flattened(tmp_path: Path) -> None:
     files = {
         "coerce.ts": "export function string(x: unknown) {\n  return String(x);\n}\n",
         "schemas.ts": "export function string(y: number) {\n  return y;\n}\n",
-        "external.ts": (
-            'export * as coerce from "./coerce.js";\nexport * from "./schemas.js";\n'
-        ),
+        "external.ts": ('export * as coerce from "./coerce.js";\nexport * from "./schemas.js";\n'),
         "caller.ts": (
             'import * as z from "./external.js";\n\nexport function run() {\n  return z.string(1);\n}\n'
         ),
@@ -189,8 +183,7 @@ def test_namespace_member_resolves_through_a_local_export_alias(tmp_path: Path) 
     """
     files = {
         "leaf.ts": (
-            "function stringType(x: number) {\n  return x;\n}\n\n"
-            "export { stringType as string };\n"
+            "function stringType(x: number) {\n  return x;\n}\n\nexport { stringType as string };\n"
         ),
         "barrel.ts": 'export * from "./leaf.js";\n',
         "other.ts": "export class Thing {\n  string(x: number) {\n    return x;\n  }\n}\n",
@@ -340,3 +333,64 @@ def test_a_name_a_barrel_exports_by_a_clause_beats_its_star(
     base = {f"{tag}.ts": _declares_x(tag) for tag in ("real", "header", "other")}
     edges = _build_calls(tmp_path, {**base, "use.ts": _USE, **files})
     assert {dst for src, dst in edges if src.endswith("::run")} == {target}, edges
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        'export * as util from "./util";',
+        'import * as util from "./util"; export { util };',
+        'import * as core from "./util"; export { core as util };',
+        'export * from "./otherBarrel"; export * as util from "./util";',
+        'import { util as core } from "./inner"; export { core as util };',
+        'export * from "./cycle"; export * from "./inner";',
+    ],
+)
+def test_named_import_of_reexported_namespace(tmp_path: Path, barrel: str) -> None:
+    files = {
+        "util.ts": "export function normalize(x: string) { return x; }",
+        "other.ts": "export function normalize(x: string) { return x; }",
+        "barrel.ts": barrel,
+        "inner.ts": 'export * as util from "./util";',
+        "otherBarrel.ts": 'export * as util from "./other";',
+        "cycle.ts": 'export * from "./barrel";',
+        "middle.ts": 'export { util as tools } from "./barrel";',
+        "outer.ts": 'export * from "./middle";',
+        "caller.ts": (
+            'import { util } from "./barrel";\n'
+            'import { util as u } from "./barrel";\n'
+            'import { tools } from "./outer";\n'
+            'export function direct() { return util.normalize("a"); }\n'
+            'export function renamed() { return u.normalize("b"); }\n'
+            'export function chained() { return tools.normalize("c"); }'
+        ),
+    }
+    assert _build_calls(tmp_path, files) == {
+        ("caller.ts::direct", "util.ts::normalize"),
+        ("caller.ts::renamed", "util.ts::normalize"),
+        ("caller.ts::chained", "util.ts::normalize"),
+    }
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        'import * as util from "./util";',
+        'import * as util from "./util"; export type { util };',
+        'export type * as util from "./util";',
+        'export * from "./left"; export * from "./right";',
+        'export * from "./left"; export const util = {};',
+        'import * as util from "./util"; export { type util, value }; const value = 1;',
+        'import * as util from "./util"; const text = "export { util }";',
+    ],
+)
+def test_no_call_through_unavailable_namespace(tmp_path: Path, barrel: str) -> None:
+    files = {
+        "util.ts": "export function normalize() {}",
+        "other.ts": "export function normalize() {}",
+        "left.ts": 'export * as util from "./util";',
+        "right.ts": 'export * as util from "./other";',
+        "barrel.ts": barrel,
+        "caller.ts": 'import { util } from "./barrel"; export function run() { util.normalize(); }',
+    }
+    assert not _build_calls(tmp_path, files)

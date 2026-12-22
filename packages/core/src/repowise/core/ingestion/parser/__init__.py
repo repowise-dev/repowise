@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from tree_sitter import Language
 
 from ..extractors import extract_heritage, extract_module_docstring
+from ..extractors.bindings.ts_js import local_export_bindings
 from ..extractors.imports.dart import _dart_import
 from ..extractors.imports.elixir import _elixir_imports
 from ..extractors.imports.fsharp import _fsharp_imports
@@ -310,6 +311,9 @@ class ASTParser:
             exports=_derive_exports(symbols),
             module_name=_go_package_name(root) if lang == "go" else None,
             export_aliases=ts_export_aliases(src) if lang in _TS_JS_LANGUAGES else {},
+            local_export_bindings=(
+                local_export_bindings(root, src) if lang in _TS_JS_LANGUAGES and imports else {}
+            ),
             calls=calls,
             heritage=extract_heritage(matches, config, file_info, src),
             docstring=_normalize_newlines(extract_module_docstring(root, src, lang)),
