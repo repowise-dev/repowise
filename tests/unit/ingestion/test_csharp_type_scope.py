@@ -27,9 +27,11 @@ _REPO = (
 _NAMESPACES = frozenset({"Acme.Core", "Acme.Web", "Acme.Api"})
 
 
-def _scope(usings: Usings | None = None, *blocks: Block) -> FileScope:
+def _scope(
+    usings: Usings | None = None, *blocks: Block, types: tuple[RepoType, ...] = _REPO
+) -> FileScope:
     def named(name: str) -> tuple[RepoType, ...]:
-        return tuple(t for t in _REPO if t.name == name)
+        return tuple(t for t in types if t.name == name)
 
     repo = RepoTypes(_NAMESPACES, with_enclosing(_NAMESPACES), named)
     return FileScope(type_catalog(), repo, ProjectImports(), blocks, usings or Usings(), {})
@@ -102,6 +104,12 @@ def test_a_type_nested_in_one_around_the_scope_comes_first() -> None:
 def test_a_member_path_stops_at_the_repo_type() -> None:
     found = _scope(Usings(("Acme.Core",))).lookup("Order.Empty", Scope(5), expression=True)
     assert found == _repo("Acme.Core", "Order")
+
+
+def test_a_full_name_no_type_has_is_not_read_as_its_head() -> None:
+    scope = _scope(types=(RepoType(None, None, "Acme"),))
+    assert scope.lookup("global::Acme.Core.Order", Scope(5), expression=False) is None
+    assert scope.lookup("global::Acme", Scope(5), expression=False) == _repo(None, "Acme")
 
 
 def test_an_outside_type_is_still_found() -> None:

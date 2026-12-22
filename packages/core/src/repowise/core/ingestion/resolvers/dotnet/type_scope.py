@@ -324,7 +324,8 @@ class FileScope:
         # Where the repo's namespaces reach as far, the name may be a generated repo type.
         outside, own = self._reach(parts)
         if outside <= own:
-            repo_type = self._repo.top_level("", parts[0])
+            # A head that is a namespace is no type of the same name.
+            repo_type = self._repo.top_level("", parts[0]) if not own else None
             return FoundInRepo(repo_type, 1) if repo_type is not None else None
         namespace = ".".join(parts[:-1])
         # ``Serilog.Log.Logger.Write()``: with the last segment no known
