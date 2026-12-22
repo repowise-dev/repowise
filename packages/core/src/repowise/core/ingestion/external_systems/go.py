@@ -23,6 +23,9 @@ _REQ_LINE = re.compile(r"^\s*([^\s]+)\s+([^\s]+)(?:\s*//\s*(indirect))?\s*$")
 _REPLACE_LINE = re.compile(r"^\s*([^\s]+)(?:\s+[^\s]+)?\s*=>\s*(\S+)")
 # The major version that ends a module path: ``pgx/v5``, ``gopkg.in/yaml.v3``.
 _MAJOR_VERSION = re.compile(r"[/.]v\d+$")
+# Kinds whose tables name no Go module, only other ecosystems' packages: Python's
+# ``sh`` runs commands, while Go's ``mvdan.cc/sh/v3`` parses shell scripts.
+_FOREIGN_IO_KINDS = frozenset({"filesystem", "subprocess"})
 
 
 def _single_line_form(
@@ -95,6 +98,7 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
             continue
         seen.add(name)
         short_name = _MAJOR_VERSION.sub("", name).split("/")[-1]
+        io_kind = classify_io_kind(short_name)
         records.append(
             ExternalSystemRecord(
                 name=name,
@@ -103,7 +107,7 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 version=version,
                 display_name=display_name_for(short_name),
                 category=classify(short_name),
-                io_kind=classify_io_kind(short_name),
+                io_kind=None if io_kind in _FOREIGN_IO_KINDS else io_kind,
                 is_dev_dep=indirect,
             )
         )

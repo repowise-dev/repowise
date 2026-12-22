@@ -96,6 +96,12 @@ require (
     ]
 
 
+def test_go_module_does_not_take_another_ecosystems_boundary(tmp_path):
+    # ``sh`` is a Python subprocess wrapper; Go's ``mvdan.cc/sh`` parses shell scripts.
+    p = _write(tmp_path, "go.mod", "module x\n\nrequire mvdan.cc/sh/v3 v3.8.0\n")
+    assert [(r.display_name, r.io_kind) for r in go.parse(p, tmp_path)] == [("Sh", None)]
+
+
 def test_go_drops_local_path_replacements(tmp_path):
     p = _write(
         tmp_path,
