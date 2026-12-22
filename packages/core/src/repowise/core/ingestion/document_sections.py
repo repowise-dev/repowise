@@ -20,6 +20,7 @@ from repowise.core.ingestion.document_extractors import is_extracted_document, s
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.ingestion.source_reader import read_source
+from repowise.core.persistence.batches import scalars_in
 from repowise.core.persistence.models import Page
 
 _log = logging.getLogger("repowise.core.ingestion.document_sections")
@@ -449,6 +450,11 @@ async def _sync_file_sections(
     # Replace the file's rows wholesale: one DELETE and one INSERT batch rather
     # than a primary-key SELECT per section through ``session.merge``.
     await _delete_section_rows(session, [op.id for op in old_pages])
+    # A page id does not name its repository, so in a shared database another
+    # repository can hold the same id. Its row stays and this section is left
+    # out, until ``wiki_pages`` is keyed per repository (#2532).
+    held = set(await scalars_in(session, select(Page.id), Page.id, current_ids))
+    new_pages = [page for page in new_pages if page.id not in held]
     session.add_all(new_pages)
     await session.flush()
     rows = [
