@@ -242,6 +242,8 @@ describe("commit detail card", () => {
   });
 });
 
-function section(title: string): HTMLDetailsElement | null {
-  return screen.getByText(title).closest("details");
+/** A folded section's state, read off its heading's disclosure button. */
+function section(title: string): { open: boolean } | null {
+  const toggle = screen.getByText(title).closest("button");
+  return toggle ? { open: toggle.getAttribute("aria-expanded") === "true" } : null;
 }

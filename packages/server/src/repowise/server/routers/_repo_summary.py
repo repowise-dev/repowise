@@ -166,16 +166,24 @@ def _short(sha: str | None) -> str | None:
     return sha[:12] if sha else None
 
 
-def _freshness_for(repo: RepoResponse) -> tuple[str | None, str | None, bool | None]:
-    """(indexed commit, live HEAD, is the index behind) for one repo.
+def index_freshness(
+    local_path: str | None, head_commit: str | None = None
+) -> tuple[str | None, str | None, bool | None]:
+    """(indexed commit, live HEAD, is the index behind) for one checkout.
 
     Plain file reads, no git subprocess, so it is cheap per repo. ``index_behind``
     is ``None`` when either side is unknown, so "current" and "could not tell"
-    stay distinct.
+    stay distinct. The dashboard and the workspace overview both read it, so
+    one repository is never current on one and behind on the other.
     """
-    if not repo.local_path:
+    if not local_path:
         return None, None, None
-    indexed = resolve_indexed_commit(repo.head_commit, repo.local_path)
-    live = read_live_head(repo.local_path)
+    indexed = resolve_indexed_commit(head_commit, local_path)
+    live = read_live_head(local_path)
     behind = indexed != live if indexed and live else None
     return _short(indexed), _short(live), behind
+
+
+def _freshness_for(repo: RepoResponse) -> tuple[str | None, str | None, bool | None]:
+    """:func:`index_freshness` for one registered repository row."""
+    return index_freshness(repo.local_path, repo.head_commit)

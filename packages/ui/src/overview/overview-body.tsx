@@ -18,41 +18,76 @@ import {
   type OverviewRoutes,
 } from "./overview-model";
 import { OverviewSection, SectionLink } from "./section";
-import { buildSnapshotFigures, Snapshot, type SnapshotCopy, type SnapshotPrompts } from "./snapshot";
-import { weekChange, WeekChangeLine, type WeekChangeCopy } from "./week-change";
+import {
+  buildSnapshotFigures,
+  Snapshot,
+  type SnapshotCopy,
+  type SnapshotFigure,
+  type SnapshotPrompts,
+} from "./snapshot";
+import { weekChange, WeekChangeLine, type WeekChange, type WeekChangeCopy } from "./week-change";
 
 /** Hotspot rows shown before deferring to Code Health. */
 const HOTSPOT_ROWS = 5;
 
-/** Explore doors the snapshot already opens, left out of Explore so each page has one door. */
-const IN_SNAPSHOT = new Set(["code-health", "contributors", "tests"]);
+/**
+ * Explore cards the snapshot already opens, by the snapshot figure that opens
+ * each. A card stays when its figure is absent, so a page never loses its only
+ * door to a page. Code Health is always opened by the score.
+ */
+const SNAPSHOT_DOOR: Record<string, SnapshotFigure["key"] | "score"> = {
+  "code-health": "score",
+  contributors: "ownership",
+  tests: "tests",
+};
+
+/**
+ * The further doors Explore keeps, each only while the page has no other way
+ * there: chat for a host with no ask box, Docs while the snapshot shows no
+ * documentation figure. Every other page is one click away in the sidebar.
+ */
+function furtherDoor(key: string, hasAsk: boolean, inSnapshot: Set<string>): boolean {
+  if (key === "chat") return !hasAsk;
+  if (key === "docs") return !inSnapshot.has("docs");
+  return false;
+}
 
 export interface OverviewBodySlots {
   /** The identity header. Each host builds its own: OSS carries reindex
    *  actions, hosted carries a snapshot chip, and neither is expressible as a
    *  prop of the other. */
   header?: React.ReactNode;
-  /** Under the setup step, above the ask box. Hosted puts its MCP connect card here. */
+  /** The change in progress (uncommitted work, or the checked-out branch
+   *  ahead of the default), directly under the identity: the developer who
+   *  just made a change has the most concrete task on the page. The host
+   *  renders nothing when there is no current change. */
+  currentChange?: React.ReactNode;
+  /** Under the setup step, above the snapshot. Hosted puts its MCP connect card here. */
   afterReads?: React.ReactNode;
   /** @deprecated Ignored: ownership is a snapshot figure. */
   posture?: React.ReactNode;
   /** @deprecated Ignored: the report's Start here stays on the report page;
    *  "Do next" is the Overview's one work list. */
   startHere?: React.ReactNode;
-  /** What changed, under the snapshot. Called with the seven-day line the
+  /** What changed, under "Do next". Called with the seven-day line the
    *  page would render, so a host can keep it, replace it or show it beside
    *  its own (OSS: the "since you looked" briefing replaces it for a
-   *  returning reader). Omitted, the line renders alone. */
-  change?: ((weekLine: React.ReactNode) => React.ReactNode) | undefined;
-  /** The one next setup step (connect an agent, write docs with a model),
-   *  directly under the change line. The host renders nothing once every
-   *  step is done. */
+   *  returning reader). Omitted, the line renders alone. The second
+   *  argument is the line's data, so a host can fold the figures into its
+   *  own block instead of stacking two "last 7 days" blocks. */
+  change?: ((weekLine: React.ReactNode, week: WeekChange) => React.ReactNode) | undefined;
+  /** The one essential setup step (connect an agent, turn on sync), under the
+   *  current change and above the snapshot while it is open. The host renders
+   *  nothing once every step is done. */
   nextStep?: React.ReactNode;
-  /** A section after the work list. Hosted's index-coverage panel, OSS's
-   *  publish panel. */
+  /** Optional setup and promotion, last on the page, after Explore: outside
+   *  the working sequence. Hosted's index-coverage panel, OSS's publish panel. */
+  trailing?: React.ReactNode;
+  /** @deprecated Renders where `trailing` does, after Explore. */
   beforeExplore?: React.ReactNode;
-  /** The ask box, under the setup step. Omitted where the host routes to a
-   *  chat page from Explore instead. */
+  /** The ask box, after "Since you looked": a reader asks once they have met
+   *  something worth asking about. Omitted where the host routes to a chat
+   *  page from Explore instead. */
   ask?: React.ReactNode;
   /** The "Do next" list, bound to the host's routes and write path: the
    *  page's one work list. When present the per-detector areas fold into an
@@ -74,7 +109,7 @@ export interface OverviewBodyProps {
    * alone.
    */
   week?: PeriodHealthSummaryResponse | null | undefined;
-  /** The same window's wins (`/wins`), for the change line's named cleanup. */
+  /** @deprecated Ignored: the week's biggest cleanup is named on the Commits page, not the Overview. */
   weekWins?: WinsResponse | null | undefined;
   /** Optional setup steps shown on the figure each would fill. */
   snapshotPrompts?: SnapshotPrompts | undefined;
@@ -103,6 +138,10 @@ export interface OverviewBodyProps {
 export interface OverviewBodyCopy {
   exploreTitle: string;
   exploreMore: string;
+  /** The hotspot table, for a host without "Do next". */
+  hotspotsTitle: string;
+  hotspotsDescription: string;
+  hotspotsAll: (count: number) => string;
   /** Forwarded to the children; each falls back to its own English. */
   snapshot?: Partial<SnapshotCopy> | undefined;
   week?: Partial<WeekChangeCopy> | undefined;
@@ -125,6 +164,10 @@ function newestSnapshot(summary: OverviewSummaryResponse): Date {
 export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
   exploreTitle: "Explore this codebase",
   exploreMore: "Also",
+  hotspotsTitle: "Where the risk concentrates",
+  hotspotsDescription:
+    "Ranked by prior bug fixes and change frequency, mined from full git history rather than from the code alone.",
+  hotspotsAll: (count) => `All ${formatNumber(count)} hotspots`,
 };
 
 /**
@@ -138,17 +181,17 @@ export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
  * token), so anything that fetches cannot be shared, and anything that does
  * not fetch can.
  *
- * In reading order: where the codebase stands (the snapshot), what moved in
- * the last seven days, the next setup step while one is open, the ask box,
- * the one work list ("Do next"), and doors into the pages that own each
- * subject. Anything a deeper page already shows in full is a link rather than
- * a copy here.
+ * In reading order: identity and freshness, the change in progress, the one
+ * open setup step, where the codebase stands (the snapshot), the one work list
+ * ("Do next"), what changed, the ask box, the inventory behind the work list,
+ * a few doors into the pages that own each subject, and optional setup last.
+ * Anything a deeper page already shows in full is a link rather than a copy
+ * here.
  */
 export function OverviewBody({
   summary,
   routes,
   week,
-  weekWins,
   snapshotPrompts,
   now,
   today,
@@ -167,15 +210,21 @@ export function OverviewBody({
     c.snapshot,
     snapshotPrompts,
   );
-  const cards = buildExploreCards(summary, routes, c.model).filter((card) => !IN_SNAPSHOT.has(card.key));
-  const carded = new Set(cards.map((card) => card.key));
-  const moreDoors = buildExplore(summary, routes, c.model).filter(
-    (e) => !carded.has(e.key) && !IN_SNAPSHOT.has(e.key),
+  const inSnapshot = new Set<string>(["score", ...figures.map((f) => f.key)]);
+  const cards = buildExploreCards(summary, routes, c.model).filter((card) => {
+    const door = SNAPSHOT_DOOR[card.key];
+    return !door || !inSnapshot.has(door);
+  });
+  const moreDoors = buildExplore(summary, routes, c.model).filter((e) =>
+    furtherDoor(e.key, Boolean(slots.ask), inSnapshot),
   );
 
+  // The week's biggest single cleanup stays on the Commits page; the Overview
+  // line carries the scores and findings only.
+  const weekData = weekChange(summary, week, null, now ?? newestSnapshot(summary));
   const weekLine = (
     <WeekChangeLine
-      change={weekChange(summary, week, weekWins, now ?? newestSnapshot(summary))}
+      change={weekData}
       winHref={(sha) => `${base}/commits?commit=${sha}`}
       LinkComponent={LinkComponent}
       copy={c.week}
@@ -183,27 +232,28 @@ export function OverviewBody({
     />
   );
 
+  // Reading order: what this is and how current (header), the change in
+  // progress, the one open setup step, where the code stands, what to do
+  // next, what changed, then asking, the full inventory, doors to the pages
+  // that own each subject, and optional setup last.
   return (
     <PageFrame>
       {slots.header}
 
-      <div className="flex flex-col gap-4">
-        <Snapshot
-          summary={summary}
-          figures={figures}
-          healthHref={`${base}/code-health`}
-          reportHref={resolved.report}
-          LinkComponent={LinkComponent}
-          copy={c.snapshot}
-        />
-        {slots.change ? slots.change(weekLine) : weekLine}
-      </div>
+      {slots.currentChange}
 
       {slots.nextStep}
 
       {slots.afterReads}
 
-      {slots.ask}
+      <Snapshot
+        summary={summary}
+        figures={figures}
+        healthHref={`${base}/code-health`}
+        reportHref={resolved.report}
+        LinkComponent={LinkComponent}
+        copy={c.snapshot}
+      />
 
       {slots.actions ?? (
         <AttentionSection
@@ -216,17 +266,21 @@ export function OverviewBody({
 
       {slots.wins}
 
+      {slots.change ? slots.change(weekLine, weekData) : weekLine}
+
+      {slots.ask}
+
       {/* A host without actions keeps the hotspot table: with "Do next", its
           files arrive as fragile-file and bug-fix concentration actions with
           the reason attached, and a second "riskiest files" list would
           disagree with Code Health's. */}
       {!slots.actions && summary.top_hotspots.length > 0 && (
         <OverviewSection
-          title="Where the risk concentrates"
-          description="Ranked by prior bug fixes and change frequency, mined from full git history rather than from the code alone."
+          title={c.hotspotsTitle}
+          description={c.hotspotsDescription}
           action={
             <SectionLink href={`${base}/code-health`} LinkComponent={LinkComponent}>
-              {`All ${formatNumber(stats.hotspot_count)} hotspots`}
+              {c.hotspotsAll(stats.hotspot_count)}
             </SectionLink>
           }
         >
@@ -237,8 +291,6 @@ export function OverviewBody({
           />
         </OverviewSection>
       )}
-
-      {slots.beforeExplore}
 
       {/* The areas as the inventory behind "Do next", folded because the list
           above already says what to do. */}
@@ -260,6 +312,9 @@ export function OverviewBody({
           LinkComponent={LinkComponent}
         />
       </OverviewSection>
+
+      {slots.trailing}
+      {slots.beforeExplore}
     </PageFrame>
   );
 }

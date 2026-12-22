@@ -127,6 +127,32 @@ def unrecognized() -> dict[str, list[str]]:
     return {"unrecognized_arguments": unknown, "expected_arguments": expected}
 
 
+def unknown_arguments_reply(tool: str) -> dict[str, Any] | None:
+    """The ``invalid_args`` reply for a call carrying keys *tool* does not take, else None.
+
+    A tool whose arguments are all optional cannot rely on validation to notice:
+    the unknown key is dropped, the call runs against the default subject and
+    answers as if the argument had been read. Tools that review a default
+    subject (``get_change_risk`` reviews ``HEAD``) call this first, so the
+    caller reads which key did nothing instead of a review of the wrong change.
+    """
+    noted = _UNRECOGNIZED.get()
+    if noted is None:
+        return None
+    from repowise.server.mcp_server._savings.interaction import error_reply
+
+    unknown, expected = noted
+    named = ", ".join(f"`{name}`" for name in unknown)
+    return error_reply(
+        "invalid_args",
+        {
+            "error": f"{tool}: it takes no argument named {named}.",
+            "remedy": "Retry with the arguments it takes; expected_arguments lists them.",
+            "expected_arguments": expected,
+        },
+    )
+
+
 #: The call's failed validation: the tool's name, the errors, its schema properties.
 _REJECTED: ContextVar[tuple[str, list[dict[str, Any]], dict[str, Any]] | None] = ContextVar(
     "repowise_mcp_rejected_arguments", default=None

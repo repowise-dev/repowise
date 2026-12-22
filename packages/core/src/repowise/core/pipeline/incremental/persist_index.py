@@ -751,7 +751,9 @@ async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
     fts = FullTextSearch(ctx.engine)
     with timed(ctx.timings, "persist.fts"):
         await fts.ensure_index()
-        await fts.index_many(section_fts_rows(ctx.new_doc_pages))
+        rows = section_fts_rows(ctx.new_doc_pages)
+        if rows:
+            await fts.index_many(rows)
         # A failed index on an earlier run is never retried by the sync (the
         # rows already carry a fresh source_hash), so repair whatever fresh
         # sections still have no FTS row.

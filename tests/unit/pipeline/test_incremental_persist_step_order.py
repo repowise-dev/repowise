@@ -61,6 +61,9 @@ HAPPY_ORDER = [
     "refresh_commit_health_after_update",
     "fts.ensure_index",
     "fts.delete_many",
+    # The document-sections index step is not gated on new pages: it also
+    # repairs sections an earlier failed index left without an FTS row.
+    "fts.ensure_index",
     "vectors.delete_many",
 ]
 
@@ -215,6 +218,8 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         "apply_fix_rollups",
         "refresh_commit_health_after_update",
         "fts.ensure_index",
+        # The ungated document-sections index step runs (and fails) too.
+        "fts.ensure_index",
         "vectors.delete_many",
     ]
     assert degraded == [
@@ -246,6 +251,7 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         f"Queue rebuild after prune: {FAILURE}",
         f"Git rollups: {FAILURE}",
         f"Tombstone full-text removal: {FAILURE}",
+        f"Document sections full-text index: {FAILURE}",
         f"Tombstone vector removal: {FAILURE}",
     ]
     assert failed_steps == [

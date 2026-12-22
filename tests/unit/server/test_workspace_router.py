@@ -348,6 +348,36 @@ class TestGetWorkspace:
         assert backend["doc_coverage_pct"] == 70.0
 
     @pytest.mark.asyncio
+    async def test_repo_entry_says_whether_the_index_is_behind_its_checkout(
+        self, tmp_path: Path
+    ) -> None:
+        """Behind, current and unknown are three answers, never two."""
+        indexed, moved = "a" * 40, "b" * 40
+        _create_workspace_repo_db(tmp_path, "backend")
+        _create_workspace_repo_db(tmp_path, "frontend")
+        for alias, head in (("backend", moved), ("frontend", indexed)):
+            _write_json(
+                tmp_path / alias / ".repowise" / "state.json", {"last_sync_commit": indexed}
+            )
+            (tmp_path / alias / ".git").mkdir()
+            (tmp_path / alias / ".git" / "HEAD").write_text(head + "\n", encoding="utf-8")
+        app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
+        assert repos["backend"]["index_behind"] is True
+        assert (repos["backend"]["indexed_commit"], repos["backend"]["live_head"]) == (
+            indexed[:12],
+            moved[:12],
+        )
+        assert repos["frontend"]["index_behind"] is False
+
+        # No checkout to compare against: unknown, not current.
+        (tmp_path / "frontend" / ".git" / "HEAD").unlink()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
+        assert repos["frontend"]["index_behind"] is None
+
+    @pytest.mark.asyncio
     async def test_member_stats_are_read_again_only_after_the_index_moves(
         self, tmp_path: Path
     ) -> None:
@@ -1359,7 +1389,13 @@ class TestGetSystemGraph:
             resp = await c.get("/api/workspace/system-graph", params={"view": "map"})
             bad = await c.get("/api/workspace/system-graph", params={"view": "nope"})
         assert resp.status_code == 200
-        assert resp.json() == {"version": 1, "generated_at": "", "nodes": [], "edges": [], "groups": []}
+        assert resp.json() == {
+            "version": 1,
+            "generated_at": "",
+            "nodes": [],
+            "edges": [],
+            "groups": [],
+        }
         assert bad.status_code == 422
 
 

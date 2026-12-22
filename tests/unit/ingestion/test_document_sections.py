@@ -656,6 +656,40 @@ async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_two_repositories_in_one_database_can_share_a_section_heading(tmp_path):
+    """The second repository indexes and resyncs, and never touches the first one's rows."""
+    engine, sf = await _section_db(tmp_path)
+    second = tmp_path / "second"
+    async with get_session(sf) as session:
+        session.add(Repository(id="repo-2", name="s", local_path=str(second)))
+        await session.commit()
+    parsed = _parsed("README.md")
+    own = "\n## Rollback\n\nRollback restores the previous release within a few minutes.\n"
+
+    async def sync(repo_id, root, text):
+        _write(root, "README.md", text)
+        async with get_session(sf) as session:
+            written, obsolete = await sync_document_sections_sql(session, repo_id, root, parsed)
+            await session.commit()
+        return {row.id for row in written}, obsolete
+
+    first_ids, _ = await sync("repo-1", tmp_path, _DOC)
+    assert first_ids == {"document_section:README.md#guide", "document_section:README.md#install"}
+    # Every id taken, then one of its own, then that one edited.
+    assert await sync("repo-2", second, _DOC.replace("pip", "npm")) == (set(), [])
+    rollback = {"document_section:README.md#rollback"}
+    assert await sync("repo-2", second, _DOC + own) == (rollback, [])
+    assert await sync("repo-2", second, _DOC + own.replace("few", "couple of")) == (rollback, [])
+
+    async with get_session(sf) as session:
+        rows = (await session.execute(select(Page))).scalars().all()
+    owners = {row.id: row.repository_id for row in rows}
+    assert owners == dict.fromkeys(first_ids, "repo-1") | dict.fromkeys(rollback, "repo-2")
+    assert any("pip" in row.content for row in rows if row.repository_id == "repo-1")
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_persist_pipeline_helper_hands_sections_to_the_caller(tmp_path):
     from types import SimpleNamespace
 
@@ -810,3 +844,45 @@ async def test_tombstoned_sections_are_not_repaired(tmp_path):
         await session.commit()
     assert await repair_section_indexes(engine, "repo-repair") == (0, 0)
     await engine.dispose()
+
+
+def test_the_docs_mode_update_writes_sections_as_the_index_only_one_does():
+    from repowise.cli.commands.update_cmd import full_persist
+    from repowise.core.pipeline.incremental import persist_index
+
+    for steps in (persist_index.INCREMENTAL_STEPS, full_persist.FULL_UPDATE_STEPS):
+        names = [s.name for s in steps]
+        assert names.index("Deleted-file prune") < names.index("Document sections persist")
+    cleanup = [s.name for s in full_persist.FULL_UPDATE_CLEANUP]
+    # A rewritten section keeps its id: its old rows go before the new ones land.
+    assert cleanup.index("Full-text search indexing") < cleanup.index(
+        "Document sections full-text index"
+    )
+    assert cleanup.index("Deferred vector cleanup") < cleanup.index(
+        "Document sections vector embedding"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_docs_mode_update_embeds_sections_into_the_page_store(monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import full_persist
+    from repowise.core.ingestion import document_sections
+
+    seen = []
+
+    async def embed(store, pages):
+        seen.append((store, list(pages)))
+
+    monkeypatch.setattr(document_sections, "embed_section_pages", embed)
+    step = next(
+        s for s in full_persist.FULL_UPDATE_CLEANUP if s.name == "Document sections vector embedding"
+    )
+    store, page = object(), object()
+    ctx = SimpleNamespace(new_doc_pages=[page], decision_vector_store=None, timings=None)
+    assert not step.when(ctx)
+    ctx.decision_vector_store = store
+    assert step.when(ctx)
+    await step.run(ctx)
+    assert seen == [(store, [page])]

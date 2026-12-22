@@ -23,6 +23,7 @@ from collections.abc import Callable, Collection, Container, Iterable
 from typing import Any
 
 from repowise.server.mcp_server._query_terms import content_terms, split_humps
+from repowise.server.mcp_server._tool_selection import tool_listed
 
 #: Weighted share of a question's vocabulary a record must carry to be served.
 #:
@@ -325,7 +326,8 @@ def redirect_for(query: str) -> dict[str, Any]:
     q = query.lower().strip()
 
     if any(m in q for m in _RISK_MARKERS):
-        tools = ["get_risk"]
+        # Without get_risk (the core profile) the callers on a card answer "what breaks".
+        tools = ["get_risk" if tool_listed("get_risk") else "get_context"]
     elif q.startswith(("what is", "what are", "what does", "what's")) and any(
         m in q for m in _CONTEXT_MARKERS
     ):
@@ -338,7 +340,8 @@ def redirect_for(query: str) -> dict[str, Any]:
         tools = ["get_answer"]
 
     return {
-        "try_instead": tools,
+        # Only tools this session lists; a narrowed surface may list none of them.
+        "try_instead": [tool for tool in tools if tool_listed(tool)],
         "reason": (
             "No recorded rationale: no decision record covers this question. "
             "The store holds none carrying its terms, and the closest ones "

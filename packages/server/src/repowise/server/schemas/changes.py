@@ -263,11 +263,27 @@ class SuspectsResponse(BaseModel):
 
 
 class BriefingWindow(BaseModel):
-    """``7d`` | ``30d`` | ``since``; ``until`` is the newest change a fixed window counts back from."""
+    """``7d`` | ``30d`` | ``since``; ``until`` is the merge time of the newest
+    change the window holds (inclusive), or of the repository's newest change
+    when the window is empty."""
 
     kind: str
     since: str | None = None
     until: str | None = None
+    #: Keep this and send it back as ``after`` for "since last visit": the
+    #: changes stored after it, by identity rather than merge time.
+    cursor: str | None = None
+    #: The newest change seen at ``after`` is gone (history was rewritten) or
+    #: the store was built afresh since: the reader's place is lost.
+    history_reset: bool = False
+    #: With ``history_reset``: the store was built afresh (a new database, a
+    #: full re-index), so the reader's place is lost and the window is every
+    #: change merged since ``since``. Without it, ``history_reset`` means
+    #: history was rewritten and the window is the changes stored since.
+    history_rebuilt: bool = False
+    #: Set when indexed history starts after ``since`` (the commit limit, a
+    #: young repository): the window really covers ``history_from..until``.
+    history_from: str | None = None
     changes: int
     #: Changes that edited production code (by ``code_origin``).
     production_changes: int
@@ -277,6 +293,9 @@ class BriefingWindow(BaseModel):
 
 class BriefingChange(BaseModel):
     id: str
+    #: The change as its forge names it: ``#12``, ``!12`` (GitLab), ``PR 12``
+    #: (Azure DevOps), ``CL 12``, or a short sha; null for a row stored before refs.
+    ref: str | None = None
     title: str
     #: The change's summary headline, when a model wrote one.
     headline: str | None = None
@@ -303,14 +322,24 @@ class BriefingTheme(BaseModel):
 
 
 class BriefingShape(BaseModel):
-    """What the window did to the code's shape, measured; each row names its change."""
+    """What the changes read for structure did to the code's shape, measured;
+    each row names its change. Counts cover the ``read`` changes only."""
 
     files: dict[str, int]
     files_added: list[dict[str, Any]]
     dependencies: list[dict[str, Any]]
     links: list[dict[str, Any]]
-    #: Every new link in the window; ``links`` lists the first 20.
+    #: Every dependency change in the window; ``dependencies`` lists the first 20.
+    dependencies_total: int = 0
+    #: Every link between components with an added file at either end (each
+    #: row's ``component`` is its importer's); ``links`` lists the first 20.
     links_total: int = 0
+    #: Changes whose structure was read: every count above is over these, not the window.
+    read: int = 0
+    #: Read changes whose dependency manifests could not be compared: not measured, not none.
+    dependencies_unread: int = 0
+    #: Read changes whose links could not be read (no index): not measured, not none.
+    links_unread: int = 0
 
 
 class BriefingRanked(BaseModel):
@@ -330,6 +359,14 @@ class BriefingCoverage(BaseModel):
     #: Changes whose structure could not be read; their facts are unknown.
     structure_failed: int = 0
     summaries: int
+    #: Production changes: the ones an interface check is for.
+    api_eligible: int = 0
+    #: Production changes whose interface comparison ran.
+    api_checked: int = 0
+    #: Checked changes with a file parsed on one side only, so not compared.
+    api_partial: int = 0
+    #: Every production change was checked, nothing pending or failed.
+    complete: bool = False
 
 
 class ChangeBriefingResponse(BaseModel):
@@ -339,10 +376,15 @@ class ChangeBriefingResponse(BaseModel):
     window: BriefingWindow
     depth: Literal["plain", "technical"]
     themes: list[BriefingTheme]
-    #: Public API the window removed or changed in a way not known to be safe.
+    #: Public API the window removed or changed in a way not known to be safe,
+    #: measured rows first. Each row adds ``ref`` (its change's forge ref),
+    #: ``qualified`` (``Class.method``) and ``certainty`` (``measured`` |
+    #: ``uncertain``: an effect on callers the comparison could not settle).
     might_break: list[dict[str, Any]]
     #: Every breaking row in the window; ``might_break`` lists the first 20.
     might_break_total: int = 0
+    #: The rows whose certainty is ``measured``.
+    might_break_measured: int = 0
     shape: BriefingShape
     #: Changes outside the themes.
     other_changes: int
@@ -351,8 +393,16 @@ class ChangeBriefingResponse(BaseModel):
     #: ``{component: directory}`` for every component of the repository, touched or not.
     roots: dict[str, str] = {}
     coverage: BriefingCoverage
-    #: Markdown, written by the repository's model; null until written or without one.
+    #: Markdown, written by the repository's model; null until written or without
+    #: one. Cites changes as ``[pr-12]``; ``refs`` names each as its forge does.
+    #: Its "Shape of the code" and "Might break for you" are written from the
+    #: measured facts, never by the model; the latter ends with how many
+    #: changes were checked.
     prose: str | None = None
+    #: ``{change_id: forge ref}`` for every change the prose cites or the themes
+    #: and might_break rows name.
+    refs: dict[str, str] = {}
     #: ``ready`` | ``writing`` | ``off`` (no model, offline or switched off) |
-    #: ``failed`` | ``none`` (no changes in the window).
+    #: ``failed`` (the call failed or its reply was rejected; tried again after
+    #: a wait, ``writing`` only once it is) | ``none`` (no changes in the window).
     prose_status: str

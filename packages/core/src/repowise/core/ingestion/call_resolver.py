@@ -101,7 +101,7 @@ from .language_data import (
     get_external_receiver_types,
     get_external_return_types,
 )
-from .languages.receiver_types import external_type_name, holds_function
+from .languages.receiver_types import _is_java_array, external_type_name, holds_function
 from .models import (
     TS_JS_LANGUAGES,
     CallReceiver,
@@ -1817,7 +1817,10 @@ class CallResolver(
         caller_id: str,
         language: str,
     ) -> str | None:
-        """The repository symbol the inner call of a chain resolves to."""
+        """The repository symbol the inner call of a chain resolves to.
+
+        Ceiling: overloads of a class and its superclass are told apart by argument count only.
+        """
         if language not in self._return_type_chain_languages:
             # Admitted by its table alone; inferring from repository return
             # types is not admitted for this language.
@@ -1951,7 +1954,12 @@ class CallResolver(
     def _callee_return_type(
         self, callee_id: str, argument_count: int | None, language: str
     ) -> str | None:
-        """The type a call to *callee_id* yields, unless its overloads disagree."""
+        """The type a call to *callee_id* yields, unless its overloads disagree.
+
+        Ceiling, Java: a type parameter names no type, also where the value's type argument is a
+        repository type. Wrong, Java: two overloads of one argument count that return one name, a
+        type in the first and a type parameter of the method in a later one, read it as the type.
+        """
         if language == "cpp":
             return self._cpp_chain_return_class(callee_id, argument_count)
         symbol = self._symbols_by_id.get(callee_id)
@@ -1968,8 +1976,9 @@ class CallResolver(
         if self._overloads_disagree(symbol, symbol_path, argument_count):
             return None
         if type_name is not None and language == "java":
-            # Read where the method declares it, with its member types in scope.
-            return self._read_java_type(symbol_path, callee_id, type_name)
+            # Read where the method declares it: the caller's file may see another type of the name.
+            found = self._java_class_named(symbol_path, callee_id, type_name)
+            return found[1] if found and not _is_java_array(raw_return, language) else None
         return type_name
 
     def _return_typed_call(self, caller_id: str, sym_id: str, tier: str, line: int) -> ResolvedCall:
@@ -2173,6 +2182,13 @@ class CallResolver(
         caller_id: str,
     ) -> tuple[bool, ResolvedCall | None]:
         """Tier 1, as ``(handled, edge)``: a handled None is a refusal."""
+        language = self._language_of(file_path)
+        if language == "csharp" and call.is_construction:
+            # The flat index and the one-parent method key are last-wins across
+            # same-named nested types, so a construction asks the line scopes.
+            decided = self._csharp_same_file_construction(file_path, call, caller_id)
+            if decided is not None:
+                return decided
         own = self._enclosing_class_method(file_path, call, caller_id)
         # Own scope answers recursion, where the site proves it is recursion.
         own_refused = own == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
@@ -2184,7 +2200,6 @@ class CallResolver(
         # Python, Go and Rust share the member rule but keep the flat table as
         # a fallback for names no top-level symbol claims (class-scoped
         # bindings live there alone).
-        language = self._language_of(file_path)
         if language == "rust":
             item = self._rust_block_call(file_path, call, caller_id)
             if item is not None:
