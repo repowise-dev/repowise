@@ -197,6 +197,10 @@ the index and renders the structural wiki.
 
 Refresh the index for files changed since the last sync, plus affected wiki pages in docs mode.
 
+If an incoming commit and a local edit touch the same source file, a plain update names the file and keeps the previous sync point. Commit or stash the edit and retry, or use `--working-tree` to include it.
+
+In a workspace, the affected repository stays pending. This check also runs when a configuration change requires a full rebuild of an indexed member and its previous sync commit is still available.
+
 ```bash
 repowise update                        # diff since last sync
 repowise update --since v1.0.0 --working-tree
@@ -220,7 +224,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 | `--index-only` | Skip model regeneration. Template pages still render. In a workspace, applies to every stale repo. | off |
 | `--defer-docs` | With `--index-only` or `--no-docs`, store the facts and mark affected docs stale without rendering or embedding. Single repo only (pass a path and `--no-workspace`). Not with `--docs` or `--full`. | off |
 | `--refresh-git` | Re-read Git history at the current tier and commit cap, even at an unchanged HEAD. Requires `--index-only --defer-docs`. Not with `--full`. | off |
-| `--working-tree` | Also index staged, unstaged and untracked work. A plain update stops if a source file has both incoming commits and local edits. Commit or stash those edits to retry, or include them with this flag. `repowise watch` always does. | off |
+| `--working-tree` | Also index staged, unstaged and untracked work. `repowise watch` always does. | off |
 | `--full` | Leave nothing stale: catch a full index up, or upgrade a fast one. One repo at a time (`--repo <alias>` in a workspace). | off |
 | `--workspace` / `-w` | All stale workspace repos plus cross-repo analysis. Each repo keeps its own docs mode unless a flag overrides it. | auto-detect |
 | `--repo` | One workspace repo by alias (implies `--workspace`). | |
