@@ -15,6 +15,8 @@
 ``("y", type)``                         the class object of *type*, a value like any other
 ``("b", id, receiver, gives)``          a declared function, read through *receiver*.
                                         *gives*: what a decorator made it return, or None
+``("d", kind, function)``               a function behind a property, or one that takes the
+                                        class or nothing: ``property``, ``class``, ``static``
 ``("s", key, receiver)``                *receiver* as the classes above *key* see it
 ``("l", type, values)``                 one of the *values* of *type* that are written out
 ``("m", path)``                         a module
@@ -49,6 +51,7 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
     "f": ((1, True), (2, False)),
     "y": ((1, False),),
     "b": ((2, False), (3, False)),
+    "d": ((2, False),),
     "s": ((2, False),),
     "l": ((1, False),),
 }

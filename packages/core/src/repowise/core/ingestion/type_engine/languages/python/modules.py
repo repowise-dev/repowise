@@ -1,0 +1,117 @@
+"""Which file an import names, as the build's import resolver decided."""
+
+from __future__ import annotations
+
+import posixpath
+from collections.abc import Callable, Collection, Iterable
+
+from ...types import Type
+
+#: ``(module as written, resolved file, ((name in the source module or None, source
+#: file), ...))`` of one import statement.
+PythonImport = tuple[str, str | None, tuple[tuple[str | None, str | None], ...]]
+
+LIBRARY = "~"
+_EXTERNAL = "external:"
+#: Modules that declare what a bundled one does.
+_SAME = {"typing_extensions": "typing", "collections.abc": "typing", "types": "typing"}
+
+
+class Modules:
+    def __init__(
+        self,
+        files: Collection[str],
+        library: Collection[str],
+        imports: Callable[[str], Iterable[PythonImport]],
+    ) -> None:
+        self._files = files
+        self._library = library
+        self._imports = imports
+        self._tables: dict[str, dict[tuple[str, str | None], tuple[str | None, str | None]]] = {}
+        #: Where a special form is a plain name.
+        self.typing = frozenset({f"{LIBRARY}typing", f"{LIBRARY}builtins"})
+
+    def _table(self, path: str) -> dict[tuple[str, str | None], tuple[str | None, str | None]]:
+        held = self._tables.get(path)
+        if held is None:
+            held = self._tables[path] = {}
+            for module, resolved, bindings in self._imports(path):
+                held.setdefault((module, "*"), (resolved, resolved))
+                for name, source in bindings:
+                    held.setdefault((module, name), (source, resolved))
+        return held
+
+    def _module(self, source: str | None) -> Type:
+        if source is None:
+            return None
+        if source.startswith(_EXTERNAL):
+            name = source[len(_EXTERNAL) :]
+            name = _SAME.get(name, name)
+            return ("m", LIBRARY + name) if LIBRARY + name in self._library else ("x", name, ())
+        return ("m", source)
+
+    def _library_module(self, module: str) -> Type:
+        return self._module(_EXTERNAL + module)
+
+    def star(self, path: str, module: str) -> str | None:
+        held = self._library_module(module) if path.startswith(LIBRARY) else self._module(
+            self._table(path).get((module, "*"), (None, None))[0]
+        )
+        return held[1] if held is not None and held[0] == "m" else None
+
+    def whole(self, path: str, module: str) -> Type:
+        """``import module as x``."""
+        if path.startswith(LIBRARY):
+            return self._library_module(module)
+        return self._module(self._table(path).get((module, None), (None, None))[0])
+
+    def package(self, path: str, module: str) -> Type:
+        """What ``import a.b`` binds: the package ``a``."""
+        held = self.whole(path, module)
+        depth = module.count(".")
+        if held is None or held[0] == "x" or held[1].startswith(LIBRARY):
+            return self._library_module(module.partition(".")[0])
+        at = held[1].removesuffix("/__init__.py").removesuffix(".py")
+        for _ in range(depth):
+            at = posixpath.dirname(at)
+        return ("m", self._file_of(at) or f"{at}/")
+
+    def named(self, path: str, module: str, name: str) -> tuple[Type, str | None]:
+        """The module ``from module import name`` reads, and the file to look *name* up
+        in; None for the file where *name* is a module itself."""
+        if path.startswith(LIBRARY):
+            held = self._library_module(module)
+            return held, held[1] if held is not None and held[0] == "m" else None
+        table = self._table(path)
+        found = table.get((module, name))
+        if found is None and not module.strip("."):
+            # ``from . import name`` is kept as an import of the module ``.name``.
+            found = table.get((module + name, name))
+            if found is not None:
+                return self._module(found[0]), None
+        if found is None:
+            return None, None
+        source = self._module(found[0])
+        if source is None or source[0] == "x":
+            return source, None
+        if source[1].startswith(LIBRARY):
+            return source, source[1]
+        at = source[1].removesuffix(".py").removesuffix("/__init__")
+        written = "/".join([*module.strip(".").split("."), name])
+        if f"/{at}".endswith(f"/{written}"):
+            # The name is a module, unless the package itself binds it to something else.
+            return source, self._file_of(posixpath.dirname(at))
+        return source, source[1]
+
+    def _file_of(self, base: str) -> str | None:
+        return next((p for p in (f"{base}/__init__.py", f"{base}.py") if p in self._files), None)
+
+    def inside(self, path: str, name: str) -> Type:
+        """The module *name* of the package *path* is."""
+        if path.startswith(LIBRARY):
+            inner = f"{path}.{name}"
+            return ("m", inner) if inner in self._library else None
+        if not path.endswith("/__init__.py") and not path.endswith("/"):
+            return None
+        found = self._file_of(posixpath.join(posixpath.dirname(path), name))
+        return ("m", found) if found is not None else None
