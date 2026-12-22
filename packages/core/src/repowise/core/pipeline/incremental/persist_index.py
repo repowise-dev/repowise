@@ -27,7 +27,7 @@ from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
-from .routes import refresh_routes, refresh_sites
+from .routes import held_files, refresh_routes, refresh_sites
 
 
 @dataclass(kw_only=True)
@@ -432,7 +432,14 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
     # Handlers bind to the stored symbols and the code_origin rule reads the
     # stored origins, so this follows both. Gated inside on the diff.
     with timed(ctx.timings, "persist.routes"):
-        await refresh_routes(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log)
+        await refresh_routes(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_files(ctx.graph_builder, ctx.source_map),
+        )
 
 
 async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
