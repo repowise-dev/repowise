@@ -63,7 +63,9 @@ def parse(
     if name == "pyproject.toml":
         return _parse_pyproject(manifest_path, repo_root, dependency_groups=dependency_groups)
     if name.startswith("requirements") and name.endswith(".txt"):
-        return _parse_requirements(manifest_path, repo_root, is_dev="dev" in name.lower())
+        parts = re.split(r"[-_.]", requirements_group(name) or "")
+        is_dev = "dev" in name.lower() or not DEV_GROUPS.isdisjoint(parts)
+        return _parse_requirements(manifest_path, repo_root, is_dev=is_dev)
     return []
 
 

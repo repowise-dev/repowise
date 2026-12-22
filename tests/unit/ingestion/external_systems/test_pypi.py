@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.external_systems import extract_external_systems, pypi
 
 
@@ -126,6 +128,22 @@ def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
     )
     records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
     assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
+
+
+@pytest.mark.parametrize(
+    ("name", "is_dev"),
+    [
+        ("requirements.txt", False),
+        ("requirements-prod.txt", False),
+        ("requirements-dev.txt", True),
+        ("requirements-test.txt", True),
+        ("requirements_lint.txt", True),
+        ("requirements-docs-3.12.txt", True),
+    ],
+)
+def test_requirements_file_name_decides_dev(tmp_path, name, is_dev):
+    p = _write(tmp_path, name, "pkg==1.0\n")
+    assert [r.is_dev_dep for r in pypi.parse(p, tmp_path)] == [is_dev]
 
 
 def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
