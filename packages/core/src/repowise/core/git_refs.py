@@ -380,7 +380,7 @@ def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]
     out = _read(repo_path, ["log", "--reverse", "--format=%x00%H", "--name-only", f"{base}..{head}"])
     sets: list[frozenset[str]] = []
     for block in out.split("\x00"):
-        paths = {line.strip() for line in block.splitlines()[1:] if line.strip()}
+        paths = {line.strip() for line in block.split("\n")[1:] if line.strip()}
         if paths:
             sets.append(frozenset(paths))
     return sets
@@ -492,7 +492,7 @@ def find_path_removal(repo_path: str, path: str) -> PathRemoval | None:
         return None
 
     renames = _read(repo_path, ["show", "-M", "--diff-filter=R", "--name-status", "--format=", sha])
-    for line in renames.splitlines():
+    for line in renames.split("\n"):
         parts = line.split("\t")
         if len(parts) == 3 and parts[0].startswith("R") and parts[1] == path:
             return PathRemoval(commit=sha, moved_to=[parts[2]])
@@ -500,7 +500,7 @@ def find_path_removal(repo_path: str, path: str) -> PathRemoval | None:
     stem_dir = f"{PurePosixPath(path).with_suffix('').as_posix()}/"
     added = _read(repo_path, ["show", "--diff-filter=A", "--name-only", "--format=", sha])
     split_into = sorted(
-        {line.strip() for line in added.splitlines() if line.strip().startswith(stem_dir)}
+        {line.strip() for line in added.split("\n") if line.strip().startswith(stem_dir)}
     )
     return PathRemoval(commit=sha, moved_to=split_into)
 

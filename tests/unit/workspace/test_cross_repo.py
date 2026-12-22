@@ -55,15 +55,16 @@ class TestParseGitLog:
         assert commits[1].author_email == "bob@co.com"
         assert commits[1].files == ["src/main.py"]
 
-    def test_non_ascii_names_are_the_files_names(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("name", ["café.py", "a\u2028b.py"])
+    def test_non_ascii_names_are_the_files_names(self, tmp_path: Path, name: str) -> None:
         for args in (
             ["init", "-q"],
-            ["add", "café.py"],
+            ["add", name],
             ["-c", "user.name=A", "-c", "user.email=a@co.com", "commit", "-qm", "add"],
         ):
-            (tmp_path / "café.py").write_text("x = 1\n", encoding="utf-8")
+            (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
             subprocess.run(["git", *args], cwd=tmp_path, check=True)
-        assert [c.files for c in _parse_git_log(tmp_path)] == [["café.py"]]
+        assert [c.files for c in _parse_git_log(tmp_path)] == [[name]]
 
     @pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
     def test_a_name_that_is_not_utf8_does_not_lose_the_log(self, tmp_path: Path) -> None:

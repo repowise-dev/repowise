@@ -340,7 +340,7 @@ def _parse_git_log(
     commits: list[_GitCommit] = []
     current: _GitCommit | None = None
 
-    for line in result.stdout.splitlines():
+    for line in result.stdout.split("\n"):
         if line.startswith("\x00") or line == "\x00":
             # Commit boundary — flush previous, parse header
             if current is not None and current.files:

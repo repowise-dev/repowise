@@ -288,18 +288,21 @@ class TestFindPathRemoval:
         assert removal is not None
         assert removal.moved_to == ["new_name.py"]
 
-    def test_a_rename_between_non_ascii_names_is_followed(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("new_name", ["thé.py", "a\u2028b.py"])
+    def test_a_rename_between_non_ascii_names_is_followed(
+        self, tmp_path: Path, new_name: str
+    ) -> None:
         root = tmp_path / "accents"
         root.mkdir()
         _run(root, "init", "-b", "main")
         _commit(root, "café.py", "def run():\n    pass\n", "add")
-        _run(root, "mv", "café.py", "thé.py")
+        _run(root, "mv", "café.py", new_name)
         _run(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "rename")
 
         removal = find_path_removal(str(root), "café.py")
 
         assert removal is not None
-        assert removal.moved_to == ["thé.py"]
+        assert removal.moved_to == [new_name]
 
     def test_a_split_into_a_same_named_directory_lists_its_files(self, tmp_path: Path) -> None:
         """The #1929 shape: ``shell.py`` becomes the package ``shell/``."""
