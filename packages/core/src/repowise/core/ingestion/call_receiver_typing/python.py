@@ -8,6 +8,7 @@ from ..decorator_names import decorator_base, is_property_accessor, is_property_
 from ..languages.python_modules import module_parts
 from ..models import NamedBinding, Symbol
 from ..return_types import declared_return_type
+from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
 
 # A ``return`` statement opening its line, or following a compound statement's
@@ -77,6 +78,18 @@ def _has_trailing_alternative(expr: str) -> bool:
     return False
 
 
+def _returns_only_cls_calls(body: list[str]) -> bool:
+    """Whether the body lines never yield, and every ``return`` (one at least) is ``cls(...)``."""
+    if any(_YIELD.search(text) for text in body):
+        return False
+    returned = [
+        ret.group(1).split("#", 1)[0].strip() for text in body if (ret := _RETURN.match(text))
+    ]
+    return bool(returned) and all(
+        _CLS_RETURNED.match(expr) and not _has_trailing_alternative(expr) for expr in returned
+    )
+
+
 class PythonReturnTypes:
     """Python return typing: the annotation's class, else a returned module object."""
 
@@ -101,42 +114,37 @@ class PythonReturnTypes:
             decorator_base(d) == "classmethod" for d in symbol.decorators
         ):
             return None
-        if not self._is_python_cls_receiver(path, "cls", symbol.id):
+        if not self._is_python_cls_receiver(path, "cls", symbol.id) or self._redeclares_cls(
+            symbol, path
+        ):
             return None
         lines = self._lines_of(path)
         body = self._own_body_lines(symbol, path)
+        if not _returns_only_cls_calls([lines[n - 1] for n in body if n <= len(lines)]):
+            return None
+        if not _ends_in_return(lines, body, symbol.start_line):
+            return None
+        return self._caller_class_id(symbol.id)
+
+    def _redeclares_cls(self, symbol: Symbol, path: str) -> bool:
+        """Whether a def or class inside *symbol* is itself named ``cls``."""
         parsed = self._parsed_files.get(path)
-        if parsed is not None and any(
+        return parsed is not None and any(
             s.name == "cls"
             and (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
             and symbol.start_line < s.start_line <= symbol.end_line
             for s in parsed.symbols
-        ):
-            return None
-        returns = 0
-        for n in body:
-            text = lines[n - 1] if n <= len(lines) else ""
-            if _YIELD.search(text):
-                return None
-            ret = _RETURN.match(text)
-            if ret is None:
-                continue
-            expr = ret.group(1).split("#", 1)[0].strip()
-            if _CLS_RETURNED.match(expr) is None or _has_trailing_alternative(expr):
-                return None
-            returns += 1
-        if returns == 0 or not _ends_in_return(lines, body, symbol.start_line):
-            return None
-        return self._caller_class_id(symbol.id)
+        )
 
     def _python_qualified_class(
         self, file_path: str, type_name: str
     ) -> tuple[str, str, str] | None:
         """``(file, class id, "import")`` for a Python dotted type ``mod.Class``."""
-        qualifier, dot, cls_name = type_name.rpartition(".")
-        if not dot or not cls_name.isidentifier():
+        qualifier, cls_name = type_qualifier(type_name), bare_type_name(type_name)
+        if not qualifier or not cls_name.isidentifier():
             return None
-        mod_file = self._module_named(file_path, (), qualifier, qualifier.partition(".")[0])
+        head = dotted_type_segments(qualifier)[0]
+        mod_file = self._module_named(file_path, (), qualifier, head)
         if mod_file is None:
             return None
         declaring = self._barrel_origins.get(mod_file, {}).get(cls_name) or mod_file

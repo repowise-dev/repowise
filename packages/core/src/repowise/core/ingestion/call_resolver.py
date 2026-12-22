@@ -2945,14 +2945,26 @@ class CallResolver(
             if published is not None:
                 hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
             elif self._language_of(file_path) == "python":
-                binding = (
-                    local[0]
-                    if local is not None
-                    else self._import_bindings.get(file_path, {}).get(receiver_name)
+                binding = local[0] if local is not None else None
+                hit = self._python_from_imported_module_call(
+                    file_path, call, caller_id, name_file, binding
                 )
-                if binding is not None and self._module_bound(binding) == name_file:
-                    hit = self._module_alias_call(file_path, name_file, call, caller_id)
         return _guessed(hit) if guessed else hit
+
+    def _python_from_imported_module_call(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        name_file: str,
+        binding: NamedBinding | None,
+    ) -> ResolvedCall | None:
+        """``util.f()`` after ``from pkg import util``, where *name_file* is the module itself."""
+        if binding is None:
+            binding = self._import_bindings.get(file_path, {}).get(call.receiver_name)
+        if binding is None or self._module_bound(binding) != name_file:
+            return None
+        return self._module_alias_call(file_path, name_file, call, caller_id)
 
     def _python_imported_name_call(
         self, file_path: str, call: CallSite, caller_id: str
