@@ -23,7 +23,10 @@ row differs.
   `RANDOM_ID` in `store_diff.py`), and JSON is compared by value.
 - A change that is meant to alter stored rows fails here too. Say in the pull
   request which tables moved and why. The rows are in `base.db` and `head.db` in
-  the work directory, `~/.cache/repowise-update-speed`.
+  `~/.cache/repowise-update-speed`, or in a folder of that name under
+  `--work-dir`. The folder is safe to delete: the next run makes it again.
+- No `REPOWISE_*` variable of yours reaches the runs, so a configured database
+  is never written to.
 - A tree that raises an analyser or schema version makes its first update redo
   work, and the table shows that cost.
 

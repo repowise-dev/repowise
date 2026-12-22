@@ -9,10 +9,17 @@ from uuid import uuid4
 
 import pytest
 
-_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "update_speed" / "store_diff.py"
-_spec = importlib.util.spec_from_file_location("store_diff", _SCRIPT)
-store_diff = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(store_diff)
+_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts" / "update_speed"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+store_diff, run = _load("store_diff"), _load("run")
 
 
 def _store(path: Path, rows: list[tuple], extra: str = "") -> Path:
@@ -96,3 +103,51 @@ def test_a_table_only_one_store_has_is_named(before: Path, tmp_path: Path) -> No
 def test_a_full_text_index_is_left_out(before: Path, tmp_path: Path) -> None:
     after = _store(tmp_path / "after.db", BEFORE, "CREATE VIRTUAL TABLE pages USING fts5(body)")
     assert store_diff.differences(before, after) == []
+
+
+def test_no_setting_of_the_person_who_runs_it_reaches_a_run(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_DB_URL", "postgresql://production/repowise")
+    monkeypatch.setenv("REPOWISE_DATABASE_URL", "postgresql://production/repowise")
+    monkeypatch.setenv("SOME_API_KEY", "secret")
+    env = run.child_env(tmp_path, tmp_path)
+    assert {name for name in env if name.upper().startswith("REPOWISE_")} == {
+        "REPOWISE_COMMIT_HEALTH_BACKGROUND",
+        "REPOWISE_COMMIT_HEALTH_COMMITS",
+    }
+    assert "SOME_API_KEY" not in env and env["HOME"] == str(tmp_path)
+
+
+def test_a_download_that_failed_is_tried_again(tmp_path: Path, monkeypatch) -> None:
+    source, repo = tmp_path / "source", tmp_path / "work" / "repo"
+    for path in (source, repo):  # the first run got as far as `git init`
+        path.mkdir(parents=True)
+        run.git(path, "init", "--quiet")
+    edited = source / "helper.ts"
+    edited.write_text("export const one = () => { return 1; };\n", encoding="utf-8")
+    run.git(source, "add", "helper.ts")
+    run.git(source, "commit", "--quiet", "--message", "one")
+    monkeypatch.setattr(run, "REPO_URL", source.as_uri())
+    monkeypatch.setattr(run, "REPO_COMMIT", run.git(source, "rev-parse", "HEAD").strip())
+    monkeypatch.setattr(run, "EDITED_FILE", "helper.ts")
+    monkeypatch.setattr(run, "repowise", lambda _tree, repo, *_: (repo / ".repowise").mkdir() or {})
+
+    run.prepare(tmp_path, tmp_path / "work")
+
+    assert "/* edited */" in (repo / "helper.ts").read_text(encoding="utf-8")
+
+
+def test_the_work_directory_keeps_what_was_there(tmp_path: Path, monkeypatch) -> None:
+    tree = tmp_path / "tree"
+    (tree / "packages" / "core" / "src" / "repowise").mkdir(parents=True)
+    seen: list[Path] = []
+
+    def prepare(_base: Path, work: Path):
+        seen.append(work)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(run, "prepare", prepare)
+    argv = ["run.py", "--base", str(tree), "--head", str(tree), "--work-dir", str(tmp_path)]
+    monkeypatch.setattr(run.sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        run.main()
+    assert seen == [tmp_path.resolve() / "repowise-update-speed"]

@@ -54,7 +54,9 @@ INIT = [
 ]
 UPDATE = ["update", "--index-only"]
 
-DEFAULT_WORK_DIR = Path.home() / ".cache" / "repowise-update-speed"
+DEFAULT_WORK_DIR = Path.home() / ".cache"
+#: The folder of its own under the work directory: what is in it gets deleted.
+WORK_FOLDER = "repowise-update-speed"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -77,11 +79,15 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout
 
 
-def repowise(tree: Path, repo: Path, args: list[str], home: Path) -> dict[str, float]:
-    """Run one command with *tree*'s code in *repo*; CPU seconds per phase."""
-    out = home / "cpu.json"
-    out.unlink(missing_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")} | {
+def child_env(tree: Path, home: Path) -> dict[str, str]:
+    """The environment of a run with *tree*'s code. No setting is inherited: a
+    configured database would receive the rows of this check."""
+    kept = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.upper().startswith("REPOWISE_") and not name.upper().endswith("_API_KEY")
+    }
+    return kept | {
         "PYTHONPATH": os.pathsep.join(
             str(tree / "packages" / name / "src") for name in ("core", "server", "cli")
         ),
@@ -95,12 +101,18 @@ def repowise(tree: Path, repo: Path, args: list[str], home: Path) -> dict[str, f
         "REPOWISE_COMMIT_HEALTH_BACKGROUND": "0",
         "REPOWISE_COMMIT_HEALTH_COMMITS": "1",
     }
+
+
+def repowise(tree: Path, repo: Path, args: list[str], home: Path) -> dict[str, float]:
+    """Run one command with *tree*'s code in *repo*; CPU seconds per phase."""
+    out = home / "cpu.json"
+    out.unlink(missing_ok=True)
     log = home / "last-run.log"
     with log.open("w", encoding="utf-8") as sink:
         done = subprocess.run(
             [sys.executable, str(HERE / "cpu_run.py"), str(out), *args],
             cwd=repo,
-            env=env,
+            env=child_env(tree, home),
             stdin=subprocess.DEVNULL,
             stdout=sink,
             stderr=subprocess.STDOUT,
@@ -110,10 +122,19 @@ def repowise(tree: Path, repo: Path, args: list[str], home: Path) -> dict[str, f
     return json.loads(out.read_text(encoding="utf-8"))
 
 
+def _has_commit(repo: Path, commit: str) -> bool:
+    if not (repo / ".git").is_dir():  # else git would ask a repository above it
+        return False
+    found = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True
+    )
+    return found.returncode == 0
+
+
 def prepare(base: Path, work_dir: Path) -> tuple[Path, Path]:
     """The edited repository, and a copy of the index made before the edit."""
     repo, index = work_dir / "repo", work_dir / "index"
-    if not (repo / ".git").is_dir():
+    if not _has_commit(repo, REPO_COMMIT):  # also after a download that failed
         repo.mkdir(parents=True, exist_ok=True)
         git(repo, "init", "--quiet")
         depth = ("--depth", str(HISTORY_DEPTH))
@@ -163,7 +184,12 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--base", type=Path, required=True, help="the checkout to compare with")
     ap.add_argument("--head", type=Path, default=HERE.parents[1], help="default: this checkout")
     ap.add_argument("--runs", type=int, default=3, help="updates per tree")
-    ap.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
+    ap.add_argument(
+        "--work-dir",
+        type=Path,
+        default=DEFAULT_WORK_DIR,
+        help=f"where to put the {WORK_FOLDER} folder, default: %(default)s",
+    )
     args = ap.parse_args()
     for tree in (args.base, args.head):
         if not (tree / "packages" / "core" / "src" / "repowise").is_dir():
@@ -173,7 +199,11 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    base, head, work = args.base.resolve(), args.head.resolve(), args.work_dir.resolve()
+    base, head, work = (
+        args.base.resolve(),
+        args.head.resolve(),
+        args.work_dir.resolve() / WORK_FOLDER,
+    )
     repo, index = prepare(base, work)
     trees = {"base": base, "head": head}
     cpu: dict[str, list[dict[str, float]]] = {name: [] for name in trees}
