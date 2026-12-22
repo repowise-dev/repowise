@@ -11,6 +11,8 @@ import hashlib
 from functools import lru_cache
 from pathlib import Path
 
+from repowise.core.fs_walk import iter_glob
+
 _CORE = Path(__file__).resolve().parent
 
 
@@ -38,7 +40,7 @@ def _source_files(sources: tuple[str, ...], skip: tuple[str, ...]) -> list[tuple
     found: dict[str, bytes] = {}
     for source in sources:
         root = _CORE / source
-        files = root.rglob("*.py") if root.is_dir() else [root]
+        files = iter_glob(root, "*.py") if root.is_dir() else [root]
         kept = {
             rel: _content(path)
             for path in files
