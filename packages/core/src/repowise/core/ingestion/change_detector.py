@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 import structlog
 
+from ..author_identity import clean_git_text
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
@@ -424,7 +425,9 @@ class ChangeDetector:
         """
         scope = ("--", self._prefix) if self._prefix else ()
         listing = repo.git.ls_files("--others", "--exclude-standard", "-z", *scope)
-        return [p for p in (self._within(raw) for raw in listing.split("\0") if raw) if p]
+        # A name that is not valid UTF-8 is in no index.
+        names = (raw for raw in listing.split("\0") if raw and clean_git_text(raw) == raw)
+        return [p for p in map(self._within, names) if p]
 
     def _file_diff_from_item(self, item: object) -> FileDiff:
         """Build a :class:`FileDiff` from one GitPython ``Diff``.

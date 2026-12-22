@@ -8,6 +8,8 @@ question — what is on disk that ``HEAD`` does not have.
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import git as gitpython
@@ -49,6 +51,13 @@ class TestGetWorkingTreeChanges:
     def test_an_untracked_file_is_named_as_it_is(self, repo: Path, name: str) -> None:
         (repo / name).write_text("def new():\n    return 3\n", encoding="utf-8")
         assert [d.path for d in ChangeDetector(repo).get_working_tree_changes()] == [name]
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+    def test_an_untracked_name_that_is_not_utf8_is_left_out(self, repo: Path) -> None:
+        for name in (b"caf\xe9.py", b"new.py"):
+            with open(os.path.join(os.fsencode(repo), name), "w") as f:
+                f.write("x = 1\n")
+        assert [d.path for d in ChangeDetector(repo).get_working_tree_changes()] == ["new.py"]
 
     def test_unstaged_edit_is_a_modification(self, repo: Path) -> None:
         (repo / "main.py").write_text(
