@@ -11,23 +11,12 @@ from __future__ import annotations
 from typing import Any
 
 from repowise.core.analysis.execution_graph import ExecutionGraphIndex
+from repowise.core.analysis.health.perf.orm_models import may_relate_models
+from repowise.core.workspace.sqlalchemy_models import may_map_members
 
 #: Past this many edited files the two texts of each are not worth reading: the
 #: wide answer is close to the narrow one, and it leaves the walks to the pool.
 _MAX_EDITED_FILES = 50
-#: What declares a column, a relation or an eager-loading manager in Python.
-_PYTHON_MODEL_HINTS = (
-    b"ForeignKey(",
-    b"OneToOneField(",
-    b"ManyToManyField(",
-    b"get_queryset",
-    b"relationship(",
-    b"relation(",
-    b"mapped_column(",
-    b"Column(",
-    b"Mapped[",
-    b"Table(",
-)
 
 
 def affected_by_moved_symbols(
@@ -78,7 +67,8 @@ def _moves_a_model(diff: Any, texts: tuple[bytes, bytes]) -> bool:
     language = new.file_info.language
     if language == "python":
         return _parents(new) != _parents(old) or any(
-            hint in text for text in texts for hint in _PYTHON_MODEL_HINTS
+            may_relate_models(text) or may_map_members(text.decode("utf-8", "replace"))
+            for text in texts
         )
     if language == "java":
         return (

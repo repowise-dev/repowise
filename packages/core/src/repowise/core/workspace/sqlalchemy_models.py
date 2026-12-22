@@ -804,6 +804,16 @@ def _binds(stmt: ast.AST, name: str) -> bool:
 DECLARES_RE = re.compile(r"__tablename__|\bTable\s*\(")
 
 
+_MEMBER_RE = re.compile(
+    rf"\b(?:{'|'.join(sorted(_COLUMN_CALLS | _RELATIONSHIP_CALLS))}|Table)\s*\(|\bMapped\s*\["
+)
+
+
+def may_map_members(text: str) -> bool:
+    """Whether *text* may declare a column, a relationship or a ``Table``."""
+    return _MEMBER_RE.search(text) is not None
+
+
 def read_models(texts: Mapping[str, str]) -> Models | None:
     """The models the Python files of *texts* (repo-relative path -> source)
     declare, or None when none does. A file is parsed when it may declare a

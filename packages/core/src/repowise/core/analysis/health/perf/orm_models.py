@@ -39,6 +39,12 @@ _RELATION_HINTS: tuple[bytes, ...] = (b"ForeignKey(", b"OneToOneField(", b"ManyT
 
 # A manager or queryset class that eager-loads is found by these, even with no relation.
 _MANAGER_HINTS: tuple[bytes, ...] = (b"get_queryset",)
+
+
+def may_relate_models(source: bytes) -> bool:
+    """Whether *source* may declare a Django relation or an eager-loading manager."""
+    return any(hint in source for hint in _RELATION_HINTS + _MANAGER_HINTS)
+
 _EAGER_QUERYSET_CALLS = frozenset({"select_related", "prefetch_related"})
 
 _DJANGO_FORWARD_KIND = {
@@ -364,7 +370,7 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
         if source is None:
             continue
         paths[info.path] = info.abs_path
-        if not any(h in source for h in _RELATION_HINTS + _MANAGER_HINTS):
+        if not may_relate_models(source):
             continue
         try:
             classes = _scan_file(info.abs_path, info.language, source, pending)
@@ -1098,6 +1104,7 @@ __all__ = [
     "ModelIndex",
     "Relation",
     "build_model_index",
+    "may_relate_models",
     "read_django_models",
     "scan_django_classes",
 ]
