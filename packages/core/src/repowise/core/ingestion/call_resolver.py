@@ -284,12 +284,12 @@ _EXTENSION_KINDS = frozenset({"impl"})
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
 PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "typescript"}
+    {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "rust", "typescript"}
 )
 
 # Chain languages that type the inner call by the identity of the type it
 # returns (``_returned_type_id``); the rest read its type name.
-_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python"})
+_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python", "rust"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
@@ -1633,7 +1633,7 @@ class CallResolver(
                 )
                 if extension is not None:
                     return True, extension
-        if language in ("python", "dart", "kotlin"):
+        if language in ("python", "dart", "kotlin", "rust"):
             # A type name read in the caller's file is not evidence, and an
             # inherited method or an extension is not a refusal: the bare name
             # keeps the site where the language allows one.
@@ -1936,7 +1936,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin"):
+        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "rust"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
