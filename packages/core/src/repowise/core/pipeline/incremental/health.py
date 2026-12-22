@@ -136,8 +136,15 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
 
     Compared on what a reader sees — which markers fired, where, and how
     severely — so a file keeps its finding ids and their ages across an update
-    that re-derived the same history.
+    that re-derived the same history. Performance findings are left out: the
+    rewrite skips them, so a difference in one would never settle.
     """
+    # By type too: a row from before the column names no dimension.
+    performance = {
+        f.biomarker_type
+        for f in (*refreshed.findings, *stored_findings)
+        if getattr(f, "dimension", None) == "performance"
+    }
 
     def key(findings: Any) -> set:
         return {
@@ -148,6 +155,7 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
                 round(float(getattr(f, "health_impact", 0.0) or 0.0), 3),
             )
             for f in findings
+            if getattr(f, "biomarker_type", "") not in performance
         }
 
     return key(refreshed.findings) != key(stored_findings)

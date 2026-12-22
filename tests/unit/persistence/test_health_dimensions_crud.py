@@ -337,6 +337,7 @@ async def test_a_history_rescore_leaves_the_performance_queue_alone(
     (row,) = await get_health_findings(async_session, repo.id, include_withheld=True)
     row.queue_eligible, row.queue_tier = True, 1
     row.dimension = stored_dimension  # None: a row from before the column
+    row.health_impact = 0.5  # not what a rescore gives it
     row_id = row.id
     await async_session.commit()
 
@@ -355,3 +356,10 @@ async def test_a_history_rescore_leaves_the_performance_queue_alone(
     slow_row = next(r for r in rows if r.biomarker_type == "io_in_loop")
     assert len(rows) > 1  # the history marker came in
     assert (slow_row.id, slow_row.queue_eligible, slow_row.queue_tier) == (row_id, True, 1)
+
+    # The row still differs from its rescore, and the next update rewrites nothing.
+    ids = {r.id for r in rows}
+    await async_session.commit()
+    assert await refresh_unchanged_history(async_session, repo.id, ".", skip_paths=set()) == 0
+    again = await get_health_findings(async_session, repo.id, include_withheld=True)
+    assert {r.id for r in again} == ids
