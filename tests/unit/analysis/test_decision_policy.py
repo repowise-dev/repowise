@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -946,3 +947,135 @@ def test_layer_mode_reads_full_for_a_missing_or_broken_config(tmp_path: Path):
     assert layer_mode(tmp_path) == "full"
     _write_config(tmp_path, "decisions:\n  mode: off\n")
     assert layer_mode(tmp_path) == "off"
+
+
+# ---------------------------------------------------------------------------
+# Resolution edge cases: warning order, legacy precedence, boundaries
+# ---------------------------------------------------------------------------
+
+
+def test_warning_order_is_stable_across_a_composite_bad_config():
+    config = {
+        "decisions": {
+            "preset": "bogus",
+            "enabled": "yes",
+            "llm": 1,
+            "sources": {
+                "code_comment": True,
+                "cli": True,
+                "adr": {"wat": 1},
+                "pr": "yes",
+            },
+            "session_mining": "yes",
+            "discovery": {"max_sessions": 0},
+            "harnesses": "codex",
+            "mode": "bogus",
+            "sync": "no",
+            "update_mining": "yes",
+            "nonsense": True,
+        }
+    }
+
+    resolution = resolve_policy(config)
+
+    assert resolution.warnings == (
+        "Unknown preset 'bogus'; ignoring it.",
+        "`decisions.enabled` is not a boolean; ignoring it.",
+        "`decisions.llm` is not a boolean; ignoring it.",
+        (
+            "`decisions.sources.code_comment` names a retired source that no "
+            "longer extracts; it has no effect."
+        ),
+        "Unknown decision source 'cli' in config; ignoring it.",
+        "Unknown key `decisions.sources.adr.wat`; ignoring it.",
+        "`decisions.sources.pr` must be a boolean or a mapping; ignoring it.",
+        "`decisions.session_mining` is not a boolean; ignoring it.",
+        "`decisions.discovery.max_sessions` must be between 1 and 24; using 12.",
+        "`decisions.harnesses:` is not a list; ignoring it.",
+        "Unknown `decisions.mode` 'bogus'; treating it as read_only.",
+        "`decisions.sync` is not a boolean; treating it as false.",
+        "`decisions.update_mining` is not a boolean; ignoring it.",
+        "Unknown key `decisions.nonsense`; ignoring it.",
+    )
+    assert resolution.legacy_keys == ("session_mining",)
+    assert resolution.policy.mode == "read_only"
+    assert resolution.policy.sources["adr"].enabled is True
+    assert resolution.policy.sources["adr"].llm is True
+    assert resolution.policy.sources["session"].enabled is False
+
+
+@pytest.mark.parametrize(
+    ("config", "warnings", "legacy_keys", "session_enabled", "session_llm"),
+    [
+        (
+            {"decisions": {"session_mining": "yes"}},
+            ("`decisions.session_mining` is not a boolean; ignoring it.",),
+            ("session_mining",),
+            False,
+            True,
+        ),
+        (
+            {"decisions": {"session_mining": None}},
+            (),
+            (),
+            False,
+            True,
+        ),
+        (
+            {
+                "decisions": {
+                    "preset": "balanced",
+                    "sources": {"session": False},
+                    "session_mining": True,
+                }
+            },
+            (
+                "`decisions.session_mining: true` is overridden by "
+                "`preset: balanced`, which switches this source off.",
+            ),
+            ("session_mining",),
+            False,
+            True,
+        ),
+    ],
+)
+def test_legacy_session_mining_edge_cases(
+    config, warnings, legacy_keys, session_enabled, session_llm
+):
+    resolution = resolve_policy(config)
+
+    assert resolution.warnings == warnings
+    assert resolution.legacy_keys == legacy_keys
+    assert resolution.policy.sources["session"].enabled is session_enabled
+    assert resolution.policy.sources["session"].llm is session_llm
+
+
+def test_sources_boundaries_keep_silent_fields_and_leave_input_alone():
+    config = {
+        "decisions": {
+            "preset": "balanced",
+            "sources": {"adr": {"enabled": "yes", "llm": "no"}},
+        }
+    }
+    original = deepcopy(config)
+
+    resolution = resolve_policy(config)
+
+    assert resolution.warnings == ()
+    assert resolution.policy.sources["adr"].enabled is True
+    assert resolution.policy.sources["adr"].llm is True
+    assert config == original
+
+    full_partial = resolve_policy(
+        {"decisions": {"preset": "full", "sources": {"session_discovery": True}}}
+    )
+    assert full_partial.policy.sources["conventions"].enabled is False
+    assert full_partial.policy.sources["session_discovery"].enabled is True
+
+    empty_enumeration = resolve_policy({"decisions": {"preset": "balanced", "sources": {}}})
+    assert empty_enumeration.policy.sources["session_discovery"].enabled is False
+    assert empty_enumeration.policy.source_enabled("session") is True
+
+    non_mapping = resolve_policy({"decisions": {"preset": "balanced", "sources": "nope"}})
+    assert non_mapping.policy.sources["session_discovery"].enabled is True
+    assert any("`decisions.sources:` is not a mapping" in w for w in non_mapping.warnings)
