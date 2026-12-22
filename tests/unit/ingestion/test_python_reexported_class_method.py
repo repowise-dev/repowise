@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 _BASE = """\
@@ -280,3 +282,36 @@ def test_a_dotted_annotation_can_name_a_nested_class(tmp_path: Path) -> None:
     )
     went = {caller for caller, callee in calls if callee.endswith("::go")}
     assert went == {"pkg/nested.py::same_file", "pkg/uses.py::imported"}
+
+
+@pytest.mark.parametrize(
+    ("returned", "typed"),
+    [
+        ('cls("(")', True),
+        ('cls("#", ")")  # built', True),
+        ("cls(\n            1,\n        )", True),
+        ('cls("(") if flag else None', False),
+        ('cls("#") if flag else None', False),
+        ("cls(\n            1,\n        ) if flag else None", False),
+        ("cls(1).copy()", False),
+    ],
+)
+def test_a_return_types_the_call_only_when_cls_call_is_all_of_it(
+    tmp_path: Path, returned: str, typed: bool
+) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {
+            "pkg/shapes.py": (
+                "class Shape:\n"
+                "    @classmethod\n"
+                f"    def make(cls, flag):\n        return {returned}\n\n"
+                "    def draw(self):\n        return 1\n"
+            ),
+            "pkg/use.py": (
+                "from pkg.shapes import Shape\n\n"
+                "def go():\n    made = Shape.make(1)\n    made.draw()\n"
+            ),
+        },
+    )
+    assert (("pkg/use.py::go", "pkg/shapes.py::Shape::draw") in calls) is typed

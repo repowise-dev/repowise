@@ -24,6 +24,8 @@ _YIELD = re.compile(r"\byield\b")
 # A name or dotted name, alone on the rest of the line but for a comment; its
 # first segment is the local name an import binds.
 _NAME_RETURNED = re.compile(r"\s*(([A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*)\s*(?:#.*)?")
+# A string literal on one line: a parenthesis or a ``#`` in it is text.
+_STRING = re.compile(r"""'''.*?'''|\"{3}.*?\"{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
 _CLS_RETURNED = re.compile(r"\s*cls\s*\(")
 # ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
 _CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
@@ -63,23 +65,26 @@ def _ends_in_return(lines: list[str], body: list[int], start_line: int) -> bool:
     ]
     if not statements:
         return False
-    last = statements[-1]
-    return indent(last) == min(map(indent, statements)) and _ENDS.match(last) is not None
+    # What sits deeper after a return or raise, or closes its bracket, is part of it.
+    own = min(map(indent, statements))
+    last = [s for s in statements if indent(s) == own and s.lstrip()[0] not in ")]}"][-1:]
+    return bool(last) and _ENDS.match(last[0]) is not None
 
 
-def _has_trailing_alternative(expr: str) -> bool:
-    """Whether *expr* (starting with ``cls(``) continues past its closing ``)``."""
-    start = expr.find("(")
-    if start < 0:
-        return True
+def _is_whole_cls_call(code: str) -> bool:
+    """Whether the ``cls(..)`` that *code* starts with ends its statement.
+
+    ``cls(x) if ok else None`` goes on past its closing ``)``. *code* runs on
+    through the lines after the return, so a call spread over them is closed.
+    """
     depth = 0
-    for idx, ch in enumerate(expr[start:], start):
-        if ch == "(":
+    for index, char in enumerate(code):
+        if char == "(":
             depth += 1
-        elif ch == ")":
+        elif char == ")":
             depth -= 1
             if depth == 0:
-                return bool(expr[idx + 1 :].strip())
+                return not code[index + 1 :].partition("\n")[0].strip()
     return False
 
 
@@ -87,11 +92,14 @@ def _returns_only_cls_calls(body: list[str]) -> bool:
     """Whether the body lines never yield, and every ``return`` (one at least) is ``cls(...)``."""
     if any(_YIELD.search(text) for text in body):
         return False
+    code = [_STRING.sub('""', text).partition("#")[0] for text in body]
     returned = [
-        ret.group(1).split("#", 1)[0].strip() for text in body if (ret := _RETURN.match(text))
+        "\n".join([ret.group(1), *code[index + 1 :]])
+        for index, text in enumerate(code)
+        if (ret := _RETURN.match(text))
     ]
     return bool(returned) and all(
-        _CLS_RETURNED.match(expr) and not _has_trailing_alternative(expr) for expr in returned
+        _CLS_RETURNED.match(expr) and _is_whole_cls_call(expr) for expr in returned
     )
 
 
