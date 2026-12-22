@@ -26,6 +26,7 @@ from repowise.cli.helpers import (
 )
 
 _SEED_TEMPDIR_STALENESS_SECS = 3600
+_SEED_FALLBACKS = frozenset({"config.yaml", ".gitignore", "health-rules.json"})
 
 
 def _git_output(args: list[str], cwd: Path) -> str:
@@ -160,7 +161,7 @@ def _stage_index(source: Path, staging: Path) -> None:
     def ignore(directory: str, names: list[str]) -> set[str]:
         if Path(directory) != source:
             return set()
-        return set(names) - _index_entries(names) - {"config.yaml", ".gitignore"}
+        return set(names) - _index_entries(names) - _SEED_FALLBACKS
 
     shutil.copytree(source, staging, dirs_exist_ok=True, ignore=ignore)
 
@@ -171,7 +172,7 @@ def _keep_worktree_files(backup: Path, staging: Path) -> None:
             return set()
         return _index_entries(names) | {UPDATE_LOCK_FILENAME, UPDATE_QUEUED_FILENAME}
 
-    for name in ("config.yaml", ".gitignore"):
+    for name in _SEED_FALLBACKS:
         if (backup / name).exists() or (backup / name).is_symlink():
             (staging / name).unlink(missing_ok=True)
     shutil.copytree(backup, staging, dirs_exist_ok=True, symlinks=True, ignore=ignore)

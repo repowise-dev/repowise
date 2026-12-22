@@ -52,7 +52,7 @@ and catches it up with repowise update instead of indexing from scratch.
 Pass --no-seed for a full init here.
 ```
 
-The seeded index is the worktree's own, so every surface above answers for your branch, and the post-commit hook keeps it current. Seeding copies the index and its caches. The worktree keeps its own configuration, decisions, health rules and other local files. If the worktree has no config or ignore file under `.repowise/`, it inherits the missing file from the base. Deleting the worktree deletes its index. The base checkout is never modified.
+The seeded index is the worktree's own, so every surface above answers for your branch, and the post-commit hook keeps it current. Seeding copies the index and its caches. The worktree keeps its own configuration, decisions, health rules and other local files. For each of `config.yaml`, `health-rules.json` and `.gitignore` under `.repowise/`, the worktree inherits the base copy only if that file is missing locally. Deleting the worktree deletes its index. The base checkout is never modified.
 
 ## When seeding is skipped
 

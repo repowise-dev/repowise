@@ -373,6 +373,7 @@ def test_seed_keeps_worktree_inputs_and_replaces_only_index_artifacts(
     (source / "config.yaml").write_text("exclude_patterns: [base/]\n")
     (source / "decisions.yaml").write_text("version: 1\ndecisions: []\n")
     (source / "health-rules.json").write_text("{}")
+    (target / "health-rules.json").write_bytes(b'{"rules": []}\n')
     (target / "config.yaml").write_text("exclude_patterns: [branch/]\n")
     _git(["add", "-f", ".repowise/config.yaml"], wt)
     _git(["commit", "-m", "branch config"], wt)
@@ -388,7 +389,7 @@ def test_seed_keeps_worktree_inputs_and_replaces_only_index_artifacts(
     assert (target / "config.yaml").read_text() == "exclude_patterns: [branch/, local/]\n"
     assert (target / "decisions.yaml").read_text() == "version: 1\ndecisions: [{id: outbox}]\n"
     assert (target / "drafts" / "notes.txt").read_bytes() == b"local draft\r\n"
-    assert not (target / "health-rules.json").exists()
+    assert (target / "health-rules.json").read_bytes() == b'{"rules": []}\n'
     assert not (target / "wiki.db-wal").exists()
     assert head in (target / "state.json").read_text()
     assert (target / "wiki.db").read_bytes().startswith(b"SQLite format")
@@ -420,3 +421,35 @@ def test_seed_restores_worktree_files_if_preservation_fails(
     assert not (target / "state.json").exists()
     assert not list(wt.glob(".repowise.bak.*"))
     assert not list(wt.glob(".repowise-seed-*"))
+
+
+def test_seed_inherits_missing_health_rules_without_config_drift(
+    base_repo: Path, tmp_path: Path
+) -> None:
+    import json
+
+    from repowise.cli.worktree import seed_index_from_base
+    from repowise.core.repo_config import config_fingerprint
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    source = base_repo / ".repowise"
+    (source / "config.yaml").write_text("exclude_patterns: [base/]\n")
+    (source / "health-rules.json").write_bytes(b'{"rules": []}\n')
+    state_path = source / "state.json"
+    state = json.loads(state_path.read_text())
+    state["config_fingerprint"] = config_fingerprint(base_repo)
+    state_path.write_text(json.dumps(state))
+    target = wt / ".repowise"
+    target.mkdir()
+    (target / ".gitignore").write_text("local-only\n")
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+
+    seeded = json.loads((target / "state.json").read_text())
+    assert config_fingerprint(wt) == seeded["config_fingerprint"] == state["config_fingerprint"]
+    assert (target / "health-rules.json").read_bytes() == (
+        source / "health-rules.json"
+    ).read_bytes()
+    assert (target / ".gitignore").read_text() == "local-only\n"
