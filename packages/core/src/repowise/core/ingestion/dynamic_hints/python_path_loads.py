@@ -349,8 +349,9 @@ class _Reader:
 def may_load_by_path(blob: bytes) -> bool:
     """Whether the text names a place to load from and a way to read it.
 
-    Parsing costs far more than these searches, and no load is spelled without
-    them: ``files`` counts only when it was imported from ``importlib``.
+    Parsing costs far more than these searches. ``files`` counts only when it was
+    imported from ``importlib``. Shortcut: ``files ("pkg")`` with a space and
+    ``files`` imported under another name are not seen.
     """
     rooted = b"__file__" in blob or (b"files(" in blob and b"importlib" in blob)
     return rooted and any(marker in blob for marker in _READ_MARKERS)
