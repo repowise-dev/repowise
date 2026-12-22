@@ -133,10 +133,19 @@ def save_resolutions(
     file missing from it is left out, so the next patch falls back for it.
     A file whose source is not in *source_map* is saved with no field record,
     which the next patch also treats as unknown.
+
+    A graph snapshot still on disk belongs to an earlier build, and an update
+    would trust it for the files these resolutions describe
+    (:func:`~.graph._settled_paths`). The caller drops it first; if that failed,
+    nothing is saved.
     """
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
+    from .graph_seed import _CACHE_NAME
+
     try:
+        if (Path(index_dir) / _CACHE_NAME).exists():
+            raise RuntimeError("an earlier build's graph snapshot is still in place")
         previous = load_resolutions(Path(index_dir))
         files = {}
         for pf in parsed_files:
