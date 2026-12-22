@@ -195,7 +195,7 @@ def _telling_return(
     if not names or not names <= imported.keys() or any(_YIELD.search(line) for line in body):
         return None
     if any(
-        _binds_outside_imports(name.split(".")[0], own, lines, parsed.symbols, positions())
+        _binds_outside_imports(dotted_type_segments(name)[0], own, lines, parsed.symbols, positions())
         for name in names
     ):
         return None
