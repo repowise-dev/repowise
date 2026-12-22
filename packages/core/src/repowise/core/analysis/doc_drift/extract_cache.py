@@ -30,6 +30,7 @@ _EXTRACTOR_SOURCES = (
     "analysis/doc_drift/extract_cache.py",
     "ingestion/languages/registry.py",
     "test_paths.py",
+    "file_facts.py",
 )
 
 Extracted = tuple[list[Any], list[Any]]

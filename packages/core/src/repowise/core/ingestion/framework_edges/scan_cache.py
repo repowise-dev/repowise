@@ -32,6 +32,7 @@ _SCANNER_SOURCES = (
     "ingestion/languages/python_strings.py",
     "ingestion/source_text.py",
     "pyparse.py",
+    "file_facts.py",
 )
 
 T = TypeVar("T")

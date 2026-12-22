@@ -29,6 +29,7 @@ _SCAN_SOURCES = (
     "analysis/dead_code/name_occurrences.py",
     "analysis/dead_code/c_name_uses.py",
     "analysis/dead_code/module_strings.py",
+    "file_facts.py",
 )
 
 Tokens = frozenset
