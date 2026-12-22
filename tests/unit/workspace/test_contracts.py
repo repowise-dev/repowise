@@ -86,6 +86,13 @@ class TestNormalizeHttpPath:
         assert normalize_http_path(r"/archive/{year:\d{4}}") == "/archive/{param}"
         assert normalize_http_path(r"/books/{id:regex(^\d{{3}}$)}/x") == "/books/{param}/x"
 
+    def test_express_5_optional_group_reads_as_its_parameter(self) -> None:
+        # Express 5 writes an optional segment as a brace group (`/users{/:id}`).
+        assert normalize_http_path("/users{/:id}") == "/users/{param}"
+        assert normalize_http_path("/posts{/:page}/comments") == "/posts/{param}/comments"
+        assert normalize_http_path("/files/:name{.:ext}") == "/files/{param}.{param}"
+        assert normalize_http_path("/assets{/*path}") == "/assets/{param}"
+
     def test_relative_route_whose_first_segment_starts_with_http_gets_a_slash(self) -> None:
         # Only an absolute URL keeps its form; a route named ``httpchecks`` is relative.
         assert normalize_http_path("httpchecks/{id}") == "/httpchecks/{param}"
