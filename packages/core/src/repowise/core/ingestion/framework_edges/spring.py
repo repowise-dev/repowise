@@ -15,8 +15,8 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
 - **``@Bean`` factories** — Java and Kotlin signatures.
 - **Bean methods**: an edge from the constructor (from the class, for a field) to the ``@Bean``
   method that :func:`repowise.core.ingestion.spring_beans.bindings` chooses for a qualified
-  injection point. A constructor or bean method that starts on the line of another of its name
-  gets none.
+  injection point. Of two declarations of one name that start on one line, the edge may name the
+  wrong one, as a symbol holds lines and no column.
 - **Spring Data repositories** — any interface extending
   ``CrudRepository`` / ``JpaRepository`` / ``MongoRepository`` /
   friends becomes an entry point (the impl is generated at runtime).
@@ -506,11 +506,7 @@ def _add_spring_edges(
 
 
 def _symbol(parsed: Any, name: str | None, kind: str, line: int) -> Any:
-    # A symbol holds lines and no column, so of two that start on one line neither is chosen.
-    spans = [s for s in parsed.symbols if s.name == name and s.kind == kind]
-    found = symbol_at(spans, line)
-    starts = [s.start_line for s in spans]
-    return found if found is not None and starts.count(found.start_line) == 1 else None
+    return symbol_at((s for s in parsed.symbols if s.name == name and s.kind == kind), line)
 
 
 def _ends(

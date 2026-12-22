@@ -450,8 +450,6 @@ class TestSpringBeanMethodEdges:
             pytest.param({"Use.java": _USE.replace("  Use(", "  @Autowired(required = false) Use(")}, id="a constructor that is not required"),
             pytest.param({"Adv.java": _HEAD + '@ControllerAdvice(name = "ledger") class Adv {}\n'}, id="an advice is named by its name"),
             pytest.param({"Use.java": _USE.replace("{}\n}", "{}\n  Use(int a) {}\n}")}, id="two constructors"),
-            pytest.param({"Use.java": _USE.replace("  Use(", "  @Autowired Use(").replace("{}\n}", "{} Use() {}\n}")}, id="two constructors on one line"),
-            pytest.param({"Config.java": _HEAD + '@Configuration class Config {\n  @Bean @Qualifier("ledger") Client ledgerClient() { return null; } Client ledgerClient(int a) { return null; }\n}\n'}, id="two overloads of the bean method on one line"),
             pytest.param({"Use.java": _USE.replace("@Component", "@Component @RequiredArgsConstructor")}, id="a Lombok constructor beside an explicit one"),
             pytest.param({"Use.java": _FIELD.replace("@Autowired ", "")}, id="a field with no @Autowired"),
             pytest.param({"Use.java": _FIELD.replace("Client client", "static Client client")}, id="a static field"),
