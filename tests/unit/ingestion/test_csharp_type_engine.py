@@ -1,0 +1,353 @@
+"""C# calls answered from types: each case writes the calls it asks about as
+``/*n*/name(...)`` and says which declaration each one runs."""
+
+from __future__ import annotations
+
+import random
+import re
+from datetime import datetime
+
+import pytest
+
+from repowise.core.ingestion.call_resolver import CallResolver
+from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.parser import ASTParser
+
+_MARK = re.compile(r"/\*(\w+)\*/")
+
+
+def _parse(path: str, text: str) -> ParsedFile:
+    info = FileInfo(
+        path=path,
+        abs_path=path,
+        language="csharp",
+        size_bytes=len(text),
+        git_hash="",
+        last_modified=datetime.now(),
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    return ASTParser().parse_file(info, text.encode())
+
+
+def _edges(resolver: CallResolver, parsed: dict[str, ParsedFile]) -> set[tuple[str, str, str, int]]:
+    return {
+        (path, e.caller_id, e.callee_id, e.line)
+        for path, file in parsed.items()
+        for e in resolver.resolve_file(path, file.calls)
+    }
+
+
+def _asked(files: dict[str, str]) -> dict[str, list[str]]:
+    """What each marked call runs: declarations as ``Type.Member@line``."""
+    parsed = {path: _parse(path, text) for path, text in files.items()}
+    resolver = CallResolver(parsed, {path: set() for path in parsed})
+    lines = {s.id: s.start_line for file in parsed.values() for s in file.symbols}
+    found: dict[str, list[str]] = {}
+    for path, text in files.items():
+        engine = resolver._engine_for(path)
+        for mark in _MARK.finditer(text):
+            answer = engine.answers(path)[len(text[: mark.end()].encode())]
+            found[mark[1]] = [
+                f"{s.partition('::')[2].partition('#')[0].replace('::', '.')}@{lines[s]}" for s in answer.symbols
+            ] or [f"?{answer.unknown}" if answer.unknown else "outside"]
+    return found
+
+
+def _one(text: str) -> dict[str, list[str]]:
+    return _asked({"A.cs": text})
+
+
+def test_every_form_of_a_receiver_is_typed() -> None:
+    found = _one("""using System; using System.Linq; using System.Collections.Generic;
+using System.Threading.Tasks;
+namespace Acme;
+public class Order {
+  public Line First;
+  public List<Line> Lines { get; }
+  public void Print() {}
+  public Order Next() => this;
+  public static Order Make() => null;
+}
+public class Line {
+  public void Show() {}
+  public void Show(int n) {}
+  public void Show(string s) {}
+  public int Size() => 1;
+}
+public static class Ext {
+  public static void Go(this Order o) {}
+  public static T Id<T>(this T t) => t;
+}
+public class Shop {
+  private readonly Order _o = Order./*init*/Make();
+  Task<Order> LoadAsync() => null;
+  async Task Run(object x, Dictionary<string, Order> map) {
+    _o./*field*/Print();
+    _o.Lines[0]./*indexed*/Show(1);
+    _o.Lines.Select(l => l).First()./*queried*/Show("a");
+    var y = await /*own*/LoadAsync();
+    y./*awaited*/Next()./*extension*/Go();
+    if (x is Order { First: Line q }) q./*pattern*/Size();
+    foreach (var (k, v) in map) { v./*deconstructed*/Print(); }
+    y./*inferred*/Id()./*through*/Print();
+    new List<Order>().Where(o => o./*lambda*/Next() != null).ToList()
+      .ForEach(o => o./*action*/Print());
+    var z = from o in map.Values from l in o.Lines select l;
+    z.First()./*query*/Size();
+    map.TryGetValue("a", out var w); w./*out*/Print();
+    var c = x as Order ?? new /*made*/Order(); c./*either*/Print();
+    System.Console./*library*/WriteLine("a");
+    Func<Order, Line> f = o => o.First; f(y)./*invoked*/Size();
+    (y.First, 1).Item1./*tuple*/Size();
+    var n = y?.First; n?./*conditional*/Size();
+  }
+}""")
+    assert found == {
+        "init": ["Order.Make@9"],
+        "field": ["Order.Print@7"],
+        "indexed": ["Line.Show@13"],
+        "queried": ["Line.Show@14"],
+        "own": ["Shop.LoadAsync@23"],
+        "awaited": ["Order.Next@8"],
+        "extension": ["Ext.Go@18"],
+        "pattern": ["Line.Size@15"],
+        "deconstructed": ["Order.Print@7"],
+        "inferred": ["Ext.Id@19"],
+        "through": ["Order.Print@7"],
+        "lambda": ["Order.Next@8"],
+        "action": ["Order.Print@7"],
+        "query": ["Line.Size@15"],
+        "out": ["Order.Print@7"],
+        "made": ["Order@4"],
+        "either": ["Order.Print@7"],
+        "library": ["outside"],
+        "invoked": ["Line.Size@15"],
+        "tuple": ["Line.Size@15"],
+        "conditional": ["Line.Size@15"],
+    }
+
+
+def test_overloads_are_chosen_by_the_language_s_rules() -> None:
+    found = _one("""using System; using System.Collections.Generic; using System.Threading.Tasks;
+namespace Acme;
+public class Animal { public static implicit operator Tag(Animal a) => null; }
+public class Dog : Animal {}
+public class Tag {}
+public class Kennel {
+  void Take(Animal a) {}
+  void Take(object o) {}
+  void Tagged(Tag t) {}
+  void Tagged(string s) {}
+  void Many(params int[] n) {}
+  void Many(int a, int b) {}
+  void Opt(int a, string b = "") {}
+  void Opt(int a) {}
+  void Named(int a, string b) {}
+  void Named(string b, int a) {}
+  void Small(byte b) {}
+  void Small(string s) {}
+  void Does(Action a) {}
+  void Does(Func<Task> a) {}
+  void Gen<T>(T t) {}
+  void Gen<T>(List<T> t) {}
+  void Run() {
+    /*derived*/Take(new Dog());
+    /*boxed*/Take(1);
+    /*converted*/Tagged(new Dog());
+    /*exact*/Many(1, 2);
+    /*expanded*/Many(1, 2, 3);
+    /*short*/Opt(1);
+    /*labelled*/Named(b: "", a: 1);
+    /*constant*/Small(7);
+    /*sync*/Does(() => { });
+    /*async*/Does(async () => { await Task.Delay(1); });
+    /*narrow*/Gen(new List<int>());
+  }
+}""")
+    assert found == {
+        "derived": ["Kennel.Take@7"],
+        "boxed": ["Kennel.Take@8"],
+        "converted": ["Kennel.Tagged@9"],
+        "exact": ["Kennel.Many@12"],
+        "expanded": ["Kennel.Many@11"],
+        "short": ["Kennel.Opt@14"],
+        # Both take these names, in any order: the language refuses it too.
+        "labelled": ["?overload"],
+        "constant": ["Kennel.Small@17"],
+        "sync": ["Kennel.Does@19"],
+        "async": ["Kennel.Does@20"],
+        "narrow": ["Kennel.Gen@22"],
+    }
+
+
+def test_a_lambda_s_parameters_take_the_types_of_the_delegate_it_is_passed_as() -> None:
+    found = _one("""using System;
+class Builder { public void Add(int n) {} public Builder Inner() => this; }
+delegate void Setup(Builder b, int n);
+class Host {
+  public Host(Action<Builder> a) {}
+  public static void Two(Action<Builder, string> a) {}
+  public static void Own(Setup s) {}
+  public static T Any<T>(Func<T, T> f) => default;
+  public static void Tie(Action<Builder> a) {}
+  public static void Tie(Action<string> a) {}
+  private string b;
+  void Run() {
+    new Host(b => b./*made*/Add(1));
+    Host.Two((b, s) => { b./*two*/Add(2); Host.Two((c, t) => c./*nested*/Inner()); });
+    Own((b, n) => b./*custom*/Add(n));
+    Any(b => b./*open*/Add(3));
+    Tie(b => b./*tie*/Add(4));
+  }
+}""")
+    assert found == {
+        "made": ["Builder.Add@2"],
+        "two": ["Builder.Add@2"],
+        "nested": ["Builder.Inner@2"],
+        "custom": ["Builder.Add@2"],
+        "open": ["?receiver"],
+        # The bodies are not tried against each overload.
+        "tie": ["?receiver"],
+    }
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["/*1*/F(Lost())", "/*1*/F(Lost.Value)", "/*1*/F(default(Lost))"],
+)
+def test_an_argument_of_unknown_type_refuses_the_choice(call: str) -> None:
+    found = _one(f"""class A {{
+  void F(int a) {{}}
+  void F(string a) {{}}
+  void Run() {{ {call}; }}
+}}""")
+    assert found == {"1": ["?overload"]}
+
+
+def test_a_property_of_an_unread_base_is_a_value_like_any_unread_one() -> None:
+    found = _one("""using Vendor;
+class User : VendorUser { }
+class Page : VendorPage {
+  void Run(User u) { /*1*/Show(u.Email); }
+  void Show(string email) {}
+}""")
+    assert found == {"1": ["Page.Show@5"]}
+
+
+def test_a_type_of_two_imported_namespaces_is_not_known() -> None:
+    files = {
+        "Task.cs": "namespace Acme; public class Task { public void Go() {} }",
+        "Use.cs": """using System.Threading.Tasks;
+using Acme;
+namespace App;
+class A { void Run(Task t) { t./*1*/Go(); } }""",
+    }
+    assert _asked(files)["1"][0].startswith("?")
+    # In the enclosing namespace it comes before anything imported.
+    files["Use.cs"] = files["Use.cs"].replace("namespace App", "namespace Acme.App")
+    assert _asked(files) == {"1": ["Task.Go@1"]}
+
+
+def test_a_polyfill_in_the_framework_s_own_namespace_is_the_repo_type() -> None:
+    files = {
+        "Task.cs": "namespace System.Threading.Tasks; public class Task { public void Go() {} }",
+        "Use.cs": """using System.Threading.Tasks;
+class A { void Run(Task t) { t./*1*/Go(); } }""",
+    }
+    assert _asked(files) == {"1": ["Task.Go@1"]}
+
+
+def test_an_alias_stands_for_its_target_with_its_type_arguments() -> None:
+    files = {
+        "Map.cs": """namespace Acme;
+public class Item { public void Go() {} }
+public class Box<T> { public T Value; public class Lid { public void Shut() {} } }""",
+        "Use.cs": """using ItemBox = Acme.Box<Acme.Item>;
+using Lid = Acme.Box<Acme.Item>.Lid;
+class A { void Run(ItemBox b, Lid l) { b.Value./*1*/Go(); l./*2*/Shut(); } }""",
+    }
+    assert _asked(files) == {"1": ["Item.Go@2"], "2": ["Lid.Shut@3"]}
+
+
+def test_the_parts_of_a_partial_method_are_one() -> None:
+    files = {
+        "A.cs": "partial class A { partial void Hook(int n); void Run() { /*1*/Hook(1); } }",
+        "B.cs": "partial class A {\n  partial void Hook(int n) { }\n}",
+    }
+    assert _asked(files) == {"1": ["A.Hook@2"]}
+
+
+def test_a_static_extension_member_is_reached_through_its_type() -> None:
+    found = _one("""public class Order {}
+public static class Ext {
+  extension(Order o) { public void Go() {} }
+  extension(Order) { public static Order Make() => null; }
+}
+class A { void Run(Order o) { o./*1*/Go(); Order./*2*/Make(); } }""")
+    assert {mark: hits[0].rpartition("@")[2] for mark, hits in found.items()} == {
+        "1": "3",
+        "2": "4",
+    }
+
+
+def test_a_candidate_whose_type_parameter_nothing_gives_is_out() -> None:
+    found = _one("""using System;
+class A {
+  void F<T>(Func<T> f) {}
+  void F(Action f) {}
+  void Run() { /*1*/F(() => throw new Exception()); }
+}""")
+    assert found == {"1": ["A.F@4"]}
+
+
+def test_answers_that_need_each_other_are_unknown() -> None:
+    """Bases that go round end, and nothing is made up."""
+    found = _one("""class A : B { void Run() { /*1*/Lost(); this./*2*/Own(); } void Own() {} }
+class B : A { void Other() { /*3*/Own(); } }""")
+    assert found["2"] == ["A.Own@1"]
+    assert found["1"][0].startswith("?") or found["1"] == ["outside"]
+    assert len(found["3"]) == 1
+
+
+def test_a_miss_is_recorded_so_that_adding_the_name_reaches_the_file() -> None:
+    files = {
+        "A.cs": "class A { void Run(Later x) { x.Go(); } }",
+        "B.cs": "class B { void Run() { } }",
+    }
+    parsed = {path: _parse(path, text) for path, text in files.items()}
+    engine = CallResolver(parsed, {path: set() for path in parsed})._engine_for("A.cs")
+    for path in files:
+        engine.answers(path)
+    assert engine.reads.reach([("type", "Later")]) == {"A.cs"}
+
+
+def test_the_order_of_files_and_of_questions_changes_nothing() -> None:
+    files = {
+        "Base.cs": """namespace Acme;
+public class Base<T> { public T Value; public T Get() => Value; public void Put(T t) {} }""",
+        "Mid.cs": """namespace Acme;
+public class Mid : Base<Leaf> { public Leaf Pick() => Get(); }""",
+        "Leaf.cs": """namespace Acme;
+public class Leaf : Mid { public void End() { Pick().Get().End(); Put(this); Loop().End(); }
+  public Leaf Loop() => Turn(); public Leaf Turn() => Loop(); }""",
+        "Ring1.cs": "namespace Acme; public class Ring1 : Ring2 { void A() { Hop(); Skip(); } }",
+        "Ring2.cs": """namespace Acme;
+public class Ring2 : Ring1 { public void Hop() { Skip(); } public void Skip() {} }""",
+        "Ext.cs": """namespace Acme;
+public static class Ext { public static T Same<T>(this T t) => t.Same().Same(); }""",
+        "Use.cs": """using Acme;
+class Use { void Run(Leaf l) { l.Same().Pick().End(); l.Turn().Value.Put(l); } }""",
+    }
+    parsed = {path: _parse(path, text) for path, text in files.items()}
+    expected = _edges(CallResolver(parsed, {path: set() for path in parsed}), parsed)
+    assert len(expected) > 12
+    shuffled = random.Random(7)
+    for _ in range(12):
+        built, asked = list(parsed), list(parsed)
+        shuffled.shuffle(built)
+        shuffled.shuffle(asked)
+        resolver = CallResolver({p: parsed[p] for p in built}, {p: set() for p in built})
+        assert _edges(resolver, {p: parsed[p] for p in asked}) == expected

@@ -145,7 +145,7 @@ class TestTheExistingTiersResolveIt:
             (rc.callee_id, rc.origin, rc.confidence)
             for rc in resolver.resolve_file("src/Consumer.cs", parsed["src/Consumer.cs"].calls)
         ]
-        assert ("src/Logger.cs::Logger::LogInformation", "receiver_typed_global", 0.75) in edges
+        assert ("src/Logger.cs::Logger::LogInformation", "type_engine", 0.93) in edges
 
     def test_a_var_typed_receiver_resolves_too(self, tmp_path: Path) -> None:
         """A receiver typed from ``new`` is a different shape of the same tier."""
@@ -158,7 +158,7 @@ class TestTheExistingTiersResolveIt:
             (rc.callee_id, rc.origin, rc.confidence)
             for rc in resolver.resolve_file("src/Consumer.cs", parsed["src/Consumer.cs"].calls)
         ]
-        assert ("src/Logger.cs::Logger::LogInformation", "receiver_typed_global", 0.75) in edges
+        assert ("src/Logger.cs::Logger::LogInformation", "type_engine", 0.93) in edges
 
 
 class TestTheScopeIsHeld:

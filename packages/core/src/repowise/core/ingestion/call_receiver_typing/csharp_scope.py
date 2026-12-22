@@ -9,16 +9,18 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from ..external_calls import BoundType
 from ..models import Symbol, TypeMention
+from ..parser.flow import library_header
 from ..resolvers.dotnet.index import DotNetProjectIndex
 from ..resolvers.dotnet.type_catalog import type_catalog, with_enclosing
 from ..resolvers.dotnet.type_scope import Block, FileScope, RepoType, RepoTypes, Scope, segments
 from ..resolvers.dotnet.usings import (
     Directive,
     ProjectImports,
+    Usings,
     absolute_target,
     nodes_of,
     project_imports,
@@ -26,7 +28,12 @@ from ..resolvers.dotnet.usings import (
     usings_of,
 )
 from ..symbol_identity import outer_scope
+from ..type_engine.engine import TypeEngine
+from ..type_engine.languages.csharp import CSharp
 from ._shared import _TYPE_KINDS
+
+if TYPE_CHECKING:
+    from ..call_language_strategies import CallEngine
 
 _DOTNET_LANGUAGES = frozenset({"csharp", "vbnet", "fsharp"})
 _LAST_LINE = 1 << 30
@@ -81,30 +88,37 @@ class CSharpScopes:
             held = self._csharp_file_held = self._read_csharp_file(file_path)
         return held
 
-    def _read_csharp_file(self, file_path: str) -> _CSharpFile:
-        parsed = self._parsed_files[file_path]
-        project = self._csharp_project(file_path)
+    def _csharp_file_scope(self, file_path: str) -> FileScope:
+        """The file's name lookup, one per file and build."""
+        held: dict[str, FileScope] = self.__dict__.setdefault("_csharp_file_scopes", {})
+        if file_path in held:
+            return held[file_path]
         placed = self._csharp_directives(file_path)
-        directives = [directive for _, directive in placed]
         blocks = [
             Block(start, end, name, usings_of(d for at, d in placed if at == i))
             for i, (start, end, name) in enumerate(self._csharp_namespaces(file_path))
         ]
-        scope = FileScope(
+        made = held[file_path] = FileScope(
             type_catalog(),
             self._csharp_repo_types(),
-            project,
+            self._csharp_project(file_path),
             blocks,
             usings_of(d for at, d in placed if at < 0),
-            nodes_of(directives),
+            nodes_of([directive for _, directive in placed]),
         )
+        return made
+
+    def _read_csharp_file(self, file_path: str) -> _CSharpFile:
+        parsed = self._parsed_files[file_path]
+        scope = self._csharp_file_scope(file_path)
+        directives = [directive for _, directive in self._csharp_directives(file_path)]
         targets = ((d, scope.import_target(d.target, is_type=d.names_type)) for d in directives)
         rows = tuple((d.line, d.alias or d.target, t, "") for d, t in targets if t is not None)
         return _CSharpFile(
             file_path,
             scope,
             rows,
-            project.target_frameworks,
+            self._csharp_project(file_path).target_frameworks,
             *_mentioned_names(parsed.type_mentions),
             {},
             {},
@@ -214,7 +228,16 @@ class CSharpScopes:
     def _csharp_repo_types(self) -> RepoTypes:
         held = getattr(self, "_csharp_repo_types_held", None)
         if held is None:
-            namespaces = frozenset(self._dotnet_index.namespace_map)
+            namespaces = frozenset(
+                self._dotnet_index.namespace_map
+                if self._dotnet_index is not None
+                else (
+                    name
+                    for path, parsed in self._parsed_files.items()
+                    if parsed.file_info.language == "csharp"
+                    for _, _, name in self._csharp_namespaces(path)
+                )
+            )
             prefixes = with_enclosing(namespaces)
             answers: dict[str, tuple[RepoType, ...]] = {}
 
@@ -253,14 +276,59 @@ class CSharpScopes:
 
     def _csharp_unindexed_types(self, name: str) -> Iterator[RepoType]:
         """One for each file declaring *name* that the index left out (generated, excluded)."""
-        index: DotNetProjectIndex = self._dotnet_index
+        index: DotNetProjectIndex | None = self._dotnet_index
+        if index is None:
+            return
         for path in index.type_map.get(name, ()):
             if path.relative_to(index.repo_path).as_posix() not in self._parsed_files:
                 yield RepoType(None, None, name)
 
+    # -- The type engine ---------------------------------------------------
+
+    def _csharp_engine(self) -> CallEngine:
+        """The engine that answers every C# call (``_LanguageCallStrategies.engine``)."""
+        return TypeEngine(
+            CSharp(self._csharp_file_scope, self._csharp_home, self._csharp_homes_seen_from),
+            library_header("csharp", "cs"),
+            (
+                (path, parsed.flow)
+                for path, parsed in self._parsed_files.items()
+                if parsed.file_info.language == "csharp" and parsed.flow is not None
+            ),
+            self._csharp_home,
+        )
+
+    def _csharp_home(self, file_path: str) -> str:
+        """The directory of the file's project, which keeps two projects' types of one
+        full name apart; "" for a file of no project."""
+        index: DotNetProjectIndex | None = self._dotnet_index
+        if index is None:
+            return ""
+        csproj = index.file_to_project.get(index.repo_path / file_path)
+        return _directory(index, csproj) if csproj is not None else ""
+
+    def _csharp_homes_seen_from(self, home: str) -> frozenset[str]:
+        """The projects the project in *home* references, and those they do."""
+        index: DotNetProjectIndex | None = self._dotnet_index
+        if index is None:
+            return frozenset()
+        held: dict[str, frozenset[str]] = self.__dict__.setdefault("_csharp_seen_homes", {})
+        if home not in held:
+            pending = [p for p in index.projects if _directory(index, p) == home]
+            seen = set(pending)
+            while pending:
+                new = index.referenced_projects(pending.pop()) - seen
+                seen |= new
+                pending += new
+            held[home] = frozenset(_directory(index, p) for p in seen) - {home}
+        return held[home]
+
     def _csharp_project(self, file_path: str) -> ProjectImports:
         """What the file's project brings into scope, nothing for a file of no project."""
-        index: DotNetProjectIndex = self._dotnet_index
+        index: DotNetProjectIndex | None = self._dotnet_index
+        if index is None:
+            shared = self._csharp_project_usings.get(file_path, ())
+            return ProjectImports(Usings(tuple(sorted(shared))))
         projects: dict[Path, ProjectImports] | None = getattr(self, "_csharp_projects_held", None)
         if projects is None:
             parsed = self._parsed_files.items()
@@ -269,6 +337,10 @@ class CSharpScopes:
             )
         csproj = index.file_to_project.get(index.repo_path / file_path)
         return projects.get(csproj, _NO_PROJECT) if csproj is not None else _NO_PROJECT
+
+
+def _directory(index: DotNetProjectIndex, csproj: Path) -> str:
+    return csproj.parent.relative_to(index.repo_path).as_posix()
 
 
 def _mentioned_names(

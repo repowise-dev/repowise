@@ -1639,13 +1639,6 @@ _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
 )
-# ``var x = f(..);``, ``using var x = await obj.f<T>(..);``. A C# ``await``
-# unwraps the ``Task<T>`` or ``ValueTask<T>`` the callee declares.
-_CS_CALL_ASSIGNMENT = re.compile(
-    r"(?<![\w.])var\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
-    r"(?:(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.)?(?P<target>[A-Za-z_]\w*)\s*"
-    r"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>)?\s*\("
-)
 # ``let x = f(..)``, ``let x = T::f(..)?``, ``let x = y.f(..).unwrap()``: a
 # path head (``T::f``, ``crate::m::f``) is the receiver the call site carries.
 _RUST_CALL_ASSIGNMENT = re.compile(
@@ -1669,7 +1662,6 @@ _JAVA_CALL_ASSIGNMENT = re.compile(
 
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpp": _CPP_CALL_ASSIGNMENT,
-    "csharp": _CS_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
     "java": _JAVA_CALL_ASSIGNMENT,
@@ -1685,16 +1677,15 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
 # A Python ``;`` may rebind the name later on the line, where no scan sees it.
-# Dart, C#, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
+# Dart, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
     "python": frozenset("\n"),
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
     "java": frozenset(";"),
-    "csharp": frozenset(";"),
     "rust": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "csharp", "java", "rust"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java", "rust"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
@@ -1744,9 +1735,6 @@ def _lambda_end(text: str, index: int) -> int:
     return -1
 
 
-_CS_CONFIGURE_AWAIT = re.compile(r"\s*\.\s*ConfigureAwait\s*\(")
-
-
 def _after_trailing_lambda(text: str, end: int) -> int:
     """*end*, or past a Kotlin trailing lambda that starts on the same line.
 
@@ -1760,26 +1748,11 @@ def _after_trailing_lambda(text: str, end: int) -> int:
     return end
 
 
-def _after_configure_await(cleaned: str, end: int) -> int:
-    """Index past ``.ConfigureAwait(..)`` in C#, or *end* if not present."""
-    match = _CS_CONFIGURE_AWAIT.match(cleaned, end)
-    if match is not None:
-        ca_end = _call_end(cleaned, match.end())
-        if ca_end >= 0:
-            return ca_end
-    return end
-
-
-def _call_ends_statement(
-    cleaned: str, opened: int, language: str, start: int = 0, awaited: bool = False
-) -> bool:
+def _call_ends_statement(cleaned: str, opened: int, language: str, start: int = 0) -> bool:
     """Does the call whose ``(`` ends just before *opened* end its statement?"""
     end = _call_end(cleaned, opened)
-    if end >= 0:
-        if language == "kotlin":
-            end = _after_trailing_lambda(cleaned, end)
-        elif language == "csharp" and awaited:
-            end = _after_configure_await(cleaned, end)
+    if end >= 0 and language == "kotlin":
+        end = _after_trailing_lambda(cleaned, end)
     return _ends_statement(cleaned, end, language, start)
 
 
@@ -1991,9 +1964,7 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
         if language == "rust":
             ends, awaited = _rust_call_ends(cleaned, match.end())
         else:
-            ends = _call_ends_statement(
-                cleaned, match.end(), language, match.start(), awaited=awaited
-            )
+            ends = _call_ends_statement(cleaned, match.end(), language, match.start())
         if not ends:
             continue
         found.append(

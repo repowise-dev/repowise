@@ -72,7 +72,6 @@ from ..type_names import (
     POINTER_LIKE_MEMBERS,
     RUST_SHARED_MEMBERS,
     bare_type_name,
-    csharp_extension_receiver,
     is_resolvable_type_name,
     type_qualifier,
 )
@@ -97,7 +96,7 @@ from .rust import RustReturnTypes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
 # Pascal's are ``class``/``record helper for T`` methods.
-_EXTENSION_LANGUAGES = frozenset({"csharp", "kotlin", "pascal", "dart"})
+_EXTENSION_LANGUAGES = frozenset({"kotlin", "pascal", "dart"})
 # Bitwise members of Kotlin's ``Int`` and ``Long`` and the parameter type each
 # takes (None: the receiver's own). A member beats a same-named extension
 # wherever it accepts the argument, so ``i and 0x3f`` is ``Int.and(Int)``.
@@ -164,7 +163,6 @@ _NOT_A_TYPE = frozenset(
 # ``this``. Go has no such name: its receiver is a parameter, typed from the
 # body, and a ``pkg.Var`` head types nothing, so it cannot pass for ``s.field``.
 _CHAIN_SELF: dict[str, str | None] = {
-    "csharp": "this",
     "python": "self",
     "typescript": "this",
     "go": None,
@@ -178,22 +176,14 @@ _MAX_CHAIN_FIELDS = 3
 # A chain is only as scoped as its weakest hop.
 _CHAIN_TIER_RANK = {"same_file": 0, "import": 1}
 _BODY_TYPE_CACHE_ENTRIES = 2048
-# What an ``await`` unwraps: Dart's ``Future<T>`` / ``FutureOr<T>`` and C#'s
-# ``Task<T>`` / ``ValueTask<T>`` yield ``T``.
-_AWAITED_FUTURE = {
-    "dart": re.compile(r"(?:Future|FutureOr)<(.+)>\??"),
-    "csharp": re.compile(r"(?:(?:System\.)?Threading\.Tasks\.)?(?:Task|ValueTask)<(.+)>"),
-}
+# What a Dart ``await`` unwraps: ``Future<T>`` and ``FutureOr<T>`` yield ``T``.
+_DART_FUTURE = re.compile(r"(?:Future|FutureOr)<(.+)>\??")
 
 
-def _awaited_type(raw: str, language: str | None) -> str | None:
+def _awaited_type(raw: str, language: str | None) -> str:
     """What awaiting a value declared *raw* yields: Dart passes a non-future through."""
-    unwrap = _AWAITED_FUTURE.get(language or "")
-    future = unwrap.fullmatch(raw) if unwrap is not None else None
-    if future is not None:
-        return future.group(1)
-    # A C# awaitable that is no Task<T> yields no type written here.
-    return None if language == "csharp" else raw
+    future = _DART_FUTURE.fullmatch(raw) if language == "dart" else None
+    return raw if future is None else future.group(1)
 
 
 _T = TypeVar("_T", bound=tuple)
@@ -245,16 +235,6 @@ def _admits(symbol: Symbol, argument_count: int | None) -> bool:
         return True
     fewest, most = admitted
     return fewest <= argument_count and (most is None or argument_count <= most)
-
-
-def _takes_on_receiver(extension: Symbol, argument_count: int | None) -> bool:
-    """Could C# *extension* take *argument_count* arguments after its receiver fills ``this``?"""
-    # The range already reads ``this`` as optional; here it is always filled.
-    admitted = signature_parameter_range(extension.signature or "", "csharp")
-    if argument_count is None or admitted is None:
-        return True
-    fewest, most = admitted
-    return fewest <= argument_count and (most is None or argument_count < most)
 
 
 def _enclosing_id(symbol_id: str) -> str:
@@ -428,7 +408,7 @@ class ReceiverTypingMixin(
     FrameworkReceiverTypes,
     CppFieldOwners,
 ):
-    """Typed-receiver and C# extension strategies, with the source caches they read."""
+    """Typed-receiver and extension strategies, with the source caches they read."""
 
     def _init_receiver_typing_caches(self) -> None:
         # Source-derived caches are capped: files resolve one at a time, so a
@@ -483,9 +463,8 @@ class ReceiverTypingMixin(
     def _merged_extension_methods_for(self, file_path: str) -> dict[tuple[str, str], str]:
         """Merged ``{(extended type, method) → symbol_id}`` across imports.
 
-        This is the tier C# extensions actually live on: ``using`` is how a
-        holder class is brought into scope, so an imported extension is better
-        evidence here than the repo-wide fallback below it.
+        An imported extension is better evidence than the repo-wide fallback
+        below it.
         """
         return self._merged_over(
             file_path, self._file_extension_methods, self._merged_import_extensions
@@ -614,12 +593,12 @@ class ReceiverTypingMixin(
         if language not in RECEIVER_TYPE_LANGUAGES:
             return None
         # A capitalised receiver already names a type and every tier above has
-        # tried it, so only a C# or Pascal one is read further: both spell
+        # tried it, so only a Pascal one is read further: it spells
         # properties and fields that way (``FToast``, ``AItem``). An underscore
         # one cannot be anything but a name.
         head = receiver_name[:1]
         literal = receiver_name == STRING_LITERAL_RECEIVER
-        if not (head.islower() or head == "_" or literal or language in ("csharp", "pascal")):
+        if not (head.islower() or head == "_" or literal or language == "pascal"):
             return None
 
         # Refuse before reading the file: nothing resolves unless some class
@@ -687,10 +666,6 @@ class ReceiverTypingMixin(
         its own origin literal, which is what keeps a field-typed edge separable
         from a body-typed one after the build.
 
-        A C# generic spelling (``IFoo`1``) first asks for the type that carries
-        that arity in its id, which exists only beside a same-file ``IFoo``;
-        a repo-wide guess under it is not taken over the bare name's answer.
-
         A Java name is read in the caller's scope (``_read_java_type``) unless
         it arrives already read, as a type id.
         """
@@ -699,11 +674,7 @@ class ReceiverTypingMixin(
             if "::" in type_name:
                 return self._java_member_target(file_path, call, caller_id, type_name)
         bare = id_segment_name(type_name)
-        if bare != type_name:
-            found = self._typed_receiver_lookup(file_path, call, caller_id, type_name)
-            if found is not None and found[1] != "global":
-                return found
-        found = self._typed_receiver_lookup(file_path, call, caller_id, bare, type_name)
+        found = self._typed_receiver_lookup(file_path, call, caller_id, bare)
         if found is None and self._strategies_for(file_path).inherited_typed_receiver:
             return self._inherited_typed_target(file_path, call, caller_id, bare)
         if found is None and self._language_of(file_path) == "go":
@@ -715,37 +686,6 @@ class ReceiverTypingMixin(
         if found is None and self._language_of(file_path) == "cpp":
             return self._cpp_base_class_target(call, caller_id, bare)
         return found
-
-    def _member_target(
-        self, typing_file: str, call: CallSite, caller_id: str, type_name: str, language: str
-    ) -> tuple[str, str] | None:
-        """``_typed_receiver_target``, then for C# the method a base type declares."""
-        found = self._typed_receiver_target(typing_file, call, caller_id, type_name)
-        if found is None and language == "csharp":
-            return self._csharp_base_type_target(typing_file, call, caller_id, type_name)
-        return found
-
-    def _csharp_base_type_target(
-        self, file_path: str, call: CallSite, caller_id: str, type_name: str
-    ) -> tuple[str, str] | None:
-        """The one ancestor method a typed C# receiver reaches when its type lacks it.
-
-        C# binds an applicable inherited instance method before any extension.
-        Only for the repository's one type of that name, unbound by an external
-        import, and refused when that type declares the method itself: its own
-        overloads were what the tiers above asked for. Two ancestors declaring
-        it (an override among them) refuse. A chain reaches ancestors through
-        ``_csharp_chain_member`` instead.
-        """
-        if id_segment_name(type_name) in self._externally_bound_names(file_path):
-            return None
-        type_id = self._unique_type_id(type_name, "csharp")
-        if type_id is None or self._declares(type_id, call.target_name) is not None:
-            return None
-        hit = self._ancestor_method(type_id, call.target_name, caller_id)
-        if hit is None or not _admits(self._symbols_by_id[hit], call.argument_count):
-            return None
-        return hit, "global"
 
     def _cpp_base_class_target(
         self, call: CallSite, caller_id: str, bare: str
@@ -778,23 +718,20 @@ class ReceiverTypingMixin(
         call: CallSite,
         caller_id: str,
         type_name: str,
-        spelled: str | None = None,
     ) -> tuple[str, str] | None:
         key = (type_name, call.target_name)
-        # What an import binds is the written name, never its arity.
-        written = id_segment_name(type_name)
 
         # An import statement binds the name outright, so it settles which type
         # this is before any scope search. A Python import in a function binds
         # there, and elsewhere only where every such import agrees.
-        bound = self._import_maps.source_at(file_path, written, call.line)
+        bound = self._import_maps.source_at(file_path, type_name, call.line)
         if bound is not None and not bound.startswith("external:"):
             sym_id = self._import_bound_method(file_path, bound, key)
             return None if sym_id is None else (sym_id, "import")
 
         # Bound to something outside the repo: there is no edge to find,
         # however many local classes share the simple name.
-        if written in self._externally_bound_names(file_path):
+        if type_name in self._externally_bound_names(file_path):
             return None
 
         # The caller's own file first: a nested class here outranks a
@@ -817,7 +754,7 @@ class ReceiverTypingMixin(
         if hit is not None:
             return hit.callee_id, "same_package"
 
-        return self._receiver_pair_match(file_path, key, spelled)
+        return self._receiver_pair_match(file_path, key)
 
     def _import_bound_method(self, file_path: str, bound: str, key: tuple[str, str]) -> str | None:
         """The method *key* names on a type an import bound to the file *bound*."""
@@ -883,9 +820,9 @@ class ReceiverTypingMixin(
                 typing_file, file_path, call, receiver_name, type_name
             )
 
-        found = self._member_target(typing_file, call, caller_id, type_name, language)
+        found = self._typed_receiver_target(typing_file, call, caller_id, type_name)
         if found is None:
-            # Last, because C# and Kotlin prefer a member to an extension.
+            # Last, because Kotlin prefers a member to an extension.
             return self._extension_call(file_path, call, caller_id, type_name)[1]
         sym_id, tier = self._typed_callee(found[0], caller_id), found[1]
         if sym_id is None:
@@ -1485,8 +1422,6 @@ class ReceiverTypingMixin(
         type_name, scope, typing_file = self._receiver_type_and_scope(
             file_path, caller_id, language, head, line
         )
-        if self._csharp_qualified_head_field(file_path, caller_id, language, head, scope):
-            return None
         if type_name is not None and language == "python" and "::" in type_name:
             return self._located(file_path, type_name)  # typed from a call
         found = None if type_name is None else self._class_named(typing_file, type_name, caller_id)
@@ -1504,8 +1439,6 @@ class ReceiverTypingMixin(
         declared return type.
         """
         class_file, class_id, tier = found
-        if language == "csharp" and self._csharp_qualified_field_type(class_id, field):
-            return None
         fields = self._field_types_in(class_file, language).get(class_id, {})
         if field in fields:
             type_name = fields[field]
@@ -1519,21 +1452,6 @@ class ReceiverTypingMixin(
         if hop is None:
             return None
         return hop[0], hop[1], max(tier, hop[2], key=_CHAIN_TIER_RANK.__getitem__)
-
-    def _csharp_qualified_head_field(
-        self, file_path: str, caller_id: str, language: str, head: str, scope: str | None
-    ) -> bool:
-        """Whether a chain's head is a C# field of the caller's class with a qualified type."""
-        if language != "csharp" or scope != "field":
-            return False
-        _, owner = self._field_owner(file_path, caller_id, language)
-        return self._csharp_qualified_field_type(owner, head)
-
-    def _csharp_qualified_field_type(self, class_id: str, field: str) -> bool:
-        """A qualified field type cannot be proved by a chain's bare-name lookup."""
-        symbol = self._symbols_by_id.get(f"{class_id}::{field}")
-        raw = declared_return_type(symbol.signature or "") if symbol is not None else None
-        return raw is not None and bool(type_qualifier(raw))
 
     def _dart_getter_type_id(self, class_file: str, class_id: str, name: str) -> str | None:
         """The class the Dart getter *name* of *class_id* is declared to return.
@@ -1837,34 +1755,11 @@ class ReceiverTypingMixin(
             return False, None
         return True, next(iter(hits.values())) if len(hits) == 1 else None
 
-    def _csharp_static_extension_call(
-        self, file_path: str, call: CallSite, caller_id: str
-    ) -> ResolvedCall | None:
-        """``AssetLoader.ReadAllText()`` on a static member a C# 14 ``extension(AssetLoader)`` block adds.
-
-        Reached only once the type itself declares no such member. The receiver
-        must be a repository type: a static member is called on the type, never
-        on a value, so no receiver typing is involved.
-        """
-        receiver = call.receiver_name
-        if not receiver or self._language_of(file_path) != "csharp":
-            return None
-        if receiver not in self._csharp_type_keys:
-            return None
-        return self._typed_extension_call(
-            file_path, call, caller_id, receiver, "csharp", static=True
-        )
-
     def _ancestor_names(self, type_name: str, language: str) -> list[str]:
-        """The names of the repo ancestors of the one *language* type *type_name* names.
-
-        A C# name keeps its generic arity (``IFoo`1``), as receiver lookups key it.
-        """
+        """The names of the repo ancestors of the one *language* type *type_name* names."""
         type_id = self._unique_type_id(type_name, language)
         return [
-            f"{symbol.name}`{count}"
-            if language == "csharp" and (count := symbol.type_parameter_count)
-            else symbol.name
+            symbol.name
             for ancestor in (self._ancestors_of(type_id) if type_id is not None else ())
             if (symbol := self._symbols_by_id.get(ancestor)) is not None
         ]
@@ -1876,61 +1771,19 @@ class ReceiverTypingMixin(
         caller_id: str,
         type_name: str,
         language: str,
-        static: bool = False,
     ) -> ResolvedCall | None:
-        """*static* asks for a static member of a C# ``extension`` block, else an instance one."""
         if language not in _EXTENSION_LANGUAGES:
             return None
         if language == "kotlin" and _kotlin_member_applies(type_name, call):
             return None
-        # A C# extension is keyed by its type's generic arity (``Foo`1``), a
-        # Kotlin one by the bare name.
-        spelled = type_name if language == "csharp" else id_segment_name(type_name)
-        key = (spelled, call.target_name)
+        key = (id_segment_name(type_name), call.target_name)
         extension = self._extension_target(file_path, key, call.argument_count)
         if extension is None:
             return None
         symbol = self._symbols_by_id[extension[0]]
         if symbol.language != language:
             return None
-        if language == "csharp" and (symbol.extension_receiver is not None) != static:
-            return None
-        library = language == "csharp" and spelled not in self._csharp_type_keys
-        if library and not self._takes_library_extension(extension[0], spelled, call):
-            return None
         return self._extension_typed_call(caller_id, *extension, call.line)
-
-    def _takes_library_extension(self, sym_id: str, extended: str, call: CallSite) -> bool:
-        """May a call on a library-typed receiver bind the repo extension *sym_id*?
-
-        The library type's own members and bases are out of sight, so the key
-        alone is weak evidence. It binds only when one repo extension of the
-        name takes the call's arity (the receiver fills ``this``), or when every
-        one that does extends *extended* in *sym_id*'s overload set and the
-        arguments pick a single member of it. Anything else abstains.
-
-        Ceiling: a library type's own member of the name and arity, which C#
-        prefers, is not seen; a repo extension sharing a BCL member's name and
-        arity takes that call.
-        """
-        takers = {
-            s.id: s
-            for s in self._csharp_extensions_named(call.target_name)
-            if _takes_on_receiver(s, call.argument_count)
-        }
-        rep = self._overload_rep.get(sym_id, sym_id)
-        if not takers or any(
-            self._overload_rep.get(taker, taker) != rep
-            or csharp_extension_receiver(s.signature or "") != extended
-            for taker, s in takers.items()
-        ):
-            return False
-        if rep not in self._overload_members:
-            return len(takers) == 1
-        # The member the edge will be narrowed to must be one that takes the call.
-        filled = self._csharp_receiver_filled(rep, call)
-        picked = self._deciding_overloads(rep, filled.argument_count, filled.argument_types)
-        return len(picked) == 1 and picked[0] in takers
 
     def _means_the_wrapper(
         self,
@@ -2033,8 +1886,7 @@ class ReceiverTypingMixin(
     ) -> bool:
         """Could a class of this name reach a member *method_name*, its own or inherited?
 
-        C# and Kotlin dispatch to a member in preference to an extension, and
-        every tier above asks only for the literal ``(type, method)`` pair, so
+        Kotlin dispatches to a member in preference to an extension, and every tier above asks only for the literal ``(type, method)`` pair, so
         none of them sees an inherited one, nor one it refused as ambiguous.
         Asked of every class sharing the simple name: which is meant is not
         settled here. A member the repo cannot see, of ``Any`` or of a library
@@ -2055,7 +1907,7 @@ class ReceiverTypingMixin(
     def _extension_typed_call(
         self, caller_id: str, sym_id: str, tier: str, line: int
     ) -> ResolvedCall:
-        """Stamp an edge onto a C# extension method or a Kotlin extension function.
+        """Stamp an edge onto an extension method or function.
 
         One family whatever scope typed the receiver, unlike the three-way
         typed/field/framework split above: what an audit needs to separate is
@@ -2362,26 +2214,17 @@ class ReceiverTypingMixin(
         """The class *symbol*'s declared return type names, as its file *path* sees it.
 
         One unqualified class name, nullable or not; an *awaited* Dart
-        ``Future<T>`` or C# ``Task<T>`` yields its ``T``. Ceiling: any other generic
-        (``Result<T>``) or prefixed (``p.Foo``) return type types nothing.
+        ``Future<T>`` yields its ``T``. Ceiling: any other generic (``Result<T>``) or prefixed (``p.Foo``) return type types nothing.
         """
         raw = declared_return_type(symbol.signature or "") or ""
         if symbol.language == "cpp":
             written = self._cpp_returned_class_name(symbol, path, raw) or ""
         else:
-            written = ((_awaited_type(raw, symbol.language) if awaited else raw) or "").rstrip("?")
-        if not written.isidentifier() or self._csharp_type_parameter(symbol, path, written):
+            written = (_awaited_type(raw, symbol.language) if awaited else raw).rstrip("?")
+        if not written.isidentifier():
             return None
         found = self._class_seen_from(path, symbol.id, written, symbol.start_line)
         return None if found is None else found.callee_id
-
-    def _csharp_type_parameter(self, symbol: Symbol, path: str, name: str) -> bool:
-        """Does a C# method's own ``<..>`` list declare *name*? Its signature drops the list."""
-        if symbol.language != "csharp":
-            return False
-        header = " ".join(self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 3])
-        listed = re.search(rf"\b{re.escape(symbol.name)}\s*<([^<>()]*)>\s*\(", header)
-        return listed is not None and name in re.findall(r"\w+", listed.group(1))
 
     def _class_seen_from(
         self, file_path: str, scope_id: str, name: str, line: int

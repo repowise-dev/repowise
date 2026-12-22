@@ -650,12 +650,15 @@ def test_a_csharp_bare_call_reaches_an_inherited_method(tmp_path: Path) -> None:
         tmp_path,
         {
             "Base.cs": (
-                "namespace App.Base;\n\npublic class Base\n{\n"
+                "namespace App.Bases;\n\npublic class Base\n{\n"
                 "    protected int Helper() => 1;\n}\n"
             ),
-            "Mid.cs": "namespace App.Mid;\n\npublic class Mid : Base\n{\n}\n",
+            "Mid.cs": (
+                "using App.Bases;\n\nnamespace App.Mids;\n\n"
+                "public class Mid : Base\n{\n}\n"
+            ),
             "Child.cs": (
-                "namespace App.Web;\n\npublic class Child : Mid\n{\n"
+                "using App.Mids;\n\nnamespace App.Web;\n\npublic class Child : Mid\n{\n"
                 "    public int Run() => Helper();\n}\n"
             ),
             "Decoy.cs": (
@@ -666,13 +669,13 @@ def test_a_csharp_bare_call_reaches_an_inherited_method(tmp_path: Path) -> None:
         "csharp",
     )
     assert ("Child.cs::Child::Run", "Base.cs::Base::Helper") in _calls_by_origin(
-        graph, "enclosing_inherited"
+        graph, "type_engine"
     )
 
 
 def test_a_csharp_inherited_overload_call_lands_on_the_member_it_names(tmp_path: Path) -> None:
-    """The inherited tier answers with the overload set, and the call narrows
-    to the member whose arity its arguments match."""
+    """The inherited members of the name are one set, and the call picks the
+    one that takes its arguments."""
     graph = _build(
         tmp_path,
         {
@@ -689,7 +692,7 @@ def test_a_csharp_inherited_overload_call_lands_on_the_member_it_names(tmp_path:
         },
         "csharp",
     )
-    assert _calls_by_origin(graph, "enclosing_inherited") == {
+    assert _calls_by_origin(graph, "type_engine") == {
         ("Test.cs::Test::Run", "Steps.cs::Steps::Given#2")
     }
 

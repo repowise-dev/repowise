@@ -417,10 +417,6 @@ CallSiteEdgeType = Literal["calls", "references"]
 #: no name can be spelled this way, and receiver typing reads it as ``String``.
 STRING_LITERAL_RECEIVER = '""'
 
-#: The argument type of a C# unsuffixed integer constant, which converts to any
-#: numeric type its value fits, unlike an ``int`` value.
-CSHARP_INTEGER_CONSTANT = "int constant"
-
 #: A C++ argument that cannot be a ``va_list``: a literal, a call's result, or
 #: a name its caller declares with another type.
 CPP_NOT_VA_LIST = "not va_list"
@@ -470,11 +466,9 @@ class CallSite:
     # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
     # ``"null"``), a class literal (``"Class"``), a String concatenation or a
     # lambda (``"->0:value"``), else None; None overall when no argument is one.
-    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"async =>2"``,
-    # ``"new Foo"``), after the parameter a named argument names (``"onRetry:=>2"``).
     argument_types: tuple[str | None, ...] | None = None
-    # Java and C#: each argument that is a bare name (``start``), or in C# a member
-    # of one (``strategy.GetKey``), else None; None overall when no argument is one.
+    # Java: each argument that is a bare name (``start``), else None; None overall
+    # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
@@ -653,12 +647,12 @@ ResolutionOrigin = Literal[
     "receiver_framework_same_package",  # 0.90
     "receiver_framework_import",  # 0.88
     "receiver_framework_global",  # 0.75
-    # A C# extension method, reached through the type its ``this`` parameter
-    # names rather than the static class holding it. One family, not a fourth
-    # set of four: no same-package tier reaches the extension index. Separable
-    # because the holder class is a file no call site names.
+    # An extension function (Kotlin, Dart, Pascal), reached through the type it
+    # extends. One family, not a fourth set of four: no same-package tier
+    # reaches the extension index. Separable because the file declaring it is
+    # one no call site names.
     "receiver_extension_same_file",  # 0.93
-    "receiver_extension_import",  # 0.88 — the holder class's file is imported
+    "receiver_extension_import",  # 0.88 — the declaring file is imported
     "receiver_extension_global",  # 0.75 — declared somewhere; a name match
     # A dotted receiver (`this.a.b.m()`) typed hop by hop through each class's
     # declared fields. No global tier: every hop's type must be bound by an
@@ -677,6 +671,10 @@ ResolutionOrigin = Literal[
     # the language would not actually dispatch to.
     "self_inherited",  # 0.90 — explicit self/this receiver, or Python super()
     "enclosing_inherited",  # 0.90 — implicit receiver, bare call
+    # 0.93 — the type engine (C#): the receiver and the arguments were typed and
+    # the language's overload rules leave this one member. Where they leave
+    # several there is no edge, so no weaker form of it exists.
+    "type_engine",
 ]
 
 RESOLUTION_ORIGIN_VALUES: frozenset[str] = frozenset(get_args(ResolutionOrigin))
