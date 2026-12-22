@@ -14,11 +14,10 @@ exactly that, and this module is the CLI's caller of it — the same wiring the
 HTTP server's chat router already does, built from the same pieces
 ``search_cmd`` builds its own store from.
 
-Deliberately *not* set: ``_vector_store_ready`` and ``_converter_import_ready``. Those
-are the MCP server's signals that a background load has finished, and a command
-here loads synchronously before it calls anything, so there is nothing to wait
-for. ``tool_search._wait_for_vector_state`` skips the wait when they are
-``None``, which is the state a fresh process is already in.
+Deliberately *not* set: ``_vector_store_ready``. That is the MCP server's signal
+that a background load has finished, and a command here loads synchronously
+before it calls anything, so there is nothing to wait for.
+``tool_search._wait_for_vector_state`` skips the wait when it is ``None``, which is the state a fresh process is already in.
 
 Single-repo by default: ``--repo`` on these commands picks *which repo's*
 resources get wired. A caller passing ``workspace_root`` gets the MCP server's
@@ -38,6 +37,20 @@ from typing import Any
 from repowise.cli.helpers import run_async
 
 
+class ToolReply(dict):
+    """A tool's reply, plus the reason it noted when the reply is an error.
+
+    Over MCP the reason a tool notes with ``error_reply`` (or the failure
+    shield notes for an exception) becomes the ``mcp_tool_call`` event's
+    ``error_reason``. A bridged call has no such event, so the reason rides out
+    on the reply as an attribute: the dict itself, and so every JSON document
+    built from it, is unchanged. ``_tool_adapters`` ends the command with it as
+    the run's ``failure_reason``.
+    """
+
+    error_reason: str | None = None
+
+
 async def _acall_tool(
     repo_path: Path,
     factory: Callable[[], Awaitable[dict]],
@@ -45,6 +58,33 @@ async def _acall_tool(
     workspace_root: Path | None = None,
     reads_vectors: bool | None = None,
     arguments: Mapping[str, Any] | None = None,
+) -> dict:
+    """Await the tool inside an MCP invocation, so the reason it notes is kept.
+
+    Only the invocation's context is opened. The layers that turn it into an
+    ``mcp_tool_call`` event and savings rows wrap the tool at ``apply()``, and
+    a bridged call awaits the undecorated function, so none of them run here.
+    """
+    from repowise.server.mcp_server._savings import interaction
+
+    with interaction.begin(tool_name) as live:
+        result = await _acall_wired(
+            repo_path, factory, tool_name, workspace_root, reads_vectors, arguments
+        )
+    if not isinstance(result, dict):
+        return result
+    reply = ToolReply(result)
+    reply.error_reason = live.error_reason
+    return reply
+
+
+async def _acall_wired(
+    repo_path: Path,
+    factory: Callable[[], Awaitable[dict]],
+    tool_name: str,
+    workspace_root: Path | None,
+    reads_vectors: bool | None,
+    arguments: Mapping[str, Any] | None,
 ) -> dict:
     """Wire tool state for *repo_path*, await ``factory()``, then tear down."""
     if reads_vectors is None:
@@ -205,8 +245,8 @@ _VECTOR_TOOLS = frozenset({"search_codebase", "get_answer"})
 async def _connect_or_degrade(store: Any) -> Any:
     """Open the vector store now, or fall back and say so in ``_meta``.
 
-    The store loads lazily, so an unreadable one (or a LanceDB store that
-    cannot be converted) only fails on first use. A vector tool makes that
+    The store loads lazily, so an unreadable one (or only a LanceDB store
+    from before 0.63, which needs ``repowise reindex``) only fails on first use. A vector tool makes that
     use, so it is made here, where a failure can still be reported instead of
     passing for healthy.
     """
@@ -325,4 +365,4 @@ def call_tool(
     )
 
 
-__all__ = ["call_tool"]
+__all__ = ["ToolReply", "call_tool"]

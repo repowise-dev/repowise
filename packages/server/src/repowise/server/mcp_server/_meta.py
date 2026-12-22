@@ -41,7 +41,7 @@ from repowise.core.index_scope import (
     upgrade_line,
 )
 from repowise.core.repo_config import has_repo_index
-from repowise.server.mcp_server import _checkout, _code_drift
+from repowise.server.mcp_server import _caller_repo, _checkout, _code_drift
 from repowise.server.mcp_server._rounding import round_float
 
 _log = logging.getLogger(__name__)
@@ -127,6 +127,35 @@ def served_root(repository: Any, ctx_path: str | Path | None = None) -> str | No
     # Ceiling: a workspace server keeps each repo's stored path; giving it
     # the same override needs the registry to record each store's one row.
     return getattr(repository, "local_path", None) or (str(ctx_path) if ctx_path else None)
+
+
+def member_path(root: str | Path | None) -> str | None:
+    """The workspace-relative directory of the member served at *root*, when
+    it is not the default repo; ``None`` otherwise.
+
+    Run from the workspace root, a command printed for that member must name
+    it (``next_call.for_member``), or it acts on the default repo. Single-repo
+    servers, the default member and a checkout outside the workspace get
+    ``None``, so their replies do not grow.
+    """
+    from repowise.server.mcp_server import _state
+
+    registry = _state._registry
+    if registry is None or not root:
+        return None
+    target = Path(root).resolve()
+    for entry in registry.ws_config.repos:
+        if (registry.workspace_root / entry.path).resolve() == target:
+            # The CLI knows no calling session: its default is the configured one.
+            return None if entry.alias == registry.configured_default_alias() else entry.path
+    return None
+
+
+def member_command(command: str, root: str | Path | None) -> str:
+    """*command* for the checkout at *root*, as it is run from the workspace root."""
+    from repowise.core.analysis.next_call import for_member
+
+    return for_member(command, member_path(root))
 
 
 def _no_source() -> bool:
@@ -319,18 +348,22 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
         try:
             import subprocess
 
-            res = subprocess.run(
+            from repowise.core.git_timeout import run_git_bounded
+
+            # A status past the timeout is stopped, never killed holding the index lock.
+            res = run_git_bounded(
                 [
                     "git",
                     "-C",
                     local_path,
                     "--no-pager",
+                    # Never write the refreshed stat cache, so never take the index lock.
+                    "--no-optional-locks",
                     "status",
                     "--porcelain",
                     "-z",
                     "--untracked-files=normal",
                 ],
-                capture_output=True,
                 timeout=_DIRTY_PATHS_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
             )
@@ -371,7 +404,10 @@ def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
         return set()
     import subprocess
 
-    res = subprocess.run(
+    from repowise.core.git_timeout import run_git_bounded
+
+    # git diff refreshes the index under its lock too.
+    res = run_git_bounded(
         [
             "git",
             "--literal-pathspecs",
@@ -384,7 +420,6 @@ def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
             "--",
             *paths,
         ],
-        capture_output=True,
         timeout=_DIRTY_PATHS_TIMEOUT_S,
         stdin=subprocess.DEVNULL,
     )
@@ -556,9 +591,10 @@ def freshness_from_repo(
         HEAD mismatch with real file changes on a repo-level response, OR very
         old with no git)
       * ``index_behind``.   The live-vs-indexed comparison ran and reached a
-        definitive answer: ``true`` whenever HEAD has moved (with or without an
-        accompanying ``stale_warning``, which is the sharper, content-scoped
-        signal), ``false`` when the two commits match. Omitted only when the
+        definitive answer: ``true`` whenever HEAD has moved to a different tree
+        (with or without an accompanying ``stale_warning``, which is the
+        sharper, content-scoped signal), ``false`` when the two commits match
+        or their trees are identical. Omitted only when the
         comparison could not run at all (no git, no local path, or no indexed
         commit), so absence means "not evaluated", never "false". Emitting the
         false case matters downstream: a field that is only ever present as
@@ -604,10 +640,10 @@ def freshness_from_repo(
 
     if live_full and indexed_full:
         if live_full != indexed_full:
-            # HEAD moved, so the index *is* behind, true regardless of which
-            # sub-branch below fires. Emitted unconditionally here (rather than
-            # only on the quiet branches) so consumers can compute a rate:
-            # a key that only ever appears as True makes every aggregate 100%.
+            # HEAD moved, so the index is behind unless the trees turn out
+            # identical below. Emitted on both branches (rather than only when
+            # true) so consumers can compute a rate: a key that only ever
+            # appears as True makes every aggregate 100%.
             out["index_behind"] = True
             changed = (
                 _changed_files_between(local_path, indexed_full, live_full) if local_path else None
@@ -620,8 +656,9 @@ def freshness_from_repo(
                 # and a warning that fires when nothing changed trains an agent
                 # to stop reading the field. Checked before the targets branch
                 # because it holds for repo-level responses too, which are
-                # exactly the ones that previously always warned.
-                pass
+                # exactly the ones that previously always warned. The index
+                # holds exactly what HEAD holds, so it is not behind either.
+                out["index_behind"] = False
             elif targets and changed is not None and targets_hit_by_changes(targets, changed):
                 out["stale_warning"] = _checkout.stale_fact(
                     indexed_full[:12],
@@ -710,8 +747,12 @@ def _borrowed_freshness(
     The caller's HEAD stands in for live HEAD, and its working tree for the
     uncommitted edits. The warning names both checkouts and commits instead
     of an update command: updating this index does not describe the caller's.
+
+    ``checkout_borrowed`` marks the answer as another checkout's, so telemetry
+    counts it apart from lag that ``repowise update`` would clear: a worktree
+    on its own branch differs from the main checkout's index by design.
     """
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"checkout_borrowed": True}
     head = read_live_head(str(caller.caller))
     if head:
         out["live_head"] = head[:12]
@@ -849,6 +890,7 @@ def finalize_trust_envelope(result: Any, *, evidence_kind: str | None = None) ->
         meta.setdefault("existing_verified_code", False)
     # Here, not in build_meta, so every tool and every shielded error carries it.
     meta.update(_checkout.checkout_meta())
+    meta.update(_caller_repo.default_repo_note_meta())
     server_stale = _code_drift.stale_line()
     if server_stale:
         meta["server_stale"] = server_stale
@@ -890,6 +932,7 @@ _DEBUG_FRESHNESS_KEYS = (
     "indexed_commit",
     "live_head",
     "index_behind",
+    "checkout_borrowed",
     "working_tree_dirty",
 )
 #: Accounting a reader gets from ``_meta.omitted`` and ``<x>_total`` instead.

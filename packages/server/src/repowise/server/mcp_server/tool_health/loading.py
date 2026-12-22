@@ -462,6 +462,7 @@ async def _read_signals(
         repository.id,
         list(pop.effective_targets),
         edge_types=sorted(FILE_DEPENDENCY_EDGE_TYPES),
+        exclude_spec=pop.exclude_spec,
     )
     return {
         path: asdict(file_signals(git_meta_by_path.get(path), degrees_by_path.get(path)))
@@ -574,6 +575,9 @@ async def _read_fix_first(
     full = without_sources(
         full, await measured_hotspot_ids(session, repository.id, without_step=True)
     )
-    return queue_view(full, limit=req.fix_first_cap, offset=req.fix_first_cursor), full
+    page = queue_view(
+        full, limit=req.fix_first_cap, offset=req.fix_first_cursor, part=req.fix_first_part
+    )
+    return page, full
 
 

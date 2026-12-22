@@ -77,6 +77,21 @@ class HeadTree:
         path = path.strip("/")
         return self._tracked(path) or self._on_disk(path) or self._moved(path)
 
+    def current(self, path: str, *, committed: bool = False) -> str | None:
+        """Where the file *path* is at HEAD: itself, the path it was renamed to, or None.
+
+        An untracked file in the working tree counts unless *committed*.
+        """
+        path = path.strip("/")
+        if path in self._index.files or (not committed and self._on_disk(path)):
+            return path
+        moved = self.last_name(path)
+        return moved if moved in self._index.files else None
+
+    def last_name(self, path: str) -> str:
+        """The last path *path* had, renames followed; itself when never renamed."""
+        return self._trail.resolve(path.strip("/"))
+
     def _tracked(self, path: str) -> bool:
         if self._here(path) or self._here(self._trail.resolve(path)):
             return True

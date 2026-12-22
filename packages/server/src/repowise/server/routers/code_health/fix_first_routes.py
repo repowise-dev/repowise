@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.agent_prompts import Flavor, render_fix_item
 from repowise.core.analysis.finding_registry import GateLayer, preview_label
-from repowise.core.analysis.health.fix_first import FIX_SCOPES, FixItem
+from repowise.core.analysis.health.fix_first import FIX_PARTS, FIX_SCOPES, FixItem
 from repowise.core.analysis.health.fix_first.model import FixTotals
 from repowise.core.analysis.health.queue.counts import QueueCounts
 from repowise.core.persistence import crud
@@ -37,6 +37,12 @@ class FixFirstQueueResponse(BaseModel):
     basis: dict[str, str | None]
     #: The items' count vocabulary; ``totals`` stays for clients that read it.
     counts: QueueCounts
+
+
+def _part(part: str | None) -> str | None:
+    if part is not None and part not in FIX_PARTS:
+        raise HTTPException(status_code=422, detail=f"part must be one of {list(FIX_PARTS)}")
+    return part
 
 
 def _scope(scope: str) -> str:
@@ -63,11 +69,18 @@ async def get_fix_first(
     repo_id: str,
     limit: int = Query(10, ge=0, le=50),
     scope: str = Query("production", description="production (default) or all"),
+    part: str | None = Query(
+        None,
+        description=(
+            "queue: the due items (now, next); backlog: the rest (later, investigate); "
+            "omitted: both, in rank order"
+        ),
+    ),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """The ranked queue, its lead, and how many units each rule excluded."""
     full = await load_fix_first(session, repo_id, limit=None, scope=_scope(scope))
-    queue = queue_view(full, limit=limit)
+    queue = queue_view(full, limit=limit, part=_part(part))
     return {**queue.as_dict(), "counts": full.counts(len(queue.items)).as_dict()}
 
 

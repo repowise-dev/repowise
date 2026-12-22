@@ -96,11 +96,15 @@ async def analyze_dead_code(
     from sqlalchemy import select
 
     from repowise.core.persistence.models import GenerationJob
-    from repowise.server.routers.repos import _launch_job_task
+    from repowise.server.routers.repos import (
+        _launch_job_task,
+        _refuse_when_indexing_is_external,
+    )
 
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
+    _refuse_when_indexing_is_external()
 
     active = await session.execute(
         select(GenerationJob.id)

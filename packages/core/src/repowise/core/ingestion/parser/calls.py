@@ -73,7 +73,7 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         return None
 
     receiver_name = None
-    if receiver is not None and receiver.type in ("identifier", "this"):
+    if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
     return CallReceiver(target_name, receiver_name, argument_count)
 
@@ -204,6 +204,8 @@ def _function_target(function: Node) -> tuple[Node | None, Node | None]:
         or function.child_by_field_name("object")
         or function.child_by_field_name("argument")
         or function.child_by_field_name("operand")
+        or function.child_by_field_name("value")
+        or function.child_by_field_name("path")
     )
     return target, receiver
 
@@ -594,6 +596,15 @@ def _call_arguments(
     """
     if language == "kotlin" and site_node.type == "infix_expression":
         return arg_nodes, 1
+    if (
+        language == "csharp"
+        and not arg_nodes
+        and site_node.type == "object_creation_expression"
+        and site_node.child_by_field_name("arguments") is None
+    ):
+        # ``new X { A = 1 }``: an initializer with no argument list runs the
+        # parameterless constructor.
+        return [], 0
     count = _count_arguments(arg_nodes[0]) if arg_nodes else None
     if language == "cpp" and _cpp_explicit_template_call(site_node):
         return [], count
@@ -719,9 +730,11 @@ def _call_names(
         )
         if target_name is None:
             return None
-    # A Perl method named like a builtin (``$self->open()``) is the class's own:
-    # only a receiver-less call can mean the builtin.
-    if target_name in call_builtins and not (language == "perl" and receiver_nodes):
+    # A Perl or Python method named like a builtin (``$self->open()``,
+    # ``loader.all()``) is the receiver's own: only a receiver-less call can
+    # mean the builtin. Ceiling: other languages still drop it, until each
+    # one's builtin list is checked against its member calls.
+    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function

@@ -177,6 +177,67 @@ def test_merge_with_only_named_changes_is_dropped(tmp_path):
     assert {c.change_id: c.head_sha for c in changes}["pr-4"] == up
 
 
+def test_plain_merge_takes_its_title_and_category_from_the_branch(tmp_path):
+    """https://github.com/repowise-dev/repowise/issues/7618"""
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "init")
+    r.git("checkout", "-q", "-b", "bug-fixes")
+    r.commit("src/importer.py", "fix: path traversal in the Excel import")
+    r.git("checkout", "-q", "main")
+    head = r.merge("bug-fixes", "Merge branch 'bug-fixes' into main")
+    merge = {c.change_id: c for c in _changes(r)}[f"merge-{head}"]
+    assert merge.title == "fix: path traversal in the Excel import"
+    assert merge.category == "fix"
+
+
+def test_plain_merge_title_comes_from_the_oldest_branch_commit(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "init")
+    r.git("checkout", "-q", "-b", "topic")
+    r.commit("src/a.py", "Add the importer")
+    r.commit("src/b.py", "typo")
+    r.git("checkout", "-q", "main")
+    head = r.merge("topic", "Merge branch 'topic'")
+    assert {c.change_id: c for c in _changes(r)}[f"merge-{head}"].title == "Add the importer"
+
+
+def test_plain_merge_keeps_its_subject_when_the_branch_commit_has_none(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "init")
+    r.git("checkout", "-q", "-b", "topic")
+    (r.root / "a.py").write_text("a\n", encoding="utf-8")
+    r.git("add", "a.py")
+    r.git("commit", "-q", "--allow-empty-message", "-m", "")
+    r.git("checkout", "-q", "main")
+    head = r.merge("topic", "Merge branch 'topic'")
+    assert {c.change_id: c for c in _changes(r)}[f"merge-{head}"].title == "Merge branch 'topic'"
+
+
+def test_merge_with_a_body_title_keeps_it(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "init")
+    r.git("checkout", "-q", "-b", "topic")
+    r.commit("src/a.py", "fix: a")
+    r.git("checkout", "-q", "main")
+    head = r.merge("topic", "Merge branch 'topic'\n\nfeat: the topic work")
+    assert {c.change_id: c for c in _changes(r)}[f"merge-{head}"].title == "feat: the topic work"
+
+
+def test_merge_of_a_branch_of_merges_keeps_its_subject(tmp_path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "init")
+    r.git("checkout", "-q", "-b", "sync")
+    r.git("checkout", "-q", "main")
+    r.commit("src/a.py", "fix: a")
+    r.git("checkout", "-q", "sync")
+    r.merge("main", "Merge branch 'main' into sync")
+    r.git("checkout", "-q", "main")
+    head = r.merge("sync", "Merge branch 'sync'")
+    merge = {c.change_id: c for c in _changes(r)}[f"merge-{head}"]
+    assert merge.commit_shas == []
+    assert merge.title == "Merge branch 'sync'"
+
+
 def test_identity_order_pr_then_change_id_then_merge_then_commit():
     body = f"Text\n\nChange-Id: {GERRIT_ID}"
     assert change_identity("Add x (#5)", body, "s", False, "github")[:2] == ("pr", "5")

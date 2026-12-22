@@ -119,6 +119,7 @@ def _resolvable(parsed: Any) -> bool:
             parsed.calls,
             parsed.heritage,
             parsed.type_refs,
+            parsed.type_mentions,
             parsed.references,
             parsed.registrars,
             parsed.schema_refs,
@@ -388,10 +389,28 @@ def _rerouted_files(
     return rerouted, names
 
 
-def _with_aliases(names: set[str], parsed_files: dict[str, Any]) -> set[str]:
-    """*names* plus every name a re-export or import alias gives one of them."""
+def _variables_typed_by(resolutions: dict[str, tuple]) -> list[tuple[str, str]]:
+    """``(word, variable)`` for each word a recorded Go package variable is typed from.
+
+    ``var second = root``: a file calling through ``second`` spells no ``root``.
+    """
+    from .resolution_cache import GO_PACKAGE_VARIABLES
+    from .surface_names import _words
+
+    return [
+        (word, name)
+        for entry in resolutions.values()
+        for name, typed_from in (entry[2] or {}).get(GO_PACKAGE_VARIABLES, {}).items()
+        for word in _words(typed_from)
+    ]
+
+
+def _with_aliases(
+    names: set[str], parsed_files: dict[str, Any], resolutions: dict[str, tuple]
+) -> set[str]:
+    """*names* plus every name an alias or a variable's initialiser gives one of them."""
     out = set(names)
-    pairs: list[tuple[str, str]] = []
+    pairs = _variables_typed_by(resolutions)
     for parsed in parsed_files.values():
         pairs.extend((local, exported) for exported, local in parsed.export_aliases.items())
         for imp in parsed.imports:
@@ -538,7 +557,7 @@ def expand_scope(
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
     seeds = names | {"default"} if plan.importers_of else names
-    names |= _with_aliases(seeds, parsed_files) - {"default"}
+    names |= _with_aliases(seeds, parsed_files, resolutions) - {"default"}
     # A C/C++ declaration reaches another language only through the repo-wide
     # name tiers, which key on what a site names and count a name's symbols:
     # such a file is reached when its parsed sites name a symbol the edit
@@ -563,4 +582,71 @@ def expand_scope(
     )
     if reason is not None:
         return PatchPlan(False, reason=reason)
-    return replace(plan, scope=tuple(sorted(scope)))
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)
+
+
+def files_calling_roots(
+    parsed_files: dict[str, Any], resolutions: dict[str, tuple], roots: Collection[str], skip: Collection[str]
+) -> set[str]:
+    """Files outside *skip* that call through a package import rooted in one of *roots*.
+
+    Their package calls are refused or kept by whether the package's first
+    segment is a repo top-level name (``ExternalCallsMixin._names_repo_code``),
+    so they resolve differently once *roots* appear or vanish. A call goes
+    through a binding only when its receiver (or, bare, its name) starts with
+    the binding's local name, so an import no call spells is passed over. The
+    bindings' ``external:`` sources come from the saved resolutions.
+    """
+    from repowise.core.ingestion.call_external import TYPE_BINDERS
+    from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        language = parsed.file_info.language
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(language)
+        # A language of ``TYPE_BINDERS`` binds type names, never import roots: a
+        # file spelling an added or removed type is re-resolved by its name.
+        if ecosystem is None or language in TYPE_BINDERS or path in skip or not parsed.calls:
+            continue
+        if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
+            found.add(path)
+    return found
+
+
+def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: Collection[str]) -> bool:
+    """Whether a call of *parsed* can go through a package import rooted in *roots*."""
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
+
+    heads = {(c.receiver_name or c.target_name).split(".", 1)[0] for c in parsed.calls}
+    return any(
+        source
+        and source.startswith(_EXTERNAL_PREFIX)
+        and binding.local_name.split(".", 1)[0] in heads
+        and module_root(ecosystem, source[len(_EXTERNAL_PREFIX) :]) in roots
+        for imp, (_, sources, _) in zip(parsed.imports, saved, strict=True)
+        for binding, source in zip(imp.bindings, sources, strict=True)
+    )
+
+
+def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
+    """*plan* widened to the files whose package calls a top-level name change reaches.
+
+    The widened plan refreshes: those files' git rows did not change, so their
+    ``co_changes`` edges must be set aside and put back, not dropped with the
+    rest of their edges.
+    """
+    from .surface import PatchPlan
+
+    if not plan.eligible or not plan.roots_changed:
+        return plan
+    parsed_files = graph_builder._parsed_files
+    widen = files_calling_roots(parsed_files, resolutions, plan.roots_changed, set(plan.scope))
+    if not widen:
+        return plan
+    scope = set(plan.scope) | widen
+    reason = _scope_refusal(scope, parsed_files)
+    logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
+    if reason is not None:
+        return PatchPlan(False, reason=reason)
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)

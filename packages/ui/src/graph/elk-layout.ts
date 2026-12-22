@@ -2,11 +2,14 @@
  * ELK layout engine — computes node positions for the Sigma canvas.
  *
  * Uses elkjs for deterministic hierarchical layout with compound nodes
- * representing directories.
+ * representing directories. Layouts go through `runElkLayout` in its worker
+ * mode, so ELK runs off the main thread and its 1.4 MB bundle is never part of
+ * the page that imports this module (it loads on first use, and only where
+ * no worker can start).
  */
 
-import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkNode, ElkExtendedEdge } from "elkjs";
+import { runElkLayout } from "../c4/layout/elk-runner";
 import type {
   GraphNode as GraphNodeResponse,
   GraphLink as GraphEdgeResponse,
@@ -20,8 +23,6 @@ const MODULE_NODE_WIDTH = 140;
 const MODULE_NODE_HEIGHT = 36;
 const FILE_NODE_WIDTH = 140;
 const FILE_NODE_HEIGHT = 36;
-
-const elk = new ELK();
 
 // ---- Types ----
 
@@ -362,7 +363,7 @@ export async function computeElkFilePositions(
   }));
   elkGraph.edges = elkEdges;
 
-  const layout = await elk.layout(elkGraph);
+  const layout = await runElkLayout(elkGraph, { worker: true });
 
   const positions = new Map<string, { x: number; y: number; width: number; height: number }>();
   const groups = new Map<string, { x: number; y: number; width: number; height: number }>();
@@ -476,7 +477,7 @@ export async function computeElkModulePositions(
     })),
   };
 
-  const layout = await elk.layout(elkGraph);
+  const layout = await runElkLayout(elkGraph, { worker: true });
 
   const positions = new Map<string, { x: number; y: number }>();
   const extractPositions = (node: ElkNode, ox = 0, oy = 0) => {

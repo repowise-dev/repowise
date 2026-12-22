@@ -46,6 +46,14 @@ def test_fold_case_finds_a_path_spelled_in_another_case(tmp_path) -> None:
     assert set(symbols) == {"Pkg/App.py"}
 
 
+def test_fold_case_still_looks_when_one_spelling_is_found_exactly(tmp_path) -> None:
+    # pkg/APP.py folds onto Pkg/App.py, found exactly for the other frame; its
+    # lookup still runs, so a second file differing only in case would show.
+    symbols, _ = _load(tmp_path, ["Pkg/App.py", "PKG/APP.py"], fold_case=True)
+    assert set(symbols) == {"Pkg/App.py"}
+    assert [s.qualified_name for s in symbols["Pkg/App.py"]] == ["run"]
+
+
 def test_ingest_knows_a_file_indexed_without_symbols(tmp_path) -> None:
     # An import row's file may have no symbols (an ``__init__.py`` of imports):
     # ingest must still know it, or the row is skipped as an unknown file.

@@ -29,7 +29,7 @@ import type {
   ReachedFileRow,
 } from "@repowise-dev/types/health";
 
-import { Skeleton } from "../ui/skeleton";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { EmptyState } from "../shared/empty-state";
 import { CleanState } from "../shared/clean-state";
 import { formatNumber } from "../lib/format";
@@ -65,7 +65,6 @@ function quietScoreText(score: number): string {
     : "text-[var(--color-text-secondary)]";
 }
 import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
-import { COVERAGE_ADD_COMMAND } from "../overview/overview-model";
 import { CiHint } from "../shared/ci-hint";
 import type { CodeHealthAdapter } from "./code-health-adapter";
 
@@ -83,6 +82,8 @@ export interface CoverageViewCopy {
   /** Shown when the server could not compute which files tests reach. */
   unavailableTitle?: string;
   unavailableBody?: string;
+  /** Printed over the skeleton while the coverage read runs. */
+  loading?: string;
 }
 
 /** The prompt input for one file row. */
@@ -103,10 +104,14 @@ export function CoverageView({
   adapter,
   copy,
   coverageCommand,
+  setupStepShown = false,
 }: {
   adapter: CodeHealthAdapter;
   copy?: CoverageViewCopy | undefined;
   coverageCommand?: string | undefined;
+  /** The host shows the coverage setup step above the view, so the view does
+   *  not ask for a report a second time. */
+  setupStepShown?: boolean | undefined;
 }) {
   const { openPrompt, promptModal } = useAiPromptAction();
   // One file from a row, or every file a list shows, through the shared modal.
@@ -143,7 +148,7 @@ export function CoverageView({
   return (
     <div className="flex flex-col gap-6 sm:gap-8">
       {isLoading ? (
-        <CoverageSkeleton />
+        <CoverageSkeleton label={copy?.loading ?? "Reading which code your tests reach…"} />
       ) : error ? (
         <ApiError
           title="Couldn't load coverage data"
@@ -172,9 +177,10 @@ export function CoverageView({
           onOpenFile={openFilePage}
           unreachedTitle={copy?.unreachedTitle}
           coverageCommand={coverageCommand}
+          addReportShown={!setupStepShown}
         />
       ) : !data || data.summary.file_count === 0 ? (
-        <NoCoverageState coverageCommand={coverageCommand} />
+        <NoCoverageState coverageCommand={setupStepShown ? undefined : coverageCommand} />
       ) : (
         // A report was ingested. `data.inferred` may also be present: when the
         // report never mentioned some files, the graph answers for exactly
@@ -707,8 +713,10 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
  * what would fill it.
  */
 function NoCoverageState({
-  coverageCommand = COVERAGE_ADD_COMMAND,
+  coverageCommand,
 }: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
   coverageCommand?: string | undefined;
 }) {
   return (
@@ -723,21 +731,29 @@ function NoCoverageState({
         which files with no setup at all. Run your suite with coverage on and hand
         us the report.
       </p>
-      <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-        {coverageCommand}
-      </pre>
-      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {COVERAGE_REPORT_FORMATS_LABEL}
-      </p>
+      {coverageCommand ? (
+        <>
+          <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+            {coverageCommand}
+          </pre>
+          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+            {COVERAGE_REPORT_FORMATS_LABEL}
+          </p>
+        </>
+      ) : null}
       <CiHint command="repowise coverage check" checks="the lines each change touched" />
     </div>
   );
 }
 
-/** Shapes and widths match the real layout, so nothing reflows when data lands. */
-function CoverageSkeleton() {
+/**
+ * Shapes and widths match the real layout, so nothing reflows when data lands.
+ * The label is printed too: on a large index this read is long enough that
+ * still shapes alone look like a page that stopped.
+ */
+function CoverageSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-6 sm:gap-8">
+    <SkeletonRegion className="flex flex-col gap-6 sm:gap-8" label={label} showLabel>
       <div className="flex flex-col gap-5 lg:flex-row lg:gap-12">
         <Skeleton className="h-[92px] w-full rounded-lg lg:w-[220px]" />
         <Skeleton className="h-[92px] w-full max-w-[62ch] rounded-lg" />
@@ -745,6 +761,6 @@ function CoverageSkeleton() {
       <Skeleton className="h-[74px] w-full" />
       <Skeleton className="h-[340px] w-full rounded-lg" />
       <Skeleton className="h-48 w-full rounded-lg" />
-    </div>
+    </SkeletonRegion>
   );
 }

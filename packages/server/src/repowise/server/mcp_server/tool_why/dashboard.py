@@ -7,7 +7,6 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from repowise.core.analysis.decisions.lifecycle import RULE_DRIFTED, rule_drift_reason
 from repowise.core.persistence.crud.decision_staleness import latest_grant_times
 from repowise.core.persistence.database import get_session
 from repowise.core.precedent.currency import decision_commits_since
@@ -33,6 +32,7 @@ from repowise.server.mcp_server.tool_why.caps import (
     _MAX_HEALTH_UNGOVERNED,
 )
 from repowise.server.mcp_server.tool_why.loading import _attach_decision_evidence
+from repowise.server.mcp_server.tool_why.projection import rule_changed
 
 
 def _stale_row_currency(
@@ -66,39 +66,41 @@ def _stale_row_currency(
 async def _add_stale_row_currency(
     session: object, repository_id: str, root: Path, rows: list[dict], stale: list
 ) -> None:
-    """Stamp each served stale row with :func:`_stale_row_currency`."""
+    """Stamp each served stale row with :func:`_stale_row_currency`.
+
+    The rows' git reads run side by side: each places its evidence on the
+    first-parent line, a walk that took seconds per row one after another.
+    Each row keeps its own read, so a slow or failed one costs that row alone.
+    """
     by_id = {d.id: d for d in stale}
-    served = [row["id"] for row in rows if row["id"] in by_id]
+    served = [(row, by_id[row["id"]]) for row in rows if row["id"] in by_id]
     if not served:
         return
-    grants = await latest_grant_times(session, repository_id, served)
-    for row in rows:
-        decision = by_id.get(row["id"])
-        if decision is None:
-            continue
-        row.update(
-            await asyncio.to_thread(
+    grants = await latest_grant_times(session, repository_id, [d.id for _, d in served])
+    extras = await asyncio.gather(
+        *(
+            asyncio.to_thread(
                 _stale_row_currency, root, decision, row["affected_files"], grants.get(decision.id)
             )
+            for row, decision in served
         )
-
-
-def _rule_changed(decision: object) -> dict:
-    """``rule_changed`` naming what went away, on a row flagged because its rule drifted."""
-    if getattr(decision, "rule_check", None) != RULE_DRIFTED:
-        return {}
-    return {"rule_changed": rule_drift_reason(decision.rule_check_basis)}
+    )
+    for (row, _), extra in zip(served, extras, strict=True):
+        row.update(extra)
 
 
 async def _why_health_dashboard(repo: str | None) -> dict:
     """Mode 1: no query — return the decision health dashboard."""
     from repowise.core.persistence.crud import get_decision_health_summary
+    from repowise.core.persistence.crud.authority import count_decisions_by_lane
 
     ctx = await _resolve_repo_context(repo)
     collector = OmissionCollector("get_why", repo_root=ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         health = await get_decision_health_summary(session, repository.id)
+        # The count every surface quotes, not a tally of this summary's lanes.
+        lanes = await count_decisions_by_lane(session, repository.id)
 
         stale = health["stale_decisions"]
         proposed = health["proposed_awaiting_review"]
@@ -109,8 +111,8 @@ async def _why_health_dashboard(repo: str | None) -> dict:
         result_data = {
             "mode": "health",
             "summary": (
-                f"{health['summary'].get('active', 0)} active · "
-                f"{health['summary'].get('stale', 0)} stale · "
+                f"{lanes['in_force']} in force · "
+                f"{lanes['needs_review']} need review · "
                 f"{len(proposed)} proposed · "
                 f"{len(ungoverned)} ungoverned hotspots"
             ),
@@ -120,7 +122,7 @@ async def _why_health_dashboard(repo: str | None) -> dict:
                     "id": d.id,
                     "title": d.title,
                     "staleness_score": d.staleness_score,
-                    **_rule_changed(d),
+                    **rule_changed(d),
                     "affected_files": filter_path_list(
                         json.loads(d.affected_files_json), _get_exclude_spec(ctx.path)
                     ),

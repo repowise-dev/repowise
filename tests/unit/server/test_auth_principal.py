@@ -300,9 +300,80 @@ def _inner_app() -> Starlette:
     )
 
 
-async def _get(app, path: str, headers: dict | None = None, method: str = "GET"):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:7338") as c:
+async def _get(
+    app, path: str, headers: dict | None = None, method: str = "GET", peer: str = "127.0.0.1"
+):
+    transport = ASGITransport(app=app, client=(peer, 50000))
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1:7338") as c:
         return await c.request(method, path, headers=headers or {})
+
+
+async def test_mcp_no_key_refuses_other_machines() -> None:
+    """Without a key loopback is the only credential, as on the REST API."""
+    gated = gate(_inner_app(), "/mcp")
+    refused = await _get(gated, "/mcp", peer="203.0.113.7")
+    assert refused.status_code == 403
+    assert "REPOWISE_API_KEY" in refused.json()["error_description"]
+    assert (await _get(gated, "/mcp", method="POST", peer="10.0.0.5")).status_code == 403
+    # A forwarded header names nothing: the peer decides.
+    spoofed = await _get(gated, "/mcp", {"X-Forwarded-For": "127.0.0.1"}, peer="203.0.113.7")
+    assert spoofed.status_code == 403
+    assert (await _get(gated, "/mcp", peer="::1")).text == "served"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        # DNS rebinding on a wildcard bind, where the SDK's own check is off.
+        {"Host": "rebound.example:7338"},
+        {"X-Forwarded-Host": "rebound.example:7338"},
+        # A page elsewhere, even when the name is loopback.
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+    ],
+)
+async def test_mcp_no_key_refuses_rebound_names_and_other_pages(headers) -> None:
+    gated = gate(_inner_app(), "/mcp")
+    assert (await _get(gated, "/mcp", headers, method="POST")).status_code == 403
+
+
+async def test_mcp_no_key_serves_local_tools_and_local_pages() -> None:
+    gated = gate(_inner_app(), "/mcp")
+    # An MCP client, and a browser tool on another loopback port (an inspector).
+    assert (await _get(gated, "/mcp", {"Host": "localhost:7338"})).text == "served"
+    local_page = {"Origin": "http://localhost:6274"}
+    assert (await _get(gated, "/mcp", local_page, method="POST")).text == "served"
+
+
+def test_mcp_http_transports_keep_the_socket_peer(monkeypatch) -> None:
+    """The keyless gate decides from the peer, so uvicorn must not rewrite it."""
+    import asyncio
+
+    import uvicorn
+
+    from repowise.server.mcp_server._server import mcp
+
+    configs: list = []
+
+    class _Server:
+        def __init__(self, config) -> None:
+            configs.append(config)
+
+        async def serve(self) -> None:
+            return None
+
+    monkeypatch.setattr(uvicorn, "Server", _Server)
+    asyncio.run(mcp.run_streamable_http_async())
+    asyncio.run(mcp.run_sse_async())
+    assert [c.proxy_headers for c in configs] == [False, False]
+    assert all(isinstance(c.app, _http_auth.BearerGate) for c in configs)
+
+
+async def test_mcp_key_serves_other_machines_with_the_bearer(shared_key) -> None:
+    gated = gate(_inner_app(), "/mcp")
+    assert (await _get(gated, "/mcp", peer="203.0.113.7")).status_code == 401
+    ok = await _get(gated, "/mcp", {"Authorization": f"Bearer {KEY}"}, peer="203.0.113.7")
+    assert ok.status_code == 200
 
 
 async def test_mcp_no_key_passes_straight_through() -> None:
@@ -668,6 +739,129 @@ async def test_page_lookup_outside_scope_is_404(client, session_factory, tokens_
     assert scoped.status_code == 404
     # Unrestricted callers are unchanged.
     assert (await client.get(url, headers={"Authorization": "Bearer ops-token"})).status_code == 200
+
+
+async def test_page_path_versions_and_notes_outside_scope_are_404(
+    client, session_factory, tokens_file
+) -> None:
+    from repowise.core.persistence import crud
+
+    alpha = await _add_repo(session_factory, "alpha")
+    beta = await _add_repo(session_factory, "beta")
+    async with session_factory() as session:
+        for content in ("v1", "v2"):
+            await crud.upsert_page(
+                session,
+                page_id="file_page:b.py",
+                repository_id=beta,
+                page_type="file_page",
+                title="b",
+                content=content,
+                target_path="b.py",
+                source_hash="h",
+                model_name="m",
+                provider_name="p",
+            )
+        await session.commit()
+    _write_tokens(
+        tokens_file,
+        {"id": "ci", "sha256": hash_token(SCOPED), "repos": ["alpha"]},
+        {"id": "ops", "sha256": hash_token("ops-token")},
+    )
+    scoped_headers = {"Authorization": f"Bearer {SCOPED}"}
+    ops_headers = {"Authorization": "Bearer ops-token"}
+
+    path_url = f"/api/pages/file_page:b.py?repo_id={alpha}"
+    assert (await client.get(path_url, headers=scoped_headers)).status_code == 404
+    assert (await client.get(path_url, headers=ops_headers)).status_code == 200
+
+    versions_url = f"/api/pages/lookup/versions?page_id=file_page:b.py&repo_id={alpha}"
+    assert (await client.get(versions_url, headers=scoped_headers)).status_code == 404
+    ops_versions = await client.get(versions_url, headers=ops_headers)
+    assert ops_versions.status_code == 200
+    assert len(ops_versions.json()) >= 1
+
+    notes_url = f"/api/pages/lookup/notes?page_id=file_page:b.py&repo_id={alpha}"
+    scoped_patch = await client.patch(
+        notes_url, headers=scoped_headers, json={"human_notes": "tampered"}
+    )
+    assert scoped_patch.status_code == 404
+    async with session_factory() as session:
+        page = await crud.get_page(session, "file_page:b.py")
+        assert page is not None
+        assert page.human_notes is None
+    assert (
+        await client.patch(notes_url, headers=ops_headers, json={"human_notes": "ok"})
+    ).status_code == 200
+
+
+async def test_page_endpoints_allow_name_scoped_in_scope_repo(
+    client, session_factory, tokens_file
+) -> None:
+    from repowise.core.persistence import crud
+
+    alpha = await _add_repo(session_factory, "alpha")
+    beta = await _add_repo(session_factory, "beta")
+    async with session_factory() as session:
+        for repo_id, page_id in ((alpha, "file_page:a.py"), (beta, "file_page:b.py")):
+            for content in ("v1", "v2"):
+                await crud.upsert_page(
+                    session,
+                    page_id=page_id,
+                    repository_id=repo_id,
+                    page_type="file_page",
+                    title=page_id,
+                    content=content,
+                    target_path=page_id.split(":", 1)[1],
+                    source_hash="h",
+                    model_name="m",
+                    provider_name="p",
+                )
+        await session.commit()
+    _write_tokens(
+        tokens_file,
+        {"id": "ci", "sha256": hash_token(SCOPED), "repos": ["alpha"]},
+    )
+    headers = {"Authorization": f"Bearer {SCOPED}"}
+
+    # Using the repository name as repo_id succeeds for in-scope pages...
+    assert (
+        await client.get("/api/pages/file_page:a.py?repo_id=alpha", headers=headers)
+    ).status_code == 200
+    assert (
+        await client.get(
+            "/api/pages/lookup?page_id=file_page:a.py&repo_id=alpha", headers=headers
+        )
+    ).status_code == 200
+    assert (
+        await client.get(
+            "/api/pages/lookup/versions?page_id=file_page:a.py&repo_id=alpha", headers=headers
+        )
+    ).status_code == 200
+    assert (
+        await client.patch(
+            "/api/pages/lookup/notes?page_id=file_page:a.py&repo_id=alpha",
+            headers=headers,
+            json={"human_notes": "in scope"},
+        )
+    ).status_code == 200
+
+    # ...and still returns 404 for pages belonging to another repository.
+    assert (
+        await client.get("/api/pages/file_page:b.py?repo_id=alpha", headers=headers)
+    ).status_code == 404
+    assert (
+        await client.get(
+            "/api/pages/lookup/versions?page_id=file_page:b.py&repo_id=alpha", headers=headers
+        )
+    ).status_code == 404
+    assert (
+        await client.patch(
+            "/api/pages/lookup/notes?page_id=file_page:b.py&repo_id=alpha",
+            headers=headers,
+            json={"human_notes": "tampered"},
+        )
+    ).status_code == 404
 
 
 async def test_job_stream_refuses_tool_scoped_bearer(client, session_factory, tokens_file) -> None:

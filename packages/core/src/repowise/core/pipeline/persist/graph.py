@@ -669,6 +669,7 @@ async def persist_incremental_edges(
         await _prune_vanished_symbol_nodes(
             session, repo_id, graph_builder, [*reconcile_paths, *other_paths]
         )
+    await _reconcile_anchor_edges(session, repo_id, graph_builder, parsed_files)
     await _sync_complete_co_changes(session, repo_id, graph_builder)
     # Only after the reconcile actually ran to completion. Raising here (or in any
     # caller before the commit) leaves the old stamp, so the next update retries
@@ -677,6 +678,44 @@ async def persist_incremental_edges(
     # hold the old parser's edges.
     if parser_changed and _graph_is_complete(graph_builder, parsed_files):
         await stamp_edges_parser_fingerprint(session, repo_id, fingerprint)
+
+
+_ANCHOR_PREFIX = "framework:"
+
+
+async def _reconcile_anchor_edges(
+    session: Any, repo_id: str, graph_builder: Any, parsed_files: list[Any]
+) -> None:
+    """Make the edges a ``framework:`` anchor sources match the graph.
+
+    An anchor names no file, so no file reconcile owns its edges: only a full
+    index wrote them. A route file added after that index never got its
+    anchor edge, the store stayed short of the graph, and the snapshot save
+    refused on the count every update after. The anchors' edges are few, so
+    each update reconciles all of them; anchors only the store still has are
+    included, so their edges go too. Skipped when the graph is short.
+    """
+    if not _graph_is_complete(graph_builder, parsed_files):
+        return
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud import reconcile_edges_for_files
+    from repowise.core.persistence.models import GraphNode
+
+    graph = graph_builder.graph()
+    in_graph = [node for node in graph if str(node).startswith(_ANCHOR_PREFIX)]
+    stored = (
+        await session.execute(
+            select(GraphNode.node_id).where(
+                GraphNode.repository_id == repo_id,
+                GraphNode.node_id.like(f"{_ANCHOR_PREFIX}%"),
+            )
+        )
+    ).scalars()
+    anchors = sorted(set(in_graph).union(stored))
+    if anchors:
+        edges = [_edge_row(u, v, data) for u, v, data in graph.out_edges(in_graph, data=True)]
+        await reconcile_edges_for_files(session, repo_id, anchors, edges)
 
 
 async def _sync_complete_co_changes(session: Any, repo_id: str, graph_builder: Any) -> None:
@@ -962,8 +1001,8 @@ async def prune_absent_synthetic_nodes(session: Any, repo_id: str, graph_builder
     fresh index has neither. The rebuilt graph is the authority, as it is for
     :func:`prune_absent_graph_rows` on a full run, and an empty graph is a
     broken run that prunes nothing. A node a stored edge still starts or ends
-    at is kept: a file that failed to parse keeps its edges, and no update
-    reconciles the edges a ``framework:`` anchor sources.
+    at is kept: a file that failed to parse keeps its edges, and a short graph
+    leaves a ``framework:`` anchor's edges unreconciled.
 
     Returns the number of nodes deleted.
     """

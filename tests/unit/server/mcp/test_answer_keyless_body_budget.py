@@ -192,8 +192,7 @@ def test_the_note_and_hint_point_at_the_new_continuation(tmp_path: Path) -> None
         "you named, so answer from that rather than re-reading the file."
     )
     raw["next_action_hint"] = (
-        "Router was served through line 120; call get_symbol id='src/router.ts:121-200' "
-        "for the rest of it."
+        "Router was served through line 120; read src/router.ts:121-200 for the rest of it."
     )
 
     out = project_answer_payload(raw, question="q", repo_root=tmp_path)
@@ -201,4 +200,5 @@ def test_the_note_and_hint_point_at_the_new_continuation(tmp_path: Path) -> None
 
     assert "continuation" in out["note"] and "rather than re-reading" not in out["note"]
     assert f"served through line {top['lines'][1]};" in out["next_action_hint"]
-    assert f"id='{top['continuation']}'" in out["next_action_hint"]
+    assert f"read {top['continuation']} for" in out["next_action_hint"]
+    assert "121-200" not in out["next_action_hint"]

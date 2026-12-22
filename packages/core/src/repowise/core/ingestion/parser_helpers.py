@@ -101,6 +101,7 @@ __all__ = [
     "_rust_head_type_identifier",
     "_rust_shadowed_by_type_param",
     "_ts_nested_object_method_owner",
+    "collect_type_checking_aliases",
     "cpp_template_type_name",
     "follow_renamed_hosts",
     "import_load_kind",
@@ -163,8 +164,80 @@ def _collect_error_nodes(root: Node) -> list[str]:
     return errors
 
 
-def _is_async_node(node: Node, src: str) -> bool:
-    return node.type == "async_function_definition" or any(c.type == "async" for c in node.children)
+# Keyword tokens that make a callable a coroutine: ``async`` (Python, TS/JS,
+# Rust, C#, Dart), Dart's ``async*`` generators and Kotlin's ``suspend``.
+_ASYNC_KEYWORDS: frozenset[str] = frozenset({"async", "async*", "suspend"})
+# Nodes a grammar nests the keyword under: Rust ``function_modifiers``, C#
+# ``modifier``, Kotlin ``modifiers > function_modifier``.
+_ASYNC_MODIFIER_WRAPPERS: frozenset[str] = frozenset(
+    {"function_modifiers", "modifier", "modifiers", "function_modifier"}
+)
+# TS/JS function values a binding (const, var, class field, property) holds.
+_TS_JS_FUNCTION_VALUES: frozenset[str] = frozenset(
+    {"arrow_function", "function_expression", "function"}
+)
+# Wrappers around a bound function whose first named child is the function.
+_TS_JS_VALUE_WRAPPERS: frozenset[str] = frozenset(
+    {"parenthesized_expression", "as_expression", "satisfies_expression"}
+)
+
+
+def _has_async_keyword(node: Node) -> bool:
+    for child in node.children:
+        if child.type in _ASYNC_KEYWORDS:
+            return True
+        if child.type in _ASYNC_MODIFIER_WRAPPERS and _has_async_keyword(child):
+            return True
+    return False
+
+
+def _bound_function_value(node: Node, name: str | None, src: str) -> Node | None:
+    """The function a TS/JS binding definition holds, or None.
+
+    ``const f = async () => {}`` is captured as the ``lexical_declaration``
+    (or its ``variable_declarator``), a class field as ``public_field_definition``
+    / ``field_definition``, ``obj.f = async function () {}`` as the
+    ``assignment_expression``. The ``async`` keyword sits on the value, not on
+    the captured node. A ``const a = ..., b = ...`` declaration holds one
+    declarator per name, so the one named ``name`` is used.
+    """
+    value: Node | None = None
+    if node.type == "lexical_declaration":
+        for declarator in node.named_children:
+            if declarator.type != "variable_declarator":
+                continue
+            if name is None or node_text(declarator.child_by_field_name("name"), src) == name:
+                value = declarator.child_by_field_name("value")
+                break
+    elif node.type in ("variable_declarator", "public_field_definition", "field_definition"):
+        value = node.child_by_field_name("value")
+    elif node.type == "assignment_expression":
+        value = node.child_by_field_name("right")
+    # ``(async () => {})``, ``(async function () {}) as Handler``.
+    while value is not None and value.type in _TS_JS_VALUE_WRAPPERS and value.named_children:
+        value = value.named_children[0]
+    if value is not None and value.type in _TS_JS_FUNCTION_VALUES:
+        return value
+    return None
+
+
+def _dart_function_body(node: Node) -> Node | None:
+    """Dart: the ``function_body`` after a signature (or its ``method_signature``)."""
+    if node.type != "function_signature":
+        return None
+    parent = node.parent
+    anchor = parent if parent is not None and parent.type == "method_signature" else node
+    body = anchor.next_named_sibling
+    return body if body is not None and body.type == "function_body" else None
+
+
+def _is_async_node(node: Node, src: str, name: str | None = None) -> bool:
+    if node.type == "async_function_definition" or _has_async_keyword(node):
+        return True
+    # TS/JS bindings carry ``async`` on the bound function; Dart's
+    # ``Future<T> f() async {}`` carries it on the body after the signature.
+    carrier = _bound_function_value(node, name, src) or _dart_function_body(node)
+    return carrier is not None and _has_async_keyword(carrier)
 
 
 _CALLABLE_KINDS: frozenset[str] = frozenset({"function", "method"})
@@ -221,33 +294,96 @@ _TS_TYPE_STATEMENTS = frozenset({"import_statement", "export_statement"})
 _TS_TYPE_POSITIONS = frozenset(
     {"type_query", "type_annotation", "type_alias_declaration", "interface_declaration"}
 )
+_TYPE_CHECKING_MODULES = frozenset({"typing", "typing_extensions"})
 
 
-def _is_type_checking_flag(condition: Node | None, src: str) -> bool:
-    """``TYPE_CHECKING`` or ``<module>.TYPE_CHECKING``, matched on the node.
+def _module_root(node: Node) -> Node:
+    """Walk up to the root node of ``node``'s syntax tree."""
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    return root
 
-    Ceiling: anything else is runtime, so ``not``/``and``/``or``, parentheses
-    and an alias (``from typing import TYPE_CHECKING as TC``) are missed on
-    the safe side: the import stays a runtime edge.
+
+def _aliases_in_import_from(node: Node, src: str) -> list[str]:
+    """Return local names aliased from ``TYPE_CHECKING`` in an ``import_from_statement``."""
+    mod_node = node.child_by_field_name("module_name")
+    if mod_node is None or node_text(mod_node, src) not in _TYPE_CHECKING_MODULES:
+        return []
+    aliases: list[str] = []
+    for child in node.children:
+        if child.type != "aliased_import":
+            continue
+        orig = child.child_by_field_name("name")
+        alias = child.child_by_field_name("alias")
+        if orig is not None and alias is not None and node_text(orig, src) == "TYPE_CHECKING":
+            aliases.append(node_text(alias, src))
+    return aliases
+
+
+def collect_type_checking_aliases(node: Node, src: str) -> frozenset[str]:
+    """Collect top-level aliases of ``TYPE_CHECKING`` from ``typing`` or ``typing_extensions``."""
+    aliases: set[str] = set()
+    stack = [_module_root(node)]
+    while stack:
+        current = stack.pop()
+        if current.type in ("function_definition", "class_definition"):
+            continue
+        if current.type == "import_from_statement":
+            aliases.update(_aliases_in_import_from(current, src))
+            continue
+        stack.extend(current.children)
+    return frozenset(aliases)
+
+
+def _is_type_checking_flag(
+    condition: Node | None,
+    src: str,
+    type_checking_aliases: frozenset[str] | None = None,
+) -> bool:
+    """``TYPE_CHECKING``, ``<module>.TYPE_CHECKING``, ``False``, ``0``, or an alias.
+
+    Ceiling: anything else is runtime, so ``not``/``and``/``or`` and parentheses
+    are missed on the safe side: the import stays a runtime edge.
     """
     if condition is None:
         return False
+    if condition.type == "false":
+        return True
+    if condition.type == "integer" and node_text(condition, src).strip() == "0":
+        return True
     if condition.type == "attribute":
-        condition = condition.child_by_field_name("attribute")
-    return (
-        condition is not None
-        and condition.type == "identifier"
-        and node_text(condition, src) == "TYPE_CHECKING"
+        attr = condition.child_by_field_name("attribute")
+        return (
+            attr is not None
+            and attr.type == "identifier"
+            and node_text(attr, src) == "TYPE_CHECKING"
+        )
+    if condition.type != "identifier":
+        return False
+    name = node_text(condition, src)
+    if name == "TYPE_CHECKING":
+        return True
+    aliases = (
+        type_checking_aliases
+        if type_checking_aliases is not None
+        else collect_type_checking_aliases(condition, src)
     )
+    return name in aliases
 
 
-def _is_type_checking_branch(node: Node, child: Node, src: str) -> bool:
+def _is_type_checking_branch(
+    node: Node,
+    child: Node,
+    src: str,
+    type_checking_aliases: frozenset[str] | None = None,
+) -> bool:
     """``child`` is the body of ``if``/``elif TYPE_CHECKING:``, not an ``else``."""
     if node.type not in ("if_statement", "elif_clause"):
         return False
     if child != node.child_by_field_name("consequence"):
         return False
-    return _is_type_checking_flag(node.child_by_field_name("condition"), src)
+    return _is_type_checking_flag(node.child_by_field_name("condition"), src, type_checking_aliases)
 
 
 def python_import_scope(stmt_node: Node) -> tuple[tuple[int, int], ...] | None:
@@ -370,7 +506,13 @@ def _is_import_guard_body(node: Node, child: Node, src: str) -> bool:
     return bool(handlers) and all(_handler_lets_the_module_go_on(h, src) for h in handlers)
 
 
-def import_load_kind(stmt_node: Node, language: str, src: str) -> tuple[bool, bool, bool]:
+def import_load_kind(
+    stmt_node: Node,
+    language: str,
+    src: str,
+    *,
+    type_checking_aliases: frozenset[str] | None = None,
+) -> tuple[bool, bool, bool]:
     """``(type_only, deferred, guarded)`` for an import, from the statement and where it sits.
 
     Type-only: ``import type`` / ``export type`` (TS), under ``if
@@ -393,7 +535,7 @@ def import_load_kind(stmt_node: Node, language: str, src: str) -> tuple[bool, bo
         if node.type in scopes:
             deferred = True
         elif (
-            _is_type_checking_branch(node, child, src)
+            _is_type_checking_branch(node, child, src, type_checking_aliases)
             if language == "python"
             else node.type in _TS_TYPE_POSITIONS
         ):
@@ -452,6 +594,26 @@ def _qualified_cpp_parent(name_node: Node, src: str) -> str | None:
     # ``scope`` may itself be a qualified path (``NS::Foo``); take the
     # last component — that's the immediate enclosing type.
     return text.rsplit("::", 1)[-1] or None
+
+
+def _ruby_definition_scope(name_node: Node, src: str) -> str | None:
+    """The namespace a compact Ruby ``class A::B`` or ``module A::B`` writes before its name.
+
+    The captured ``@symbol.name`` is the trailing constant ``B``, inside a
+    ``scope_resolution`` whose ``scope`` field is ``A`` (``A::B`` for
+    ``class A::B::C``). That path, as written, is the parent, which gives the
+    class the id its methods already name as their parent: theirs is the
+    whole written name. Returns ``None`` for any other name node.
+    """
+    parent = name_node.parent
+    if parent is None or parent.type != "scope_resolution":
+        return None
+    if parent.parent is None or parent.parent.type not in ("class", "module"):
+        return None
+    scope = parent.child_by_field_name("scope")
+    if scope is None:
+        return None
+    return "".join(node_text(scope, src).split()) or None
 
 
 _CPP_SPACE_RUN = re.compile(r"\s+")
@@ -534,13 +696,25 @@ def _csharp_type_parameter_count(def_node: Node) -> int | None:
     return 0
 
 
-def _csharp_explicit_interface(def_node: Node, language: str) -> str | None:
-    """``IEnumerable`` for ``IEnumerator IEnumerable.GetEnumerator()``: the interface as written."""
-    if language != "csharp":
+def _explicit_interface(def_node: Node, language: str) -> str | None:
+    """The interface or trait a member implements by name, as written.
+
+    C#: ``IEnumerable`` for ``IEnumerator IEnumerable.GetEnumerator()``. Rust:
+    ``Store`` for a ``fn`` written directly in ``impl Store for Mem { .. }``,
+    which is what tells it from a same-named inherent method of ``Mem``.
+    """
+    if language == "csharp":
+        for child in def_node.children:
+            if child.type == "explicit_interface_specifier" and child.named_children:
+                return child.named_children[0].text.decode("utf-8", "replace")
         return None
-    for child in def_node.children:
-        if child.type == "explicit_interface_specifier" and child.named_children:
-            return child.named_children[0].text.decode("utf-8", "replace")
+    if language == "rust" and def_node.type == "function_item":
+        body = def_node.parent
+        impl = body.parent if body is not None and body.type == "declaration_list" else None
+        if impl is not None and impl.type == "impl_item":
+            trait = impl.child_by_field_name("trait")
+            if trait is not None:
+                return trait.text.decode("utf-8", "replace")
     return None
 
 

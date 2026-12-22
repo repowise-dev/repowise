@@ -184,8 +184,8 @@ async def test_embed_raises_when_api_returns_wrong_width():
             await emb.embed(["hello"])
 
     msg = str(exc_info.value)
-    assert "3" in msg       # actual width named
-    assert "_DIMS" in msg   # points at the table entry
+    assert "3" in msg  # actual width named
+    assert "_DIMS" in msg  # points at the table entry
 
 
 @pytest.mark.parametrize("model", sorted(OpenRouterEmbedder._DIMS))
@@ -231,6 +231,37 @@ async def test_configured_width_is_sent_to_the_api(monkeypatch):
 
     assert create.call_args.kwargs["dimensions"] == 1536
     assert len(vectors[0]) == 1536
+
+
+@pytest.mark.usefixtures("_no_width_env")
+@pytest.mark.parametrize("width", [1024, 2048])
+async def test_embed_voyage_code_4_matryoshka_widths(width):
+    """#5288: a model outside _DIMS gets the selected width in the request."""
+    emb = OpenRouterEmbedder(api_key="k", model="mongodb/voyage-code-4", dimensions=width)
+
+    with patch("openai.OpenAI") as mock_client:
+        create = mock_client.return_value.embeddings.create
+        create.return_value = _make_mock_response([[1.0] + [0.0] * (width - 1)])
+        result = await emb.embed(["def f(): pass"])
+
+    assert create.call_args.kwargs["model"] == "mongodb/voyage-code-4"
+    assert create.call_args.kwargs["dimensions"] == width
+    assert len(result[0]) == width
+
+
+@pytest.mark.usefixtures("_no_width_env")
+async def test_embed_raises_when_endpoint_ignores_requested_dimensions():
+    """Requested width sent but the server returned its native width."""
+    emb = OpenRouterEmbedder(api_key="k", model="mongodb/voyage-code-4", dimensions=2048)
+
+    with patch("openai.OpenAI") as mock_client:
+        mock_client.return_value.embeddings.create.return_value = _make_mock_response(
+            [[1.0] + [0.0] * 1023]
+        )
+        with pytest.raises(ValueError, match="did not honour") as exc_info:
+            await emb.embed(["hello"])
+
+    assert "1024" in str(exc_info.value)  # actual width named
 
 
 @pytest.fixture
@@ -303,4 +334,3 @@ def test_malformed_declared_env_raises_the_same_message(monkeypatch):
 async def test_embed_width_check_not_triggered_on_empty():
     emb = OpenRouterEmbedder(api_key="k")
     assert await emb.embed([]) == []
-

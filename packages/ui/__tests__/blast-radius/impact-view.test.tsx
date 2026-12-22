@@ -109,7 +109,7 @@ async function openPicker(name: RegExp) {
 
 /** The map is beside the verdict; its list (the map's keyboard reading) is folded until asked for or a block is picked. */
 async function openReach() {
-  const fold = await screen.findByRole("button", { name: /^Files that depend on this/ });
+  const fold = await screen.findByRole("button", { name: /^Files that import the changed files/ });
   if (fold.getAttribute("aria-expanded") !== "true") fireEvent.click(fold);
 }
 
@@ -210,15 +210,18 @@ describe("shareable change links", () => {
 
   it("opens the linked change instead of the default, and reports picks", async () => {
     const analyzeChange = vi.fn(async () => changeResult(["src/core.ts"]));
+    const listChanges = vi.fn(async () => CHANGES);
     const onChangePicked = vi.fn();
     renderView(
       <ImpactView
-        adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })}
+        adapter={makeAdapter({ listChanges, analyzeChange })}
         initialChange="feat/x"
         onChangePicked={onChangePicked}
       />,
     );
     await waitFor(() => expect(analyzeChange).toHaveBeenCalledWith({ changeId: "branch:feat/x", maxDepth: 3 }));
+    // The server is not asked to warm the default change the link does not open.
+    expect(listChanges).toHaveBeenCalledWith({ warm: false });
     expect(analyzeChange).not.toHaveBeenCalledWith({ changeId: "working-tree", maxDepth: 3 });
 
     await openPicker(/Change under review: feat\/x/);
@@ -271,7 +274,7 @@ describe("the step map", () => {
     renderView(<ImpactView adapter={makeAdapter({ analyze })} initialFiles={["packages/s/src/core/x.py"]} />);
     const panel = await screen.findByRole("complementary", { name: "Where it reaches" });
     const block = await within(panel).findByRole("button", { name: /^s\/b, 1 step away/ });
-    const list = screen.getByRole("button", { name: /^Files that depend on this/ });
+    const list = screen.getByRole("button", { name: /^Files that import the changed files/ });
     expect(list).toHaveAttribute("aria-expanded", "false");
     fireEvent.keyDown(block, { key: "Enter" });
     expect(list).toHaveAttribute("aria-expanded", "true");
@@ -382,6 +385,42 @@ describe("a host with no checkout", () => {
     expect(screen.getByRole("radio", { name: /Commits/ })).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: /Working tree/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Run health check/ })).not.toBeInTheDocument();
+    expect(await screen.findByText(/this server has none/)).toBeInTheDocument();
+  });
+
+  it("does not say a server has no checkout while its change list is still loading", async () => {
+    const commit = { ...CHANGES.changes[1]!, id: `commit:${"c".repeat(40)}`, kind: "commit" as const, label: "cccccccc" };
+    let answer: (v: ChangeCandidatesResponse) => void = () => {};
+    const listChanges = vi.fn(() => new Promise<ChangeCandidatesResponse>((r) => (answer = r)));
+    const adapter = makeAdapter({
+      listChanges,
+      analyzeChange: vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change: commit })),
+      checkHealth: vi.fn(),
+    });
+    renderView(<ImpactView adapter={adapter} initialChange={"c".repeat(40)} />);
+    // A change opened from a link is analyzed before the list answers.
+    expect(await screen.findByText("Code health: not checked yet")).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+    answer({ ...CHANGES, health_check_supported: true, changes: [...CHANGES.changes, commit] });
+    expect(await screen.findByRole("button", { name: /Run health check/ })).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+  });
+
+  it("says why the check is not offered when the change list fails", async () => {
+    const commit = { ...CHANGES.changes[1]!, id: `commit:${"c".repeat(40)}`, kind: "commit" as const, label: "cccccccc" };
+    const adapter = makeAdapter({
+      listChanges: vi.fn().mockRejectedValue(new Error("API error 500: boom")),
+      analyzeChange: vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change: commit })),
+      checkHealth: vi.fn(),
+    });
+    renderView(
+      <SWRConfig value={{ shouldRetryOnError: false }}>
+        <ImpactView adapter={adapter} initialChange={"c".repeat(40)} />
+      </SWRConfig>,
+    );
+    expect(await screen.findByText(/the list of changes did not load/)).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Code health: not checked yet")).not.toBeInTheDocument();
   });
 });
 
@@ -552,7 +591,7 @@ describe("a server that pages the reached files", () => {
     expect(await screen.findByText(/nearest 1 of 3,000 files/)).toBeInTheDocument();
     // Too wide to draw on arrival: the map waits for the reader, and the counts per step stand in for it.
     expect(analyzeChange).toHaveBeenCalledTimes(1);
-    const steps = screen.getByRole("list", { name: "Files that depend on the change, by import step" });
+    const steps = screen.getByRole("list", { name: "Files that import the change, by import step" });
     expect(within(steps).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["1 step2,000", "2 steps1,000"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Read more files" }));
@@ -827,5 +866,145 @@ describe("accessibility", () => {
     expect(container.querySelector("[aria-live]")).toBeNull();
     const said = screen.getAllByRole("status").map((s) => s.textContent);
     expect(said).toEqual(expect.arrayContaining(["Review ready.", "Health check: Fail, 1 failing, 0 warnings."]));
+  });
+});
+
+describe("a review read on its own", () => {
+  it("shows the blast radius first, with a labelled placeholder for the tests until the review lands", async () => {
+    let answer: (r: { change_id: string; review: ReturnType<typeof makeReview> }) => void = () => {};
+    const reviewChange = vi.fn(() => new Promise<{ change_id: string; review: ReturnType<typeof makeReview> }>((r) => (answer = r)));
+    const analyzeChange = vi.fn(async () => changeResult(["src/a.ts", "src/b.ts"]));
+    renderView(
+      <ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange, reviewChange })} />,
+    );
+
+    // Shown, and announced through the region's status.
+    expect(await screen.findAllByText("Scoring the change and selecting its tests...")).toHaveLength(2);
+    expect(analyzeChange).toHaveBeenCalledWith({ changeId: "working-tree", maxDepth: 3, review: false });
+    // Asked for once the blast radius is on screen, with the id the analysis returned.
+    await waitFor(() => expect(reviewChange).toHaveBeenCalledWith("x"));
+    // Nothing unmeasured, and no test count, is claimed while it is still being read.
+    expect(screen.queryByText("Change size and test selection")).not.toBeInTheDocument();
+    expect(screen.getByText("2 files changed, its tests still being selected.")).toBeInTheDocument();
+
+    answer({ change_id: "working-tree", review: makeReview() });
+    expect(await screen.findByText("pytest tests/test_a.py tests/test_b.py")).toBeInTheDocument();
+    expect(screen.queryAllByText("Scoring the change and selecting its tests...")).toHaveLength(0);
+    expect(screen.getByText("2 files changed, 2 tests to run.")).toBeInTheDocument();
+  });
+
+  it("reviews a merge request opened by number at the commits its analysis pinned", async () => {
+    const pinned = `mr:7@${"a".repeat(40)}...${"b".repeat(40)}`;
+    const reviewChange = vi.fn(async () => ({ change_id: pinned, review: makeReview() }));
+    const analyzeChange = vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change_id: pinned }));
+    renderView(
+      <ImpactView
+        adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange, reviewChange })}
+        initialChange="mr:7"
+      />,
+    );
+
+    expect(await screen.findByText("pytest tests/test_a.py tests/test_b.py")).toBeInTheDocument();
+    expect(reviewChange).toHaveBeenCalledTimes(1);
+    expect(reviewChange).toHaveBeenCalledWith(pinned);
+  });
+});
+
+describe("what a host adds to the view", () => {
+  const listing = () => makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange: vi.fn(async () => changeResult(["src/a.ts", "src/b.ts"])) });
+
+  it("leads with the host's verdict for the change on screen, the view's figures under it as live reach", async () => {
+    const leadVerdict = vi.fn((c: { id: string }) => (c.id === "working-tree" ? <p>Host verdict: 2 points</p> : null));
+    renderView(<ImpactView adapter={listing()} leadVerdict={leadVerdict} />);
+
+    expect(await screen.findByText("Host verdict: 2 points")).toBeInTheDocument();
+    expect(leadVerdict).toHaveBeenCalledWith(expect.objectContaining({ id: "working-tree" }));
+    // The view's own status line gives way; its figures stay, named by what they measure.
+    expect(screen.queryByText("2 files changed, no test found to run.")).not.toBeInTheDocument();
+    expect(screen.getByText("Live reach")).toBeInTheDocument();
+    expect(screen.getByText("Files that import them")).toBeInTheDocument();
+  });
+
+  it("asks for the verdict of the change the numbers belong to, not a pick still being read", async () => {
+    let release: () => void = () => {};
+    const analyzeChange = vi.fn(({ changeId }: { changeId: string }) =>
+      changeId === "working-tree"
+        ? Promise.resolve(changeResult(["src/a.ts", "src/b.ts"]))
+        : new Promise<ChangeBlastRadiusResponse>((resolve) => {
+            release = () => resolve(changeResult(["src/core.ts"]));
+          }),
+    );
+    const leadVerdict = vi.fn((c: { id: string }) => <p>{`Verdict for ${c.id}`}</p>);
+    renderView(
+      <ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })} leadVerdict={leadVerdict} />,
+    );
+    expect(await screen.findByText("Verdict for working-tree")).toBeInTheDocument();
+
+    await openPicker(/Change under review/);
+    fireEvent.click(screen.getByRole("radio", { name: /Branches/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /feat\/x/ }));
+    expect(await screen.findByText(/^Reading what depends on feat\/x/)).toBeInTheDocument();
+    expect(screen.getByText("Verdict for working-tree")).toBeInTheDocument();
+    expect(leadVerdict).not.toHaveBeenCalledWith(expect.objectContaining({ id: "branch:feat/x" }));
+    release();
+    expect(await screen.findByText("Verdict for branch:feat/x")).toBeInTheDocument();
+  });
+
+  it("keeps its own status line when the host has no verdict for the change", async () => {
+    renderView(<ImpactView adapter={listing()} leadVerdict={() => null} />);
+    expect(await screen.findByText("2 files changed, no test found to run.")).toBeInTheDocument();
+    expect(screen.queryByText("Live reach")).not.toBeInTheDocument();
+  });
+
+  it("asks for no verdict for hand-picked files", async () => {
+    const leadVerdict = vi.fn(() => <p>Host verdict</p>);
+    renderView(<ImpactView adapter={makeAdapter()} initialFiles={["src/a.ts"]} leadVerdict={leadVerdict} />);
+    expect(await screen.findByRole("button", { name: /Copy review prompt/ })).toBeInTheDocument();
+    expect(leadVerdict).not.toHaveBeenCalled();
+    expect(screen.queryByText("Host verdict")).not.toBeInTheDocument();
+  });
+
+  it("marks each listed change with the host's badge and shows its footer under the list", async () => {
+    const changeBadge = (c: { id: string }) => (c.id === "branch:feat/x" ? <span>Safe to merge</span> : null);
+    renderView(
+      <ImpactView adapter={listing()} changeBadge={changeBadge} pickerFooter={<a href="/all">All changes</a>} />,
+    );
+    await openPicker(/Change under review: Uncommitted changes/);
+    expect(screen.getByRole("link", { name: "All changes" })).toHaveAttribute("href", "/all");
+    fireEvent.click(screen.getByRole("radio", { name: /Branches/ }));
+    // The badge is part of the row's name, so a screen reader hears it with the change.
+    expect(await screen.findByRole("button", { name: /feat\/x.*Safe to merge/ })).toBeInTheDocument();
+  });
+
+  it("renders the picker rows as before with no badge", async () => {
+    renderView(<ImpactView adapter={listing()} />);
+    await openPicker(/Change under review: Uncommitted changes/);
+    const row = screen.getByRole("button", { name: /^Uncommitted changes/ });
+    expect(row).not.toHaveClass("flex");
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("shows the host's empty state in place of its own when nothing is picked", async () => {
+    const listChanges = vi.fn(async () => ({ ...CHANGES, default_id: null, changes: [] }));
+    renderView(
+      <ImpactView
+        adapter={makeAdapter({ listChanges, analyzeChange: vi.fn() })}
+        emptyState={<p>Sign in to review this repository's pull requests</p>}
+      />,
+    );
+    expect(await screen.findByText("Sign in to review this repository's pull requests")).toBeInTheDocument();
+    expect(screen.queryByText(/There is no uncommitted work/)).not.toBeInTheDocument();
+  });
+
+  it("keeps its own empty state without one", async () => {
+    const listChanges = vi.fn(async () => ({ ...CHANGES, default_id: null, changes: [] }));
+    renderView(<ImpactView adapter={makeAdapter({ listChanges, analyzeChange: vi.fn() })} />);
+    expect(await screen.findByText(/There is no uncommitted work/)).toBeInTheDocument();
+  });
+
+  it("keeps its own empty state when the host passes false", async () => {
+    const listChanges = vi.fn(async () => ({ ...CHANGES, default_id: null, changes: [] }));
+    renderView(<ImpactView adapter={makeAdapter({ listChanges, analyzeChange: vi.fn() })} emptyState={false} />);
+    expect(await screen.findByText(/There is no uncommitted work/)).toBeInTheDocument();
   });
 });

@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.test_paths import is_skippable_test_path
 
@@ -144,6 +144,7 @@ class ScanContext:
     mounts: Mapping[str, str] = field(default_factory=dict)
     index: RepoIndex | None = None
     repo_root: Path | None = None
+    sql_dialect: str | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
@@ -232,6 +233,8 @@ def iter_source_files(
     repo_root: Path,
     extensions: frozenset[str],
     exclude: Callable[[str], bool] | None = None,
+    *,
+    sql_contracts: bool = False,
 ) -> Iterator[tuple[str, str, str]]:
     """Yield ``(rel_path, suffix, content)`` for each scannable source file.
 
@@ -251,31 +254,80 @@ def iter_source_files(
     Oversized, binary, generated, and ignored files are already excluded by the
     traverser. Unreadable files are silently skipped.
 
-    Files are read as bytes and decoded here rather than via ``read_text``; the
-    newline translation ``read_text`` would have applied is reproduced verbatim
-    below, leaving every dialect's input unchanged.
+    Files are read as bytes and decoded with universal newlines. When
+    *sql_contracts* is set, SQL dumps are compacted to DDL before retaining
+    the shared file list, and a separate 8 MiB SQL ceiling applies.
+    """
+    limits = {".sql": 8 * 1024 * 1024} if sql_contracts else None
+    sql_dialect = None
+    if sql_contracts:
+        from ..config import sql_dialects
+
+        sql_dialect = sql_dialects({"repo": repo_root})["repo"]
+    yield from read_source_files(
+        walk_source_files(repo_root, extensions, unparsed_size_limits=limits),
+        extensions,
+        exclude,
+        compact_sql=sql_contracts,
+        sql_dialect=sql_dialect,
+    )
+
+
+def walk_source_files(
+    repo_root: Path,
+    extensions: frozenset[str],
+    *,
+    unparsed_size_limits: dict[str, int] | None = None,
+) -> Iterator[Any]:
+    """The traverser's files whose suffix is in *extensions*, parsed by a language or not.
+
+    Every file :func:`iter_source_files` yields for a subset of *extensions*
+    is here, in the same order: the extensions only add unparsed files, of
+    their own suffix. So one walk serves several reads (:func:`read_source_files`).
     """
     from repowise.core.ingestion.traverser import FileTraverser
 
     root = Path(repo_root).resolve()
     if not root.is_dir():
         return
-
     # A contract format no language parses (`schema.prisma`) is still read here.
-    traverser = FileTraverser(root, keep_unparsed=extensions)
-    for info in traverser.traverse():
+    for info in FileTraverser(
+        root, keep_unparsed=extensions, unparsed_size_limits=unparsed_size_limits
+    ).traverse():
+        if os.path.splitext(info.path)[1].lower() in extensions:
+            yield info
+
+
+def _decoded(raw: bytes) -> str:
+    """UTF-8 text with universal newlines, as ``read_text`` applied before this read moved
+    to bytes. Dialect regexes are written against ``\\n``."""
+    content = raw.decode("utf-8", errors="replace")
+    if "\r" in content:
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
+    return content
+
+
+def read_source_files(
+    infos: Iterable[Any],
+    extensions: frozenset[str],
+    exclude: Callable[[str], bool] | None = None,
+    *,
+    compact_sql: bool = False,
+    sql_dialect: str | None = None,
+) -> Iterator[tuple[str, str, str]]:
+    """:func:`iter_source_files` over walked *infos* (:func:`walk_source_files`)."""
+    for info in infos:
         suffix = os.path.splitext(info.path)[1].lower()
         if suffix not in extensions:
             continue
         if exclude is not None and exclude(info.path):
             continue
         try:
-            raw = Path(info.abs_path).read_bytes()
+            content = _decoded(Path(info.abs_path).read_bytes())
         except OSError:
             continue
-        content = raw.decode("utf-8", errors="replace")
-        # Universal newlines, as ``read_text`` applied before this read moved
-        # to bytes. Dialect regexes are written against ``\n``.
-        if "\r" in content:
-            content = content.replace("\r\n", "\n").replace("\r", "\n")
+        if compact_sql and suffix == ".sql":
+            from .data.dialect import compact_sql_source
+
+            content = compact_sql_source(content, sql_dialect)
         yield info.path, suffix, content

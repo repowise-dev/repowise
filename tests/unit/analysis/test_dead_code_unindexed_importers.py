@@ -77,14 +77,14 @@ class TestUnindexedImporterClamp:
         _analyzer(repo, [("App.tsx", "over_max_size")])._clamp_for_unindexed_importers([finding])
         assert finding.confidence >= 0.4
 
-    def test_evidence_names_skipped_files_in_a_stable_order(self, repo: Path) -> None:
-        # The skipped list arrives in traversal order, which varies run to run.
-        for name in ("d.tsx", "c.tsx", "b.tsx"):
-            (repo / name).write_text("Widget\n", encoding="utf-8")
-        skipped = [(n, "over_max_size") for n in ("d.tsx", "App.tsx", "c.tsx", "b.tsx")]
+    def test_evidence_names_the_file_that_writes_the_symbol(self, repo: Path) -> None:
+        # Not just any skipped file: a reader opens this one to check the use.
+        (repo / "a.tsx").write_text("Other\n", encoding="utf-8")
+        (repo / "b.tsx").write_text("Widget\n", encoding="utf-8")
+        skipped = [(n, "over_max_size") for n in ("a.tsx", "b.tsx", "App.tsx")]
         finding = _finding(symbol_name="Widget")
         _analyzer(repo, skipped)._clamp_for_unindexed_importers([finding])
-        assert "(App.tsx, b.tsx, c.tsx (+1 more))" in finding.evidence[-1]
+        assert "not indexed (b.tsx)" in finding.evidence[-1]
 
     def test_symbol_absent_from_unindexed_file_is_untouched(self, repo: Path) -> None:
         finding = _finding(symbol_name="Orphan")
@@ -110,7 +110,7 @@ class TestUnindexedImporterClamp:
         # contribute identifiers would clamp most of the report.
         (repo / "vendor.js").write_text("var Widget=1,Orphan=2,render=3;\n", encoding="utf-8")
         analyzer = _analyzer(repo, [("vendor.js", "minified")])
-        assert analyzer._unindexed_identifier_tokens() == frozenset()
+        assert analyzer._unindexed_identifier_tokens() == {}
         finding = _finding(symbol_name="Widget")
         analyzer._clamp_for_unindexed_importers([finding])
         assert finding.safe_to_delete is True
@@ -183,3 +183,26 @@ class TestUnindexedImporterClamp:
         assert finding.safe_to_delete is True
         assert finding.confidence == 0.9
         assert finding.evidence == []
+
+
+class TestUnindexedPathImport:
+    def test_a_file_imported_by_path_drops_below_the_floor(self, tmp_path: Path) -> None:
+        (tmp_path / "index.tsx").write_text(
+            'const load = () => import("@/registry/blocks/login/page")\n', encoding="utf-8"
+        )
+        finding = _finding(
+            symbol_name=None,
+            file_path="registry/blocks/login/page.tsx",
+            kind=DeadCodeKind.UNREACHABLE_FILE,
+        )
+        _analyzer(tmp_path, [("index.tsx", "generated")])._clamp_for_unindexed_importers([finding])
+        assert finding.confidence < RISK_CAP_CONFIDENCE
+        assert any("imports 'registry/blocks/login/page'" in e for e in finding.evidence)
+
+    def test_an_import_by_path_does_not_vouch_for_each_export(self, tmp_path: Path) -> None:
+        (tmp_path / "index.tsx").write_text(
+            'import "@/registry/blocks/login/page"\n', encoding="utf-8"
+        )
+        finding = _finding(symbol_name="Orphan", file_path="registry/blocks/login/page.tsx")
+        _analyzer(tmp_path, [("index.tsx", "generated")])._clamp_for_unindexed_importers([finding])
+        assert finding.confidence == 0.9

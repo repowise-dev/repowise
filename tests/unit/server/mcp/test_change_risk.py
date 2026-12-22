@@ -78,6 +78,7 @@ async def test_get_change_risk_honors_riskignore_and_request_filters(tmp_path, m
         "ns": 1,
         "entropy": 0.0,
         "exp": 1,
+        "lines_set_aside": {},
     }
     assert diagnostics["risk_authority"]["primary_fields"] == ["risk_percentile"]
     assert result["exclude_patterns"] == ["tests/", "docs/"]

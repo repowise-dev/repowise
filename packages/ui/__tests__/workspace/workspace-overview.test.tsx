@@ -54,24 +54,44 @@ describe("lowestHealthStat", () => {
 });
 
 describe("WorkspaceOverviewSections", () => {
-  it("puts the repositories before Do next, and Do next before contracts and co-changes", () => {
+  it("reads as triage: status, attention, figures, Do next, repositories, connections, details", () => {
     const { container } = render(
       <WorkspaceOverviewSections
+        details={<p>details</p>}
         coChanges={<p>co-changes</p>}
         contracts={<p>contracts</p>}
         nextActions={<p>do next</p>}
         repositories={<p>repositories</p>}
         ribbon={<p>ribbon</p>}
+        attention={<p>attention</p>}
         lede={<p>lede</p>}
       />,
     );
     expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
       "lede",
+      "attention",
       "ribbon",
-      "repositories",
       "do next",
+      "repositories",
       "contracts",
       "co-changes",
+      "details",
+    ]);
+  });
+
+  it("puts one connections section where the contracts and co-changes went", () => {
+    const { container } = render(
+      <WorkspaceOverviewSections
+        repositories={<p>repositories</p>}
+        connections={<p>connections</p>}
+        contracts={<p>contracts</p>}
+        details={<p>details</p>}
+      />,
+    );
+    expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "repositories",
+      "connections",
+      "details",
     ]);
   });
 });

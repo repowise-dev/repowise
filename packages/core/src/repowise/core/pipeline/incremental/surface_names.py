@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.analysis.public_api import forwards
+
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
 # Members no call site spells: constructors run through the class name. A
@@ -59,7 +61,10 @@ def _name_facts(parsed: Any) -> set[tuple]:
     """Everything another file can bind to by name in *parsed*, one hashable fact each."""
     from .surface import _symbol_key
 
-    facts: set[tuple] = {("symbol", _symbol_key(sym)) for sym in parsed.symbols}
+    facts: set[tuple] = {
+        ("symbol", sym.name, sym.parent_name, sym.language, _symbol_key(sym))
+        for sym in parsed.symbols
+    }
     facts.update(("export", name) for name in parsed.exports)
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
     facts.update(("registrar", name) for name in parsed.registrars)
@@ -72,6 +77,7 @@ def _name_facts(parsed: Any) -> set[tuple]:
                 imp.module_path,
                 tuple(imp.imported_names),
                 tuple((b.local_name, b.exported_name) for b in imp.bindings),
+                forwards(imp, parsed),
             )
         )
     return facts
@@ -94,8 +100,7 @@ def _fact_names(fact: tuple) -> tuple[set[str], bool]:
     """
     kind = fact[0]
     if kind == "symbol":
-        key = fact[1]
-        name, parent, language = key[1], key[8], key[15]
+        _, name, parent, language, _key = fact
         if parent and _unspelled(name, language):
             return set(_words(parent)), False
         return set(_words(name, parent)), _unspelled(name, language)

@@ -35,6 +35,7 @@ from ..resolvers import ResolverContext
 from ..resolvers.cpp_workspace import _INDEX_KEY as CPP_INDEX_KEY
 from ..resolvers.go import read_go_module_path, read_go_modules
 from ..resolvers.go_workspace import cached_go_index, go_package_files
+from ..resolvers.jvm_workspace import _INDEX_KEY as JVM_INDEX_KEY
 from ..resolvers.ruby_rails import get_or_build_rails_index
 from ..resolvers.typescript import detect_platform_files
 from ..symbol_identity import (
@@ -61,6 +62,12 @@ def _clear_resolved_imports(parsed: ParsedFile) -> None:
         imp.resolved_file = None
         for binding in imp.bindings:
             binding.source_file = None
+
+
+def _record_candidates(imp: Import, targets: tuple[str, ...]) -> None:
+    """Give *imp*'s bindings every file it resolved to, when there is more than one."""
+    for binding in imp.bindings:
+        binding.candidate_files = targets if len(targets) > 1 else ()
 
 
 def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
@@ -450,10 +457,13 @@ class GraphBuilder(
                 language=sym.language,
                 parent_name=sym.parent_name,
                 signature=sym.signature,
+                extension_receiver=sym.extension_receiver,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
+                explicit_interface=sym.explicit_interface,
                 is_exported_symbol=sym.is_exported_symbol,
                 is_declaration=sym.is_declaration,
+                is_synthesized=sym.is_synthesized,
                 docstring=sym.docstring,
             )
 
@@ -649,6 +659,7 @@ class GraphBuilder(
             for imp, targets in zip(parsed.imports, resolved, strict=True):
                 if targets:
                     imp.resolved_file = targets[0]
+                _record_candidates(imp, targets)
                 for target in targets:
                     file_imports.add(target)
                     self._add_import_edge(path, target, imp, _unit_fanout, _own_dir)
@@ -734,7 +745,8 @@ class GraphBuilder(
             self._resolve_fsharp_compile_order(ctx, progress=progress)
 
         # --- Phase 2: Resolve heritage (extends/implements) ---
-        self._resolve_heritage(import_targets, progress=progress, scope=scope_set)
+        jvm = getattr(ctx, JVM_INDEX_KEY, None)
+        self._resolve_heritage(import_targets, progress=progress, scope=scope_set, jvm_index=jvm)
 
         # --- Phase 2b: Resolve Go structural interface satisfaction ---
         # Go has no `implements` keyword; connect concrete types to the
@@ -751,6 +763,8 @@ class GraphBuilder(
             registrations=run_global,
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
+            jvm_index=jvm,
+            dotnet_index=getattr(ctx, "_dotnet_index", None),
         )
         self._seeded_pairings = None  # read once: the next build seeds again or resolves
 

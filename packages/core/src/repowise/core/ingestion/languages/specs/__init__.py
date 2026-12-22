@@ -12,11 +12,13 @@ from __future__ import annotations
 
 from ..spec import LanguageSpec
 from .apex import SPEC as _APEX
+from .arkts import SPEC as _ARKTS
 from .asciidoc import SPEC as _ASCIIDOC
 from .astro import SPEC as _ASTRO
 from .aura import SPEC as _AURA
 from .bms import SPEC as _BMS
 from .c import SPEC as _C
+from .capnp import SPEC as _CAPNP
 from .clojure import SPEC as _CLOJURE
 from .cobol import SPEC as _COBOL
 from .cpp import SPEC as _CPP
@@ -94,6 +96,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _SVELTE,
     _VUE,
     _ASTRO,
+    _ARKTS,
     _GO,
     _RUST,
     _JAVA,
@@ -136,6 +139,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _JSON,
     _TOML,
     _PROTO,
+    _CAPNP,
     _GRAPHQL,
     _TERRAFORM,
     _DOCKERFILE,

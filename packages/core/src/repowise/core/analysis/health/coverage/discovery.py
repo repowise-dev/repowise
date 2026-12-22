@@ -833,7 +833,7 @@ def _match_key(
 
 
 #: Directories whose files belong to a dependency or environment, not the repo.
-_VENDORED_DIRS = PRUNED_DIRS | frozenset({"site-packages", "dist-packages", "vendor"})
+VENDORED_DIRS = PRUNED_DIRS | frozenset({"site-packages", "dist-packages", "vendor"})
 
 
 def _common_run(a: Iterable[str], b: Iterable[str]) -> int:
@@ -854,7 +854,7 @@ def _agreed_overlap(report_segs: list[str], cand_segs: list[str]) -> int | None:
     overlap = _common_run(reversed(report_segs), reversed(cand_segs))
     if not (overlap >= 2 or overlap == len(cand_segs) or len(report_segs) == 1):
         return None
-    if _VENDORED_DIRS.intersection(report_segs[: len(report_segs) - overlap]):
+    if VENDORED_DIRS.intersection(report_segs[: len(report_segs) - overlap]):
         return None
     return overlap
 
@@ -1019,7 +1019,7 @@ def _merge_into(dst: FileCoverage, src: FileCoverage) -> None:
     """
     covered = set(dst.covered_lines) | set(src.covered_lines)
     coverable = set(dst.coverable_lines) | set(src.coverable_lines)
-    total = max(dst.total_coverable_lines, src.total_coverable_lines, len(covered))
+    total = max(dst.total_coverable_lines, src.total_coverable_lines, len(covered), len(coverable))
     # A counts-only report (a deploy result) states how many lines were hit but
     # not which, so its line set is empty. Keep the larger stated count rather
     # than recounting from the sets alone. A count of None means the source

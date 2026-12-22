@@ -118,10 +118,11 @@ from .codex import _handle_codex_context_event, _handle_post_edit_use
 from .coverage_reingest import coverage_reingest_notice
 from .decision_capture import commit_capture_notice
 from .edit_capture import capture_edit
-from .read_state import _handle_edit_post, _handle_read_post, _record_edit, bind_agent
+from .read_state import _handle_edit_post, _handle_read_post, _record_edit, bind_agent, bound_ids
+from .release_notice import record_notice_shown, release_notice
 from .search import _handle_search_post
 from .served_reads import _handle_mcp_read_post, _log_read_after_served
-from .session_start import _handle_claude_session_start
+from .session_start import _handle_claude_session_start, _handle_claude_subagent_start
 from .wrong_path import _handle_tool_failure
 
 #: One adapter per hook process, resolved from the ``--client`` marker. Every
@@ -243,8 +244,23 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         session_id = payload.get("session_id", "")
         session_id = session_id if isinstance(session_id, str) else ""
         result = _handle_claude_session_start(cwd, session_id)
+        # Shown to the person, not the agent: agents rarely pass the MCP
+        # server's newer-release note on.
+        notice = release_notice()
+        wrote = bool(result or notice) and _emit_response(
+            event, result or "", session_id, system_message=notice
+        )
+        if wrote and notice:
+            # Only once it is written: a racing hook's copy is dropped.
+            record_notice_shown()
+        _count_run(cwd, session_id, event, "", emitted=bool(result or notice))
+        return
+
+    if event == "SubagentStart":
+        session_id, agent_id = bound_ids()
+        result = _handle_claude_subagent_start(cwd)
         if result:
-            _emit_response(event, result, session_id)
+            _emit_response(event, result, f"{session_id}/{agent_id}")
         _count_run(cwd, session_id, event, "", emitted=bool(result))
         return
 
@@ -331,7 +347,9 @@ def _count_run(cwd: str, session_id: str, event: str, tool: str, *, emitted: boo
         return
 
 
-def _emit_response(event: str, result: HookResult | str, session_id: str = "") -> None:
+def _emit_response(
+    event: str, result: HookResult | str, session_id: str = "", *, system_message: str | None = None
+) -> bool:
     """Write the hook JSON response to stdout.
 
     Two fields, and they are not alternatives: ``additionalContext`` is
@@ -346,7 +364,11 @@ def _emit_response(event: str, result: HookResult | str, session_id: str = "") -
     falls back to the original output on a mismatch, so getting the shape
     wrong fails *quietly* from the agent's side — the row still says served.
 
-    Suppressed when an identical emission was just produced (see
+    *system_message* is the top-level ``systemMessage``, which Claude Code
+    shows to the person and not to the agent.
+
+    Returns whether it wrote. Suppressed when an identical emission was just
+    produced (see
     :func:`_claim_emission`) so two concurrently-registered repowise hooks —
     one bundled in the Claude Code plugin, one written to
     ``~/.claude/settings.json`` by ``repowise init`` — can't echo the same
@@ -358,16 +380,23 @@ def _emit_response(event: str, result: HookResult | str, session_id: str = "") -
         dedup_mark = replacement or ""
     else:
         dedup_mark = json.dumps(replacement, sort_keys=True)
+    # Not keyed on *system_message*: of two hooks racing on one session start,
+    # only one claims the day's release notice, and the other must still read
+    # as the same emission.
     if not _claim_emission(event, f"{session_id}\x00{result.context or ''}\x00{dedup_mark}"):
-        return
+        return False
     payload: dict[str, object] = {"hookEventName": event}
     if result.context:
         payload["additionalContext"] = result.context
     if replacement:
         payload["updatedToolOutput"] = replacement
+    response: dict[str, object] = {"hookSpecificOutput": payload}
+    if system_message:
+        response["systemMessage"] = system_message
     out = _response_stream or sys.stdout
-    out.write(json.dumps({"hookSpecificOutput": payload}))
+    out.write(json.dumps(response))
     out.flush()
+    return True
 
 
 # Window within which an identical (event, context) emission is treated as a
@@ -477,11 +506,12 @@ def _claim_emission(event: str, context: str) -> bool:
     error returns True so a dedup glitch can never swallow a real emission.
 
     The session id is part of the key (the caller folds it into *context*).
-    Without it, two genuinely separate sessions — a parent and a subagent,
-    which never share an id — that read the same file at the same point in
-    their own tool sequence produce byte-identical notices, and the second one
-    is silently swallowed. The duplicates this exists to catch are two
-    processes on *one* tool event, which by definition share a session.
+    Without it, two genuinely separate sessions that read the same file at the
+    same point in their own tool sequence produce byte-identical notices, and
+    the second one is silently swallowed. A subagent shares its parent's
+    session id, so ``SubagentStart`` adds the ``agent_id`` to the key. The
+    duplicates this exists to catch are two processes on *one* tool event,
+    which by definition share a session.
     """
     import hashlib
     import os

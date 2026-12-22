@@ -6,6 +6,8 @@ is a wrong edge the resolver's validator has to catch.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from repowise.core.ingestion.languages.receiver_types import (
@@ -13,6 +15,7 @@ from repowise.core.ingestion.languages.receiver_types import (
     RECEIVER_TYPE_LANGUAGES,
     CallAssignment,
     external_type_name,
+    holds_function,
     scan_call_assignments,
     scan_declarations,
     types_by_class,
@@ -32,6 +35,41 @@ def fields(source: str, language: str, methods: list[tuple[int, int]]) -> dict[s
     return types_by_class(
         scan_declarations(source, language), {"f.cs::C": (1, lines)}, methods, language
     ).get("f.cs::C", {})
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Cb As Action", "Cb"),
+        ("vbnet", "Public Convert aS fUnC(oF Integer, String)", "convert"),
+        ("vbnet", "Public Convert As Func(Of Integer,\n    String)", "Convert"),
+        ("vbnet", "Public Cb As EventHandler", "Cb"),
+        ("vbnet", "Public Event Changed(sender As Object)", "Changed"),
+        ("pascal", "property OnClick: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "property OnClick { don't inline }: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "PrOpErTy Callback: tthreadmethod ReAd FCallback;", "CALLBACK"),
+        ("pascal", "Callback: procedure of object;", "Callback"),
+    ],
+)
+def test_holds_function_recognizes_callable_members(
+    language: str, declaration: str, name: str
+) -> None:
+    assert holds_function(declaration, name, language)
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Count As Integer", "Count"),
+        ("pascal", "property Items: TStringList read FItems;", "Items"),
+        ("pascal", "property Signal: TSimpleEvent read FSignal;", "Signal"),
+        ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
+    ],
+)
+def test_holds_function_refuses_ordinary_members(
+    language: str, declaration: str, name: str
+) -> None:
+    assert not holds_function(declaration, name, language)
 
 
 class TestJavaShapes:
@@ -746,10 +784,11 @@ class TestGoFields:
         source = "type C struct {\n\t*Base\n\tLogger\n}"
         assert go_fields(source) == {"Base": "Base", "Logger": "Logger"}
 
-    def test_a_package_qualified_type_is_refused(self) -> None:
-        """``sftp.File`` is not the ``File`` this file declares, so it types nothing."""
+    def test_a_package_qualified_type_keeps_its_qualifier(self) -> None:
+        """``sftp.File`` is not the ``File`` this file declares: kept whole, a
+        chain hop follows ``sftp`` to its package instead of reading ``File``."""
         source = "type C struct {\n\tfd *sftp.File\n\tsync.Mutex\n}"
-        assert go_fields(source) == {}
+        assert go_fields(source) == {"fd": "sftp.File"}
 
     def test_a_trailing_comment_is_ignored(self) -> None:
         assert go_fields("type C struct {\n\tcfg Config // the config\n}") == {"cfg": "Config"}
@@ -798,8 +837,8 @@ class TestGoFields:
         assert go_fields("type C struct{ *Base }") == {"Base": "Base"}
         assert go_fields("type C struct{ Logger }") == {"Logger": "Logger"}
 
-    def test_a_single_line_package_qualified_type_is_still_refused(self) -> None:
-        assert go_fields("type C struct{ fd *sftp.File }") == {}
+    def test_a_single_line_package_qualified_type_keeps_its_qualifier(self) -> None:
+        assert go_fields("type C struct{ fd *sftp.File }") == {"fd": "sftp.File"}
 
     def test_a_field_inside_a_nested_single_line_struct_is_not_the_outer_type(self) -> None:
         """``Cfg struct{ A *Api }`` nests its field: ``A`` stays the outer type's."""
@@ -1305,8 +1344,27 @@ class TestRustRefusals:
         body = "fn run(c: &mut std::process::Child) {\n    let p = io::Path::new(x);\n}"
         assert declared_types(body, "rust") == {}
 
-    def test_a_trait_object_or_impl_type_is_refused(self) -> None:
-        body = "fn run(w: &mut dyn Write, b: Box<dyn Sink>, i: impl Matcher) {}"
+    def test_a_trait_object_or_impl_type_is_read_as_its_trait(self) -> None:
+        """A method call on ``dyn T`` / ``impl T`` names ``T``'s method."""
+        body = (
+            "use crate::sink::{Matcher, Sink};\ntrait Task {}\n"
+            "fn run(w: &mut dyn Sink, b: Box<dyn Sink + Send + 'static>, i: impl Matcher,"
+            " a: Arc<dyn Task>) {}"
+        )
+        assert declared_types(body, "rust") == {
+            "w": "Sink",
+            "b": "Sink",
+            "i": "Matcher",
+            "a": "Task",
+        }
+
+    def test_a_standard_unnamed_or_pathed_trait_object_is_refused(self) -> None:
+        """A glob or the prelude binds ``Write``; a path is not looked up by its tail."""
+        body = (
+            "use std::io::*;\nuse std::io::Write;\n"
+            "fn run(w: &mut dyn Write, i: impl Iterator<Item = u32>, s: &dyn std::io::Write,"
+            " t: &dyn crate::other::Task, g: &dyn Globbed) {}"
+        )
         assert declared_types(body, "rust") == {}
 
     def test_builtins_and_type_parameters_are_refused(self) -> None:
@@ -1327,6 +1385,111 @@ class TestRustRefusals:
     def test_rust_is_not_a_field_language(self) -> None:
         """A field is read through ``self.``, a dotted receiver not walked yet."""
         assert "rust" not in IMPLICIT_FIELD_LANGUAGES
+
+
+def test_kotlin_plain_constructor_parameter_used_in_property_initializer(tmp_path: Path) -> None:
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
+
+    source = """\
+package app
+
+class UserDataRepository {
+    fun userData(): String = ""
+}
+
+class PlainParamViewModel(
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+
+    class Nested(other: UserDataRepository) {
+        val nestedData = repository.userData()
+    }
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
+    # Nested class property does NOT see outer constructor parameter
+    assert "App.kt::Nested::nestedData" not in calls_by_caller
+
+
+def test_kotlin_class_header_ignores_nested_comments_and_quoted_braces() -> None:
+    from repowise.core.ingestion.call_receiver_typing import _kotlin_class_body_start
+
+    source = """class ViewModel(
+        /* don't treat /* nested { */ this as a body */
+        callback: () -> Unit = {},
+        param: Repo
+    ) /* don't count { */ {
+        val result = param.load()
+    }"""
+    assert _kotlin_class_body_start(source, 10, 16) == 14
+
+
+def test_kotlin_plain_constructor_parameter_after_default_lambda(tmp_path: Path) -> None:
+    """A plain constructor parameter following a default lambda expression is typed for property initializers."""
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
+
+    source = """
+class UserDataRepository {
+    fun userData(): String = "data"
+}
+
+class PlainParamLambdaViewModel(
+    callback: () -> Unit = {},
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamLambdaViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
 
 
 class TestTypeScriptShapes:

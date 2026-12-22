@@ -29,7 +29,7 @@ import re
 from repowise.core.frame_resolver import ProfileFrame
 
 from ..format_v1 import EvidenceFormatError
-from .model import SNIFF_BYTES, ProfileRun, StackTally, frame_language
+from .model import MAX_SNIFF_BYTES, ProfileRun, StackTally, frame_language
 
 # ``stack count``: the count is the last field, so frame text may hold spaces.
 _LINE_RE = re.compile(r"(?P<stack>\S.*?)\s+(?P<count>\d+)\s*")
@@ -43,10 +43,16 @@ _SNIFF_LINES = 5
 
 def sniff(head: bytes) -> bool:
     text = head.decode("utf-8-sig", errors="replace")
-    if "\n" not in text.rstrip() and len(head) >= SNIFF_BYTES:
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        return False
+    text = "\n".join(lines)
+
+    if "\n" not in text.rstrip() and len(head) >= MAX_SNIFF_BYTES:
         # One stack longer than the sample: its count lies past the cut.
         return not text.lstrip().startswith(("{", "[")) and ";" in text
-    lines = [ln for ln in text.splitlines()[:-1] or text.splitlines() if ln.strip()]
+
+    lines = lines[:-1] or lines
     stacks = [ln.strip() for ln in lines if not ln.strip().isdigit()][:_SNIFF_LINES]
     return bool(stacks) and all(
         not ln.startswith(("{", "[")) and _LINE_RE.fullmatch(ln) for ln in stacks
@@ -99,8 +105,10 @@ def read(data: bytes) -> ProfileRun:
     )
 
 
-# A JVM descriptor's return type after ``)``: ``V``, ``[I``, ``Ljava/lang/String;``.
-_RETURN_RE = re.compile(r"\[*(?:L[^;()]*;|[BCDFIJSZV])")
+# A JVM descriptor's return type after ``)``: ``V``, ``[I``, ``Ljava/lang/String;``,
+# or ``Ljava/lang/String|`` as async-profiler writes it (``|`` for the ``;`` that
+# would split its frames), which never runs into the next frame.
+_RETURN_RE = re.compile(r"\[*(?:L[^;()|]*[;|]|[BCDFIJSZV])")
 
 
 def _split_stack(stack: str) -> list[str]:

@@ -61,7 +61,7 @@ export const NUDGES = {
     moment: "keys",
   },
   plugins: {
-    text: "Hosted repowise.dev has ready-made integrations.",
+    text: "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams.",
     surface: "plugins",
     moment: "integrations",
     href: integrationsLink("plugins"),
@@ -82,4 +82,18 @@ export function pickNudge(
 ): NudgeId | null {
   if (!identity || identity.signed_in || !identity.hints_enabled || !tipsShown) return null;
   return candidates.find((c): c is NudgeId => Boolean(c)) ?? null;
+}
+
+/**
+ * Where the page's one tip shows. A setup step band open on the page counts
+ * as that tip's place: the tip folds into the band as a quiet link rather
+ * than standing as a second banner asking for the same moment. With no band
+ * (none open, or hidden to its chip) the tip keeps its own banner.
+ */
+export function placeNudge(
+  id: NudgeId | null,
+  stepBandShown: boolean,
+): { id: NudgeId; place: "banner" | "band" } | null {
+  if (!id) return null;
+  return { id, place: stepBandShown ? "band" : "banner" };
 }

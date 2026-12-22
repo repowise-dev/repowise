@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 
 from repowise.core.evidence.sources import (
     SourceBatch,
+    SourceNotDue,
     SourceRefused,
     SourceRequest,
     SourceUnavailable,
@@ -43,6 +44,8 @@ class DoubleSource:
             raise SourceRefused("the database refused the login; check the read-only user")
         start = int(request.cursor or 0)
         for i in range(start, len(self.batches)):
+            if request.settings.get("not_due_at") == i:
+                raise SourceNotDue("the window is too short")
             if request.settings.get("unavailable_at") == i:
                 raise SourceUnavailable("timed out reading statement statistics")
             if request.settings.get("fail_at") == i:

@@ -107,6 +107,13 @@ async def cache_key(
     # stays off there; adding each member's state key is the upgrade.
     if not revspec or _state._registry is not None:
         return None
+    # A host's decision log or finding triage is not in the key either; the
+    # answer it shapes is not cached, and nothing it shapes is read back.
+    from repowise.core.persistence.crud.host_authority import current_authority
+    from repowise.core.persistence.finding_status import current_overlay
+
+    if current_authority() is not None or current_overlay() is not None:
+        return None
     root = str(Path(ctx.path).resolve())
     live = await asyncio.to_thread(_live_inputs, root, revspec)
     if live is None:

@@ -11,9 +11,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
-from ..apex_reachability import is_apex_entry_member
 from ..cobol_paragraphs import unreachable_paragraph_findings
-from ..constants import _DEAD_CODE_EXEMPT_LANGUAGES, _is_fixture_path
+from ..constants import _UNJUDGED_INTERNAL_LANGUAGES, _is_fixture_path
 from ..contract_methods import is_contract_method
 from ..decorator_rules import _declared_deliberately_unused, _is_framework_registered
 from ..finding_helpers import _symbol_span
@@ -29,12 +28,6 @@ from ..symbol_rules import (
 
 if TYPE_CHECKING:
     from ..analyzer import DeadCodeAnalyzer
-
-# Rust: the compiler's ``dead_code`` lint already reports these, with macro
-# expansion and types a static graph cannot match. The exempt languages
-# (COBOL) are entered by a runtime the graph cannot see, as in the file and
-# export passes; a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
-_UNJUDGED_LANGUAGES = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
 
 
 class _FileMembers(NamedTuple):
@@ -162,7 +155,7 @@ class UnusedInternalPass:
         """Whether a graph node is a private symbol the unused-internal pass may judge."""
         if node_data.get("node_type") != "symbol":
             return False
-        if node_data.get("language") in _UNJUDGED_LANGUAGES:
+        if node_data.get("language") in _UNJUDGED_INTERNAL_LANGUAGES:
             return False
         # ``internal`` is assembly-, module- or crate-wide, so a missing call
         # edge is no evidence; no pass judges it, which drops an unmodified
@@ -192,6 +185,9 @@ class UnusedInternalPass:
         # non-callable kinds bypass the call-edge pass by design.
         if "." in sym_name:
             return False
+        # No source declares a generator's output, as in the export pass.
+        if node_data.get("is_synthesized"):
+            return False
         if node_data.get("kind") in _non_importable_kinds(node_data.get("language", "unknown")):
             return False
         # Type kinds have no call edges; the export pass still judges them.
@@ -208,7 +204,7 @@ class UnusedInternalPass:
             return False
 
         # A private ``@future`` or ``@TestVisible`` Apex member: the platform or a test calls it.
-        if is_apex_entry_member(node_data):
+        if self.ctx._apex().reached_by_runtime(node_data):
             return False
         # A private ``@PostConstruct`` or ``@Scheduled`` method is called by
         # the container, as in the export pass.

@@ -14,10 +14,15 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, Security
+from fastapi import HTTPException, Query, Request, Security
+from fastapi.dependencies.models import Dependant
 from fastapi.security import APIKeyHeader, SecurityScopes
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
+from starlette.requests import HTTPConnection
 
 from repowise.core.persistence.database import get_session
 from repowise.server.auth import (
@@ -106,8 +111,15 @@ async def get_workspace_config(request: Request):
 
 
 async def get_cross_repo_enricher(request: Request):
-    """Return CrossRepoEnricher from app state, or None."""
-    return getattr(request.app.state, "cross_repo_enricher", None)
+    """Return CrossRepoEnricher from app state, or None, reloaded first when its
+    files changed on disk and the workspace members did not."""
+    state = request.app.state
+    enricher = getattr(state, "cross_repo_enricher", None)
+    if enricher is not None:
+        from repowise.server.mcp_server._enrichment import reload_if_changed
+
+        await reload_if_changed(enricher, getattr(state, "repo_registry", None))
+    return enricher
 
 
 def workspace_alias_for(app_state, repo_id: str) -> str | None:
@@ -133,7 +145,7 @@ def cross_repo_cut_inputs(request: Request, repo_id: str) -> dict:
     }
 
 
-def client_is_local(request: Request) -> bool:
+def client_is_local(request: HTTPConnection) -> bool:
     """True when the request's peer address is a loopback address.
 
     The keyless-access decision is taken from the peer, not from
@@ -144,7 +156,10 @@ def client_is_local(request: Request) -> bool:
 
     Known limitation: behind a reverse proxy on the same host every peer is
     loopback, so those deployments still need ``REPOWISE_API_KEY``. Forwarded
-    headers are deliberately not trusted, since any client can send them.
+    headers are deliberately not trusted, since any client can send them:
+    ``repowise serve`` and the Docker image start uvicorn with proxy headers
+    off, so ``request.client`` is the socket peer. A server started another way
+    must do the same.
     """
     client = request.client
     if client is None or not client.host:
@@ -157,9 +172,99 @@ def client_is_local(request: Request) -> bool:
         return False
 
 
-def auth_is_open(request: Request) -> bool:
+def auth_is_open(request: HTTPConnection) -> bool:
     """True when no credential is required (none configured, local caller)."""
     return not get_authenticator().configured() and client_is_local(request)
+
+
+_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _loopback_port(value: str) -> int | None:
+    """The port of an http(s) origin on a loopback name, else ``None``."""
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or parts.hostname not in _LOOPBACK_NAMES:
+        return None
+    try:
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def ui_ports(request: HTTPConnection) -> set[int]:
+    """The API's own port, and the UI's when ``repowise serve`` started one.
+
+    Nothing else on the usual UI port is trusted by default; a UI started some
+    other way sets ``REPOWISE_UI_PORT`` for the API.
+    """
+    ports = {request.url.port or (443 if request.url.scheme == "https" else 80)}
+    raw = os.environ.get("REPOWISE_UI_PORT", "")
+    if raw.isdigit():
+        ports.add(int(raw))
+    return ports
+
+
+def _not_rebindable(host: str) -> bool:
+    """True when a ``Host`` value is a loopback name or a literal address.
+
+    DNS rebinding needs a name the attacker's DNS answers, so an address
+    literal (``127.0.0.1``, ``[::1]``, the ``0.0.0.0`` a wildcard bind prints)
+    cannot be rebound; any other name can.
+    """
+    parts = urlsplit(f"http://{host}")
+    try:
+        parts.port  # noqa: B018 - a malformed port raises here
+    except ValueError:
+        return False
+    name = parts.hostname
+    if not name:
+        return False
+    if name in _LOOPBACK_NAMES:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _hosts_not_rebindable(headers: Headers) -> bool:
+    """``Host``, and ``X-Forwarded-Host`` when present, both pass ``_not_rebindable``.
+
+    The UI's proxy and its server-rendered pages put the browser's ``Host`` in
+    ``X-Forwarded-Host``, so a rebound name on the UI port is seen here too.
+    """
+    forwarded = headers.get("x-forwarded-host")
+    return _not_rebindable(headers.get("host") or "") and (
+        forwarded is None or _not_rebindable(forwarded)
+    )
+
+
+def from_other_page(request: HTTPConnection) -> bool:
+    """True when a browser sent this request for a page that is not this
+    server's own UI on loopback.
+
+    ``Host``, and the ``X-Forwarded-Host`` the UI sets, are checked first and
+    on every request: a DNS-rebound name is refused on the API port and on the
+    UI port whatever other headers came with it, since a browser sends no
+    Fetch Metadata to a plain-http origin and no ``Origin`` on a same-origin
+    GET. Local tools (the CLI, the VS Code extension, scripts) name loopback or
+    an address. After that, a request with neither ``Origin`` nor
+    ``Sec-Fetch-Site`` is a tool and returns False; a page cannot forge either.
+    """
+    headers = request.headers
+    if not _hosts_not_rebindable(headers):
+        return True
+    origin = headers.get("origin")
+    site = headers.get("sec-fetch-site")
+    if origin is None and site is None:
+        return False
+    if site not in (None, "same-origin", "none"):
+        return True
+    if origin is None:
+        return False
+    port = _loopback_port(origin)
+    return port is None or port not in ui_ports(request)
 
 
 #: Routes a repo-scoped principal may call without naming a repo in the path,
@@ -188,29 +293,90 @@ def request_action(request: Request) -> Action:
     return Action.READ if request.method in _READ_METHODS else Action.WRITE
 
 
+def declares_query_repo(dependant: Dependant) -> bool:
+    """Whether a route, or a dependency of it, declares a ``repo_id`` query parameter."""
+    return any(p.alias == "repo_id" for p in dependant.query_params) or any(
+        declares_query_repo(d) for d in dependant.dependencies
+    )
+
+
+def _route_repo_id(request: Request) -> str | None:
+    """The repo this route acts on: ``repo_id`` from the path, or from the query
+    when the route declares that parameter or checks its own output
+    (:data:`_SCOPE_FILTERED_ROUTES`). On any other route the handler ignores a
+    ``repo_id`` in the query, so it names nothing."""
+    in_path = request.path_params.get("repo_id")
+    if in_path:
+        return in_path
+    route = request.scope.get("route")
+    dependant = getattr(route, "dependant", None)
+    if (request.method, getattr(route, "path", None)) not in _SCOPE_FILTERED_ROUTES and (
+        dependant is None or not declares_query_repo(dependant)
+    ):
+        return None
+    return request.query_params.get("repo_id")
+
+
+#: ``repo_id`` in the query of a route that names its object another way (a page
+#: id, a JSON body): it routes the session in a workspace, and a repo-scoped
+#: caller must send it. The handler checks the object belongs to that repo.
+RoutingRepoId = Annotated[
+    str | None,
+    Query(
+        alias="repo_id",
+        description="Repository to act in. Routes to its database in workspace mode, "
+        "and is required for a repository-scoped credential.",
+    ),
+]
+
+
+async def repo_identifiers(session: AsyncSession, repo: Any) -> tuple[str, ...]:
+    """The forms a scope may list *repo* by: its id, and its stored name unless
+    that is the id of another repository (names are free text)."""
+    from repowise.core.persistence import crud
+
+    if repo.name == repo.id or await crud.get_repository(session, repo.name) is not None:
+        return (repo.id,)
+    return (repo.id, repo.name)
+
+
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
-    """The id plus the stored name, so a scope may list either."""
+    """:func:`repo_identifiers` of the repo stored as *repo_id*, or the id alone."""
     from repowise.core.persistence import crud
 
     try:
         factory = resolve_session_factory(request.app.state, repo_id)
         async with get_session(factory) as session:
             repo = await crud.get_repository(session, repo_id)
+            return await repo_identifiers(session, repo) if repo is not None else (repo_id,)
     except Exception:
-        repo = None
-    return (repo_id, repo.name) if repo is not None else (repo_id,)
+        return (repo_id,)
+
+
+async def _open_to_repo_scope(request: Request, principal: Principal, action: Action) -> bool:
+    """Whether a repo-scoped *principal* may call a route that names no repo: a
+    filtered listing, or a workspace read when its scope covers every member."""
+    path = getattr(request.scope.get("route"), "path", None) or ""
+    if (request.method, path) in _SCOPE_FILTERED_ROUTES:
+        return True
+    if action is not Action.READ or not (path + "/").startswith("/api/workspace/"):
+        return False
+    # Here, not at the top: it loads the MCP SDK, which the web app starts without.
+    from repowise.server.mcp_server._http_auth import may_read_workspace
+
+    return await may_read_workspace(principal)
 
 
 async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
     """403 unless the route's repo is in scope for the request's action. A
-    repo-scoped principal is refused on routes that name no repo, except the
-    filtered listings; an action-aware authorizer decides those from the
-    action alone."""
+    repo-scoped principal is refused on routes that name no repo, except those
+    :func:`_open_to_repo_scope` allows; an action-aware authorizer decides
+    them from the action alone."""
     authorizer = get_authorizer()
     if not checks_repo_access(principal, authorizer):
         return
     action = request_action(request)
-    repo_id = request.path_params.get("repo_id") or request.query_params.get("repo_id")
+    repo_id = _route_repo_id(request)
     if repo_id:
         if authorize_repo(principal, (repo_id,), action, authorizer):
             return
@@ -218,8 +384,7 @@ async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
         if authorize_repo(principal, identifiers, action, authorizer):
             return
     elif principal.repo_scope is not None:
-        route = request.scope.get("route")
-        if (request.method, getattr(route, "path", None)) in _SCOPE_FILTERED_ROUTES:
+        if await _open_to_repo_scope(request, principal, action):
             return
     elif authorize_repo(principal, (), action, authorizer):
         return
@@ -238,7 +403,7 @@ def scoped_repo_id(request: Request) -> str | None:
     principal = request_principal(request)
     if principal is None or not checks_repo_access(principal):
         return None
-    return request.path_params.get("repo_id") or request.query_params.get("repo_id")
+    return _route_repo_id(request)
 
 
 async def verify_api_key(

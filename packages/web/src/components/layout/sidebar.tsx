@@ -15,10 +15,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import {
-  GLOBAL_NAV,
-  WORKSPACE_NAV,
+  globalNav,
+  workspaceGroupNav,
   repoNavGroups,
-  isNavItemActive,
+  isSidebarItemActive,
   type NavItem,
 } from "./nav-items";
 import { ScrollArea } from "@repowise-dev/ui/ui/scroll-area";
@@ -32,6 +32,7 @@ import { VersionFooter } from "./version-footer";
 import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
+import { useSidebarCollapsed } from "./use-sidebar-collapsed";
 import {
   SetupProgressMark,
   SetupRingBadge,
@@ -80,7 +81,9 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, toggleCollapsed] = useSidebarCollapsed();
+  // Read here, not only in the Setup row: its page decides which row is marked.
+  const setup = useSetupEntry(repos, derivedActiveRepoId, isWorkspace);
 
   // Workspace group: collapsed unless the user is on a workspace route, so
   // the (more used) per-repo navigation leads. Tracks route changes in both
@@ -130,12 +133,13 @@ export function Sidebar({
           </span>
         )}
         <button
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={toggleCollapsed}
           className={cn(
             "shrink-0 rounded-md p-2.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] transition-colors",
             !isIconOnly && "ml-auto",
           )}
           aria-label={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
+          title={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
           aria-expanded={!isIconOnly}
           aria-controls="sidebar-nav"
         >
@@ -153,21 +157,16 @@ export function Sidebar({
           {/* Global nav, at the size of a repo's own rows: these are
               shortcuts, not headings over the repositories below. */}
           <nav className="space-y-0.5">
-            {GLOBAL_NAV.map((item) => (
+            {globalNav(isWorkspace).map((item) => (
               <SidebarNavItem
                 key={item.href}
                 item={item}
-                isActive={isNavItemActive(item, pathname)}
+                isActive={isSidebarItemActive(item, pathname, setup.href)}
                 size="sm"
                 iconOnly={isIconOnly}
               />
             ))}
-            <SidebarSetupItem
-              repos={repos}
-              activeRepoId={derivedActiveRepoId}
-              pathname={pathname}
-              iconOnly={isIconOnly}
-            />
+            <SidebarSetupItem setup={setup} pathname={pathname} iconOnly={isIconOnly} />
             <SidebarSearchButton iconOnly={isIconOnly} />
           </nav>
 
@@ -207,10 +206,9 @@ export function Sidebar({
                   )}
                   id="sidebar-workspace-nav"
                 >
-                  {(isIconOnly && !isWorkspaceRoute
-                    ? WORKSPACE_NAV.slice(0, 1)
-                    : WORKSPACE_NAV
-                  ).map((item) => (
+                  {/* Collapsed off a workspace page, the rail keeps only the
+                      home row above; the group's own pages show on its routes. */}
+                  {(isIconOnly && !isWorkspaceRoute ? [] : workspaceGroupNav(setup.labelKey)).map((item) => (
                     <SidebarNavItem
                       key={item.href}
                       item={item}
@@ -329,7 +327,7 @@ export function Sidebar({
                                 <SidebarNavItem
                                   key={item.href}
                                   item={item}
-                                  isActive={isNavItemActive(item, pathname)}
+                                  isActive={isSidebarItemActive(item, pathname, setup.href)}
                                   iconOnly
                                 />
                               ))}
@@ -392,8 +390,12 @@ export function Sidebar({
                             groups={navGroups}
                             pathname={pathname}
                             idPrefix={`sidebar-repo-${repo.id}`}
-                            renderItem={(item, active) => (
-                              <SidebarNavItem item={item} isActive={active} size="sm" />
+                            renderItem={(item) => (
+                              <SidebarNavItem
+                                item={item}
+                                isActive={isSidebarItemActive(item, pathname, setup.href)}
+                                size="sm"
+                              />
                             )}
                           />
                         </div>
@@ -532,21 +534,18 @@ function RowGlyph({ children }: { children: React.ReactNode }) {
  * indexed repo active, and carries that repo's progress.
  */
 function SidebarSetupItem({
-  repos,
-  activeRepoId,
+  setup: { href, labelKey, progress },
   pathname,
   iconOnly,
 }: {
-  repos: RepoResponse[];
-  activeRepoId: string | undefined;
+  setup: ReturnType<typeof useSetupEntry>;
   pathname: string;
   iconOnly: boolean;
 }) {
-  const { href, progress } = useSetupEntry(repos, activeRepoId);
   const text = useSetupProgressText(progress);
   return (
     <SidebarNavItem
-      item={{ label: "Setup", labelKey: "setup", href, icon: ListChecks }}
+      item={{ label: "Setup", labelKey, href, icon: ListChecks }}
       isActive={pathname === href}
       size="sm"
       iconOnly={iconOnly}

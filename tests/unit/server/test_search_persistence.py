@@ -401,7 +401,6 @@ async def test_deleting_a_repo_clears_its_vector_rows(tmp_path) -> None:
         vector_store=SimpleNamespace(_embedder=embedder),
         workspace_vector_stores={},
     )
-    await resolve_repo_vector_store(state, "r", repo_path=repo_path)
-    await _clear_repo_vectors(state, "r")
+    await _clear_repo_vectors(state, "r", repo_path)
 
     assert await cli_store.list_page_ids() == set()

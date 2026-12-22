@@ -16,10 +16,18 @@ import click
 import pytest
 from rich.console import Console
 
+from repowise.cli import _stdio
 from repowise.cli.editor_integrations import claude_config, global_mcp
+from repowise.cli.mcp_config import generate_mcp_config
 
 _REAL_HOME = Path.home()
 _LAUNCH_DIR_ARGS = ["mcp", "--transport", "stdio"]
+
+
+@pytest.fixture(autouse=True)
+def _faked_tty_is_a_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stdin whose ``isatty()`` is faked true counts as a console on every OS."""
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: True)
 
 
 class _Tty(io.StringIO):
@@ -38,6 +46,10 @@ def _arg(path: Path) -> str:
 
 def _entry(target: str, command: str = "repowise") -> dict:
     return {"command": command, "args": ["mcp", target, "--transport", "stdio"]}
+
+
+#: What every entry repowise writes carries, refreshed on a kept entry too.
+_DESCRIPTION = generate_mcp_config(None)["mcpServers"]["repowise"]["description"]
 
 
 def _write(path: Path, entry: dict) -> None:
@@ -209,13 +221,20 @@ def test_same_target_is_quiet_and_never_asks(home: Path, repo: Path, monkeypatch
     assert buf.getvalue() == ""
 
 
-def test_same_target_refreshes_only_the_command(home: Path, repo: Path, monkeypatch) -> None:
+def test_same_target_refreshes_only_command_and_description(
+    home: Path, repo: Path, monkeypatch
+) -> None:
     _no_desktop(monkeypatch)
     args = ["mcp", _arg(repo), "--transport", "stdio", "--tools", "lean"]
-    _write(_code(home), {"command": "C:/old/repowise.exe", "args": args})
+    old = {"command": "C:/old/repowise.exe", "args": args, "description": "older text"}
+    _write(_code(home), old)
 
     assert claude_config.register_with_claude_code(repo) == _code(home)
-    assert _stored(_code(home)) == {"command": "repowise", "args": args}
+    assert _stored(_code(home)) == {
+        "command": "repowise",
+        "args": args,
+        "description": _DESCRIPTION,
+    }
 
 
 def test_command_only_change_is_one_quiet_line(home: Path, repo: Path, monkeypatch) -> None:
@@ -230,14 +249,15 @@ def test_command_only_change_is_one_quiet_line(home: Path, repo: Path, monkeypat
     assert len(out.splitlines()) == 1 and "command moves to repowise" in out
 
 
-def test_launch_dir_entry_only_gets_its_command_refreshed(
+def test_launch_dir_entry_only_gets_command_and_description_refreshed(
     home: Path, repo: Path, monkeypatch
 ) -> None:
     _no_desktop(monkeypatch)
     _write(_code(home), {"command": "C:/old/repowise.exe", "args": ["mcp", "--all"]})
 
     assert claude_config.register_with_claude_code(repo) == _code(home)
-    assert _stored(_code(home)) == {"command": "repowise", "args": ["mcp", "--all"]}
+    expected = {"command": "repowise", "args": ["mcp", "--all"], "description": _DESCRIPTION}
+    assert _stored(_code(home)) == expected
 
 
 def test_hand_shaped_entry_is_kept(home: Path, repo: Path, monkeypatch) -> None:
@@ -370,8 +390,83 @@ def test_probe_failure_never_blocks_registration(home: Path, repo: Path, monkeyp
     monkeypatch.setattr(global_mcp, "read_global_mcp_target", broken)
     monkeypatch.setattr(click, "confirm", _no_prompt)
     console, buf = _console()
-    assert global_mcp.confirm_global_mcp(console, repo) is True
+    assert global_mcp.confirm_global_mcp(console, repo, yes=True) is True
     assert buf.getvalue() == ""
+
+
+def test_no_terminal_without_yes_writes_no_user_level_file(
+    home: Path, repo: Path, monkeypatch
+) -> None:
+    """An agent or CI running init must not rewrite config every session on the machine reads."""
+    _no_desktop(monkeypatch)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    monkeypatch.setattr(click, "confirm", _no_prompt)
+
+    out = _register(repo, monkeypatch, yes=False)
+
+    assert not _code(home).exists()
+    assert not _settings(home).exists()
+    assert "--yes" in out and global_mcp.REGISTER_LATER_COMMAND in out
+
+
+def test_windows_nul_stdin_writes_no_user_level_file(home: Path, repo: Path, monkeypatch) -> None:
+    """``< NUL`` passes ``isatty()`` on Windows but no one can answer: nothing user-level."""
+    _no_desktop(monkeypatch)
+    monkeypatch.setattr("sys.stdin", _Tty())
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(click, "confirm", _no_prompt)
+
+    out = _register(repo, monkeypatch, yes=False)
+
+    assert not _code(home).exists()
+    assert not _settings(home).exists()
+    assert "--yes" in out
+
+
+def test_no_terminal_with_yes_still_registers(home: Path, repo: Path, monkeypatch) -> None:
+    _no_desktop(monkeypatch)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    monkeypatch.setattr(click, "confirm", _no_prompt)
+
+    _register(repo, monkeypatch, yes=True)
+
+    assert _stored(_code(home))["args"] == _LAUNCH_DIR_ARGS
+    assert _settings(home).exists()
+
+
+def test_a_worktree_install_keeps_a_live_pinned_command_and_hooks(
+    home: Path, repo: Path, tmp_path, monkeypatch
+) -> None:
+    """init from a scratch worktree's venv leaves pins to a working install alone."""
+    _no_desktop(monkeypatch)
+
+    def pins_into(folder: Path):
+        def pin(script: str = "repowise") -> str:
+            path = folder / f"{script}.exe"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+            return str(path).replace("\\", "/")
+
+        return pin
+
+    def install(pin) -> None:
+        monkeypatch.setattr(claude_config, "resolve_repowise_command", pin)
+        monkeypatch.setattr("repowise.cli.mcp_config.resolve_repowise_command", pin)
+
+    live = pins_into(tmp_path / "user-install")
+    install(live)
+    _register(repo, monkeypatch, yes=True)
+    _write(_code(home), {**_stored(_code(home)), "command": live()})
+    before = _settings(home).read_text(encoding="utf-8")
+    assert "user-install/repowise-augment" in before
+
+    install(pins_into(tmp_path / "wt" / ".venv" / "Scripts"))
+    monkeypatch.setattr(claude_config, "running_from_worktree", lambda: True)
+    _register(repo, monkeypatch, yes=True)
+
+    assert _stored(_code(home))["command"] == live()
+    assert _settings(home).read_text(encoding="utf-8") == before
 
 
 def test_plan_screen_this_repo_only_writes_nothing_and_asks_nothing(
@@ -422,8 +517,7 @@ def test_plan_screen_lists_only_entries_that_change(
     desktop = _desktop(home, monkeypatch)
     _write(_code(home), _entry(_arg(other)))
     assert outside_lines(repo) == (
-        "Claude Desktop repowise MCP entry will be added, "
-        f"serving {_arg(repo)}",
+        f"Claude Desktop repowise MCP entry will be added, serving {_arg(repo)}",
     )
     _write(desktop, _entry(_arg(other)))
     assert outside_lines(repo) == ()
@@ -601,7 +695,9 @@ def test_doctor_reads_claude_json_and_flags_a_stranded_settings_entry(
     assert not wedged and row.detail == "serves the repo Claude Code is started in"
 
 
-def test_uninstall_removes_only_our_claude_json_member(home: Path, other: Path, monkeypatch) -> None:
+def test_uninstall_removes_only_our_claude_json_member(
+    home: Path, other: Path, monkeypatch
+) -> None:
     from repowise.cli.agent_targets.targets.claude_code import TARGET
     from repowise.cli.agent_targets.types import FileAction, Scope
 
@@ -764,3 +860,19 @@ def test_claude_config_dir_moves_every_claude_code_file(
     assert not claude_code.ClaudeCodeTarget().is_present()
     (custom / "projects").mkdir()
     assert claude_code.ClaudeCodeTarget().is_present()
+
+
+def test_running_from_worktree_reads_a_git_file_above_the_interpreter(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from repowise.cli import mcp_config
+
+    scripts = tmp_path / "wt" / ".venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    monkeypatch.setattr("sys.executable", str(scripts / "python.exe"))
+    assert mcp_config.running_from_worktree() is False
+    (tmp_path / "wt" / ".git").mkdir()
+    assert mcp_config.running_from_worktree() is False  # a main checkout
+    (tmp_path / "wt" / ".git").rmdir()
+    (tmp_path / "wt" / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    assert mcp_config.running_from_worktree() is True

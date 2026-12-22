@@ -236,7 +236,7 @@
 ; Chained call: obj.method1().method2(args)
 (call_expression
   function: (field_expression
-    value: (call_expression)
+    value: (call_expression) @call.receiver_call
     field: (field_identifier) @call.target
   )
   arguments: (arguments) @call.arguments

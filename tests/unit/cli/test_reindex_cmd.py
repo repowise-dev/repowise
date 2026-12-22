@@ -74,6 +74,46 @@ async def test_reindex_uses_shared_database_engine(
     assert created["engine"].disposed is True
 
 
+async def test_reindex_recovers_pending_rows_before_loading_the_index(tmp_path, monkeypatch):
+    import json
+    from uuid import uuid4
+
+    from repowise.core.persistence.database import create_engine, create_session_factory, init_db
+    from repowise.core.persistence.models import Repository
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    repo_id = "reindex-recovery-fixture"
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
+    try:
+        await init_db(engine)
+        async with create_session_factory(engine)() as session:
+            session.add(Repository(id=repo_id, name="fixture", local_path=str(tmp_path)))
+            await session.commit()
+    finally:
+        await engine.dispose()
+
+    store = NumpyVectorStore(repowise_dir / "vectors", MockEmbedder())
+    key = "decision:restored"
+    await store.upsert_vectors([(key, [0.25] * 8, {"title": "Retained"})])
+    before = await store.snapshot_vectors({key})
+    store.decision_vector_journal(repo_id).write_text(
+        json.dumps({"revision": uuid4().hex, "previous": None, "rows": before}),
+        encoding="utf-8",
+    )
+    await store.delete(key)
+    await store.close()
+
+    monkeypatch.setattr(reindex_cmd, "_embedder_for", lambda *_: ("mock", MockEmbedder()))
+    await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+    assert await store.snapshot_vectors({key}) == before
+    assert not store.decision_rekey_pending()
+    await store.close()
+
+
 async def test_reindex_aborts_when_every_item_failed(
     monkeypatch,
     tmp_path: Path,
@@ -173,6 +213,8 @@ async def test_reindex_aborts_when_every_item_failed(
     # Two failed batches are as often a setting as an outage (issue #5738).
     assert "outage" not in exc_info.value.message
     assert "Last error: embedder down" in exc_info.value.message
+    assert exc_info.value.reason == "embedder_failed"
+    assert exc_info.value.message.endswith("Next: repowise reindex")
 
 
 def test_batch_recovery_keeps_a_refused_dimension_setting_terminal() -> None:
@@ -410,6 +452,7 @@ async def test_auto_on_a_mock_pin_with_no_embedder_prints_the_command(
         await reindex_cmd._reindex(tmp_path, "auto", batch_size=20)
 
     assert exc.value.exit_code == 1
+    assert exc.value.reason == "no_embedder"
     said = " ".join(capsys.readouterr().out.split())
     assert "semantic search stays off" in said
     assert "repowise reindex --embedder ollama" in said
@@ -675,12 +718,15 @@ async def test_a_clean_switch_clears_the_keyless_marker(monkeypatch, tmp_path: P
 
 async def test_a_failed_switch_keeps_the_keyless_marker(monkeypatch, tmp_path: Path) -> None:
     """A run that embedded nothing leaves the marker, so the next ``update`` retries."""
-    with pytest.raises(click.Abort):
+    with pytest.raises(click.exceptions.Exit) as exc:
         await _switch_embedder(
             monkeypatch, tmp_path, "openai", config="embedder: mock\n", fail=True
         )
 
     assert (tmp_path / ".repowise" / "lancedb.keyless").is_file()
+    # A failed build, not a cancel: exit 1 with the reason telemetry records.
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == "embed_failed"
 
 
 async def test_a_partial_embedder_switch_still_asks_update_to_rebuild(
@@ -883,3 +929,161 @@ async def test_reindex_reclaims_segments_no_manifest_names_before_writing(
     await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
 
     assert seen_at_write and not (seen_at_write[0] & abandoned)
+
+
+def test_reindex_with_no_index_says_to_init_first(tmp_path: Path) -> None:
+    """No index: refuse before resolving an embedder or creating ``.repowise/``."""
+    from click.testing import CliRunner
+
+    result = CliRunner().invoke(reindex_cmd.reindex_command, [str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "has no Repowise index yet" in result.output
+    assert "Next: repowise init" in result.output
+    assert not (tmp_path / ".repowise").exists()
+
+
+async def test_an_embedder_that_cannot_start_names_the_command_to_rerun(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    """build_embedder has said what is missing; the last line says what to run after."""
+    _pin_mock(tmp_path, monkeypatch)
+    monkeypatch.setattr("repowise.cli.providers.embedders.build_embedder", lambda *_a, **_kw: None)
+
+    with pytest.raises(click.exceptions.Exit) as exc:
+        await reindex_cmd._reindex(tmp_path, "openai", batch_size=20)
+
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == "embedder_unavailable"
+    said = " ".join(capsys.readouterr().out.split())
+    assert "repowise reindex --embedder openai" in said
+    assert "--embedder mock" not in said
+
+
+class _SwitchEmbedder:
+    dimensions = 2
+
+    def __init__(self, model: str, outcomes: tuple[bool, ...] = ()) -> None:
+        self._model = model
+        self.outcomes = iter(outcomes)
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        if not next(self.outcomes):
+            raise RuntimeError("provider unavailable")
+        return [[0.0, 1.0] for _ in texts]
+
+
+async def _prepare_model_switch(tmp_path, monkeypatch, outcomes, *, empty=False):
+    from repowise.cli.helpers import save_state
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore, vectors_dir
+
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "embedder: openai\nembedding_model: model-a\n", encoding="utf-8"
+    )
+    save_state(
+        tmp_path,
+        {
+            "index_scope": {
+                "provider": {"embedder": "openai"},
+                "search": {"semantic": "available"},
+            },
+        },
+    )
+    db_url = await _seed_pages(tmp_path, {f"{i}.py": f"Page {i}" for i in range(len(outcomes))})
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _: db_url)
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "model-b")
+    target = _SwitchEmbedder("model-b", outcomes)
+    monkeypatch.setattr(reindex_cmd, "_embedder_for", lambda *_: ("ollama", target))
+    directory = vectors_dir(tmp_path)
+    store = NumpyVectorStore(directory, embedder=_SwitchEmbedder("model-a"))
+    if empty:
+        await store.reset()
+    else:
+        await store.upsert_vectors([(key, [1.0, 0.0], {}) for key in ("old", "file_page:0.py")])
+    await store.close()
+    return directory
+
+
+@pytest.mark.parametrize("fail_publication", [False, True])
+async def test_failed_model_switch_keeps_published_vectors(tmp_path, monkeypatch, fail_publication):
+    from repowise.cli.helpers import load_config, load_state
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        read_vector_manifest,
+    )
+
+    directory = await _prepare_model_switch(tmp_path, monkeypatch, (fail_publication,))
+    before = read_vector_manifest(directory)
+    assert before["embedder"] == "_SwitchEmbedder:model-a"
+    attempted = []
+    if fail_publication:
+        original = NumpyVectorStore._write_manifest
+
+        def fail_replacement(self, manifest):
+            if manifest["rows"]:
+                attempted.append(manifest["embedder"])
+                raise OSError("publication failed")
+            original(self, manifest)
+
+        monkeypatch.setattr(NumpyVectorStore, "_write_manifest", fail_replacement)
+
+    with pytest.raises(click.exceptions.Exit) as exc:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+    assert exc.value.reason == "embed_failed"
+    assert attempted == (["_SwitchEmbedder:model-b"] if fail_publication else [])
+    assert read_vector_manifest(directory) == before
+    reopened = NumpyVectorStore(directory, embedder=_SwitchEmbedder("model-a"))
+    ids = await reopened.list_page_ids()
+    assert ids == {"old", "file_page:0.py"}
+    assert all(row["vector"] == [1.0, 0.0] for row in (await reopened.snapshot_vectors(ids)).values())
+    await reopened.close()
+    config = load_config(tmp_path)
+    assert (config["embedder"], config["embedding_model"]) == ("openai", "model-a")
+    assert load_state(tmp_path)["index_scope"]["search"]["semantic"] == "available"
+
+
+@pytest.mark.parametrize("batches", [1, 2])
+async def test_empty_store_marks_semantic_unavailable(tmp_path, monkeypatch, batches):
+    from repowise.cli.helpers import load_config, load_state
+    from repowise.cli.providers import semantic_search_command
+
+    await _prepare_model_switch(tmp_path, monkeypatch, (False,) * batches, empty=True)
+    with pytest.raises(click.exceptions.Exit if batches == 1 else click.ClickException) as exc:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+    assert exc.value.reason == ("embed_failed" if batches == 1 else "embedder_failed")
+    scope = load_state(tmp_path)["index_scope"]
+    assert scope["search"]["semantic"] == "unavailable"
+    assert scope["search"]["next_command"] == semantic_search_command(tmp_path)
+    assert scope["provider"]["embedder"] == "openai"
+    config = load_config(tmp_path)
+    assert (config["embedder"], config["embedding_model"]) == ("openai", "model-a")
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "circuit"),
+    [((False, True, False), False), ((True, True, True), False), ((True, False, False), True)],
+)
+async def test_model_switch_keeps_only_committed_batches(tmp_path, monkeypatch, outcomes, circuit):
+    from repowise.cli.helpers import load_config, load_state
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        read_vector_manifest,
+    )
+
+    directory = await _prepare_model_switch(tmp_path, monkeypatch, outcomes)
+    if circuit:
+        with pytest.raises(click.ClickException, match="two consecutive batches"):
+            await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+    else:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+
+    assert read_vector_manifest(directory)["embedder"] == "_SwitchEmbedder:model-b"
+    reopened = NumpyVectorStore(directory, embedder=_SwitchEmbedder("model-b"))
+    ids = await reopened.list_page_ids()
+    assert ids == {f"file_page:{i}.py" for i, success in enumerate(outcomes) if success}
+    assert all(row["vector"] == [0.0, 1.0] for row in (await reopened.snapshot_vectors(ids)).values())
+    await reopened.close()
+    config = load_config(tmp_path)
+    assert (config["embedder"], config["embedding_model"]) == ("ollama", "model-b")
+    assert load_state(tmp_path)["index_scope"]["provider"]["embedder"] == "ollama"

@@ -21,6 +21,7 @@ import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
+from repowise.cli.commands._index_outcome import refresh_read_snapshots
 from repowise.cli.cost_gate import spend_phrase
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
@@ -77,6 +78,8 @@ from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.source_sync import LEDGER_KEY
+from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
 from ._exit import COST_UNCONFIRMED_BUILT, exit_on_gaps
@@ -379,6 +382,28 @@ class _RepoDocs:
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
+    """Protect a workspace member with the same writer lock as single-repo init."""
+    if ctx.dry_run:
+        return _run_workspace_member(repo, idx, total, ctx)
+
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
+
+    with init_in_progress(repo.path):
+        if try_acquire_update_lock(repo.path, None) is not None:
+            return _RepoOutcome(
+                error="Another repowise update is writing this index. Retry init when it finishes."
+            )
+        try:
+            run_async(recover_pending_decision_vectors(repo.path))
+            return _run_workspace_member(repo, idx, total, ctx)
+        except DecisionVectorRecoveryError as exc:
+            return _RepoOutcome(error=str(exc))
+        finally:
+            release_update_lock(repo.path)
+
+
+def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
     """Index (and optionally generate docs for) one repo in a workspace init.
 
     On pipeline failure the outcome carries ``error`` and nothing is persisted.
@@ -430,6 +455,10 @@ def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCt
     if entry is not None:
         stamp_workspace_entry(entry, repo.path, head)
 
+    # As single-repo init does, before the editor files that quote Fix first:
+    # the Fix first queue writes each plan's and finding's judgement here, and
+    # without it every surface that counts the queue reads "not judged".
+    refresh_read_snapshots(repo.path)
     write_editor_project_files(
         console,
         repo.path,
@@ -462,6 +491,11 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     from repowise.core.pipeline.modes import OrchestratorMode
 
     cost_tracker = run_cost_tracker(repo.path, repo_provider)
+    if not ctx.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(repo.path)
     with progress_steps(console) as steps:
         callback = PhaseTimingRecorder(steps)
 
@@ -655,7 +689,11 @@ def _repo_state(
     # Same ledger write the single-repo paths make (#6031).
     mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
-    keep_prior_documentation(state, load_state(repo_path), ctx.run_mode)
+    prior = load_state(repo_path)
+    keep_prior_documentation(state, prior, ctx.run_mode)
+    # Where each source's sync stopped, the one before the walk included.
+    if LEDGER_KEY in prior:
+        state[LEDGER_KEY] = prior[LEDGER_KEY]
     kg = getattr(result, "knowledge_graph_result", None)
     if kg is not None:
         state["knowledge_graph"] = build_kg_state(kg)
@@ -1004,6 +1042,10 @@ def _workspace_init(
         cross_repo=None if dry_run else cross_repo_finding(root),
     )
     console.print()
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    if not dry_run:
+        warn_truncated_embed_pages()
     gaps = _workspace_gaps(ctx, totals)
     from repowise.cli.agent_events import active
 

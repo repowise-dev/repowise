@@ -109,6 +109,8 @@ def store_path(workspace_root: Path) -> Path:
 
 def repo_stamp(repo_path: Path) -> str:
     """What must move for a repo's rows to be re-read."""
+    from repowise.core.components.catalog import DERIVATION
+
     from .registry import repo_db_path
 
     try:
@@ -116,7 +118,8 @@ def repo_stamp(repo_path: Path) -> str:
         state = f"{st.st_mtime_ns}:{st.st_size}"
     except OSError:
         state = "-"
-    return f"{state}|{int(repo_db_path(repo_path).is_file())}"
+    # The derivation version re-reads component rows derived the older way.
+    return f"{state}|{int(repo_db_path(repo_path).is_file())}|{DERIVATION}"
 
 
 @dataclass
@@ -184,9 +187,16 @@ class WorkspaceStore:
         self._conn.close()
 
     def stamps(self) -> dict[str, tuple[str, str]]:
-        """``alias -> (path, stamp)`` for every repo the store holds."""
-        rows = self._conn.execute("SELECT alias, path, stamp FROM repos")
-        return {alias: (path, stamp) for alias, path, stamp in rows}
+        """``alias -> (path, stamp)`` for every repo the store holds. A repo
+        whose stored stats another version computed reads as stamp ``""``, so
+        the refresh rewrites it although its index has not moved."""
+        from .repo_stats import stats_of_another_version
+
+        rows = self._conn.execute("SELECT alias, path, stamp, stats_stamp FROM repos")
+        return {
+            alias: (path, "" if stats_of_another_version(stats) else stamp)
+            for alias, path, stamp, stats in rows
+        }
 
     def replace_repo(self, alias: str, path: str, stamp: str, rows: RepoRows) -> None:
         """Swap one repo's rows for *rows* in one transaction."""
@@ -573,14 +583,15 @@ def read_repo_health(path: Path) -> dict[str, dict[str, Any]] | None:
 def read_member_stats(path: Path, wanted: dict[str, Path]) -> dict[str, dict[str, Any]]:
     """``alias -> stored member stats`` for the repos of *wanted* (``alias ->
     repo path``) whose stored figures are still current: same path, same
-    ``state.json`` stamp and same ``wiki.db`` stamp. A repo missing here is
+    ``state.json`` stamp, same ``wiki.db`` stamp and the same version of
+    the figures (:func:`.repo_stats.stats_stamp`). A repo missing here is
     read from its own ``wiki.db`` by the caller, so a write the store has not
     seen (``repowise health`` persisting scores, say) is never served stale.
     Empty when the store is absent, unreadable or of another schema version;
     read only, so a reader never rebuilds it.
     """
     from .registry import repo_db_path
-    from .repo_stats import db_stamp
+    from .repo_stats import stats_stamp
 
     if not Path(path).is_file():
         return {}
@@ -597,10 +608,10 @@ def read_member_stats(path: Path, wanted: dict[str, Path]) -> dict[str, dict[str
     except sqlite3.Error:
         return {}
     out: dict[str, dict[str, Any]] = {}
-    for alias, key, stamp, stats, stats_stamp in rows:
+    for alias, key, stamp, stats, stored_stamp in rows:
         repo = wanted.get(alias)
         if repo is None or key != str(repo) or stamp != repo_stamp(repo):
             continue
-        if stats_stamp == db_stamp(repo_db_path(repo)):
+        if stored_stamp == stats_stamp(repo_db_path(repo)):
             out[alias] = json.loads(stats)
     return out

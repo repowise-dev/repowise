@@ -7,8 +7,10 @@ parameter lists and asks the narrower question: could a call site written
 against the old signature stop working?
 
 The reading depends on the language. Where callers can name arguments (Python,
-C#, Kotlin), a rename breaks them; where they cannot (JavaScript, Go, Java,
-Apex), it does not. Where types are checked at the call (TypeScript, Rust, Go, Java,
+C#, Kotlin, Swift), a rename breaks them; where they cannot (JavaScript, Go,
+Java, Apex, and Ruby or Dart outside their keyword and named groups), it does
+not. A Go result's name is local to the body, so naming or unnaming one is no
+change at all. Where types are checked at the call (TypeScript, Rust, Go, Java,
 Apex), a retyped parameter or return breaks callers; where they are not (Python,
 JavaScript), it is only an annotation.
 
@@ -33,8 +35,11 @@ EFFECT_UNKNOWN = "unknown"  # unparseable, or a change this module cannot judge
 # Callers can pass arguments by name, so a parameter's name is contract.
 # Unlisted languages (and ``None``) are treated as named: fail closed.
 _POSITIONAL_ONLY_LANGUAGES = frozenset(
-    {"javascript", "typescript", "go", "java", "c", "cpp", "rust", "apex"}
+    {"javascript", "typescript", "go", "java", "c", "cpp", "rust", "apex", "ruby", "dart"}
 )
+# Ruby's ``key:`` and Dart's ``{...}`` / ``[...]`` groups stay name-bound: a
+# Ruby keyword is ``keyword_only`` and never pairs by slot, and a Dart group is
+# compared whole as one parameter.
 # Annotations are not checked at the call, so a retype is not a break.
 # Unlisted languages (and ``None``) are treated as typed: fail closed.
 _LENIENT_TYPE_LANGUAGES = frozenset({"python", "javascript", "ruby", "php"})
@@ -168,21 +173,68 @@ def _strip_comments(text: str, lang: str | None) -> str:
     return "".join(out)
 
 
+#: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
+_GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
+
+
 def _normalize(signature: str, lang: str | None) -> str:
-    return re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
+    text = re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
+    return _GO_EMPTY_INTERFACE.sub("any", text) if lang == "go" else text
 
 
-def _top_level(text: str, lang: str | None) -> list[bool] | None:
+def _top_level_mask(text: str, lang: str | None) -> list[bool] | None:
     """Per character, whether it sits outside every bracket and string.
 
-    ``None`` when brackets or quotes do not balance. ``<`` opens a generic only
-    right after a name (``Map<``), never in Python, and never as ``<<``/``<=``,
-    so shifts and comparisons in a default value stay operators.
+    ``None`` when brackets or quotes do not balance. ``<-`` is Go's channel
+    arrow. Elsewhere it is first read as a generic with a negative argument
+    (``Ranged<-10, 10>``). A ``<-`` generic that does not close (``a<-1`` in a
+    default) is read again as a comparison, one at a time, so the generics
+    around it keep their reading. CEILING: a ``a<-1`` default followed later
+    by a ``>`` (``x = a<-1, y = b > 0``) balances as a generic and hides the
+    comma, the same way ``x = a<b, y = c>d`` always has. Telling them apart
+    needs types.
+    """
+    operators: set[int] = set()
+    while True:
+        top, unclosed = _top_level(text, lang, operators)
+        if top is not None or unclosed is None:
+            return top
+        operators.add(unclosed)
+
+
+def _opens_generic(text: str, i: int, lang: str | None, operators: set[int]) -> bool:
+    """Whether the ``<`` at ``i`` opens a generic, not a shift or comparison."""
+    prev = text[i - 1] if i else ""
+    after = text[i + 1 : i + 2]
+    return (
+        lang != "python"
+        and (prev.isalnum() or prev in "_.$")
+        and after not in ("<", "=")
+        and not (after == "-" and (lang == "go" or i in operators))
+    )
+
+
+def _top_level(
+    text: str, lang: str | None, operators: set[int]
+) -> tuple[list[bool] | None, int | None]:
+    """One reading of ``_top_level_mask``. ``<`` opens a generic only right after a
+    name (``Map<``), never in Python, and never as ``<<``/``<=``, so shifts and
+    comparisons in a default value stay operators. ``operators`` holds the ``<-``
+    positions already read as comparisons.
+
+    On a failed reading, also returns the position of the ``<-`` generic that
+    did not close, when that is what failed, so the caller can retry it alone.
     """
     top = [False] * len(text)
-    stack: list[str] = []
+    stack: list[tuple[str, int]] = []
     quotes = _quotes(lang)
     quote: str | None = None
+
+    def unclosed_arrow() -> int | None:
+        if stack and stack[-1][0] == "<" and text[stack[-1][1] + 1 : stack[-1][1] + 2] == "-":
+            return stack[-1][1]
+        return None
+
     i = 0
     while i < len(text):
         ch = text[i]
@@ -196,28 +248,27 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
         elif ch in quotes:
             quote = ch
         elif ch in "([{":
-            stack.append(ch)
-        elif (
-            ch == "<"
-            and lang != "python"
-            and (prev.isalnum() or prev in "_.$")
-            and text[i + 1 : i + 2] not in ("<", "=")
-        ):
-            stack.append("<")
-        elif ch == ">" and stack and stack[-1] == "<" and prev not in ("=", "-"):
+            stack.append((ch, i))
+        elif ch == "<" and _opens_generic(text, i, lang, operators):
+            stack.append(("<", i))
+        elif ch == ">" and stack and stack[-1][0] == "<" and prev not in ("=", "-"):
             stack.pop()
         elif ch in _PAIRS:
-            if not stack or stack[-1] != _PAIRS[ch]:
-                return None
+            if not stack or stack[-1][0] != _PAIRS[ch]:
+                return None, unclosed_arrow()
             stack.pop()
         else:
             top[i] = not stack
         i += 1
-    return None if stack or quote is not None else top
+    if quote is not None:
+        return None, None
+    if stack:
+        return None, unclosed_arrow()
+    return top, None
 
 
 def _split(text: str, lang: str | None, seps: str = ",") -> list[str] | None:
-    top = _top_level(text, lang)
+    top = _top_level_mask(text, lang)
     if top is None:
         return None
     parts: list[str] = []
@@ -240,7 +291,7 @@ def _split(text: str, lang: str | None, seps: str = ",") -> list[str] | None:
 
 
 def _find_top(text: str, lang: str | None, needle: str) -> int | None:
-    top = _top_level(text, lang)
+    top = _top_level_mask(text, lang)
     if top is None:
         return None
     for i, ch in enumerate(text):
@@ -326,7 +377,44 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
         receiver = params[0].name
         params = params[1:]
     returns = re.sub(r"^(->|:)\s*", "", sig[close + 1 :].strip()).strip()
+    if lang == "go":
+        returns = _go_result_types(returns, lang)
     return _Signature(params=params, returns=returns, receiver=receiver)
+
+
+# Go keywords that open a type, so ``chan int`` in a result list is a type, not ``name Type``.
+_GO_TYPE_KEYWORDS = frozenset({"chan", "func", "map", "struct", "interface"})
+# ``Foo [int]`` is a generic instance, not ``Foo`` of a type ``[int]``: an
+# array or slice type goes on past its brackets.
+_GO_BARE_BRACKETS = re.compile(r"^\[[^\]]*\]$")
+
+
+def _go_result_types(returns: str, lang: str | None) -> str:
+    """A Go result list with its names dropped: ``(retErr error)`` reads ``error``.
+
+    Result names are local to the function body; the function's type, and so
+    every caller, sees only the result types. A list this cannot read is
+    returned as written, so the comparison stays textual.
+    """
+    if not (returns.startswith("(") and _close_paren(returns, 0, lang) == len(returns) - 1):
+        return returns
+    raw = _split(returns[1:-1], lang)
+    if not raw:
+        return returns
+    results = [_parse_go(text, n, lang) for n, text in enumerate(raw)]
+    _group_go(results)
+    # Go names every result or none. ``(chan int, error)`` parses as a name
+    # ``chan`` with no type left for ``error``; read that as the unnamed form.
+    named = all(
+        r.kind == "param"
+        and r.type
+        and r.name.isidentifier()
+        and r.name not in _GO_TYPE_KEYWORDS
+        and not _GO_BARE_BRACKETS.match(r.type)
+        for r in results
+    )
+    types = [r.type for r in results] if named else raw
+    return types[0] if len(types) == 1 else f"({', '.join(types)})"
 
 
 def _parsed(signature: str, language: str | None, kind: str | None) -> _Signature | None:

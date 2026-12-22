@@ -24,9 +24,11 @@ from repowise.server.mcp_server import mcp, tool_definitions
 async def test_public_definitions_match_the_live_server_byte_for_byte(
     tmp_path: Any, monkeypatch: Any, profile: str, workspace: bool
 ) -> None:
-    from repowise.server.mcp_server import _state, _tool_selection, create_mcp_server
+    from repowise.server.mcp_server import _server, _state, _tool_selection, create_mcp_server
 
     monkeypatch.setattr(_tool_selection, "_is_workspace", lambda _path: workspace)
+    # Indexed, so the text names the tools rather than the no-index state.
+    monkeypatch.setattr(_server, "_has_index", lambda *_a, **_k: True)
     monkeypatch.setattr(_state, "_repo_path", _state._repo_path)
     monkeypatch.setattr(_state, "_force_single_repo", _state._force_single_repo)
     monkeypatch.setattr(mcp._mcp_server, "instructions", mcp.instructions)
@@ -40,7 +42,7 @@ async def test_public_definitions_match_the_live_server_byte_for_byte(
         ]
         served = [tool["name"] for tool in listed]
         assert json.dumps(tool_definitions(served, workspace=workspace)) == json.dumps(listed)
-        assert server.instructions == server_instructions(served, workspace=workspace)
+        assert server.instructions == server_instructions(served, workspace=workspace, indexed=True)
     finally:
         if _tool_selection._full_surface is not None:
             mcp._tool_manager._tools = dict(_tool_selection._full_surface)

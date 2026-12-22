@@ -21,12 +21,17 @@ module stays language-agnostic.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
+import posixpath
 import re
-from collections.abc import Callable
+import tomllib
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..entry_candidacy import is_header
+from .extractors.synthetic_symbols.cpp_macros import _code_only
 from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -50,17 +55,18 @@ _CPP_MACRO_SCAN_EXTS: tuple[str, ...] = (
 )
 
 
-def _stamp_entry(graph: Any, parsed_files: dict, path: str) -> None:
+def _stamp_entry(graph: Any, parsed_files: dict, path: str, *, starts: bool = True) -> None:
     """Stamp an entry on both the graph node and ``FileInfo``.
 
     The node flag feeds dead code, ``FileInfo`` the entry-point list and tour.
     A test file only becomes a reachability root: a runner loads it, but no
-    reader enters the system there.
+    reader enters the system there. Nor does one whose start is empty
+    (*starts* False): a Go library built with ``func main() {}``.
     """
     node = graph.nodes.get(path) if graph is not None else None
     info = getattr(parsed_files.get(path), "file_info", None)
     is_test = bool((node or {}).get("is_test") or getattr(info, "is_test", False))
-    flag = "is_reachability_root" if is_test else "is_entry_point"
+    flag = "is_entry_point" if starts and not is_test else "is_reachability_root"
     if node is not None:
         node[flag] = True
     if info is not None:
@@ -121,7 +127,10 @@ def _warmup_jvm(ctx: ResolverContext) -> None:
     # H2 aliases, MyBatis type handlers, P6Spy).
     entry_fqns.update(resource_class_names(ctx))
 
-    root_paths = {path for fqn in entry_fqns for path in index.files_for_fqn(fqn)}
+    # A nested class (``Outer$Factory``) lives in its outer class's file.
+    root_paths = {
+        path for fqn in entry_fqns for path in index.files_for_fqn(fqn.partition("$")[0])
+    }
     # A bare name is a default-package class, which the index does not key.
     if bare := {n for n in entry_fqns if "." not in n}:
         root_paths.update(_default_package_definers(graph, index, bare))
@@ -323,7 +332,15 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::retain]]",
     "[[gnu::used]]",
     "JNI_OnLoad",
+    # Unreal Engine modules register themselves via static init; the primary
+    # game module macro marks where the game itself starts.
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+
+_CPP_ENTRY_MARKER_RE = re.compile("|".join(map(re.escape, _CPP_ENTRY_MARKERS)))
+_UE_PRIMARY_MODULE_RE = re.compile(r"\bIMPLEMENT_PRIMARY_GAME_MODULE\s*\(")
 
 
 def _mark_cpp_exported_symbols(
@@ -392,6 +409,13 @@ def _read_warmup_source(
     return source_text(path, abs_path, source_map, errors="replace")
 
 
+def _is_unreal_primary_game_module(path: str, src: str) -> bool:
+    """True when non-header *path* contains an active IMPLEMENT_PRIMARY_GAME_MODULE call."""
+    if "IMPLEMENT_PRIMARY_GAME_MODULE" not in src or is_header(path):
+        return False
+    return _UE_PRIMARY_MODULE_RE.search(_code_only(src)) is not None
+
+
 def _mark_cpp_entry_point_files(
     parsed_files: dict,
     graph: Any,
@@ -399,17 +423,16 @@ def _mark_cpp_entry_point_files(
 ) -> None:
     """Stamp TU file nodes carrying a registration marker as reachability roots."""
     for path, parsed in parsed_files.items():
-        lang = parsed.file_info.language
-        if lang not in ("cpp", "c"):
+        if parsed.file_info.language not in ("cpp", "c"):
             continue
         src = _read_warmup_source(path, parsed, source_map)
-        if src is None:
-            continue
-        if not any(tok in src for tok in _CPP_ENTRY_MARKERS):
+        if src is None or _CPP_ENTRY_MARKER_RE.search(src) is None:
             continue
         node = graph.nodes.get(path)
         if node is not None:
             node["is_reachability_root"] = True
+        if _is_unreal_primary_game_module(path, src):
+            _stamp_entry(graph, parsed_files, path)
 
 
 _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift
@@ -578,14 +601,15 @@ def _warmup_go(ctx: ResolverContext) -> None:
     TypeScript warmup does for a ``package.json``'s published files, for the
     per-symbol public API flag (``analysis.public_api``).
     """
-    from .resolvers.go_workspace import exported_go_files, get_or_build_go_index
+    from ..entry_candidacy import go_main_is_empty
+    from .resolvers.go_workspace import _read_text, exported_go_files, get_or_build_go_index
 
     index = get_or_build_go_index(ctx)
     graph = getattr(ctx, "graph", None)
     parsed = getattr(ctx, "parsed_files", None) or {}
     for pkg in index.packages.values():
         for path in pkg.main_files:
-            _stamp_entry(graph, parsed, path)
+            _stamp_entry(graph, parsed, path, starts=not go_main_is_empty(_read_text(ctx, path)))
     if graph is None:
         return
     for path in exported_go_files(index):
@@ -863,7 +887,10 @@ def _stamp_header_only_target(graph: Any, tid: str, target: Any) -> None:
 
 
 def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> None:
-    """Stamp file nodes compiled by CMake, .vcxproj, or included by .rc as build_listed.
+    """Stamp file nodes a build compiles as build_listed.
+
+    Read: CMake targets, MSBuild ``.vcxproj``, ``.rc`` includes, then SCons,
+    setuptools extensions and Unreal modules (:func:`_stamp_cpp_script_listed`).
 
     Headers of a target with no sources (a header-only library) get the
     target's id under ``cpp_header_only_targets`` instead: no TU compiles
@@ -930,3 +957,132 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
                     graph.nodes[rel]["build_listed"] = True
             except ValueError:
                 pass
+
+    _stamp_cpp_script_listed(ctx, graph, root)
+
+
+def _stamp_cpp_script_listed(ctx: ResolverContext, graph: Any, root: Any) -> None:
+    """Stamp the C/C++ sources SCons, setuptools and Unreal modules compile as build_listed."""
+    sources = [
+        str(node)
+        for node, data in graph.nodes(data=True)
+        if data.get("node_type", "file") == "file" and str(node).endswith(_CPP_SOURCE_EXTS)
+    ]
+    if not sources:
+        return
+    _stamp_script_quoted_sources(graph, sources, _scan_rel(ctx, root, _SCRIPT_NAMES))
+    # setuptools extensions declared in ``pyproject.toml``
+    # (``[[tool.setuptools.ext-modules]] sources = [...]``).
+    for pyproject, project_dir in _scan_rel(ctx, root, "pyproject.toml"):
+        _stamp_listed_sources(graph, sources, project_dir, _pyproject_ext_sources(pyproject))
+    # Unreal Engine modules: UnrealBuildTool compiles every source file under
+    # the directory that holds a module's ``<Name>.Build.cs``.
+    module_roots = tuple(
+        f"{module_dir}/" if module_dir != "." else ""
+        for _rules, module_dir in _scan_rel(ctx, root, "*.Build.cs")
+    )
+    for src in sources:
+        if module_roots and src.startswith(module_roots):
+            graph.nodes[src]["build_listed"] = True
+
+
+_SCRIPT_NAMES = ("SConscript", "SConstruct", "setup.py")
+
+
+def _scan_rel(ctx: ResolverContext, root: Any, patterns: str | tuple[str, ...]) -> list[tuple[Any, str]]:
+    """``(file, repo-relative directory)`` for each file *patterns* match."""
+    from repowise.core.fs_walk import glob_via
+
+    found = []
+    for path in glob_via(ctx.walk_snapshot, root, patterns, prune_nested_git=ctx.prune_nested_git):
+        try:
+            found.append((path, path.parent.resolve().relative_to(root).as_posix()))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def _stamp_script_quoted_sources(
+    graph: Any, sources: list[str], scripts: list[tuple[Any, str]]
+) -> None:
+    """SCons scripts and ``setup.py``: a quoted source path, or a glob of them.
+
+    Relative to the script's directory. Any quoted literal counts, so an unused
+    list in the script over-claims: the forgiving direction for a rescue.
+    SCons's ``#`` is the directory of the SConstruct that runs the build.
+    """
+    scons_tops = sorted((d for s, d in scripts if s.name == "SConstruct"), key=len, reverse=True)
+    for script, script_dir in scripts:
+        try:
+            content = script.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        top = next(
+            (t for t in scons_tops if t == "." or script_dir == t or script_dir.startswith(f"{t}/")),
+            ".",
+        )
+        literals = [m.group(1) for m in _QUOTED_SOURCE_RE.finditer(content)]
+        _stamp_listed_sources(graph, sources, script_dir, literals, top)
+
+
+#: The compilation-unit suffixes the build-file scans above claim.
+_CPP_SOURCE_EXTS: tuple[str, ...] = (".c", ".cc", ".cpp", ".cxx", ".c++", ".C")
+_QUOTED_SOURCE_RE = re.compile(
+    r"""["']([^"'\n]+\.(?:c|cc|cpp|cxx|c\+\+|C))["']"""
+)
+
+
+def _stamp_listed_sources(
+    graph: Any, sources: list[str], base_dir: str, literals: Iterable[str], top: str = "."
+) -> None:
+    """Stamp the sources *literals* name, relative to *base_dir*, as build_listed.
+
+    A literal with ``*`` or ``?`` is a glob over one directory, as SCons's
+    ``Glob`` is; SCons's ``#`` prefix anchors a path at *top*, the directory of
+    the SConstruct.
+    """
+    for literal in literals:
+        rel = _listed_path(literal, base_dir, top)
+        if rel is None:
+            continue
+        if "*" in rel or "?" in rel:
+            # ``fnmatch``'s ``*`` crosses ``/``; a glob here stays in its directory.
+            pattern = re.compile(fnmatch.translate(rel).replace(".*", "[^/]*"))
+            matched: Iterable[str] = (src for src in sources if pattern.match(src))
+        else:
+            matched = (rel,) if rel in graph.nodes else ()
+        for src in matched:
+            graph.nodes[src]["build_listed"] = True
+
+
+def _listed_path(literal: str, base_dir: str, top: str) -> str | None:
+    """*literal* as a repo-relative path, or ``None`` when it leaves the repo."""
+    lit = literal.strip().replace("\\", "/")
+    if lit.startswith("#"):
+        joined = posixpath.join("" if top == "." else top, lit[1:].lstrip("/"))
+    else:
+        joined = posixpath.join("" if base_dir == "." else base_dir, lit)
+    rel = posixpath.normpath(joined)
+    if rel.startswith("../") or posixpath.isabs(rel):
+        return None
+    return rel
+
+
+def _pyproject_ext_sources(pyproject: Any) -> list[str]:
+    """The ``sources`` of every setuptools extension a pyproject declares."""
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    tool = data.get("tool")
+    setuptools = tool.get("setuptools") if isinstance(tool, dict) else None
+    modules = setuptools.get("ext-modules") if isinstance(setuptools, dict) else None
+    if not isinstance(modules, list):
+        return []
+    return [
+        src
+        for module in modules
+        if isinstance(module, dict) and isinstance(module.get("sources"), list)
+        for src in module["sources"]
+        if isinstance(src, str)
+    ]

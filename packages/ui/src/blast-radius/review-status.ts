@@ -49,6 +49,8 @@ export interface ReviewFacts {
   band: "localized" | "moderate" | "broad";
   /** The test selection could not narrow the suite: the whole of it is to run. */
   runAll?: boolean;
+  /** The tests are still being selected, so no count is claimed yet. */
+  testsPending?: boolean;
 }
 
 function lookReason(f: ReviewFacts): string | null {
@@ -62,7 +64,7 @@ function lookReason(f: ReviewFacts): string | null {
     return `${head}, and ${count(near, "file")} one import away ${near === 1 ? "does" : "do"} too.`;
   }
   if (f.band === "broad" || f.reach.filesTotal > WIDE_REACH)
-    return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file depends" : "files depend"} on it.`;
+    return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file imports" : "files import"} the changed files.`;
   if (f.missingPartners > 0)
     return `${count(f.missingPartners, "file")} that usually ${f.missingPartners === 1 ? "changes" : "change"} with these ${f.missingPartners === 1 ? "is" : "are"} not in it.`;
   return null;
@@ -79,7 +81,9 @@ export function reviewStatus(f: ReviewFacts): ReviewStatus {
   const look = lookReason(f);
   if (look) return { tone: "look", word: "Look first", reason: look };
   const small = f.total <= SMALL_FILES && f.reach.filesTotal <= SMALL_REACH;
-  const tests = f.runAll
+  const tests = f.testsPending
+    ? "its tests still being selected"
+    : f.runAll
     ? "the whole test suite to run"
     : f.testsTotal > 0
       ? `${count(f.testsTotal, "test")} to run`

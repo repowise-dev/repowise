@@ -8,6 +8,7 @@ and never quote the request, so the token cannot leak into one.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -26,6 +27,10 @@ class ForgeHttp:
 
     *transport* stands in for the network in tests. Redirects are not
     followed, so the token never goes to a host it was not meant for.
+    *deadline* (a :func:`time.monotonic` value, the request's
+    ``IssueRequest.deadline``) stops the fetch: no request is sent after it,
+    each request's timeout is cut to the time left, and an answer that
+    arrives after it is dropped.
     """
 
     def __init__(
@@ -35,8 +40,10 @@ class ForgeHttp:
         *,
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
+        deadline: float | None = None,
     ) -> None:
         self.label = label
+        self._timeout, self._deadline = timeout, deadline
         #: The last answer's headers, for a rate limit the body reports (GraphQL).
         self.last_headers: Mapping[str, str] = {}
         self._http = httpx.Client(headers=dict(headers), timeout=timeout, transport=transport)
@@ -53,12 +60,16 @@ class ForgeHttp:
         json: Any = None,
     ) -> Any:
         """The decoded JSON answer, or None for a 404."""
+        timeout = min(self._timeout, self._time_left())
         try:
-            response = self._http.request(method, url, params=params, json=json)
+            response = self._http.request(method, url, params=params, json=json, timeout=timeout)
         except httpx.HTTPError as exc:
             raise SourceUnavailable(
                 f"{self.label} did not answer ({type(exc).__name__}); sync again later."
             ) from None
+        # httpx times each read, not the whole answer, so a slow one can end
+        # past the deadline: the fetch then stops there, never completes late.
+        self._time_left()
         self.last_headers = response.headers
         if response.status_code == 404:
             return None
@@ -71,6 +82,17 @@ class ForgeHttp:
                 f"{self.label}'s answer was not JSON: check that the API URL is the API "
                 "endpoint, not the web address."
             ) from None
+
+    def _time_left(self) -> float:
+        """Seconds to the deadline (``inf`` without one); unavailable once it passed."""
+        if self._deadline is None:
+            return float("inf")
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise SourceUnavailable(
+                f"{self.label} was not read in the time this sync had; sync again later."
+            )
+        return left
 
     def _failure(self, response: httpx.Response) -> Exception:
         status = response.status_code

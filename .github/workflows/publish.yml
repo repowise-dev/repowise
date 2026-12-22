@@ -73,6 +73,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      # repowise depends on repowise-grammars on most platforms, so a release
+      # before that version is fully on PyPI would not install there: the six
+      # platform wheels and the any wheel.
+      - name: repowise-grammars is on PyPI
+        run: |
+          pin=$(grep -o 'repowise-grammars==[^;" ]*' pyproject.toml | head -1)
+          version=${pin#repowise-grammars==}
+          files=$(curl -fsS "https://pypi.org/pypi/repowise-grammars/$version/json" | jq -r '.urls[].filename' || true)
+          for tag in manylinux_.*_x86_64 manylinux_.*_aarch64 macosx_.*_x86_64 macosx_.*_arm64 win_amd64 win_arm64 any; do
+            if ! grep -Eq "^repowise_grammars-$version-py3-none-$tag\.whl$" <<<"$files"; then
+              echo "::error::repowise depends on $pin, and PyPI has no $tag wheel for it. Create the PyPI project and its trusted publisher (see .github/workflows/publish-grammars.yml), push the tag grammars-v$version, and re-run this release."
+              exit 1
+            fi
+          done
+
       - name: Install build tools
         run: pip install build
 
@@ -121,6 +136,10 @@ jobs:
     name: Create GitHub Release
     needs: [build-web, build-python]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Download web artifact
@@ -135,12 +154,26 @@ jobs:
           name: dist
           path: ./dist/
 
+      - name: Generate SHA256SUMS
+        run: |
+          # Use the filenames users get from the release, without staging directories.
+          (cd artifacts && sha256sum repowise-web.tar.gz) > SHA256SUMS
+          (cd dist && sha256sum *.whl *.tar.gz) >> SHA256SUMS
+
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-checksums: SHA256SUMS
+          create-storage-record: false
+
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/repowise-web.tar.gz
-            dist/*
+            dist/*.whl
+            dist/*.tar.gz
+            SHA256SUMS
           generate_release_notes: true
 
   # ---------------------------------------------------------------------------

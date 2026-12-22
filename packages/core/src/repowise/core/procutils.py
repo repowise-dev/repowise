@@ -1,4 +1,4 @@
-"""Cross-platform process liveness and identity helpers (stdlib only).
+"""Cross-platform process liveness and identity helpers, and a file lock (stdlib only).
 
 Used by two consumers:
 
@@ -25,11 +25,13 @@ Design constraints, in order:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -405,3 +407,43 @@ def available_memory_bytes() -> int | None:
         return int(pages) * int(page_size)
     except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def try_lock_file(fh: Any) -> bool:
+    """Take an exclusive lock on the open file *fh* without waiting.
+
+    The operating system's lock (``msvcrt.locking`` / ``flock``), so the kernel
+    drops it when its owner exits: a crashed holder never leaves a lock behind.
+    Two handles on one file conflict also inside one process.
+    """
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def unlock_file(fh: Any) -> None:
+    """Release a lock :func:`try_lock_file` took on *fh*."""
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with contextlib.suppress(OSError):
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

@@ -24,8 +24,9 @@ If a ``build/.cmake/api/v1/reply/`` directory exists, callers should prefer
 from __future__ import annotations
 
 import json
+import posixpath
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -40,6 +41,9 @@ log = structlog.get_logger(__name__)
 
 filenames: tuple[str, ...] = ("CMakeLists.txt",)
 ecosystem: str = "cmake"
+BUILD_DIRS = frozenset(
+    {"build", "_build", "out", "_deps", "cmake-build-debug", "cmake-build-release"}
+)
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +102,8 @@ _LINE_COMMENT_RE = re.compile(r"#[^\n]*")
 
 # Command extractor: NAME ( ARGS )  — CMake commands are case-insensitive.
 _COMMAND_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE)
+_COMMAND_START = re.compile(r"\s*" + _COMMAND_RE.pattern)
+_COMMAND_END = re.compile(r"[ \t]*(?:\n|$)")
 
 # Argument splitter — splits on whitespace but keeps double-quoted strings
 # (with backslash escapes) intact.
@@ -170,19 +176,20 @@ class _Command:
     in_conditional: bool
 
 
-def _scan_commands(text: str) -> list[_Command]:
+def _scan_commands(text: str, *, strict: bool = False) -> list[_Command]:
     """Scan stripped CMake text and yield commands with ``if``-depth tracking.
 
     ``if(...)/endif()`` nesting is approximate — we don't evaluate the
     condition; we just flag any command that appears inside any ``if`` block
     so the caller can mark its source list as conditional.
+    Strict mode requires complete commands and stops at malformed input.
     """
     cmds: list[_Command] = []
     if_depth = 0
     pos = 0
     n = len(text)
     while pos < n:
-        m = _COMMAND_RE.search(text, pos)
+        m = _COMMAND_START.match(text, pos) if strict else _COMMAND_RE.search(text, pos)
         if not m:
             break
         cmd_name = m.group(1).lower()
@@ -210,6 +217,8 @@ def _scan_commands(text: str) -> list[_Command]:
             i += 1
         args_text = text[args_start:i]
         pos = i + 1
+        if strict and (depth or not _COMMAND_END.match(text, pos)):
+            break
 
         args = _split_args(args_text)
         cmds.append(_Command(name=cmd_name, args=args, in_conditional=if_depth > 0))
@@ -220,6 +229,84 @@ def _scan_commands(text: str) -> list[_Command]:
             if_depth = max(0, if_depth - 1)
 
     return cmds
+
+
+# A bracket argument can contain arbitrary command-looking text, as can a
+# bracket comment. Mask the former as an opaque argument, never as whitespace
+# that could promote a binary directory to the source position.
+_SOURCE_TOKENS = re.compile(
+    r'"(?:\\.|[^"\\])*(?:"|\Z)|\\.|#?\[(=*)\[.*?(?:\]\1\]|\Z)|#[^\n]*', re.DOTALL
+)
+_BLOCKS = {"if", "function", "macro", "foreach", "while"}
+_CURRENT_DIR = "${CMAKE_CURRENT_SOURCE_DIR}/"
+# No absolute paths, drive names, escapes, lists, variables or generator expressions.
+_RELATIVE_LITERAL = re.compile(r'(?!/)[^$;\\()":\x00\n]+')
+
+
+def _source_token(match: re.Match[str]) -> str:
+    token = match[0]
+    if token.startswith("#"):
+        return " "
+    if token.startswith(("[", "\\")):
+        return "$"
+    # A quoted argument joined to a suffix is not a standalone literal.
+    following = match.string[match.end() : match.end() + 1]
+    if following and following not in " \t\n)#":
+        return "$"
+    return token
+
+
+def _local_source(cmd: _Command) -> str | None:
+    match cmd.name, cmd.args:
+        case "add_subdirectory", [source, *rest]:
+            if any(arg not in {"EXCLUDE_FROM_ALL", "SYSTEM"} for arg in rest[1:]):
+                return None
+        case "fetchcontent_declare", [name, "SOURCE_DIR", source] if re.fullmatch(r"[\w.-]+", name):
+            # A bare relative SOURCE_DIR is based on the unknown binary directory.
+            # Accept only the local form, never a download destination.
+            if not source.startswith(_CURRENT_DIR):
+                return None
+        case _:
+            return None
+    if source.startswith(_CURRENT_DIR):
+        source = "./" + source[len(_CURRENT_DIR):]
+    return source if _RELATIVE_LITERAL.fullmatch(source) else None
+
+
+def _first_declarations(text: str) -> Iterator[_Command]:
+    """A prior FetchContent declaration can win even when it is conditional."""
+    declared: set[str] = set()
+    for cmd in _scan_commands(_SOURCE_TOKENS.sub(_source_token, text), strict=True):
+        if cmd.name == "fetchcontent_declare" and cmd.args:
+            name = cmd.args[0].lower()
+            if name in declared:
+                continue
+            declared.add(name)
+        yield cmd
+
+
+def _top_level_commands(text: str) -> Iterator[_Command]:
+    blocks: list[str] = []
+    for cmd in _first_declarations(text):
+        if cmd.name in _BLOCKS:
+            blocks.append("end" + cmd.name)
+        elif blocks and cmd.name == blocks[-1]:
+            blocks.pop()
+        elif not blocks:
+            if cmd.name == "return":
+                break
+            yield cmd
+
+
+def local_source_dirs(path: Path) -> Iterator[str]:
+    """Unconditional source paths relative to this list file, preserving leading '..'."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return
+    for cmd in _top_level_commands(text):
+        if source := _local_source(cmd):
+            yield source
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +428,19 @@ def parse_cmake_lists(
                 rhs_tokens.append(_expand_vars(tok, cm.variables))
             if rhs_tokens:
                 cm.variables[var] = " ".join(rhs_tokens) if len(rhs_tokens) > 1 else rhs_tokens[0]
+
+        elif name == "get_filename_component" and len(cmd.args) >= 3:
+            # ``get_filename_component(DIR "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+            # ABSOLUTE)`` names a source root. Kept relative to this file's dir,
+            # like the seeded directory variables, which every path resolves against.
+            var, raw, mode = cmd.args[0], _expand_vars(cmd.args[1], cm.variables), cmd.args[2]
+            if mode in ("ABSOLUTE", "REALPATH"):
+                if "BASE_DIR" in cmd.args[3:-1] and not _ABS_PATH_RE.match(raw):
+                    base = cmd.args[cmd.args.index("BASE_DIR", 3) + 1]
+                    raw = posixpath.join(_expand_vars(base, cm.variables), raw)
+                cm.variables[var] = raw
+            elif mode in ("DIRECTORY", "PATH"):
+                cm.variables[var] = posixpath.normpath(posixpath.join(raw, ".."))
 
         elif name == "option" and cmd.args:
             cm.options.append(cmd.args[0])
@@ -667,7 +767,6 @@ def discover_cmake_reactor(
     # Catch any orphan CMakeLists not referenced via add_subdirectory.
     # Cap the rglob to a reasonable depth to avoid pathological monorepos.
     # CMake build trees on top of the never-source set the walk prunes.
-    skip_dirs = {"build", "_build", "out", "_deps", "cmake-build-debug", "cmake-build-release"}
     if len(out) < max_files:
         from repowise.core.fs_walk import glob_via
 
@@ -679,7 +778,7 @@ def discover_cmake_reactor(
             if rel in seen:
                 continue
             parts = PurePosixPath(rel).parts
-            if any(p in skip_dirs for p in parts):
+            if any(p in BUILD_DIRS for p in parts):
                 continue
             if len(out) >= max_files:
                 break
@@ -814,11 +913,13 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
 
 
 __all__ = [
+    "BUILD_DIRS",
     "CMakeFile",
     "CMakeTarget",
     "discover_cmake_reactor",
     "ecosystem",
     "filenames",
+    "local_source_dirs",
     "parse",
     "parse_cmake_file_api_reply",
     "parse_cmake_lists",

@@ -69,7 +69,7 @@ defect-validated score from deterministic markers).
 
 Claude uses these when relevant — no slash command needed:
 
-- **Codebase exploration** — sends exact names to Grep, Glob and Read, and questions about how code works, its callers, impact and history to `get_answer` / `get_context` / `get_risk` / `get_why` / `search_codebase` / `get_symbol`.
+- **Codebase exploration** — sends exact names to Grep, Glob and Read, and questions about how code works, its callers, impact and history to `get_answer` / `get_context` / `get_risk` / `get_why` / `search_codebase`.
 - **Pre-modification check** — calls `get_risk` (and `get_health` for refactors) before editing to assess blast radius.
 - **Change review** — for a PR / branch / working-tree diff, combines `get_change_risk` (whole-change score) with `get_risk`'s per-file `directive` block (will-break / missing co-changes / missing tests).
 - **Code health** — answers quality / complexity / "what to refactor" via `get_health`.
@@ -89,7 +89,7 @@ single-repo surface is the ten flagship tools below; a workspace adds
 | `get_overview` | Architecture summary, module map, entry points, git health |
 | `get_answer` | Cited, synthesised answer to a code question + a calibrated confidence |
 | `get_context` | Triage card (docs, signatures, hotspot bit, callers, decisions) for files/modules/symbols |
-| `get_symbol` | Raw source of one symbol with exact line bounds |
+| `get_symbol` | Restores an omission ref (`repowise#<hex>`); for a `path:start-end` a reply names, Read the range |
 | `search_codebase` | Hybrid code search — `mode="auto"` routes identifiers to indexed symbols, paths to files, prose to semantic wiki search |
 | `get_risk` | Per-file hotspot, dependents, co-changes, owners; PR `directive` block with `changed_files` |
 | `get_change_risk` | Health delta of a change, its size-and-spread percentile and the touched files' bug-fix record |
@@ -112,10 +112,12 @@ you choose.
 
 ## Proactive context (hooks)
 
-The plugin registers two hooks that run `repowise-augment`:
+The main hooks the plugin registers to run `repowise-augment`:
 
 - **`SessionStart`** (`startup|resume|clear`) — emits live index-freshness /
   trust context at session start.
+- **`SubagentStart`** — gives each subagent in an indexed repo the
+  call-repowise-first steer, since subagents never get `SessionStart`.
 - **`PostToolUse`** after
   `Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*` —
   stays silent unless it has something asymmetric to add (rescuing a
@@ -125,7 +127,14 @@ The plugin registers two hooks that run `repowise-augment`:
 
 A `PreToolUse` hook on `Bash|PowerShell` runs `repowise-rewrite`, which wraps a
 recognized noisy command (tests, builds, git, searches) in `repowise distill`
-so the agent sees errors first and a short summary. A repo turns it off with
+so the agent sees errors first and a short summary. It follows your Claude Code
+rules for the command as written: a command your deny or ask rules match is
+left alone, and one your allow rules cover runs without a prompt. With no rule,
+read-only commands (git status/log/diff, searches, listings) run without a
+prompt and the rest ask. A rewrite never prompts more than your permission
+mode, so in `auto` and `dontAsk` a command that would ask passes through
+unchanged. Allow a test or build command (for example
+`Bash(pytest:*)`) to keep it distilled without a prompt. A repo turns it off with
 `repowise hook rewrite uninstall` or `distill.commands.enabled: false` in
 `.repowise/config.yaml`.
 

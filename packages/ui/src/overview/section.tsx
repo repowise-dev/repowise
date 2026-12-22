@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "../lib/cn";
+import { FoldedSection } from "./folded-section";
 
 export interface OverviewSectionProps {
   title: string;
@@ -13,8 +14,9 @@ export interface OverviewSectionProps {
   flush?: boolean;
   /** Anchor target, for deep links that jump to one section of a page. */
   id?: string;
-  /** Turn the heading into a toggle. Native ``<details>``, so the section
-   *  stays a server component and keyboard handling comes free. */
+  /** Turn the heading into a toggle: an `<h2>` holding a disclosure button
+   *  (`FoldedSection`), so the heading stays in heading navigation. A deep
+   *  link to its `id` opens it. */
   collapsible?: boolean;
   /** Only read when *collapsible*. Defaults to open: a section that hides its
    *  content by default has to earn it. */
@@ -69,30 +71,15 @@ export function OverviewSection({
 
   if (collapsible) {
     return (
-      <section
-        {...(id ? { id } : {})}
-        className={cn(
-          id && "scroll-mt-24",
-          !flush && "border-t border-[var(--color-border-default)] pt-6 sm:pt-8",
-          className,
-        )}
-      >
-        <details open={defaultOpen} className="group/section flex flex-col gap-3">
-          <summary className="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2 gap-y-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
-            <span
-              className="text-[var(--color-text-tertiary)] transition-transform group-open/section:rotate-90"
-              aria-hidden
-            >
-              ▸
-            </span>
-            {heading}
-            {hint != null && (
-              <span className="ml-auto text-xs text-[var(--color-text-tertiary)]">{hint}</span>
-            )}
-          </summary>
-          <div className="mt-3 flex flex-col gap-3">{body}</div>
-        </details>
-      </section>
+      <FoldedSection
+        id={id}
+        title={title}
+        hint={hint}
+        defaultOpen={defaultOpen}
+        flush={flush}
+        className={className}
+        body={body}
+      />
     );
   }
 

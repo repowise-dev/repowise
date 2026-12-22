@@ -93,7 +93,17 @@ def _is_declaration(
 
 
 _FSHARP_BINDING_NODE_TYPES = ("function_declaration_left", "value_declaration_left")
-_DART_FUNCTION_NODE_TYPES = ("function_signature", "getter_signature", "setter_signature")
+_DART_CONSTRUCTOR_NODE_TYPES = (
+    "constructor_signature",
+    "factory_constructor_signature",
+    "constant_constructor_signature",
+)
+_DART_FUNCTION_NODE_TYPES = (
+    "function_signature",
+    "getter_signature",
+    "setter_signature",
+    *_DART_CONSTRUCTOR_NODE_TYPES,
+)
 
 
 def _is_fsharp_binding(language: str, node_type: str) -> bool:
@@ -132,6 +142,12 @@ def _language_symbol_name(language: str, def_node: Node, name: str, src: str) ->
             special = cpp_template_type_name(head, src)
             return special if "<" in special else None
         return _cpp_conversion_operator_name(def_node, src) or name
+    if language == "dart" and def_node.type in _DART_CONSTRUCTOR_NODE_TYPES:
+        # ``A`` for the unnamed constructor, ``A.named`` for a named, factory or
+        # const one, so two constructors of one class never share a name.
+        return ".".join(
+            node_text(child, src) for child in def_node.children if child.type == "identifier"
+        )
     return name
 
 
@@ -322,7 +338,41 @@ def _attribute_decorators(def_node: Node, language: str, src: str) -> list[str]:
         return _leading_child_attributes(def_node, "attribute_declaration", "[[", "]]", src)
     if language == "kotlin":
         return _kotlin_detached_annotation(def_node, src)
+    if language == "arkts":
+        return _arkts_decorators(def_node, src)
     return []
+
+
+def _arkts_decorators(def_node: Node, src: str) -> list[str]:
+    """ArkTS: ``@Entry``/``@Component``/``@Builder`` decorators on structs and methods.
+
+    ``tree-sitter-typescript`` attaches decorators directly on a plain
+    ``class_declaration``, on the enclosing ``export_statement`` when exported
+    (``@Component export struct Foo``), and as immediately preceding siblings
+    inside ``class_body`` for decorated methods (``@Builder card()``).
+    """
+    decorators: list[str] = []
+    parent = def_node.parent
+    if parent is not None and parent.type == "export_statement":
+        for child in parent.children:
+            if child.type == "decorator":
+                decorators.append(_node_text(child, src).strip())
+    for child in def_node.children:
+        if child.type == "decorator":
+            decorators.append(_node_text(child, src).strip())
+    if parent is not None and parent.type == "class_body":
+        preceding: list[str] = []
+        siblings = parent.children
+        for idx, sib in enumerate(siblings):
+            if sib.id != def_node.id:
+                continue
+            k = idx - 1
+            while k >= 0 and siblings[k].type == "decorator":
+                preceding.append(_node_text(siblings[k], src).strip())
+                k -= 1
+            break
+        decorators.extend(reversed(preceding))
+    return decorators
 
 
 def _kotlin_detached_annotation(def_node: Node, src: str) -> list[str]:

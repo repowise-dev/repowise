@@ -459,8 +459,10 @@ def _serious_open(open_findings: Rows) -> dict[tuple[str, str, str | None], Any]
 
 
 def build_fix_first_store(rows: Mapping[str, Rows]) -> dict[str, Any]:
-    """The head of the Fix-first queue, from the rows its own builder reads."""
-    return {"fix_first": build_fix_first(**rows, limit=FIX_FIRST_ACTIONS).items}
+    """The head of the Fix-first queue (its due items, never the backlog),
+    from the rows its own builder reads."""
+    queue = build_fix_first(**rows, limit=None).part("queue")
+    return {"fix_first": queue.items[:FIX_FIRST_ACTIONS]}
 
 
 def build_secrets(rows: Rows, files: Mapping[str, FileFacts]) -> dict[str, Any]:
@@ -563,6 +565,7 @@ def build_runtime(row: Mapping[str, Any], head_sha: str | None) -> dict[str, Any
             sha,
             int(row["runs"]),
             targets,
+            bool(row.get("leads")),
         )
     }
 
