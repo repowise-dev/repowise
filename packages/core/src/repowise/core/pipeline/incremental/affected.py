@@ -21,7 +21,8 @@ to the full rebuild with the reason recorded.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
@@ -433,6 +434,10 @@ def _with_aliases(
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
 
+#: Reached files read to name the word that widened a refused edit most.
+_WIDEST_WORD_SAMPLE = 200
+
+
 def _word_pattern(words: Iterable[str], *, fold: bool = False) -> re.Pattern[bytes] | None:
     """Any of *words*, ending a word; *fold* matches them in lower-cased text.
 
@@ -499,13 +504,32 @@ def _spells(
 
 def _spells_word(pattern: re.Pattern[bytes], text: bytes) -> bool:
     """Whether *pattern* matches *text* at a position no word byte precedes."""
+    return next(_words_spelled(pattern, text), None) is not None
+
+
+def _words_spelled(pattern: re.Pattern[bytes], text: bytes) -> Iterator[bytes]:
+    """The words of *pattern* in *text*, each where no word byte precedes it."""
     match = pattern.search(text)
     while match is not None:
         start = match.start()
         if start == 0 or text[start - 1] not in _WORD_BYTES:
-            return True
+            yield match.group()
         match = pattern.search(text, start + 1)
-    return False
+
+
+def _widest_word(
+    names: Collection[str], stems: Collection[str], files: Collection[str], source_map: dict[str, bytes]
+) -> str | None:
+    """The word of *names* or *stems* that most of *files* spell, judged on a sample."""
+    exact, folded = _word_pattern(names), _word_pattern(stems, fold=True)
+    counts: Counter[bytes] = Counter()
+    for path in sorted(files)[:_WIDEST_WORD_SAMPLE]:
+        text = source_map.get(path) or b""
+        counts.update(set(_words_spelled(exact, text)) if exact else ())
+        counts.update(set(_words_spelled(folded, text.lower())) if folded else ())
+    if not counts:
+        return None
+    return min(counts, key=lambda word: (-counts[word], word)).decode()
 
 
 def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
@@ -581,7 +605,8 @@ def expand_scope(
         refused=reason,
     )
     if reason is not None:
-        return PatchPlan(False, reason=reason)
+        word = _widest_word(names, plan.stems, scope - set(plan.scope), source_map)
+        return PatchPlan(False, reason=f"{reason} (widest name: {word})" if word else reason)
     return replace(plan, scope=tuple(sorted(scope)), refresh=True)
 
 

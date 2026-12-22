@@ -1327,6 +1327,10 @@ async def rebuild_graph_and_git(
         seed_edges=seed_edges,
         patch_plan=getattr(graph_builder, "patch_plan", None),
     )
+    graph_builder.incremental_graph_decision |= {
+        "edited_files": len(file_diffs),
+        "indexed_files": len(parsed_files),
+    }
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"
 
