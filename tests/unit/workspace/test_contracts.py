@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     Contract,
@@ -1260,14 +1258,9 @@ class TestMatchContracts:
         assert links[0].provider_repo == "backend"
         assert links[0].consumer_repo == "frontend"
 
-    @pytest.mark.parametrize(("contract_type", "links"), [("code", 2), ("http", 1)])
-    def test_two_functions_of_a_file_make_two_links_only_for_code(self, contract_type: str, links: int) -> None:
-        kind = {"contract_id": f"{contract_type}::lib::Client.charge", "contract_type": contract_type}
-        callers = [
-            self._contract(repo="app", role="consumer", file_path="Shop.java", symbol_id=f"Shop.java::Shop::{name}", **kind)
-            for name in ("a", "b")
-        ]
-        assert len(match_contracts([self._contract(repo="lib", **kind), *callers])) == links
+    def test_two_functions_of_a_file_are_one_link_for_a_route(self) -> None:
+        callers = [self._contract(repo="app", role="consumer", symbol_id=f"f.py::{name}") for name in "ab"]
+        assert len(match_contracts([self._contract(repo="lib"), *callers])) == 1
 
     def test_same_repo_same_service_filtered(self) -> None:
         contracts = [

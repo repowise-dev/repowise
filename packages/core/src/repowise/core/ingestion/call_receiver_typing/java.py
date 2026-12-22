@@ -35,6 +35,7 @@ import re
 from collections.abc import Iterator
 
 from ..external_calls import BoundType
+from ..jvm_inherited_methods import OBJECT_METHODS
 from ..language_data import get_builtin_parents
 from ..models import CallSite, Symbol
 from ..resolvers.java import JavaImports, _is_static, bind_java_type_name, java_imports
@@ -54,9 +55,6 @@ _JAVA_TYPE_PARAMETERS = re.compile(
     r"|synchronized|native|default|strictfp)\b)*\s*<"
 )
 
-
-#: Methods every class inherits: a static import of the name never wins over them.
-_OBJECT_METHODS = frozenset({"clone", "equals", "finalize", "getClass", "hashCode", "notify", "notifyAll", "toString", "wait"})
 
 # Kotlin words that can precede a type parameter's name: variance and ``reified``.
 _TYPE_PARAMETER_MODIFIERS = frozenset({"in", "out", "reified"})
@@ -591,7 +589,7 @@ class JavaTypeVisibility:
     def _java_static_member(self, file_path: str, name: str) -> tuple[BoundType, str] | None:
         """``(declaring type, member)`` a single static import of a non-repo type binds *name* to."""
         # An inherited method of that name would win, ``Object``'s in every class.
-        if name in _OBJECT_METHODS or self._java_extends_outside_repo(file_path):
+        if name in OBJECT_METHODS or self._java_extends_outside_repo(file_path):
             return None
         return self._java_file_bindings(file_path)[0].members.get(name)
 

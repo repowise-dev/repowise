@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,8 +28,9 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.ids import SYMBOL_SEP
 from repowise.core.ingestion.external_calls import CALL_KINDS
 from repowise.core.ingestion.heritage_resolver import heritage_ancestors
+from repowise.core.ingestion.jvm_inherited_methods import MARKER_INTERFACES
 from repowise.core.ingestion.models import HERITAGE_EDGE_TYPES
-from repowise.core.ingestion.symbol_identity import file_of_symbol, outer_scope
+from repowise.core.ingestion.symbol_identity import file_of_symbol, local_symbol_id
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -39,9 +41,6 @@ if TYPE_CHECKING:
     from repowise.core.ingestion.external_calls import ExternalCallSite
 
 _log = logging.getLogger("repowise.workspace.repo_index")
-
-#: These interfaces declare no method (their Javadoc), so they hide no overload.
-_MARKER_SUPERTYPES = frozenset({"java.io.Serializable", "java.lang.Cloneable"})
 
 # Node-id prefix ingestion gives an import target it could not resolve inside
 # the repo — a third-party package or a sibling workspace repo.
@@ -119,7 +118,8 @@ class RepoIndex:
         self._calls: list[ExternalCallSite] | None = None
         self._supertypes: dict[str, list[str]] = {}
         self._outside_supertypes: set[str] = set()
-        self._wildcard_files: set[str] = set()
+        self._wildcards: Counter[str] = Counter()
+        self._package_wildcards: set[str] = set()
 
     @classmethod
     def from_symbols(
@@ -226,10 +226,7 @@ class RepoIndex:
             )
 
     async def load_java_calls(self) -> None:
-        """Read the stored Java calls, and the supertypes of each type.
-
-        The calls stay None where the stored rows are not every call of the current version.
-        """
+        """Read the Java calls and supertypes. The calls stay None unless every one is stored."""
         from sqlalchemy import select
 
         from repowise.core.persistence.crud.external_call_sites import (
@@ -250,41 +247,19 @@ class RepoIndex:
         self._supertypes = {}
         for child, parent in edges:
             self._supertypes.setdefault(child, []).append(parent)
-        # A supertype outside the repo has no edge; its call record names it.
-        outside = await list_external_call_sites(
+        rows = await list_external_call_sites(
             self._session, self.repo_id, kinds=("extends", "import")
         )
+        # A supertype outside the repo has no edge; its row names the type that has it.
         self._outside_supertypes = {
-            self._type_of(row.caller_symbol_id, row.line)
-            for row in outside
-            if row.kind == "extends" and row.module not in _MARKER_SUPERTYPES
+            row.caller_symbol_id
+            for row in rows
+            if row.kind == "extends" and row.module not in MARKER_INTERFACES
         }
-        # An import of a package is on demand; ingestion binds no supertype through it.
-        self._wildcard_files = {
-            row.file_path for row in outside if row.kind == "import" and row.module == row.package
-        }
+        imports = [row for row in rows if row.kind == "import" and row.binding == "wildcard"]
+        self._wildcards = Counter(row.file_path for row in imports)
+        self._package_wildcards = {row.file_path for row in imports if row.module == row.package}
         self._calls = calls
-
-    def _type_of(self, symbol_id: str, line: int) -> str:
-        # A member that starts on the line of a class header (a record's canonical
-        # constructor) is the innermost symbol there, and the row names it. Its id
-        # names the nearest type alone (``A.java::Rec::Rec`` in ``A.java::Box::Rec``).
-        # A row of a class in the body of a member is no supertype of the type.
-        symbols = self.symbols_for_file(file_of_symbol(symbol_id))
-        members = ("function", "method")
-        if not any(
-            s.symbol_id == symbol_id and s.kind in members and s.start_line == line for s in symbols
-        ):
-            return symbol_id
-        name = outer_scope(symbol_id).rpartition(SYMBOL_SEP)[2]
-        types = [
-            s.symbol_id
-            for s in symbols
-            if s.kind not in members
-            and s.start_line <= line <= s.end_line
-            and s.symbol_id.rpartition(SYMBOL_SEP)[2] == name
-        ]
-        return types[-1] if types else symbol_id
 
     # -- Public API --------------------------------------------------------
 
@@ -384,9 +359,13 @@ class RepoIndex:
 
     def has_outside_supertype(self, type_id: str) -> bool:
         """Whether *type_id* may extend or implement a type outside the repo."""
-        return (
-            type_id in self._outside_supertypes or file_of_symbol(type_id) in self._wildcard_files
-        )
+        if type_id in self._outside_supertypes:
+            return True
+        # Ingestion binds a supertype through an on-demand import of a package only in the header
+        # of a top-level type, and only where the file has no other on-demand import.
+        file = file_of_symbol(type_id)
+        nested = SYMBOL_SEP in local_symbol_id(type_id)
+        return file in self._package_wildcards and (nested or self._wildcards[file] > 1)
 
     def public_symbols(self) -> list[IndexedSymbol]:
         """Symbols ingestion marked public, across the whole repo."""

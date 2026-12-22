@@ -262,11 +262,7 @@ def test_impact_resolves_service_node_id_from_consumer_service():
 
 @pytest.mark.parametrize(
     ("ctype", "functions", "impacted"),
-    [
-        ("code", ["b", "a"], ["a", "b"]),
-        ("code", ["a", None], [None, "a"]),
-        ("http", ["b", "a"], ["b"]),
-    ],
+    [("code", ["b", None, "a"], [None, "a", "b"]), ("http", ["b", "a"], ["b"])],
 )
 def test_each_function_of_a_file_that_calls_a_removed_export_is_a_consumer(
     ctype, functions, impacted
