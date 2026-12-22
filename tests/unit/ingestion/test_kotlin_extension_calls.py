@@ -20,6 +20,7 @@ from repowise.core.ingestion.lang_helpers.kotlin_lambdas import in_lambda
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
 from repowise.core.ingestion.type_names import kotlin_extension_receiver
+from tests.unit.ingestion.test_cohesion_cycles import _builder
 
 SOURCE = """\
 package app
@@ -431,3 +432,65 @@ def test_an_override_never_takes_more_arguments_than_it_lists(tmp_path: Path) ->
         _EXT: "package a\n\nfun Src.go(n: Long): Int {\n    buffer.line(n)\n    return buffer.size()\n}\n",
     }
     assert _resolve_files(tmp_path, files, _EXT) == {"src/a/Buf.kt::Buf::size"}
+
+
+_OKIO = {
+    "src/Buffer.kt": "package okio\n\nclass Buffer\n",
+    "src/internal/ByteString.kt": (
+        "package okio.internal\n\nimport okio.ByteString\n\n"
+        "internal inline fun ByteString.commonIndexOf(other: ByteString): Int = 0\n"
+    ),
+    "src/internal/Buffer.kt": (
+        "package okio.internal\n\nimport okio.Buffer\n\n"
+        "internal inline fun Buffer.commonIndexOf(other: Buffer): Int = 0\n"
+    ),
+}
+
+
+def _byte_string(extra: str = "") -> str:
+    return (
+        "package okio\n\nimport okio.internal.commonIndexOf\n\n"
+        "class ByteString {\n"
+        "    fun indexOf(other: ByteString): Int {\n        return commonIndexOf(other)\n    }\n"
+        f"{extra}}}\n"
+    )
+
+
+def _call_edges(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str]]:
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    graph = _builder(tmp_path).graph()
+    return {
+        (caller, callee, data["resolution_origin"])
+        for caller, callee, data in graph.edges(data=True)
+        if data.get("edge_type") == "calls"
+    }
+
+
+@pytest.mark.parametrize("buffer_file", [True, False])
+def test_an_imported_name_declared_in_several_files_binds_by_receiver(
+    tmp_path: Path, buffer_file: bool
+) -> None:
+    """`this` is a `ByteString`, whether or not `Buffer.commonIndexOf` is declared too."""
+    files = {**_OKIO, "src/ByteString.kt": _byte_string()}
+    if not buffer_file:
+        del files["src/internal/Buffer.kt"]
+    assert _call_edges(tmp_path, files) == {
+        (
+            "src/ByteString.kt::ByteString::indexOf",
+            "src/internal/ByteString.kt::commonIndexOf",
+            "import_scoped",
+        )
+    }
+
+
+def test_an_imported_name_two_receivers_fit_stays_unresolved(tmp_path: Path) -> None:
+    """In `fun Buffer.scan()` inside `ByteString` both are `this`, so neither is picked."""
+    extra = (
+        "    fun Buffer.scan(other: Buffer): Int {\n        return commonIndexOf(other)\n    }\n"
+    )
+    files = {**_OKIO, "src/ByteString.kt": _byte_string(extra)}
+    callers = {caller for caller, _, _ in _call_edges(tmp_path, files)}
+    assert callers == {"src/ByteString.kt::ByteString::indexOf"}

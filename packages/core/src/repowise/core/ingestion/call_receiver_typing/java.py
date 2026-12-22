@@ -9,10 +9,16 @@ Ceilings, each a missing type unless it says wrong:
 - A builder class written by hand inside a class with Lombok's ``@Builder``: the file then
   declares two types of the name.
 - A type that only a one-segment wildcard import (``import m.*;``) brings in.
+- A name that only a wildcard import brings in, other than a top-level type's supertype, in a file
+  where a type, or a repo parent of one, extends a type outside the repository: a member type of
+  that outside type may be the name.
+- A top-level type's supertype named like a member type that a type of its file declares.
 - A name that wildcard imports of two packages bring in, where one declares it package-private
   and the file cannot use it.
 - Wrong: a name that ``import q.Outer.Mid.*;``, or a wildcard import of a class two files
   declare, brings in is read as one of the one wildcard import of a package outside the repository.
+- Wrong: a name that a one-segment wildcard import (``import m.*;``) may bring in, beside one other
+  wildcard import, is read as the other's.
 - Wrong: a ``protected`` member type counts as accessible from a file of another package.
 - Wrong: ``Holder.Item`` in a file that imports ``p.Holder`` by a single, wildcard or static
   wildcard import of its class while its own package holds a ``Holder``.
@@ -527,8 +533,9 @@ class JavaTypeVisibility:
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
         # A member type a non-repo superclass declares (``Thread.State``) is
-        # in scope by name, ahead of any on-demand import.
-        if found.binding == "wildcard" and self._java_extends_outside_repo(file_path):
+        # in scope by name, ahead of any on-demand import, in a type's body only.
+        in_body = scope_id in self._symbols_by_id
+        if found.binding == "wildcard" and in_body and self._java_extends_outside_repo(file_path):
             return None
         return found
 
@@ -575,8 +582,7 @@ class JavaTypeVisibility:
         The lookup runs only when the repo declares a type of the name.
         """
         return (
-            scope_id in self._symbols_by_id
-            and bool(self._declared_types_named(name))
+            bool(self._declared_types_named(name))
             and self._java_class_named(file_path, scope_id, name) is not None
         )
 

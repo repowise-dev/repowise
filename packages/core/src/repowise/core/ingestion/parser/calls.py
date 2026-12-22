@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers.python import definition_time_scopes
 from ..lang_helpers.type_heads import _java_written_type
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
@@ -74,7 +75,7 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         return None
 
     receiver_name = None
-    if receiver is not None and receiver.type in ("identifier", "this"):
+    if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
     return CallReceiver(target_name, receiver_name, argument_count)
 
@@ -213,6 +214,8 @@ def _function_target(function: Node) -> tuple[Node | None, Node | None]:
         or function.child_by_field_name("object")
         or function.child_by_field_name("argument")
         or function.child_by_field_name("operand")
+        or function.child_by_field_name("value")
+        or function.child_by_field_name("path")
     )
     return target, receiver
 
@@ -524,6 +527,10 @@ def _call_from_match(
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
+    if language == "python":
+        defining = definition_time_scopes(site_node)
+        if defining:
+            symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]
     on_unnamed_object = (
         language == "java"
         and receiver_name is None
@@ -540,7 +547,7 @@ def _call_from_match(
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
         argument_types=_argument_literal_types(arguments, src, language),
-        argument_names=_argument_names(arguments, src),
+        argument_names=_argument_names(arguments, src, language),
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),

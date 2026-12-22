@@ -127,9 +127,9 @@ async def persist_ingestion(
     await prune_absent_graph_rows(session, repo_id, set(graph.nodes), edges)
     # The store now holds exactly this build's graph, whatever it held before, so
     # it is parser-current and can be stamped.
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
-    await stamp_edges_parser_fingerprint(session, repo_id, parser_fingerprint())
+    await stamp_edges_parser_fingerprint(session, repo_id, graph_fingerprint())
 
     await persist_build_units(session, repo_id, result.graph_builder)
     try:
