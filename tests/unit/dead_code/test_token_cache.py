@@ -76,6 +76,17 @@ def test_guarded_renders_keep_their_order_and_are_parsed_once(tmp_path: Path, mo
         # The two grammars read one text apart.
         assert jsx_prop_guards.guarded_jsx_renders("a.jsx", src) == expected
         assert parsed == ["a.jsx"]
+        # A file the parse never reads does not take another file's renders.
+        assert jsx_prop_guards.guarded_jsx_renders("a.mjs", src) == []
+
+
+def test_a_grammar_release_starts_the_cache_cold(monkeypatch) -> None:
+    from repowise.core.analysis.dead_code import token_cache as module
+    from repowise.core.ingestion.parser import grammars
+
+    before = module._fingerprint.__wrapped__()
+    monkeypatch.setattr(grammars, "parser_dependency_versions", lambda: "tree-sitter-x 9")
+    assert module._fingerprint.__wrapped__() != before
 
 
 def test_no_index_directory_writes_nothing(tmp_path: Path) -> None:

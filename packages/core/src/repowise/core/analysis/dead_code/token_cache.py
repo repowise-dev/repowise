@@ -45,8 +45,11 @@ Tokens = frozenset
 @lru_cache(maxsize=1)
 def _fingerprint() -> str | None:
     """Digest of what decides a scan besides the bytes; ``None`` disables the cache."""
+    from repowise.core.ingestion.parser.grammars import parser_dependency_versions
+
     try:
-        return f"{sys.version}|{code_digest(*_SCAN_SOURCES)}"
+        # A grammar release changes what a file's JSX parses to.
+        return f"{sys.version}|{parser_dependency_versions()}|{code_digest(*_SCAN_SOURCES)}"
     except OSError:
         return None
 
