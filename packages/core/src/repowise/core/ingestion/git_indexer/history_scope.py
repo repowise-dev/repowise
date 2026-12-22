@@ -62,6 +62,7 @@ def _history_paths(repo: Any, revision: str) -> Iterator[str]:
                 "git", "-C", str(repo.working_tree_dir), "log", "-m", "--name-only",
                 "--no-renames", "--format=", "-z", revision,
             ],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=errors,
         )
