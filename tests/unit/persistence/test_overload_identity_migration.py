@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
-from repowise.core.ingestion.parse_cache import parser_fingerprint
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import batch_upsert_graph_edges
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.core.pipeline.persist import (
@@ -149,7 +149,7 @@ async def test_first_update_rekeys_an_untouched_file_once(async_session, tmp_pat
     stamp = await async_session.execute(
         select(Repository.graph_edges_parser_fingerprint).where(Repository.id == repo.id)
     )
-    assert stamp.scalar_one() == parser_fingerprint()
+    assert stamp.scalar_one() == graph_fingerprint()
 
     # Stamped. With no stored-graph snapshot to narrow against, the next update
     # reconciles every file, so an untouched file's stale symbol node goes too.

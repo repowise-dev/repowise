@@ -134,7 +134,7 @@ def save_resolutions(
     A file whose source is not in *source_map* is saved with no field record,
     which the next patch also treats as unknown.
     """
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     try:
         previous = load_resolutions(Path(index_dir))
@@ -146,7 +146,7 @@ def save_resolutions(
                 files[pf.file_info.path] = _snapshot(pf, targets, record)
         payload = {
             "version": _VERSION,
-            "fingerprint": parser_fingerprint(),
+            "fingerprint": graph_fingerprint(),
             "files": files,
             "config_inputs": config_inputs,
         }
@@ -159,13 +159,13 @@ def save_resolutions(
 
 
 def _load_payload(index_dir: Path) -> dict[str, Any] | None:
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     try:
         payload = load_sealed_pickle(Path(index_dir) / _FILENAME, domain=_FILENAME)
     except Exception:
         return None
-    if payload.get("version") != _VERSION or payload.get("fingerprint") != parser_fingerprint():
+    if payload.get("version") != _VERSION or payload.get("fingerprint") != graph_fingerprint():
         return None
     return payload
 
