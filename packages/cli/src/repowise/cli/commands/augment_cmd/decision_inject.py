@@ -197,7 +197,7 @@ def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
         return None
     if out.returncode != 0:
         return None
-    return [ln for ln in out.stdout.splitlines() if ln.strip()]
+    return [ln for ln in out.stdout.split("\n") if ln.strip()]
 
 
 def _dirty_files_and_branch(repo_path: Path) -> tuple[list[str], str]:

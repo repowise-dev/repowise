@@ -583,7 +583,7 @@ def grep_comment_candidates(
     except Exception:
         return []
     counts: Counter[str] = Counter()
-    for line in proc.stdout.splitlines():
+    for line in proc.stdout.split("\n"):
         path, _, n = line.rpartition(":")
         if path and n.isdigit():
             counts[path] += int(n)

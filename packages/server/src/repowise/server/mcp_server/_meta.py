@@ -280,7 +280,7 @@ def _changed_files_between(
         )
         if res.returncode == 0:
             changed = frozenset(
-                line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip()
+                line.strip().replace("\\", "/") for line in res.stdout.split("\n") if line.strip()
             )
     except Exception:
         changed = None

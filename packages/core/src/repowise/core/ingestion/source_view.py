@@ -91,7 +91,7 @@ class DiskSource:
         except (OSError, ValueError, subprocess.SubprocessError):
             return []
         out: list[tuple[str, int, str]] = []
-        for raw in proc.stdout.splitlines()[:limit]:
+        for raw in proc.stdout.split("\n")[:limit]:
             path, _, rest = raw.partition(":")
             num, _, text = rest.partition(":")
             if num.isdigit():

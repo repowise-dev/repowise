@@ -250,7 +250,7 @@ def _grep_identifier_files(repo_root: Path, identifier: str, spec: object = None
         proc = _run_grep(repo_root, ["--no-index"], identifier)
     if proc is None or proc.returncode not in (0, 1):
         return []
-    paths = [ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()]
+    paths = [ln.strip().replace("\\", "/") for ln in proc.stdout.split("\n") if ln.strip()]
     if spec is not None:
         paths = [p for p in paths if not is_excluded(p, spec)]
     return paths
