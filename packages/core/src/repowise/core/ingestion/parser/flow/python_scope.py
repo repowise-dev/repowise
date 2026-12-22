@@ -69,6 +69,8 @@ class Unit:
     """The definitions and call sites of one body, nested functions included."""
 
     def __init__(self) -> None:
+        #: How deep the expression being read is nested.
+        self.depth = 0
         self.defs: list[Expr] = []
         #: ``{start byte: (line, expression)}`` of each name called or handed over.
         self.sites: dict[int, tuple[int, Expr]] = {}

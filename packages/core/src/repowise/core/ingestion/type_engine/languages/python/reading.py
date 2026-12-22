@@ -187,9 +187,6 @@ class PythonReader(Definitions):
         unknown, leaves the function that runs."""
         if decorator is None or t is None:
             return t
-        named = decorator[1][1] if decorator[0] == "y" and decorator[1] is not None else None
-        if named in _METHOD_KINDS:
-            return ("d", _METHOD_KINDS[named], t)
         if decorator[0] == "x" and decorator[1].rpartition(".")[2] == "cached_property":
             return ("d", "property", t)
         made = self._ops.call(decorator, (Argument(None, t),))
@@ -484,11 +481,6 @@ class PythonReader(Definitions):
 
 
 _MAPPING = builtin("typing.Mapping")[1]
-_METHOD_KINDS = {
-    "~builtins|property": "property",
-    "~builtins|staticmethod": "static",
-    "~builtins|classmethod": "class",
-}
 
 
 def _symbol(id_: str | None) -> tuple[str, ...] | None:

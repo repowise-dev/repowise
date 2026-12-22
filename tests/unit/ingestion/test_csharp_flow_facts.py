@@ -139,7 +139,7 @@ def test_broken_code_keeps_its_facts(text: str) -> None:
 
 
 def test_a_language_without_an_engine_stores_nothing() -> None:
-    assert _parse("class A:\n    def f(self): g()\n", "python", "a.py").flow is None
+    assert _parse("def f; g; end\n", "ruby", "a.rb").flow is None
 
 
 def test_a_changed_lowering_starts_a_new_parse_cache(monkeypatch: pytest.MonkeyPatch) -> None:

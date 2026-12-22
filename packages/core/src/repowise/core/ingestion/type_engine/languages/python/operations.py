@@ -68,6 +68,12 @@ _BINARY = {
     ">>": "rshift",
 }
 _UNARY = {"-": "neg", "+": "pos", "~": "invert"}
+#: Classes whose instances stand for the function they are given.
+METHOD_KINDS = {
+    "~builtins|property": "property",
+    "~builtins|staticmethod": "static",
+    "~builtins|classmethod": "class",
+}
 _ANY = builtin("builtins.object")
 _NUMBERS = {"~builtins|float": ("~builtins|int",), "~builtins|complex": ("~builtins|int", "~builtins|float")}
 
@@ -442,6 +448,9 @@ class Operations:
 
     def _construct(self, t: Type, args: Arguments) -> Type:
         """What calling a class gives."""
+        if t is not None and t[1] in METHOD_KINDS:
+            function = args[0].type if args and args[0].label in (None, "fget") else None
+            return ("d", METHOD_KINDS[t[1]], function) if function is not None else None
         info = self.program.index.info(t)
         if info is None or t is None or t[2] or not self.program.params(info):
             return t

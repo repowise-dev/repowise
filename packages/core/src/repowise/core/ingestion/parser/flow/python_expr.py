@@ -8,6 +8,7 @@ from typing import Any
 from tree_sitter import Parser
 
 from ...type_engine.facts import Expr
+from ...type_engine.limits import MAX_NESTING
 from ..grammars import _get_language
 from .python_scope import Scope, State, Unit, join, ref
 
@@ -119,8 +120,15 @@ class ExpressionReader:
     # -- Expressions -------------------------------------------------------
 
     def read(self, node: Any) -> Expr:
-        if node is None:
+        if node is None or self.unit.depth >= MAX_NESTING:
             return None
+        self.unit.depth += 1
+        try:
+            return self._form(node)
+        finally:
+            self.unit.depth -= 1
+
+    def _form(self, node: Any) -> Expr:
         kind = node.type
         if kind in _WRAPPERS:
             inner = named(node)
@@ -521,6 +529,7 @@ class _NoSites(Unit):
     """The unit of a reader that must not record positions."""
 
     def __init__(self, unit: Unit) -> None:
+        super().__init__()
         self.defs = unit.defs
         self.sites = {}
 
