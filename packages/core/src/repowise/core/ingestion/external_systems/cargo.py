@@ -17,9 +17,13 @@ try:
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
     import tomli as tomllib  # type: ignore[no-redef]
 
+import structlog
+
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
+
+log = structlog.get_logger(__name__)
 
 filenames: tuple[str, ...] = ("Cargo.toml",)
 ecosystem: str = "cargo"
@@ -45,7 +49,10 @@ def parse_many(manifest_paths: list[Path], repo_root: Path) -> list[ExternalSyst
     cache: _Manifests = {}
     records: list[ExternalSystemRecord] = []
     for path in manifest_paths:
-        records.extend(_parse(path, repo_root, cache))
+        try:
+            records.extend(_parse(path, repo_root, cache))
+        except Exception as exc:  # one unreadable file must not lose the others' crates
+            log.warning("Cargo manifest skipped", path=str(path), error=str(exc))
     return records
 
 

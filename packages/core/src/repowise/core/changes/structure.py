@@ -28,7 +28,7 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 #: Code files parsed per side for the API comparison; past it the lane reads unknown.
@@ -111,8 +111,25 @@ def touched_manifests(manifest: Iterable[Any]) -> list[Any]:
     return [e for e in manifest if is_manifest_path(e.head_path or e.base_path or e.path)]
 
 
-def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str, Any]]:
+def _cargo_parents(blobs: Mapping[str, bytes]) -> list[str]:
+    """The ``Cargo.toml`` paths above each crate manifest in *blobs* and not among
+    them, where a workspace root it inherits from can sit."""
+    parents = {
+        (folder / "Cargo.toml").as_posix()
+        for path in blobs
+        if PurePosixPath(path).name == "Cargo.toml"
+        for folder in PurePosixPath(path).parent.parents
+    }
+    return sorted(parents - blobs.keys())
+
+
+def _declared(
+    blobs: Mapping[str, bytes], context: Mapping[str, bytes]
+) -> dict[tuple[str, str, str], dict[str, Any]]:
     """``{(ecosystem, name, manifest): record}`` the indexing parsers read from *blobs*.
+
+    *context* holds the untouched manifests they inherit from: written beside
+    them, read for no record of its own.
 
     A dependency on one of the repository's own packages counts: it is a
     declared dependency, which a reader installs, even though it is no
@@ -133,11 +150,12 @@ def _declared(blobs: Mapping[str, bytes]) -> dict[tuple[str, str, str], dict[str
     with tempfile.TemporaryDirectory(prefix="repowise-deps-") as tmp:
         root = Path(tmp)
         paths = []
-        for rel, raw in blobs.items():
+        for rel, raw in {**context, **blobs}.items():
             target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
-            paths.append(target)
+            if rel in blobs:
+                paths.append(target)
         records = extract_external_systems(root, paths, keep_first_party=True)
         itself = {rel: manifest_package_name(root / rel) for rel in blobs}
     # Keyed by manifest too: in a monorepo each package's manifest is its own
@@ -197,7 +215,9 @@ def dependency_rows(
         )
     _well_formed(base_raw)
     _well_formed(head_raw)
-    base, head = _declared(base_raw), _declared(head_raw)
+    base_parents, head_parents = _cargo_parents(base_raw), _cargo_parents(head_raw)
+    base = _declared(base_raw, source.read(base_sha, base_parents) if base_parents else {})
+    head = _declared(head_raw, _head_bytes(source, head_sha, head_parents))
     rows = [{"kind": "dependency", "change": "added", **head[k]} for k in head.keys() - base.keys()]
     rows += [
         {"kind": "dependency", "change": "removed", **base[k]} for k in base.keys() - head.keys()

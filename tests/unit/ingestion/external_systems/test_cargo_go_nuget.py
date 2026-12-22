@@ -368,3 +368,11 @@ serde.workspace = true
     )
     records = extract_external_systems(tmp_path)
     assert [(r.name, r.version) for r in records] == [("serde", "1.0.2")]
+
+
+def test_cargo_one_failing_manifest_keeps_the_others_crates(tmp_path):
+    good = _write(tmp_path, "good/Cargo.toml", '[dependencies]\nserde = "1"\n')
+    # Nested past the TOML reader's recursion limit.
+    bad = _write(tmp_path, "bad/Cargo.toml", "x = " + "[" * 100_000 + "\n")
+    records = extract_external_systems(tmp_path, [bad, good])
+    assert [(r.name, r.declared_in) for r in records] == [("serde", "good/Cargo.toml")]
