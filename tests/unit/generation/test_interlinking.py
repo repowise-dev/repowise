@@ -289,6 +289,13 @@ def test_an_update_sees_names_shared_with_files_outside_the_run():
     assert index.resolve("index.ts", "docs/guide.md") is None
 
 
+def test_a_page_of_a_file_that_is_gone_does_not_make_a_live_name_ambiguous():
+    live = SimpleNamespace(file_info=SimpleNamespace(path="src/new/index.ts"), symbols=[])
+    index = LinkIndex.build([_make_page("file_page", "src/new/index.ts")], [live])
+    index.add_prior_page_ids(["file_page:src/old/index.ts"])
+    assert index.resolve("index.ts", "docs/guide.md") == "file_page:src/new/index.ts"
+
+
 def test_a_link_to_a_document_opens_its_first_section():
     sections = [_make_page("document_section", "docs/guide.md") for _ in range(3)]
     for n, page in enumerate(sections):

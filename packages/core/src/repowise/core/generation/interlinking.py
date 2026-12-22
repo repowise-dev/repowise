@@ -70,6 +70,8 @@ class LinkIndex:
     by_target: dict[str, str] = field(default_factory=dict)
     files_by_name: dict[str, str | set[str]] = field(default_factory=dict)
     files_by_symbol: dict[str, str | set[str]] = field(default_factory=dict)
+    #: Whether the run's parsed files are in, so every source file has its name here.
+    has_files: bool = False
 
     @classmethod
     def build(
@@ -94,6 +96,7 @@ class LinkIndex:
         # Every parsed file counts, with a page or not: a name two files share
         # is ambiguous either way. A symbol resolves to its host file's page.
         for pf in parsed_files or ():
+            idx.has_files = True
             path = pf.file_info.path
             _add_file(idx.files_by_name, _file_name(path), path)
             for sym in pf.symbols:
@@ -113,8 +116,11 @@ class LinkIndex:
         is ``"{page_type}:{target_path}"``, so the persisted ids carry
         enough to rebuild the path tables. Current-run pages always win
         (``setdefault``); the reader drops links whose target no longer
-        exists, so stale prior ids are harmless. Only file-backed and
-        symbol pages are added — other page types are not path-shaped.
+        exists, so stale prior ids are harmless as targets. The name of a file
+        page counts only without parsed files: with them, a name not known yet is
+        of a file that is gone, and must not make a live one ambiguous. Only
+        file-backed and symbol pages are added — other page types are not
+        path-shaped.
         """
         for pid in prior_page_ids or ():
             ptype, _, tpath = str(pid).partition(":")
@@ -123,7 +129,8 @@ class LinkIndex:
             if ptype in FILE_BACKED_PAGE_TYPES:
                 self.by_target.setdefault(tpath, str(pid))
                 self.by_path.setdefault(tpath, str(pid))
-                _add_file(self.files_by_name, _file_name(tpath), tpath)
+                if ptype != "file_page" or not self.has_files:
+                    _add_file(self.files_by_name, _file_name(tpath), tpath)
             elif ptype == "symbol_spotlight" and "::" in tpath:
                 self.by_target.setdefault(tpath, str(pid))
 
