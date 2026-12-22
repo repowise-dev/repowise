@@ -109,7 +109,7 @@ def test_function_import_reaches_a_nested_function(tmp_path: Path) -> None:
         "    def n(self, u):\n"
         "        u.work()\n"
     )
-    assert _calls(tmp_path, app) == {("app.py::A::m", "pkg/util.py::work")}
+    assert _calls(tmp_path, app) == {("app.py::A::m::inner", "pkg/util.py::work")}
 
 
 def test_module_level_copy_binds_file_wide(tmp_path: Path) -> None:
