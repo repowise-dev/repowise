@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -51,6 +52,16 @@ class TestParseGitLog:
         assert commits[0].files == ["src/app.py", "src/utils.py"]
         assert commits[1].author_email == "bob@co.com"
         assert commits[1].files == ["src/main.py"]
+
+    def test_non_ascii_names_are_the_files_names(self, tmp_path: Path) -> None:
+        for args in (
+            ["init", "-q"],
+            ["add", "café.py"],
+            ["-c", "user.name=A", "-c", "user.email=a@co.com", "commit", "-qm", "add"],
+        ):
+            (tmp_path / "café.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", *args], cwd=tmp_path, check=True)
+        assert [c.files for c in _parse_git_log(tmp_path)] == [["café.py"]]
 
     def test_author_identity_bridges_email_variants(self) -> None:
         """Same human, different git configs → one identity."""

@@ -1355,7 +1355,7 @@ async def test_one_review_asks_git_each_question_once_and_the_next_sees_new_edit
     real_run = git_cli.subprocess.run
 
     def _run(argv, *args, **kwargs):
-        if argv[:3] == ["git", "ls-files", "--others"]:
+        if argv[: len(git_cli.GIT) + 2] == [*git_cli.GIT, "ls-files", "--others"]:
             untracked_listings.append(" ".join(argv))
         return real_run(argv, *args, **kwargs)
 

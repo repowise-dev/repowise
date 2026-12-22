@@ -27,6 +27,11 @@ from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 # loud instead of hanging the caller's thread forever.
 GIT_TIMEOUT_SECONDS = 60
 
+#: How every reader starts git: by default it writes a path with a non-ASCII
+#: character quoted and octal-escaped (``"caf\303\251.py"``), which matches no
+#: file, suffix or filter.
+GIT = ("git", "-c", "core.quotepath=off")
+
 
 def split_revspec(revspec: str) -> tuple[str, str, str] | None:
     """Split ``base..head`` / ``base...head`` into ``(base, sep, head)``.
@@ -91,7 +96,7 @@ def run_git(
         return reads[key]
     decode = {"text": True, "encoding": "utf-8", "errors": "replace"} if text else {}
     proc = subprocess.run(
-        ["git", *args],
+        [*GIT, *args],
         cwd=cwd,
         input=input,
         stdin=None if input is not None else subprocess.DEVNULL,

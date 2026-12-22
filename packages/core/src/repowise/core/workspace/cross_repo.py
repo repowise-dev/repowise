@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from ..analysis.git_cli import GIT
 from ..co_change import CO_CHANGE_DECAY_TAU
 from ..fsutils import atomic_write_text
 from .config import WorkspaceConfig, ensure_workspace_data_dir
@@ -312,7 +313,7 @@ def _parse_git_log(
     try:
         result = subprocess.run(
             [
-                "git",
+                *GIT,
                 "log",
                 f"-{commit_limit}",
                 # %x01 separator: author names may contain "|"

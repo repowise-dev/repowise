@@ -333,11 +333,12 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     stays the cheap first look; a tracked entry is confirmed against ``HEAD``.
     """
     # --untracked-files=all: a wholly untracked directory is one "?? dir/" line by default, which the path filter would reject even when it holds source files.
-    status = _git(["status", "--porcelain", "--untracked-files=all", "--", *pathspecs], repo_path, check=False)
-    if not status.strip():
+    # -z: otherwise a name with a space comes back in quotes.
+    status = _git(["status", "--porcelain", "-z", "--untracked-files=all", "--", *pathspecs], repo_path, check=False)
+    if not status:
         return False
-    for line in status.splitlines():
-        if line.startswith("??") and _untracked_counts(line[3:].strip()):
+    for entry in status.split("\0"):
+        if entry.startswith("??") and _untracked_counts(entry[3:]):
             return True
     # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
     # status's word standing.
