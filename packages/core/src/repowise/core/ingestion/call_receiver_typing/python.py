@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import cache
 
 from ..decorator_names import decorator_base, is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
@@ -170,9 +171,16 @@ def _import_sources(parsed: ParsedFile) -> dict[str, set[str]]:
 
 
 def _telling_return(
-    symbol: Symbol, parsed: ParsedFile, text: str, lines: list[str], imported: dict[str, set[str]]
+    symbol: Symbol,
+    parsed: ParsedFile,
+    lines: list[str],
+    imported: dict[str, set[str]],
+    positions: Callable[[], tuple[tuple[int, int, str], ...]],
 ) -> str | None:
-    """What *symbol*'s body returns when that types a call, else None."""
+    """What *symbol*'s body returns when that types a call, else None.
+
+    *positions* gives the file's ``scan_binding_positions``, asked only when needed.
+    """
     own = _own_body(symbol, parsed.symbols)
     if not _ends_in_return(lines, own, symbol.start_line):
         return None
@@ -186,9 +194,8 @@ def _telling_return(
     names = {_name_returned(ret.group(1)) for line in body if (ret := _RETURN.match(line))}
     if not names or not names <= imported.keys() or any(_YIELD.search(line) for line in body):
         return None
-    positions = scan_binding_positions(text, "python")
     if any(
-        _binds_outside_imports(name.split(".")[0], own, lines, parsed.symbols, positions)
+        _binds_outside_imports(name.split(".")[0], own, lines, parsed.symbols, positions())
         for name in names
     ):
         return None
@@ -213,6 +220,11 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
         if (ret := _RETURN.match(line))
         and (_CLS_RETURNED.match(ret.group(1)) or _name_returned(ret.group(1)) in imported)
     ]
+
+    @cache
+    def positions() -> tuple[tuple[int, int, str], ...]:
+        return scan_binding_positions(text, "python")
+
     out: dict[str, str] = {}
     for symbol in parsed.symbols:
         at = bisect_left(telling, symbol.start_line)
@@ -220,7 +232,7 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
             n <= symbol.end_line for n in telling[at : at + 1]
         ):
             continue
-        found = _telling_return(symbol, parsed, text, lines, imported)
+        found = _telling_return(symbol, parsed, lines, imported, positions)
         if found is not None:
             out[symbol.name] = f"{out[symbol.name]}|{found}" if symbol.name in out else found
     return out
