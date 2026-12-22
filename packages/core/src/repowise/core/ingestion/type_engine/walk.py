@@ -344,6 +344,26 @@ class Walker:
         found, value = env.find(name)
         if found:
             return Held(value, None) if called and isinstance(value, tuple) else value
+        value = self._named_around(name, targs, env, called)
+        if value is None and not called:
+            value = self.lang.lookup(name, targs, env.at, self.index)
+        if value is not None:
+            return value
+        imported = tuple(
+            hit
+            for t in self.lang.member_imports(env.at, self.index)
+            for hit in self.index.members(t, name).hits
+            if hit.member.static
+        )
+        held = self._held(imported, name, called)
+        if held is not None:
+            return held
+        if imported:
+            return Group(name, imported, None, targs)
+        return self.lang.lookup(name, targs, env.at, self.index) if called else None
+
+    def _named_around(self, name: str, targs: tuple[Type, ...], env: Env, called: bool) -> Value:
+        """What *name* is in the types around, the nearest first."""
         owner = env.at.owner
         while owner is not None:
             hits, unseen = self.index.members(owner.instance, name)
@@ -359,22 +379,7 @@ class Walker:
                     functions = tuple(h for h in further if h.member.is_function)
                     return Group(name, (), None, targs, True, functions)
             owner = owner.outer
-        if not called:
-            value = self.lang.lookup(name, targs, env.at, self.index)
-            if value is not None:
-                return value
-        imported = tuple(
-            hit
-            for t in self.lang.member_imports(env.at, self.index)
-            for hit in self.index.members(t, name).hits
-            if hit.member.static
-        )
-        held = self._held(imported, name, called)
-        if held is not None:
-            return held
-        if imported:
-            return Group(name, imported, None, targs)
-        return self.lang.lookup(name, targs, env.at, self.index) if called else None
+        return None
 
     def _further(self, owner: TypeInfo | None, name: str, env: Env) -> tuple[Hit, ...]:
         """The members *name* means where no type inside of *owner* has one."""

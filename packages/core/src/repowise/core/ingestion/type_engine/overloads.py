@@ -349,7 +349,7 @@ class Overloads:
         known = None if mentions(returns, own) else returns
         result, has_value = self._reader.lambda_result(value, inputs, known)
         waits, ends = value.expr[4:6]
-        unknown = has_value and is_open(result) and not _only_throws(value)
+        unknown = has_value and _is_unknown_result(value, result)
         if returns == self._lang.void:
             return Score(1, result if has_value else self._lang.void, unknown)
         if not has_value and not waits and ends != "never":
@@ -495,6 +495,10 @@ class Overloads:
 
 def _is_lambda(value: Value) -> bool:
     return isinstance(value, Deferred) and value.expr[0] == "lambda"
+
+
+def _is_unknown_result(value: Deferred, result: Type) -> bool:
+    return is_open(result) and not _only_throws(value)
 
 
 def _only_throws(value: Deferred) -> bool:
