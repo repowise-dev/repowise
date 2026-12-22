@@ -231,12 +231,10 @@ async def test_function_waits_come_only_from_the_basis_run(ev_client: AsyncClien
     async with session_factory() as session:
         await replace_symbol_hotness(session, repo_id, [
             {"symbol_id": LOGIN, "run_id": "r1", "rank": 1, "tier": "ranked",
-             "self_share": 0, "wait_share": 0.9, "freshness": "current"},
+             "self_share": 0, "wait_share": 0.9, "own_wait_share": 0.6534, "freshness": "current"},
         ])
-        await replace_workload_hotness(session, repo_id, [
-            _ranked(LOGIN, "r2", 1, wait_share=0.4),
-            _ranked(LOGIN, "r1", 1, wait_share=0.6534),
-        ])
+        # No matching workload row remains for the retained basis.
+        await replace_workload_hotness(session, repo_id, [_ranked(LOGIN, "r2", 1, wait_share=0.4)])
         await session.commit()
     base = f"/api/repos/{repo_id}/evidence/functions"
     (fn,) = (await ev_client.get(base, params={"symbol_id": LOGIN})).json()["functions"]

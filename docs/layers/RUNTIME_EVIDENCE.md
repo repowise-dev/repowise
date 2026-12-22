@@ -158,6 +158,8 @@ time, so they appear only on self-time rows.
 In the measured table and compact MCP rows, `wait_share` on a function is
 the share that earned its rank. The function detail endpoint calls this
 `own_wait_share` because its `wait_share` describes the whole basis run.
+The function keeps its own share with its rank when a newer, incomplete
+profile omits it. A complete run that supersedes the rank clears both.
 
 ### Verdicts
 

@@ -18,9 +18,8 @@ from datetime import datetime
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import Table, and_, delete, false, func, insert, or_, select
+from sqlalchemy import Table, delete, false, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import with_expression
 
 from ....evidence.kinds import STORE_TABLES, evidence_kinds
 from ....utc import as_utc
@@ -491,15 +490,6 @@ async def hotness_for_symbols(
         clauses += ranges
         result = await session.execute(
             select(SymbolHotness)
-            .outerjoin(
-                WorkloadHotness,
-                and_(
-                    WorkloadHotness.repository_id == SymbolHotness.repository_id,
-                    WorkloadHotness.run_id == SymbolHotness.run_id,
-                    WorkloadHotness.symbol_id == sid,
-                ),
-            )
-            .options(with_expression(SymbolHotness.own_wait_share, WorkloadHotness.wait_share))
             # A rebuild can change the rank basis within this session.
             .execution_options(populate_existing=True)
             .where(SymbolHotness.repository_id == repository_id, or_(*clauses))

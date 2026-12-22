@@ -31,7 +31,7 @@ from sqlalchemy import (
     false,
     func,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, query_expression
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 def _new_uuid() -> str:
@@ -3593,8 +3593,8 @@ class SymbolHotness(Base):
     # The share of the run with a production frame anywhere on the stack (kept
     # for older readers; ``repo_self_share`` is the one surfaces state).
     explained_share: Mapped[float | None] = mapped_column(Float, nullable=True)
-    # Read from the matching workload row, separate from the whole run's waits.
-    own_wait_share: Mapped[float | None] = query_expression()
+    # A partial newer run can displace this basis run from workload_hotness.
+    own_wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The basis run's split (``evidence.status.time_split``).
     repo_self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)

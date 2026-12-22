@@ -1,4 +1,4 @@
-"""Migration 0168 preserves ranked rows and leaves old wait shares unknown."""
+"""Wait share migrations preserve ranks and distinguish function waits from run totals."""
 
 import sqlite3
 from contextlib import closing
@@ -54,3 +54,30 @@ def test_upgrade_after_init_db_has_reconciled_the_column(tmp_path: Path) -> None
         columns = {r[1]: r[2:5] for r in db.execute("PRAGMA table_info(workload_hotness)")}
         assert columns["wait_share"] == ("FLOAT", 0, None)
     command.upgrade(config, "0168")
+    command.upgrade(config, "0169")
+
+
+def test_symbol_wait_share_migrates_only_the_matching_basis(tmp_path: Path) -> None:
+    path = tmp_path / "wiki.db"
+    config = _alembic_config(path)
+    command.upgrade(config, "0168")
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(
+            "INSERT INTO symbol_hotness (repository_id, symbol_id, run_id, rank, wait_share, built_at) "
+            "VALUES ('repo', 'f', 'old', 1, 0.9, CURRENT_TIMESTAMP), "
+            "('repo', 'g', 'old', 2, 0.9, CURRENT_TIMESTAMP)"
+        )
+        db.execute(
+            "INSERT INTO workload_hotness "
+            "(repository_id, symbol_id, run_id, rank, tier, freshness, ordering_only, wait_share) "
+            "VALUES ('repo', 'f', 'old', 1, 'ranked', 'current', 0, 0.65), "
+            "('repo', 'g', 'new', 1, 'ranked', 'current', 0, 0.4)"
+        )
+        db.commit()
+        command.upgrade(config, "0169")
+        query = "SELECT wait_share, own_wait_share FROM symbol_hotness ORDER BY symbol_id"
+        assert db.execute(query).fetchall() == [(0.9, 0.65), (0.9, None)]
+        command.downgrade(config, "0168")
+        assert "own_wait_share" not in {r[1] for r in db.execute("PRAGMA table_info(symbol_hotness)")}
+        command.upgrade(config, "0169")
+        assert db.execute(query).fetchall() == [(0.9, 0.65), (0.9, None)]
