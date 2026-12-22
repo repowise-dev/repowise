@@ -1,0 +1,72 @@
+"""What a stored graph was built by: the parser and the resolvers."""
+
+from __future__ import annotations
+
+import hashlib
+from functools import lru_cache
+
+import structlog
+
+from repowise.core import __version__
+from repowise.core.code_digest import code_digest
+
+from .parse_cache import parser_fingerprint
+
+log = structlog.get_logger(__name__)
+
+#: Code whose change can change a graph built from the same parses. Every module
+#: ``ingestion`` imports from outside itself is here or in the guard test's list
+#: of modules that decide nothing about the graph.
+GRAPH_SOURCES = (
+    "ingestion",
+    # Data a resolver loads. The ``.scm`` queries are in ``parser_fingerprint()``.
+    "ingestion/resolvers/dotnet/_data/types.json.gz",
+    # The planner: a graph patched under an older one may lack what it missed.
+    "pipeline/incremental",
+    "pipeline/phases/ingestion.py",
+    "analysis/doc_drift",
+    "analysis/public_api.py",
+    "analysis/published_packages.py",
+    "analysis/security_scan.py",
+    "analysis/test_selection.py",
+    "build_units",
+    "co_change.py",
+    "code_origin.py",
+    "dotnet_test_projects.py",
+    "entry_candidacy.py",
+    "exclusion.py",
+    "fs_walk.py",
+    "fsutils.py",
+    "ids.py",
+    "owned_paths.py",
+    "phpunit_roots.py",
+    "pyparse.py",
+    "pytest_roots.py",
+    "repo_config.py",
+    "support_paths.py",
+    "symbol_spans.py",
+    "test_paths.py",
+)
+#: Git history and document search, which never say how one file resolves another.
+GRAPH_SOURCES_SKIPPED = (
+    "ingestion/document_sections.py",
+    "ingestion/git_commit_index.py",
+    "ingestion/git_indexer",
+)
+
+
+@lru_cache(maxsize=1)
+def graph_fingerprint() -> str:
+    """Fingerprint of everything that decides a graph besides the files' bytes.
+
+    A stored graph is only patched, and its stored edges only trusted, under
+    the same value; any other forces one full build. The parse cache keeps
+    ``parser_fingerprint()``: a resolver change leaves every parse valid.
+    """
+    try:
+        resolvers = code_digest(*GRAPH_SOURCES, skip=GRAPH_SOURCES_SKIPPED)
+    except OSError as exc:
+        # An install without its sources: every release then counts as a change.
+        log.debug("graph_sources_unreadable", error=str(exc))
+        resolvers = f"version:{__version__}"
+    return hashlib.sha256(f"{parser_fingerprint()}|{resolvers}".encode()).hexdigest()
