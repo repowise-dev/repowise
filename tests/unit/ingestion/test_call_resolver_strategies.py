@@ -1618,6 +1618,28 @@ class TestInheritedTypedReceiver:
         files["Caller.java"] = self._caller("")
         assert self._targets(tmp_path, files, parents) == ["Mid.java::Mid::get"]
 
+    def test_a_type_written_at_the_call_reaches_the_ancestor(self, tmp_path: Path) -> None:
+        source = "class Caller { void run() { ((Child) null).get(0); org.vendor.Child.get(0); } }"
+        assert self._targets(tmp_path, {"Caller.java": source}) == ["Base.java::Base::get"]
+
+    def test_a_member_type_written_at_the_call_keeps_its_scope(self, tmp_path: Path) -> None:
+        """``Kid`` is a member of ``Caller``'s superclass, so its package is known."""
+        outer = "class Outer {\n    static class Kid extends Base {}\n}\n"
+        caller = "class Caller extends Outer {\n    void run() { ((Kid) null).get(0); }\n}\n"
+        files = {
+            "Base.java": self._BASE.partition("\n")[2],
+            "Outer.java": outer,
+            "Caller.java": caller,
+        }
+        parsed = _parse_all(tmp_path, {k: ("java", f"package p;\n{v}") for k, v in files.items()})
+        parents = {
+            "Caller.java::Caller": {"Outer.java::Outer"},
+            "Outer.java::Outer::Kid": {"Base.java::Base"},
+        }
+        assert _edges(parsed, tmp_path, heritage_parents=parents) == [
+            ("Caller.java::Caller::run", "Base.java::Base::get", 0.90, "receiver_same_package")
+        ]
+
     def test_two_declaring_interfaces_give_no_edge(self, tmp_path: Path) -> None:
         files = {
             "A.java": "public interface A {\n    Object get(int i);\n}\n",
@@ -1664,6 +1686,11 @@ class TestInheritedTypedReceiver:
         }
         parents = {"Child.kt::Child": {"Base.kt::Base"}}
         assert self._targets(tmp_path, files, parents, language="kotlin") == []
+
+    def test_a_kotlin_type_name_does_not_walk_ancestors(self, tmp_path: Path) -> None:
+        source = "package p\nopen class B { fun f() {} }\nclass C : B()\nfun g() = C.f()\n"
+        parents = {"Caller.kt::C": {"Caller.kt::B"}}
+        assert self._targets(tmp_path, {"Caller.kt": source}, parents, language="kotlin") == []
 
     def test_a_partial_csharp_type_of_the_same_name_does_not_break_a_kotlin_receiver(
         self, tmp_path: Path
@@ -2290,6 +2317,29 @@ class TestJavaQualifiedTypeReceiver:
         assert [rc.callee_id for rc in resolver.resolve_file("p/Use.java", calls)] == [
             "p/Color.java::Color::m"
         ]
+
+
+class TestJavaChainOnAWrittenType:
+    """The ``a`` of ``new Order().a().b()`` is ``Order``'s, though the caller declares one too."""
+
+    @pytest.mark.parametrize(
+        ("body", "reached"),
+        [
+            ("new Order().a().b();", ["Order::a", "Order::b"]),
+            ("((Order<?>) o).a().b();", ["Order::a", "Order::b"]),
+            ("new BigDecimal(1).b().b();", []),
+        ],
+        ids=["construction", "generic-cast", "outside-type"],
+    )
+    def test_the_written_type_types_the_chain(
+        self, tmp_path: Path, body: str, reached: list[str]
+    ) -> None:
+        files = {
+            "Order.java": "class Order<T> { native Order a(); native Order b(); }\n",
+            "Use.java": f"class Use {{ Use a() {{ return this; }}\nvoid go(Object o) {{ {body} }} }}",
+        }
+        edges = _edges(_parse_all(tmp_path, {k: ("java", v) for k, v in files.items()}), tmp_path)
+        assert [c.partition("::")[2] for _, c, *_ in edges if not c.endswith("::Order")] == reached
 
 
 class TestOwnerAwareModuleTier:

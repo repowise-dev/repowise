@@ -3088,7 +3088,7 @@ class CallResolver(
         """Strategies 2 and 2b, as ``(handled, edge)``.
 
         The receiver names a class that declares the method: in this file, in
-        an imported one, or anywhere at all.
+        an imported one, or anywhere at all. A Java class may inherit it.
         """
         receiver_name = call.receiver_name
         match = self._receiver_pair_match(file_path, (receiver_name, call.target_name))
@@ -3097,8 +3097,13 @@ class CallResolver(
             if imported is not None:
                 return True, ResolvedCall(caller_id, imported, 0.88, call.line, "receiver_import")
         if match is None:
-            return False, None
+            if self._language_of(file_path) == "java" and self._declared_types_named(receiver_name):
+                match = self._typed_receiver_class_target(file_path, call, caller_id, receiver_name)
+            if match is None:
+                return False, None
         sym_id, tier = match
+        if tier == "same_package":
+            return True, ResolvedCall(caller_id, sym_id, 0.90, call.line, "receiver_same_package")
         if tier == "same_file":
             return True, ResolvedCall(caller_id, sym_id, 0.93, call.line, "receiver_same_file")
         if tier == "import":

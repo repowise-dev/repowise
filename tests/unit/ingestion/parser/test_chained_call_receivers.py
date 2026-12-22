@@ -62,3 +62,16 @@ def test_chained_call_carries_structural_inner_call(
     assert call.receiver_call.target_name == inner
     assert call.receiver_call.receiver_name == receiver
     assert call.receiver_call.argument_count == 1
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["((Foo & Bar) x)", "((Foo[]) x)", "new p.Foo<A>()", "new Foo<A>.Bar<B>()", "(new Foo())"],
+)
+def test_a_java_chain_head_that_no_receiver_pattern_names_keeps_no_receiver(
+    parser: ASTParser, head: str
+) -> None:
+    source = f"class Example {{ void use(Object x) {{ {head}.factory().run(); }} }}"
+    parsed = parser.parse_file(_make_file_info("Example.java", "java"), source.encode())
+    (inner,) = [c.receiver_call for c in parsed.calls if c.receiver_call]
+    assert (inner.target_name, inner.receiver_name) == ("factory", None)

@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers.type_heads import _java_written_type
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
@@ -78,9 +79,17 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     return CallReceiver(target_name, receiver_name, argument_count)
 
 
-def _java_member_type_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
-    """*inner* with its ``Outer.Inner`` receiver, as the chain head ``Outer.Inner.m()`` writes it."""
+def _java_type_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
+    """*inner* with the type its head writes: ``Outer.Inner``, ``new Foo()`` or ``((Foo) x)``."""
     obj = node.child_by_field_name("object")
+    if obj is not None and obj.type == "parenthesized_expression":
+        obj = next((n for n in obj.named_children if n.type == "cast_expression"), obj)
+    if obj is not None and obj.type in ("object_creation_expression", "cast_expression"):
+        types = obj.children_by_field_name("type")
+        # The types that java.scm takes for a receiver, so the call reads here as it does alone.
+        one_name = len(types) == 1 and types[0].type in ("type_identifier", "generic_type")
+        written = _java_written_type(types[0], src) if one_name else None
+        return replace(inner, receiver_name=written) if written and "." not in written else inner
     if obj is None or obj.type != "field_access":
         return inner
     path = "".join(_node_text(obj, src).split())
@@ -509,7 +518,7 @@ def _call_from_match(
         _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
-        receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
+        receiver_call = _java_type_receiver(receiver_call_nodes[0], receiver_call, src)
     if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None

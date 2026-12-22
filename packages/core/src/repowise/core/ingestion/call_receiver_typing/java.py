@@ -18,9 +18,20 @@ Ceilings, each a missing type unless it says wrong:
   wildcard import of its class while its own package holds a ``Holder``.
 - Wrong: a type parameter declared after an annotation that holds ``{`` or a nested ``(`` reads
   as a type, also where a call gives it a type argument.
-- Wrong: a chain on an object of a type outside the repository whose inner call is linked to the
-  one repository method of its name (``new BigDecimal(a).multiply(b).divide(c)``) is typed by
-  that method's return type.
+- An inherited method, on ``new Foo()`` or ``((Foo) x)``, where the repository has another ``Foo``
+  and neither is a member type of an enclosing class, where ``Foo`` is in another file and in no
+  package, or where an interface overrides it from its parent interface; a chain on it too.
+- A chain on a cast to a type parameter (``((T) x).a().b()``).
+- Wrong: ``new Foo()``, ``((Foo) x)`` or ``Foo.m()`` where ``Foo`` is a type outside the
+  repository, a type parameter, a class local to the method, or a variable or field, and
+  ``o.new Foo()`` beside a top-level ``Foo``, read as the repository's other ``Foo``.
+- Wrong: ``new Foo() { ... }.m()`` is read as the ``m`` of ``Foo`` where the body overrides it.
+- Wrong: a method counts as inherited by its name alone: a private one, a package-private one of
+  another package, a static one of an interface, and one of an interface that ``Object``, an enum
+  or a superclass outside the repository also declares.
+- Wrong: a chain on a field path, ``super``, a constant, an array element, a literal, a type
+  written qualified or an object in parentheses that is no cast, whose inner call is linked by
+  its name alone (``BigDecimal.ONE.multiply(b).divide(c)``), is typed by that method's return type.
 """
 
 from __future__ import annotations
