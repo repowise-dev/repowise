@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ th { background: var(--band); font-weight: 600; }
 code { font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
 pre { overflow-x: auto; background: var(--band); padding: .6rem .8rem; }
 pre code { font-size: 12px; line-height: 1.45; }
+nav { color: var(--muted); font-size: 13px; margin-bottom: .75rem; }
 """
 
 
@@ -57,10 +59,12 @@ def _safe_name(target_path: str) -> str:
     )
 
 
-def _file_names(pages: list[Any], suffix: str) -> dict[str, str]:
+def _file_names(
+    pages: list[Any], suffix: str, reserved: set[str] | None = None
+) -> dict[str, str]:
     ordered = sorted(pages, key=lambda page: page.id)
     names: dict[str, str] = {}
-    taken: set[str] = set()
+    taken: set[str] = {name.casefold() for name in (reserved or ())}
     leftovers = []
     for page in ordered:
         name = _safe_name(page.target_path)
@@ -78,6 +82,82 @@ def _file_names(pages: list[Any], suffix: str) -> dict[str, str]:
         taken.add(candidate.casefold())
         names[page.id] = candidate
     return names
+
+
+def _href(filename: str) -> str:
+    return urllib.parse.quote(filename, safe="")
+
+
+def _sort_key(page: Any) -> tuple[int, str, str]:
+    return (page.display_order or 0, page.title, page.id)
+
+
+def _wiki_links(metadata_json: str | None) -> list[tuple[str, str]]:
+    if not metadata_json:
+        return []
+    try:
+        metadata = json.loads(metadata_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(metadata, dict):
+        return []
+    raw = metadata.get("wiki_links")
+    if not isinstance(raw, list):
+        return []
+    links: list[tuple[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        target_id = item.get("target_page_id")
+        anchor = item.get("anchor")
+        if isinstance(target_id, str) and target_id and isinstance(anchor, str) and anchor:
+            links.append((target_id, anchor))
+    return links
+
+
+def _render_index(pages: list[Any], file_names: dict[str, str], html_page_fn: Any) -> str:
+    by_id = {page.id: page for page in pages}
+    children: dict[str, list[Any]] = {}
+    roots: list[Any] = []
+    ordered = sorted(pages, key=_sort_key)
+    for page in ordered:
+        parent_id = page.parent_page_id
+        if parent_id and parent_id in by_id and parent_id != page.id:
+            children.setdefault(parent_id, []).append(page)
+        else:
+            roots.append(page)
+
+    visited: set[str] = set()
+
+    def _render_item(page: Any) -> str:
+        visited.add(page.id)
+        label = (
+            f"{page.section_number} {page.title}"
+            if page.section_number
+            else page.title
+        )
+        href = _href(file_names[page.id])
+        sub = [
+            _render_item(child)
+            for child in children.get(page.id, ())
+            if child.id not in visited
+        ]
+        nested = f"<ul>{''.join(sub)}</ul>" if sub else ""
+        return f'<li><a href="{href}">{html.escape(label)}</a>{nested}</li>'
+
+    items: list[str] = []
+    for root in roots:
+        if root.id not in visited:
+            items.append(_render_item(root))
+    for page in ordered:
+        if page.id not in visited:
+            items.append(_render_item(page))
+
+    return html_page_fn(
+        "Wiki Index",
+        _CSS,
+        ["<h1>Wiki Index</h1>", f"<ul>{''.join(items)}</ul>"],
+    )
 
 
 @click.command("export")
@@ -309,20 +389,46 @@ def export_command(
             from repowise.core.report.render import html_page
 
             md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
-            file_names = _file_names(pages, ".html")
+            file_names = _file_names(pages, ".html", reserved={"index.html"})
+            by_id = {page.id: page for page in pages}
             for page in pages:
                 content = page.content
                 first_line, _, rest = content.partition("\n")
                 if first_line == f"# {page.title}":
                     content = rest
-                document = html_page(
-                    page.title,
-                    _CSS,
-                    [f"<h1>{html.escape(page.title)}</h1>", md.render(content)],
-                )
+                nav_parts = ['<a href="index.html">Index</a>']
+                parent_id = page.parent_page_id
+                if parent_id and parent_id in by_id and parent_id != page.id:
+                    parent = by_id[parent_id]
+                    parent_href = _href(file_names[parent_id])
+                    nav_parts.append(
+                        f'Parent: <a href="{parent_href}">{html.escape(parent.title)}</a>'
+                    )
+                body_parts = [
+                    f'<nav>{" &middot; ".join(nav_parts)}</nav>',
+                    f"<h1>{html.escape(page.title)}</h1>",
+                    md.render(content),
+                ]
+                resolved_links = [
+                    (target_id, anchor)
+                    for target_id, anchor in _wiki_links(page.metadata_json)
+                    if target_id in file_names
+                ]
+                if resolved_links:
+                    items = "".join(
+                        f'<li><a href="{_href(file_names[target_id])}">'
+                        f"{html.escape(anchor)}</a></li>"
+                        for target_id, anchor in resolved_links
+                    )
+                    body_parts.append(f"<h2>Links from this page</h2><ul>{items}</ul>")
+                document = html_page(page.title, _CSS, body_parts)
                 (out / file_names[page.id]).write_text(document, encoding="utf-8")
                 progress.advance(task)
-            files_written = len(file_names)
+            (out / "index.html").write_text(
+                _render_index(pages, file_names, html_page),
+                encoding="utf-8",
+            )
+            files_written = len(file_names) + 1
 
         elif fmt == "json":
             data = []

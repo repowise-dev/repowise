@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +36,9 @@ def _row(
     title: str,
     content: str,
     stamp: datetime.datetime,
+    **extra: Any,
 ) -> dict[str, Any]:
-    return {
+    row: dict[str, Any] = {
         "created_at": stamp,
         "updated_at": stamp,
         "id": f"{page_type}:{target_path}",
@@ -52,9 +55,14 @@ def _row(
         "input_tokens": 1,
         "output_tokens": 2,
     }
+    row.update(extra)
+    return row
 
 
-async def _build_repo(tmp_path: Path, pages: list[tuple[str, str, str, str]]) -> Path:
+async def _build_repo(
+    tmp_path: Path,
+    pages: list[tuple[str, str, str, str]] | list[tuple[str, str, str, str, dict[str, Any]]],
+) -> Path:
     import git as gitpython
     from sqlalchemy import insert
 
@@ -81,13 +89,15 @@ async def _build_repo(tmp_path: Path, pages: list[tuple[str, str, str, str]]) ->
             session, name="repo", local_path=str(repo_path), url="https://example.test/repo"
         )
         base = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-        await session.execute(
-            insert(Page),
-            [
-                _row(repo.id, page_type, target, title, content, base)
-                for page_type, target, title, content in pages
-            ],
-        )
+        rows = []
+        for entry in pages:
+            if len(entry) == 5:
+                page_type, target, title, content, extra = entry
+            else:
+                page_type, target, title, content = entry
+                extra = {}
+            rows.append(_row(repo.id, page_type, target, title, content, base, **extra))
+        await session.execute(insert(Page), rows)
         await session.commit()
     await engine.dispose()
     return repo_path
@@ -158,7 +168,8 @@ def html_files(rich_repo: Path, tmp_path: Path) -> dict[str, str]:
 
 
 def test_raw_title_appears_in_no_file(html_files: dict[str, str]) -> None:
-    assert len(html_files) == 6
+    assert "index.html" in html_files
+    assert len(html_files) == 7
     for name, text in html_files.items():
         assert TITLE not in text, name
 
@@ -221,8 +232,9 @@ def test_colliding_targets_get_unique_case_insensitive_names(
 
     files = _export(repo_path, tmp_path / "out", fmt)
 
-    assert len(files) == len(COLLISION_PAGES)
-    assert len({f.name.casefold() for f in files}) == len(COLLISION_PAGES)
+    expected_count = len(COLLISION_PAGES) + (1 if fmt == "html" else 0)
+    assert len(files) == expected_count
+    assert len({f.name.casefold() for f in files}) == expected_count
     assert all(f.suffix == ext for f in files)
     names = {f.name for f in files}
     assert f"x-2{ext}" in names
@@ -243,7 +255,10 @@ def test_suffix_goes_before_extension(tmp_path: Path, fmt: str, ext: str) -> Non
 
     files = _export(repo_path, tmp_path / "out", fmt)
 
-    assert sorted(f.name for f in files) == [f"a_b.py-2{ext}", f"a_b.py{ext}"]
+    expected = [f"a_b.py-2{ext}", f"a_b.py{ext}"]
+    if fmt == "html":
+        expected.append("index.html")
+    assert sorted(f.name for f in files) == sorted(expected)
 
 
 @pytest.mark.parametrize(("fmt", "ext"), [("html", ".html"), ("markdown", ".md")])
@@ -256,6 +271,8 @@ def test_name_mapping_is_stable_across_updated_at_changes(
     def mapping(out_dir: Path) -> dict[str, str]:
         result: dict[str, str] = {}
         for f in _export(repo_path, out_dir, fmt):
+            if fmt == "html" and f.name == "index.html":
+                continue
             text = f.read_text(encoding="utf-8")
             marker = re.search(r"Content for (\S+ \S+)\.", text)
             assert marker is not None
@@ -284,4 +301,193 @@ def test_summary_reports_pages_and_files(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
+    assert "Exported 2 pages to 3 files in" in result.output
+
+
+def _hrefs(html_text: str) -> list[str]:
+    return re.findall(r'href="([^"]+)"', html_text)
+
+
+def test_html_index_hierarchy_ordering_and_cycles(tmp_path: Path) -> None:
+    pages = [
+        (
+            "module_page",
+            "parent",
+            "Parent Guide",
+            "Parent body.\n",
+            {"display_order": 1, "section_number": "1"},
+        ),
+        # Seed children in reverse reading order.
+        (
+            "file_page",
+            "child_b.py",
+            "Child B",
+            "Second child.\n",
+            {
+                "parent_page_id": "module_page:parent",
+                "display_order": 2,
+                "section_number": "1.2",
+            },
+        ),
+        (
+            "file_page",
+            "child_a.py",
+            "Child A",
+            "First child.\n",
+            {
+                "parent_page_id": "module_page:parent",
+                "display_order": 1,
+                "section_number": "1.1",
+            },
+        ),
+        (
+            "file_page",
+            "orphan.py",
+            "Orphan",
+            "Missing parent.\n",
+            {"parent_page_id": "file_page:does_not_exist", "display_order": 2},
+        ),
+        (
+            "file_page",
+            "self.py",
+            "Self Parent",
+            "Points at itself.\n",
+            {"parent_page_id": "file_page:self.py", "display_order": 3},
+        ),
+        (
+            "file_page",
+            "cyc_a.py",
+            "Cycle A",
+            "Cycle node A.\n",
+            {"parent_page_id": "file_page:cyc_b.py", "display_order": 4},
+        ),
+        (
+            "file_page",
+            "cyc_b.py",
+            "Cycle B",
+            "Cycle node B.\n",
+            {"parent_page_id": "file_page:cyc_a.py", "display_order": 5},
+        ),
+    ]
+    repo_path = asyncio.run(_build_repo(tmp_path, pages))
+    out_dir = tmp_path / "site"
+    files = _read_all(_export(repo_path, out_dir, "html"))
+
+    index = files["index.html"]
+    # Parent contains nested children list with Child A before Child B.
+    nested_match = re.search(
+        r'<li><a href="parent\.html">1 Parent Guide</a><ul>(.*?)</ul></li>',
+        index,
+    )
+    assert nested_match is not None
+    nested = nested_match.group(1)
+    assert nested.index("1.1 Child A") < nested.index("1.2 Child B")
+
+    # Every page appears exactly once in index.html.
+    expected_page_files = [
+        "parent.html",
+        "child_a.py.html",
+        "child_b.py.html",
+        "orphan.py.html",
+        "self.py.html",
+        "cyc_a.py.html",
+        "cyc_b.py.html",
+    ]
+    index_links = _hrefs(index)
+    assert sorted(index_links) == sorted(expected_page_files)
+
+    # Children link back to parent; orphan and self-parent do not have a parent link.
+    for child in ("child_a.py.html", "child_b.py.html"):
+        assert '<a href="index.html">Index</a>' in files[child]
+        assert 'Parent: <a href="parent.html">Parent Guide</a>' in files[child]
+    assert '<a href="index.html">Index</a>' in files["orphan.py.html"]
+    assert "Parent:" not in files["orphan.py.html"]
+    assert "Parent:" not in files["self.py.html"]
+
+
+def test_html_index_reserves_name_encodes_hrefs_and_renders_wiki_links(tmp_path: Path) -> None:
+    special_anchor = "a <b> & c"
+    escaped_anchor = "a &lt;b&gt; &amp; c"
+    pages = [
+        (
+            "file_page",
+            "Index",
+            "Index Page",
+            "Collides with generated index.html.\n",
+            {"display_order": 1},
+        ),
+        (
+            "file_page",
+            "index-2",
+            "Index Two",
+            "Keeps index-2.html.\n",
+            {"display_order": 2},
+        ),
+        (
+            "file_page",
+            "guide #1%.py",
+            "Guide <b> & One",
+            "Special filename.\n",
+            {"display_order": 3},
+        ),
+        (
+            "file_page",
+            "linker.py",
+            "Linker",
+            "Links out.\n",
+            {
+                "display_order": 4,
+                "metadata_json": json.dumps(
+                    {
+                        "wiki_links": [
+                            {"target_page_id": "file_page:index-2", "anchor": special_anchor},
+                            {"target_page_id": "file_page:guide #1%.py", "anchor": "guide"},
+                            {"target_page_id": "file_page:missing.py", "anchor": "gone"},
+                        ]
+                    }
+                ),
+            },
+        ),
+    ]
+    repo_path = asyncio.run(_build_repo(tmp_path, pages))
+    out_dir = tmp_path / "site"
+    files = _read_all(_export(repo_path, out_dir, "html"))
+
+    assert "Keeps index-2.html." in files["index-2.html"]
+    assert "Collides with generated index.html." in files["Index-3.html"]
+    assert "Wiki Index" in files["index.html"]
+    assert "Guide &lt;b&gt; &amp; One" in files["index.html"]
+    assert 'href="guide%20%231%25.py.html"' in files["index.html"]
+
+    linker = files["linker.py.html"]
+    assert "<h2>Links from this page</h2>" in linker
+    assert f'<a href="index-2.html">{escaped_anchor}</a>' in linker
+    assert '<a href="guide%20%231%25.py.html">guide</a>' in linker
+    assert "gone" not in linker
+    assert "missing.py" not in linker
+
+    # Every generated href resolves to an existing file on disk.
+    for name, text in files.items():
+        for href in _hrefs(text):
+            target = out_dir / urllib.parse.unquote(href)
+            assert target.is_file(), f"{name} has broken href {href!r} -> {target}"
+
+
+def test_markdown_export_keeps_index_md_and_count_unchanged(tmp_path: Path) -> None:
+    pages = [
+        ("file_page", "Index", "Index Title", "Index body.\n"),
+        ("file_page", "other.py", "Other Title", "Other body.\n"),
+    ]
+    repo_path = asyncio.run(_build_repo(tmp_path, pages))
+    out_dir = tmp_path / "md"
+
+    result = CliRunner().invoke(
+        export_command,
+        [str(repo_path), "--format", "markdown", "--output", str(out_dir)],
+    )
+
+    assert result.exit_code == 0, result.output
     assert "Exported 2 pages to 2 files in" in result.output
+    names = sorted(p.name for p in out_dir.iterdir() if p.is_file())
+    assert names == ["Index.md", "other.py.md"]
+    assert (out_dir / "Index.md").read_text(encoding="utf-8") == "# Index Title\n\nIndex body.\n"
