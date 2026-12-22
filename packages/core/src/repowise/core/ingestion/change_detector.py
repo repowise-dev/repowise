@@ -890,8 +890,9 @@ def _diff_items(repo: object, prefix: str, *revisions: str) -> list[object]:
     raw = read("-M")
     if not _is_utf8(raw):
         # Without renames a record names one file, so it can be dropped alone.
-        records = read("--no-renames").split(b"\0:")
-        raw = b"\0".join(b":" + r.removeprefix(b":") for r in records if _is_utf8(r))
+        fields = read("--no-renames").split(b"\0")
+        records = zip(fields[::2], fields[1::2], strict=False)
+        raw = b"".join(b"%s\0%s\0" % r for r in records if _is_utf8(r[1]))
     items = DiffIndex()
     Diff._handle_diff_line(raw, repo, items)
     return items

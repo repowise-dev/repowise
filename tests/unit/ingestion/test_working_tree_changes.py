@@ -19,6 +19,7 @@ import pytest
 from repowise.core.ingestion.change_detector import (
     ChangeDetector,
     FileDiff,
+    _diff_items,
     has_working_tree_changes,
     merge_file_diffs,
 )
@@ -527,3 +528,10 @@ class TestANameThatIsNotUtf8:
         diffs = ChangeDetector(repo).get_working_tree_changes()
         assert {d.path for d in diffs} == {"main.py", "helpers.py", "util.py"}
         assert has_working_tree_changes(repo)
+
+    def test_one_that_starts_with_a_colon_leaves_nothing_behind(self, repo: Path) -> None:
+        with open(os.path.join(os.fsencode(repo), b":\xe9.py"), "w") as f:
+            f.write("x = 1\n")
+        self._change(repo)
+        items = _diff_items(gitpython.Repo(repo), "", "HEAD")
+        assert [i.b_path for i in items] == ["helpers.py", "main.py", "util.py"]
