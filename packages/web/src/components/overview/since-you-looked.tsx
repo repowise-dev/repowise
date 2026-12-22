@@ -35,7 +35,7 @@ import type {
   BriefingWindowKind,
   ChangeBriefingResponse,
 } from "@/lib/api/changes";
-import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
+import { briefingPending, useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { pageHref } from "@/lib/utils/page-href";
 import { useCanAsk } from "@/components/setup/use-setup";
 import { apiAnchor, commitsViewHref } from "@/lib/changes";
@@ -185,7 +185,19 @@ export function BriefingPanel({
   const modelOff = current?.prose_status === "off";
   // Technical picked before the answer said there is no model reads as Plain.
   const shownDepth = modelOff ? "plain" : depth;
-  const controls = <BriefingControls kind={kind} depth={shownDepth} marker={marker} modelOff={modelOff} onKind={onKind} onDepth={onDepth} />;
+  // Structure still being read or the summary still being written: say the section is refreshing.
+  const refreshing = !!current && briefingPending(current) && !stalled;
+  const controls = (
+    <div className="flex flex-wrap items-center gap-3">
+      {refreshing && (
+        <span role="status" className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+          <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-[var(--color-accent-primary)]" />
+          {t("refreshing")}
+        </span>
+      )}
+      <BriefingControls kind={kind} depth={shownDepth} marker={marker} modelOff={modelOff} onKind={onKind} onDepth={onDepth} />
+    </div>
+  );
   return (
     <OverviewSection
       title={t("title")}
@@ -353,6 +365,8 @@ export function coverageLine(b: Briefing, t: T): string {
 export function noBreaksText(b: Briefing, t: T): string {
   const cov = apiCoverage(b);
   if (!cov) return t("noneFound");
+  // Nothing compared yet is not "none found": say it is not checked, and why.
+  if (cov.checked === 0 && !cov.complete) return b.coverage.structure_pending > 0 ? t("notCheckedYet") : t("notChecked");
   return cov.complete ? t("mightBreakNone") : t("noneFoundChecked", { checked: cov.checked });
 }
 
@@ -360,7 +374,11 @@ export function noBreaksText(b: Briefing, t: T): string {
 function breaksText(b: Briefing, t: T): string {
   const total = b.might_break_total ?? b.might_break.length;
   if (total > 0) return t("summaryBreaks", { count: total });
-  return apiCoverage(b)?.complete ? t("summaryNoBreaks") : t("summaryNoneFound");
+  const cov = apiCoverage(b);
+  if (cov && cov.checked === 0 && !cov.complete) {
+    return b.coverage.structure_pending > 0 ? t("summaryNotCheckedYet") : t("summaryNotChecked");
+  }
+  return cov?.complete ? t("summaryNoBreaks") : t("summaryNoneFound");
 }
 
 /** A cited change as the reader's forge writes it: the server's stored ref, or null (then not shown). */
@@ -1166,7 +1184,9 @@ function shapeText(b: Briefing, t: T): string {
   ].filter((p): p is string => p != null);
   const scoped = read !== undefined && read < b.window.changes;
   if (!parts.length) {
-    if (scoped && read === 0) return t("shapeNoneRead", { total: b.window.changes });
+    if (scoped && read === 0) {
+      return b.coverage.structure_pending > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
+    }
     return scoped ? t("shapeNoneScoped", { read, total: b.window.changes }) : t("shapeNone");
   }
   return (scoped ? `${t("shapeScope", { read, total: b.window.changes })} ` : "") + parts.join(", ");

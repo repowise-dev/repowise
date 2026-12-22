@@ -9,7 +9,10 @@ import { ApiClientError } from "@/lib/api/client";
 import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
 
 const mocks = vi.hoisted(() => ({ hook: vi.fn() }));
-vi.mock("@/lib/hooks/use-change-briefing", () => ({ useChangeBriefing: mocks.hook }));
+vi.mock("@/lib/hooks/use-change-briefing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/hooks/use-change-briefing")>()),
+  useChangeBriefing: mocks.hook,
+}));
 const model = vi.hoisted(() => ({ ready: true }));
 vi.mock("@/components/setup/use-setup", () => ({ useCanAsk: () => model.ready }));
 
@@ -265,6 +268,22 @@ describe("SinceYouLooked", () => {
     expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
     // The summary line does not claim "no breaks" either.
     expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();
+  });
+
+  it("says breaks are not checked yet, and that it is refreshing, while nothing has been read", async () => {
+    seen({
+      briefing: {
+        ...briefing({ might_break: [], might_break_total: 0, prose_status: "writing" }),
+        shape: { ...briefing().shape, read: 0 },
+        coverage: { changes: 12, structure_read: 0, structure_pending: 5, structure_failed: 0, summaries: 4, api_checked: 0, api_eligible: 8, api_partial: 0, complete: false },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText("Not checked yet. The changes are still being read.")).toBeTruthy();
+    expect(screen.getByText(/· breaks not checked yet ·/)).toBeTruthy();
+    expect(screen.queryByText(/None found in the 0 checked/)).toBeNull();
+    expect(screen.queryByText(/no breaks found/)).toBeNull();
+    expect(screen.getAllByRole("status").some((el) => el.textContent === "Refreshing")).toBe(true);
   });
 
   it("claims no coverage a server did not report", async () => {
