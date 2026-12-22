@@ -154,6 +154,7 @@ _SKIP_REASONS: tuple[tuple[str, str], ...] = (
     ("skipped_extra_ignore", "by .repowiseIgnore"),
     ("skipped_submodule", "submodule dirs"),
     ("skipped_nested_repo", "nested git repos"),
+    ("skipped_undecodable_name", "names not valid UTF-8"),
     ("skipped_unknown_language", "unknown type"),
     ("skipped_repowise_output", "written by repowise"),
 )

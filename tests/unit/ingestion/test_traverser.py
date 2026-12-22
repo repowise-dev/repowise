@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -2497,3 +2499,17 @@ class TestDTraceScripts:
         assert _content_language(f, "dlang", _DTRACE_PROVIDER.encode()) is None
         f.write_text(_DTRACE_PROVIDER)
         assert _content_language(f, "dlang", b"module app;\n") == "dlang"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse such a name")
+def test_a_name_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:
+    root = os.fsencode(tmp_path)
+    os.makedirs(os.path.join(root, b"d\xe9r"))
+    for name in (b"app.py", b"caf\xe9.py", b"d\xe9r/inner.py"):
+        with open(os.path.join(root, name), "w") as f:
+            f.write("x = 1\n")
+
+    traverser = FileTraverser(tmp_path)
+
+    assert [f.path for f in traverser.traverse()] == ["app.py"]
+    assert traverser.stats.skipped_undecodable_name == 2
