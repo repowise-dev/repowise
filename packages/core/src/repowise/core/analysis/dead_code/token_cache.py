@@ -1,7 +1,7 @@
 """Each file's scanned tokens, kept between dead-code runs.
 
 The settle passes scan every indexed file's text for identifiers, path-shaped
-tokens and module-path strings, several times a run, and an update repeated
+tokens, module-path strings and guarded JSX renders, several times a run, and an update repeated
 all of it when one file changed. A scan is a pure function of the bytes and the
 pattern, so its token set is cached under ``(kind, sha1 of the bytes)``; which
 tokens a pass then asks about still depends on the run.
@@ -36,6 +36,7 @@ _SCAN_SOURCES = (
     "analysis/dead_code/name_occurrences.py",
     "analysis/dead_code/c_name_uses.py",
     "analysis/dead_code/module_strings.py",
+    "analysis/dead_code/jsx_prop_guards.py",
 )
 
 Tokens = frozenset

@@ -10,6 +10,7 @@ from tree_sitter import Language, Parser
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from .token_cache import scanned
 
 _FUNCTION_NODES = ("function_declaration", "arrow_function", "function_expression", "method_definition")
 _BINDING_CONTAINERS = (
@@ -26,6 +27,18 @@ _BINDING_CONTAINERS = (
 )
 _BINDING_PUNCTUATION = (":", "=", ",", "[", "]", "{", "}", "...", "var", "let", "const")
 _FALSY_LITERALS = ("undefined", "null", "false")
+
+
+def guarded_jsx_renders(file_path: str, src: str) -> list[tuple[str, str, str]]:
+    """:func:`extract_guarded_jsx_renders`, parsed again only when the text changes."""
+    grammar = "ts" if file_path.endswith((".tsx", ".ts")) else "js"
+    # The first match wins, so the triples are kept with their place.
+    triples = scanned(
+        f"jsx_guards:{grammar}",
+        src.encode("utf-8", "surrogatepass"),
+        lambda: enumerate(extract_guarded_jsx_renders(file_path, src)),
+    )
+    return [triple for _, triple in sorted(triples)]
 
 
 def extract_guarded_jsx_renders(
