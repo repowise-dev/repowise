@@ -111,7 +111,11 @@ class TestGetWorkingTreeChanges:
     def test_non_git_directory_is_empty_not_an_error(self, tmp_path: Path) -> None:
         (tmp_path / "loose.py").write_text("x = 1\n", encoding="utf-8")
 
-        assert ChangeDetector(tmp_path).get_working_tree_changes() == []
+        detector = ChangeDetector(tmp_path)
+        assert detector.get_working_tree_changes() == []
+        assert detector.get_update_changes("HEAD~1", "HEAD", include_working_tree=False) == []
+        detector.check_rebuild_overlap("HEAD~1", "HEAD")
+        detector._check_update_paths("HEAD", {"loose.py"})
 
     def test_tracked_changes_the_index_would_skip_are_dropped(self, repo: Path) -> None:
         # A tracked lockfile churning must not mark the repo dirty: it would

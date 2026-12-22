@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -336,3 +337,31 @@ def test_plain_update_retries_overlapping_edits_after_restore(tmp_path: Path) ->
     assert "a.py::committed_total" in view["nodes"]
     assert "a.py::temporary_total" not in view["nodes"]
     assert {row[1] for row in view["symbols"] if row[0] == "a.py"} == {"a.py::committed_total"}
+
+
+def test_overlapping_edit_emits_json_error_and_releases_lock(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.helpers import load_state, read_update_lock, save_state
+    from repowise.cli.platform import telemetry
+    from tests.unit.cli.test_update_unreachable_sync_base import _split_output_runner
+
+    repo = _make_git_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    save_state(repo, {"last_sync_commit": base, "docs_mode": "none", **CURRENT_GIT_HISTORY})
+    source = repo / "a.py"
+    source.write_text("def committed(): pass\n")
+    _git(repo, "commit", "-am", "rename alpha")
+    source.write_text("def local_edit(): pass\n")
+    recorded = {}
+    monkeypatch.setattr(telemetry, "add_command_outcome", recorded.update)
+
+    result = _split_output_runner().invoke(
+        cli, ["update", str(repo), "--no-workspace", "--progress", "json"]
+    )
+
+    assert result.exit_code != 0
+    events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    assert events[-1]["event"] == "error"
+    assert "a.py" in events[-1]["message"] and "--working-tree" in events[-1]["message"]
+    assert recorded.get("failure_reason") == "overlapping_edits"
+    assert load_state(repo)["last_sync_commit"] == base
+    assert read_update_lock(repo) is None
