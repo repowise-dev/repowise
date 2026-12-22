@@ -695,6 +695,14 @@ class ReceiverTypingMixin(
             type_name = self._read_java_type(file_path, caller_id, type_name)
             if "::" in type_name:
                 return self._java_member_target(file_path, call, caller_id, type_name)
+        if self._language_of(file_path) == "python" and "." in type_name:
+            # ``ops.DropIndexOp``: the class its import head names, or
+            # nothing. Its bare tail is never looked up repo-wide.
+            found = self._python_dotted_class(file_path, type_name)
+            if found is None:
+                return None
+            sym_id = self._declares(found[1], call.target_name)
+            return None if sym_id is None else (sym_id, found[2])
         bare = id_segment_name(type_name)
         if bare != type_name:
             found = self._typed_receiver_lookup(file_path, call, caller_id, type_name)
@@ -1546,6 +1554,8 @@ class ReceiverTypingMixin(
         """
         if scope_id is not None and self._language_of(file_path) == "java":
             return self._java_class_named(file_path, scope_id, type_name)
+        if self._language_of(file_path) == "python" and "." in type_name:
+            return self._python_dotted_class(file_path, type_name)
         # A chain hop asks for the type by its written name, arity aside.
         type_name = id_segment_name(type_name)
         bound = self._import_names.get(file_path, {}).get(type_name)
@@ -2291,8 +2301,10 @@ class ReceiverTypingMixin(
         package the callee's file imports as ``pkg``; exactly one type there
         must carry the name. A slice, map or external type yields None.
 
-        A Python return annotation must be one bare class name, quoted or not,
-        read in the callee's file as a chain hop reads a field's type. A
+        A Python return annotation must be one class name, bare or
+        module-qualified, quoted or not, read in the callee's file as a
+        chain hop reads a field's type; a classmethod returning only
+        ``cls(..)`` types its result as its class. A
         property is read, not called, and an ``async def`` returns a coroutine
         unless the call is *awaited*. A Rust call is *awaited* when a ``?`` or
         ``.unwrap()`` unwraps it. Any other language's declared return type is

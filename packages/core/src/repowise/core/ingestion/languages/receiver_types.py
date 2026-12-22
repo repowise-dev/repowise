@@ -106,9 +106,19 @@ _NEWLINE = re.compile(r"\n")
 
 # Python annotates after the name: ``x: T``. The closer keeps the pattern off
 # prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T.
-_PY_TYPE = r"[A-Z]\w*(?:\.\w+)*"
+# A dotted spelling keeps its module segments (``ops.DropIndexOp``): the tail
+# alone may be another module's class, so the scan keeps it whole and the
+# resolver reads it through the import that binds the head.
+_PY_TYPE = r"(?:[a-z_]\w*\.)*[A-Z]\w*(?:\.[A-Z]\w*)*"
 _PY_ANNOTATED = re.compile(
     rf"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=(?P<closer>[=,)\]\n]))"
+)
+# A quoted annotation (``operation: "ops.DropIndexOp"``), read only where a
+# parameter or a statement starts, so a dict's ``"operation": "ops.Foo"``
+# declares nothing.
+_PY_ANNOTATED_QUOTED = re.compile(
+    rf"(?m)(?:^|[(,;])[ \t]*(?P<name>[a-z_]\w*)\s*:\s*"
+    rf"(?P<quote>[\"'])(?P<type>{_PY_TYPE})(?P=quote)\s*(?=(?P<closer>[=,)\]\n]))"
 )
 
 # ``x = T(...)``. Bare-named: ``x = Foo.bar(...)`` is a call on a class, not a
@@ -121,7 +131,8 @@ _PY_CONSTRUCTED = re.compile(r"(?m)^[ \t]*(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-
 # enclosing class wherever it sits, never of the body that makes it. A chain
 # is refused as ``_KT_CONSTRUCTED`` refuses one.
 _PY_SELF_ANNOTATED = re.compile(
-    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=[=\n])"
+    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*"
+    rf"(?P<quote>[\"'])?(?P<type>{_PY_TYPE})(?(quote)(?P=quote))\s*(?=[=\n])"
 )
 _PY_SELF_CONSTRUCTED = re.compile(
     r"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*"
@@ -459,7 +470,13 @@ _GO_FAMILY = (_GO_PARAM, _GO_SHORT_DECL, _GO_VAR_DECL, _GO_FIELD, _GO_EMBEDDED_F
 _KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED, _KT_CONSTRUCTED_LAMBDA)
 _SWIFT_FAMILY = (_SWIFT_ANNOTATED, _SWIFT_CONSTRUCTED)
 _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
-_PY_FAMILY = (_PY_ANNOTATED, _PY_CONSTRUCTED, _PY_SELF_ANNOTATED, _PY_SELF_CONSTRUCTED)
+_PY_FAMILY = (
+    _PY_ANNOTATED,
+    _PY_ANNOTATED_QUOTED,
+    _PY_CONSTRUCTED,
+    _PY_SELF_ANNOTATED,
+    _PY_SELF_CONSTRUCTED,
+)
 _TS_FAMILY = (_TS_ANNOTATED, _TS_PARAMETER_PROPERTY, _TS_CONSTRUCTED)
 
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -1469,7 +1486,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             raw = match.group("type")
             if not _reads_type(match, cleaned, named_traits):
                 continue
-            if pattern is _GO_FIELD and "." in raw:
+            if "." in raw and (pattern is _GO_FIELD or language == "python"):
                 # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
                 type_name, unwrapped = raw, False
             else:

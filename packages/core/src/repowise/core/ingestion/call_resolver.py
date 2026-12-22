@@ -2915,10 +2915,17 @@ class CallResolver(
             ):
                 return None
             module_file = binding.source_file if binding.is_module_alias else None
+            if module_file is None and self._language_of(file_path) == "python":
+                # ``from . import util`` in a body binds the submodule itself,
+                # so ``util.warn()`` follows its ``__init__`` re-export.
+                module_file = self._module_bound(binding)
             name_file = binding.source_file
         else:
             guessed = False
             module_file = self._module_aliases.get(file_path, {}).get(receiver_name)
+            if module_file is None:
+                # ``from . import util`` at module scope, likewise.
+                module_file = self._python_from_imported_module(file_path, receiver_name, caller_id)
             name_file = self._import_names.get(file_path, {}).get(receiver_name)
         # Strategy 1: receiver is a module alias (e.g. "import models" → "models.User()")
         if module_file:

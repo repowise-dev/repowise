@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 
-from ..decorator_names import is_property_accessor, is_property_getter
+from ..decorator_names import decorator_base, is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
 from ..models import NamedBinding, Symbol
-from ..return_types import declared_return_type
+from ..return_types import declared_return_type, signature_parameters
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
 
 # A ``return`` statement opening its line, or following a compound statement's
@@ -67,25 +68,317 @@ class PythonReturnTypes:
         """``_returned_type_id`` for a Python function.
 
         A property or an unawaited coroutine types nothing. With no class
-        annotated, a function that returns an imported module object types
-        its call as that module's file path (``_python_returned_module``).
+        annotated, a classmethod returning only ``cls(..)`` types its call as
+        its class, and a function that returns an imported module object
+        types its call as that module's file path (``_python_returned_module``).
         """
         if is_property_accessor(symbol.decorators) or (symbol.is_async and not awaited):
             return None
-        return self._python_returned_class(symbol, path) or self._python_returned_module(
-            symbol, path
+        return (
+            self._python_returned_class(symbol, path)
+            or self._python_classmethod_returned_class(symbol, path)
+            or self._python_returned_module(symbol, path)
         )
 
     def _python_returned_class(self, symbol: Symbol, path: str) -> str | None:
         """The class id *symbol*'s return annotation names, read in *path*.
 
-        One bare class name, quoted or not: ``Optional[T]``, ``T | None`` and
-        a qualified name type nothing.
+        One class name, bare or module-qualified, quoted or not:
+        ``Optional[T]`` and ``T | None`` type nothing, and a qualified name
+        types only the one repository class its import head names.
         """
         raw = declared_return_type(symbol.signature or "")
         written = raw.strip("\"' ") if raw else ""
-        found = self._class_named(path, written) if written.isidentifier() else None
+        if not written or not all(part.isidentifier() for part in written.split(".")):
+            return None
+        found = self._class_named(path, written)
         return None if found is None else found[1]
+
+    def _python_dotted_class(self, file_path: str, type_name: str) -> tuple[str, str, str] | None:
+        """``(file, class id, tier)`` for a dotted Python annotation in *file_path*.
+
+        ``ops.DropIndexOp`` names the class only through the import that
+        binds ``ops``: a module alias (``import pkg.ops as ops``), a
+        from-imported submodule (``from . import ops``), or a dotted import
+        head (``import pkg.ops`` read as ``pkg.ops.DropIndexOp``). Further
+        lowercase segments walk submodules, a capitalised one is the class
+        that module declares at top level (a package ``__init__`` re-export
+        followed), and any segment after it a class nested in that one.
+        A head no import binds, one bound outside the repository, one
+        rebound at module scope, or a walk that names no single repository
+        class types nothing: the tail alone is never guessed at.
+        """
+        parts = type_name.split(".")
+        if len(parts) < 2 or not all(part.isidentifier() for part in parts):
+            return None
+        head = parts[0]
+        if head in self._externally_bound_names(file_path):
+            return None
+        # A capitalised head this file itself declares is the outer class of
+        # ``Outer.Inner``, not a rebound import.
+        own_class = (
+            head[:1].isupper()
+            and head not in self._import_bindings.get(file_path, {})
+            and self._only_type_in(file_path, head) is not None
+        )
+        if not own_class and self._bound_outside_imports(file_path, [], head):
+            return None
+        # The longest prefix an import binds wins: ``import pkg.ops`` binds
+        # ``pkg.ops`` whole, ``from . import ops`` binds ``ops``, and a
+        # capitalised module alias (``import pkg.ops as Ops``) binds ``Ops``.
+        for width in range(len(parts) - 1, 0, -1):
+            binding = self._import_bindings.get(file_path, {}).get(".".join(parts[:width]))
+            if binding is None:
+                continue
+            module_file = self._python_binding_module(file_path, binding)
+            if module_file is None:
+                # A lowercase alias of a class (``import DropIndexOp as op``)
+                # heads only a nested-class walk.
+                if width == 1:
+                    class_id = self._imported_symbol(binding, head)
+                    symbol = self._symbols_by_id.get(class_id) if class_id else None
+                    if symbol is not None and symbol.kind == "class":
+                        located = self._located(file_path, class_id)
+                        return (
+                            None
+                            if located is None
+                            else self._python_nested_class(located, parts[1:])
+                        )
+                return None
+            if not self._python_imports_agree(file_path, ".".join(parts[:width]), module_file):
+                return None
+            return self._python_module_class(file_path, module_file, parts[width:])
+        if head[:1].isupper():
+            # ``Outer.Inner`` with no import binding ``Outer``: the outer
+            # class as a bare name reads it, declared in this file.
+            found = self._class_named(file_path, head)
+            return None if found is None else self._python_nested_class(found, parts[1:])
+        return None
+
+    def _python_binding_module(self, file_path: str, binding: NamedBinding) -> str | None:
+        """The module file *binding* binds in *file_path*, or None for a value.
+
+        A module alias names its file outright; a from-imported name is a
+        submodule only where ``_module_bound`` proves it (the source file is
+        that submodule and publishes no symbol of its name).
+        """
+        if binding.is_module_alias:
+            source = binding.source_file
+            return source if source in self._parsed_files else None
+        return self._module_bound(binding)
+
+    def _python_imports_agree(self, file_path: str, name: str, module_file: str) -> bool:
+        """Whether every import of *name* in *file_path* binds *module_file*.
+
+        A ``try``/``except ImportError`` pair binding two modules, or one
+        binding a value beside the module, leaves the head ambiguous.
+        """
+        parsed = self._parsed_files.get(file_path)
+        bound = {
+            self._python_binding_module(file_path, binding)
+            for imp in (parsed.imports if parsed else ())
+            for binding in imp.bindings
+            if binding.local_name == name
+        }
+        return bound == {module_file}
+
+    def _python_module_class(
+        self, file_path: str, module_file: str, parts: list[str]
+    ) -> tuple[str, str, str] | None:
+        """The class *parts* names under the module at *module_file*."""
+        while parts and parts[0][:1].islower():
+            module_file = self._python_submodule(module_file, parts[0]) or ""
+            if not module_file:
+                return None
+            parts = parts[1:]
+        if not parts:
+            return None
+        name, nested = parts[0], parts[1:]
+        declaring = self._barrel_origins.get(module_file, {}).get(name) or module_file
+        if declaring != module_file:
+            binding = self._import_bindings.get(module_file, {}).get(name)
+            name = (binding.exported_name if binding else None) or name
+        class_id = f"{declaring}::{name}"
+        symbol = self._symbols_by_id.get(class_id)
+        if symbol is None or symbol.kind != "class":
+            return None
+        tier = "same_file" if declaring == file_path else "import"
+        return self._python_nested_class((declaring, class_id, tier), nested)
+
+    def _python_submodule(self, module_file: str, name: str) -> str | None:
+        """The submodule *name* of the package at *module_file*, or None.
+
+        Only a package has submodules. An attribute the ``__init__`` itself
+        binds (a value, or an import of another module) shadows the
+        submodule file, so it answers instead of the path guess.
+        """
+        if posixpath.basename(module_file) != "__init__.py":
+            return None
+        if self._published(module_file, name, top_level=True) is not None:
+            return None
+        binding = self._import_bindings.get(module_file, {}).get(name)
+        if binding is not None:
+            return self._python_binding_module(module_file, binding)
+        package = posixpath.dirname(module_file)
+        candidates = [
+            candidate
+            for candidate in (f"{package}/{name}.py", f"{package}/{name}/__init__.py")
+            if candidate in self._parsed_files
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _python_nested_class(
+        self, found: tuple[str, str, str], parts: list[str]
+    ) -> tuple[str, str, str] | None:
+        """*found* walked through the classes nested in it that *parts* names."""
+        file_path, class_id, tier = found
+        for part in parts:
+            class_id = f"{class_id}::{part}"
+            symbol = self._symbols_by_id.get(class_id)
+            if symbol is None or symbol.kind != "class":
+                return None
+        return file_path, class_id, tier
+
+    def _python_from_imported_module(
+        self, file_path: str, receiver_name: str | None, caller_id: str
+    ) -> str | None:
+        """The submodule file ``from pkg import util`` binds *receiver_name* to.
+
+        ``util.warn()`` then reads as a module call, so an ``__init__``
+        re-export of ``warn`` is followed as ``import pkg.util as util``
+        already was. A name the caller rebinds, one rebound at module
+        scope, or imports that disagree on the module bind nothing here.
+        """
+        if not receiver_name or self._language_of(file_path) != "python":
+            return None
+        binding = self._import_bindings.get(file_path, {}).get(receiver_name)
+        if binding is None or binding.is_module_alias:
+            return None
+        module_file = self._module_bound(binding)
+        if module_file is None or not self._python_imports_agree(
+            file_path, receiver_name, module_file
+        ):
+            return None
+        if self._bound_outside_imports(file_path, [], receiver_name):
+            return None
+        if self._python_name_rebound(file_path, caller_id, receiver_name):
+            return None
+        return module_file
+
+    def _python_classmethod_returned_class(self, symbol: Symbol, path: str) -> str | None:
+        """The class a ``@classmethod`` returning only ``cls(..)`` builds.
+
+        ``script = ScriptDirectory.from_config(config)`` holds a
+        ``ScriptDirectory`` though ``from_config`` annotates nothing. Every
+        return must construct the first parameter and nothing else, the
+        body must not yield or fall through, and that parameter must not be
+        rebound, shadowed by a nested def or class, or made ``global``.
+        A metaclass owner types nothing: its ``cls`` is a class it makes,
+        so ``cls()`` is that class's instance, not the metaclass's. A
+        decorator beside ``@classmethod`` may replace the function, so it
+        types nothing either.
+        """
+        if symbol.kind != "method" or not symbol.decorators:
+            return None
+        if {decorator_base(d) for d in symbol.decorators} != {"classmethod"}:
+            return None
+        class_id = symbol.id.rpartition("::")[0]
+        owner = self._symbols_by_id.get(class_id)
+        if owner is None or owner.kind != "class" or self._python_metaclass(class_id):
+            return None
+        parameters = signature_parameters(symbol.signature or "") or []
+        if not parameters:
+            return None
+        cls_name = re.split(r"[:=]", parameters[0], maxsplit=1)[0].strip().lstrip("*")
+        if not cls_name.isidentifier():
+            return None
+        lines = self._lines_of(path)
+        body = self._own_body_lines(symbol, path)
+        if self._python_cls_shadowed(symbol, path, body, cls_name):
+            return None
+        returns = 0
+        for n in body:
+            text = lines[n - 1] if n <= len(lines) else ""
+            if _YIELD.search(text):
+                return None
+            ret = _RETURN.match(text)
+            if ret is None:
+                continue
+            returns += 1
+            if not self._returns_only_cls_call(lines, body, n, ret.group(1), cls_name):
+                return None
+        if not returns or not _ends_in_return(lines, body, symbol.start_line):
+            return None
+        return class_id
+
+    def _python_cls_shadowed(
+        self, symbol: Symbol, path: str, body: list[int], cls_name: str
+    ) -> bool:
+        """Whether *cls_name* is rebound inside *symbol*'s own body.
+
+        A nested def or class of the name, a ``global``/``nonlocal``/``del``
+        of it, or any other binding below the ``def`` header (an assignment,
+        a ``for`` or ``as`` target, a lambda parameter) shadows the class
+        the parameter arrived as.
+        """
+        parsed = self._parsed_files.get(path)
+        if any(
+            s.name == cls_name
+            and (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
+            and symbol.start_line < s.start_line <= symbol.end_line
+            for s in (parsed.symbols if parsed is not None else ())
+        ):
+            return True
+        lines = self._lines_of(path)
+        opened = next(
+            (
+                n
+                for n in body
+                if n <= len(lines) and lines[n - 1].split("#", 1)[0].rstrip().endswith(":")
+            ),
+            symbol.start_line,
+        )
+        word = re.escape(cls_name)
+        shadow = re.compile(rf"\b(?:global|nonlocal|del)\b[^#\n]*\b{word}\b")
+        if any(shadow.search(lines[n - 1]) for n in body if opened < n <= len(lines)):
+            return True
+        own = set(body)
+        return any(
+            bound == cls_name and opened < line and line in own
+            for line, _, bound in self._binding_positions_for(path, "python")
+        )
+
+    def _returns_only_cls_call(
+        self, lines: list[str], body: list[int], start: int, rest: str, cls_name: str
+    ) -> bool:
+        """Whether the return at *start* returns ``cls_name(..)`` and nothing else.
+
+        The call may spread over the body's following lines; what follows
+        its closing parenthesis, a comment aside, must be nothing, so
+        ``return cls().run()`` and ``return cls() or x`` type nothing.
+        """
+        text = rest.strip()
+        if not re.match(rf"{re.escape(cls_name)}\s*\(", text):
+            return False
+        own = set(body)
+        depth = 0
+        for n in range(start, max(body, default=start) + 1):
+            if n not in own or n > len(lines):
+                return False
+            chunk = text if n == start else lines[n - 1]
+            for index, char in enumerate(chunk):
+                if char == "#":
+                    break
+                if char in "([{":
+                    depth += 1
+                elif char in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        tail = chunk[index + 1 :].split("#", 1)[0].strip().rstrip(";")
+                        return not tail.strip()
+                    if depth < 0:
+                        return False
+        return False
 
     def _python_returned_module(self, symbol: Symbol, path: str) -> str | None:
         """The repository module file every ``return`` of *symbol* hands on, else None.
