@@ -754,6 +754,8 @@ def test_a_statement_row_reads_as_statements_in_every_form() -> None:
         " · tests not mapped",
         "verify: compare this row in the next orders-db window",
     ]
+    enriched = {**row, "inclusive": 0.4, "samples": 12}
+    assert "with callees 40% · 12 samples" in row_text(enriched)[0]
 
 
 @pytest.mark.asyncio
@@ -868,6 +870,8 @@ def test_a_route_row_reads_as_requests_in_every_form() -> None:
         " · 12.5 ms p95 · 4 errors · tests not mapped",
         "verify: compare this row in the next api window",
     ]
+    enriched = {**row, "inclusive": 0.4, "samples": 12}
+    assert "with callees 40% · 12 samples" in row_text(enriched)[0]
 
 
 def test_a_callee_sends_called_only_when_the_run_never_ran_it() -> None:
