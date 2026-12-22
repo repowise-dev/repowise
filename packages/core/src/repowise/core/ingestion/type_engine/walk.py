@@ -13,7 +13,7 @@ from typing import Any
 from .facts import Body, Expr, member_of
 from .frontend import Place
 from .index import Index, MemberInfo
-from .overloads import Argument, Overloads
+from .overloads import Argument, Choice, Overloads
 from .relate import FREE, Relations
 from .types import NULL, Type, substitute
 from .values import (
@@ -399,9 +399,7 @@ class Walker:
     ) -> Value:
         """What ``receiver.name`` is."""
         if isinstance(receiver, Hint):
-            if self.index.members(receiver.type, name).hits:
-                return self.member_value(receiver.type, name, targs, env, called=called)
-            return Group(name, (), receiver, targs, True) if called else receiver
+            return self._hinted(receiver, name, targs, env, called)
         if isinstance(receiver, Namespace):
             return self.lang.within(receiver.path, name, targs, env.at, self.index)
         #: Whether static members are what is asked for; None for either kind.
@@ -415,6 +413,34 @@ class Walker:
         if t[0] == "t":
             return self._element_named(t, name)
         hits, unseen = self.index.members(t, name)
+        found = self._found(hits, t, name, targs, static, unseen, called)
+        if found is not None:
+            return found
+        if static:
+            return Group(name, (), receiver, targs, unseen) if called else None
+        if name == "Invoke" and self.index.function_type(t) is not None:
+            return Held(t, None)
+        # A property of a base nobody could read, likelier than a method named as a value.
+        return None if unseen and not called else Group(name, (), t, targs, unseen)
+
+    def _hinted(
+        self, hint: Hint, name: str, targs: tuple[Type, ...], env: Env, called: bool
+    ) -> Value:
+        if self.index.members(hint.type, name).hits:
+            return self.member_value(hint.type, name, targs, env, called=called)
+        return Group(name, (), hint, targs, True) if called else hint
+
+    def _found(
+        self,
+        hits: tuple[Hit, ...],
+        t: Type,
+        name: str,
+        targs: tuple[Type, ...],
+        static: bool | None,
+        unseen: bool,
+        called: bool,
+    ) -> Value:
+        """The declared member *name* of *t*: a value, functions or a nested type."""
         held = self._held(hits, name, called)
         if held is not None:
             return held
@@ -422,19 +448,11 @@ class Walker:
         if functions:
             kept = tuple(h for h in functions if static is None or h.member.static == static)
             return Group(name, kept or functions, t, targs, unseen)
-        if static is not False:
-            nested = self.index.nested(t, name, len(targs))
-            if nested is not None:
-                info, outer = nested
-                return TypeName(("c", info.key, outer + targs))
-            if static:
-                return Group(name, (), receiver, targs, unseen) if called else None
-        if name == "Invoke" and self.index.function_type(t) is not None:
-            return Held(t, None)
-        if unseen and not called:
-            # A property of a base nobody could read, likelier than a method named as a value.
+        nested = self.index.nested(t, name, len(targs)) if static is not False else None
+        if nested is None:
             return None
-        return Group(name, (), t, targs, unseen)
+        info, outer = nested
+        return TypeName(("c", info.key, outer + targs))
 
     @staticmethod
     def _element_named(t: tuple[Any, ...], name: str) -> Type:
@@ -497,7 +515,7 @@ class Walker:
 
     def _choose(
         self, hits: Iterable[Hit], args: list[Argument], group: Group, receiver: Type = None
-    ) -> Any:
+    ) -> Choice | None:
         """:meth:`Overloads.choose`, its readings of lambdas kept off the record."""
         recording, self._recording = self._recording, False
         try:
@@ -534,28 +552,24 @@ class Walker:
             # Its type is not read, but whatever it holds is what runs.
             self._answer_members(site, (held.member,))
             return self._library_call(None, (), args)
-        universal = form == "member" and self.lang.is_universal(callee[2])
-        unknown = Answer(unknown="name" if form == "name" else "receiver")
-        self.answer(site, OUTSIDE if universal else unknown)
-        targs = self._targs(callee[3 if form == "member" else 2], env) if site is not None else ()
-        return self._library_call(None, targs, args)
+        return self._call_unknown(callee, args, env)
+
+    def _call_unknown(self, callee: Expr, args: list[Argument], env: Env) -> Value:
+        """A call of something whose declaration was not found."""
+        if callee is None or callee[0] not in ("name", "member"):
+            return self._library_call(None, (), args)
+        by_member = callee[0] == "member"
+        universal = by_member and self.lang.is_universal(callee[2])
+        unknown = Answer(unknown="receiver" if by_member else "name")
+        self.answer(callee[-1], OUTSIDE if universal else unknown)
+        written = callee[3 if by_member else 2] if callee[-1] is not None else ()
+        return self._library_call(None, self._targs(written, env), args)
 
     def _call_group(self, group: Group, site: int | None, written: Any, env: Env) -> Value:
         args = self._arguments(written, env)
         hinted = isinstance(group.receiver, Hint)
-        receiver = group.receiver.type if isinstance(group.receiver, Hint) else None
-        receiver = receiver or value_type(group.receiver)
-        # Only a member written for the type itself is called on its name.
-        on_type = isinstance(group.receiver, TypeName)
-        if isinstance(group.receiver, TypeName):
-            receiver = group.receiver.type
         choice = self._choose(group.hits, args, group) if group.hits else None
-        if choice is None and receiver is not None:
-            extensions = self.index.extensions(group.name, env.at)
-            if hinted:
-                extensions = tuple(m for m in extensions if self._is_specific(m))
-            hits = [Hit(m, {}, 0) for m in extensions if m.extends_type == on_type]
-            choice = self._choose(hits, args, group, receiver) if hits else None
+        choice = choice or self._choose_extension(group, args, env)
         if choice is not None:
             self._settle(args, choice.wanted)
             self._answer_members(site, choice.members)
@@ -572,6 +586,19 @@ class Walker:
         else:
             self.answer(site, Answer(unknown="member"))
         return None
+
+    def _choose_extension(self, group: Group, args: list[Argument], env: Env) -> Choice | None:
+        holder = group.receiver
+        receiver = holder.type if isinstance(holder, (Hint, TypeName)) else value_type(holder)
+        if receiver is None:
+            return None
+        extensions = self.index.extensions(group.name, env.at)
+        if isinstance(holder, Hint):
+            extensions = tuple(m for m in extensions if self._is_specific(m))
+        # Only a member written for the type itself is called on its name.
+        on_type = isinstance(holder, TypeName)
+        hits = [Hit(m, {}, 0) for m in extensions if m.extends_type == on_type]
+        return self._choose(hits, args, group, receiver) if hits else None
 
     def _is_specific(self, member: MemberInfo) -> bool:
         """Whether an extension of the repo is written for one type, not for any."""
@@ -645,12 +672,15 @@ class Walker:
     def construct(self, t: Type, written: Any, env: Env, site: int | None) -> None:
         info = self.index.info(t)
         args = self._arguments(written, env)
-        if info is None or t is None or self.lang.callable_member(info) is not None:
-            self._settle(args, (t if info is not None else None,) * len(args))
-            if info is not None and not info.library:
-                return self._answer_symbols(site, (info.symbol_id,))
-            outside = info is not None or (t is not None and t[0] == "x")
+        if info is None or t is None:
+            self._settle(args, (None,) * len(args))
+            outside = t is not None and t[0] == "x"
             return self.answer(site, OUTSIDE if outside else Answer(unknown="name"))
+        if self.lang.callable_member(info) is not None:
+            self._settle(args, (t,) * len(args))
+            if info.library:
+                return self.answer(site, OUTSIDE)
+            return self._answer_symbols(site, (info.symbol_id,))
         self.index.log.ask(("member", info.key, ".ctor"))
         fixed = info.bindings(t)
         hits = tuple(Hit(m, fixed, 0) for m in info.members.get(".ctor", ()))

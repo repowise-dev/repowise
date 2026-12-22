@@ -322,10 +322,7 @@ class Overloads:
         if params is not None and len(params) != len(function[1]):
             return None
         if infer:
-            for param, wanted in zip(params or (), function[1], strict=False):
-                if param[1] is not None:
-                    written = self._index.resolve(param[1], value.env.at)
-                    self._relate.unify(wanted, written, own, bound)
+            self._unify_written(value, function[1], own, bound)
         returns = substitute(function[2], bound)
         if not self._lang.fits_lambda(value.expr, returns):
             return None
@@ -343,6 +340,15 @@ class Overloads:
         fits = self._relate.converts(gives, substitute(function[2], bound))
         return Score(1, gives) if fits is not None else None
 
+    def _unify_written(
+        self, value: Deferred, inputs: tuple[Type, ...], own: str, bound: Bindings
+    ) -> None:
+        """Bind what the types a lambda writes on its parameters say."""
+        for param, wanted in zip(value.expr[1] or (), inputs, strict=False):
+            if param[1] is not None:
+                written = self._index.resolve(param[1], value.env.at)
+                self._relate.unify(wanted, written, own, bound)
+
     def _group_fits(
         self,
         group: Group,
@@ -354,17 +360,10 @@ class Overloads:
         if not group.hits:
             return Score(FREE)
         returns, void = substitute(function[2], bound), self._lang.void
+        inputs = [substitute(p, bound) for p in function[1]]
         for hit in group.hits:
-            params = [substitute(t, hit.bindings) for t in self._index.signature(hit.member).params]
-            if hit.member.decl.receiver is not None and value_type(group.receiver) is not None:
-                params = params[1:]
-            if len(params) != len(function[1]):
-                continue
-            inputs = [substitute(p, bound) for p in function[1]]
-            if not hit.member.decl.tparams and any(
-                self._relate.converts(given, taken) is None
-                for given, taken in zip(inputs, params, strict=True)
-            ):
+            params = self._taken_by(hit, group, inputs)
+            if params is None:
                 continue
             gives = substitute(self._index.open_return(hit.member), hit.bindings)
             if gives is not None and returns is not None and gives == void and returns != void:
@@ -377,6 +376,19 @@ class Overloads:
                 continue
             return Score(1, gives)
         return None
+
+    def _taken_by(self, hit: Hit, group: Group, inputs: list[Type]) -> list[Type] | None:
+        """The parameters of *hit* where it takes *inputs*, else None."""
+        params = [substitute(t, hit.bindings) for t in self._index.signature(hit.member).params]
+        if hit.member.decl.receiver is not None and value_type(group.receiver) is not None:
+            params = params[1:]
+        if len(params) != len(inputs):
+            return None
+        if hit.member.decl.tparams:
+            return params
+        pairs = zip(inputs, params, strict=True)
+        fits = all(self._relate.converts(given, taken) is not None for given, taken in pairs)
+        return params if fits else None
 
     # -- Which is better ---------------------------------------------------
 

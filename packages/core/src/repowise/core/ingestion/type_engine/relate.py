@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from .frontend import UNDECIDED
-from .index import Index
+from .index import Ancestor, Index
 from .types import Type, agrees, erase, mentions
 
 #: Scores of a conversion: 0 is the same type, a higher one is farther. ``FREE`` fits
@@ -48,8 +48,9 @@ class Relations:
             return 1 if a[0] == "v" and p in self.index.bounds(a) else None
         if p == self.lang.root:
             return TO_ROOT
-        if a[0] == "v":
-            return self._from_parameter(a, p)
+        return self._from_parameter(a, p) if a[0] == "v" else self._by_form(a, p)
+
+    def _by_form(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
         if a[0] == "f" or p[0] == "f":
             return self._functions(a, p)
         if a[0] == "t" and p[0] == "t":
@@ -109,13 +110,9 @@ class Relations:
 
     def _through_ancestors(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
         chain, unseen, unknown = self.index.ancestors(a)
-        for found, _, depth in chain:
-            if found is None or found[0] != p[0] or not _same_name(found, p):
-                continue
-            if agrees(found, p):
-                return depth
-            if self._varies(found, p):
-                return depth + 1
+        distance = self._upward(chain, p)
+        if distance is not None:
+            return distance
         given, wanted = self.index.info(a), self.index.info(p)
         if unknown:
             return FREE
@@ -125,6 +122,17 @@ class Relations:
         if unseen and outside and given is not None and not given.library:
             return FREE
         return self._by_operator(a, p)
+
+    def _upward(self, chain: tuple[Ancestor, ...], p: tuple[Any, ...]) -> int | None:
+        """How far up *chain* a *p* is, one more where only its variance makes it one."""
+        for found, _, depth in chain:
+            if found is None or found[0] != p[0] or not _same_name(found, p):
+                continue
+            if agrees(found, p):
+                return depth
+            if self._varies(found, p):
+                return depth + 1
+        return None
 
     def _varies(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> bool:
         """Whether an *a* is a *p* by the variance of its type parameters."""
@@ -175,18 +183,22 @@ class Relations:
             return
         if not mentions(p, owner):
             return
+        pairs = self._aligned(p, a)
+        if pairs is None:
+            return self._unify_functions(p, a, owner, bound)
+        for wanted, given in pairs:
+            self.unify(wanted, given, owner, bound)
+
+    def _aligned(self, p: tuple[Any, ...], a: tuple[Any, ...]) -> Iterable[Any] | None:
+        """The parts of *p* beside those of *a* they stand for, None where *a* has none."""
         if p[0] == "a" and a[0] == "a":
-            self.unify(p[1], a[1], owner, bound)
-        elif p[0] == "t" and a[0] == "t" and len(a[1]) == len(p[1]):
-            for wanted, given in zip(p[1], a[1], strict=True):
-                self.unify(wanted, given, owner, bound)
-        elif p[0] == "c" and a[0] != "f":
-            seen = self.index.as_ancestor(a, p[1])
-            if seen is not None and seen[0] is not None:
-                for wanted, given in zip(p[2], seen[0][2], strict=False):
-                    self.unify(wanted, given, owner, bound)
-                return
-        self._unify_functions(p, a, owner, bound)
+            return ((p[1], a[1]),)
+        if p[0] == "t" and a[0] == "t" and len(a[1]) == len(p[1]):
+            return zip(p[1], a[1], strict=True)
+        seen = self.index.as_ancestor(a, p[1]) if p[0] == "c" and a[0] != "f" else None
+        if seen is None or seen[0] is None:
+            return None
+        return zip(p[2], seen[0][2], strict=False)
 
     def _unify_functions(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
         wanted, given = self.index.function_type(p), self.index.function_type(a)

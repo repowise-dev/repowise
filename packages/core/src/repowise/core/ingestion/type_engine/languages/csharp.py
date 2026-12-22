@@ -354,12 +354,15 @@ class CSharp:
         if a is None or p is None:
             return UNDECIDED
         index = relations.index
-        if p[0] == "c" and p[1] == _NULLABLE:
+        if _is_nullable(p):
             return self._to_nullable(a, p[2][0], relations)
-        if a[0] == "c" and a[1] == _NULLABLE:
+        if _is_nullable(a):
             return self._from_nullable(a[2][0], p, relations)
         if a == NULL:
             return None if self._is_value(p, index) else UNDECIDED
+        return self._built_in(a, p, index)
+
+    def _built_in(self, a: tuple[Any, ...], p: tuple[Any, ...], index: Index) -> int | None:
         if p == _VALUE:
             if self._is_value(a, index):
                 return 1
@@ -374,7 +377,7 @@ class CSharp:
     def _to_nullable(self, a: tuple[Any, ...], inside: Type, relations: Relations) -> int | None:
         if a == NULL:
             return 1
-        if a[0] == "c" and a[1] == _NULLABLE:
+        if _is_nullable(a):
             return relations.converts(a[2][0], inside)
         score = relations.converts(a, inside)
         return None if score is None else score + 1
@@ -386,7 +389,7 @@ class CSharp:
         return relations.converts(inside, p) if info.kind == "interface" else None
 
     def fits_constant(self, value: int, p: Type, index: Index) -> int | None:
-        if p is not None and p[0] == "c" and p[1] == _NULLABLE:
+        if p is not None and _is_nullable(p):
             p = p[2][0]
         low, high = _INTEGER_RANGES.get(p, (0, 0))
         info = index.info(p)
@@ -500,3 +503,7 @@ def _tails(path: str) -> list[int]:
     while (at := path.rfind(".", 0, at)) > 0:
         cuts.append(len(path) - at)
     return cuts
+
+
+def _is_nullable(t: tuple[Any, ...]) -> bool:
+    return bool(t[0] == "c" and t[1] == _NULLABLE)
