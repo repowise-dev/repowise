@@ -156,6 +156,14 @@ class UnusedExportPass:
         within = members | {sym_id}
         return any(self.ctx._callers_of(method_id) - within for method_id in members)
 
+    def _type_is_used(self, sym_id: str, sym: Any, path: str) -> bool:
+        """Whether a call reaches a constructor or a static member of a nested type."""
+        return (
+            sym.get("language") in _CONTAINER_USE_LANGUAGES
+            and sym.get("kind") in _TYPE_DECLARATION_KINDS
+            and self._members.used(sym_id, path, sym.get("name", ""))
+        )
+
     def _export_file_context(self, node: Any, whitelist: set[str]) -> _ExportFile | None:
         """The file-level facts the unused-export pass needs, or None to skip the file."""
         if _is_synthetic_node(str(node)):
@@ -436,11 +444,8 @@ class UnusedExportPass:
         if unsatisfied_guard is None and self._used_beyond_own_reads(sym_id, sym):
             return True, None
 
-        if self._member_is_used(sym_id, sym.get("language")) or (
-            # A nested type, whose constructor or static member is what a call reaches.
-            sym.get("language") in _CONTAINER_USE_LANGUAGES
-            and sym.get("kind") in _TYPE_DECLARATION_KINDS
-            and self._members.used(sym_id, str(file_ctx.node), sym_name)
+        if self._member_is_used(sym_id, sym.get("language")) or self._type_is_used(
+            sym_id, sym, str(file_ctx.node)
         ):
             return True, None
         return False, unsatisfied_guard
