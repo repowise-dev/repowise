@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
@@ -211,6 +212,12 @@ _CASES = [
     pytest.param(_STAR_TS, _edit(src__old_DOT_ts=None), id="ts-remove-middle-barrel"),
     pytest.param(_STAR_TS, _edit(src__mid_DOT_ts="export * from './third';\n", src__index_DOT_ts="export * from './old';\nexport * from './mid';\n"), id="ts-add-middle-barrel"),
     pytest.param(_STAR_TS, _edit(src__old_DOT_ts="export * from './other';\n"), id="ts-repoint-middle-barrel"),
+    # The keyword alone turns an own-use import into a clause that beats the star.
+    pytest.param(
+        {**_STAR_TS, "src/index.ts": "import { deep } from './other';\nexport * from './third';\n"},
+        _edit(src__index_DOT_ts="export { deep } from './other';\nexport * from './third';\n"),
+        id="ts-import-becomes-a-reexport",
+    ),
     pytest.param(_STAR_PY, _edit(pkg__old_DOT_py=None), id="py-remove-middle-barrel"),
     pytest.param(_STAR_PY, _edit(pkg__old_DOT_py="from .other import *\n"), id="py-repoint-middle-barrel"),
     # A function that happens to be called ``default``, bound by global name.
@@ -582,13 +589,11 @@ def test_shell_and_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: An
 # --- the planner's pieces -------------------------------------------------
 
 
-def _sym(name: str, parent: str | None = None, kind: str = "function") -> Any:
-    return SimpleNamespace(
+def _sym(name: str, parent: str | None = None, kind: str = "function") -> Symbol:
+    return Symbol(
         id=f"f.py::{name}", name=name, qualified_name=name, kind=kind, signature=f"{name}()",
-        visibility="public", decorators=[], modifiers=[], parent_name=parent,
-        is_declaration=False, is_exported_symbol=True, is_async=False,
-        type_parameter_count=0, extension_receiver=None, written_receiver=None,
-        language="python",
+        start_line=1, end_line=2, docstring=None, parent_name=parent,
+        is_exported_symbol=True, language="python",
     )
 
 
@@ -665,7 +670,7 @@ def test_files_spelling_matches_whole_words_and_folds_stems() -> None:
 
     def pf(path: str) -> Any:
         return SimpleNamespace(
-            imports=[1], calls=[], heritage=[], type_refs=[], references=[], registrars=(), schema_refs=[],
+            imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), schema_refs=[],
             file_info=SimpleNamespace(path=path, language="typescript"),
         )
 
@@ -687,7 +692,7 @@ def test_too_large_a_reach_is_refused() -> None:
 
     files = {
         f"f{i}.py": SimpleNamespace(
-            imports=[1], calls=[], heritage=[], type_refs=[], references=[], registrars=(), schema_refs=[],
+            imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), schema_refs=[],
             file_info=SimpleNamespace(path=f"f{i}.py", language="python"), symbols=[],
         )
         for i in range(100)

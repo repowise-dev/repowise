@@ -1,0 +1,21 @@
+{
+  "size": 4,
+  "limit": 100,
+  "isLastPage": true,
+  "start": 0,
+  "values": [
+    {"id": 11, "createdDate": 1765875600000, "user": {"name": "dana", "id": 3, "slug": "dana"}, "action": "OPENED"},
+    {
+      "id": 12, "action": "COMMENTED", "commentAction": "ADDED",
+      "user": {"name": "ci-bot", "id": 9, "slug": "ci-bot"},
+      "comment": {"id": 41, "version": 2, "text": "[//]: # (repowise-ci-summary)\n### Repowise gates: pass", "author": {"name": "ci-bot", "id": 9}, "comments": []}
+    },
+    {
+      "id": 13, "action": "COMMENTED", "commentAction": "ADDED",
+      "user": {"name": "dana", "id": 3, "slug": "dana"},
+      "comment": {"id": 42, "version": 0, "text": "[//]: # (repowise-ci-summary)\non a line", "author": {"name": "dana", "id": 3}},
+      "commentAnchor": {"path": "src/app.py", "line": 12, "lineType": "ADDED", "fileType": "TO"}
+    },
+    {"id": 14, "action": "RESCOPED", "user": {"name": "dana", "id": 3, "slug": "dana"}, "fromHash": "a1", "toHash": "b2"}
+  ]
+}

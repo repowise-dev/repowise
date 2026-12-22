@@ -3,7 +3,7 @@
 Use this page to find places in your code worth a security read, to scan git
 history for leaked credentials, and to gate pull requests on what a change adds.
 Repowise records security signals while it indexes: matches from a registry of
-25 patterns over source text, plus a scan for security-relevant symbol names.
+26 kinds of risky code and credentials, plus a scan for security-relevant symbol names.
 
 It works as a pattern registry. It marks places to read, without taint analysis,
 framework models or dependency lookup, so run a SAST tool and a dedicated secret
@@ -39,7 +39,7 @@ at `GET /api/repos/{repo_id}/security`.
 
 ### What the registry catches
 
-25 pattern kinds plus the symbol-name scan: 26 kinds in all, in three
+26 pattern kinds plus the symbol-name scan: 27 kinds in all, in three
 severities. Nothing is scored or ranked. `security_sensitive_symbol` is
 informational: it marks where security code lives, not a problem.
 
@@ -48,18 +48,26 @@ sample material (decided by the file's code origin, or a test-like directory
 such as `tests/`, `fixtures/` or `examples/`) is recorded at `low` for the
 heuristic secret kinds and every code kind. A provider key format
 (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
-keeps its severity wherever it sits. A non-secret finding in a script, tool,
-benchmark or migration is `low` too. A `google_api_key` in an app's client
+in a test, docs page or sample (by code origin alone) is `med`: listed, but
+below the default gate, unless it is a Stripe test-mode key, which is `low`
+everywhere. Elsewhere it keeps its severity. A keyword secret
+(`hardcoded_password`, `hardcoded_secret`) in vendored or generated code, a data
+folder, or a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file is `low`, and so are the other
+heuristic kinds in vendored or generated code. A non-secret finding in a script, tool,
+build file, benchmark or migration is `low` too, and so is an `exec_call` whose
+command is written out in full. A `google_api_key` in an app's client
 config or client code (a Firebase config, mobile or page source, a Maps
 JavaScript URL) is `low`, because such a key ships to every user of the app by
-design. Restrict it by app or referrer rather than rotating it. The full list
+design. Restrict it by app or referrer rather than rotating it. Other public
+client keys are `low` too (PostHog `phc_`, publishable Stripe `pk_`, a Supabase
+anon key, a reCAPTCHA site key), as is a Stripe test-mode key. The full list
 of exceptions is in
 [architecture/security.md](../architecture/security.md#severity-exceptions).
 
 | Kind | Severity | Matches |
 |------|----------|---------|
-| `eval_call` | high | `eval(...)`. In compiled languages only a free or namespace-qualified call |
-| `exec_call` | high | `exec(...)`, the Python builtin, or a `child_process` `exec`/`execSync` |
+| `eval_call` | high | `eval(...)`. In compiled languages only a free or namespace-qualified call, in Java, Kotlin and Scala only a script engine's |
+| `exec_call` | high | `exec(...)`, the Python builtin, or a `child_process` `exec`/`execSync`. In Java and C#, a shell started with a command built from a value |
 | `pickle_loads` | high | `pickle.loads` |
 | `subprocess_shell_true` | high | `subprocess.*` with `shell=True` |
 | `os_system` | high | `os.system` |
@@ -69,17 +77,18 @@ of exceptions is in
 | `github_token` | high | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` tokens |
 | `slack_token` | high | `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-` tokens |
 | `google_api_key` | high | `AIza` + 35 chars |
-| `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. Publishable `pk_` keys do not fire |
+| `stripe_key` | high | `sk_` or `rk_` then `live_`/`test_`/`prod_`. A test-mode `sk_test_`/`rk_test_` key is `low`. Publishable `pk_` keys do not fire |
 | `gitlab_token` | high | `glpat-` and the other GitLab token prefixes, and runner registration tokens |
 | `azure_devops_pat` | high | the 84-char Azure DevOps PAT |
 | `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`) |
 | `private_key_pem` | high | a `-----BEGIN ... PRIVATE KEY-----` header followed by a key body |
 | `public_env_secret` | high | `API_KEY`/`SECRET`/`TOKEN`/`PASSWORD` behind `NEXT_PUBLIC_` or `VITE_` |
-| `new_function_call` | high | `new Function(...)`, outside Python and the compiled languages |
+| `new_function_call` | high | `new Function(...)`, outside Python, the compiled and the JVM languages |
 | `fstring_sql` | med | a Python f-string query that interpolates a value (`WHERE id = {uid}`) |
-| `concat_sql` | med | `.execute("SELECT ... +` |
+| `concat_sql` | med | `.execute("SELECT ... +`. In Java and C#, SQL text with a value built into it, by concatenation, interpolation or a format string |
 | `template_literal_sql` | med | a JS/TS template literal with `SELECT`+`FROM` or `UPDATE`+`SET` and an interpolation |
-| `tls_verify_false` | med | `verify=False` passed to an HTTP client call |
+| `tls_verify_false` | med | `verify=False` passed to an HTTP client call. In Java and C#, a certificate or host name check that accepts everything |
+| `unsafe_deserialization` | med | Java `ObjectInputStream`, or .NET `BinaryFormatter` and its kin, with no filter on the types |
 | `reject_unauthorized_false` | med | `rejectUnauthorized: false` |
 | `unsafe_inner_html` | med | `__html:` (React's `dangerouslySetInnerHTML`) assigned a non-literal |
 | `weak_hash` | low | MD5 or SHA-1 in use in code. A call passing `usedforsecurity=False` does not fire |
@@ -99,6 +108,8 @@ source with comments and strings masked out, so text describing a call does not
 fire. Vendor key shapes match anywhere, comments included, because a real key in
 a comment is still a leak. Prose, generated and vendored files are scanned for the secret
 kinds only, and placeholder values (`<your key>`, `changeme`, `${}`) are skipped.
+So are values that name a setting, a message or a format
+(`"invalidPasswordMessage"`, `"db.password"`, a URN).
 The full rules per kind are in
 [architecture/security.md](../architecture/security.md#matching-rules).
 
@@ -279,8 +290,8 @@ It judges what the change adds:
   with the commit that added it.
 
 `--fail-on` sets the lowest failing severity (`high` by default, then `med`,
-`low`). Findings in test paths are `low`, so under the default they warn
-without failing. Exit codes: `0` passed, `1` failed, `2` could not evaluate
+`low`). Findings in test paths are `low`, and a provider key format in a
+test is `med`, so under the default they warn without failing. Exit codes: `0` passed, `1` failed, `2` could not evaluate
 (not a git repo, unknown revision, missing merge-base or commits in a shallow
 clone, unreadable baseline). A git error is never read as a clean change.
 
@@ -303,10 +314,12 @@ result as a place to look.
   computed: `eval_call` fires the same on a constant and on a request parameter.
 - No framework semantics. Missing authorization, permissive CORS, unvalidated
   redirects and missing ownership checks are out of reach.
-- The registry is shaped around Python and JS/TS. `pickle_loads`, `os_system`,
-  `subprocess_shell_true`, `tls_verify_false` and `fstring_sql` are Python
-  idioms. On Go, Rust or Java, `eval`/`exec` and the secret kinds are most of
-  what can fire, and a quiet report reflects the registry's shape.
+- The registry covers Python, JS/TS, Java and C#. `pickle_loads`, `os_system`,
+  `subprocess_shell_true` and `fstring_sql` are Python idioms. On Go or Rust,
+  `eval`/`exec` and the secret kinds are most of what can fire, and a quiet
+  report reflects the registry's shape.
+- In Java and C#, a value is followed inside one method only. SQL grown in a
+  `StringBuilder`, or returned by another method, is not reported.
 - Secret detection matches shapes, with no entropy scoring. Providers outside
   the eight vendor shapes are caught only through custom patterns. Use gitleaks
   or trufflehog for full secret scanning.

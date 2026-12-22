@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.matching.common import MatchState
-    from repowise.core.workspace.repo_index import RepoIndex, WorkspaceIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
     from repowise.core.workspace.service_names import ServiceNameMap
 
 _log = logging.getLogger("repowise.workspace.contracts")
@@ -120,7 +120,17 @@ CONTRACTS_FILENAME = "contracts.json"
 # wrapper call with no URL (#7008); links qualified data consumers to a unique
 # bare table (#6793), reads a WITH name as no table (#6552) and refuses a JS
 # local a loop or catch binds again (#6556).
-CONTRACTS_VERSION = 19
+# Version 20 publishes Maven modules as code contracts (#7536), detects sibling
+# CMake dependencies (#7392) and reads manual package dependencies (#7377);
+# serves OpenAPI 3 routes under the servers URL path (#7542), reads allOf
+# objects and ignores value bounds (#7544) and binds an operation to the method
+# its operationId names (#7547); reads calls through thin JS wrappers (#7548),
+# ``base + '/' + id`` and a URL in parentheses (#7551) and
+# ``'/profiles/' + username`` (#7559) as route segments, and a public host as
+# the workspace repo whose routes its calls hit (#7549); ignores Python client
+# names inside other receivers (#7363) and reads explicit methods on aiohttp
+# route decorators (#7366).
+CONTRACTS_VERSION = 20
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
@@ -368,6 +378,38 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
+_CALLABLE_KINDS = frozenset({"method", "function"})
+
+
+def _operation_handler(
+    index: RepoIndex, handler: str, meta: dict[str, Any], importers: dict[str, set[str]]
+) -> IndexedSymbol | None:
+    """The method an OpenAPI ``operationId`` names, else None.
+
+    Only a method or function can serve the operation. When several share the
+    name (``getOwner`` on ``Pet`` and on the controller), the one in a file
+    importing the generated interface ``meta`` names (``OwnersApi``) is it.
+    *importers* caches ``{interface: files importing it}`` across one binding pass.
+
+    Ceiling: only imports of a name outside the repo are read, which is where
+    the generators write the interface (``target/``, ``build/``). An interface
+    checked into the repo is imported over an internal edge the index does not
+    load here; the upgrade is to load internal ``imports`` edges by name too.
+    """
+    found = [s for s in index.symbols_named(handler) if s.kind in _CALLABLE_KINDS]
+    interface = meta.get("handler_interface")
+    if len(found) > 1 and interface:
+        if interface not in importers:
+            importers[interface] = {
+                edge.source_file
+                for edge in index.external_import_edges()
+                if interface in edge.imported_names
+                or edge.external_name.rsplit(".", 1)[-1] == interface
+            }
+        found = [s for s in found if s.file_path in importers[interface]]
+    return found[0] if len(found) == 1 else None
+
+
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
@@ -389,13 +431,18 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     bind is countable from the contracts themselves.
     """
     counts: dict[str, int] = {}
+    importers: dict[str, set[str]] = {}
     for contract in contracts:
         meta = contract.meta or {}
         handler = meta.get("handler") if contract.role == "provider" else None
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = index.symbol_named(handler)
+            symbol = (
+                _operation_handler(index, handler, meta, importers)
+                if meta.get(EXTRACTION_LAYER_KEY) == "openapi"
+                else index.symbol_named(handler)
+            )
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:
@@ -677,7 +724,7 @@ async def run_contract_extraction(
 
     prior = previous_store or ContractStore()
     config_fp = _extraction_config_fingerprint(
-        contract_config, {p.name for p in packages[0]}, message_types
+        contract_config, {p.name for p in packages[0]}, message_types, repo_paths
     )
     heads: dict[str, str | None] = {}
     reusable = await _reusable_repos(
@@ -791,27 +838,31 @@ def _indexed_repo_paths(ws_config: WorkspaceConfig, workspace_root: Path) -> dic
 
 
 def _extraction_config_fingerprint(
-    contract_config: Any, package_names: set[str], message_types: MessageTypeIndex
+    contract_config: Any,
+    package_names: set[str],
+    message_types: MessageTypeIndex,
+    repo_paths: dict[str, Path] | None = None,
 ) -> str:
     """Fingerprint of everything that decides what extraction looks for.
 
     The contract settings that feed extraction, plus the published-package and
     message-type sets: both depend on *other* repos, so a change there moves no
     HEAD here. Matching settings stay out: they re-link the stored rows, which
-    every run does anyway, so editing one re-extracts nothing.
+    every run does anyway, so editing one re-extracts nothing. A repo's
+    ``sql_dialect`` counts only when one is set, so stores without one keep
+    their fingerprint.
     """
-    from .config import STAGE_EXTRACTION
+    from .config import STAGE_EXTRACTION, sql_dialects
 
-    return hashlib.sha256(
-        json.dumps(
-            [
-                contract_config.stage_dict(STAGE_EXTRACTION),
-                sorted(package_names),
-                sorted(message_types.fqns),
-            ],
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()[:16]
+    payload: list[Any] = [
+        contract_config.stage_dict(STAGE_EXTRACTION),
+        sorted(package_names),
+        sorted(message_types.fqns),
+    ]
+    dialects = sql_dialects(repo_paths or {})
+    if any(dialects.values()):
+        payload.append(dialects)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
 async def _reusable_repos(
@@ -1017,7 +1068,9 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    files = await asyncio.to_thread(lambda: list(iter_source_files(repo_path, wanted, exclude)))
+    files = await asyncio.to_thread(
+        lambda: list(iter_source_files(repo_path, wanted, exclude, sql_contracts=True))
+    )
 
     # The symbols ingestion persisted for this repo; None leaves the regex
     # dialects as the only path. Read again by bind_symbol_ids below.

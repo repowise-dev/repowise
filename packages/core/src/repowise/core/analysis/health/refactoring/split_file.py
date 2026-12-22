@@ -62,6 +62,7 @@ from ....ingestion.lang_helpers.anonymous_classes import is_anonymous_scope
 from ....ingestion.symbol_identity import outer_scope
 from ....test_paths import is_test_related_path
 from ...dead_code.file_reachability import BARREL_FILENAMES
+from ..complexity.languages import get_language_map
 from ..effort import effort_bucket
 from .models import RefactoringContext, RefactoringSuggestion
 from .registry import RefactoringDetector, register
@@ -129,7 +130,12 @@ def _is_generated_path(path: str) -> bool:
 
 
 def _is_skippable_path(path: str, language: str | None = None) -> bool:
-    return is_test_related_path(path, language) or _is_generated_path(path)
+    lmap = get_language_map(language) if language else None
+    return (
+        (lmap is not None and lmap.file_is_one_program)
+        or is_test_related_path(path, language)
+        or _is_generated_path(path)
+    )
 
 
 def may_split(path: str, language: str | None, line_count: int, top_level_symbols: int) -> bool:

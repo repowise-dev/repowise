@@ -20,7 +20,9 @@ from repowise.core.analysis.dead_code.serving import (
     coverage_line,
     dead_code_finding_id,
     excluded_kinds,
+    judged_split,
     merge_summary_counts,
+    not_judged_text,
     rollup_by_directory,
     rollup_by_owner,
     serialize_finding,
@@ -38,6 +40,7 @@ from repowise.core.persistence.crud.analysis.dead_code import (
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, merge_findings
@@ -66,7 +69,7 @@ async def _get_dead_code_all_repos(
 
     async def _one_repo(
         ctx: Any,
-    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool]:
+    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool, dict[str, int]]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
             failed = await dead_code_failed(session, repository.id)
@@ -78,13 +81,14 @@ async def _get_dead_code_all_repos(
             repo_findings, withheld = filters.split_withheld(repo_findings)
             repo_findings, gated = filters.split_gated(repo_findings)
             origins = await finding_origins(session, repository.id, repo_findings)
+            not_judged = judged_split(await production_languages(session, repository.id))[1]
         served, outside = split_production(
             serve_findings(repo_findings, **_cross_repo_cut(ctx.alias)), origins
         )
         serialized = [
             serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
         ]
-        return serialized, summary_counts(served), withheld, gated, outside, failed
+        return serialized, summary_counts(served), withheld, gated, outside, failed, not_judged
 
     fed = Federation()
     answered = await fed.run(_one_repo)
@@ -92,13 +96,16 @@ async def _get_dead_code_all_repos(
     merged_withheld: dict[str, dict] = {}
     merged_gated: dict[str, dict] = {}
     merged_outside: dict[str, int] = {}
-    for _, (_, _, withheld, gated, outside, _) in answered:
+    merged_not_judged: dict[str, int] = {}
+    for _, (_, _, withheld, gated, outside, _, not_judged) in answered:
         for into, held in ((merged_withheld, withheld), (merged_gated, gated)):
             for name, entry in held.items():
                 merged = into.setdefault(name, {**entry, "count": 0})
                 merged["count"] += entry["count"]
         for origin, count in outside.items():
             merged_outside[origin] = merged_outside.get(origin, 0) + count
+        for language, files in not_judged.items():
+            merged_not_judged[language] = merged_not_judged.get(language, 0) + files
 
     summary = build_summary(
         merge_summary_counts([part[1] for _, part in answered]),
@@ -108,6 +115,8 @@ async def _get_dead_code_all_repos(
         merged_gated,
         merged_outside,
     )
+    if merged_not_judged:
+        summary["not_judged"] = merged_not_judged
     tiers = build_tiers(merged_findings, limit, tier)
     _drop_empty_tier_descriptions(tiers)
 
@@ -166,13 +175,17 @@ def _resolve_min_confidence(value: float | str, ignored: list[dict[str, Any]]) -
         return RISK_CAP_CONFIDENCE
 
 
+#: Findings per tier when ``limit`` is not passed, or spells no number.
+DEFAULT_LIMIT_PER_TIER = 10
+
+
 @mcp.tool(surface_order=100, artifact_type="dead_code", presentation="dead_code", evidence_basis="inferred")
 async def get_dead_code(
     repo: str | None = None,
     kind: str | None = None,
     min_confidence: float | str = RISK_CAP_CONFIDENCE,
     safe_only: bool = False,
-    limit: int = 10,
+    limit: int = DEFAULT_LIMIT_PER_TIER,
     tier: str | None = None,
     directory: str | None = None,
     owner: str | None = None,
@@ -208,14 +221,17 @@ async def get_dead_code(
     # finding is ~400 chars, so 3 tiers x ~25 findings keeps us under budget
     # with headroom for summary/grouping fields.
     max_per_tier = 25
-    requested_limit = limit
-    limit = min(max(limit, 1), max_per_tier)
-    limit_clamped = requested_limit > max_per_tier
-
     # Validated before anything is fetched: an unrecognised kind or tier is
     # dropped rather than filtered on, so the answer is the unfiltered one plus
     # a note, not "No dead code found matching your filters" over 445 findings.
     ignored: list[dict[str, Any]] = []
+    requested_limit, unread_limit = numeric_argument(limit, DEFAULT_LIMIT_PER_TIER)
+    if unread_limit is not None:
+        ignored.append(
+            {"argument": "limit", "values": [unread_limit], "default": DEFAULT_LIMIT_PER_TIER}
+        )
+    limit = min(max(requested_limit, 1), max_per_tier)
+    limit_clamped = requested_limit > max_per_tier
     kind = resolve_enum_argument(kind, _DEAD_CODE_KINDS, argument="kind", ignored=ignored)
     tier = resolve_enum_argument(tier, TIER_FLOORS, argument="tier", ignored=ignored)
     confidence_floor = _resolve_min_confidence(min_confidence, ignored)
@@ -308,6 +324,7 @@ async def get_dead_code(
             session, repository.id, cache_key=index_state_key(repository)
         )
         origins = await finding_origins(session, repository.id, all_findings)
+        languages = await production_languages(session, repository.id)
 
     served, outside = split_production(
         serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
@@ -325,6 +342,9 @@ async def get_dead_code(
     tiers = build_tiers(serialized, limit, tier, on_overflow=_keep_overflow)
     counts = summary_counts(served)
     summary = build_summary(counts, len(serialized), filters, withheld, gated, outside)
+    _judged, not_judged = judged_split(languages)
+    if not_judged:
+        summary["not_judged"] = not_judged
 
     result: dict[str, Any] = {"summary": summary, "tiers": tiers}
     if group_by == "directory":
@@ -343,7 +363,7 @@ async def get_dead_code(
     # A list that holds every match can read as exhaustive; say what no pass judged.
     if _shows_every_match(tiers) and (
         line := coverage_line(
-            await _production_languages(ctx),
+            languages,
             private_listed=_private_shown(include_internals, filters),
             private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
         )
@@ -420,12 +440,6 @@ async def _knows_directory(
     return row.first() is not None
 
 
-async def _production_languages(ctx: Any) -> list[str]:
-    async with get_session(ctx.session_factory) as session:
-        repository = await _get_repo(session)
-        return await production_languages(session, repository.id)
-
-
 def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
     """Whether a call with *include_internals* lists ``unused_internal``: the
     registry withholds a hidden type even when asked for it."""
@@ -466,6 +480,8 @@ def _headline(
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
     if outside := sum((summary.get("outside_production") or {}).values()):
         line += f", {outside} outside production code (see summary.outside_production)"
+    if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
+        line += f"; not judged for {not_judged}"
     return line + "." + _unfinished_note(unfinished)
 
 

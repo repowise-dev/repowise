@@ -2,13 +2,15 @@
 
 /**
  * Fix first: the ranked list of what to fix in this repository, as core built
- * it. The header states the scope exactly (shown of eligible); what each rule
- * excluded is one click away in a popover; the list is the payload's order.
+ * it. The header states the scope exactly (shown of due, or of eligible); what
+ * each rule excluded is one click away in a popover; the list is the payload's
+ * order. A host that pages the due `queue` (`part`) can pass the `backlog`
+ * (later items): it is listed apart, closed until opened, never mixed in.
  * Shared by every host: the host fetches, routes and writes, this renders.
  */
 
-import { useCallback, useState, type ElementType } from "react";
-import type { FixFirstQueue, FixItem, FixScope } from "@repowise-dev/types/fix-first";
+import { useCallback, useState, type ElementType, type ReactNode } from "react";
+import type { FixFirstQueue, FixItem, FixPart, FixScope } from "@repowise-dev/types/fix-first";
 
 import { Skeleton, SkeletonRegion } from "../../ui/skeleton";
 import { Popover, PopoverContent, PopoverTrigger } from "../../ui/popover";
@@ -20,7 +22,13 @@ import { formatNumber } from "../../lib/format";
 import { AiPromptModal, fileChatContext } from "../ai-prompt-modal";
 import type { AiPromptFlavor } from "../ai-prompt-builder";
 import { FixFirstItem, type FixTriageStatus } from "./fix-first-item";
-import { exclusionEntries, exclusionPhrase, fixFirstScopeSentence, fixLocation } from "./scope";
+import {
+  backlogCount,
+  exclusionEntries,
+  exclusionPhrase,
+  fixFirstScopeSentence,
+  fixLocation,
+} from "./scope";
 
 export interface FixFirstListProps {
   queue: FixFirstQueue | undefined;
@@ -43,6 +51,13 @@ export interface FixFirstListProps {
   defaultOpen?: boolean | undefined;
   /** Section heading. Callers with i18n pass their translated string. */
   title?: string | undefined;
+  /** Which list `queue` holds: `queue` (due items only) turns on the backlog
+   *  line; omitted, `queue` is every item in rank order. */
+  part?: FixPart | undefined;
+  /** The backlog's items, once the host has read them. */
+  backlog?: FixFirstQueue | undefined;
+  /** Called when the backlog is opened, so the host reads it only then. */
+  onBacklogOpen?: (() => void) | undefined;
 }
 
 export function FixFirstList({
@@ -60,6 +75,9 @@ export function FixFirstList({
   flush = false,
   defaultOpen = false,
   title = "Highest-interest technical debt",
+  part,
+  backlog,
+  onBacklogOpen,
 }: FixFirstListProps) {
   // Every row starts as its one or two scan lines; the detail opens per row.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -89,8 +107,22 @@ export function FixFirstList({
   ) : undefined;
 
   const description = queue
-    ? `${fixFirstScopeSentence(queue)}${scope === "all" ? " Test files are included." : ""}`
+    ? `${fixFirstScopeSentence(queue, part)}${scope === "all" ? " Test files are included." : ""}`
     : undefined;
+  const waiting = queue && part === "queue" ? backlogCount(queue) : 0;
+  const renderItem = (item: FixItem) => (
+    <FixFirstItem
+      key={item.id}
+      item={item}
+      expanded={expanded.has(item.id)}
+      onToggle={() => toggle(item.id)}
+      fileHref={fileHref}
+      planHref={planHref}
+      onAiPrompt={loadPrompt ? setPromptFor : undefined}
+      onTriage={onTriage}
+      LinkComponent={LinkComponent}
+    />
+  );
 
   const count = queue ? queue.items.length : null;
   const exclusions = queue ? exclusionEntries(queue.totals.excluded) : [];
@@ -114,6 +146,8 @@ export function FixFirstList({
 
   return (
     <OverviewSection
+      // The Overview's findings inventory links here ("View ranked health fixes").
+      id="fix-first"
       title={title}
       flush={flush}
       collapsible
@@ -142,23 +176,20 @@ export function FixFirstList({
           <Skeleton className="h-20 w-full" />
         </SkeletonRegion>
       ) : queue && queue.items.length === 0 ? (
-        <FixFirstEmpty queue={queue} />
+        <FixFirstEmpty queue={queue} waiting={waiting} />
       ) : queue ? (
         <ol className="flex flex-col divide-y divide-[var(--color-border-default)]">
-          {queue.items.map((item) => (
-            <FixFirstItem
-              key={item.id}
-              item={item}
-              expanded={expanded.has(item.id)}
-              onToggle={() => toggle(item.id)}
-              fileHref={fileHref}
-              planHref={planHref}
-              onAiPrompt={loadPrompt ? setPromptFor : undefined}
-              onTriage={onTriage}
-              LinkComponent={LinkComponent}
-            />
-          ))}
+          {queue.items.map(renderItem)}
         </ol>
+      ) : null}
+
+      {!error && waiting > 0 ? (
+        <FixFirstBacklog
+          waiting={waiting}
+          backlog={backlog}
+          onOpen={onBacklogOpen}
+          renderItem={renderItem}
+        />
       ) : null}
 
       <AiPromptModal
@@ -177,8 +208,56 @@ export function FixFirstList({
   );
 }
 
-/** Nothing queued: all clear, left out by a rule, or never analyzed. Each says something different. */
-function FixFirstEmpty({ queue }: { queue: FixFirstQueue }) {
+/** The backlog under the queue: closed, its count on the summary, its items
+ *  read by the host only once it is opened. */
+function FixFirstBacklog({
+  waiting,
+  backlog,
+  onOpen,
+  renderItem,
+}: {
+  waiting: number;
+  backlog: FixFirstQueue | undefined;
+  onOpen: (() => void) | undefined;
+  renderItem: (item: FixItem) => ReactNode;
+}) {
+  return (
+    <details
+      className="group"
+      onToggle={(e) => {
+        if ((e.currentTarget as HTMLDetailsElement).open) onOpen?.();
+      }}
+    >
+      <summary className="cursor-pointer text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
+        Backlog: <span className="tabular-nums">{formatNumber(waiting)}</span> lower-priority{" "}
+        {waiting === 1 ? "item" : "items"}, kept apart from the queue
+      </summary>
+      {backlog ? (
+        <ol className="mt-2 flex flex-col divide-y divide-[var(--color-border-default)]">
+          {backlog.items.map(renderItem)}
+        </ol>
+      ) : (
+        <SkeletonRegion className="mt-2 flex flex-col gap-3" label="Loading the backlog">
+          <Skeleton className="h-12 w-full" />
+        </SkeletonRegion>
+      )}
+    </details>
+  );
+}
+
+/** Nothing queued: only backlog left, all clear, left out by a rule, or never
+ *  analyzed. Each says something different. */
+function FixFirstEmpty({ queue, waiting }: { queue: FixFirstQueue; waiting: number }) {
+  if (waiting > 0) {
+    return (
+      <EmptyState
+        size="compact"
+        tone="positive"
+        title="Nothing due"
+        description="No function or finding is worth fixing ahead of the rest. Lower-priority items wait in the backlog below."
+      />
+    );
+  }
   const excluded = exclusionPhrase(queue.totals.excluded);
   if (excluded) {
     return (

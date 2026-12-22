@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,7 +41,7 @@ def test_a_cost_gate_with_no_terminal_says_so(monkeypatch: pytest.MonkeyPatch) -
     """
     from repowise.cli import cost_gate
 
-    monkeypatch.setattr(cost_gate.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
     est = SimpleNamespace(estimated_cost_usd=99.0, cost_range=None)
 
     assert _reason(cost_gate.cost_gate_blocks, est, yes=False, message="?") == "cost_gate_no_tty"
@@ -52,7 +53,7 @@ def test_the_cost_gate_still_lets_a_cheap_or_approved_run_through(
     """The control: instrumenting the refusal must not create one."""
     from repowise.cli import cost_gate
 
-    monkeypatch.setattr(cost_gate.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
     cheap = SimpleNamespace(estimated_cost_usd=0.01, cost_range=None)
     dear = SimpleNamespace(estimated_cost_usd=99.0, cost_range=None)
 

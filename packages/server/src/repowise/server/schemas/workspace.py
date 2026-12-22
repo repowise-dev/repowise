@@ -49,6 +49,13 @@ class WorkspaceRepoEntry(BaseModel):
     # Optional skip reason captured in state.json — surfaced as a
     # transparency hint when docs are disabled.
     docs_skip_reason: str | None = None
+    # Index-vs-checkout freshness, read as ``GET /api/repos/summary`` reads it.
+    # ``index_behind`` is ``None`` when the comparison could not run (no git
+    # checkout, no recorded index commit, not indexed), never ``False``, so
+    # "current" and "unknown" stay separable.
+    indexed_commit: str | None = None
+    live_head: str | None = None
+    index_behind: bool | None = None
 
 
 class WorkspaceCrossRepoSummary(BaseModel):

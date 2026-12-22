@@ -145,6 +145,7 @@ def test_fix_first_vocabularies_match_python() -> None:
         FIX_IMPROVES,
         FIX_KINDS,
         FIX_LEVELS,
+        FIX_PARTS,
         FIX_SCOPES,
         FIX_TIERS,
     )
@@ -158,6 +159,7 @@ def test_fix_first_vocabularies_match_python() -> None:
         "FixFactBasis": FIX_FACT_BASES,
         "FixExclusion": FIX_EXCLUSIONS,
         "FixScope": FIX_SCOPES,
+        "FixPart": FIX_PARTS,
     }
     for alias, values in pairs.items():
         assert _union_members(alias, "fix-first.ts") == set(values), alias

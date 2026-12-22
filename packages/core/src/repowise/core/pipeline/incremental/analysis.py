@@ -266,6 +266,7 @@ def run_partial_analysis(
                 _traversal_stats.unindexed_source_files() if _traversal_stats is not None else []
             ),
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            build_units=getattr(graph_builder, "build_units", None),
         )
         # Repo-wide, and persisted repo-wide. The detectors were always
         # repo-wide — the update path just discarded everything outside the

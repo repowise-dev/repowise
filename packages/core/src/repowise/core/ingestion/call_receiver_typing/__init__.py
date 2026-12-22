@@ -86,6 +86,7 @@ from ._shared import (  # noqa: F401
 )
 from .callbacks import CallbackParameterTypes, _TypedCallback
 from .cpp import CppFieldOwners, _CppFacts
+from .csharp import CSharpTypeVisibility
 from .framework import FrameworkReceiverTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
@@ -95,11 +96,18 @@ from .rust import RustReturnTypes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
 # Pascal's are ``class``/``record helper for T`` methods.
-_EXTENSION_LANGUAGES = frozenset({"csharp", "kotlin", "pascal"})
+_EXTENSION_LANGUAGES = frozenset({"csharp", "kotlin", "pascal", "dart"})
 # Bitwise members of Kotlin's ``Int`` and ``Long`` and the parameter type each
 # takes (None: the receiver's own). A member beats a same-named extension
 # wherever it accepts the argument, so ``i and 0x3f`` is ``Int.and(Int)``.
-_KOTLIN_BITWISE_MEMBERS = {"and": None, "or": None, "xor": None, "shl": "Int", "shr": "Int", "ushr": "Int"}
+_KOTLIN_BITWISE_MEMBERS = {
+    "and": None,
+    "or": None,
+    "xor": None,
+    "shl": "Int",
+    "shr": "Int",
+    "ushr": "Int",
+}
 # Members an extension of the same name can never beat: those of Kotlin's
 # ``Any``, which every type has, and the common ones of the builtin types a
 # library declares, which the repo's index cannot see. Not exhaustive.
@@ -186,6 +194,7 @@ def _awaited_type(raw: str, language: str | None) -> str | None:
     # A C# awaitable that is no Task<T> yields no type written here.
     return None if language == "csharp" else raw
 
+
 _T = TypeVar("_T", bound=tuple)
 
 
@@ -251,6 +260,17 @@ def _enclosing_id(symbol_id: str) -> str:
     return symbol_id.rpartition("::")[0]
 
 
+def _is_dart_constructor(symbol: Symbol) -> bool:
+    """A Dart constructor: a method named for its class, bare or as ``Class.named``."""
+    parent = symbol.parent_name
+    return (
+        symbol.language == "dart"
+        and symbol.kind == "method"
+        and bool(parent)
+        and (symbol.name == parent or symbol.name.startswith(f"{parent}."))
+    )
+
+
 def _fields_by_class(
     declarations: tuple[Declaration, ...], symbols: Sequence[Symbol], language: str
 ) -> dict[str, dict[str, str | None]]:
@@ -314,8 +334,7 @@ def _type_symbols(symbols: Sequence[Symbol]) -> list[Symbol]:
     return [
         s
         for s in types
-        if (s.kind != "impl" or s.id not in declared)
-        and not (s.is_declaration and s.id in defined)
+        if (s.kind != "impl" or s.id not in declared) and not (s.is_declaration and s.id in defined)
     ]
 
 
@@ -338,6 +357,38 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     for symbol in _type_symbols(parsed.symbols):
         by_name.setdefault(symbol.name, []).append(symbol.id)
     return by_name
+
+
+_KOTLIN_HEADER_TOKEN = re.compile(
+    r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\n])*"|'
+    r"'(?:\\.|[^'\\\n])*'|[(){}]"
+)
+_KOTLIN_COMMENT_MARKER = re.compile(r"/\*|\*/")
+
+
+def _kotlin_block_end(text: str, pos: int) -> int:
+    depth = 1
+    for marker in _KOTLIN_COMMENT_MARKER.finditer(text, pos):
+        depth += 1 if marker.group() == "/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(text)
+
+
+def _kotlin_class_body_start(text: str, start_line: int, end_line: int) -> int:
+    """Line of the class body brace, excluding comments, strings and constructor defaults."""
+    pos = depth = 0
+    while token := _KOTLIN_HEADER_TOKEN.search(text, pos):
+        pos = token.end()
+        value = token.group()
+        if value == "/*":
+            pos = _kotlin_block_end(text, pos)
+        elif value == "{":
+            if depth == 0:
+                return start_line + text.count("\n", 0, token.start())
+        else:
+            depth = max(0, depth + {"(": 1, ")": -1}.get(value, 0))
+    return end_line
 
 
 def _ends_the_statement(text: str, at: int) -> bool:
@@ -364,6 +415,7 @@ def _rebinds_global(text: str, name: str) -> bool:
 
 
 class ReceiverTypingMixin(
+    CSharpTypeVisibility,
     JavaTypeVisibility,
     PythonReturnTypes,
     GoReturnTypes,
@@ -382,11 +434,14 @@ class ReceiverTypingMixin(
         self._source_text: dict[str, str] = {}
         self._raw_sources: dict[str, bytes] = {}
         self._declarations: dict[str, tuple[Declaration, ...]] = {}
+        self._kotlin_headers: dict[str, dict[str, dict[str, str | None]]] = {}
         self._call_assignments: dict[str, tuple[CallAssignment, ...]] = {}
         self._destructurings: dict[str, tuple[Destructuring, ...]] = {}
         # {file: {(line, receiver, target): call site}}, for the calls above.
         self._call_sites: dict[str, dict[tuple[int, str | None, str], CallSite]] = {}
         self._symbol_spans: dict[str, dict[str, tuple[int, int]]] = {}
+        # {C# file: its namespace declarations}, kept for every file asked about.
+        self._csharp_namespace_spans: dict[str, list[tuple[int, int, str]]] = {}
         self._body_types: dict[tuple[str, str], dict[str, str | None]] = {}
         self._field_types: dict[str, dict[str, dict[str, str | None]]] = {}
         # {file: {class_id: {field: type}}} for fields held through an Arc/Rc.
@@ -433,6 +488,36 @@ class ReceiverTypingMixin(
             file_path, self._file_extension_methods, self._merged_import_extensions
         )
 
+    def _dart_extension_target(
+        self, file_path: str, type_name: str, method_name: str, key: tuple[str, str]
+    ) -> tuple[str, str] | None:
+        if self._reaches_a_member(type_name, method_name):
+            return None
+        repo_types = [
+            path
+            for path, _, _ in self._declared_types_named(type_name)
+            if self._language_of(path) == "dart"
+        ]
+        if len(repo_types) > 1:
+            return None
+        dart_exts = getattr(self, "_dart_file_extension_methods", {})
+        own = dart_exts.get(file_path, {})
+        if key in own:
+            return (
+                (own[key], "same_file")
+                if self._writes_one_type(file_path, file_path, type_name)
+                else None
+            )
+        matches = [
+            (p, sym_id)
+            for p in self._visible_files(file_path)
+            if (sym_id := dart_exts.get(p, {}).get(key)) is not None
+        ]
+        if len(matches) != 1:
+            return None
+        ext_path, sym_id = matches[0]
+        return (sym_id, "import") if self._writes_one_type(file_path, ext_path, type_name) else None
+
     def _extension_target(
         self, file_path: str, key: tuple[str, str], argument_count: int | None = None
     ) -> tuple[str, str] | None:
@@ -441,6 +526,11 @@ class ReceiverTypingMixin(
         Same three scopes as ``_receiver_pair_match``, over the extension index.
         Kotlin has no global one: see ``_kotlin_extension_scope``.
         """
+        type_name, method_name = key
+        lang = self._language_of(file_path)
+        if lang == "dart":
+            return self._dart_extension_target(file_path, type_name, method_name, key)
+
         site = self._extension_methods.get(key)
         if site is None:
             return None
@@ -452,7 +542,7 @@ class ReceiverTypingMixin(
         own = self._file_extension_methods.get(file_path, {})
         if key in own:
             return own[key], "same_file"
-        if self._language_of(file_path) == "kotlin":
+        if lang == "kotlin":
             return self._kotlin_extension_scope(file_path, site, method_name)
         merged = self._merged_extension_methods_for(file_path)
         if key in merged:
@@ -476,14 +566,12 @@ class ReceiverTypingMixin(
             return None
         index = self._get_jvm_index()
         package = index.package_for_file(path) if index is not None else None
-        if package is None:
-            seen = posixpath.dirname(path) == posixpath.dirname(file_path)
-        else:
-            parsed = self._parsed_files.get(file_path)
-            wanted = {f"{package}.{name}", f"{package}.*"}
-            seen = index.package_for_file(file_path) == package or any(
-                imp.module_path in wanted for imp in (parsed.imports if parsed else ())
-            )
+        parsed = self._parsed_files.get(file_path)
+        wanted = {f"{package}.{name}", f"{package}.*"}
+        seen = self._same_jvm_package(path, file_path) or (
+            package is not None
+            and any(imp.module_path in wanted for imp in (parsed.imports if parsed else ()))
+        )
         return (sym_id, "import") if seen else None
 
     def _writes_one_type(self, file_path: str, other_path: str, name: str) -> bool:
@@ -728,9 +816,7 @@ class ReceiverTypingMixin(
 
         return self._receiver_pair_match(file_path, key, spelled)
 
-    def _import_bound_method(
-        self, file_path: str, bound: str, key: tuple[str, str]
-    ) -> str | None:
+    def _import_bound_method(self, file_path: str, bound: str, key: tuple[str, str]) -> str | None:
         """The method *key* names on a type an import bound to the file *bound*."""
         sym_id = self._file_methods.get(bound, {}).get(key)
         if sym_id is not None:
@@ -1033,7 +1119,11 @@ class ReceiverTypingMixin(
         fields = self._field_types_in(class_file, language).get(class_id, {})
         if name in fields:
             field = fields[name]
-            return None if builtin_local and external_type_name(field) else (field, "field", class_file)
+            return (
+                None
+                if builtin_local and external_type_name(field)
+                else (field, "field", class_file)
+            )
         if builtin_local:
             return None
         extended = self._extended_class_field(file_path, caller_id, name, language)
@@ -1292,13 +1382,17 @@ class ReceiverTypingMixin(
         marks = scan_scope_marks(text, language)
         chains = {}
         open_functions: list[tuple[Symbol, _Scope]] = []
-        symbols = sorted(parsed.symbols if parsed else (), key=lambda s: (s.start_line, -s.end_line))
+        symbols = sorted(
+            parsed.symbols if parsed else (), key=lambda s: (s.start_line, -s.end_line)
+        )
         for symbol in symbols:
             while open_functions and open_functions[-1][0].end_line < symbol.start_line:
                 open_functions.pop()
             own = _scope_of(symbol, bindings, marks)
             enclosing = tuple(
-                scope for outer, scope in reversed(open_functions) if symbol.end_line <= outer.end_line
+                scope
+                for outer, scope in reversed(open_functions)
+                if symbol.end_line <= outer.end_line
             )
             chains[symbol.id] = (own, *enclosing)
             if symbol.kind in _FUNCTION_KINDS:
@@ -1334,7 +1428,11 @@ class ReceiverTypingMixin(
             holder, found = found, self._chain_hop(found, field, language)
         if found is None:
             return None
-        if fields and holder is not None and self._holds_a_wrapper(holder, fields[-1], call, language):
+        if (
+            fields
+            and holder is not None
+            and self._holds_a_wrapper(holder, fields[-1], call, language)
+        ):
             return None  # ``self.store.clone()`` on an ``Arc<Store>`` field
 
         _, class_id, tier = found
@@ -1485,11 +1583,7 @@ class ReceiverTypingMixin(
             return self._go_package_type(file_path, type_name)
         scope = self._symbols_by_id.get(scope_id or "")
         written = type_name.rstrip("?")
-        if (
-            scope is None
-            or scope.language not in ("dart", "kotlin")
-            or not written.isidentifier()
-        ):
+        if scope is None or scope.language not in ("dart", "kotlin") or not written.isidentifier():
             return None
         found = self._class_seen_from(file_path, scope.id, written, scope.start_line)
         return None if found is None else self._located(file_path, found.callee_id)
@@ -1575,6 +1669,42 @@ class ReceiverTypingMixin(
             return None
         return host
 
+    def _kotlin_property_class(self, file_path: str, caller_id: str) -> Symbol | None:
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is None or caller.kind != "variable" or not caller.parent_name:
+            return None
+        parsed = self._parsed_files.get(file_path)
+        if parsed is None:
+            return None
+        return min(
+            (
+                symbol
+                for symbol in parsed.symbols
+                if symbol.kind == "class"
+                and symbol.name == caller.parent_name
+                and symbol.start_line <= caller.start_line <= symbol.end_line
+            ),
+            key=lambda symbol: symbol.end_line - symbol.start_line,
+            default=None,
+        )
+
+    def _kotlin_header_params(self, file_path: str, caller_id: str) -> dict[str, str | None]:
+        parent = self._kotlin_property_class(file_path, caller_id)
+        if parent is None:
+            return {}
+        headers = self._kotlin_headers.get(file_path)
+        if headers is None:
+            headers = {}
+            _store_capped(self._kotlin_headers, file_path, headers, _SOURCE_CACHE_FILES)
+        if parent.id not in headers:
+            lines = self._text_of(file_path).splitlines(keepends=True)
+            header = "".join(lines[parent.start_line - 1 : parent.end_line])
+            body_start = _kotlin_class_body_start(header, parent.start_line, parent.end_line)
+            headers[parent.id] = types_in_span(
+                self._declarations_for(file_path, "kotlin"), parent.start_line, body_start
+            )
+        return headers[parent.id]
+
     def _typing_scope(
         self, file_path: str, caller_id: str, language: str, receiver_name: str
     ) -> tuple[str, dict[str, str | None]]:
@@ -1587,9 +1717,18 @@ class ReceiverTypingMixin(
         host = self._capture_host(file_path, caller_id, language, receiver_name, body_types)
         while host is not None:
             body_types = self._captured_types(file_path, host, caller_id, language)
-            caller_id, host = host, self._capture_host(
-                file_path, host, language, receiver_name, body_types
+            caller_id, host = (
+                host,
+                self._capture_host(file_path, host, language, receiver_name, body_types),
             )
+        if (
+            language == "kotlin"
+            and receiver_name not in body_types
+            and receiver_name not in self._bound_names_in(file_path, caller_id, language)
+        ):
+            header_types = self._kotlin_header_params(file_path, caller_id)
+            if header_types:
+                body_types = header_types | body_types
         return caller_id, body_types
 
     def _captured_types(
@@ -2166,6 +2305,10 @@ class ReceiverTypingMixin(
             return None
         if symbol.kind in _TYPE_KINDS:
             return callee_id  # a conversion, ``T(x)``
+        if _is_dart_constructor(symbol):
+            # ``Repo()`` and ``Repo.fromJson(..)`` build the class that declares them.
+            class_id = _enclosing_id(callee_id)
+            return class_id if class_id in self._symbols_by_id else None
         if self._overloads_disagree(symbol, path, argument_count):
             return None
         if symbol.language == "go":

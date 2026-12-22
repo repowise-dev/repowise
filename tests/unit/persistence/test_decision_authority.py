@@ -377,6 +377,29 @@ async def test_merging_refuses_a_candidate_target_and_an_accepted_source(async_s
         await merge_candidate(async_session, a, into_id=b.id, accepter="tester")
 
 
+@pytest.mark.parametrize("retire", ["dismiss", "supersede"])
+async def test_merging_into_a_retired_decision_does_not_restore_it(async_session, retire):
+    repo = await insert_repo(async_session)
+    candidate, target, successor = await _seed(
+        async_session, repo.id, "Duplicate", "Retired", "Successor"
+    )
+    await accept_decision(async_session, target, accepter="tester")
+    await accept_decision(async_session, successor, accepter="tester")
+    if retire == "dismiss":
+        await dismiss_candidate(async_session, target, accepter="tester")
+    else:
+        await supersede_decision(
+            async_session, target, successor_id=successor.id, accepter="tester"
+        )
+    retired = (await latest_acceptance(async_session, target.id)).currency
+
+    with pytest.raises(ValueError, match="not in force"):
+        await merge_candidate(async_session, candidate, into_id=target.id, accepter="tester")
+
+    assert (await latest_acceptance(async_session, target.id)).currency == retired
+    assert await resolve_decision_id(async_session, candidate.id) == candidate.id
+
+
 async def test_a_dismissed_candidate_survives_re_extraction(async_session):
     repo = await insert_repo(async_session)
     (rec,) = await _seed(async_session, repo.id, "Rejected idea")

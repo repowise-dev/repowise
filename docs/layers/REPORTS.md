@@ -58,8 +58,14 @@ spec:
   lifecycle: production
 ```
 
-With no file, components are derived from workspace services, module pages or
-top-level directories. A repo those do not divide (every file at the root, or only
+With no file, components are derived from workspace services, then build units,
+then module pages or top-level directories. Build units are the projects and modules
+build files declare (a `.csproj`, a Gradle or Maven module, a `package.json` workspace
+package, a Go module, a Python package), plus each folder that keeps its members in
+type folders, such as a mainframe application's `cbl`, `cpy` and `jcl` folders. They
+are used when the units below the repo root hold at least half of the code files, so a
+lone root manifest divides nothing. Files outside every unit form
+one component, `outside-build-units`, so bus factor and test reach still count them. A repo those do not divide (every file at the root, or only
 layout and test directories such as `src` and `test`) is one component named after
 the repo. A full example is in
 [examples/components](../../examples/components/components.yaml).
@@ -161,14 +167,40 @@ item, in the stores the web app and `repowise next` read. `ack` and
 `false-positive` need `--reason`. A security finding is never marked a false
 positive there. Use a `repowise-security-ignore` comment on its line, or the
 security baseline. The report's "Work through this report" prompt
-(`repowise report --prompt`) lists the open items with their ids and asks the
-agent to mark each one.
+(`repowise report --prompt`) lists the open items with their ids, places and
+one-line text, and asks the agent to mark each one. It lists what each section
+shows and says how many open tasks that leaves out, which `--format json` holds.
+Standing conditions such as a bus factor of 1 are not tasks, so the prompt leaves
+them out. A section's own prompt in the app keeps them.
 
 The wording comes from templates over the stored findings, with no model and no
 cost. When a model is configured, it writes the wording once at `init`, and
 again only when asked (`repowise report --llm`, which shows the cost first).
 Later reads reuse that wording for each item whose facts have not changed.
 `prose_source` in the JSON says who wrote the wording, when, and what it cost.
+
+#### The remediation report
+
+The remediation report turns stored findings into units of work. A unit is one
+thing to fix, under one theme: `security`, `dependencies`, `complexity`,
+`performance`, `structure`, `dead-code`, `tests` or `knowledge`. Each unit has
+a stable `ru_` id built from the identity its source layer keeps across runs,
+the measured facts behind it, a size (`S` to `XL` on a named driver such as
+lines touched, lines removed or distinct secrets) and its status. Units come
+from production code only, by each file's stored code origin. A secret is the
+exception, because a leaked key leaks wherever it sits.
+
+Whether a unit is sized or listed as an observation is decided by one table,
+`finding_precision.yaml`, which ships with Repowise. Each row maps a source
+layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`,
+`cobol`, `c_cpp`, `other`) to `sized` or `observation`. Measured facts are
+sized wherever they are computed. An inferred claim is sized only when its row
+carries a labelled sample with at least 95% precision on 50 or more findings. A
+refactoring plan is attached to a unit only when its plan type is cleared for
+the language. What is not sized is counted under `observations` by theme, kind
+and reason.
+`repowise mark` takes a unit id as it takes a repo report item id. The answer
+goes to the same stored rows, so it shows in both reports.
 
 #### The change report period
 
@@ -184,8 +216,14 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 #### How to read them
 
 Every item says how it is known: `measured`, `inferred`, `declared` or `unresolved`.
-Missing evidence is reported as unresolved, never as a low score or a pass. Assessment
-items keep the OpenSSF Scorecard check shape, so existing tooling can read them. The
+Missing evidence is reported as unresolved, never as a low score or a pass. Code a layer
+does not judge counts as missing evidence: the dead-code section names production files in
+languages no pass judges (COBOL, for example) in an `unresolved` `dead-code:not-judged`
+item, and a repository with only such code gets an `unresolved` `dead-code` item instead
+of a finding count. Dead-code findings are candidates for a person to confirm, not a
+removal list: the `dead-code` item names the ten files holding the strongest ones, each
+with its confidence, and its JSON data carries them as `top_files`. Assessment items keep the OpenSSF Scorecard check shape, so existing
+tooling can read them. The
 change report ends with a method appendix that states what git alone cannot attest,
 such as a review that left no trace in the history.
 

@@ -10,9 +10,12 @@ detected, so an unmapped language never produces a false ``low_cohesion`` hit.
 A member reference is explicit (``self.x`` / ``this.x``) or, for a language
 whose map names its field declarations, implicit: a bare name that resolves to
 a field declared in the class body or to a sibling method, and that no
-parameter or local of the method rebinds. A C# ``partial`` class is never
-scored, because its other parts live in files this pass does not see, and in
-those languages only components that hold state count (``_stateful_groups``).
+parameter or local of the method rebinds. A C# ``partial`` class is scored
+from the part in this file and flagged, and the health pass clears the score
+when the repository holds another part (``clear_split_partials``). A part whose
+other half the build writes (markup code-behind, members a source generator
+completes) or that shares its file with another part is never scored. In those
+languages only components that hold state count (``_stateful_groups``).
 A Rust trait impl is not scored either: its methods are the trait's contract.
 A member a class only calls and never reads or writes (``self.x()`` on an
 inherited, abstract or trait-provided method) links the methods that call it
@@ -22,6 +25,7 @@ but is not counted as a field.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 from ....ingestion.python_overload import is_python_overload
@@ -36,7 +40,7 @@ from .ast_utils import (
     self_member_name,
 )
 from .languages import LanguageNodeMap, get_language_map
-from .models import ClassComplexity, CohesionGroup, FunctionComplexity
+from .models import ClassComplexity, CohesionGroup, FunctionComplexity, MemberUse
 from .nloc import CodeLineIndex
 from .signature import is_trait_impl
 
@@ -73,15 +77,24 @@ class _MemberRefs(NamedTuple):
     contracts: frozenset[int] = frozenset()
 
 
+#: The code-behind half of a markup type. The build generates the other half
+#: from the markup, with the named elements as fields and the handlers wired.
+_CODE_BEHIND_SUFFIXES = (".xaml.cs", ".axaml.cs", ".razor.cs", ".cshtml.cs")
+
+
 def cohesion_applies(file_path: str, language: str) -> bool:
     """Whether class cohesion findings and splits apply to *file_path*.
 
     Not in test files of implicit-receiver languages: a test class groups its
     tests by the fixtures they share (a date fixture pair, a datetime pair),
     which reads as a split but is how the tests are meant to be organised.
+    Not in markup code-behind either: the markup and the half the build writes
+    from it read the members too.
     """
     lmap = get_language_map(language)
     implicit = lmap is not None and bool(lmap.field_decl_kinds)
+    if file_path.lower().endswith(_CODE_BEHIND_SUFFIXES):
+        return False
     return not (implicit and is_test_related_path(file_path, language))
 
 
@@ -185,6 +198,57 @@ def _collect_class_body(
         elif node.type not in lmap.nested_type_kinds:
             stack.extend(node.children)
     return body
+
+
+def _generated_part(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether a source generator writes another part of this ``partial`` type.
+
+    A ``partial`` member (method, property, event) is a declaration the
+    generator completes, and an attribute on a field (``[ObservableProperty]``)
+    asks it to write the property the methods use in the field's place. Neither part is in the
+    repository, so the cohesion graph would miss the links they make.
+    """
+    members = [m for child in class_node.children for m in child.children]
+    types = lmap.class_kinds | lmap.nested_type_kinds  # a nested partial type is no member
+    if any(m.type not in types and "partial" in _decl_words(m) for m in members):
+        return True
+    return any(
+        c.type == "attribute_list"
+        for m in members
+        if m.type in lmap.field_decl_kinds
+        for c in m.children
+    )
+
+
+def clear_split_partials(
+    classes: list[ClassComplexity], split_names: frozenset[str] | None
+) -> list[ClassComplexity]:
+    """*classes* with the cohesion score cleared on each ``partial`` type the
+    repository also declares elsewhere: in this file (two parts side by side)
+    or in another (*split_names*, from the .NET index). One part alone does not
+    show the fields and calls the other parts share. *split_names* ``None``
+    means nothing says which types are split (a pass over a change's files
+    alone), so every ``partial`` type is cleared."""
+    counts: dict[str, int] = {}
+    for cls in classes:
+        if cls.partial:
+            counts[cls.name] = counts.get(cls.name, 0) + 1
+    return [
+        replace(
+            cls,
+            lcom4=1,
+            field_count=0,
+            components=[],
+            tcc=1.0,
+            # What a split by responsibility reads, as an unscored class keeps it.
+            member_use=(),
+            fixed_fields=frozenset(),
+        )
+        if cls.partial
+        and (split_names is None or cls.name in split_names or counts[cls.name] > 1)
+        else cls
+        for cls in classes
+    ]
 
 
 def _decl_words(node: Node) -> set[str]:
@@ -563,6 +627,73 @@ def _class_member_refs(
     )
 
 
+def _constructor_indices(
+    method_nodes: list[Node], method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[int]:
+    """Indices of the methods that construct the class, as LCOM4 leaves them out.
+
+    A constructor assigns every field it is handed, so linking through it joins
+    every method into one component, and a class built by constructor injection
+    always read LCOM4 1. LCOM4 (Hitz and Montazeri) and TCC (Bieman and Kang)
+    leave constructors out for this reason.
+
+    Only the declaration says so where the language has one: a constructor node
+    kind (Java ``int C()`` is a method) or a reserved name (Python ``__init__``,
+    so ``def C(self)`` is a method). A name-pattern constructor (Go ``NewX``,
+    Rust ``new`` / ``from_x``) is a free function with no receiver, so a method
+    of that name that reads its fields is an ordinary method. C++ has neither
+    and keeps the class-name match.
+    """
+    pattern = lmap.ctor_name_pattern
+    declared = bool(lmap.ctor_kinds or lmap.ctor_names)
+    return frozenset(
+        i
+        for i, (node, fc) in enumerate(zip(method_nodes, method_fcs, strict=True))
+        if fc.is_constructor
+        and not (pattern is not None and pattern.fullmatch(fc.name))
+        and (not declared or node.type in lmap.ctor_kinds or fc.name in lmap.ctor_names)
+    )
+
+
+def _linking_refs(
+    members_per_method: list[set[str]],
+    method_fcs: list[FunctionComplexity],
+    constructors: frozenset[int],
+) -> list[set[str]]:
+    """Each method's references as cohesion links.
+
+    A constructor links nothing, neither through the methods it calls nor
+    through a method that names it (``this(...)``, a bare type name): it stays
+    with the class and wires whatever a split extracts, so it never belongs to
+    an extracted group.
+    """
+    ctor_names = {method_fcs[i].name for i in constructors}
+    return [
+        set() if i in constructors else members - ctor_names
+        for i, members in enumerate(members_per_method)
+    ]
+
+
+def _constructor_bridged(
+    members_per_method: list[set[str]],
+    method_names: set[str],
+    constructors: frozenset[int],
+    groups: list[CohesionGroup],
+) -> bool:
+    """Whether a constructor's fields and calls span two or more of *groups*:
+    the components it would have joined had it linked (``self.a = 1`` and
+    ``self.set_a()`` initialise the same way)."""
+    for i in constructors:
+        fields = members_per_method[i] - method_names
+        calls = members_per_method[i] & method_names
+        joined = sum(
+            1 for g in groups if fields.intersection(g.fields) or calls.intersection(g.methods)
+        )
+        if joined >= 2:
+            return True
+    return False
+
+
 def _contract_indices(
     method_nodes: list[Node],
     method_fcs: list[FunctionComplexity],
@@ -743,6 +874,7 @@ def _compute_lcom4(
     method_fcs: list[FunctionComplexity],
     lmap: LanguageNodeMap,
     refs: _MemberRefs | None = None,
+    constructors: frozenset[int] = frozenset(),
 ) -> tuple[int, int, list[CohesionGroup], float]:
     """Return ``(lcom4, field_count, components, tcc)`` for a class.
 
@@ -775,14 +907,16 @@ def _compute_lcom4(
         return 1, 0, [], 1.0
     if refs is None:
         refs = _explicit_refs(method_nodes, lmap)
-    members_per_method = refs.per_method
     method_names = {fc.name for fc in method_fcs} | refs.call_targets
-    all_members: set[str] = set().union(*members_per_method)
+    all_members: set[str] = set().union(*refs.per_method)
     field_count = len(all_members - method_names)
+    members_per_method = _linking_refs(refs.per_method, method_fcs, constructors)
 
     # TCC over instance fields only (method-call edges don't count toward it),
     # so it complements LCOM4 rather than restating it.
-    tcc = _tcc([members - method_names for members in members_per_method])
+    tcc = _tcc(
+        [m - method_names for i, m in enumerate(members_per_method) if i not in constructors]
+    )
 
     if not all_members:
         return 1, field_count, [], tcc
@@ -796,7 +930,11 @@ def _compute_lcom4(
         groups = _stateful_groups(indexed, refs.contracts)
         return max(len(groups), 1), field_count, groups, tcc
     components = [g for _, g in indexed]
-    return max(sum(1 for g in components if g.fields), 1), field_count, components, tcc
+    # Methods a constructor used to join may each read one field: accessors,
+    # not responsibilities, so only components that hold state count then.
+    bridged = _constructor_bridged(refs.per_method, method_names, constructors, components)
+    counts = holds_state if bridged else (lambda g: bool(g.fields))
+    return max(sum(1 for g in components if counts(g)), 1), field_count, components, tcc
 
 
 def _collect_namespace_names(root_node: Node) -> set[str]:
@@ -944,15 +1082,21 @@ def _class_complexity(
 ) -> ClassComplexity:
     """Metrics for one class, its out-of-line methods included."""
     body = _collect_class_body(class_node, lmap, language, source_str)
+    partial = "partial" in _decl_words(class_node)
+    generated = partial and _generated_part(class_node, lmap)
     body = body._replace(methods=body.methods + [n for n, _ in ool_entries])
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
     refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
-    if "partial" in _decl_words(class_node) or contract_impl:
-        lcom4, field_count, components, tcc = 1, 0, [], 1.0
+    scored = not (contract_impl or generated)
+    constructors = _constructor_indices(body.methods, method_fcs, lmap) if scored else frozenset()
+    if scored:
+        lcom4, field_count, components, tcc = _compute_lcom4(
+            body.methods, method_fcs, lmap, refs, constructors
+        )
     else:
-        lcom4, field_count, components, tcc = _compute_lcom4(body.methods, method_fcs, lmap, refs)
+        lcom4, field_count, components, tcc = 1, 0, [], 1.0
     return ClassComplexity(
         name=cname,
         start_line=class_node.start_point[0] + 1,
@@ -968,7 +1112,170 @@ def _class_complexity(
         contract_impl=contract_impl,
         field_readers=_field_readers(method_fcs, refs),
         kind=class_node.type,
+        extends_class=lmap.extends_class is not None and lmap.extends_class(class_node),
+        nested=_is_nested(class_node, lmap),
+        member_use=_member_use(method_fcs, refs, constructors) if scored else (),
+        fixed_fields=_fixed_fields(body, lmap) if scored else frozenset(),
+        self_bound=_self_bound(body, method_fcs, lmap),
+        pinned_methods=frozenset(
+            fc.name
+            for node, fc in zip(body.methods, method_fcs, strict=True)
+            if _is_pinned(node, fc.name)
+        ),
+        partial=partial,
     )
+
+
+#: A class this small is never split by responsibility, so its per-method
+#: member use is not kept (it is pickled with every walk).
+MEMBER_USE_MIN_METHODS = 10
+
+#: Modifiers that fix a field once the object is built.
+_FIXED_WORDS = frozenset({"final", "readonly", "val"})
+#: Accessor nodes that make a declared property computed, not stored.
+_ACCESSOR_TYPES = frozenset({"getter", "setter", "accessor_list", "property_delegate"})
+
+
+def _member_use(
+    method_fcs: list[FunctionComplexity], refs: _MemberRefs, constructors: frozenset[int]
+) -> tuple[MemberUse, ...]:
+    """Each method's fields and sibling calls, for a class big enough to
+    split. A constructor sets every injected field, so it is left out, as
+    LCOM4 leaves it out."""
+    if len(method_fcs) < MEMBER_USE_MIN_METHODS:
+        return ()
+    members = {fc.name for fc in method_fcs} | refs.call_targets
+    # A call to a member the class does not declare (inherited, or the outer
+    # class's) stays a call, so a group making one is not free to leave.
+    calls = {fc.name for i, fc in enumerate(method_fcs) if i not in constructors}
+    calls |= refs.call_targets - {fc.name for fc in method_fcs}
+    return tuple(
+        MemberUse(fc.name, frozenset(used - members), frozenset(used & calls - {fc.name}))
+        for i, (fc, used) in enumerate(zip(method_fcs, refs.per_method, strict=True))
+        if i not in constructors
+    )
+
+
+def _self_bound(
+    body: _ClassBody, method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+) -> frozenset[str]:
+    """Names of the methods that name one of the class's static fields or use
+    ``this`` / ``self`` as a value (``ClassComplexity.self_bound``)."""
+    statics: set[str] = set()
+    for decl in body.field_decls:
+        if _decl_words(decl) & _STATIC_WORDS:
+            for target in _declaration_targets(decl, lmap):
+                name, is_function = _unwrap_name(target, lmap)
+                if name is not None and not is_function:
+                    statics.add(_text(name))
+    bound_methods = set()
+    for node, fc in zip(body.methods, method_fcs, strict=True):
+        refs, bound = _body_names(node, lmap)
+        if (refs - bound) & statics or _passes_self(node, lmap):
+            bound_methods.add(fc.name)
+    return frozenset(bound_methods)
+
+
+def _passes_self(method_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether the body uses the receiver as a value, not to reach a member
+    (``register(this)``, ``list.indexOf(this)``, ``return self``)."""
+    for node, in_signature in _body_nodes(method_node, lmap):
+        if in_signature or _text(node) not in lmap.self_identifiers or node.child_count:
+            continue
+        parent = node.parent
+        # A Python ``self`` parameter declares the receiver; it does not use it.
+        if parent is None or parent.type in lmap.member_access_kinds or "parameter" in parent.type:
+            continue
+        return True
+    return False
+
+
+def _fixed_fields(body: _ClassBody, lmap: LanguageNodeMap) -> frozenset[str]:
+    """Instance fields declared ``final`` / ``readonly`` / ``val``. A Kotlin
+    ``val`` with a getter or a ``by`` delegate is computed on each read, so it
+    is not fixed."""
+    fixed: set[str] = set()
+    for decl in body.field_decls:
+        if _decl_words(decl) & _FIXED_WORDS and not any(
+            c.type in _ACCESSOR_TYPES for c in decl.children
+        ):
+            fixed.update(_declared_members(decl, lmap)[0])
+    return frozenset(fixed)
+
+
+def _is_nested(class_node: Node, lmap: LanguageNodeMap) -> bool:
+    """Whether *class_node* is declared inside another class."""
+    parent = class_node.parent
+    while parent is not None:
+        if parent.type in lmap.class_kinds:
+            return True
+        parent = parent.parent
+    return False
+
+
+#: Modifiers that tie a method to its class's type hierarchy or monitor.
+_PINNING_WORDS = frozenset(
+    {"override", "virtual", "abstract", "open", "@Override", "synchronized"}
+)
+#: Annotation, attribute and decorator nodes across the grammars.
+_ANNOTATION_TYPES = frozenset({"annotation", "marker_annotation", "attribute", "decorator"})
+#: Annotations that describe a method without binding it to a framework.
+_NEUTRAL_ANNOTATIONS = frozenset(
+    {
+        "deprecated", "obsolete", "suppresswarnings", "suppressmessage",
+        "safevarargs", "nullable", "nonnull", "notnull", "checkfornull", "nonnullapi",
+        "property", "cached_property", "staticmethod", "classmethod",
+        "functools.cached_property", "pure", "testvisible", "inline", "jvmstatic",
+        "mustbeinvokedbyoverriders", "contract",
+    }
+)
+
+
+def _annotation_names(method_node: Node) -> list[str]:
+    """Lowercased names of the annotations, attributes and decorators on a
+    method: its own children, its modifier list, a Python
+    ``decorated_definition`` around it, and the TypeScript decorators the
+    class body lists just before it."""
+    holders = [method_node]
+    if method_node.parent is not None and method_node.parent.type == "decorated_definition":
+        holders.append(method_node.parent)
+    stack = [c for h in holders for c in h.children]
+    sibling = method_node.prev_named_sibling
+    while sibling is not None and sibling.type == "decorator":
+        stack.append(sibling)
+        sibling = sibling.prev_named_sibling
+    names: list[str] = []
+    while stack:
+        node = stack.pop()
+        if node.type in _ANNOTATION_TYPES:
+            names.extend(_annotation_name(node))
+        elif "modifier" in node.type or node.type == "attribute_list":
+            stack.extend(node.children)
+    return names
+
+
+def _annotation_name(node: Node) -> list[str]:
+    """``[name]`` of one annotation node, lowercased and unqualified."""
+    name = node.child_by_field_name("name")
+    match = re.match(r"[@\[\s]*([\w.]+)", _text(name) if name is not None else _text(node))
+    return [match.group(1).rsplit(".", 1)[-1].lower()] if match else []
+
+
+#: Methods a language calls by protocol: Python dunders, JavaScript hooks.
+_PROTOCOL_NAME = re.compile(r"^__\w+__$|^(?:toString|toJSON|valueOf)$")
+
+
+def _is_pinned(method_node: Node, name: str) -> bool:
+    """Whether a method is bound to its class (``ClassComplexity.pinned_methods``)."""
+    if _decl_words(method_node) & _PINNING_WORDS or _is_override(method_node):
+        return True
+    # ``len(obj)`` and ``String(x)`` find these on the class; a JavaScript
+    # ``get`` / ``set`` accessor is read as a property of it.
+    if _PROTOCOL_NAME.match(name) and name != "__init__":
+        return True
+    if any(c.type in ("get", "set") for c in method_node.children):
+        return True
+    return any(n not in _NEUTRAL_ANNOTATIONS for n in _annotation_names(method_node))
 
 
 def _collect_classes(

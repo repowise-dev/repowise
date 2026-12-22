@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from typing import Any
-from urllib.parse import urlsplit
 
 from .base import (
     PREFIX,
@@ -31,6 +30,7 @@ from .base import (
     Route,
     ServiceNameSource,
     SourceFile,
+    address_path,
     host_of,
     literal_prefix,
     template_upstream,
@@ -52,14 +52,6 @@ def _path(value: Any) -> str:
     return "/" + str(value).strip().strip("/").lower() if str(value).strip("/ ") else ""
 
 
-def base_path(address: str) -> str | None:
-    """The path a destination address carries (``""`` for none), None when it does not parse."""
-    try:
-        return _path(urlsplit(address).path)
-    except ValueError:
-        return None
-
-
 def catch_all(pattern: str) -> bool:
     """True when a YARP pattern ends in a catch-all (``{**rest}``, ``{*rest}``): only that
     matches every path under its prefix, while ``{id}`` matches one segment."""
@@ -72,7 +64,7 @@ def _destination(cluster: Any) -> tuple[str, str | None]:
     one base path (None when they differ)."""
     addresses = [str(field(d, "address") or "") for d in _values(field(cluster, "destinations"))]
     hosts = {host_of("address", a) or "" for a in addresses}
-    bases = {base_path(a) for a in addresses}
+    bases = {address_path(a) for a in addresses}
     host = hosts.pop() if len(hosts) == 1 else ""
     return host, (bases.pop() if len(bases) == 1 else None)
 

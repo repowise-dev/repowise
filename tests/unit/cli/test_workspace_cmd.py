@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,58 @@ class TestWorkspaceAdd:
 
         assert result.exit_code != 0
 
+    def test_add_blocked_while_workspace_update_runs(self, runner, tmp_path):
+        """`workspace add` refuses under contention: it neither defers nor blocks.
+
+        Three commands, three behaviours, and the difference is deliberate (#5341):
+
+        | command         | contention                                              |
+        |-----------------|---------------------------------------------------------|
+        | `update`        | defers: writes the pending marker, returns DEFERRED     |
+        | `workspace add` | refuses: retryable error naming the holder, no marker   |
+        | `init`          | refuses on the per-repo update lock (#5512)             |
+
+        A deferred add would strand the request: unlike `update` there is no
+        later run that would pick it up. The refusal is the design, not an
+        oversight to unify with `update`.
+        """
+        from repowise.core.update_lock import (
+            read_update_lock,
+            release_workspace_lock,
+            update_workspace_lock,
+            workspace_update_lock_path,
+        )
+
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        new_repo = tmp_path / "new-service"
+        _make_git_repo(new_repo)
+
+        assert update_workspace_lock(tmp_path) is None
+        try:
+            with runner.isolated_filesystem(temp_dir=str(tmp_path)):
+                result = runner.invoke(cli, ["workspace", "add", str(new_repo)])
+            held = json.loads(workspace_update_lock_path(tmp_path).read_text(encoding="utf-8"))
+            assert result.exit_code != 0
+            assert "already running" in result.output
+            # The message is built from the live lock: its holder, its scope,
+            # and the command to retry with.
+            assert f"pid {held['pid']}" in result.output
+            assert "holding the workspace lock" in result.output
+            assert "repowise workspace add" in result.output
+            # The add did not release (or steal) the pass's lock.
+            assert (tmp_path / ".repowise-workspace" / ".update.lock").exists()
+            # A refusal leaves nothing pending for a later run.
+            assert not (new_repo / ".repowise" / ".update.pending").exists()
+            assert read_update_lock(new_repo) is None
+            # ... and took no per-repo lock on the new repo either.
+            assert not (new_repo / ".repowise" / ".update.lock").exists()
+        finally:
+            release_workspace_lock(tmp_path)
+
+        # Nothing was registered: the add failed before mutating the config.
+        cfg = _read_workspace_config(tmp_path)
+        assert cfg.get("repos", []) == []
+
 
 # ---------------------------------------------------------------------------
 # workspace remove
@@ -380,6 +433,76 @@ class TestWorkspaceScan:
         cfg = _read_workspace_config(tmp_path)
         aliases = [r["alias"] for r in cfg.get("repos", [])]
         assert "new-svc" not in aliases
+
+    def test_scan_exclude_uses_gitignore_semantics(self, runner, tmp_path):
+        # The same glob engine as every other user-written pattern (#5779):
+        # a lone ``*`` stops at one directory, ``**/`` also matches at the root.
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        for rel in ("svc/a/x-old", "legacy", "test-repos/one", "keep-svc"):
+            _make_git_repo(tmp_path / rel)
+
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "scan",
+                str(tmp_path),
+                "--yes",
+                "--exclude",
+                "svc/*-old",
+                "--exclude",
+                "**/legacy",
+                "--exclude",
+                "test-repos/*",
+            ],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        paths = sorted(r["path"] for r in cfg.get("repos", []))
+        assert paths == ["keep-svc", "svc/a/x-old"]
+
+    def test_scan_exclude_directory_patterns_match_repos(self, runner, tmp_path):
+        # A repo is a directory, so a gitignore directory pattern (trailing
+        # ``/``) matches it.
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        for rel in ("legacy", "test-repos/one", "keep-svc"):
+            _make_git_repo(tmp_path / rel)
+
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "scan",
+                str(tmp_path),
+                "--yes",
+                "--exclude",
+                "legacy/",
+                "--exclude",
+                "test-repos/*/",
+            ],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        assert sorted(r["path"] for r in cfg.get("repos", [])) == ["keep-svc"]
+
+    def test_scan_exclude_accepts_backslash_separators(self, runner, tmp_path):
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        for rel in ("group/one", "keep-svc"):
+            _make_git_repo(tmp_path / rel)
+
+        result = runner.invoke(
+            cli,
+            ["workspace", "scan", str(tmp_path), "--yes", "--exclude", "group\\*"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        assert sorted(r["path"] for r in cfg.get("repos", [])) == ["keep-svc"]
 
     def test_scan_no_workspace_errors(self, runner, tmp_path):
         result = runner.invoke(cli, ["workspace", "scan", str(tmp_path)])

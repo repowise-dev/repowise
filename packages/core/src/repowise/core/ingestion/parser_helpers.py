@@ -596,6 +596,26 @@ def _qualified_cpp_parent(name_node: Node, src: str) -> str | None:
     return text.rsplit("::", 1)[-1] or None
 
 
+def _ruby_definition_scope(name_node: Node, src: str) -> str | None:
+    """The namespace a compact Ruby ``class A::B`` or ``module A::B`` writes before its name.
+
+    The captured ``@symbol.name`` is the trailing constant ``B``, inside a
+    ``scope_resolution`` whose ``scope`` field is ``A`` (``A::B`` for
+    ``class A::B::C``). That path, as written, is the parent, which gives the
+    class the id its methods already name as their parent: theirs is the
+    whole written name. Returns ``None`` for any other name node.
+    """
+    parent = name_node.parent
+    if parent is None or parent.type != "scope_resolution":
+        return None
+    if parent.parent is None or parent.parent.type not in ("class", "module"):
+        return None
+    scope = parent.child_by_field_name("scope")
+    if scope is None:
+        return None
+    return "".join(node_text(scope, src).split()) or None
+
+
 _CPP_SPACE_RUN = re.compile(r"\s+")
 _CPP_BRACKET_SPACE = re.compile(r"(?<=<) | (?=>)")
 

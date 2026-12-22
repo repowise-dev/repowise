@@ -21,7 +21,6 @@ from repowise.core.pipeline.incremental import persist_incremental_index
 from tests.unit._persist_step_recorders import (
     FAILURE,
     GIT_META,
-    REFUSAL,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -76,7 +75,9 @@ HAPPY_ORDER = [
     "detect_supersessions_and_conflicts",
     "recompute_decision_staleness",
     "apply_revert_supersession",
+    "apply_adr_presence",
     "apply_head_artifact_check",
+    "apply_retention",
     "refresh_governance_findings",
     "replace_doc_drift_guarded",
     "persist_graph_nodes",
@@ -221,7 +222,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
     # Seeded debt is what reaches the vector tail once tombstoning has failed.
     record_cleanup_debt(repo, "vectors", {"file_page:src/old.py"})
     rec = StepRecorder(monkeypatch, fail=frozenset(HAPPY_ORDER) - _SURVIVORS)
-    _install(rec, prune_ret=(1, [REFUSAL]))
+    _install(rec)
     degraded: list[str] = []
 
     await _persist_full(repo, rec, _Inputs(), degraded)
@@ -249,7 +250,9 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         "apply_migration",
         "bulk_upsert_decisions",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
         "replace_doc_drift_guarded",
         "persist_graph_nodes",
@@ -291,7 +294,9 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "Decision entity migration",
                 "Decision persist",
                 "Revert supersession",
+                "ADR file check",
                 "Decision HEAD artifact check",
+                "Decision background retention",
                 "Governance findings",
                 "Doc-drift persist",
                 "Graph nodes persist",
@@ -303,7 +308,6 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "External systems refresh",
             )
         ),
-        REFUSAL,
         f"Synthetic graph node prune: {FAILURE}",
         f"Queue rebuild after prune: {FAILURE}",
         f"Git rollups: {FAILURE}",

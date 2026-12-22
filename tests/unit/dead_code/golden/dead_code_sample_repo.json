@@ -4,8 +4,8 @@
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 23,
-      "low": 3
+      "medium": 21,
+      "low": 5
     },
     "hidden_below_threshold": 0,
     "findings": [
@@ -634,13 +634,14 @@
         "file_path": "rust_pkg",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
+        "confidence": 0.3,
         "reason": "Package 'rust_pkg' has no importers from other packages",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 132,
         "evidence": [
-          "No inter-package imports into 'rust_pkg'"
+          "No inter-package imports into 'rust_pkg'",
+          "Public API of the published package 'sample-calculator': code outside this repository can use it"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -656,13 +657,14 @@
         "file_path": "typescript_pkg",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
+        "confidence": 0.3,
         "reason": "Package 'typescript_pkg' has no importers from other packages",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 377,
         "evidence": [
-          "No inter-package imports into 'typescript_pkg'"
+          "No inter-package imports into 'typescript_pkg'",
+          "Public API of the published package 'sample-typescript-pkg': code outside this repository can use it"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -682,14 +684,14 @@
     "zombie_packages"
   ],
   "default": {
-    "total_findings": 26,
+    "total_findings": 24,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 23,
+      "medium": 21,
       "low": 0
     },
-    "hidden_below_threshold": 3,
+    "hidden_below_threshold": 5,
     "findings": [
       {
         "kind": "unreachable_file",
@@ -1238,50 +1240,6 @@
         "risk_factors": [],
         "start_line": 9,
         "end_line": 11,
-        "export_only": false,
-        "runs_at_load": false
-      },
-      {
-        "kind": "zombie_package",
-        "file_path": "rust_pkg",
-        "symbol_name": null,
-        "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "Package 'rust_pkg' has no importers from other packages",
-        "last_commit_at": null,
-        "commit_count_90d": 0,
-        "lines": 132,
-        "evidence": [
-          "No inter-package imports into 'rust_pkg'"
-        ],
-        "safe_to_delete": false,
-        "primary_owner": null,
-        "age_days": null,
-        "risk_factors": [],
-        "start_line": null,
-        "end_line": null,
-        "export_only": false,
-        "runs_at_load": false
-      },
-      {
-        "kind": "zombie_package",
-        "file_path": "typescript_pkg",
-        "symbol_name": null,
-        "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "Package 'typescript_pkg' has no importers from other packages",
-        "last_commit_at": null,
-        "commit_count_90d": 0,
-        "lines": 377,
-        "evidence": [
-          "No inter-package imports into 'typescript_pkg'"
-        ],
-        "safe_to_delete": false,
-        "primary_owner": null,
-        "age_days": null,
-        "risk_factors": [],
-        "start_line": null,
-        "end_line": null,
         "export_only": false,
         "runs_at_load": false
       }

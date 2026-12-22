@@ -73,7 +73,7 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         return None
 
     receiver_name = None
-    if receiver is not None and receiver.type in ("identifier", "this"):
+    if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
     return CallReceiver(target_name, receiver_name, argument_count)
 
@@ -204,6 +204,8 @@ def _function_target(function: Node) -> tuple[Node | None, Node | None]:
         or function.child_by_field_name("object")
         or function.child_by_field_name("argument")
         or function.child_by_field_name("operand")
+        or function.child_by_field_name("value")
+        or function.child_by_field_name("path")
     )
     return target, receiver
 
