@@ -170,9 +170,7 @@ class TestIdGrammar:
         assert bare_name("IValidator`1") == "IValidator"
 
     def test_overload_sets_groups_only_suffixed_ids(self) -> None:
-        assert overload_sets(["a::f#1", "a::f#2", "a::g", "a::T`1"]) == {
-            "a::f": ["a::f#1", "a::f#2"]
-        }
+        assert overload_sets(["a::f#1", "a::f#2", "a::g", "a::T`1"]) == {"a::f": ["a::f#1", "a::f#2"]}
 
     @pytest.mark.parametrize(
         ("signature", "language", "expected"),
@@ -200,14 +198,8 @@ class TestIdGrammar:
 
     @pytest.mark.parametrize(
         ("raw", "count"),
-        [
-            ("IFoo<T>", 1),
-            ("Dictionary<string, List<int>>", 2),
-            ("IFoo<T>?", 1),
-            ("Outer<T>.Inner", 0),
-            ("Plain", 0),
-            ("Foo<T>[]", 1),
-        ],
+        [("IFoo<T>", 1), ("Dictionary<string, List<int>>", 2), ("IFoo<T>?", 1),
+         ("Outer<T>.Inner", 0), ("Plain", 0), ("Foo<T>[]", 1)],
     )
     def test_type_argument_count(self, raw: str, count: int) -> None:
         assert type_argument_count(raw) == count
@@ -264,10 +256,7 @@ class TestJavaOverloads:
             # A count no sibling shares keeps the bare count.
             "P.java::P::put#3",
         } <= set(graph)
-        assert split_symbol_id("P.java::P::put#2(char[],long)") == (
-            "P.java::P::put",
-            "2(char[],long)",
-        )
+        assert split_symbol_id("P.java::P::put#2(char[],long)") == ("P.java::P::put", "2(char[],long)")
         assert symbol_id_arity("P.java::P::put#2(char[],long)") == "2"
         assert id_segment_name("put#2(char[],long)") == "put"
         assert bare_name("P.java::P::put#2(Map,Object[])") == "put"
@@ -283,7 +272,7 @@ class TestJavaOverloads:
             ("...", "[]"),
             ("Args&&... args", "Args&&[]"),
             ("const std::vector<ns::T*>& v", "vector*&"),
-            ('@a.b.C(x = "/p.q") String s', "String"),
+            ("@a.b.C(x = \"/p.q\") String s", "String"),
             ("unsigned long n", "unsigned_long"),
         ],
     )
@@ -297,9 +286,7 @@ class TestJavaOverloads:
     def test_an_inserted_overload_renames_no_sibling(self) -> None:
         body = "  void put(String k) { }\n  void put(int k) { }\n"
         before = set(_ids(_parse("P.java", "java", "class P {\n" + body + "}\n")))
-        after = set(
-            _ids(_parse("P.java", "java", "class P {\n  void put(long k) { }\n" + body + "}\n"))
-        )
+        after = set(_ids(_parse("P.java", "java", "class P {\n  void put(long k) { }\n" + body + "}\n")))
         assert before < after
 
     def test_enum_constant_bodies_get_their_own_methods(self, tmp_path: Path) -> None:
@@ -312,11 +299,7 @@ class TestJavaOverloads:
             "}\n"
         )
         by_id = {s.id: s for s in _parse("Op.java", "java", text).symbols}
-        assert {
-            "Op.java::Op::PLUS::apply",
-            "Op.java::Op::MINUS::apply",
-            "Op.java::Op::apply",
-        } <= set(by_id)
+        assert {"Op.java::Op::PLUS::apply", "Op.java::Op::MINUS::apply", "Op.java::Op::apply"} <= set(by_id)
         assert by_id["Op.java::Op::MINUS::apply"].qualified_name == "Op.Op.MINUS.apply"
         # The enum stays the owner: its node holds every constant's method.
         assert by_id["Op.java::Op::MINUS::apply"].parent_name == "Op"
@@ -347,15 +330,17 @@ class TestJavaOverloads:
         assert {c for a, c in edges if a == base + "use"} == {base + "append#1(String)"}
 
     def test_a_record_keeps_its_canonical_constructor_beside_an_overload(self) -> None:
-        text = "public record Point(int x, int y) {\n  public Point(int x) { this(x, 0); }\n}\n"
+        text = (
+            "public record Point(int x, int y) {\n"
+            "  public Point(int x) { this(x, 0); }\n"
+            "}\n"
+        )
         ids = _ids(_parse("Point.java", "java", text))
         assert "Point.java::Point::Point#1" in ids
         assert "Point.java::Point::Point#2" in ids
 
     def test_calls_narrow_to_the_member_their_arguments_name(self, tmp_path: Path) -> None:
-        edges = _edges(
-            tmp_path, {"app/Validate.java": ("java", VALIDATE), "app/Caller.java": ("java", CALLER)}
-        )
+        edges = _edges(tmp_path, {"app/Validate.java": ("java", VALIDATE), "app/Caller.java": ("java", CALLER)})
         run = "app/Caller.java::Caller::run"
         targets = {callee for caller, callee in edges if caller == run}
         assert targets == {
@@ -382,9 +367,7 @@ class TestJavaOverloads:
             "  public void go() { Consumer<Object> c = Validate::notNull; c.accept(1); Validate.notNull(); }\n"
             "}\n"
         )
-        edges = _edges(
-            tmp_path, {"app/Validate.java": ("java", VALIDATE), "app/R.java": ("java", text)}
-        )
+        edges = _edges(tmp_path, {"app/Validate.java": ("java", VALIDATE), "app/R.java": ("java", text)})
         hits = {callee for caller, callee in edges if caller == "app/R.java::R::go"}
         # A zero-argument call matches no member; it keeps the representative.
         assert hits <= {"app/Validate.java::Validate::notNull#1"}
@@ -426,25 +409,15 @@ class TestCSharpGenericSiblings:
 
     def test_has_method_hangs_off_the_generic_type(self) -> None:
         graph = _graph({"src/IValidator.cs": ("csharp", IVALIDATOR)})
-        assert graph.has_edge(
-            "src/IValidator.cs::IValidator`1", "src/IValidator.cs::IValidator`1::Validate"
-        )
-        assert not graph.has_edge(
-            "src/IValidator.cs::IValidator", "src/IValidator.cs::IValidator`1::Validate"
-        )
+        assert graph.has_edge("src/IValidator.cs::IValidator`1", "src/IValidator.cs::IValidator`1::Validate")
+        assert not graph.has_edge("src/IValidator.cs::IValidator", "src/IValidator.cs::IValidator`1::Validate")
 
     def test_a_lone_generic_type_keeps_its_plain_id(self) -> None:
         text = "namespace App;\npublic class Repo<T> {\n  public void Save(T item) { }\n}\n"
-        assert _ids(_parse("Repo.cs", "csharp", text))[-2:] == [
-            "Repo.cs::Repo",
-            "Repo.cs::Repo::Save",
-        ]
+        assert _ids(_parse("Repo.cs", "csharp", text))[-2:] == ["Repo.cs::Repo", "Repo.cs::Repo::Save"]
 
     def test_a_receiver_reaches_the_sibling_its_type_arguments_name(self, tmp_path: Path) -> None:
-        edges = _edges(
-            tmp_path,
-            {"src/IValidator.cs": ("csharp", IVALIDATOR), "src/Runner.cs": ("csharp", USES)},
-        )
+        edges = _edges(tmp_path, {"src/IValidator.cs": ("csharp", IVALIDATOR), "src/Runner.cs": ("csharp", USES)})
         targets = {callee for caller, callee in edges if caller == "src/Runner.cs::Runner::Typed"}
         assert targets == {
             "src/IValidator.cs::IValidator`1::Validate",
@@ -463,7 +436,7 @@ class TestCSharpGenericSiblings:
             "namespace App;\npublic class C {\n"
             "  public int One() => H.Sum(1);\n"
             "  public int Two() => H.Sum(1, 2);\n"
-            '  public int Four() => H.Sum("a", 1, 2, 3);\n'
+            "  public int Four() => H.Sum(\"a\", 1, 2, 3);\n"
             "}\n"
         )
         edges = _edges(tmp_path, {"H.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
@@ -481,12 +454,7 @@ class TestCSharpGenericSiblings:
             "}\n"
         )
         ids = set(_ids(_parse("P.cs", "csharp", text)))
-        assert {
-            "P.cs::P::P#1(string)",
-            "P.cs::P::P#1(TimeSpan?)",
-            "P.cs::P::P#1(int[])",
-            "P.cs::P::P#0",
-        } <= ids
+        assert {"P.cs::P::P#1(string)", "P.cs::P::P#1(TimeSpan?)", "P.cs::P::P#1(int[])", "P.cs::P::P#0"} <= ids
 
     def test_csharp_overloads_one_erasure_joins_split_by_generic_arity(self) -> None:
         """``Func<T, bool>`` and ``Func<T, Ctx, bool>`` are two CLR types; only the colliding pair is respelled."""
@@ -507,9 +475,7 @@ class TestCSharpGenericSiblings:
             "R.cs::R::When#2(IRule,string)",
         ]
 
-    def test_csharp_calls_inside_each_split_overload_keep_their_caller(
-        self, tmp_path: Path
-    ) -> None:
+    def test_csharp_calls_inside_each_split_overload_keep_their_caller(self, tmp_path: Path) -> None:
         text = (
             "namespace App;\npublic class R {\n"
             "  public void A() { }\n"
@@ -585,10 +551,8 @@ class TestCSharpGenericSiblings:
         )
         graph = _graph({"V.cs": ("csharp", text)})
         for symbol_id in (
-            "V.cs::V::Check#1(int)@IRule",
-            "V.cs::V::Check#1(int)",
-            "V.cs::V::Go#1(Action`1)",
-            "V.cs::V::Go#1(Action`1)`1",
+            "V.cs::V::Check#1(int)@IRule", "V.cs::V::Check#1(int)",
+            "V.cs::V::Go#1(Action`1)", "V.cs::V::Go#1(Action`1)`1",
         ):
             assert symbol_id in graph, symbol_id
         assert _edges(tmp_path, {"V.cs": ("csharp", text)}) >= {
@@ -688,9 +652,7 @@ class TestCppOverloads:
         graph = _graph({"shapes.h": ("cpp", SHAPES_H)})
         assert graph.nodes["shapes.h::Shape::scale#1"]["is_declaration"] is False
 
-    def test_a_header_declared_set_resolves_to_its_out_of_line_definitions(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_header_declared_set_resolves_to_its_out_of_line_definitions(self, tmp_path: Path) -> None:
         header = (
             "class Pen {\n public:\n  void shift(int x);\n  void shift(int x, int y = 0, int z = 0);\n"
             "  void lift();\n};\n"
@@ -703,8 +665,7 @@ class TestCppOverloads:
         )
         caller = '#include "pen.h"\nvoid draw(Pen& p) {\n  p.shift(1);\n  p.shift(1, 2);\n  p.lift();\n}\n'
         edges = _edges(
-            tmp_path,
-            {"pen.h": ("cpp", header), "pen.cpp": ("cpp", source), "draw.cpp": ("cpp", caller)},
+            tmp_path, {"pen.h": ("cpp", header), "pen.cpp": ("cpp", source), "draw.cpp": ("cpp", caller)}
         )
         assert {
             ("draw.cpp::draw", "pen.cpp::Pen::shift#1"),
@@ -728,9 +689,7 @@ class TestCppOverloads:
         assert graph.has_edge("main.cpp::main", "util.cpp::pad#3")
 
     @pytest.mark.parametrize("header_first", [True, False])
-    def test_a_member_pairs_with_a_plain_id_definition(
-        self, tmp_path: Path, header_first: bool
-    ) -> None:
+    def test_a_member_pairs_with_a_plain_id_definition(self, tmp_path: Path, header_first: bool) -> None:
         decls = ["int f(int a);", "int f(long a);"]
         if not header_first:
             decls.reverse()
@@ -761,11 +720,7 @@ class TestCppOverloads:
         caller = '#include "shapes.h"\nvoid draw(geo::Shape& s) {\n  s.scale(2, 3);\n}\n'
         edges = _edges(
             tmp_path,
-            {
-                "shapes.h": ("cpp", SHAPES_H),
-                "shapes.cpp": ("cpp", SHAPES_CPP),
-                "draw.cpp": ("cpp", caller),
-            },
+            {"shapes.h": ("cpp", SHAPES_H), "shapes.cpp": ("cpp", SHAPES_CPP), "draw.cpp": ("cpp", caller)},
         )
         assert ("draw.cpp::draw", "shapes.cpp::Shape::scale") in edges
 
@@ -777,7 +732,7 @@ class TestCppOverloads:
             "void log(int level) {}\n"
             "template <typename... Args> void emit(int level, Args&&... args) {}\n"
             "void emit() {}\n"
-            'void run() {\n  pad(1);\n  pad(1, 2, 3);\n  log(1);\n  log("x", 1, 2);\n'
+            "void run() {\n  pad(1);\n  pad(1, 2, 3);\n  log(1);\n  log(\"x\", 1, 2);\n"
             "  emit();\n  emit(1, 2, 3);\n}\n"
         )
         edges = _edges(tmp_path, {"u.cpp": ("cpp", source)})
@@ -894,9 +849,7 @@ class TestCppOverloads:
 
     def test_non_template_build_variants_keep_the_first_arm_only(self) -> None:
         source = "#ifdef _WIN32\nint fd(int a) { return a; }\n#else\nint fd(int a) { return -a; }\n#endif\n"
-        assert [(s.id, s.start_line) for s in _parse("v.h", "cpp", source).symbols] == [
-            ("v.h::fd", 2)
-        ]
+        assert [(s.id, s.start_line) for s in _parse("v.h", "cpp", source).symbols] == [("v.h::fd", 2)]
 
     @pytest.mark.parametrize(
         ("written", "head"),
@@ -982,9 +935,7 @@ class TestCppConstTwins:
 
     def test_an_inserted_const_twin_renames_no_sibling(self) -> None:
         before = MESH_H.replace("  const Tile* getTile(int i) const;\n", "")
-        assert set(_ids(_parse("mesh.h", "cpp", before))) < set(
-            _ids(_parse("mesh.h", "cpp", MESH_H))
-        )
+        assert set(_ids(_parse("mesh.h", "cpp", before))) < set(_ids(_parse("mesh.h", "cpp", MESH_H)))
 
     def test_each_twin_keeps_its_node_its_calls_and_its_definition(self, tmp_path: Path) -> None:
         (tmp_path / "mesh.h").write_text(MESH_H)
@@ -1005,11 +956,7 @@ class TestCppConstTwins:
             "void edit(Mesh& m) { m.getTile(2); }\n"
             "void hold(Mesh* m) { const Mesh* other = m; m->getTile(3); }\n"
         )
-        files = {
-            "mesh.h": ("cpp", MESH_H),
-            "mesh.cpp": ("cpp", MESH_CPP),
-            "use.cpp": ("cpp", caller),
-        }
+        files = {"mesh.h": ("cpp", MESH_H), "mesh.cpp": ("cpp", MESH_CPP), "use.cpp": ("cpp", caller)}
         edges = {edge for edge in _edges(tmp_path, files) if edge[1].startswith("mesh.cpp::Mesh")}
         assert edges >= {
             ("use.cpp::draw", "mesh.cpp::Mesh::getTile#1@const"),
@@ -1030,11 +977,7 @@ class TestCppConstTwins:
             "void use(const Mesh& m, Mesh& t) { m.getTile(0); { Mesh& m = t; } }\n"
             "void note(const Mesh& m) {\n  // Mesh& m;\n  m.getTile(0);\n}\n"
         )
-        files = {
-            "mesh.h": ("cpp", MESH_H),
-            "mesh.cpp": ("cpp", MESH_CPP),
-            "use.cpp": ("cpp", caller),
-        }
+        files = {"mesh.h": ("cpp", MESH_H), "mesh.cpp": ("cpp", MESH_CPP), "use.cpp": ("cpp", caller)}
         edges = _edges(tmp_path, files)
         assert ("use.cpp::use", "mesh.cpp::Mesh::getTile#1@const") in edges
         assert ("use.cpp::note", "mesh.cpp::Mesh::getTile#1@const") in edges
@@ -1081,9 +1024,7 @@ class TestCppPreprocessorArmTwins:
 
     def test_the_first_live_arm_keeps_the_name(self) -> None:
         symbols = _parse("f.h", "cpp", self.SOURCE).symbols
-        assert [
-            (s.id, s.start_line) for s in symbols if s.name in ("pass", "hash", "only_here")
-        ] == [
+        assert [(s.id, s.start_line) for s in symbols if s.name in ("pass", "hash", "only_here")] == [
             ("f.h::Filter::pass", 3),
             ("f.h::Filter::pass", 9),
             ("f.h::hash", 16),
@@ -1091,9 +1032,7 @@ class TestCppPreprocessorArmTwins:
         ]
 
     def test_no_call_comes_from_a_dropped_arm(self) -> None:
-        calls = {
-            (c.caller_symbol_id, c.target_name) for c in _parse("f.h", "cpp", self.SOURCE).calls
-        }
+        calls = {(c.caller_symbol_id, c.target_name) for c in _parse("f.h", "cpp", self.SOURCE).calls}
         assert {("f.h::Filter::pass", "first"), ("f.h::hash", "wide")} <= calls
         assert not {name for _, name in calls} & {"second", "dead", "narrow"}
 
@@ -1106,14 +1045,9 @@ class TestCppPreprocessorArmTwins:
         assert calls == {("d.h::f", "live"), ("d.h::g", "live")}
 
     def test_a_declaration_in_the_live_arm_drops_a_later_definition(self) -> None:
-        source = (
-            "#ifdef EXTERN_F\nvoid f();\n#else\nvoid f() { later(); }\n#endif\nstruct Kept {};\n"
-        )
+        source = "#ifdef EXTERN_F\nvoid f();\n#else\nvoid f() { later(); }\n#endif\nstruct Kept {};\n"
         parsed = _parse("e.h", "cpp", source)
-        assert [(s.name, s.is_declaration) for s in parsed.symbols] == [
-            ("f", True),
-            ("Kept", False),
-        ]
+        assert [(s.name, s.is_declaration) for s in parsed.symbols] == [("f", True), ("Kept", False)]
         assert not parsed.calls
 
     def test_a_type_on_a_dropped_twins_last_line_stays(self) -> None:
@@ -1129,9 +1063,7 @@ class TestOtherLanguagesAreUntouched:
             ("m.c", "c", "int f(int a) { return a; }\nint f(int a, int b) { return a; }\n"),
         ],
     )
-    def test_same_named_definitions_keep_one_plain_id(
-        self, rel: str, language: str, text: str
-    ) -> None:
+    def test_same_named_definitions_keep_one_plain_id(self, rel: str, language: str, text: str) -> None:
         ids = _ids(_parse(rel, language, text))
         assert all(base_symbol_id(i) == i for i in ids), ids
 
@@ -1357,14 +1289,7 @@ def test_fixture_ids_carry_a_discriminator_only_on_collision() -> None:
     """
     parser = ASTParser()
     checked = 0
-    for sample in (
-        "lang_samples",
-        "jvm_sample",
-        "dotnet_solution",
-        "cpp_sample",
-        "ts_sample",
-        "sample_repo",
-    ):
+    for sample in ("lang_samples", "jvm_sample", "dotnet_solution", "cpp_sample", "ts_sample", "sample_repo"):
         for info in FileTraverser(_FIXTURES / sample).traverse():
             parsed = parser.parse_file(info, Path(info.abs_path).read_bytes())
             bases = [base_symbol_id(s.id) for s in parsed.symbols]
@@ -1395,44 +1320,25 @@ class TestCSharpArgumentShapes:
     """Same-count C# overloads chosen by what a lambda, a construction or a typed name can reach."""
 
     def _callee(self, tmp_path: Path, body: str, members: str = "") -> set[str]:
-        caller = (
-            "namespace App;\npublic class C {\n"
-            + members
-            + "  public void Run() { "
-            + body
-            + " }\n}\n"
-        )
+        caller = "namespace App;\npublic class C {\n" + members + "  public void Run() { " + body + " }\n}\n"
         edges = _edges(tmp_path, {"P.cs": ("csharp", _CS_TIMEOUT), "C.cs": ("csharp", caller)})
-        return {
-            callee.removeprefix("P.cs::P::")
-            for caller_id, callee in edges
-            if caller_id == "C.cs::C::Run"
-        }
+        return {callee.removeprefix("P.cs::P::") for caller_id, callee in edges if caller_id == "C.cs::C::Run"}
 
     def test_a_lambda_takes_the_delegate_of_its_parameter_count(self, tmp_path: Path) -> None:
         assert self._callee(tmp_path, "P.T(_ => 1, (a, b) => { });") == {"T#2(Func`2,Action`2)"}
         assert self._callee(tmp_path, "P.T(() => 1, (a, b) => { });") == {"T#2(Func`1,Action`2)"}
 
-    def test_a_forwarded_delegate_and_a_method_group_take_their_own_arity(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_forwarded_delegate_and_a_method_group_take_their_own_arity(self, tmp_path: Path) -> None:
         members = (
             "  void On(int a, int b, string c) { }\n"
             "  public void Fwd(Action<int, int, string> on) { P.T(_ => 1, on); }\n"
         )
         assert self._callee(tmp_path, "P.T(_ => 1, On);", members) == {"T#2(Func`2,Action`3)"}
-        edges = _edges(
-            tmp_path,
-            {
-                "P.cs": ("csharp", _CS_TIMEOUT),
-                "C.cs": ("csharp", "namespace App;\npublic class C {\n" + members + "}\n"),
-            },
-        )
+        edges = _edges(tmp_path, {"P.cs": ("csharp", _CS_TIMEOUT), "C.cs": (
+            "csharp", "namespace App;\npublic class C {\n" + members + "}\n")})
         assert ("C.cs::C::Fwd", "P.cs::P::T#2(Func`2,Action`3)") in edges
 
-    def test_a_repository_class_or_interface_reaches_no_builtin_or_delegate(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_repository_class_or_interface_reaches_no_builtin_or_delegate(self, tmp_path: Path) -> None:
         members = "  IKey key;\n"
         callees = self._callee(tmp_path, "P.K(new Ttl(), key);", members)
         assert {c for c in callees if c.startswith("K#")} == {"K#2(IKey,IKey)"}
@@ -1487,9 +1393,7 @@ class TestCSharpArgumentShapes:
         edges = _edges(tmp_path, {"W.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
         assert ("C.cs::C::Run", "W.cs::W::When#2(IConds,Func`3)") in edges
 
-    def test_a_repository_type_named_like_a_framework_delegate_is_a_class(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_repository_type_named_like_a_framework_delegate_is_a_class(self, tmp_path: Path) -> None:
         holder = (
             "namespace App;\npublic abstract class Expression { }\n"
             "public class Binary : Expression { public Binary(int n) { } }\npublic class Statement { }\n"
@@ -1498,15 +1402,11 @@ class TestCSharpArgumentShapes:
             "  public static void Visit(Statement s) { }\n"
             "}\n"
         )
-        caller = (
-            "namespace App;\npublic class C {\n  public void Run() { V.Visit(new Binary(1)); }\n}\n"
-        )
+        caller = "namespace App;\npublic class C {\n  public void Run() { V.Visit(new Binary(1)); }\n}\n"
         edges = _edges(tmp_path, {"V.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
         assert ("C.cs::C::Run", "V.cs::V::Visit#1(Expression)") in edges
 
-    def test_a_method_group_reaches_any_delegate_of_its_parameter_count(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_method_group_reaches_any_delegate_of_its_parameter_count(self, tmp_path: Path) -> None:
         holder = (
             "namespace App;\npublic static class F {\n"
             "  public static void Where(int n) { }\n"
@@ -1529,18 +1429,11 @@ class TestCSharpArgumentShapes:
         )
         base = "namespace App;\npublic class Base { public static implicit operator int(Base b) => 0; }\n"
         derived = "namespace App;\npublic class Derived : Base { public Derived() { } }\n"
-        caller = (
-            "namespace App;\npublic class C {\n  public void Run() { Q.M(new Derived()); }\n}\n"
-        )
-        edges = _edges(
-            tmp_path,
-            {
-                "Q.cs": ("csharp", holder),
-                "B.cs": ("csharp", base),
-                "D.cs": ("csharp", derived),
-                "C.cs": ("csharp", caller),
-            },
-        )
+        caller = "namespace App;\npublic class C {\n  public void Run() { Q.M(new Derived()); }\n}\n"
+        edges = _edges(tmp_path, {
+            "Q.cs": ("csharp", holder), "B.cs": ("csharp", base),
+            "D.cs": ("csharp", derived), "C.cs": ("csharp", caller),
+        })
         assert ("C.cs::C::Run", "Q.cs::Q::M#1(int)") in edges
 
     def test_a_builtin_argument_picks_the_constructor_that_takes_it(self, tmp_path: Path) -> None:
@@ -1559,9 +1452,7 @@ class TestCSharpArgumentShapes:
             "}\n"
         )
         edges = _edges(tmp_path, {"Spec.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
-        assert {
-            (a.removeprefix("C.cs::C::"), c.removeprefix("Spec.cs::Spec::")) for a, c in edges
-        } == {
+        assert {(a.removeprefix("C.cs::C::"), c.removeprefix("Spec.cs::Spec::")) for a, c in edges} == {
             ("ByName", "Spec#1(string)"),
             ("ById", "Spec#1(int)"),
             ("ByText", "Spec#1(string)"),
@@ -1593,37 +1484,26 @@ class TestCSharpArgumentShapes:
             ("Constant", "N#1(byte)"),
         }
 
-    def test_a_partial_type_chooses_among_the_constructors_of_every_file(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_partial_type_chooses_among_the_constructors_of_every_file(self, tmp_path: Path) -> None:
         files = {
-            "Context.cs": (
-                "csharp",
-                (
-                    "namespace App;\npublic partial class Context {\n"
-                    "  public Context(string operationKey) { }\n"
-                    "  public Context() { }\n"
-                    "}\n"
-                ),
-            ),
-            "Context.Dictionary.cs": (
-                "csharp",
-                (
-                    "using System.Collections.Generic;\nnamespace App;\npublic partial class Context {\n"
-                    "  internal Context(IDictionary<string, object> contextData) { }\n"
-                    "}\n"
-                ),
-            ),
-            "C.cs": (
-                "csharp",
-                (
-                    "using System.Collections.Generic;\nnamespace App;\npublic class C {\n"
-                    "  public void Data(IDictionary<string, object> data) { var c = new Context(data); }\n"
-                    "  public void Key(string key) { var c = new Context(key); }\n"
-                    "  public void None() { var c = new Context(); }\n"
-                    "}\n"
-                ),
-            ),
+            "Context.cs": ("csharp", (
+                "namespace App;\npublic partial class Context {\n"
+                "  public Context(string operationKey) { }\n"
+                "  public Context() { }\n"
+                "}\n"
+            )),
+            "Context.Dictionary.cs": ("csharp", (
+                "using System.Collections.Generic;\nnamespace App;\npublic partial class Context {\n"
+                "  internal Context(IDictionary<string, object> contextData) { }\n"
+                "}\n"
+            )),
+            "C.cs": ("csharp", (
+                "using System.Collections.Generic;\nnamespace App;\npublic class C {\n"
+                "  public void Data(IDictionary<string, object> data) { var c = new Context(data); }\n"
+                "  public void Key(string key) { var c = new Context(key); }\n"
+                "  public void None() { var c = new Context(); }\n"
+                "}\n"
+            )),
         }
         fragments = ("Context.Dictionary.cs", "Context.cs")
         partial = {(f, "Context"): fragments for f in fragments}
@@ -1662,24 +1542,12 @@ class TestCSharpArgumentShapes:
 
     def test_csharp_literal_argument_types(self) -> None:
         parsed = _parse(
-            "C.cs",
-            "csharp",
+            "C.cs", "csharp",
             'class C { void R() { F("s", @"v", \'c\', true, 1, 2L, 3u, 4ul, 4.0, 5f, 6m, null, -1); } }',
         )
         assert parsed.calls[0].argument_types == (
-            "string",
-            "string",
-            "char",
-            "bool",
-            "int constant",
-            None,
-            "uint",
-            "ulong",
-            "double",
-            "float",
-            "decimal",
-            None,
-            None,
+            "string", "string", "char", "bool", "int constant", None, "uint", "ulong",
+            "double", "float", "decimal", None, None,
         )
 
     def test_a_named_argument_keeps_its_name_and_an_async_lambda_its_mark(self) -> None:
@@ -1712,11 +1580,7 @@ class TestCSharpBetterConversion:
     """Same-count C# overloads that only C#'s better-conversion rules tell apart."""
 
     def _callees(self, tmp_path: Path, members: str) -> set[tuple[str, str]]:
-        caller = (
-            "using System;\nusing System.Threading.Tasks;\nnamespace App;\npublic class C {\n"
-            + members
-            + "}\n"
-        )
+        caller = "using System;\nusing System.Threading.Tasks;\nnamespace App;\npublic class C {\n" + members + "}\n"
         edges = _edges(tmp_path, {"R.cs": ("csharp", _CS_RETRY), "C.cs": ("csharp", caller)})
         return {
             (a.removeprefix("C.cs::C::"), c.removeprefix("R.cs::R::"))
@@ -1724,9 +1588,7 @@ class TestCSharpBetterConversion:
             if a.startswith("C.cs") and c.startswith("R.cs::R::")
         }
 
-    def test_an_argument_of_the_parameters_own_type_beats_a_conversion(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_argument_of_the_parameters_own_type_beats_a_conversion(self, tmp_path: Path) -> None:
         members = (
             "  public void Typed(Ctx ctx) { R.Run(ctx, 1); }\n"
             "  public void Made() { R.Run(new Ctx(), 1); }\n"
@@ -1738,9 +1600,7 @@ class TestCSharpBetterConversion:
             ("Bag", "Run#2(IBag,int)"),
         }
 
-    def test_an_unread_argument_the_members_type_differently_ranks_neither(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_unread_argument_the_members_type_differently_ranks_neither(self, tmp_path: Path) -> None:
         holder = (
             "namespace App;\npublic static class H {\n"
             "  public static void M(int a, string s) { }\n"
@@ -1753,9 +1613,7 @@ class TestCSharpBetterConversion:
         # neither member is ranked, so the tie keeps its first member either way.
         edges = _edges(tmp_path, {"H.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
         assert ("C.cs::C::Run", "H.cs::H::M#2(int,string)") in edges
-        swapped = holder.replace("int a, string s", "@").replace(
-            "long a, object o", "int a, string s"
-        )
+        swapped = holder.replace("int a, string s", "@").replace("long a, object o", "int a, string s")
         swapped = swapped.replace("@", "long a, object o")
         edges = _edges(tmp_path, {"H.cs": ("csharp", swapped), "C.cs": ("csharp", caller)})
         assert ("C.cs::C::Run", "H.cs::H::M#2(long,object)") in edges
@@ -1767,9 +1625,7 @@ class TestCSharpBetterConversion:
             "  public static void Go<T>(Func<T> f) { }\n"
             "}\n"
         )
-        caller = (
-            "namespace App;\npublic class C {\n  public void Run() { G.Go(async () => { }); }\n}\n"
-        )
+        caller = "namespace App;\npublic class C {\n  public void Run() { G.Go(async () => { }); }\n}\n"
         edges = _edges(tmp_path, {"G.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
         assert ("C.cs::C::Run", "G.cs::G::Go#1(Func)") in edges
 
@@ -1792,9 +1648,7 @@ class TestCSharpBetterConversion:
         assert ("C.cs::C::Run", "G.cs::G::Obj#1(Action)") in edges
         assert ("C.cs::C::Run", "G.cs::G::Nul#1(Func?)") in edges
 
-    def test_the_receiver_counts_only_when_every_member_extends_one_type(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_receiver_counts_only_when_every_member_extends_one_type(self, tmp_path: Path) -> None:
         holder = (
             "namespace App;\npublic class Box { }\npublic class Box<T> { }\n"
             "public static class Exts {\n"
@@ -1824,9 +1678,7 @@ class TestCSharpBetterConversion:
         # A plain lambda may return a task too: still a tie, which keeps the first.
         assert ("Plain", "On#2(int,Action)") in callees
 
-    def test_a_named_argument_takes_the_member_declaring_that_parameter(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_named_argument_takes_the_member_declaring_that_parameter(self, tmp_path: Path) -> None:
         members = "  public void Named() { R.On(1, onRetryAsync: null); }\n"
         assert self._callees(tmp_path, members) == {("Named", "On#2(int,Func)")}
 
@@ -1882,9 +1734,7 @@ class TestNarrowingShapes:
             "  public static <T> T make(T v, int n) { return v; }\n"
             "}\n"
         )
-        caller = (
-            'package app;\npublic class K {\n  public void go() { U.<String>make("x", 2); }\n}\n'
-        )
+        caller = 'package app;\npublic class K {\n  public void go() { U.<String>make("x", 2); }\n}\n'
         edges = _edges(tmp_path, {"app/U.java": ("java", util), "app/K.java": ("java", caller)})
         assert ("app/K.java::K::go", "app/U.java::U::make#2") in edges
 
@@ -1909,9 +1759,7 @@ class TestNarrowingShapes:
             "  public void f(int a, int b) { f(a); }\n"
             "}\n"
         )
-        edges = _edges(
-            tmp_path, {"app/Base.java": ("java", base), "app/Derived.java": ("java", derived)}
-        )
+        edges = _edges(tmp_path, {"app/Base.java": ("java", base), "app/Derived.java": ("java", derived)})
         assert edges == {("app/Derived.java::Derived::f", "app/Base.java::Base::f")}
 
 
@@ -1931,7 +1779,7 @@ class TestOverloadTies:
     ) -> None:
         text = (
             "package app;\npublic class Out {\n"
-            '  public String charset() { return ""; }\n'
+            "  public String charset() { return \"\"; }\n"
             "  public Out charset(String name) { return this; }\n"
             "  public Out charset(java.nio.charset.Charset cs) { return this; }\n"
             "  void use(String x) { charset(x); }\n"
@@ -1978,7 +1826,7 @@ class TestOverloadTies:
             "  public void fmt(String f, Object... args) { }\n"
             "  public void fmt(int n, Object... args) { }\n"
             "  public void fmt() { }\n"
-            '  void use() { fmt("a", 1); }\n'
+            "  void use() { fmt(\"a\", 1); }\n"
             "}\n"
         )
         edges = _edges(tmp_path, {"app/F.java": ("java", text)})
@@ -2014,10 +1862,7 @@ class TestOverloadTies:
             repo_path=str(tmp_path),
             heritage_parents={"app/Sub.java::Sub": {"app/Base.java::Base"}},
         )
-        callees = {
-            rc.callee_id
-            for rc in resolver.resolve_file("app/Sub.java", parsed["app/Sub.java"].calls)
-        }
+        callees = {rc.callee_id for rc in resolver.resolve_file("app/Sub.java", parsed["app/Sub.java"].calls)}
         assert callees == ({expected} if expected else set())
 
     def test_java_a_farther_ancestor_overload_takes_what_a_nearer_one_cannot(
@@ -2081,8 +1926,7 @@ class TestOverloadTies:
         )
         caller = '#include "pen.h"\nvoid draw(Pen& p) {\n  p.shift(1);\n}\nvoid lift(Pen& p) {\n  p.shift();\n}\n'
         edges = _edges(
-            tmp_path,
-            {"pen.h": ("cpp", header), "pen.cpp": ("cpp", source), "draw.cpp": ("cpp", caller)},
+            tmp_path, {"pen.h": ("cpp", header), "pen.cpp": ("cpp", source), "draw.cpp": ("cpp", caller)}
         )
         # Both two-parameter members admit one argument through the defaults
         # their declarations write; the no-argument representative does not.
@@ -2103,25 +1947,23 @@ class TestOverloadTies:
         for symbol in parsed.symbols:
             if symbol.id == "app/P.java::P::put#2":
                 symbol.signature = "put"  # no closed parameter list: range unknown
-        resolver = CallResolver(
-            {"app/P.java": parsed}, {"app/P.java": set()}, repo_path=str(tmp_path)
-        )
-        edges = {
-            (rc.caller_id, rc.callee_id) for rc in resolver.resolve_file("app/P.java", parsed.calls)
-        }
+        resolver = CallResolver({"app/P.java": parsed}, {"app/P.java": set()}, repo_path=str(tmp_path))
+        edges = {(rc.caller_id, rc.callee_id) for rc in resolver.resolve_file("app/P.java", parsed.calls)}
         # Only put#1 is known to admit one argument, but put#2 may too: the
         # count does not choose, and the representative answers.
         assert edges == {("app/P.java::P::use", "app/P.java::P::put#0")}
 
-    @pytest.mark.parametrize(("second_returns", "typed"), [("Tag", True), ("Cs", False)])
+    @pytest.mark.parametrize(
+        ("second_returns", "typed"), [("Tag", True), ("Cs", False)]
+    )
     def test_csharp_a_chain_through_a_tie_needs_one_return_type(
         self, tmp_path: Path, second_returns: str, typed: bool
     ) -> None:
         # Two Label() methods; untyped, the bare-name tiers answer Cs's, the
         # one declared last.
         types = (
-            'namespace App;\npublic class Tag {\n  public string Label() => "";\n}\n'
-            'public class Cs {\n  public string Label() => "";\n}\n'
+            "namespace App;\npublic class Tag {\n  public string Label() => \"\";\n}\n"
+            "public class Cs {\n  public string Label() => \"\";\n}\n"
         )
         holder = (
             "namespace App;\npublic class Out {\n"
@@ -2172,20 +2014,11 @@ class TestJavaLiteralArguments:
     def test_literal_types_are_read_per_argument(self) -> None:
         text = (
             "class A {\n  void go(int x) {\n"
-            "    f(true, 2, 3L, 1.5, 1.5f, 'c', \"s\", null, -1, x);\n  }\n}\n"
+            '    f(true, 2, 3L, 1.5, 1.5f, \'c\', "s", null, -1, x);\n  }\n}\n'
         )
         (call,) = _parse("A.java", "java", text).calls
         assert call.argument_types == (
-            "boolean",
-            "int",
-            "long",
-            "double",
-            "float",
-            "char",
-            "String",
-            "null",
-            "int",
-            None,
+            "boolean", "int", "long", "double", "float", "char", "String", "null", "int", None
         )
 
     def test_a_unary_operator_promotes_its_literal(self) -> None:
@@ -2205,15 +2038,7 @@ class TestJavaLiteralArguments:
         )
         call = next(c for c in _parse("A.java", "java", text).calls if c.target_name == "f")
         assert call.argument_types == (
-            "Class",
-            "String",
-            None,
-            "->0:void",
-            "->0:value",
-            "->0:either",
-            "->2:value",
-            None,
-            None,
+            "Class", "String", None, "->0:void", "->0:value", "->0:either", "->2:value", None, None
         )
 
     def test_a_nested_return_or_a_guarded_throw_leaves_a_block_void(self) -> None:
@@ -2240,10 +2065,7 @@ class TestJavaLiteralArguments:
             ("() -> { use(t); }", "as#2(String,Runnable)"),
             ("() -> { return 1; }", "as#2(String,Supplier)"),
             ("() -> new Access()", "as#2(String,Supplier)"),
-            (
-                "() -> { if (t == null) throw new IllegalStateException(); }",
-                "as#2(String,Runnable)",
-            ),
+            ("() -> { if (t == null) throw new IllegalStateException(); }", "as#2(String,Runnable)"),
             ("() -> { Supplier<Integer> s = () -> { return 1; }; }", "as#2(String,Runnable)"),
         ],
     )
@@ -2287,8 +2109,7 @@ class TestJavaLiteralArguments:
         )
         edges = _edges(tmp_path, {"app/NotFound.java": ("java", text)})
         assert (
-            "app/NotFound.java::NotFound::of",
-            "app/NotFound.java::NotFound::NotFound#2(Class?,Object)",
+            "app/NotFound.java::NotFound::of", "app/NotFound.java::NotFound::NotFound#2(Class?,Object)"
         ) in edges
 
     @pytest.mark.parametrize(
@@ -2336,10 +2157,7 @@ class TestJavaLiteralArguments:
             f"    return new NotFound({arguments});\n  }}\n}}\n"
         )
         edges = _edges(tmp_path, {"app/NotFound.java": ("java", text)})
-        assert (
-            "app/NotFound.java::NotFound::of",
-            f"app/NotFound.java::NotFound::{member}",
-        ) in edges
+        assert ("app/NotFound.java::NotFound::of", f"app/NotFound.java::NotFound::{member}") in edges
 
     def test_a_type_variable_parameter_still_takes_a_box(self, tmp_path: Path) -> None:
         """``T`` may be ``Long``, so ``put(T)`` stays a candidate beside ``put(Collection)``."""
@@ -2442,33 +2260,27 @@ class TestJavaNamedArguments:
         ("body", "member"),
         [
             # A parameter and a local.
-            (
-                "  long use(long total) {\n    int n = 2;\n    return mul(total, n);\n  }\n",
-                "mul#2(long,int)",
-            ),
+            ("  long use(long total) {\n    int n = 2;\n    return mul(total, n);\n  }\n",
+             "mul#2(long,int)"),
             # A field, read where the body declares no such name.
-            (
-                "  private long base;\n  long use(int n) {\n    return mul(base, n);\n  }\n",
-                "mul#2(long,int)",
-            ),
+            ("  private long base;\n  long use(int n) {\n    return mul(base, n);\n  }\n",
+             "mul#2(long,int)"),
             # A local of a primitive type stands over a field of the same name.
-            (
-                "  private long n;\n  long use(int a) {\n    int n = 1;\n    return mul(a, n);\n  }\n",
-                "mul#2(int,int)",
-            ),
+            ("  private long n;\n  long use(int a) {\n    int n = 1;\n    return mul(a, n);\n  }\n",
+             "mul#2(int,int)"),
         ],
         ids=["parameter-and-local", "field", "local-over-field"],
     )
-    def test_declared_types_choose_the_member(self, tmp_path: Path, body: str, member: str) -> None:
+    def test_declared_types_choose_the_member(
+        self, tmp_path: Path, body: str, member: str
+    ) -> None:
         text = self._MATH.replace("BODY", body)
         edges = _edges(tmp_path, {"app/M.java": ("java", text)})
         assert edges == {("app/M.java::M::use", f"app/M.java::M::{member}")}
 
     def test_a_local_the_scan_cannot_type_hides_the_field(self, tmp_path: Path) -> None:
         """``var n = ...`` shadows the field ``n``: its type is unknown, so the tie stands."""
-        body = (
-            "  private long n;\n  long use(int a) {\n    var n = a;\n    return mul(n, a);\n  }\n"
-        )
+        body = "  private long n;\n  long use(int a) {\n    var n = a;\n    return mul(n, a);\n  }\n"
         edges = _edges(tmp_path, {"app/M.java": ("java", self._MATH.replace("BODY", body))})
         assert edges == {("app/M.java::M::use", "app/M.java::M::mul#2(int,int)")}
 
@@ -2542,7 +2354,8 @@ class TestJavaNamedArguments:
         ("members", "member"),
         [
             # Phase one takes Integer as an Object, with no unboxing.
-            ("  void f(int i) { }\n  void f(long l) { }\n  void f(Object o) { }\n", "f#1(Object)"),
+            ("  void f(int i) { }\n  void f(long l) { }\n  void f(Object o) { }\n",
+             "f#1(Object)"),
             # Unboxed to int before widened to long.
             ("  void f(long l) { }\n  void f(int i) { }\n", "f#1(int)"),
         ],
@@ -2699,7 +2512,7 @@ class TestJavaNamedArguments:
             "public class Box {\n"
             "    public void add(Item item) { }\n"
             "    public <T> void add(T item) { }\n"
-            '    public void text() { add("x"); }\n'
+            "    public void text() { add(\"x\"); }\n"
             "    public void array(String[] names) { add(names); }\n"
             "}\n"
         )
@@ -2720,8 +2533,8 @@ class TestJavaNamedArguments:
             "public class Box {\n"
             "    public void add(Item item) { }\n"
             "    public <T> void add(T item) { }\n"
-            '    public void call1() { add("1"); }\n'
-            '    public void call2() { add("2"); }\n'
+            "    public void call1() { add(\"1\"); }\n"
+            "    public void call2() { add(\"2\"); }\n"
             "}\n"
         )
         files = {
@@ -2736,16 +2549,8 @@ class TestJavaNamedArguments:
 @pytest.mark.parametrize(
     ("literal", "kotlin_type"),
     [
-        ("1", "Int"),
-        ("0xff", "Int"),
-        ("1_000L", "Long"),
-        ("0b1010L", "Long"),
-        ("1.0", "Double"),
-        ("1e10", "Double"),
-        ("1.0f", "Float"),
-        ("3000000000", None),
-        ("0xffffffff", None),
-        ("1u", None),
+        ("1", "Int"), ("0xff", "Int"), ("1_000L", "Long"), ("0b1010L", "Long"), ("1.0", "Double"),
+        ("1e10", "Double"), ("1.0f", "Float"), ("3000000000", None), ("0xffffffff", None), ("1u", None),
     ],
 )
 def test_a_kotlin_number_literal_types_only_what_no_expected_type_changes(

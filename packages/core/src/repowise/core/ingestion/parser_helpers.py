@@ -663,14 +663,7 @@ def _template_parameter_names(parameters: Node, src: str) -> list[str | None]:
             parameter = parameter.named_children[-1]
         name = parameter.child_by_field_name("name") or parameter.child_by_field_name("declarator")
         if name is None:
-            name = next(
-                (
-                    c
-                    for c in parameter.named_children
-                    if c.type in ("type_identifier", "identifier")
-                ),
-                None,
-            )
+            name = next((c for c in parameter.named_children if c.type in ("type_identifier", "identifier")), None)
         names.append(node_text(name, src).lstrip("*&. ") if name is not None else None)
     return names
 
@@ -727,13 +720,7 @@ def _explicit_interface(def_node: Node, language: str) -> str | None:
 
 # Nodes between a C++ declaration's ``@symbol.def`` node and the template head over it.
 _CPP_TEMPLATE_HEAD_WRAPPERS = frozenset(
-    {
-        "function_declarator",
-        "pointer_declarator",
-        "reference_declarator",
-        "declaration",
-        "field_declaration",
-    }
+    {"function_declarator", "pointer_declarator", "reference_declarator", "declaration", "field_declaration"}
 )
 
 
@@ -841,16 +828,9 @@ _JAVA_LITERAL_TYPES = {
     "null_literal": "null",
 }
 _JAVA_INTEGER_LITERALS = frozenset(
-    {
-        "decimal_integer_literal",
-        "hex_integer_literal",
-        "octal_integer_literal",
-        "binary_integer_literal",
-    }
+    {"decimal_integer_literal", "hex_integer_literal", "octal_integer_literal", "binary_integer_literal"}
 )
-_JAVA_FLOATING_LITERALS = frozenset(
-    {"decimal_floating_point_literal", "hex_floating_point_literal"}
-)
+_JAVA_FLOATING_LITERALS = frozenset({"decimal_floating_point_literal", "hex_floating_point_literal"})
 
 
 # Apex literal nodes and the type each one has; ``null`` matches no exact type.
@@ -888,11 +868,7 @@ def _kotlin_positional_arguments(arg_nodes: list[Node]) -> list[Node]:
     position does not say, so such a call is not read.
     """
     arguments = arg_nodes[0] if arg_nodes else None
-    if (
-        arguments is None
-        or arguments.type != "value_arguments"
-        or _kotlin_trailing_lambda(arguments)
-    ):
+    if arguments is None or arguments.type != "value_arguments" or _kotlin_trailing_lambda(arguments):
         return []
     found = []
     for argument in arguments.named_children:
@@ -1134,9 +1110,7 @@ def _csharp_labelled_shape(node: Node, src: str) -> str | None:
     """
     shape = _csharp_argument_shape(node, src)
     argument = node.parent
-    name = (
-        argument.child_by_field_name("name") if argument and argument.type == "argument" else None
-    )
+    name = argument.child_by_field_name("name") if argument and argument.type == "argument" else None
     return shape if name is None else f"{node_text(name, src)}:{shape or ''}"
 
 
@@ -1147,10 +1121,8 @@ def _csharp_argument_shape(node: Node, src: str) -> str | None:
     delegate returning a task.
     """
     shape = _csharp_unmarked_shape(node, src)
-    if (
-        shape
-        and shape.startswith("=>")
-        and any(c.type == "modifier" and node_text(c, src) == "async" for c in node.children)
+    if shape and shape.startswith("=>") and any(
+        c.type == "modifier" and node_text(c, src) == "async" for c in node.children
     ):
         return f"async {shape}"
     return shape
@@ -1223,13 +1195,7 @@ def _is_member_of_name(node: Node) -> bool:
 
 
 # A unary operator on a literal, by operand type: ``-'a'`` promotes to int.
-_JAVA_SIGN_TYPES = {
-    "char": "int",
-    "int": "int",
-    "long": "long",
-    "float": "float",
-    "double": "double",
-}
+_JAVA_SIGN_TYPES = {"char": "int", "int": "int", "long": "long", "float": "float", "double": "double"}
 _JAVA_UNARY_TYPES: dict[str, dict[str, str]] = {
     "-": _JAVA_SIGN_TYPES,
     "+": _JAVA_SIGN_TYPES,

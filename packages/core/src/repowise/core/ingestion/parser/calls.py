@@ -534,9 +534,7 @@ def _call_from_match(
         start_byte=target_nodes[0].start_byte,
         argument_types=_argument_literal_types(arguments, src, language),
         argument_names=_argument_names(arguments, src, language),
-        scope_name=_node_text(scope_nodes[0], src).strip()
-        if scope_nodes
-        else (perl_scope or qualifier),
+        scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
