@@ -145,6 +145,20 @@ def test_requirements_txt(tmp_path):
     assert names == {"fastapi", "requests"}
 
 
+def test_requirements_txt_urls_and_paths_are_not_packages(tmp_path):
+    p = _write(
+        tmp_path,
+        "requirements.txt",
+        "git+https://github.com/o/tool.git@main#egg=tool\n"
+        "https://example.com/pkg-1.0-py3-none-any.whl\n"
+        "file:///opt/wheels/local.whl\n"
+        "vendor/patched.whl\n"
+        "requests==2.31.0\n"
+        "mylib @ git+https://github.com/o/mylib\n",
+    )
+    assert [r.name for r in pypi.parse(p, tmp_path)] == ["requests", "mylib"]
+
+
 def test_malformed_pyproject_returns_empty(tmp_path):
     p = _write(tmp_path, "pyproject.toml", "not [ valid toml")
     assert pypi.parse(p, tmp_path) == []
