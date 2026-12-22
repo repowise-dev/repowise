@@ -137,7 +137,7 @@ dependencies = [
 # offers to install it; repowise.core.extras has the command for each way
 # repowise can be installed.
 litellm = [
-    "litellm>=1.90.7,<2",
+    "litellm>=1.101.0,<2",
 ]
 postgres = [
     "pgvector>=0.3,<1",
@@ -167,7 +167,7 @@ dev = [
     "types-networkx>=3.3,<4",
     "build>=1.0",
     # The litellm provider's tests.
-    "litellm>=1.90.7,<2",
+    "litellm>=1.101.0,<2",
 ]
 
 [project.scripts]
@@ -251,7 +251,7 @@ dev = [
     "types-networkx>=3.3,<4",
     "httpx>=0.27,<1",
     # The litellm provider's tests.
-    "litellm>=1.90.7,<2",
+    "litellm>=1.101.0,<2",
 ]
 
 # ---------------------------------------------------------------------------
