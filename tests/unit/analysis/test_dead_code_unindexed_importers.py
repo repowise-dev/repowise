@@ -206,3 +206,40 @@ class TestUnindexedPathImport:
         finding = _finding(symbol_name="Orphan", file_path="registry/blocks/login/page.tsx")
         _analyzer(tmp_path, [("index.tsx", "generated")])._clamp_for_unindexed_importers([finding])
         assert finding.confidence == 0.9
+
+
+class TestIndexedRstDeadCodeEvidence:
+    def test_rst_mention_clamps_only_named_export_with_unparsed_wording(
+        self, tmp_path: Path
+    ) -> None:
+        from repowise.core.ingestion.traverser import FileTraverser
+
+        guide = tmp_path / "docs" / "guide.rst"
+        guide.parent.mkdir(parents=True)
+        guide.write_text(
+            "Guide\n=====\n\nCall ``ReferencedExport`` to refund a payment.\n",
+            encoding="utf-8",
+        )
+        traverser = FileTraverser(tmp_path)
+        files = {f.path: f.language for f in traverser.traverse()}
+        assert files["docs/guide.rst"] == "rst"
+        assert traverser.stats.skipped_unknown_language == 0
+
+        referenced = _finding(symbol_name="ReferencedExport")
+        unreferenced = _finding(symbol_name="UnreferencedExport")
+        internal = _finding(symbol_name="ReferencedExport", kind=DeadCodeKind.UNUSED_INTERNAL)
+        _analyzer(
+            tmp_path, traverser.stats.unindexed_source_files()
+        )._clamp_for_unindexed_importers([referenced, unreferenced, internal])
+
+        assert referenced.safe_to_delete is False
+        assert referenced.confidence == RISK_CAP_CONFIDENCE
+        assert any(
+            "whose references are not parsed (docs/guide.rst)" in e for e in referenced.evidence
+        )
+        assert not any("not indexed" in e for e in referenced.evidence)
+
+        assert unreferenced.safe_to_delete is True
+        assert unreferenced.evidence == []
+        assert internal.safe_to_delete is True
+        assert internal.evidence == []

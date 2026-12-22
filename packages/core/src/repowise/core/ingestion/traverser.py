@@ -1079,6 +1079,17 @@ class FileTraverser:
                 self._count("skipped_binary")
                 return None
         if language not in (None, "unknown"):
+            # Indexed passthrough RST files are not parsed for symbol references,
+            # so keep passing them to dead-code analysis without counting them as
+            # skipped unknown-language files.
+            if language == "rst":
+                with self._count_lock:
+                    if not self._record_skipped_source(
+                        self.stats.unknown_language_files,
+                        _MAX_UNKNOWN_LANGUAGE_PATHS,
+                        SkippedSourceFile(rel_str, size_bytes // 1024, "unparsed_doc"),
+                    ):
+                        self.stats.unknown_language_files_truncated = True
             return language
         language = shebang_language or _detect_by_shebang(abs_path)
         if language == "unknown" and abs_path.suffix.lower() not in self._keep_unparsed:

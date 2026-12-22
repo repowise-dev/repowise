@@ -196,7 +196,7 @@ class TestLanguageDetection:
         f.write_text("#!/usr/bin/env python3\nprint('hi')")
         assert _detect_language(f) == "python"
 
-    @pytest.mark.parametrize("name", ["backup.txt", "notes.rst", "settings.cfg"])
+    @pytest.mark.parametrize("name", ["backup.txt", "settings.cfg"])
     def test_shebang_in_a_data_or_doc_file_is_not_code(self, tmp_path: Path, name: str) -> None:
         f = tmp_path / name
         f.write_text("#!/usr/bin/env python3\ndef f():\n    pass\n")
@@ -1995,13 +1995,13 @@ class TestUnknownLanguageFileRecording:
     def test_records_a_reference_bearing_file(self, tmp_path: Path) -> None:
         (tmp_path / "guide.rst").write_text("literalinclude:: ../src/widget.py\n")
         traverser = FileTraverser(tmp_path)
-        paths = [f.path for f in traverser.traverse()]
+        files = {f.path: f.language for f in traverser.traverse()}
 
-        # Still not indexed — recording a path registers no language.
-        assert not any("guide.rst" in p for p in paths)
-        assert traverser.stats.skipped_unknown_language == 1
+        # Indexed as passthrough RST, yet still kept for the dead-code clamp.
+        assert files["guide.rst"] == "rst"
+        assert traverser.stats.skipped_unknown_language == 0
         assert [s.path for s in traverser.stats.unknown_language_files] == ["guide.rst"]
-        assert traverser.stats.unknown_language_files[0].reason == "unknown_language"
+        assert traverser.stats.unknown_language_files[0].reason == "unparsed_doc"
 
     def test_records_files_that_name_native_symbols(self, tmp_path: Path) -> None:
         # A .def EXPORTS list and assembly name C/C++ symbols no parsed file does.
@@ -2069,8 +2069,8 @@ class TestUnknownLanguageFileRecording:
 
         assert len(traverser.stats.unknown_language_files) == 3
         assert traverser.stats.unknown_language_files_truncated is True
-        # The count stays exact whatever the cap does to the names.
-        assert traverser.stats.skipped_unknown_language == 6
+        # Indexed RST files are not counted as skipped unknown-language files.
+        assert traverser.stats.skipped_unknown_language == 0
 
 
 class TestIsGenerated:

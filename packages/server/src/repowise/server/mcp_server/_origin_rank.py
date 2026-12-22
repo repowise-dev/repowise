@@ -118,7 +118,7 @@ _LANGUAGE_FAMILY: dict[str, str] = {
 } | {tag: "typescript" for tag in TS_JS_LANGUAGES}
 _SCHEMA_LANGUAGES = frozenset({"proto", "graphql", "openapi", "json", "sql"})
 _CONFIG_LANGUAGES = frozenset({"yaml", "json", "toml"})
-_DOC_LANGUAGES = frozenset({"markdown", "asciidoc"})
+_DOC_LANGUAGES = frozenset({"markdown", "asciidoc", "rst"})
 # File-type words that ask for a language without naming it.
 _KIND_WORDS: dict[str, frozenset[str]] = {
     "script": frozenset({"shell"}),

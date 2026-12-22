@@ -46,7 +46,7 @@ from ..ingestion.framework_edges.test_path_strings import path_literals
 from ..ingestion.models import EXTENSION_TO_LANGUAGE, FileInfo
 
 # Data and prose: they import nothing, so they cannot carry a route.
-_NO_EDGES = frozenset({"json", "yaml", "toml", "markdown", "asciidoc"})
+_NO_EDGES = frozenset({"json", "yaml", "toml", "markdown", "asciidoc", "rst"})
 
 # A quoted string with no spaces holding a dot or a slash: a dotted module
 # name (what the Python dynamic-import hints resolve) or a file path.

@@ -61,6 +61,7 @@ from .python import SPEC as _PYTHON
 from .qml import SPEC as _QML
 from .r import SPEC as _R
 from .razor import SPEC as _RAZOR
+from .rst import SPEC as _RST
 from .ruby import SPEC as _RUBY
 from .rust import SPEC as _RUST
 from .salesforce_flow import SPEC as _SALESFORCE_FLOW
@@ -146,6 +147,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _MAKEFILE,
     _MARKDOWN,
     _ASCIIDOC,
+    _RST,
     _SQL,
     _OPENAPI,
     # HTML carries no symbols, but <script src>/<link href> are real file-level

@@ -53,7 +53,7 @@ PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "
 # files stay out: resolvers and warmups read manifests by name from disk
 # (package.json, tsconfig, pyproject, pubspec, ...). Upgrade path: admit a
 # config language once every by-name reader is enumerated here.
-_INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
+_INERT_LANGUAGES = frozenset({"markdown", "asciidoc", "rst"})
 
 
 # Languages whose files may be added, removed or change their surface in a

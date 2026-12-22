@@ -663,6 +663,7 @@ class DeadCodeAnalyzer:
         if not tokens:
             return findings
 
+        reasons = dict(self._unindexed_source_files)
         # Sorted so the same skipped set always yields the same evidence text.
         skipped = sorted(path for path, _ in self._unindexed_source_files)
         skipped_names = ", ".join(skipped[:3])
@@ -690,10 +691,16 @@ class DeadCodeAnalyzer:
             if importer_path:
                 finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
                 finding.safe_to_delete = False
-                finding.evidence.append(
-                    f"A file that was not indexed ({skipped_names}) imports "
-                    f"'{importer_path}', so its uses could not be checked"
-                )
+                if all(reason == "unparsed_doc" for _, reason in self._unindexed_source_files):
+                    finding.evidence.append(
+                        f"A file whose references are not parsed ({skipped_names}) imports "
+                        f"'{importer_path}', so its uses could not be checked"
+                    )
+                else:
+                    finding.evidence.append(
+                        f"A file that was not indexed ({skipped_names}) imports "
+                        f"'{importer_path}', so its uses could not be checked"
+                    )
                 continue
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
             if not name or name not in tokens:
@@ -704,10 +711,16 @@ class DeadCodeAnalyzer:
                 finding.reason = f"'{name}' is not imported, but {tokens[name]} names it"
             finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
             finding.safe_to_delete = False
-            finding.evidence.append(
-                f"'{name}' appears in a file that was not indexed "
-                f"({tokens[name]}), so its references could not be checked"
-            )
+            if reasons.get(tokens[name]) == "unparsed_doc":
+                finding.evidence.append(
+                    f"'{name}' appears in a file whose references are not parsed "
+                    f"({tokens[name]}), so its references could not be checked"
+                )
+            else:
+                finding.evidence.append(
+                    f"'{name}' appears in a file that was not indexed "
+                    f"({tokens[name]}), so its references could not be checked"
+                )
         return findings
 
     def _unindexed_path_import(self, path: str) -> str | None:
