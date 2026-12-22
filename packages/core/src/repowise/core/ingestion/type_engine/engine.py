@@ -11,12 +11,12 @@ import structlog
 
 from ..models import CallSite
 from ..resolved_call import ResolvedCall
-from .facts import Header, unpack_bodies, unpack_header
+from .evaluate import Answer
+from .facts import Body, Header, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
 from .limits import make_room
 from .reads import ReadLog
-from .walk import Answer, Walker
 
 log = structlog.get_logger(__name__)
 
@@ -78,11 +78,7 @@ class TypeEngine:
     @cached_property
     def _names(self) -> frozenset[str]:
         """The names of what the repo's own code can call."""
-        own = [info for info in self.index.types.values() if not info.library]
-        functions = (
-            name for info in own for name, held in info.members.items() if held[0].is_function
-        )
-        return frozenset((*functions, *(info.name for info in own)))
+        return self.index.own_names()
 
     def answers(self, file_path: str) -> dict[int, Answer]:
         """What each called name of the file runs."""
@@ -98,20 +94,24 @@ class TypeEngine:
             return {}
         make_room()
         bodies = unpack_bodies(packed)
-        found: dict[int, Answer] = {}
         self.reads.reads.pop(path, None)
         self.reads.enter(path)
         try:
-            for member in self._members[path]:
-                body = bodies[member.decl.body or 0]
-                try:
-                    answers = Walker(self.index, member).walk(body)
-                except Exception as exc:
-                    # One body that breaks a rule costs its own calls, not the file's.
-                    log.warning("type_engine_body_failed", member=member.id, error=repr(exc))
-                    answers = dict.fromkeys(range(len(body.sites)), Answer(unknown="error"))
-                for site, (start, _line) in enumerate(body.sites):
-                    found[start] = answers[site]
+            return self._read_bodies(path, bodies)
         finally:
             self.reads.leave()
+
+    def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[int, Answer]:
+        """What each called name in *bodies* runs, by its start byte."""
+        found: dict[int, Answer] = {}
+        for member in self._members[path]:
+            body = bodies[member.decl.body or 0]
+            try:
+                answers = self.index.lang.reader(self.index, member).walk(body)
+            except Exception as exc:
+                # One body that breaks a rule costs its own calls, not the file's.
+                log.warning("type_engine_body_failed", member=member.id, error=repr(exc))
+                answers = dict.fromkeys(range(len(body.sites)), Answer(unknown="error"))
+            for site, (start, _line) in enumerate(body.sites):
+                found[start] = answers[site]
         return found

@@ -5,17 +5,19 @@ Each question is logged (:mod:`.reads`) before it is answered.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 from .answers import Answers
 from .facts import Bound, Header, Member, TRef, TypeDecl
 from .frontend import LIBRARY, FrontEnd, Place
 from .neighbours import EITHER
-from .reads import ReadLog
+from .reads import Key, ReadLog
 from .types import Type, bounded, erase, substitute
 from .values import Hit, Value
+
+T = TypeVar("T")
 
 #: More ancestors than this and the rest count as unseen.
 _MAX_ANCESTORS = 200
@@ -50,20 +52,11 @@ class TypeInfo:
 
     @property
     def library(self) -> bool:
-        return self.home == LIBRARY
-
-    @property
-    def instance(self) -> Type:
-        """The type as its own members see it."""
-        return ("c", self.key, self.all_params)
+        return self.home.startswith(LIBRARY)
 
     @property
     def symbol_id(self) -> str | None:
         return next((f.decl.symbol_id for f in self.fragments if f.decl.symbol_id), None)
-
-    def bindings(self, t: tuple[Any, ...]) -> Mapping[Any, Type]:
-        """What *t*, one of this type's instances, fixes its type parameters to."""
-        return dict(zip(self.all_params, t[2], strict=False)) if t[2] else {}
 
 
 @dataclass(slots=True, eq=False)
@@ -121,12 +114,17 @@ class Ancestors(NamedTuple):
     unseen: bool
     #: Whether one of them is written with a name that could not be followed.
     unknown: bool = False
+    #: Where in :attr:`chain` the first one that is not fully read stands. A member
+    #: found before it is certain. None when all are read.
+    gap: int | None = None
 
 
 class Members(NamedTuple):
     hits: tuple[Hit, ...]
     #: Whether the type may have others of the name.
     unseen: bool
+    #: How many of :attr:`hits` nothing unread can come before.
+    sure: int = 0
 
 
 class Index:
@@ -139,6 +137,9 @@ class Index:
         self._library_names: set[str] | None = None
         self._aliases: dict[tuple[str, str], set[TypeDecl]] = {}
         self._extensions: dict[str, list[MemberInfo]] = {}
+        #: The members outside any type, by file and name.
+        self._modules: dict[tuple[str, str], list[MemberInfo]] = {}
+        self._by_id: dict[str, MemberInfo] = {}
         self._bounded: dict[str, tuple[tuple[tuple[Bound, ...], Place], ...]] = {}
         self._answers = Answers(log)
 
@@ -165,7 +166,6 @@ class Index:
             for member in decl.members:
                 made = self._add_member(member, info, place, home)
                 added.append(made)
-                info.members.setdefault(member.name, []).append(made)
         for member in header.members:
             added.append(self._add_member(member, None, Place(path), home))
         return added
@@ -197,8 +197,13 @@ class Index:
         self, member: Member, owner: TypeInfo | None, place: Place, home: str
     ) -> MemberInfo:
         around = owner.key if owner is not None else place.path
-        before = len(owner.members.get(member.name, ())) if owner is not None else 0
-        made = self.member_at(f"{around}::{member.name}#{before}", member, owner, place, home)
+        if owner is not None:
+            same = owner.members.setdefault(member.name, [])
+        else:
+            same = self._modules.setdefault((place.path, member.name), [])
+        made = self.member_at(f"{around}::{member.name}#{len(same)}", member, owner, place, home)
+        same.append(made)
+        self._by_id[made.id] = made
         if member.receiver is not None:
             self._extensions.setdefault(member.name, []).append(made)
         return made
@@ -213,7 +218,7 @@ class Index:
         if member.bounds:
             self._bounded[id_] = ((member.bounds, place),)
         static = None if EITHER in member.mods else "static" in member.mods
-        return MemberInfo(id_, member, place, owner, static, home == LIBRARY)
+        return MemberInfo(id_, member, place, owner, static, home.startswith(LIBRARY))
 
     # -- Types -------------------------------------------------------------
 
@@ -234,8 +239,8 @@ class Index:
             case "tup":
                 return ("t", tuple(self.resolve(r, at) for r in ref[1]), ref[2])
             case "self":
-                return at.owner.instance if at.owner is not None else None
-        return None
+                return self.instance(at.owner) if at.owner is not None else None
+        return self.lang.type_of(ref, at, self)
 
     def alias(self, path: str, name: str) -> Value:
         """What the alias *name* of one file stands for, None where it has several."""
@@ -243,6 +248,7 @@ class Index:
         if len(held) != 1:
             return None
         (decl,) = held
+        self.log.ask(("scope", path))
         target = decl.target
         if target is None:
             return None
@@ -252,8 +258,57 @@ class Index:
 
         return self._answers.get(("alias", path, name), compute, None)
 
+    # -- Reading -----------------------------------------------------------
+
+    def answer(self, key: Key, compute: Callable[[], T], unknown: T) -> T:
+        """The answer called *key*, computed once and logged with what it asked. It is
+        *unknown* where it needs itself. The first item of *key* names the question."""
+        known: T | None = self._answers.held(key)
+        return known if known is not None else self._answers.get(key, compute, unknown)
+
     def info(self, t: Type) -> TypeInfo | None:
-        return self.types.get(t[1]) if t is not None and t[0] in ("c", "o") else None
+        """The type *t* is an instance of. Its members are asked with :meth:`own`."""
+        info = self.types.get(t[1]) if t is not None and t[0] in ("c", "o") else None
+        if info is not None:
+            # Its kind, modifiers, parameters and variance are in its declaration.
+            self.log.ask(("type", info.name))
+        return info
+
+    def own(self, info: TypeInfo, name: str) -> Sequence[MemberInfo]:
+        """The members *name* that *info* itself declares."""
+        self.log.ask(("member", info.key, name))
+        return info.members.get(name, ())
+
+    def own_names(self) -> frozenset[str]:
+        """The names of what the repo's own code can call."""
+        own = [info for info in self.types.values() if not info.library]
+        members = [(name, held) for info in own for name, held in info.members.items()]
+        members += [(name, held) for (_, name), held in self._modules.items()]
+        functions = {name for name, held in members if held[0].is_function and not held[0].library}
+        return frozenset(functions | {info.name for info in own})
+
+    def exported(self, path: str, name: str) -> Sequence[MemberInfo]:
+        """What the file *path* declares as *name* outside any type, in source order. A
+        lowering keeps ``import *`` as members too, under the name ``*``."""
+        self.log.ask(("export", path, name))
+        return self._modules.get((path, name), ())
+
+    def member(self, id_: str) -> MemberInfo | None:
+        """The member a function value (``("b", id, ...)``) names. Whoever holds the id
+        has asked for its owner's members already."""
+        return self._by_id.get(id_)
+
+    def parameters(self, info: TypeInfo) -> tuple[Type, ...]:
+        """The type parameters of *info*, those of the types around it in front."""
+        return self.lang.type_parameters(info, self)
+
+    def instance(self, info: TypeInfo) -> Type:
+        """The type as its own members see it."""
+        return ("c", info.key, self.parameters(info))
+
+    def bindings(self, info: TypeInfo, t: tuple[Any, ...]) -> Mapping[Any, Type]:
+        """What *t*, an instance of *info*, fixes its type parameters to."""
+        return dict(zip(self.parameters(info), t[2], strict=False)) if t[2] else {}
 
     def declared(self, name: str, arity: int) -> list[TypeInfo]:
         """Every type of that name, for the front end to choose from."""
@@ -297,44 +352,58 @@ class Index:
     def ancestors(self, t: Type) -> Ancestors:
         """*t* and everything it derives from, its type arguments carried along."""
         if t is None:
-            return Ancestors((), True)
+            return Ancestors((), True, gap=0)
         key = ("supers", t)
         known: Ancestors | None = self._answers.held(key)
         if known is not None:
             return known
 
         def compute() -> Ancestors:
-            chain: list[Ancestor] = []
-            seen: set[Any] = set()
-            unseen = unknown = False
-            level: list[Type] = [t]
-            depth = 0
-            while level and len(chain) < _MAX_ANCESTORS:
-                above: list[Type] = []
-                for at in level:
-                    if at is None:
-                        unseen = unknown = True
-                        continue
-                    if at in seen:
-                        continue
-                    seen.add(at)
-                    info = self.info(at)
-                    if at[0] == "v":
-                        above += self.bounds(at)
-                        continue
-                    chain.append(Ancestor(at, info, depth))
-                    if at[0] == "a":
-                        above += self.lang.array_bases(at[1])
-                    elif info is not None:
-                        fixed = info.bindings(at)
-                        above += [substitute(base, fixed) for base in self.bases(info)]
-                    elif at[0] in ("c", "x"):
-                        unseen = True
-                level = above
-                depth += 1
-            return Ancestors(tuple(chain), unseen or bool(level), unknown)
+            return self.lang.ancestors(t, self) or self._by_level(t)
 
-        return self._answers.get(key, compute, Ancestors((Ancestor(t, None, 0),), True))
+        return self._answers.get(key, compute, Ancestors((Ancestor(t, None, 0),), True, gap=0))
+
+    def _by_level(self, t: Type) -> Ancestors:
+        """*t*, then what it is written to derive from, then what those are."""
+        chain: list[Ancestor] = []
+        seen: set[Any] = set()
+        unknown = False
+        gap: int | None = None
+        level: list[Type] = [t]
+        depth = 0
+        while level and len(chain) < _MAX_ANCESTORS:
+            above: list[Type] = []
+            for at in level:
+                if at in seen:
+                    continue
+                seen.add(at)
+                parents = self._parents(at)
+                if at is None:
+                    unknown = True
+                elif at[0] != "v":
+                    chain.append(Ancestor(at, self.info(at), depth))
+                if parents is None and gap is None:
+                    gap = len(chain) - (at is not None)
+                above += parents or ()
+            level = above
+            depth += 1
+        if level and gap is None:
+            gap = len(chain)
+        return Ancestors(tuple(chain), gap is not None, unknown, gap)
+
+    def _parents(self, t: Type) -> Iterable[Type] | None:
+        """What *t* directly derives from, None where nobody has read that."""
+        if t is None:
+            return None
+        if t[0] == "v":
+            return self.bounds(t)
+        if t[0] == "a":
+            return self.lang.array_bases(t[1])
+        info = self.info(t)
+        if info is not None:
+            fixed = self.bindings(info, t)
+            return [substitute(base, fixed) for base in self.bases(info)]
+        return None if t[0] in ("c", "x") else ()
 
     def as_ancestor(self, t: Type, key: str) -> tuple[Type, int] | None:
         """*t* seen as the type *key* it is or derives from, and how far up that is. An
@@ -374,18 +443,22 @@ class Index:
 
         def compute() -> Members:
             hits: list[Hit] = []
-            chain, unseen, _ = self.ancestors(t)
-            for found, info, depth in chain:
+            chain, unseen, _, gap = self.ancestors(t)
+            sure = 0
+            for place, (found, info, depth) in enumerate(chain):
                 if info is None or found is None:
                     continue
-                self.log.ask(("member", info.key, name))
-                held = info.members.get(name)
+                held = self.own(info, name)
                 if held:
-                    fixed = info.bindings(found)
+                    fixed = self.bindings(info, found)
                     hits += [Hit(member, fixed, depth) for member in held]
+                    if gap is None or place < gap:
+                        sure = len(hits)
                 # The stubs hold what is common, not all a library type has.
-                unseen = unseen or (info.library and found != self.lang.root)
-            return Members(tuple(hits), unseen)
+                if info.library and found != self.lang.root:
+                    unseen = True
+                    gap = place if gap is None else min(gap, place)
+            return Members(tuple(hits), unseen, sure)
 
         return self._answers.get(key, compute, Members((), True))
 
@@ -398,11 +471,28 @@ class Index:
 
         def compute() -> Signature:
             decl, at = member.decl, member.place
-            params = tuple(self.resolve(p.type, at) for p in decl.params)
+            params = tuple(self._parameter(member, i) for i in range(len(decl.params)))
             return Signature(params, self.resolve(decl.ret, at))
 
         unknown = Signature((None,) * len(member.decl.params), None)
         return self._answers.get(key, compute, unknown)
+
+    def _parameter(self, member: MemberInfo, position: int) -> Type:
+        written = member.decl.params[position].type
+        if written is not None:
+            return self.resolve(written, member.place)
+        return self.lang.parameter_type(member, position, self)
+
+    def parameter(self, member: MemberInfo, position: int) -> Type:
+        """One parameter's type, an answer of its own: where types are worked out from
+        values, one that needs itself leaves the rest of the signature known."""
+        key = ("param", member.id, position)
+        return self.answer(key, lambda: self._parameter(member, position), None)
+
+    def written_return(self, member: MemberInfo) -> Type:
+        """The return type *member* writes, an answer of its own like a parameter's."""
+        key = ("written", member.id)
+        return self.answer(key, lambda: self.resolve(member.decl.ret, member.place), None)
 
     def value_of(self, hit: Hit) -> Type:
         """The type of a field or property, or what a function returns."""
@@ -420,11 +510,11 @@ class Index:
         if t is None or t[0] == "f":
             return t
         info = self.info(t)
-        invoked = self.lang.callable_member(info) if info is not None else None
+        invoked = self.lang.callable_member(info, self) if info is not None else None
         if info is None or invoked is None:
             return None
         params, ret = self.signature(invoked)
-        fixed = info.bindings(t)
+        fixed = self.bindings(info, t)
         given = tuple(substitute(p, fixed) for p in params)
         return ("f", given, substitute(ret, fixed), False, None)
 

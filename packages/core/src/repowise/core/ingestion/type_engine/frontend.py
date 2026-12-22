@@ -6,20 +6,21 @@ files or make an edge. A rule two languages need moves into the core.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-from .facts import Expr
+from .facts import Body, Expr, TRef
 from .types import Type
 
 if TYPE_CHECKING:
-    from .index import Index, MemberInfo, TypeInfo
+    from .evaluate import Answer, Evaluator
+    from .index import Ancestors, Index, MemberInfo, TypeInfo
     from .relate import Relations
     from .values import Value
-    from .walk import Env, Walker
 
-#: The path a declaration of the bundled library stubs has.
+#: The path a declaration of the bundled library stubs has, or how it starts where a
+#: language keeps them in several files.
 LIBRARY = "~"
 
 #: ``converts`` leaves the question to the core.
@@ -43,12 +44,24 @@ class Place:
     receivers: tuple[Type, ...] = ()
 
 
+class BodyReader(Protocol):
+    def walk(self, body: Body) -> dict[int, Answer]:
+        """The answer of each site of *body*."""
+
+
 class FrontEnd(Protocol):
     #: The instance type every other one converts to, and the type of "no value".
     root: Type
     void: Type
     #: The type of a test.
     truth: Type
+    #: The members that ``x[i]`` and an element of a collection initializer call.
+    indexer: str
+    adder: str
+
+    def reader(self, index: Index, member: MemberInfo) -> BodyReader:
+        """What reads the body of *member*: an :class:`~.evaluate.Evaluator` with the
+        language's kind of statements."""
 
     def lookup(self, name: str, targs: tuple[Type, ...], at: Place, index: Index) -> Value:
         """What a free *name* that is no variable means, in the language's scoping order."""
@@ -64,6 +77,9 @@ class FrontEnd(Protocol):
     def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
         """The type a written name (``("n", ...)``) means."""
 
+    def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
+        """The type *ref* writes, in a form only this language has."""
+
     def aliased(self, ref: tuple[Any, ...], at: Place, index: Index) -> Value:
         """What an alias declared at *at* for *ref* stands for: a type or a namespace."""
 
@@ -76,7 +92,45 @@ class FrontEnd(Protocol):
     def visible(self, extension: MemberInfo, at: Place, index: Index) -> bool:
         """Whether *extension* is imported at *at*."""
 
-    def callable_member(self, info: TypeInfo) -> MemberInfo | None:
+    # What a type declares
+
+    def type_parameters(self, info: TypeInfo, index: Index) -> tuple[Type, ...]:
+        """The type parameters of *info*: ``info.all_params``, or worked out where the
+        language does not write them (:meth:`Index.answer`)."""
+
+    def parameter_type(self, member: MemberInfo, position: int, index: Index) -> Type:
+        """The type of a parameter that writes none."""
+
+    def ancestors(self, t: Type, index: Index) -> Ancestors | None:
+        """*t* and what it derives from in the language's own order, None for the
+        core's: level by level, as written."""
+
+    def constructors(self, info: TypeInfo, index: Index) -> Sequence[MemberInfo]:
+        """The members a construction of *info* may run."""
+
+    def conversions(self, info: TypeInfo, index: Index) -> Sequence[MemberInfo]:
+        """The conversions *info* declares that need no cast, one parameter each."""
+
+    def is_value_type(self, t: Type, index: Index) -> bool:
+        """Whether a *t* is held by value, so that its conversions make a new one."""
+
+    def undeclared(self, t: Type, name: str, index: Index) -> Value:
+        """The member *name* the language gives a *t* that nothing declares, such as an
+        element of a tuple."""
+
+    def taken_apart(self, t: Type, count: int, index: Index) -> tuple[Type, ...] | None:
+        """The *count* values an assignment to several names gets from a *t*, which is
+        no tuple."""
+
+    def captured(self, member: MemberInfo, index: Index) -> Mapping[str, Type]:
+        """The names the type around *member* puts in scope in its body."""
+
+    def distinct(self, members: Sequence[MemberInfo]) -> Sequence[MemberInfo]:
+        """*members* without a declaration of a function another of them is."""
+
+    # What its types are for
+
+    def callable_member(self, info: TypeInfo, index: Index) -> MemberInfo | None:
         """The member a call on a value of *info* runs, None when it is no function type."""
 
     def unwrapped(self, t: Type) -> Type:
@@ -109,7 +163,7 @@ class FrontEnd(Protocol):
     ) -> Type:
         """What calling a lambda gives, whose body gives *result* (a task, if it waits)."""
 
-    def binary(self, op: str, left: Type, right: Type, walker: Walker) -> Type:
+    def binary(self, op: str, left: Type, right: Type, evaluator: Evaluator) -> Type:
         """The value of an operator, None where an operand decides nothing."""
 
     def may_have(
@@ -125,5 +179,6 @@ class FrontEnd(Protocol):
     def is_universal(self, name: str, arguments: int | None = None) -> bool:
         """Whether every value has a member *name*, so that it proves nothing."""
 
-    def read(self, expr: Expr, env: Env, walker: Walker) -> Value:
-        """An expression form only this language has."""
+    def read(self, expr: Expr, env: Any, evaluator: Any) -> Value:
+        """An expression form only this language has. *env* and *evaluator* are those of its
+        own :meth:`reader`."""
