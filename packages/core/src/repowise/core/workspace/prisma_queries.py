@@ -340,7 +340,8 @@ class _Reader:
         """The code files that hold *name* as a word."""
         if name not in self._holding:
             word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
-            self._holding[name] = [p for p, t in self.texts.items() if word.search(t)]
+            # The plain substring test is the cheap one, and rules out nearly every file.
+            self._holding[name] = [p for p, t in self.texts.items() if name in t and word.search(t)]
         return self._holding[name]
 
     def defined(self, name: str) -> list[str]:
