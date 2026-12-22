@@ -10,6 +10,7 @@ from repowise.core.analysis.public_api import public_symbols
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
+from repowise.core.ingestion.symbol_identity import id_holders
 
 
 def _parse(tmp_path: Path, source: str, name: str = "sample.py"):
@@ -345,3 +346,50 @@ def test_a_class_nested_in_a_local_class_is_not_judged(tmp_path):
     return Form
 """)
     assert "Meta" not in _unused(_graph(tmp_path, parsed))
+
+
+_OF_THE_FILE = """class make:
+    class Store:
+        def load(self):
+            return 1
+"""
+_OF_A_FUNCTION = """def make():
+    class Store:
+        def save(self):
+            return self.save()
+    return Store()
+"""
+
+
+@pytest.mark.parametrize("first", [_OF_THE_FILE, _OF_A_FUNCTION])
+def test_a_local_class_never_takes_the_id_of_a_class_of_the_file(tmp_path, first):
+    second = _OF_A_FUNCTION if first is _OF_THE_FILE else _OF_THE_FILE
+    parsed = _parse(tmp_path, first + second)
+    holder = "class make:" in first
+    line = 2 if holder else 2 + first.count("\n")
+    graph = _graph(tmp_path, parsed)
+    assert graph.nodes["sample.py::make::Store"]["start_line"] == line
+    stored = {s.id: s for s in id_holders(parsed.symbols)}
+    assert stored["sample.py::make::Store"].start_line == line
+    # Both keep their own methods, under the ids they have on their own.
+    assert "sample.py::Store::load" in graph
+    assert "sample.py::make::Store::save" in graph
+
+
+def test_of_two_local_classes_with_one_name_the_later_one_holds_the_id(tmp_path):
+    parsed = _parse(tmp_path, """def make(fast):
+    if fast:
+        class Store:
+            def quick(self):
+                return 1
+    else:
+        class Store:
+            def slow(self):
+                return 2
+    return Store()
+""")
+    graph = _graph(tmp_path, parsed)
+    assert graph.nodes["sample.py::make::Store"]["start_line"] == 7
+    assert "sample.py::make::Store::quick" in graph
+    assert "sample.py::make::Store::slow" in graph
+    assert _unused(graph).isdisjoint({"Store", "quick", "slow"})
