@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
 from repowise.core.generation.interlinking import (
     LinkIndex,
     attach_wiki_links_and_backlinks,
@@ -170,7 +174,7 @@ def test_link_index_build_returns_expected_keys():
     idx = LinkIndex.build(pages, parsed_files=None)
     assert idx.by_path["src/x.py"] == "file_page:src/x.py"
     assert idx.by_target["community-3"] == "module_page:community-3"
-    assert idx.by_basename["x.py"] == "file_page:src/x.py"
+    assert idx.resolve("x.py") == "file_page:src/x.py"
 
 
 def test_backlinks_deterministic_ordering_above_cap():
@@ -236,3 +240,59 @@ def test_backlinks_deterministic_ordering_below_cap():
         "file_page:src/mod_09.py",
     ]
 
+
+SHARED = [
+    _make_page("file_page", path)
+    for path in ("src/a/index.ts", "src/b/index.ts", "src/b/utils.ts", "lib/utils.ts")
+]
+
+
+def _parsed(path: str, *names: str) -> SimpleNamespace:
+    symbols = [SimpleNamespace(name=n, qualified_name=n) for n in names]
+    return SimpleNamespace(file_info=SimpleNamespace(path=path), symbols=symbols)
+
+
+@pytest.mark.parametrize(
+    ("page_path", "ref", "expected"),
+    [
+        ("src/b/index.ts", "index.ts", "src/b/index.ts"),
+        ("src/b/index.ts::render", "index.ts", "src/b/index.ts"),
+        ("src/a", "index.ts", "src/a/index.ts"),
+        ("src/b/index.ts", "utils.ts", "src/b/utils.ts"),
+        ("src/a/index.ts", "utils.ts", None),
+    ],
+    ids=["own file", "a symbol's file", "in the module", "beside the file", "nowhere near"],
+)
+def test_a_shared_file_name_means_the_near_file_or_none(page_path, ref, expected):
+    for pages in (SHARED, SHARED[::-1]):
+        page_id = LinkIndex.build(pages).resolve(ref, page_path)
+        assert page_id == (f"file_page:{expected}" if expected else None)
+
+
+def test_a_shared_symbol_name_means_the_pages_own_file_or_none():
+    files = [_parsed("src/a/index.ts", "A.build", "only"), _parsed("src/b/index.ts", "build")]
+    index = LinkIndex.build(SHARED, files)
+    assert index.resolve("build", "src/b/index.ts") == "file_page:src/b/index.ts"
+    assert index.resolve("build", "lib/utils.ts") is None
+    assert index.resolve("A.build", "lib/utils.ts") == "file_page:src/a/index.ts"
+    assert index.resolve("only", "lib/utils.ts") == "file_page:src/a/index.ts"
+
+
+def test_a_file_without_a_page_still_makes_its_name_shared():
+    index = LinkIndex.build([_make_page("file_page", "src/a/setup.py")], [_parsed("lib/setup.py")])
+    assert index.resolve("setup.py", "docs/guide.md") is None
+
+
+def test_an_update_sees_names_shared_with_files_outside_the_run():
+    index = LinkIndex.build([_make_page("file_page", "src/a/index.ts")])
+    index.add_prior_page_ids(["file_page:src/b/index.ts"])
+    assert index.resolve("index.ts", "docs/guide.md") is None
+
+
+def test_a_link_to_a_document_opens_its_first_section():
+    sections = [_make_page("document_section", "docs/guide.md") for _ in range(3)]
+    for n, page in enumerate(sections):
+        page.page_id += f"#part-{n}"
+    index = LinkIndex.build(sections)
+    for ref in ("guide.md", "docs/guide.md"):
+        assert index.resolve(ref, "src/a.py") == "document_section:docs/guide.md#part-0"
