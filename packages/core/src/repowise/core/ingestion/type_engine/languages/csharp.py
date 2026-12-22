@@ -355,17 +355,9 @@ class CSharp:
             return UNDECIDED
         index = relations.index
         if p[0] == "c" and p[1] == _NULLABLE:
-            if a == NULL:
-                return 1
-            if a[0] == "c" and a[1] == _NULLABLE:
-                return relations.converts(a[2][0], p[2][0])
-            score = relations.converts(a, p[2][0])
-            return None if score is None else score + 1
+            return self._to_nullable(a, p[2][0], relations)
         if a[0] == "c" and a[1] == _NULLABLE:
-            info = index.info(p)
-            if p == _ROOT or p[0] != "c" or info is None:
-                return UNDECIDED
-            return relations.converts(a[2][0], p) if info.kind == "interface" else None
+            return self._from_nullable(a[2][0], p, relations)
         if a == NULL:
             return None if self._is_value(p, index) else UNDECIDED
         if p == _VALUE:
@@ -378,6 +370,20 @@ class CSharp:
         if p[0] == "c" and p[1] in _SPANS and (a[0] == "a" or a == _STRING):
             return 3
         return UNDECIDED
+
+    def _to_nullable(self, a: tuple[Any, ...], inside: Type, relations: Relations) -> int | None:
+        if a == NULL:
+            return 1
+        if a[0] == "c" and a[1] == _NULLABLE:
+            return relations.converts(a[2][0], inside)
+        score = relations.converts(a, inside)
+        return None if score is None else score + 1
+
+    def _from_nullable(self, inside: Type, p: tuple[Any, ...], relations: Relations) -> int | None:
+        info = relations.index.info(p)
+        if p == _ROOT or p[0] != "c" or info is None:
+            return UNDECIDED
+        return relations.converts(inside, p) if info.kind == "interface" else None
 
     def fits_constant(self, value: int, p: Type, index: Index) -> int | None:
         if p is not None and p[0] == "c" and p[1] == _NULLABLE:
