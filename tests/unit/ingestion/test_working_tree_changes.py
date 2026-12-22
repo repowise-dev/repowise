@@ -45,6 +45,11 @@ class TestGetWorkingTreeChanges:
     def test_clean_tree_reports_nothing(self, repo: Path) -> None:
         assert ChangeDetector(repo).get_working_tree_changes() == []
 
+    @pytest.mark.parametrize("name", ["with space.py", "café.py", "café menu.py"])
+    def test_an_untracked_file_is_named_as_it_is(self, repo: Path, name: str) -> None:
+        (repo / name).write_text("def new():\n    return 3\n", encoding="utf-8")
+        assert [d.path for d in ChangeDetector(repo).get_working_tree_changes()] == [name]
+
     def test_unstaged_edit_is_a_modification(self, repo: Path) -> None:
         (repo / "main.py").write_text(
             "def alpha():\n    return 1\n\n\ndef beta():\n    return 2\n", encoding="utf-8"
