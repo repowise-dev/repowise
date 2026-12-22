@@ -142,7 +142,7 @@ class UnusedExportPass:
     def _member_is_used(self, sym_id: str, language: str | None) -> bool:
         """True when this container declares a method something else uses.
 
-        Only a ``calls`` edge from outside the container counts: the class's own
+        Only a call from outside the container counts: the class's own
         methods calling each other prove nothing, and an ``implements`` edge
         says the member fits a contract, not that anyone reaches the class.
         """
@@ -154,13 +154,7 @@ class UnusedExportPass:
             if data.get("edge_type") == "has_method"
         }
         within = members | {sym_id}
-        for method_id in members:
-            if any(
-                pred not in within and self.graph[pred][method_id].get("edge_type") == "calls"
-                for pred in self.graph.predecessors(method_id)
-            ):
-                return True
-        return False
+        return any(self.ctx._callers_of(method_id) - within for method_id in members)
 
     def _export_file_context(self, node: Any, whitelist: set[str]) -> _ExportFile | None:
         """The file-level facts the unused-export pass needs, or None to skip the file."""

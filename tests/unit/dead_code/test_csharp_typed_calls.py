@@ -20,20 +20,25 @@ def _reported(root: Path, files: dict[str, str]) -> set[str]:
     return {f.symbol_name for f in analyzer.analyze().findings if f.symbol_name}
 
 
-def test_the_overloads_a_call_was_refused_between_are_not_unused(tmp_path: Path) -> None:
-    """One of the two runs, and nobody can say which, so there is no edge."""
+def test_a_type_whose_constructor_a_call_leaves_open_is_used(tmp_path: Path) -> None:
+    """One of the two constructors runs, and nobody can say which, so there is no edge."""
     found = _reported(
         tmp_path,
         {
-            "A.cs": (
-                "class A {\n  public void Run() { Pick(Vendor.Value()); }\n"
-                "  private void Pick(int n) { }\n  private void Pick(string s) { }\n"
-                "  private void Never() { }\n}\n"
-            )
+            "Job.cs": "public class Job {\n  public Job(int n) { }\n  public Job(string s) { }\n}\n",
+            "Lost.cs": "public class Lost {\n  public Lost(int n) { }\n}\n",
+            "Box.cs": (
+                "public class Box {\n  public class Inner {\n"
+                "    public Inner(int n) { }\n    public Inner(string s) { }\n  }\n}\n"
+            ),
+            "Use.cs": (
+                "public class Use {\n  public void Go() {\n"
+                "    new Job(Vendor.Value());\n    new Box.Inner(Vendor.Value());\n  }\n}\n"
+            ),
         },
     )
-    assert "Never" in found
-    assert "Pick" not in found
+    assert "Lost" in found
+    assert not {"Job", "Inner"} & found
 
 
 def test_a_nested_type_that_is_only_constructed_is_used(tmp_path: Path) -> None:

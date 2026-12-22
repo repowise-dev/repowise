@@ -41,10 +41,9 @@ class TypeMembers:
         if members.type_names[name] != 1:
             return False
         return any(
-            self._graph.get_edge_data(pred, member, {}).get("edge_type") == "calls"
-            and not self._ctx._is_self_use(pred, node)
+            not self._ctx._is_self_use(caller, node)
             for member in members.by_parent.get(name, ())
-            for pred in self._graph.predecessors(member)
+            for caller in self._ctx._callers_of(member)
         )
 
     def _of_file(self, file_path: str) -> _FileMembers:
