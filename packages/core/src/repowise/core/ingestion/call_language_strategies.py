@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
 from .call_receiver_typing import (
@@ -25,7 +25,7 @@ from .languages.csharp_same_namespace import _BCL_COMMON_TYPES, _USING_ALIAS_RE,
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
-from .models import CallSite, HeritageRelation, ParsedFile, Symbol
+from .models import CallSite, HeritageRelation, NamedBinding, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .resolvers.dotnet.namespace_map import (
     declared_namespaces,
@@ -42,6 +42,14 @@ from .resolvers.perl import is_perl_pragma
 from .source_text import source_bytes
 from .symbol_identity import base_symbol_id, outer_scope
 from .type_names import bare_type_name, dotted_type_segments
+
+
+class CallEngine(Protocol):
+    """Answers every call of one language in place of the tiers."""
+
+    def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
+        """The repo symbols *call* reaches; empty when it leaves the repo or is not known."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +76,9 @@ class _LanguageCallStrategies:
     a receiver call, and ``free_exclusive`` makes ``free`` the only answer to a
     bare one: a decline is a refusal, never left to the class- and file-keyed
     tiers, for a language whose scoping those tiers cannot model.
+
+    ``engine`` names the ``CallResolver`` method that builds the language's
+    :class:`CallEngine`. With one, no strategy above is asked.
     """
 
     free: tuple[str, ...] = ()
@@ -81,6 +92,7 @@ class _LanguageCallStrategies:
     inherited_fields: bool = False
     member_exclusive: bool = False
     free_exclusive: bool = False
+    engine: str | None = None
 
 
 _NO_LANGUAGE_STRATEGIES = _LanguageCallStrategies()
@@ -305,9 +317,12 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "javascript": _LanguageCallStrategies(chain_bare_fallback=False),
     # Rust walks a module-path receiver (`crate::a::f()`, `super::f()`) down
     # the module tree, types a local or parameter, and walks a `self.field`
-    # receiver through the struct's field declarations.
+    # receiver through the struct's field declarations. A chained call is
+    # resolved by its inner call's return type or not at all.
     "rust": _LanguageCallStrategies(
-        member=("_resolve_rust_module_path",), member_fallback=_TYPED_RECEIVER
+        member=("_resolve_rust_module_path",),
+        member_fallback=_TYPED_RECEIVER,
+        chain_bare_fallback=False,
     ),
     "cpp": _CPP_STRATEGIES,
     "c": _CPP_STRATEGIES,
@@ -488,6 +503,8 @@ class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
     def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
+        self._engines: dict[str, CallEngine] = {}  # by builder name, made on first use
+
         # Rust cross-crate resolution
         self._repo_path = repo_path
         self._rust_crate_src: dict[str, str] | None = None  # lazy
@@ -608,6 +625,15 @@ class LanguageStrategiesMixin:
         parsed = self._parsed_files.get(file_path)
         language = parsed.file_info.language if parsed else ""
         return _LANGUAGE_CALL_STRATEGIES.get(language, _NO_LANGUAGE_STRATEGIES)
+
+    def _engine_for(self, file_path: str) -> CallEngine | None:
+        """The engine answering this file's calls; None for a language of the tiers."""
+        name = self._strategies_for(file_path).engine
+        if name is None:
+            return None
+        if name not in self._engines:
+            self._engines[name] = getattr(self, name)()
+        return self._engines[name]
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""
@@ -2358,6 +2384,38 @@ class LanguageStrategiesMixin:
         if receiver in self._receivers_in_scope(file_path, caller):
             return False
         return not self._call_in_lambda(file_path, call, caller)
+
+    def _imported_extension_by_receiver(
+        self, file_path: str, call: CallSite, binding: NamedBinding, published: str
+    ) -> str | None:
+        """The declaration of an imported Kotlin name this bare call has a receiver for.
+
+        ``import okio.internal.commonIndexOf`` resolves to every file of the
+        package that declares it. Each receiver's first declaration is a
+        candidate (an ``expect`` and its ``actual`` share one) and the implicit
+        ``this`` picks: None when more than one fits or none does.
+        """
+        if call.receiver_name or self._language_of(file_path) != "kotlin":
+            return published
+        by_receiver = self._declarations_by_receiver(binding, call.target_name)
+        if len(by_receiver) < 2:
+            return published
+        fits = [
+            sym_id
+            for sym_id in by_receiver.values()
+            if not self._lacks_extension_receiver(file_path, call, sym_id)
+        ]
+        return fits[0] if len(fits) == 1 else None
+
+    def _declarations_by_receiver(self, binding: NamedBinding, name: str) -> dict[str | None, str]:
+        """Each receiver's first declaration of *name* among the files *binding* resolved to."""
+        by_receiver: dict[str | None, str] = {}
+        for path in binding.candidate_files:
+            sym_id = self._imported_symbol(replace(binding, source_file=path), name)
+            if sym_id is None or (symbol := self._symbols_by_id.get(sym_id)) is None:
+                continue
+            by_receiver.setdefault(self._kotlin_receiver(symbol), sym_id)
+        return by_receiver
 
     def _extension_receiver(self, callee_id: str) -> str | None:
         """The repo class a Kotlin extension needs as ``this``.
