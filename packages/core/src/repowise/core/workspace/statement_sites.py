@@ -2972,52 +2972,66 @@ def _repo_texts(repo_path: Path) -> dict[str, str]:
     return texts
 
 
+def _behind(repo_path: Path, paths: Iterable[str], hashes: dict[str, str]) -> dict[str, Any]:
+    """The bytes (None: gone) of each of *paths* that is not the file *hashes* describes."""
+    from repowise.core.ingestion.models import compute_content_hash
+
+    behind: dict[str, bytes | None] = {}
+    for path in paths:
+        try:
+            raw = (repo_path / path).read_bytes()
+        except OSError:
+            behind[path] = None
+            continue
+        if compute_content_hash(raw) != hashes.get(path):
+            behind[path] = raw
+    return behind
+
+
+def _indexed_text(raw: bytes | None, blob: bytes, wanted: str | None) -> str | None:
+    """The committed *blob* as text when it is what the index read, else None.
+
+    *wanted* is the hash of what it read. A file without one (SQL, a manifest)
+    holds no function, and must not have changed since the commit.
+    """
+    from repowise.core.ingestion.models import compute_content_hash
+
+    from .extractors.base import _decoded
+
+    text = _decoded(blob)
+    if wanted is None:
+        return text if raw is not None and _decoded(raw) == text else None
+    # A checkout may hold the committed text with Windows line endings.
+    spelled = (blob, blob.replace(b"\n", b"\r\n"))
+    return text if wanted in map(compute_content_hash, spelled) else None
+
+
 def _as_indexed(repo_path: Path, texts: dict[str, str], commit: str | None) -> set[str]:
     """Put in *texts* each file as the last index read it; returns the files it could not.
 
     The stored symbols and call edges hold the lines of that index. A file
     that differs from the hash stored for it is taken from *commit*, the
-    indexed one, when that version has the hash. A file without one (SQL, a
-    manifest) holds no function, and must be the one of *commit*.
+    indexed one, when that version is what the index read.
     """
     from repowise.core.analysis.git_cat_file import cat_file_batch
-    from repowise.core.ingestion.models import compute_content_hash
     from repowise.core.pipeline.incremental.resolution_cache import indexed_hashes
-
-    from .extractors.base import _decoded
 
     hashes = indexed_hashes(repo_path / ".repowise")
     if not hashes:
         return set(texts)
-    behind: dict[str, bytes | None] = {}
     # A file gone or no longer read for sites may have held one.
-    for path in texts.keys() | {p for p in hashes if sites_relevant([p])}:
-        try:
-            raw = (repo_path / path).read_bytes()
-        except OSError:
-            raw = None
-        if raw is None or compute_content_hash(raw) != hashes.get(path):
-            behind[path] = raw
-    specs = [f"{commit}:./{path}" for path in behind]
-    blobs = cat_file_batch(str(repo_path), specs) if commit else None
+    paths = texts.keys() | {p for p in hashes if sites_relevant([p])}
+    behind = _behind(repo_path, paths, hashes)
+    blobs = cat_file_batch(str(repo_path), [f"{commit}:./{p}" for p in behind]) if commit else None
     committed = dict(zip(behind, (blob for _, blob in blobs or ()), strict=False))
     lost: set[str] = set()
     for path, raw in behind.items():
         blob = committed.get(path)
-        wanted = hashes.get(path)
-        if blob is None:
+        text = None if blob is None else _indexed_text(raw, blob, hashes.get(path))
+        if text is None:
             lost.add(path)
-        elif wanted is None:
-            if raw is None or _decoded(raw) != _decoded(blob):
-                lost.add(path)
-        # A checkout may hold the committed text with Windows line endings.
-        elif wanted in (
-            compute_content_hash(blob),
-            compute_content_hash(blob.replace(b"\n", b"\r\n")),
-        ):
-            texts[path] = _decoded(blob)
         else:
-            lost.add(path)
+            texts[path] = text
     return lost
 
 
