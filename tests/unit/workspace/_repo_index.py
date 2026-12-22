@@ -9,6 +9,7 @@ rather than a stand-in for it.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.health.coverage.model import TestCoverage
@@ -122,3 +123,19 @@ async def make_repo_index(
     index = await open_repo_index(alias, repo)
     assert index is not None
     return index
+
+
+def record_indexed_files(repo: Path, *paths: str) -> None:
+    """Record *paths* as an index that just parsed them would, for the next reader."""
+    from repowise.core.ingestion.models import compute_content_hash
+    from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
+
+    parsed = [
+        SimpleNamespace(
+            file_info=SimpleNamespace(path=path, language="python"),
+            content_hash=compute_content_hash((repo / path).read_bytes()),
+            imports=[],
+        )
+        for path in paths
+    ]
+    save_resolutions(repo / ".repowise", parsed, {path: [] for path in paths})

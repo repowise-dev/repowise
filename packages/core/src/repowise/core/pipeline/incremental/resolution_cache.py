@@ -176,6 +176,21 @@ def load_resolutions(index_dir: Path) -> dict[str, tuple] | None:
     return None if payload is None else payload.get("files")
 
 
+def indexed_hashes(index_dir: Path) -> dict[str, str]:
+    """Path to content hash of every file as the last index parsed it; empty when unrecorded.
+
+    The hashes hold whatever code resolved the imports, so another resolver
+    version does not hide them as it does the resolutions.
+    """
+    try:
+        payload = load_sealed_pickle(Path(index_dir) / _FILENAME, domain=_FILENAME)
+    except Exception:
+        return {}
+    if payload.get("version") != _VERSION:
+        return {}
+    return {path: entry[0] for path, entry in payload["files"].items() if entry[0]}
+
+
 def load_config_inputs(index_dir: Path) -> dict[str, Any] | None:
     """What the last build read from its manifests, or ``None`` when unrecorded."""
     return load_cache(index_dir)[1]

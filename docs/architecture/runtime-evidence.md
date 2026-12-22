@@ -2010,8 +2010,9 @@ file route.
 A statement row names the function that issues it. That needs the repo's
 statement sites (`statement_sites`). Reading them is a pass over the whole
 repository that nothing else uses, so it waits for the first statement or
-query-count file: `evidence add` then reads them from the checkout, and every
-later index and update of that repo keeps them current. A site is each PostgREST client call
+query-count file: `evidence add` then reads them, each file as the last index
+saw it (a file whose indexed text is gone names no function until the next
+update), and every later index and update of that repo keeps them current. A site is each PostgREST client call
 (`client.table("events").insert(...)`, `.delete().eq("id", ...)`,
 `client.rpc("search", {...})`), SQLAlchemy model or `Table` use, and literal SQL
 string in its Python code, with the table or database function, the verb, the

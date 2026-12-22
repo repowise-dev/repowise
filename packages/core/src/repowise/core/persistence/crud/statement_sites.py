@@ -39,11 +39,12 @@ async def replace_statement_sites(
     session: AsyncSession,
     repository_id: str,
     sites: Sequence[StatementSite],
-    fingerprint: str,
+    fingerprint: str | None,
     inputs: Mapping[str, Any] | None = None,
 ) -> int:
-    """Replace the repository's sites with *sites* and stamp *fingerprint* and the
-    read's *inputs* (the files and names it used); returns rows written."""
+    """Replace the repository's sites with *sites* and stamp *fingerprint* (None:
+    read again) and the read's *inputs* (the files and names it used); returns
+    rows written."""
     rows = [
         {
             "repository_id": repository_id,

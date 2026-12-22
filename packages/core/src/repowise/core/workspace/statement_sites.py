@@ -2972,21 +2972,82 @@ def _repo_texts(repo_path: Path) -> dict[str, str]:
     return texts
 
 
+def _as_indexed(repo_path: Path, texts: dict[str, str], commit: str | None) -> set[str]:
+    """Put in *texts* each file as the last index read it; returns the files it could not.
+
+    The stored symbols and call edges hold the lines of that index. A file
+    that differs from the hash stored for it is taken from *commit*, the
+    indexed one, when that version has the hash. A file without one (SQL, a
+    manifest) holds no function, and must be the one of *commit*.
+    """
+    from repowise.core.analysis.git_cat_file import cat_file_batch
+    from repowise.core.ingestion.models import compute_content_hash
+    from repowise.core.pipeline.incremental.resolution_cache import indexed_hashes
+
+    from .extractors.base import _decoded
+
+    hashes = indexed_hashes(repo_path / ".repowise")
+    if not hashes:
+        return set(texts)
+    behind: dict[str, bytes | None] = {}
+    # A file gone or no longer read for sites may have held one.
+    for path in texts.keys() | {p for p in hashes if sites_relevant([p])}:
+        try:
+            raw = (repo_path / path).read_bytes()
+        except OSError:
+            raw = None
+        if raw is None or compute_content_hash(raw) != hashes.get(path):
+            behind[path] = raw
+    specs = [f"{commit}:./{path}" for path in behind]
+    blobs = cat_file_batch(str(repo_path), specs) if commit else None
+    committed = dict(zip(behind, (blob for _, blob in blobs or ()), strict=False))
+    lost: set[str] = set()
+    for path, raw in behind.items():
+        blob = committed.get(path)
+        wanted = hashes.get(path)
+        if blob is None:
+            lost.add(path)
+        elif wanted is None:
+            if raw is None or _decoded(raw) != _decoded(blob):
+                lost.add(path)
+        # A checkout may hold the committed text with Windows line endings.
+        elif wanted in (
+            compute_content_hash(blob),
+            compute_content_hash(blob.replace(b"\n", b"\r\n")),
+        ):
+            texts[path] = _decoded(blob)
+        else:
+            lost.add(path)
+    return lost
+
+
 async def read_statement_sites(
     session: Any,
     repo_id: str,
     repo_path: Path,
     inputs: dict[str, list[str]] | None = None,
+    lost: set[str] | None = None,
 ) -> list[StatementSite]:
-    """Every statement site of the checkout at *repo_path*, functions from the stored symbols."""
+    """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
+
+    With *lost*, the checkout may have moved on since the index: each file is
+    read as indexed (:func:`_as_indexed`). One that cannot be goes in *lost*,
+    and its sites name no function, as the stored lines are not its lines.
+    """
     import asyncio
 
     from sqlalchemy import select
 
     from repowise.core.evidence.ingest import load_origins
-    from repowise.core.persistence.models import GraphEdge, WikiSymbol
+    from repowise.core.persistence.models import GraphEdge, Repository, WikiSymbol
 
-    texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
+    root = Path(repo_path).resolve()
+    texts = await asyncio.to_thread(_repo_texts, root)
+    if lost is not None:
+        repo = await session.get(Repository, repo_id)
+        commit = getattr(repo, "head_commit", None)
+        lost |= await asyncio.to_thread(_as_indexed, root, texts, commit)
+    unread = lost or frozenset()
     origins = await load_origins(session, repo_id, texts)
     # A Java build file is ``build`` code; its dependencies still say which
     # libraries write SQL (:mod:`.java_queries`).
@@ -2997,7 +3058,8 @@ async def read_statement_sites(
         or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
     }
     graph = graph_calls(
-        (
+        row
+        for row in (
             await session.execute(
                 select(
                     GraphEdge.source_node_id,
@@ -3011,10 +3073,12 @@ async def read_statement_sites(
                 )
             )
         ).all()
+        if row.source_node_id.split("::", 1)[0] not in unread
     )
     sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
     reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
-    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
+    files = {s.file_path for s in sites} | {path for found in reads for path, _ in found}
+    files = sorted(files - unread)
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(
@@ -3054,15 +3118,18 @@ async def keep_statement_sites(
     """:func:`refresh_statement_sites` for a store whose evidence reads the sites.
 
     Any other store gets no read: its rows are marked out of date when they may
-    be, for :func:`ensure_statement_sites` to read again.
+    be, for :func:`ensure_statement_sites` to read again. That needs the hashes
+    of the indexed files, which a run with graph patching off does not keep, so
+    such a run reads now.
     """
     from repowise.core.persistence.crud.statement_sites import (
         holds_site_evidence,
         stamp_sites_fingerprint,
         stored_sites_fingerprint,
     )
+    from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
 
-    if await holds_site_evidence(session, repo_id):
+    if not incremental_graph_enabled() or await holds_site_evidence(session, repo_id):
         return await refresh_statement_sites(
             session, repo_id, repo_path, changed_paths=changed_paths
         )
@@ -3078,11 +3145,11 @@ async def keep_statement_sites(
 
 
 async def ensure_statement_sites(session: Any, repo_id: str, repo_path: Path | str) -> None:
-    """Read the sites if no read is stored or it is out of date."""
+    """Read the sites as the last index saw them, if no read is stored or it is out of date."""
     from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
 
     if await stored_sites_fingerprint(session, repo_id) is None:
-        await refresh_statement_sites(session, repo_id, repo_path)
+        await refresh_statement_sites(session, repo_id, repo_path, as_indexed=True)
 
 
 async def refresh_statement_sites(
@@ -3091,6 +3158,7 @@ async def refresh_statement_sites(
     repo_path: Path | str,
     *,
     changed_paths: Iterable[str] | None = None,
+    as_indexed: bool = False,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3100,6 +3168,9 @@ async def refresh_statement_sites(
     and returns None when it skipped. A read is the whole repo (a helper's
     callers and imported constants cross files); the prefilter keeps it to
     the files that can hold a site.
+    *as_indexed* is for a call that does not follow an index of this checkout
+    (:func:`read_statement_sites`'s *lost*): when a file could not be read as
+    indexed, the rows are stored as out of date and the next update reads again.
     A failed read keeps the stored rows and clears the stamp so the next
     update reads again. The write is one savepoint.
     """
@@ -3122,8 +3193,9 @@ async def refresh_statement_sites(
             ):
                 return None
     inputs: dict[str, list[str]] = {}
+    lost: set[str] | None = set() if as_indexed else None
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs)
+        sites = await read_statement_sites(session, repo_id, repo_path, inputs, lost)
     except Exception as exc:
         _log.warning("statement sites not refreshed: %r", exc)
         async with session.begin_nested():
@@ -3131,7 +3203,9 @@ async def refresh_statement_sites(
         return None
     try:
         async with session.begin_nested():
-            await replace_statement_sites(session, repo_id, sites, fingerprint, inputs)
+            await replace_statement_sites(
+                session, repo_id, sites, None if lost else fingerprint, inputs
+            )
     except Exception:
         async with session.begin_nested():
             await stamp_sites_fingerprint(session, repo_id, None)

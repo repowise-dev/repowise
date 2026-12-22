@@ -32,7 +32,7 @@ from repowise.core.workspace.statement_sites import (
     sites_fingerprint,
 )
 
-from ._repo_index import make_repo_index
+from ._repo_index import make_repo_index, record_indexed_files
 
 
 def _by_name(
@@ -529,6 +529,7 @@ async def test_an_index_reads_the_sites_only_for_a_store_with_database_evidence(
         assert reads == []
 
         # The first database evidence reads them, the second does not.
+        record_indexed_files(repo, "db.py")
         await ensure_statement_sites(session, repo_id, repo)
         await ensure_statement_sites(session, repo_id, repo)
         assert len(reads) == 1 and "pages" in await names()
@@ -539,6 +540,7 @@ async def test_an_index_reads_the_sites_only_for_a_store_with_database_evidence(
         assert await stored_sites_fingerprint(session, repo_id) is not None
         await keep_statement_sites(session, repo_id, repo, changed_paths=["db.py"])
         assert len(reads) == 1
+        record_indexed_files(repo, "db.py")
         await ensure_statement_sites(session, repo_id, repo)
         assert len(reads) == 2 and "chunks" in await names()
 

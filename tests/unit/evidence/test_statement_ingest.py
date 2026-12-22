@@ -19,6 +19,7 @@ from repowise.core.persistence.database import create_engine
 from repowise.core.persistence.models import EvidenceStatementStats
 from tests.unit.cli.test_evidence_cmd import _git_repo, _index
 from tests.unit.evidence.test_add import _ingest
+from tests.unit.workspace._repo_index import record_indexed_files
 
 _RPC = (
     'WITH pgrst_source AS (SELECT "pgrst_call".* FROM (SELECT $1 AS json_data) pgrst_payload, '
@@ -203,6 +204,7 @@ def test_the_first_statements_have_the_sites_read_from_the_checkout(tmp_path: Pa
         "def build():\n    client.rpc('search_repos', {'p_search': 'x'}).execute()\n"
     )
     _index(tmp_path)
+    record_indexed_files(tmp_path, "src/app.py")
 
     payload = _ingest(tmp_path, _statements().encode(), workload="prod db", workload_class=None)
     assert payload["stored"] is True
