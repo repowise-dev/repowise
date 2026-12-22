@@ -1616,7 +1616,9 @@ class CallResolver(
             # A go method may sit in any file of its type's package, so the
             # type is read by identity and the method asked for across it.
             # Python and Dart read the return type in the callee's file the same way.
-            type_id = self._returned_type_id(inner_callee)
+            type_id = self._python_built_class(
+                file_path, inner.receiver_name, inner_callee, self._returned_type_id(inner_callee)
+            )
             if type_id in self._parsed_files:
                 # A module object handed on: ``load().f()`` calls the module's ``f``.
                 hit = self._module_alias_call(file_path, type_id, call, caller_id)

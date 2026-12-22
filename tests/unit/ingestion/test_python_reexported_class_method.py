@@ -235,3 +235,48 @@ def test_classmethod_mixed_returns_and_shadowed_cls_stay_untyped(tmp_path: Path)
     )
     assert ("pkg/command.py::mixed", "pkg/script.py::ScriptDirectory::run_env") not in calls
     assert ("pkg/command.py::shadowed", "pkg/script.py::ScriptDirectory::run_env") not in calls
+
+
+def test_a_classmethod_called_on_a_subclass_builds_the_subclass(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {
+            "pkg/shapes.py": (
+                "class Base:\n"
+                "    @classmethod\n"
+                "    def create(cls):\n        return cls()\n\n"
+                "    def draw(self):\n        return 1\n\n"
+                "class Sub(Base):\n"
+                "    def draw(self):\n        return 2\n"
+            ),
+            "pkg/paint.py": (
+                "from pkg.shapes import Base, Sub\n\n"
+                "def local():\n    s = Sub.create()\n    s.draw()\n\n"
+                "def chained():\n    Sub.create().draw()\n\n"
+                "def base():\n    b = Base.create()\n    b.draw()\n"
+            ),
+        },
+    )
+    drawn = {pair for pair in calls if pair[1].endswith("::draw")}
+    assert drawn == {
+        ("pkg/paint.py::local", "pkg/shapes.py::Sub::draw"),
+        ("pkg/paint.py::chained", "pkg/shapes.py::Sub::draw"),
+        ("pkg/paint.py::base", "pkg/shapes.py::Base::draw"),
+    }
+
+
+def test_a_dotted_annotation_can_name_a_nested_class(tmp_path: Path) -> None:
+    calls = _pkg_calls(
+        tmp_path,
+        {
+            "pkg/nested.py": (
+                "class Outer:\n    class Inner:\n        def go(self):\n            return 1\n\n"
+                "def same_file(x: Outer.Inner):\n    x.go()\n"
+            ),
+            "pkg/uses.py": (
+                "from pkg.nested import Outer\n\ndef imported(x: Outer.Inner):\n    x.go()\n"
+            ),
+        },
+    )
+    went = {caller for caller, callee in calls if callee.endswith("::go")}
+    assert went == {"pkg/nested.py::same_file", "pkg/uses.py::imported"}

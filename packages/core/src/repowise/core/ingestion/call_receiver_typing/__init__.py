@@ -2291,7 +2291,8 @@ class ReceiverTypingMixin(
         # A repo-wide guess at the callee is not evidence of what it returns.
         if resolved is None or "global" in resolved.origin:
             return None
-        return self._returned_type_id(resolved.callee_id, awaited, site.argument_count)
+        type_id = self._returned_type_id(resolved.callee_id, awaited, site.argument_count)
+        return self._python_built_class(file_path, site.receiver_name, resolved.callee_id, type_id)
 
     def _returned_type_id(
         self, callee_id: str, awaited: bool = False, argument_count: int | None = None

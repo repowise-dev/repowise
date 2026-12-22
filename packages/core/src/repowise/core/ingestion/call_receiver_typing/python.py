@@ -139,17 +139,42 @@ class PythonReturnTypes:
     def _python_qualified_class(
         self, file_path: str, type_name: str
     ) -> tuple[str, str, str] | None:
-        """``(file, class id, "import")`` for a Python dotted type ``mod.Class``."""
+        """``(file, class id, tier)`` for a Python dotted type: ``mod.Class`` or ``Outer.Inner``."""
         qualifier, cls_name = type_qualifier(type_name), bare_type_name(type_name)
         if not qualifier or not cls_name.isidentifier():
             return None
         head = dotted_type_segments(qualifier)[0]
         mod_file = self._module_named(file_path, (), qualifier, head)
-        if mod_file is None:
-            return None
-        declaring = self._barrel_origins.get(mod_file, {}).get(cls_name) or mod_file
+        if mod_file is not None:
+            declaring, tier = self._barrel_origins.get(mod_file, {}).get(cls_name) or mod_file, "import"
+        else:
+            # No module: ``Outer`` may be a class, declared here or imported.
+            outer = self._class_named(file_path, head)
+            if outer is None:
+                return None
+            declaring, _, tier = outer
         class_id = self._only_type_in(declaring, cls_name)
-        return None if class_id is None else (declaring, class_id, "import")
+        return None if class_id is None else (declaring, class_id, tier)
+
+    def _python_built_class(
+        self, file_path: str, receiver: str | None, callee_id: str, type_id: str | None
+    ) -> str | None:
+        """*type_id*, or the class *receiver* names when the callee returns ``cls(...)``.
+
+        ``Sub.create()`` on a classmethod ``Base`` declares builds a ``Sub``.
+        Ceiling: called on an instance or on ``cls``, it stays the declaring class.
+        """
+        symbol = self._symbols_by_id.get(callee_id)
+        if type_id is None or not receiver or symbol is None or symbol.language != "python":
+            return type_id
+        path = self._symbol_paths_by_id[callee_id]
+        if (
+            self._python_classmethod_class(symbol, path) != type_id
+            or self._python_returned_class(symbol, path) is not None
+        ):
+            return type_id
+        named = self._class_named(file_path, receiver)
+        return type_id if named is None else named[1]
 
     def _python_returned_class(self, symbol: Symbol, path: str) -> str | None:
         """The class id *symbol*'s return annotation names, read in *path*.
