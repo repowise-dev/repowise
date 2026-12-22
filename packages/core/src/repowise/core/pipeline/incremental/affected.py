@@ -525,8 +525,9 @@ def _widest_word(
     counts: Counter[bytes] = Counter()
     for path in sorted(files)[:_WIDEST_WORD_SAMPLE]:
         text = source_map.get(path) or b""
-        counts.update(set(_words_spelled(exact, text)) if exact else ())
-        counts.update(set(_words_spelled(folded, text.lower())) if folded else ())
+        # A word that is both a name and a stem counts once in a file.
+        spelled = set(_words_spelled(exact, text)) if exact else set()
+        counts.update(spelled.union(_words_spelled(folded, text.lower())) if folded else spelled)
     if not counts:
         return None
     return min(counts, key=lambda word: (-counts[word], word)).decode()
@@ -605,8 +606,8 @@ def expand_scope(
         refused=reason,
     )
     if reason is not None:
-        word = _widest_word(names, plan.stems, scope - set(plan.scope), source_map)
-        return PatchPlan(False, reason=f"{reason} (widest name: {word})" if word else reason)
+        widest = _widest_word(names, plan.stems, scope - set(plan.scope), source_map)
+        return PatchPlan(False, reason=reason, widest_name=widest)
     return replace(plan, scope=tuple(sorted(scope)), refresh=True)
 
 

@@ -545,7 +545,8 @@ def _build_graph_with_plan(
 
     with timed(timings, "rebuild.graph.full"):
         if seed_edges is not None:
-            log(f"[yellow]Full graph rebuild: {patch_plan.reason}[/yellow]")
+            widest = f" (widest name: {patch_plan.widest_name})" if patch_plan.widest_name else ""
+            log(f"[yellow]Full graph rebuild: {patch_plan.reason}{widest}[/yellow]")
         graph_builder.build()
 
 
@@ -1105,12 +1106,16 @@ def _graph_update_decision(
             ),
             "files": list(patch_plan.scope),
         }
-    return {
+    decision = {
         "enabled": True,
         "mode": "full",
         "reason": getattr(patch_plan, "reason", None) or "patch plan unavailable",
         "files": [],
     }
+    # A name from the user's code: in a field of its own, never in the reason.
+    if widest := getattr(patch_plan, "widest_name", None):
+        decision["widest_name"] = widest
+    return decision
 
 
 async def _load_update_seed(
