@@ -39,6 +39,8 @@ class Score(NamedTuple):
     distance: int
     #: What a lambda or a method group gives as this parameter.
     gives: Type = None
+    #: Whether that, or a part of it, is not known.
+    open: bool = False
 
 
 @dataclass(slots=True)
@@ -303,11 +305,10 @@ class Overloads:
             if isinstance(value, Deferred) and function is not None:
                 # What a lambda takes it is told, unless it writes the types. What it
                 # gives it says, unless it only throws.
-                _, params, body, _, _, ends = value.expr
+                params = value.expr[1]
                 writes = any(param[1] is not None for param in params or ())
-                throws = ends == "never" or (body is not None and body[0] == "exit")
                 said.update(v for p in function[1] if writes for v in parameters_in(p))
-                t = None if throws else function[2]
+                t = None if _only_throws(value) else function[2]
             said.update(parameters_in(t))
         return said.issuperset(member.params)
 
@@ -319,8 +320,10 @@ class Overloads:
         fixed = substitute(wanted, bound)
         function = self._index.function_type(fixed)
         if function is None:
+            if fixed is not None and fixed[0] == "x" and not self._lang.may_be_function(fixed):
+                return None
             untyped = fixed is None or fixed[0] in ("v", "x") or fixed == self._lang.root
-            return Score(FREE) if untyped else None
+            return Score(FREE, open=True) if untyped else None
         if isinstance(value, Deferred):
             return self._lambda_fits(value, function, own, bound, infer)
         assert isinstance(value, Group)
@@ -345,16 +348,17 @@ class Overloads:
         inputs = tuple(erase(substitute(p, bound), own) for p in function[1])
         known = None if mentions(returns, own) else returns
         result, has_value = self._reader.lambda_result(value, inputs, known)
-        if returns == self._lang.void:
-            return Score(1, result if has_value else self._lang.void)
         waits, ends = value.expr[4:6]
+        unknown = has_value and is_open(result) and not _only_throws(value)
+        if returns == self._lang.void:
+            return Score(1, result if has_value else self._lang.void, unknown)
         if not has_value and not waits and ends != "never":
             return None
         gives = self._lang.lambda_result(value.expr, result, has_value, returns)
         if infer:
             self._relate.unify(function[2], gives, own, bound)
         fits = self._relate.converts(gives, substitute(function[2], bound))
-        return Score(1, gives) if fits is not None else None
+        return Score(1, gives, unknown) if fits is not None else None
 
     def _unify_written(
         self, value: Deferred, inputs: tuple[Type, ...], own: str, bound: Bindings
@@ -374,7 +378,7 @@ class Overloads:
         infer: bool,
     ) -> Score | None:
         if not group.hits:
-            return Score(FREE)
+            return Score(FREE, open=True)
         returns, void = substitute(function[2], bound), self._lang.void
         inputs = [substitute(p, bound) for p in function[1]]
         for hit in group.hits:
@@ -390,7 +394,7 @@ class Overloads:
                     self._relate.unify(wanted, erase(taken, hit.member.id), own, bound)
             elif returns != void and self._relate.converts(gives, returns) is None:
                 continue
-            return Score(1, gives)
+            return Score(1, gives, is_open(gives))
         return None
 
     def _taken_by(self, hit: Hit, group: Group, inputs: list[Type]) -> list[Type] | None:
@@ -449,21 +453,32 @@ class Overloads:
         if value is None or p is None or q is None:
             return 0
         if isinstance(value, Group) or _is_lambda(value):
-            return self._better_function(p, q, a.scores[i].gives)
+            unknown = a.scores[i].open or b.scores[i].open
+            return self._better_function(p, q, a.scores[i].gives, unknown)
         if agrees(p, q):
             return 0
         exact, other = a.scores[i].distance == SAME, b.scores[i].distance == SAME
         if exact != other:
             return 1 if exact else -1
-        return 0 if isinstance(value, Deferred) else self._closer(p, q)
+        if isinstance(value, Deferred):
+            return 0
+        # Whether a value of a type nobody read goes there is open, so it says nothing.
+        maybe = FREE in (a.scores[i].distance, b.scores[i].distance)
+        return -1 if maybe else self._closer(p, q)
 
-    def _better_function(self, p: Type, q: Type, gives: Type) -> int:
+    def _better_function(self, p: Type, q: Type, gives: Type, unknown: bool) -> int:
+        """As :meth:`_better_argument` for a function that gives *gives*. With an *unknown*
+        result it rules neither of two that want different ones out, so neither wins."""
         f, g = self._index.function_type(p), self._index.function_type(q)
         if f is None or g is None:
-            return (f is not None) - (g is not None)
+            other = p if f is None else q
+            outside = other is not None and other[0] == "x"
+            return -1 if outside else (f is not None) - (g is not None)
         r, s = f[2], g[2]
         if len(f[1]) != len(g[1]) or r == s:
             return 0
+        if unknown:
+            return -1
         if self._lang.void in (r, s):
             return 1 if s == self._lang.void else -1
         if gives is not None and gives in (r, s):
@@ -480,6 +495,12 @@ class Overloads:
 
 def _is_lambda(value: Value) -> bool:
     return isinstance(value, Deferred) and value.expr[0] == "lambda"
+
+
+def _only_throws(value: Deferred) -> bool:
+    """Whether calling the lambda never gives a value nor returns."""
+    _, _, body, _, _, ends = value.expr
+    return ends == "never" or (body is not None and body[0] == "exit")
 
 
 def _is_unknown(value: Value) -> bool:

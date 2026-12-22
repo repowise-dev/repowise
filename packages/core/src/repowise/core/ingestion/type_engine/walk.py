@@ -13,10 +13,10 @@ from typing import Any
 
 from .facts import Body, Expr, member_of
 from .frontend import Place
-from .index import Index, MemberInfo
+from .index import Index, MemberInfo, TypeInfo
 from .overloads import Argument, Choice, Overloads
 from .relate import FREE, Relations, same_name
-from .types import NULL, Type, substitute
+from .types import NULL, Type, bounded, substitute
 from .values import (
     Deferred,
     Either,
@@ -287,13 +287,15 @@ class Walker:
         fits = wanted is not None and wanted[0] == "t" and len(wanted[1]) == len(values)
         asked = wanted[1] if wanted is not None and fits else (None,) * len(values)
         read = tuple(self.given(v, env, t) for v, t in zip(values, asked, strict=True))
-        return ("t", read, names)
+        return bounded(("t", read, names))
 
     def _read_array(self, expr: Any, env: Env, _wanted: Type) -> Value:
         written = self.index.resolve(expr[1], env.at)
         elem = written[1] if written is not None and written[0] == "a" else None
         read = [self.given(value, env, elem) for value in expr[2]]
-        return written if expr[1] is not None else ("a", self._joined(read) if read else None)
+        if expr[1] is not None:
+            return written
+        return bounded(("a", self._joined(read) if read else None))
 
     def _read_list(self, expr: Any, env: Env, wanted: Type) -> Value:
         elem = self.lang.element(wanted, self.index)
@@ -351,6 +353,11 @@ class Walker:
             functions = tuple(h for h in hits if h.member.is_function)
             if functions:
                 return Group(name, functions, None, targs, unseen)
+            if self.lang.may_have(owner.instance, name, None, self.index, static=True):
+                further = self._further(owner.outer, name, env)
+                if called or further:
+                    functions = tuple(h for h in further if h.member.is_function)
+                    return Group(name, (), None, targs, True, functions)
             owner = owner.outer
         if not called:
             value = self.lang.lookup(name, targs, env.at, self.index)
@@ -368,6 +375,16 @@ class Walker:
         if imported:
             return Group(name, imported, None, targs)
         return self.lang.lookup(name, targs, env.at, self.index) if called else None
+
+    def _further(self, owner: TypeInfo | None, name: str, env: Env) -> tuple[Hit, ...]:
+        """The members *name* means where no type inside of *owner* has one."""
+        while owner is not None:
+            hits = self.index.members(owner.instance, name).hits
+            if hits:
+                return hits
+            owner = owner.outer
+        imported = self.lang.member_imports(env.at, self.index)
+        return tuple(h for t in imported for h in self.index.members(t, name).hits)
 
     def _held(self, hits: Iterable[Hit], name: str, called: bool) -> Held | None:
         """The first field or property of *hits*; one that is called must hold a function."""
@@ -438,11 +455,17 @@ class Walker:
         """The declared member *name* of *t*: a value, functions or a nested type."""
         held = self._held(hits, name, called)
         if held is not None:
-            return held
+            of = held.member.static if held.member is not None else None
+            return held if static is None or of in (None, static) else None
         functions = tuple(h for h in hits if h.member.is_function)
         if functions:
-            kept = tuple(h for h in functions if static is None or h.member.static == static)
-            return Group(name, kept or functions, t, targs, unseen)
+            kept = tuple(
+                h for h in functions if static is None or h.member.static in (None, static)
+            )
+            if not kept:
+                holder = TypeName(t) if static else t
+                return Group(name, (), holder, targs, unseen, functions)
+            return Group(name, kept, t, targs, unseen)
         nested = self.index.nested(t, name, len(targs)) if static is not False else None
         if nested is None:
             return None
@@ -565,9 +588,8 @@ class Walker:
         if choice is None:
             choice, certain = self._choose_extension(group, args, env)
             if choice is not None and not certain:
-                named = (m.decl.symbol_id for m in choice.members)
-                candidates = tuple(dict.fromkeys(s for s in named if s is not None))
-                self.answer(site, Answer(unknown="member", candidates=candidates))
+                doubtful = (*(Hit(m, {}, 0) for m in choice.members), *group.doubtful)
+                self.answer(site, _open("member", doubtful))
                 return self._unread_call(args)
         if choice is not None:
             self._settle(args, choice.wanted)
@@ -576,14 +598,14 @@ class Walker:
             return ret
         if not group.hits and group.unseen:
             universal = self.lang.is_universal(group.name)
-            self.answer(site, OUTSIDE if universal else Answer(unknown="member"))
+            self.answer(site, OUTSIDE if universal else _open("member", group.doubtful))
             return self._unread_call(args)
         self._settle(args, (None,) * len(args))
         symbols = tuple(h.member.decl.symbol_id for h in group.hits if not h.member.library)
         if symbols and not group.unseen and len(symbols) == len(group.hits):
             self._answer_symbols(site, symbols)
         else:
-            self.answer(site, Answer(unknown="member"))
+            self.answer(site, _open("member", group.hits or group.doubtful))
         return None
 
     def _choose_extension(
@@ -593,7 +615,7 @@ class Walker:
         nobody read may have a member of the name itself."""
         holder = group.receiver
         receiver = holder.type if isinstance(holder, TypeName) else value_type(holder)
-        if receiver is None:
+        if receiver is None or self.lang.is_universal(group.name, len(args)):
             return None, True
         extensions = self.index.extensions(group.name, env.at)
         # Only a member written for the type itself is called on its name.
@@ -601,18 +623,30 @@ class Walker:
         hits = [Hit(m, {}, 0) for m in extensions if m.extends_type == on_type]
         if not hits:
             return None, True
-        if receiver[0] == "x":
-            own = [h for h in hits if self._extends_exactly(h.member, receiver)]
-            choice = self._choose(own, args, group, receiver) if own else None
-            if choice is not None:
-                return choice, True
-        return self._choose(hits, args, group, receiver), receiver[0] != "x"
+        if not self.lang.may_have(receiver, group.name, len(args), self.index, static=on_type):
+            return self._choose(hits, args, group, receiver), True
+        own = [h for h in hits if self._is_written_for(h.member, receiver)]
+        choice = self._choose(own, args, group, receiver) if own else None
+        if choice is not None:
+            return choice, True
+        return self._choose(hits, args, group, receiver), False
 
-    def _extends_exactly(self, member: MemberInfo, t: tuple[Any, ...]) -> bool:
-        """Whether *member* is written for the type *t* itself."""
+    def _is_written_for(self, member: MemberInfo, t: tuple[Any, ...]) -> bool:
+        """Whether the extension *member* is written for *t* itself, or for the type nobody
+        read that it derives from."""
         first = self.index.signature(member).params[0]
         written = self.index.bounds(first) if first is not None and first[0] == "v" else (first,)
-        return any(w is not None and w[0] == "x" and same_name(w, t) for w in written)
+        near = self.index.bounds(t) if t[0] == "v" else (t,)
+        unread = (a.type for a in self.index.ancestors(t).chain if a.type and a.type[0] == "x")
+        return any(
+            w is not None
+            and n is not None
+            and w[0] == n[0]
+            and w[0] in ("c", "x")
+            and same_name(w, n)
+            for n in (*near, *unread)
+            for w in written
+        )
 
     def _unread_call(self, args: list[Argument]) -> Value:
         """A call of something nobody read: what it gives is not known."""
@@ -849,6 +883,12 @@ class Walker:
             self.read_all(guards, inner)
             arms.append(self.given(body, inner, wanted))
         return self._joined(arms, wanted)
+
+
+def _open(unknown: str, between: Iterable[Hit]) -> Answer:
+    """No answer, with the repo's symbols it could have been."""
+    symbols = (h.member.decl.symbol_id for h in between if not h.member.library)
+    return Answer(unknown=unknown, candidates=tuple(dict.fromkeys(s for s in symbols if s)))
 
 
 def _integer(expr: Expr) -> int | None:

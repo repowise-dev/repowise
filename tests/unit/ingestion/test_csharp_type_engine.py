@@ -450,3 +450,233 @@ def test_a_body_with_too_many_steps_loses_what_comes_after(monkeypatch: pytest.M
     text = f"class A {{ {many} void F() {{}} void Go() {{ /*a*/F(); /*b*/V(Z.Q()); /*c*/F(); }}"
     found = _one(f"{text} void Next() {{ /*d*/F(); }} }} {types}")
     assert found == {"a": ["A.F@1"], "b": ["?limit"], "c": ["?limit"], "d": ["A.F@1"]}
+
+
+def test_a_function_with_an_unknown_result_does_not_choose() -> None:
+    found = _one("""using System; using System.Net.Http; using System.Threading.Tasks; using Vendor;
+public class Own { public int Number() => 1; public void Nothing() {} }
+public class Rule<T> {
+  public void Handle(Func<T, bool> test) {}
+  public void Handle(T value) {}
+}
+public class Use {
+  static void Exec(Action a) {}
+  static void Exec<T>(Func<T> f) {}
+  static void Wait(Func<Task> f) {}
+  static void Wait<T>(Func<Task<T>> f) {}
+  static void Log(Action a, string s) {}
+  static void Log(Func<int> f, object s) {}
+  void Go(Client c, Own o) {
+    /*lambda*/Exec(() => c.Save()); /*group*/Exec(c.Save); /*awaited*/Exec(async () => await c.Save());
+    /*task*/Wait(() => c.SaveAsync()); /*other*/Log(() => c.Save(), "x");
+    /*value*/Exec(() => o.Number()); /*void*/Exec(() => o.Nothing());
+    /*block*/Exec(() => { c.Save(); }); /*throws*/Exec(() => throw new Exception());
+    new Rule<Unread>()./*maybe*/Handle(r => true);
+    new Rule<HttpResponseMessage>()./*known*/Handle(r => true);
+  }
+}""")
+    assert found == {
+        **{n: ["?overload"] for n in ("lambda", "group", "awaited", "task", "other", "maybe")},
+        "value": ["Use.Exec@9"],
+        "void": ["Use.Exec@8"],
+        "block": ["Use.Exec@8"],
+        "throws": ["Use.Exec@8"],
+        "known": ["Rule.Handle@4"],
+    }
+
+
+def test_an_argument_of_an_unread_type_does_not_choose_what_it_may_be() -> None:
+    found = _one("""using System.Diagnostics;
+public class Own {}
+public static class Show {
+  public static void It(Process p) {} 
+  public static void It(object o) {}
+  public static void Or(Process p) {}
+  public static void Or(Own o) {}
+}
+public class Use {
+  void Go(Vendor.Thing t, Process p) { Show./*maybe*/It(t); Show./*only*/Or(t); Show./*known*/It(p); }
+}""")
+    assert found == {"maybe": ["?overload"], "only": ["Show.Or@6"], "known": ["Show.It@4"]}
+
+
+def test_an_extension_loses_to_what_an_unread_base_may_have() -> None:
+    found = _one("""using Vendor;
+public class Foo : VendorBase {}
+public class Sub : Foo {}
+public static class Ext {
+  public static void Open(this object o) {}
+  public static void Mine(this Foo f) {}
+  public static void Based(this VendorBase f) {}
+  public static void Bound<T>(this T f) where T : Foo {}
+}
+public class Use {
+  void Go(Foo f, Sub s, Foo[] many) {
+    f./*any*/Open(); f./*own*/Mine(); f./*base*/Based(); f./*bound*/Bound();
+    s./*near*/Mine(); s./*far*/Based(); many./*array*/Open();
+  }
+  void Typed<T>(T t) where T : VendorBase { t./*typed*/Open(); t./*typedBase*/Based(); }
+  void Free<T>(T t) { t./*free*/Open(); }
+}""")
+    assert found == {
+        **{n: ["?member"] for n in ("any", "near", "typed")},
+        **{n: ["Ext.Open@5"] for n in ("array", "free")},
+        **{n: ["Ext.Based@7"] for n in ("base", "far", "typedBase")},
+        "own": ["Ext.Mine@6"],
+        "bound": ["Ext.Bound@8"],
+    }
+
+
+def test_an_extension_on_a_library_type_loses_only_to_a_member_the_type_has() -> None:
+    """The members the signatures leave out are in the catalog, the inherited ones too."""
+    found = _one("""using System; using System.IO; using System.Collections.Generic;
+using System.Diagnostics; using Microsoft.Extensions.DependencyInjection;
+public static class Ext {
+  public static void EnsureCapacity<T>(this ICollection<T> s, int n) {}
+  public static void EnsureCapacity<T>(this ICollection<T> s, int n, bool b) {}
+  public static void Shuffle<T>(this ICollection<T> s) {}
+  public static void Kill(this IDisposable p, bool all) {}
+  public static void ReadAtLeast(this IDisposable s, byte[] b, int n) {}
+  public static void AddOrders(this object s) {}
+  public static void WaitForExit(this object s, string n) {}
+  public static string ToString(this object s) => "";
+}
+public class Use {
+  void Go(List<int> l, Process p, MemoryStream m, IServiceCollection s, ServiceProvider v) {
+    l./*has*/EnsureCapacity(1); l./*count*/EnsureCapacity(1, true); l./*new*/Shuffle();
+    p./*other*/Kill(true); m./*inherited*/ReadAtLeast(null, 1);
+    s./*services*/AddOrders(); l./*universal*/ToString();
+  }
+}""")
+    assert found == {
+        **{n: ["?member"] for n in ("has", "other", "inherited")},
+        "count": ["Ext.EnsureCapacity@5"],
+        "new": ["Ext.Shuffle@6"],
+        "services": ["Ext.AddOrders@9"],
+        "universal": ["outside"],
+    }
+
+
+def test_a_member_of_the_wrong_kind_is_not_the_one_a_type_name_selects() -> None:
+    """``User`` in a controller is a property of its base, not the entity."""
+    found = _one("""using Microsoft.AspNetCore.Mvc;
+public class Address { public void Go() {} }
+public class User {
+  public string GetId() => "";
+  public static User Create() => null;
+  public Address Home;
+  public static Address Office;
+}
+public class C : ControllerBase {
+  void Go(User u) {
+    User./*instance*/GetId(); User./*static*/Create(); u./*value*/GetId();
+    User.Home./*through*/Go(); User.Office./*shared*/Go(); u.Home./*own*/Go();
+  }
+}""")
+    assert found == {
+        "instance": ["?member"],
+        "static": ["User.Create@5"],
+        "value": ["User.GetId@4"],
+        "through": ["?receiver"],
+        "shared": ["Address.Go@2"],
+        "own": ["Address.Go@2"],
+    }
+
+
+def test_a_bare_name_an_unread_base_may_have_is_not_an_outer_one() -> None:
+    files = {
+        "H.cs": "namespace Acme; public static class H { public static void Note() {} }",
+        "A.cs": """using Vendor; using static Acme.H;
+public class Sink { public void Go() {} }
+public class Known {}
+public class Outer {
+  static void Log() {}
+  static Sink Out;
+  class Unread : VendorBase { void Go() { /*outer*/Log(); /*import*/Note(); Out./*field*/Go(); } }
+  class Read : Known { void Go() { /*read*/Log(); /*readImport*/Note(); Out./*readField*/Go(); } }
+  class Own : VendorBase { void Log() {} void Go() { /*own*/Log(); } }
+}""",
+    }
+    assert _asked(files) == {
+        **{n: ["?member"] for n in ("outer", "import")},
+        "field": ["?receiver"],
+        "read": ["Outer.Log@5"],
+        "readImport": ["H.Note@1"],
+        "readField": ["Sink.Go@2"],
+        "own": ["Own.Log@9"],
+    }
+
+
+def _grown(step: str, count: int, first: str = "1") -> str:
+    lines = " ".join(f"var x{n + 1} = {step.replace('$', f'x{n}')};" for n in range(count))
+    return f"var x0 = {first}; {lines}"
+
+
+@pytest.mark.parametrize(
+    ("step", "count"),
+    [
+        ("($, $)", 60),
+        ("new Pair<int, int>().Twice($)", 60),
+        ("Run(() => ($, $))", 60),
+        ("new[] { $ }", 700),
+        ("($, 1)", 700),
+    ],
+)
+def test_a_type_that_grows_without_end_is_unknown(step: str, count: int) -> None:
+    found = _one(f"""using System;
+public class Pair<A, B> {{ public Pair<T, T> Twice<T>(T t) => null; }}
+public class Use {{
+  static T Run<T>(Func<T> f) => default;
+  static void Take(object o) {{}}
+  void Go() {{ {_grown(step, count)} /*end*/Take(x{count}); }}
+}}""")
+    assert found == {"end": ["Use.Take@5"]}
+
+
+def test_bases_that_double_are_unknown() -> None:
+    chain = " ".join(f"class C{n}<T> : C{n + 1}<Pair<T, T>> {{}}" for n in range(40))
+    found = _one(f"""class Pair<A, B> {{}}
+{chain} class C40<T> {{ public void End() {{}} }}
+class Use {{ void Go(C0<int> c, C38<int> d) {{ c./*far*/End(); d./*near*/End(); }} }}""")
+    assert found == {"far": ["?member"], "near": ["C40.End@2"]}
+
+
+def test_a_library_type_beside_an_unread_import_needs_its_namespace() -> None:
+    show = """using System.Diagnostics; namespace Acme; public static class R {
+  public static void Show(Process p) {}
+}"""
+    use = "using Vendor.Flow; using Acme; class U { void Go(Process p, int n) { p./*n*/Kill(); } }"
+    assert _asked({"R.cs": show, "U.cs": use}) == {"n": ["?member"]}
+    use = f"using System.Diagnostics; {use}"
+    assert _asked({"R.cs": show, "U.cs": use}) == {"n": ["outside"]}
+
+
+def test_an_unfollowed_build_file_may_import_what_every_sdk_does() -> None:
+    own = "using Vendor; class A { public void M() {} }"
+    use = "class U { void Go(List<A> l) { l[0]./*index*/M(); l.First()./*first*/M(); } }"
+    assert _one(f"{own} {use}") == {"index": ["A.M@1"], "first": ["A.M@1"]}
+    # A file that names ``System`` itself has no such import.
+    found = _one(f"using System; {own} {use}")
+    assert found == {"index": ["?receiver"], "first": ["?receiver"]}
+
+
+def test_a_library_extension_needs_its_using() -> None:
+    own = """using System; using Acme; {}
+namespace Acme {{ public class Scope {{}}
+public static class Ext {{ public static Scope CreateScope(this IServiceProvider p) => null; }} }}
+class U {{ void Go(IServiceProvider p) {{ p./*n*/CreateScope(); }} }}"""
+    assert _one(own.format("")) == {"n": ["Ext.CreateScope@3"]}
+    both = own.format("using Microsoft.Extensions.DependencyInjection;")
+    assert _one(both) == {"n": ["?overload"]}
+
+
+def test_the_scope_a_provider_gives_is_a_struct() -> None:
+    found = _one("""using Microsoft.Extensions.DependencyInjection;
+public class Use {
+  static void Take<T>(T value) where T : struct {}
+  static void Take(object value, int n = 0) {}
+  void Go(IServiceScopeFactory f, IServiceScope s) {
+    /*struct*/Take(f.CreateAsyncScope()); /*interface*/Take(s);
+  }
+}""")
+    assert found == {"struct": ["Use.Take@3"], "interface": ["Use.Take@4"]}

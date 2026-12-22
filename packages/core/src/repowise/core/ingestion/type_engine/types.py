@@ -28,6 +28,8 @@ Type = tuple[Any, ...] | None
 
 NULL: Type = ("n",)
 MAX_UNION = 8
+#: A type made of more parts is not known: one that doubles per line would never end.
+MAX_PARTS = 200
 
 #: The items of each form that hold types: ``(index, is a tuple of types)``.
 _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
@@ -58,6 +60,19 @@ def _is_fixed(t: tuple[Any, ...]) -> bool:
     return t[0] in ("c", "x", "o") and not t[2]
 
 
+def bounded(t: Type) -> Type:
+    """*t*, or None where it is too large to work with."""
+    if t is None or _is_fixed(t):
+        return t
+    pending, count = [t], 0
+    while pending:
+        count += 1
+        if count > MAX_PARTS:
+            return None
+        pending += [part for part in parts(pending.pop()) if part is not None]
+    return t
+
+
 def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
     new = list(t)
     for index, many in _PARTS.get(t[0], ()):
@@ -72,9 +87,16 @@ def substitute(t: Type, bindings: Mapping[Any, Type]) -> Type:
     """*t* with each type parameter in *bindings* replaced."""
     if t is None or not bindings or _is_fixed(t):
         return t
+    made = _substituted(t, bindings)
+    return made if made is t else bounded(made)
+
+
+def _substituted(t: Type, bindings: Mapping[Any, Type]) -> Type:
+    if t is None or _is_fixed(t):
+        return t
     if t[0] == "v":
         return bindings.get(t, t)
-    return _rebuild(t, lambda part: substitute(part, bindings))
+    return _rebuild(t, lambda part: _substituted(part, bindings))
 
 
 def mentions(t: Type, owner: str) -> bool:

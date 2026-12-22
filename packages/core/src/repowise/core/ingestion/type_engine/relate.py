@@ -83,7 +83,8 @@ class Relations:
         given, wanted = self.index.function_type(a), self.index.function_type(p)
         if given is None or wanted is None:
             other = p if given is not None else a
-            return FREE if other is not None and other[0] == "x" else None
+            maybe = other is not None and other[0] == "x" and self.lang.may_be_function(other)
+            return FREE if maybe else None
         if len(given[1]) != len(wanted[1]):
             return None
         takes, gives = self._all(wanted[1], given[1]), self.converts(given[2], wanted[2])

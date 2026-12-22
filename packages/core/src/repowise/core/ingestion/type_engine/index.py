@@ -12,8 +12,9 @@ from typing import Any, NamedTuple
 from .answers import Answers
 from .facts import Bound, Header, Member, TRef, TypeDecl
 from .frontend import LIBRARY, FrontEnd, Place
+from .neighbours import EITHER
 from .reads import ReadLog
-from .types import Type, erase, substitute
+from .types import Type, bounded, erase, substitute
 from .values import Hit, Value
 
 #: More ancestors than this and the rest count as unseen.
@@ -74,7 +75,8 @@ class MemberInfo:
     place: Place
     owner: TypeInfo | None
     #: Bound with the member's own type parameters in scope.
-    static: bool
+    #: None where its language does not say.
+    static: bool | None
     library: bool
 
     @property
@@ -210,13 +212,16 @@ class Index:
             place = replace(place, params={**place.params, **own})
         if member.bounds:
             self._bounded[id_] = ((member.bounds, place),)
-        static = "static" in member.mods
+        static = None if EITHER in member.mods else "static" in member.mods
         return MemberInfo(id_, member, place, owner, static, home == LIBRARY)
 
     # -- Types -------------------------------------------------------------
 
     def resolve(self, ref: TRef, at: Place) -> Type:
         """The type *ref* writes, read at *at*. None where it cannot be told."""
+        return bounded(self._resolved(ref, at))
+
+    def _resolved(self, ref: TRef, at: Place) -> Type:
         if ref is None:
             return None
         match ref[0]:

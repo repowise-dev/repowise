@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
+from functools import cached_property
 
 import structlog
 
@@ -67,8 +68,21 @@ class TypeEngine:
         return self.answers(file_path).get(call.start_byte, _NOT_READ).candidates
 
     def undecided(self, file_path: str, call: CallSite) -> bool:
+        """Whether *call* may run something of the repo: it was weighed between some of
+        its symbols or never read, or it is not known and one of them has its name."""
         answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
-        return bool(answer.candidates) or answer.unknown in _UNDECIDED
+        if answer.candidates or answer.unknown in _UNDECIDED:
+            return True
+        return answer.unknown is not None and call.target_name in self._names
+
+    @cached_property
+    def _names(self) -> frozenset[str]:
+        """The names of what the repo's own code can call."""
+        own = [info for info in self.index.types.values() if not info.library]
+        functions = (
+            name for info in own for name, held in info.members.items() if held[0].is_function
+        )
+        return frozenset((*functions, *(info.name for info in own)))
 
     def answers(self, file_path: str) -> dict[int, Answer]:
         """What each called name of the file runs."""

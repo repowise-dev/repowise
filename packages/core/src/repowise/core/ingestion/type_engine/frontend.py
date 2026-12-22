@@ -112,7 +112,16 @@ class FrontEnd(Protocol):
     def binary(self, op: str, left: Type, right: Type, walker: Walker) -> Type:
         """The value of an operator, None where an operand decides nothing."""
 
-    def is_universal(self, name: str) -> bool:
+    def may_have(
+        self, t: Type, name: str, arguments: int | None, index: Index, *, static: bool = False
+    ) -> bool:
+        """Whether a *t* may have a function *name* that nobody has read, one that takes
+        that many *arguments* if they are given. *static*: static members count too."""
+
+    def may_be_function(self, t: Type) -> bool:
+        """Whether *t*, an outside type, may be one of functions."""
+
+    def is_universal(self, name: str, arguments: int | None = None) -> bool:
         """Whether every value has a member *name*, so that it proves nothing."""
 
     def read(self, expr: Expr, env: Env, walker: Walker) -> Value:

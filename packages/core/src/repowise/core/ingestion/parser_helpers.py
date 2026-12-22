@@ -152,14 +152,14 @@ def _append_legacy_captures(
 def _collect_error_nodes(root: Node) -> list[str]:
     """Return error descriptions for any ERROR nodes in the tree."""
     errors: list[str] = []
-
-    def _walk(node: Node) -> None:
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node.has_error:
+            continue
         if node.type == "ERROR":
             errors.append(f"Parse error at line {node.start_point[0] + 1}")
-        for child in node.children:
-            _walk(child)
-
-    _walk(root)
+        pending.extend(reversed(node.children))
     return errors
 
 

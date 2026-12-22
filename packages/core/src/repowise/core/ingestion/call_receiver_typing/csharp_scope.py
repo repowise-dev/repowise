@@ -259,7 +259,8 @@ class CSharpScopes:
         """Each type or top-level delegate (indexed as a function) the repo declares as *name*."""
         for sym_id in self._global_symbols.get(name, ()):
             symbol = self._symbols_by_id[sym_id]
-            if symbol.kind not in _TYPE_KINDS and symbol.kind != "function":
+            module = symbol.kind == "module" and symbol.language == "fsharp"
+            if symbol.kind not in _TYPE_KINDS and symbol.kind != "function" and not module:
                 continue
             if symbol.language != "csharp":
                 if symbol.language in _DOTNET_LANGUAGES:
@@ -301,13 +302,25 @@ class CSharpScopes:
                 (
                     path,
                     neighbour_header(
-                        parsed.symbols, frozenset(h.child_name for h in parsed.heritage)
+                        parsed.symbols,
+                        frozenset(h.child_name for h in parsed.heritage),
+                        self._dotnet_is_namespace,
+                        marks_static=parsed.file_info.language == "vbnet",
                     ),
                 )
                 for path, parsed in sorted(self._parsed_files.items())
                 if parsed.file_info.language in _DOTNET_LANGUAGES - {"csharp"}
             ),
         )
+
+    def _dotnet_is_namespace(self, symbol: Symbol) -> bool:
+        """Whether a ``module`` symbol is a namespace. F# has modules too, which C# sees
+        as static classes."""
+        if symbol.language != "fsharp":
+            return True
+        lines = self._lines_of(self._symbol_paths_by_id[symbol.id])
+        text = lines[symbol.start_line - 1] if symbol.start_line <= len(lines) else ""
+        return text.lstrip().startswith("namespace")
 
     def _csharp_home(self, file_path: str) -> str:
         """The directory of the file's project, which keeps two projects' types of one

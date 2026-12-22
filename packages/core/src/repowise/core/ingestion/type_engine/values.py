@@ -52,6 +52,9 @@ class Group:
     targs: tuple[Type, ...] = ()
     #: The receiver has bases or library members nobody has read.
     unseen: bool = False
+    #: Functions of the name that cannot be called like this, or that something nobody
+    #: read may hide.
+    doubtful: tuple[Hit, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

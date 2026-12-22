@@ -101,3 +101,72 @@ def test_a_call_left_undecided_is_counted_on_its_caller(tmp_path: Path) -> None:
     graph = _analyzed(tmp_path, files).graph
     counts = {n: c for n, c in graph.nodes(data="undecided_calls") if c}
     assert counts == {"Job.cs::Job::Go": 1}
+
+
+def _calls(root: Path, library: str, text: str, use: str) -> set[str]:
+    """What the C# project's calls run in the *library* project of another language."""
+    reference = f'<ItemGroup><ProjectReference Include="../lib/lib.{library}proj"/></ItemGroup>'
+    compiled = '<ItemGroup><Compile Include="Code.fs"/></ItemGroup>' if library == "fs" else ""
+    project = '<Project Sdk="Microsoft.NET.Sdk">{}</Project>'
+    files = {
+        f"lib/lib.{library}proj": project.format(compiled),
+        f"lib/Code.{library}": text,
+        "app/app.csproj": project.format(reference),
+        "app/Use.cs": use,
+    }
+    return {
+        target.partition("::")[2]
+        for source, target, data in _analyzed(root, files).graph.edges(data=True)
+        if data["edge_type"] == "calls" and source.startswith("app/")
+    }
+
+
+def test_the_modules_and_types_of_fsharp_are_called(tmp_path: Path) -> None:
+    library = (
+        "namespace LibN\n\nmodule Utils =\n    let twice (a: int) = a * 2\n"
+        "    module Deep =\n        let thrice (a: int) = a * 3\n\n"
+        "type Calc() =\n    member this.Add(a: int) = a\n"
+    )
+    use = (
+        "using LibN;\nnamespace App;\npublic class Use {\n  public void Go() {\n"
+        "    Utils.twice(1);\n    Utils.Deep.thrice(1);\n    new Calc().Add(1);\n  }\n}\n"
+    )
+    assert _calls(tmp_path, "fs", library, use) >= {
+        "Utils::twice",
+        "Utils.Deep::thrice",
+        "Calc::Add",
+    }
+
+
+def test_a_file_that_is_one_fsharp_module_is_called(tmp_path: Path) -> None:
+    library = "module LibN.Tools\n\nlet once (a: int) = a\n"
+    use = (
+        "using LibN;\nusing static LibN.Tools;\nnamespace App;\npublic class Use {\n"
+        "  public void Go() { Tools.once(1); }\n  public void Bare() { once(1); }\n}\n"
+    )
+    assert _calls(tmp_path, "fs", library, use) == {"once"}
+
+
+def test_what_follows_a_nested_vb_namespace_is_outside_of_it(tmp_path: Path) -> None:
+    library = (
+        "Namespace A\nNamespace B\nPublic Class In1\n  Public Sub M()\n  End Sub\nEnd Class\n"
+        "End Namespace\nPublic Class After(Of T)\n  Public Sub N()\n  End Sub\nEnd Class\n"
+        "End Namespace\n"
+    )
+    use = (
+        "using A;\nusing Vendor;\nnamespace App;\npublic class Use {\n"
+        "  public void Go(A.B.In1 one, After<int> two) { one.M(); two.N(); }\n}\n"
+    )
+    assert _calls(tmp_path, "vb", library, use) == {"In1::M", "After::N"}
+
+
+def test_a_call_of_an_unknown_receiver_counts_when_the_repo_has_the_name(tmp_path: Path) -> None:
+    files = {
+        "Job.cs": (
+            "using Vendor;\npublic class Job {\n  public void Run() { }\n"
+            "  public void Go(Store s) { s.Find().Run(); s.Find().Save(); }\n}\n"
+        )
+    }
+    graph = _analyzed(tmp_path, files).graph
+    counts = {n: c for n, c in graph.nodes(data="undecided_calls") if c}
+    assert counts == {"Job.cs::Job::Go": 1}

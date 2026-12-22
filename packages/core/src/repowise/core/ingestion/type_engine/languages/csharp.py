@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-from ...resolvers.dotnet.type_catalog import with_enclosing
+from ...resolvers.dotnet.global_usings import is_implicit_using
+from ...resolvers.dotnet.type_catalog import type_catalog, with_enclosing
 from ...resolvers.dotnet.type_scope import AliasName, FileScope, Found, FoundInRepo, NamespaceName
 from ..facts import Expr
 from ..frontend import LIBRARY, UNDECIDED, Place
 from ..index import Index, MemberInfo, TypeInfo
 from ..neighbours import NEIGHBOUR
-from ..types import NULL, Type
+from ..types import NULL, Type, bounded
 from ..values import Namespace, TypeName, Value
 
 if TYPE_CHECKING:
@@ -74,7 +75,8 @@ _INTEGER_RANGES: dict[Type, tuple[int, int]] = {
     )
 }
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
-_UNIVERSAL = frozenset({"ToString", "Equals", "GetHashCode", "GetType"})
+#: What every value has, with how many arguments it takes.
+_UNIVERSAL = {"ToString": 0, "Equals": 1, "GetHashCode": 0, "GetType": 0}
 #: What a nullable value has itself; every other member is its value's.
 _OF_NULLABLE = frozenset({"Value", "HasValue", "GetValueOrDefault"})
 #: Expressions C# lets stand as a statement, so a lambda without a value may be one.
@@ -100,6 +102,7 @@ class CSharp:
         self._heads: dict[tuple[str, int, str], Any] = {}
         self._namespaces: dict[tuple[str, int], frozenset[str]] = {}
         self._stub_spaces: frozenset[str] | None = None
+        self._neighbour_spaces: frozenset[str] | None = None
 
     # -- Names -------------------------------------------------------------
 
@@ -155,25 +158,28 @@ class CSharp:
         if placed is None and self._heads[key] is None:
             # The imports keep no alias of a type inside a generic one, the facts do.
             alias: Value = index.alias(at.path, name) if not targs else None
-            return alias or self._only_one(index.declared(name, len(targs)), targs, at, index)
+            return (
+                alias
+                or self._only_one(index.declared(name, len(targs)), targs, at, index)
+                or self._neighbour(name, targs, self._spaces_at(at), at, index)
+                or self._neighbour_space(name, index)
+            )
         return placed
 
     def _only_one(
         self, same: list[TypeInfo], targs: tuple[Type, ...], at: Place, index: Index
     ) -> Value:
         """The type a name nothing imports still means where a single one has it: a
-        build file nobody could follow may import its namespace. Not beside an unread
-        import, which may have the name itself."""
+        build file nobody could follow may import its namespace. Beside an unread
+        import, which may have the name itself, only a library type in scope."""
         if len(same) != 1 or same[0].outer is not None:
             return None
         scope = self._scope_of(at.path)
         if NEIGHBOUR in same[0].mods:
-            # Its namespace is known without the one its project puts in front.
-            space = same[0].space
-            held = (f".{name}" for name in scope.namespaces_at(at.line))
-            if space and not any(name.endswith(f".{space}") for name in held):
-                return None
-        elif not same[0].library and scope.imports_unread(at.line):
+            return None
+        if scope.imports_unread(at.line) and not (
+            same[0].library and self._is_library_space(same[0].space, at)
+        ):
             return None
         if not same[0].library and index.library_has(same[0].name):
             return None
@@ -194,8 +200,18 @@ class CSharp:
             return Namespace(full) if self._is_stub_space(full, index) else None
         index.log.ask(("type", name))
         index.log.ask(("ns", f"{space}.{name}"))
-        found = self._scope_of(at.path).within(space, name + _arity(targs))
-        return self._placed(found, targs, at, index)
+        scope = self._scope_of(at.path)
+        placed = self._placed(scope.within(space, name + _arity(targs)), targs, at, index)
+        if placed is not None and not (
+            isinstance(placed, TypeName) and index.info(placed.type) is None
+        ):
+            return placed
+        # A namespace of another language looks like a package's.
+        return (
+            self._neighbour(name, targs, frozenset((space,)), at, index)
+            or self._neighbour_space(f"{space}.{name}", index)
+            or placed
+        )
 
     def _around(self, name: str, targs: tuple[Type, ...], at: Place, index: Index) -> Type:
         """The type *name* that is one of those around *at*, or is nested in one."""
@@ -247,8 +263,8 @@ class CSharp:
             name = name.partition("`")[0]
             same = index.declared(name, len(targs))
             if space is None:
-                # Another language's type, whose full namespace is not known.
-                info = self._chosen([t for t in same if NEIGHBOUR in t.mods], at)
+                held = self._neighbour(name, targs, self._spaces_at(at), at, index)
+                return held or TypeName(("x", name, targs))
             else:
                 info = self._chosen(
                     [
@@ -259,11 +275,28 @@ class CSharp:
                     ],
                     at,
                 )
-            if info is None and space is None:
-                return TypeName(("x", name, targs))
             if info is not None:
                 return TypeName(("c", info.key, self._outer_args(info, at) + targs))
         return None
+
+    def _neighbour_space(self, name: str, index: Index) -> Value:
+        if self._neighbour_spaces is None:
+            held = (t.space for t in index.types.values() if NEIGHBOUR in t.mods and t.space)
+            self._neighbour_spaces = with_enclosing(held)
+        return Namespace(name) if name in self._neighbour_spaces else None
+
+    def _neighbour(
+        self, name: str, targs: tuple[Type, ...], spaces: frozenset[str], at: Place, index: Index
+    ) -> Value:
+        """The type *name* another language declares in one of *spaces*. Its symbols do
+        not always say how many type parameters it has."""
+        same = index.declared(name, len(targs)) or index.declared(name, 0)
+        home = self._home_of(at.path)
+        # No project file says which F# project a file is of.
+        seen = {home, "", *self._homes_seen_from(home)}
+        held = [t for t in same if NEIGHBOUR in t.mods and _is_imported(t, spaces)]
+        info = self._chosen([t for t in held if not home or t.home in seen], at)
+        return TypeName(("c", info.key, targs)) if info is not None else None
 
     def _chosen(self, types: list[TypeInfo], at: Place) -> TypeInfo | None:
         """The one of several projects' types of one name that the file at *at* sees."""
@@ -291,15 +324,28 @@ class CSharp:
 
     def visible(self, extension: MemberInfo, at: Place, index: Index) -> bool:
         owner = extension.owner
-        if extension.library or owner is None:
+        if owner is None or at.path == LIBRARY:
             return True
         index.log.ask(("scope", at.path))
+        if extension.library:
+            return self._is_library_space(owner.space, at)
+        full = f"{owner.space}.{owner.name}" if owner.space else owner.name
+        return not self._spaces_at(at).isdisjoint((owner.space, full))
+
+    def _is_library_space(self, space: str, at: Place) -> bool:
+        """Whether the library's namespace *space* is in scope at *at*. The project may
+        import the ones every SDK does in a build file nobody could follow; a file that
+        has to name ``System`` itself says that it does not."""
+        spaces = self._spaces_at(at)
+        return space in spaces or (is_implicit_using(space) and "System" not in spaces)
+
+    def _spaces_at(self, at: Place) -> frozenset[str]:
+        """The namespaces, and the types of a ``using static``, in scope at *at*."""
         key = (at.path, at.line)
         if key not in self._namespaces:
             scope = self._scope_of(at.path)
             self._namespaces[key] = scope.namespaces_at(at.line) | set(scope.statics_at(at.line))
-        full = f"{owner.space}.{owner.name}" if owner.space else owner.name
-        return not self._namespaces[key].isdisjoint((owner.space, full))
+        return self._namespaces[key]
 
     # -- What its types are for --------------------------------------------
 
@@ -362,8 +408,45 @@ class CSharp:
             return inside
         return t
 
-    def is_universal(self, name: str) -> bool:
-        return name in _UNIVERSAL
+    def may_have(
+        self, t: Type, name: str, arguments: int | None, index: Index, *, static: bool = False
+    ) -> bool:
+        pending, seen = [t], {t}
+        while pending:
+            at = pending.pop()
+            if at is None:
+                return True
+            info = index.info(at)
+            above: Iterable[Type] = ()
+            if at[0] == "v":
+                above = index.bounds(at)
+            elif info is not None and not info.library:
+                above = self._giving(info, index)
+            elif at[0] in ("a", "c", "x"):
+                full = "System.Array" if at[0] == "a" else at[1].removeprefix(_STUBS)
+                if type_catalog().may_have(full, name, arguments, static=static) is not False:
+                    return True
+            pending += [base for base in above if base not in seen]
+            seen.update(above)
+        return False
+
+    @staticmethod
+    def _giving(info: TypeInfo, index: Index) -> tuple[Type, ...]:
+        """The bases whose members a value of *info* has. An interface gives a class
+        none, and only the first base written can be a class."""
+        bases = index.bases(info)
+        if info.kind == "interface":
+            return bases
+        if len(info.fragments) == 1:
+            bases = bases[:1]
+        read = ((base, index.info(base)) for base in bases)
+        return tuple(base for base, held in read if held is None or held.kind != "interface")
+
+    def may_be_function(self, t: Type) -> bool:
+        return t is None or type_catalog().may_have(t[1], "Invoke", None) is not False
+
+    def is_universal(self, name: str, arguments: int | None = None) -> bool:
+        return name in _UNIVERSAL and arguments in (None, _UNIVERSAL[name])
 
     # -- Conversions -------------------------------------------------------
 
@@ -448,7 +531,7 @@ class CSharp:
         if result is None:
             return None
         asked = wanted[1] if wanted is not None and wanted[0] == "c" else None
-        return ("c", asked if asked == _VALUE_TASK else _TASK, (result,))
+        return bounded(("c", asked if asked == _VALUE_TASK else _TASK, (result,)))
 
     def binary(self, op: str, left: Type, right: Type, walker: Walker) -> Type:
         if op in _COMPARISONS:
@@ -507,11 +590,21 @@ class CSharp:
                 elem = first
             elif keyword == "group":
                 elem = None
-        return ("c", kind, (elem,))
+        return bounded(("c", kind, (elem,)))
 
 
 def _arity(targs: tuple[Type, ...]) -> str:
     return f"`{len(targs)}" if targs else ""
+
+
+def _is_imported(neighbour: TypeInfo, spaces: Iterable[str]) -> bool:
+    """Whether one of *spaces*, namespaces and the types of a ``using static``, holds
+    *neighbour*. Its namespace is known without the one its project puts in front."""
+    around, outer = neighbour.space, neighbour.outer
+    if outer is not None:
+        inside = outer.key.partition("|")[2]
+        return any(f".{held}".endswith(f".{inside}") for held in spaces)
+    return not around or any(f".{held}".endswith(f".{around}") for held in spaces)
 
 
 def _tails(path: str) -> list[int]:

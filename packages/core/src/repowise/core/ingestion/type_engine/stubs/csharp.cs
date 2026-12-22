@@ -1,4 +1,5 @@
 // The public signatures of the .NET types most C# code goes through, for the type engine.
+// Written by hand from the public API. No source is copied.
 //
 // A stub need not be complete: a member it lacks is "not known", never "does not exist".
 // Declare one where its return type or a delegate parameter types the code around the call.
@@ -809,7 +810,7 @@ namespace Microsoft.Extensions.DependencyInjection
     public class ServiceCollection : IServiceCollection { public ServiceCollection(); }
     public class ServiceProvider : IServiceProvider, IDisposable, IAsyncDisposable { public object GetService(Type type); }
     public interface IServiceScope : IDisposable { IServiceProvider ServiceProvider { get; } }
-    public class AsyncServiceScope : IServiceScope, IAsyncDisposable { public IServiceProvider ServiceProvider { get; } }
+    public struct AsyncServiceScope : IServiceScope, IAsyncDisposable { public IServiceProvider ServiceProvider { get; } }
     public interface IServiceScopeFactory { IServiceScope CreateScope(); }
     public static class ServiceProviderServiceExtensions
     {
