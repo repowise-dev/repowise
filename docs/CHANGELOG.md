@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.65.0] - 2026-12-21
+## [0.65.0] - 2026-12-22
 
 repowise 0.65 tells you what changed since you last looked. The Overview opens on your current change and Do next, then a short briefing: the components a change touched, what might break with how sure that is and how much was checked, and a plain-words summary of each change, with the full read in a side sheet. The knowledge graph lights the same components. Fix first is one queue of what is due now on every surface, and `repowise decision discover` hands your agent one prompt to record the rules your busiest code already follows.
 
@@ -28,12 +28,12 @@ Java, C#, COBOL and Apex code reads sharper. Dead code knows what JVM, .NET and 
 
 ### By the numbers
 
-In the 10 days since 0.64.1:
+In the 11 days since 0.64.1:
 
-- **298 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
-- **1,439 files** changed, **+107,427 / -8,185** lines
-- **212 fixes, 65 features, 3 performance changes**, 5 refactors and 4 documentation changes
-- **510 test files** touched, **112** of them new
+- **310 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
+- **1,458 files** changed, **+110,708 / -8,402** lines
+- **223 fixes, 65 features, 3 performance changes**, 5 refactors and 5 documentation changes
+- **515 test files** touched, **114** of them new
 - **108 issues** closed
 
 Thank you to everyone who built this release with us.
