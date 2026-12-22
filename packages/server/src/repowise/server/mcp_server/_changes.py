@@ -234,9 +234,7 @@ async def file_changes(
     hits = await _rows_touching(session, repository, paths)
     shown = [r for matched in hits.values() for r in matched[:FILE_CHANGES_CAP]]
     headlines = await _headlines(session, repository, shown)
-    return {
-        path: _changes_block(matched, attribution, headlines) for path, matched in hits.items()
-    }
+    return {path: _changes_block(matched, attribution, headlines) for path, matched in hits.items()}
 
 
 def _changes_block(
@@ -667,6 +665,90 @@ async def overview_changes(session: Any, repository: Any) -> dict[str, Any]:
         share = attribution_share(labels[AGENT], labels[HUMAN_ATTESTED], len(rows))
         block["provenance"] = _share_block(share, unit="changes")
     return block
+
+
+#: How long get_overview waits for structure still to read; past it the answer
+#: says how much was checked (``coverage``) and the rest is read in the background.
+BRIEFING_WAIT_SECONDS = 5.0
+#: Themes, changes per theme and breaking rows an agent is handed.
+BRIEFING_THEMES = 5
+BRIEFING_THEME_CHANGES = 3
+BRIEFING_BREAKING = 8
+
+
+def _briefing_change(ch: dict[str, Any]) -> dict[str, Any]:
+    return {"id": ch["id"], "title": ch["headline"] or ch["title"]}
+
+
+def _briefing_break(row: dict[str, Any]) -> dict[str, Any]:
+    # ``symbol_id`` (path::Class::method) is the exact target, so path and symbol go.
+    keys = ("change_id", "component", "symbol_id", "change", "reason")
+    out = {k: row[k] for k in keys if row.get(k) is not None}
+    # Measured is the norm; only the exception is said, so the default stays small.
+    if row.get("certainty") == "uncertain":
+        out["uncertain"] = True
+    return out
+
+
+def _briefing_coverage(cov: dict[str, Any]) -> dict[str, Any]:
+    """How much of the window was checked; pending and failed only when some are."""
+    out = {k: cov[k] for k in ("api_checked", "api_eligible", "complete")}
+    keys = ("api_partial", "structure_pending", "structure_failed")
+    out.update({k: cov[k] for k in keys if cov.get(k)})
+    return out
+
+
+async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, Any] | None:
+    """The last week's "what changed" briefing, trimmed for an agent: ranked
+    themes, what might break, the shape of the code and how much of the window
+    was checked. Facts only: the model's prose is for people, so none is read
+    or written here."""
+    from repowise.core.changes.briefing import Request, briefing
+    from repowise.server.mcp_server._meta import served_root
+
+    root = served_root(repository)
+    if not root:  # no checkout to read the changes' structure from
+        return None
+    full = await briefing(
+        session_factory,
+        repository.id,
+        root,
+        Request(window="7d", depth="technical"),
+        wait=BRIEFING_WAIT_SECONDS,
+        prose=False,
+    )
+    if full is None:
+        return None
+    shape = full["shape"]
+    out: dict[str, Any] = {
+        # "Rebuilt" is said only when true, so the default answer does not grow.
+        "window": {k: v for k, v in full["window"].items() if k != "history_rebuilt" or v},
+        "themes": [
+            {
+                "component": t["component"],
+                "root": t["root"],
+                # The counts behind the rank; a zero says nothing an absent key does not.
+                "signals": {k: v for k, v in t["signals"].items() if v},
+                "changes": [_briefing_change(c) for c in t["changes"][:BRIEFING_THEME_CHANGES]],
+            }
+            for t in full["themes"][:BRIEFING_THEMES]
+        ],
+        "might_break": [_briefing_break(r) for r in full["might_break"][:BRIEFING_BREAKING]],
+        "shape": {
+            "files": shape["files"],
+            "dependencies": [
+                f"{d['change']} {d['name']} ({d['ecosystem']})" for d in shape["dependencies"]
+            ],
+            "links": shape["links_total"],
+            # The counts are over the changes read for structure, not the window.
+            "read": shape["read"],
+            **{k: shape[k] for k in ("dependencies_unread", "links_unread") if shape[k]},
+        },
+        "coverage": _briefing_coverage(full["coverage"]),
+    }
+    if full["might_break_total"] > BRIEFING_BREAKING:
+        out["might_break_total"] = full["might_break_total"]
+    return out
 
 
 # -- get_context(include=["suspects"]) -----------------------------------------

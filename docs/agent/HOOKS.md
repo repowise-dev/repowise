@@ -96,6 +96,12 @@ already carries the indexed commit.
   `repowise next --prompt setup`. Silent once setup is done or dismissed, and
   in a fresh install's first session.
 
+A newer Repowise release is shown to you, not the agent, as a one-line message
+with the upgrade command, at most once a day per release. The hook reads the
+release check the CLI and MCP server already cached and never checks PyPI
+itself. `REPOWISE_OFFLINE` or `DO_NOT_TRACK` turns it off with the rest of the
+update check.
+
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to
 this session, scored against the likely working set (dirty, staged and
@@ -161,7 +167,11 @@ repowise then answers it from the index, which holds every path.
 
 **Edit-time notices.** When the agent edits a file governed by decisions in
 force, it gets up to three of them, one line each with the rationale, once per
-session per decision and at most six per session. A file with a repeated
+session per decision and at most six per session. Each line ends with the
+decision's short id, which `get_why(id=...)` and `repowise decision show`
+accept, and says `needs review` when the code it names has moved since it was
+accepted:
+`... is governed by a standing decision: Keep retries in the client. The server is not idempotent. (id 3f9a1c2e, needs review)` A file with a repeated
 bug-fix history gets a one-line heads-up too (see
 [bug history](../layers/BUG_HISTORY.md)).
 

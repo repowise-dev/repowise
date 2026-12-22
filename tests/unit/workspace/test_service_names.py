@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import posixpath
+from dataclasses import make_dataclass
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -24,6 +25,7 @@ from repowise.core.workspace.service_names import (
 )
 from repowise.core.workspace.service_names.base import (
     ServiceNameSource,
+    address_path,
     host_of,
     join_config_path,
 )
@@ -312,6 +314,52 @@ def test_host_of(key: str, value: str, host: str | None) -> None:
     assert host_of(key, value) == host
 
 
+@pytest.mark.parametrize(
+    ("address", "path"),
+    [
+        ("http://orders:8080/Orders-API/", "/orders-api"),
+        ("orders:8080", ""),
+        ('"http://orders:8080/orders-api"', "/orders-api"),
+        ("http://orders/x?y=1", None),
+        ("http://orders/x#f", None),
+        ("http://orders/x/../y", None),
+        ("http://orders/./y", None),
+        ("http://orders/v1:beta/x", None),
+        ("http://orders/orders%2dapi", None),
+        ("//orders/x", "/x"),
+    ],
+)
+def test_address_path(address: str, path: str | None) -> None:
+    assert address_path(address) == path
+
+
+def test_an_env_entry_keeps_the_path_its_value_carries(tmp_path: Path) -> None:
+    (tmp_path / "orders").mkdir()
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "docker-compose.yml").write_text(
+        "services:\n  orders: {build: ../orders}\n  web:\n    environment:\n"
+        "      A_URL: http://orders/a/\n      D_URL: http://orders/d\n"
+    )
+    (deploy / ".env").write_text("B_URL=http://orders\nD_URL=http://orders/other\n")
+    (deploy / "Dockerfile").write_text("ENV C_URL=http://orders/c\n")
+    (deploy / "main.tf").write_text(
+        'resource "aws_lambda_function" "w" {\n  environment {\n    variables = {\n'
+        '      E_URL = "http://orders/e"\n    }\n  }\n}\n'
+        'resource "google_cloud_run_service" "r" {\n'
+        '  env {\n    name = "F_URL"\n    value = "http://orders/f"\n  }\n}\n'
+    )
+    m = build_service_name_map(_repos(tmp_path, "deploy", "orders"))
+    assert {n: e.value_path for (k, n), e in m.entries.items() if k == ENV} == {
+        "a_url": "/a",
+        "b_url": "",
+        "c_url": "/c",
+        "e_url": "/e",
+        "f_url": "/f",
+        "d_url": None,  # two files, two paths
+    }
+
+
 # ---------------------------------------------------------------------------
 # Matching
 # ---------------------------------------------------------------------------
@@ -492,6 +540,8 @@ def test_the_stored_map_round_trips_and_its_fingerprint_tracks_its_inputs(tmp_pa
     m = build_service_name_map(repos, root)
     again = ServiceNameMap.from_dict(m.to_dict("fp"))
     assert again.entries == m.entries and again.repos == m.repos
+    stored = ServiceNameMap(ambiguous={(ENV, "cart_url"): ("cart", "web")})
+    assert ServiceNameMap.from_dict(stored.to_dict()).ambiguous == stored.ambiguous
 
     heads = {"a": "1", "b": "2"}
     (tmp_path / "README.md").write_text("x")
@@ -502,6 +552,14 @@ def test_the_stored_map_round_trips_and_its_fingerprint_tracks_its_inputs(tmp_pa
     assert service_names_fingerprint({**heads, "b": "3"}, tmp_path) != fp
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     assert service_names_fingerprint(heads, tmp_path) != fp
+
+
+def test_the_fingerprint_changes_with_the_fields_of_an_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fingerprint = service_names_fingerprint({"a": "1"}, None)
+    monkeypatch.setattr(service_names, "ServiceName", make_dataclass("Entry", ["name"]))
+    assert service_names_fingerprint({"a": "1"}, None) != fingerprint
 
 
 @pytest.mark.parametrize(

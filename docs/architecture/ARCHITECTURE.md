@@ -504,6 +504,8 @@ enclosing class's field, or a type a framework decorator imposed), then resolvin
 the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
+An entry there can also name an `engine`, which then answers every call of its
+language in place of the tiers. No language has one yet.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and
@@ -1122,7 +1124,7 @@ Workspace mode adds `list_repos`. Seven specialists are registered but opt-in:
 | `get_overview` | Architecture summary, module map, entry points. | First call when exploring an unfamiliar codebase. |
 | `get_answer` | One-call RAG: confidence-gated synthesis with cited answers. | First call on any code question. |
 | `get_context(targets, include?)` | Docs, ownership, history, decisions, freshness for files/modules/symbols. | Before reading or modifying specific code. |
-| `get_symbol` | Resolve a qualified symbol id to source body, signature, and docstring. | When the question names a specific class, function, or method. |
+| `get_symbol` | Resolve a qualified symbol id or omission ref to source body, signature, and docstring. | To restore an omission ref; a `path:start-end` a reply names is read directly. |
 | `search_codebase(query)` | Hybrid symbol / path / wiki search. | When you don't know where something lives. |
 | `get_risk(targets)` | Hotspot score, dependents, co-change partners, risk summary per target. | Before modifying indexed files. |
 | `get_change_risk(revspec?)` | What a commit, range or uncommitted change newly made worse, with attribution. | Before merging a commit or PR range. |

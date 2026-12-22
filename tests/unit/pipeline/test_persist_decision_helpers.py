@@ -104,6 +104,7 @@ async def test_lifecycle_passes_are_isolated(monkeypatch):
         "apply_revert_supersession",
         "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
     ]
     assert rec.args_of("apply_head_artifact_check")[0][0][2] == "/repo"
     assert rec.args_of("apply_adr_presence")[0][0][2] == "/repo"

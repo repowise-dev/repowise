@@ -476,7 +476,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -506,7 +507,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -536,7 +538,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -566,7 +569,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,

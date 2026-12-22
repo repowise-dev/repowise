@@ -118,8 +118,30 @@ _SERVER_ENGINE_TOKENS: tuple[str, ...] = (
 )
 
 
+class _CompactSql(str):
+    """DDL text with the original file's database-engine evidence."""
+
+    def __new__(cls, content: str, dialect: str | None) -> _CompactSql:
+        from .ddl import ddl_only
+
+        obj = super().__new__(cls, ddl_only(content, dialect=dialect))
+        lowered = content.lower()
+        obj.server = any(token in lowered for token in _SERVER_ENGINE_TOKENS)
+        obj.embedded = next(
+            (e for e, tokens in _EMBEDDED_ENGINES if any(t in content for t in tokens)), None
+        )
+        return obj
+
+
+def compact_sql_source(content: str, dialect: str | None) -> str:
+    """Keep SQL engine evidence while discarding data statements."""
+    return _CompactSql(content, dialect)
+
+
 def embedded_engine(ctx: ScanContext) -> str | None:
     """The embedded engine *ctx*'s file opens (``sqlite``), or ``None``."""
+    if isinstance(ctx.content, _CompactSql):
+        return ctx.content.embedded
     for engine, tokens in _EMBEDDED_ENGINES:
         if ctx.has_any(tokens):
             return engine
@@ -138,14 +160,19 @@ def repo_embedded_engine(contents: Iterable[str]) -> str | None:
     """
     found = None
     for content in contents:
-        lowered = content.lower()
-        if any(token in lowered for token in _SERVER_ENGINE_TOKENS):
-            return None
-        if found is None:
-            found = next(
-                (e for e, tokens in _EMBEDDED_ENGINES if any(t in content for t in tokens)),
-                None,
-            )
+        if isinstance(content, _CompactSql):
+            if content.server:
+                return None
+            found = found or content.embedded
+        else:
+            lowered = content.lower()
+            if any(token in lowered for token in _SERVER_ENGINE_TOKENS):
+                return None
+            if found is None:
+                found = next(
+                    (e for e, tokens in _EMBEDDED_ENGINES if any(t in content for t in tokens)),
+                    None,
+                )
     return found
 
 

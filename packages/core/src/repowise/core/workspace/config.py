@@ -37,6 +37,16 @@ CURRENT_VERSION = 1
 DEFAULT_CONTRACT_PROJECT_PATTERN = r"(?:.+\.)?contracts"
 
 
+def sql_dialects(repo_paths: dict[str, Path]) -> dict[str, str | None]:
+    """Current SQL dialect settings, including changes to local repo config."""
+    from repowise.core.ingestion.special_handlers import _read_sql_dialect
+
+    return {
+        alias: _read_sql_dialect.__wrapped__(str(path.resolve()))
+        for alias, path in repo_paths.items()
+    }
+
+
 # ---------------------------------------------------------------------------
 # Data models
 # ---------------------------------------------------------------------------
@@ -315,15 +325,20 @@ class WorkspaceConfig:
             conformance=conformance,
         )
 
-    def analysis_fingerprint(self) -> str:
+    def analysis_fingerprint(self, workspace_root: Path | None = None) -> str:
         """Hash of the settings the cross-repo analysis reads.
 
         Compared with the one the last analysis run stamped, so editing the
-        ``contracts:`` or ``conformance:`` block, or a repo's declared service
-        group (its ``group:<name>`` tag), re-runs it with no repo changed. Other
-        tags stay out, so editing a conformance tag never forces a re-analysis.
+        ``contracts:`` or ``conformance:`` block, a repo's declared service
+        group (its ``group:<name>`` tag) or a repo's ``sql_dialect`` (when
+        *workspace_root* is given) re-runs it with no repo changed. Other tags
+        stay out, so editing a conformance tag never forces a re-analysis.
         """
         payload: list[Any] = [self.contracts.to_dict(), self.conformance.to_dict()]
+        if workspace_root is not None:
+            dialects = sql_dialects({r.alias: workspace_root / r.path for r in self.repos})
+            if any(dialects.values()):  # only when set, so every other workspace keeps its stamp
+                payload.append(dialects)
         groups = {r.alias: name for r in self.repos if (name := declared_group(r.tags))}
         if groups:  # only when declared, so every other workspace keeps its stamp
             payload.append(groups)

@@ -53,3 +53,11 @@ def test_the_stage_row_names_every_timed_stage() -> None:
     assert stage_fields == {f"{stage}_ms" for stage in interaction.STAGES}
     unnamed = sorted(stage for stage in interaction.STAGES if f"`{stage}`" not in row)
     assert unnamed == [], f"the `{STAGE_ROW}` row does not name {unnamed}"
+
+
+def test_every_grade_reason_and_synthesis_failure_is_documented() -> None:
+    """The doc listed 5 of the ~30 grade_reason codes the server sends."""
+    text = _doc()
+    codes = interaction.GRADE_REASONS | interaction.SYNTHESIS_FAILURES
+    missing = sorted(code for code in codes if f"`{code}`" not in text)
+    assert missing == [], f"TELEMETRY.md does not name {missing}"

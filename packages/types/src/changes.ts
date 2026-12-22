@@ -15,9 +15,21 @@
  * `repowise.core.changes.evidence`): one `EvidenceItem` per kind in
  * `EVIDENCE_KINDS`, each with a `status` and the `basis` it rests on. The
  * risk score is one item, never the headline.
+ *
+ * `ChangeBriefingResponse` is what changed in a window (`7d`, `30d`, or
+ * `since` a reader's marker): the top-ranked components as themes, what might
+ * break, the measured shape, every touched component in `ranked`, and the
+ * repository model's prose once `prose_status` is `ready`.
  */
 export type {
+  BriefingChange,
+  BriefingCoverage,
+  BriefingRanked,
+  BriefingShape,
+  BriefingTheme,
+  BriefingWindow,
   ChangeAuthor,
+  ChangeBriefingResponse,
   ChangeEvidence,
   ChangeEvidenceSummary,
   ChangeFile,

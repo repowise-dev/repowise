@@ -28,7 +28,7 @@ export const SYSTEM_MAP_PREAMBLE: PreambleParts = {
   source: "The facts below come from repowise's system graph, which is built from code and git history.",
   open: "the files behind each relationship in each repository",
   mcpTail:
-    "Pull what repowise already computed before reading files by hand: `get_blast_radius` for cross-repo impact, `search_codebase` to find a route, table or symbol by name, `get_context([...])` for a file's skeleton, `get_symbol(\"file::Name\")` for one body, `get_risk([...])` before editing, and `get_why(...)` for the decision behind the current shape.",
+    "Pull what repowise already computed before reading files by hand: `get_blast_radius` for cross-repo impact, `search_codebase` to find a route, table or symbol by name, `get_context([...])` for a file's skeleton, a ranged read of the path:start-end it lists for one body, `get_risk([...])` before editing, and `get_why(...)` for the decision behind the current shape.",
 };
 
 function countsLine(counts: Record<string, number>): string {

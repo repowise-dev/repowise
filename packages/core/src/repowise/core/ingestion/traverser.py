@@ -506,6 +506,8 @@ class FileTraverser:
         keep_unparsed: Extensions yielded (as language ``unknown``) although no
             language parses them, for a caller reading their text itself: the
             contract walk reads ``schema.prisma``. The index never passes it.
+        unparsed_size_limits: Per-extension byte ceilings for caller-read formats.
+            Other files retain the usual limits.
     """
 
     def __init__(
@@ -518,9 +520,11 @@ class FileTraverser:
         include_submodules: bool = False,
         include_nested_repos: bool = False,
         keep_unparsed: frozenset[str] = frozenset(),
+        unparsed_size_limits: dict[str, int] | None = None,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self._keep_unparsed = keep_unparsed
+        self._unparsed_size_limits = unparsed_size_limits or {}
         self.max_file_size_bytes = max_file_size_kb * 1024
         self._extra_ignore_filename = extra_ignore_filename
         self._gitignore = load_gitignore_spec(self.repo_root)
@@ -678,7 +682,9 @@ class FileTraverser:
         entry_points: list[str] = []
         application_mains: list[str] = []
 
-        launchers = self._android_launchers(files) | self._shell_launched(files)
+        launchers = (
+            self._android_launchers(files) | self._plugin_mains(files) | self._shell_launched(files)
+        )
         for f in files:
             if f.path in launchers and not f.is_test:
                 # Stamped on the file too, so the graph and the curated list,
@@ -716,6 +722,15 @@ class FileTraverser:
         from .framework_edges.android_manifest import launcher_application_mains
 
         return launcher_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
+
+    def _plugin_mains(self, files: list[FileInfo]) -> set[str]:
+        """Plugin classes a server starts: a Bukkit, Spigot or Paper plugin has no
+        main function, its ``plugin.yml`` names the class the server constructs."""
+        if not any(f.language in ("java", "kotlin") for f in files):
+            return set()
+        from .framework_edges.bukkit_plugin import plugin_application_mains
+
+        return plugin_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
 
     def _shell_launched(self, files: list[FileInfo]) -> set[str]:
         """Scripts a shallow shell launcher runs (``./manager.py``, ``python3 x.py``).
@@ -956,9 +971,12 @@ class FileTraverser:
         self, abs_path: Path, size_bytes: int, source: bytes | None = None
     ) -> _OversizeSkip | None:
         """This traverser's size verdict for one file. See :func:`size_verdict`."""
-        return size_verdict(
-            abs_path, size_bytes, max_file_size_bytes=self.max_file_size_bytes, source=source
-        )
+        limit = self.max_file_size_bytes
+        if self._unparsed_size_limits:
+            language = _language_from_name_or_ext(abs_path)
+            if language is None or language in _SKIP_GENERATED_CHECK:
+                limit = self._unparsed_size_limits.get(abs_path.suffix.lower(), limit)
+        return size_verdict(abs_path, size_bytes, max_file_size_bytes=limit, source=source)
 
     def _record_skipped_source(
         self, records: list[SkippedSourceFile], cap: int, record: SkippedSourceFile
@@ -2409,6 +2427,7 @@ def is_candidate_source_path(
     cache: dict[Path, bool] | None = None,
     extra_exclude_patterns: Sequence[str] | None = None,
     extra_ignore_filename: str = REPOWISE_IGNORE_FILENAME,
+    source: bytes | None = None,
 ) -> bool:
     """Whether *rel_path* is shaped like a file this repo would index.
 
@@ -2418,13 +2437,19 @@ def is_candidate_source_path(
     "will be indexed"; :class:`FileTraverser` still applies the full test.
     The only disk access is the output-directory listing of
     :func:`in_blocked_dir`, given *repo_root* (and memoized in *cache* when
-    given).
+    given), plus one first-line read for an extensionless path (see below).
 
     It serves the change sources that only see a path: the working-tree diff
     and the file watcher.
 
-    Extensionless scripts are still rejected because deciding whether they
-    have a supported shebang would require reading them.
+    Extensionless paths are decided by their shebang, the same signal
+    :class:`FileTraverser` indexes them by (#5787): a supported shebang in
+    the first line counts, anything else stays out. The bytes come from
+    *source* when the caller already holds them — a deleted file's committed
+    blob — else the first line is read from disk under *repo_root*; with
+    neither, there is nothing to decide from and the answer is ``False``.
+    Extensioned paths are still decided from the path alone, with no read,
+    and blocked dirs and ignore rules are unchanged.
     """
     posix = rel_path.replace("\\", "/")
     name = _last_part(posix)
@@ -2451,7 +2476,20 @@ def is_candidate_source_path(
         return True
     from .document_extractors import document_extractor_claims
 
-    return suffix in document_extractor_claims()
+    if suffix in document_extractor_claims():
+        return True
+    if suffix:
+        return False
+    # Extensionless: the traverser indexes these from their shebang, so a
+    # path-only filter would drop every edit to an indexed script
+    # (``bin/tool``). Only the first line is read; the caller-supplied bytes
+    # win, so a file already deleted from disk still answers from what it
+    # was. Without bytes or a root to read from, the answer stays ``False``.
+    if source is not None:
+        return _detect_by_shebang(Path(posix), source) != "unknown"
+    if repo_root is None:
+        return False
+    return _detect_by_shebang(repo_root / posix) != "unknown"
 
 
 def _own_gitignore_verdict(spec: pathspec.PathSpec, path: str) -> bool | None:

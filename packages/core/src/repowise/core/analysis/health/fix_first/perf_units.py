@@ -46,6 +46,7 @@ def _perf_step_text(step: Mapping[str, Any], path: str) -> str:
     says the name is not followed by it again."""
     action = step.get("action") or ""
     name = text.scope_name(step.get("symbol"), path)
+    name = text.subject(name, path) if name else None
     # A whole word that is not an attribute: ``get`` is not named by a quoted
     # ``session.get`` call, nor by ``getattr``.
     short = name.rsplit(".", 1)[-1] if name else ""
@@ -384,13 +385,13 @@ def _perf_name(cause: _PerfCause) -> tuple[str, str | None]:
         return f"line {line} of {text.basename(cause.path)}", None  # a measured template line
     # A cause with no intervention symbol is named by the function its plan edits.
     first = cause.plan_steps[0] if cause.plan_steps else {}
-    name = (
-        text.scope_name(cause.symbol, cause.path)
-        or text.scope_name(first.get("symbol"), cause.path)
-        or text.basename(cause.path)
+    stored = text.scope_name(cause.symbol, cause.path) or text.scope_name(
+        first.get("symbol"), cause.path
     )
+    # The target keeps the stored name; the copy says an unnamed one by its place.
+    name = text.subject(stored, cause.path) if stored else text.basename(cause.path)
     module = name.startswith("module scope of ")
-    return name, name if (cause.symbol or first.get("symbol")) and not module else None
+    return name, stored if (cause.symbol or first.get("symbol")) and not module else None
 
 
 def _all_mechanical(plan_steps: list[Mapping[str, Any]]) -> bool:

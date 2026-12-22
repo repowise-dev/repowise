@@ -52,9 +52,9 @@ export const NEXT_STEP_COPY: NextStepCopy = {
     "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
   agentWaitingAction: "Agent setup",
   agentThen: "Then: turn on sync",
-  syncTitle: "Keep this index current",
+  syncTitle: "Turn on automatic sync",
   syncBody:
-    "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
+    "Automatic sync is off, so the index only moves when you sync by hand. The sync hook updates it, these figures and the last 7 days after every commit.",
   syncAction: "Turn on sync",
 };
 

@@ -258,6 +258,26 @@ async def test_a_version_outside_the_range_is_dropped(session, tmp_path):  # noq
     assert [(r.package, r.affected) for r in rows] == [("requests", None)]
 
 
+async def test_an_alias_is_not_tiered_under_its_manifest_key(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", ecosystem="npm",
+                       version="1.0.0", declared_in="tools/package.json"),
+    ])  # fmt: skip
+    new = {
+        "id": "DB-NEW",
+        "affected": [{"package": {"ecosystem": "npm", "name": "db"},
+                      "ranges": [{"type": "SEMVER", "events": [{"introduced": "2.0.0"}]}]}],
+    }  # fmt: skip
+    (tmp_path / "db.json").write_text(json.dumps([new]), encoding="utf-8")
+    await join_usage(session, REPO, tmp_path, str(tmp_path / "db.json"), store=True)
+    await session.commit()
+    assert await tier_advisories(session, REPO, tmp_path) == []
+
+
 async def test_called_in_files_only_names_files_whose_call_is_reached(session, tmp_path):  # noqa: F811
     await _seed_calls(session)
     await _import(session, tmp_path, "osv-scanner.json")

@@ -453,10 +453,10 @@ def _render(projected: dict) -> None:
                 f"  {governing.get('title', '')} [dim]({governing.get('status', '')})[/dim]"
             )
         for candidate in entry.get("candidate_decisions") or []:
-            # Labelled, never printed beside the rules unmarked. Nobody has
-            # accepted these, so they are a review request and not a rule.
+            # Labelled, never printed beside the rules unmarked: a candidate
+            # nobody accepted, or a ruling since withdrawn. Neither is a rule.
             console.print(
-                f"  [dim]candidate:[/dim] {candidate.get('title', '')} "
+                f"  [dim]{candidate.get('authority', 'candidate')}:[/dim] {candidate.get('title', '')} "
                 f"[dim]({candidate.get('status', '')})[/dim]"
             )
         omitted = entry.get("candidate_decisions_omitted") or {}

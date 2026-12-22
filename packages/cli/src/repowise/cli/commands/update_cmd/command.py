@@ -22,6 +22,7 @@ import structlog
 
 from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import (
     record_index_outcome,
     refresh_read_snapshots,
@@ -57,6 +58,11 @@ from repowise.cli.helpers import (
 from repowise.cli.ui.mode_names import scope_line
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
+from repowise.core.ingestion.extractor_claims import (
+    EXTRACTOR_CLAIMS_KEY,
+    ClaimChanges,
+    stamp_extractor_claims,
+)
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_BACKFILL_REWALK,
     GIT_HISTORY_ISSUE_LINKS_REWALK,
@@ -137,7 +143,11 @@ STALE_PAGES_PLANNED_KEY = "stale_pages_planned_commit"
 
 
 def _fail_on_embed_failure(
-    repo_path: Path, embedder: str | None, embed_failed_pages: int, emitter: Any
+    repo_path: Path,
+    embedder: str | None,
+    embed_failed_pages: int,
+    emitter: Any,
+    error_type: str | None = None,
 ) -> None:
     """Exit non-zero, and say semantic search is unavailable, after a failed embed.
 
@@ -164,6 +174,11 @@ def _fail_on_embed_failure(
     save_state(repo_path, state)
     if emitter is not None:
         emitter.error(message)
+    if error_type:
+        from repowise.cli.platform import telemetry
+
+        # The class of what failed it (a timeout, a refused key), never its text.
+        telemetry.add_command_outcome(embed_error_type=error_type)
     raise reasoned_error(message, reason="embed_failed")
 
 
@@ -176,7 +191,8 @@ def _docs_provider_prompt_allowed(emitter: Any) -> bool:
     even when it inherits a ``FORCE_COLOR`` that makes ``console.is_terminal``
     report True. ``--progress json`` (emitter set) is always non-interactive.
     """
-    return console.is_terminal and sys.stdin.isatty() and emitter is None
+    # Not ``isatty()``: Windows answers true for ``< NUL``, how agents start it.
+    return console.is_terminal and stdin_is_console() and emitter is None
 
 
 def _record_update_outcome(
@@ -1155,6 +1171,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     # Git rows written under older history rules force one full walk.
     run.history_stale = git_history_stale(state)
     run.refresh_git = opts.refresh_git
+    run.claim_changes = _extractor_claim_changes(run)
     # Current but for a config edit: the run that would otherwise take the
     # config-only path, which a parser change must also keep off.
     current_but_config = bool(
@@ -1166,6 +1183,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
         and not run.analyzer_changed
         and not run.history_stale
         and not run.refresh_git
+        and not run.claim_changes
     )
     run.git_is_current = current_but_config and not run.config.changed
     # A store read, so only asked when the run would otherwise exit or take the
@@ -1186,6 +1204,24 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
         run.stale_pages_deferred = load_actionable_stale_targets(run, opts)
         _keep_planned_pages_stale(opts, run)
         run.fill_file_pages = _file_pages_to_fill(run, opts)
+
+
+def _extractor_claim_changes(run: UpdateRun) -> ClaimChanges:
+    """Extensions whose document extractor moved since the last index.
+
+    A plugin installed, removed or upgraded leaves its files unchanged in git,
+    so no commit range ever names them. The stamp compare is offline; only an
+    index written before the stamp, with an extractor installed now, reads the
+    store once to settle what it already holds.
+    """
+    from repowise.core.ingestion.extractor_claims import (
+        extractor_claims_moved,
+        resolve_claim_changes,
+    )
+
+    if not extractor_claims_moved(run.state):
+        return ClaimChanges()
+    return run_async(resolve_claim_changes(run.repo_path, run.state))
 
 
 def _at_sync_base(run: UpdateRun) -> bool:
@@ -1350,6 +1386,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         run.config.prev_fingerprint is None
         or run.prev_renderer_fp is None
         or not isinstance(state.get("config_dependency_fingerprints"), dict)
+        or EXTRACTOR_CLAIMS_KEY not in state
     )
     # Writes only under the single-flight lock; if another update holds it, that
     # run heals instead.
@@ -1368,20 +1405,18 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         )
         if needs_backfill or rescanned:
             run.timings.stop("run")
-            save_state(
-                repo_path,
-                {
-                    **state,
-                    "config_fingerprint": run.config.curr_fingerprint,
-                    "config_dependency_fingerprints": run.config.curr_dependency_fps,
-                    "renderer_fingerprint": (
-                        state.get("renderer_fingerprint")
-                        if opts.defer_docs
-                        else run.curr_renderer_fp
-                    ),
-                    "phase_timings": run.timings.totals,
-                },
-            )
+            healed = {
+                **state,
+                "config_fingerprint": run.config.curr_fingerprint,
+                "config_dependency_fingerprints": run.config.curr_dependency_fps,
+                "renderer_fingerprint": (
+                    state.get("renderer_fingerprint") if opts.defer_docs else run.curr_renderer_fp
+                ),
+                "phase_timings": run.timings.totals,
+            }
+            # Up to date means no extractor change was owed: the set is current.
+            stamp_extractor_claims(healed)
+            save_state(repo_path, healed)
         stamp_head_commit(repo_path, head)
         heal_commit_offsets(repo_path)
         run_async(_reread_versioned_tables(repo_path))
@@ -1436,7 +1471,14 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         except Exception as exc:
             release_update_lock(run.repo_path)
             _raise_git_diff_failed(run, exc)
-    run.file_diffs = merge_file_diffs(changed, run.working_tree_diffs)
+    run.file_diffs = run.detector.with_claim_changes(
+        merge_file_diffs(changed, run.working_tree_diffs), run.claim_changes
+    )
+    if run.claim_changes:
+        console.print(
+            "[yellow]Document extractors changed since this index was built; "
+            "re-reading the files they claim.[/yellow]"
+        )
 
     # Loaded already when git is current; otherwise load now so old structural
     # debt is carried forward.
@@ -1707,6 +1749,8 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         persisted.pop("pending_repair", None)
     if not run.index_only and head:
         persisted["last_docs_commit"] = head
+    # No file to re-read for an extractor change either: record the set.
+    stamp_extractor_claims(persisted)
     run.timings.stop("run")
     persisted["phase_timings"] = run.timings.totals
     save_state(repo_path, persisted)
@@ -1746,7 +1790,9 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         action = "health would be re-scored" if config.health_changed else "state would be updated"
         console.print(f"[yellow]Dry run: {action}. No changes made.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
-    # Stamps ``run.state``, which both branches below save.
+    # Stamps ``run.state``, which both branches below save. This path has no
+    # file diffs, so an extractor change it sees left no file to re-read.
+    stamp_extractor_claims(run.state)
     if run.scanner_changed:
         rescan_security_if_changed(
             repo_path, run.state, list(run.cfg.get("exclude_patterns") or [])
@@ -2230,6 +2276,7 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             deterministic_embedder_name(run.cfg, repo_path=repo_path),
             pages.render_stats["embed_failed_pages"],
             run.emitter,
+            pages.render_stats.get("embed_error_type"),
         )
     return _emit_done(
         run,
@@ -2423,13 +2470,14 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         required=_vector_refresh_required(run),
     )
     if config.generation_changed and pages.pages and vector_store is not None:
-        failed = _embed_config_pages(vector_store, pages.pages)
+        failed, error_type = _embed_config_pages(vector_store, pages.pages)
         if failed:
             # The render step embeds a subset of these pages (structure pages),
             # so take the larger count rather than the sum. The run then exits through
             # _fail_on_embed_failure once the index and state are saved.
             stats = pages.render_stats
             stats["embed_failed_pages"] = max(stats.get("embed_failed_pages", 0), failed)
+            stats["embed_error_type"] = stats.get("embed_error_type") or error_type
     return vector_store
 
 
@@ -2445,8 +2493,8 @@ def _full_generation_page_ids(
     return None
 
 
-def _embed_config_pages(vector_store, pages: list) -> int:
-    """Re-embed every page a config change re-rendered; return how many failed.
+def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
+    """Re-embed every page a config change re-rendered: how many failed, and the error's class.
 
     A failure here is reported like any other failed embed rather than
     aborting the run: the graph, pages and sync pointer still land, and
@@ -2483,8 +2531,8 @@ def _embed_config_pages(vector_store, pages: list) -> int:
             f"({escape(f'{type(exc).__name__}: {exc}')}). "
             "Semantic search will miss them; run `repowise reindex` to repair."
         )
-        return failed
-    return 0
+        return failed, type(exc).__name__
+    return 0, None
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -2750,6 +2798,10 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         ("generation",) if config_embed_failed else (),
     )
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
+    if not docs.failed_steps:
+        # A run that left work behind keeps the old extractor stamp, so the
+        # next update re-reads the files an extractor change moved.
+        stamp_extractor_claims(state)
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
     state["phase_timings"] = run.timings.totals
@@ -2877,6 +2929,7 @@ def _fail_if_embed_failed(run: UpdateRun, docs: DocsPass) -> None:
             resolve_embedder(run.cfg.get("embedder"), repo_path=run.repo_path),
             docs.full_stats["embed_failed_pages"],
             run.emitter,
+            docs.full_stats.get("embed_error_type"),
         )
 
 

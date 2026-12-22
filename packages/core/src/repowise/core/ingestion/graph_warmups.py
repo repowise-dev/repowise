@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..entry_candidacy import is_header
+from .extractors.synthetic_symbols.cpp_macros import _code_only
 from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -330,7 +332,15 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::retain]]",
     "[[gnu::used]]",
     "JNI_OnLoad",
+    # Unreal Engine modules register themselves via static init; the primary
+    # game module macro marks where the game itself starts.
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+
+_CPP_ENTRY_MARKER_RE = re.compile("|".join(map(re.escape, _CPP_ENTRY_MARKERS)))
+_UE_PRIMARY_MODULE_RE = re.compile(r"\bIMPLEMENT_PRIMARY_GAME_MODULE\s*\(")
 
 
 def _mark_cpp_exported_symbols(
@@ -399,6 +409,13 @@ def _read_warmup_source(
     return source_text(path, abs_path, source_map, errors="replace")
 
 
+def _is_unreal_primary_game_module(path: str, src: str) -> bool:
+    """True when non-header *path* contains an active IMPLEMENT_PRIMARY_GAME_MODULE call."""
+    if "IMPLEMENT_PRIMARY_GAME_MODULE" not in src or is_header(path):
+        return False
+    return _UE_PRIMARY_MODULE_RE.search(_code_only(src)) is not None
+
+
 def _mark_cpp_entry_point_files(
     parsed_files: dict,
     graph: Any,
@@ -406,17 +423,16 @@ def _mark_cpp_entry_point_files(
 ) -> None:
     """Stamp TU file nodes carrying a registration marker as reachability roots."""
     for path, parsed in parsed_files.items():
-        lang = parsed.file_info.language
-        if lang not in ("cpp", "c"):
+        if parsed.file_info.language not in ("cpp", "c"):
             continue
         src = _read_warmup_source(path, parsed, source_map)
-        if src is None:
-            continue
-        if not any(tok in src for tok in _CPP_ENTRY_MARKERS):
+        if src is None or _CPP_ENTRY_MARKER_RE.search(src) is None:
             continue
         node = graph.nodes.get(path)
         if node is not None:
             node["is_reachability_root"] = True
+        if _is_unreal_primary_game_module(path, src):
+            _stamp_entry(graph, parsed_files, path)
 
 
 _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift

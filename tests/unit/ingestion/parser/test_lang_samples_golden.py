@@ -55,6 +55,10 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
             for key in ("calls", "references"):
                 for site in row[key]:
                     assert site.pop("namespace") is None
+        if info.language != "java":
+            # Keep Java-only mention metadata out of other languages' snapshots.
+            for mention in row["type_mentions"]:
+                assert mention.pop("header_of") is None
         out[rel] = _plain(row)
     return out
 

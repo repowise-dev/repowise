@@ -74,6 +74,7 @@ LanguageTag = Literal[
     "json",
     "toml",
     "proto",
+    "capnp",
     "graphql",
     "terraform",
     "dockerfile",
@@ -255,7 +256,7 @@ class Symbol:
     is_async: bool = False
     complexity_estimate: int = 1  # cyclomatic complexity
     language: str = ""
-    parent_name: str | None = None  # for methods: the containing class name
+    parent_name: str | None = None  # containing class, or a Python function's lexical owner
     # True when a language-level export marker is present (e.g. C/C++
     # ``__declspec(dllexport)`` / ``__attribute__((visibility("default")))``).
     # Used by dead-code analysis to whitelist exported entry points.
@@ -328,6 +329,9 @@ class NamedBinding:
     # it is not read as a shadowing local.
     line: int | None = None
     column: int | None = None
+    # Every file the import resolved to, in rank order, when there is more than
+    # one (a Go package, a Kotlin name declared in several files of its package).
+    candidate_files: tuple[str, ...] = ()
 
 
 @dataclass
@@ -505,6 +509,7 @@ class HeritageRelation:
     parent_name: str  # superclass, interface, or trait name
     kind: HeritageKind  # relationship type
     line: int  # 1-indexed line of the class definition
+    written: str = ""  # the parent as a Java heading writes it
 
 
 # ---------------------------------------------------------------------------
@@ -892,6 +897,8 @@ class TypeMention:
     name: str
     line: int
     kind: TypeMentionKind = "type"
+    #: The name of the type whose header holds the mention. Java only.
+    header_of: str | None = None
 
 
 @dataclass(frozen=True)

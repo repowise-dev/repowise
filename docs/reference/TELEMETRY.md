@@ -60,7 +60,7 @@ connects.
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message. The codes are listed below |
-| `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
+| `properties.update_notice_shown` | `true` | The run showed the "newer release available" line (`serve`, `update`, `doctor`, `next`) |
 
 `failure_reason` is set only when a failure ends the run, and only to a code
 from the table below. A code means the same condition in every command and in
@@ -126,6 +126,11 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
+| `source_not_configured` | The source named by --source lacks a setting it needs. |
+| `source_refused` | The source's far side refused a value its settings hold. |
+| `source_unavailable` | The source's far side could not be reached. |
+| `source_failed` | The source's sync raised an error. |
+| `source_not_stored` | The source named by --source ended without storing. |
 | `bad_host` | --host names an address this machine cannot bind. |
 | `bind_failed` | The API server could not bind its host and port. |
 | `port_in_use` | The port was taken before the API server could bind it. |
@@ -285,12 +290,15 @@ A few other commands add fixed labels, booleans or ranges of their own:
 |---|---|---|
 | `properties.outcome`, `properties.refusal_reason`, `properties.pages_written_bucket`, `properties.provider`, `properties.provider_kind` | `generate` | How the run ended (`generated`, `partial`, `failed`, `dry_run`, `refused`), why it refused (`declined`, `no_documentation`, `nothing_selected`), a range of pages written, the provider name and how it runs |
 | `properties.outcome` | `publish` | How the publish ended, a fixed label |
+| `properties.page_failure_kind` | `generate` ending `all_pages_failed` | The most common provider failure among the failed pages: `auth`, `rate_limit`, `unreachable`, `model_not_found`, `not_found`, else `other` |
+| `properties.embed_error_type` | `update` ending `embed_failed` | The class name of the exception that failed the embed |
 | `properties.transport`, `properties.transport_outcome` | `mcp` | The MCP transport (`stdio`, `streamable-http`, `sse`) and how the session ended |
 | `properties.link_anon_status`, `properties.already_signed_in` | `login` | The HTTP status of the install-id link (see below) and whether a session already existed |
 | `properties.client` | Codex and Cursor hooks (`augment`) | The same `client` field as above, set to `codex` or `cursor` from the hook's `--client` flag instead of the environment |
 | `properties.subscription_cli_detected` | commands that check for signed-in agent CLIs, such as `init` | Whether a signed-in agent CLI was found, a boolean |
 | `properties.hint_shown` | any command | The fixed id of a one-line hint the command printed |
 | `properties.error_leaves`, `properties.error_leaf_count` | any command that crashes | Exception class names when several failures ended the run together, and how many |
+| `properties.missing_module` | any command a failed import ends | The top-level module the import named, from a fixed list: Repowise's own dependencies (`mcp`, `numpy`) and the standard-library modules a broken Python can lack (`_sqlite3`). A grammar package reads as `tree_sitter_grammar`, anything else as `other` |
 
 ### `mcp_tool_call` - once per MCP tool call
 
@@ -312,7 +320,8 @@ query, results, paths, or repo/symbol names**:
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |
-| `properties.grade_reason` | `dominant` / `not_dominant` / `admitted_gap` / `hedge_unserved` / `weak_retrieval` | What set a `get_answer` confidence. Not sent on a cached reply |
+| `properties.grade_reason` | `not_dominant` | What set a `get_answer` confidence, one of the codes in the table below. Not sent on a cached reply |
+| `properties.synthesis_failure` | `timeout` / `key_rejected` / `rate_limited` / `error` / `empty` | Why `get_answer`'s model call gave no answer: the time budget ran out, the provider refused the key, it was rate limited, it failed in another way, or it returned no text. Sent only with `grade_reason` `synthesis_failed` |
 | `properties.semantic_search` | `true` / `false` | Whether retrieval had a vector leg |
 | `properties.response_chars` | `10979` | Serialised size of the response, a count only |
 | `properties.response_tokens` | `2744` | The same size as the budget's token estimate |
@@ -321,8 +330,48 @@ query, results, paths, or repo/symbol names**:
 | `properties.cold_start` | `true` / `false` | Whether this was the first tool call since the MCP server started, so start-up cost can be told apart |
 | `properties.index_mode` | `none` / `template` / `model` / `mixed` | Who wrote the served index's pages; absent when the server has no index to read |
 | `properties.provider_kind` | `none` / `subscription_cli` / `local` / `api_key` / `mock` / `other` | How the model that synthesised the answer runs (an agent CLI login, a local model, a hosted API key); never the provider or model name |
+| `properties.why_mode` | `health` / `path` / `query` / `workspace` | Which kind of `get_why` call it was: the dashboard, a path, a question, or every repository. Sent only by `get_why`, not for an `id` lookup |
+| `properties.why_results_bucket` | `0` / `1-2` / `3+` | How many decision rows a `get_why` answer served (in force, background and withdrawn), as a range. Not sent for the dashboard |
+| `properties.why_in_force_bucket` | `0` / `1-9` / `10+` | How many decisions are in force in the repository, as a range. Never which ones. Not sent with `repo="all"` |
 | `properties.empty_result` | `true` / `false` | Whether the call found nothing; sent only by `search_codebase`, `get_context`, `get_answer` and `get_why`, and not on an `error` call |
 | `properties.<stage>_ms` | `retrieve_ms`: `310` | Time spent in one stage of the call. The stages are `retrieve` and `synthesize` (`get_answer`), and `score`, `health_delta`, `impacted_tests`, `patch_coverage`, `prior_fixes`, `measured`, `cross_repo`, `in_repo_contracts` and `branch_overlap` (`get_change_risk`) |
+
+`grade_reason` codes. A synthesised answer starts at `dominant`, `earned`,
+`under_floor` or `not_dominant`. When a later check lowers the grade, that
+check names the reason. A reply written without a model names why it graded as
+it did.
+
+| Code | Meaning |
+|---|---|
+| `dominant` | One retrieved page clearly led, so the answer graded high. |
+| `earned` | The answer graded high by another route, such as the served body of the code the question names. |
+| `under_floor` | One page led, but under the score high needs, so the answer graded medium. |
+| `not_dominant` | No page led, so the answer graded medium. |
+| `off_topic` | The question asks about something the repository does not hold. |
+| `hedge` | The answer hedged. |
+| `hedge_unserved` | The answer admitted a gap that is the question itself. |
+| `absent_name` | The question names code that does not exist here. |
+| `cut_off` | The answer was cut off before it finished. |
+| `admitted_gap` | The answer says part of what was asked is not in its evidence. |
+| `identifier` | The question names symbols that no top hit holds. |
+| `split_name` | A name the question uses is defined in several files and was answered as one. |
+| `clause` | The answer leaves out a later clause of a compound question. |
+| `value` | A number the answer gives is not in the retrieved material. |
+| `citation` | The answer cites no page that served a symbol. |
+| `named_file` | The answer cites files but not the top hit. |
+| `claim` | The answer names a mechanism that retrieval never showed. |
+| `exclusivity` | The answer says "the only" or "entirely" about a body that was cut. |
+| `withheld` | The answer relies on a symbol whose body was withheld. |
+| `lookup` | A lookup of one name whose own body was cut. |
+| `coverage` | The top hit leaves out more of the question than it covers. |
+| `agreement_floor` | Only the retrievers agreeing vouched for the answer, on a modest top score. |
+| `non_dominant_ceiling` | No page led and nothing else earned high. |
+| `synthesis_failed` | The model call gave no answer (see `synthesis_failure`). |
+| `graph_answered` | With no model, the answer leads with graph edges. |
+| `lead_off_top` | With no model, the answer leads with a file outside the top hits. |
+| `retrieval` | With no model, the grade follows retrieval quality. |
+| `named_body` | With no model, the answer leads with the served body of the code the question names. |
+| `weak_retrieval` | With no model, retrieval was weak. |
 
 Example `command_run` payload:
 
@@ -361,15 +410,17 @@ or anything shown on the page**:
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
 
-### `update_notice_shown` - once per newer release shown
+### `update_notice_shown` - each time a newer release is named
 
-Sent when the MCP server names a newer release to the agent, or the web UI
-shows its upgrade banner. The CLI reports the same thing as
+Sent when the MCP server names a newer release to the agent (once per server
+process for each newer release, so a client that restarts its server sends it
+again), the Claude Code SessionStart hook shows it to you, or the web UI shows
+its upgrade banner. The CLI reports the same thing as
 `update_notice_shown` on `command_run`.
 
 | Field | Example | Purpose |
 |---|---|---|
-| `properties.surface` | `mcp` / `web` | Where the notice was shown |
+| `properties.surface` | `mcp` / `session_start` / `web` | Where the notice was shown |
 
 ### `plugin_added`, `source_synced`, `provider_configured` - setup steps
 

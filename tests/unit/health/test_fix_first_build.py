@@ -476,6 +476,48 @@ def test_an_unstaged_plan_reads_as_before() -> None:
     assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
 
 
+def _second_run() -> tuple[list, list]:
+    """``src/core.py`` with a second ``run`` at lines 70-95: the item's second
+    step lifts lines 75-80 out of that one, not the ``run`` at line 10."""
+    row = copy.deepcopy(REFACTORING[0])
+    row["details"]["steps"][1].update(line_start=70, line_end=95)
+    plans = copy.deepcopy(PLANS)
+    plans[1]["plan"]["span"] = {"start": 75, "end": 80}
+    return [row], plans
+
+
+def _refactor_item(refactoring: list, plans: list):
+    return next(i for i in _build(refactoring=refactoring, plans=plans).items
+                if i.kind == "refactor")
+
+
+def test_steps_on_same_named_methods_name_each_by_its_line() -> None:
+    # A file may hold several methods of one name (``apply`` in seven classes);
+    # the bare name made lines 75-80 read as part of the run at line 10.
+    core = _refactor_item(*_second_run())
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run (line 10) into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of run (line 70) into <name>(); name it for what the lines do",
+    ]
+
+
+def test_steps_whose_name_is_unique_read_as_before() -> None:
+    # Two lifts from the one run at line 10 share its name and its line.
+    core = next(i for i in _build().items if i.kind == "refactor")
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 40-41 of run into <name>(); name it for what the lines do",
+    ]
+    # Methods of different names need no line to tell them apart.
+    refactoring, plans = _second_run()
+    refactoring[0]["details"]["steps"][1]["target_symbol"] = "walk"
+    core = _refactor_item(refactoring, plans)
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of walk into <name>(); name it for what the lines do",
+    ]
+
+
 def _anchored_plans(anchors: dict, staged: bool = False) -> list:
     plans = _staged_plans() if staged else copy.deepcopy(PLANS)
     plans[0]["plan"]["anchors"] = anchors
@@ -792,3 +834,54 @@ def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
         unsized = _finding_effort(lead(marker), shape, "f", None)
         assert (unsized.bucket, unsized.lines) == ("M", None)
         assert unsized.basis.startswith("not sized")
+
+
+@pytest.mark.parametrize(("name", "where"), [("<anonymous@5>", "at"), ("<anonymous>", "near")])
+def test_an_unnamed_function_is_named_by_where_it_starts(name, where) -> None:
+    """The walk names an unnamed callback ``<anonymous>`` or ``<anonymous@5>``;
+    a title and a why point the reader at its file and line instead."""
+    findings = copy.deepcopy(FINDINGS)
+    walk = next(f for f in findings if f.get("function_name") == "walk")
+    walk.update(function_name=name)
+    item = next(i for i in _build(findings=findings).items if i.target.file_path == "src/plain.py")
+    assert "anonymous" not in item.title and "anonymous" not in item.why
+    assert f"the function {where} plain.py:5" in item.title
+    assert item.why.startswith(f"The function {where} plain.py:5 ")
+    # The target still carries the stored name, so lookups by it keep working.
+    assert item.target.symbol == name
+
+
+def test_an_unnamed_refactor_lead_keeps_its_stored_name_on_the_target() -> None:
+    """A plan on an unnamed function reads by its place and still targets the
+    stored name, so its history rows and any lookup by symbol keep matching."""
+    name = "<anonymous@10>"
+    findings = copy.deepcopy(FINDINGS)
+    for f in findings:
+        if f.get("function_name") == "run":
+            f["function_name"] = name
+    refactoring = copy.deepcopy(REFACTORING)
+    for row in refactoring:
+        for step in row["details"]["steps"]:
+            if step["target_symbol"] == "run":
+                step["target_symbol"] = name
+    item = next(
+        i
+        for i in _build(findings=findings, refactoring=refactoring).items
+        if i.target.file_path == "src/core.py"
+    )
+    assert item.target.symbol == name
+    assert "anonymous" not in item.title and "the function at core.py:10" in item.title
+    assert all("anonymous" not in s.text for s in item.action.steps)
+
+
+def test_subject_reads_an_unnamed_function_by_its_place() -> None:
+    from repowise.core.analysis.health.fix_first import text
+
+    assert text.subject("a/b.ts::Cls.<anonymous@5>", "a/b.ts") == "the function at b.ts:5"
+    # A bare name has no start line of its own: the finding's line is only near.
+    assert text.subject("<anonymous>", "a/b.ts", 56) == "the function near b.ts:56"
+    assert text.subject("<anonymous>", "a/b.ts") == "a function in b.ts"
+    assert text.subject("Cls.run", "a/b.ts", 5) == "Cls.run"
+    assert text.subject(None, "a/b.ts") == "b.ts"
+    assert text.sentence("the function at b.ts:5 nests") == "The function at b.ts:5 nests"
+    assert text.sentence("run nests") == "run nests"

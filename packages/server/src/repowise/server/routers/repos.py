@@ -6,12 +6,14 @@ import asyncio
 import io
 import logging
 import zipfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
@@ -111,6 +113,20 @@ async def _new_row_metadata(
     )
 
 
+async def _primary_settings_json(session: AsyncSession, local_path: str) -> str | None:
+    repo = await crud.get_repository_by_path(session, local_path)
+    return repo.settings_json if repo is not None else None
+
+
+async def _settings_to_store(
+    body: RepoCreate, load_stored: Callable[[], Awaitable[str | None]]
+) -> dict[str, Any] | None:
+    if body.settings is None:
+        return None
+    sent = body.settings.model_dump(exclude_unset=True)
+    return save_settings(body.local_path, sent, stored_settings(await load_stored()))
+
+
 @router.post("", response_model=RepoResponse, status_code=201)
 async def create_repo(
     body: RepoCreate,
@@ -126,11 +142,11 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
-    if body.settings is not None:
-        # A style picked at registration lands in config.yaml like a PATCH.
-        body.settings = save_settings(body.local_path, body.settings, {})
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
+        settings = await _settings_to_store(
+            body, lambda: _primary_settings_json(session, body.local_path)
+        )
         url, branch = _sent_metadata(body)
         repo = await crud.upsert_repository(
             session,
@@ -138,13 +154,20 @@ async def create_repo(
             local_path=body.local_path,
             url=url,
             default_branch=branch,
-            settings=body.settings,
+            settings=settings,
         )
         return repo_response(repo)
 
-    from repowise.server.repo_db import ensure_repo_registration, upsert_registry_row
+    from repowise.server.repo_db import (
+        canonical_settings_json,
+        ensure_repo_registration,
+        upsert_registry_row,
+    )
 
     app_state = request.app.state
+    settings = await _settings_to_store(
+        body, lambda: canonical_settings_json(app_state, body.local_path)
+    )
 
     sent_url, sent_branch = _sent_metadata(body)
     url, branch = await _new_row_metadata(session, body)
@@ -156,7 +179,7 @@ async def create_repo(
         name=body.name,
         url=url,
         default_branch=branch,
-        settings=body.settings,
+        settings=settings,
     )
 
     # Apply any metadata updates to the canonical row (registration itself
@@ -169,11 +192,11 @@ async def create_repo(
                 repo.url = sent_url
             if sent_branch is not None:
                 repo.default_branch = sent_branch
-            if body.settings is not None:
+            if settings is not None:
                 import json as _json
 
                 repo.settings_json = _json.dumps(
-                    crud.keep_analysis_ran(repo.settings_json, body.settings)
+                    crud.keep_analysis_ran(repo.settings_json, settings)
                 )
             await repo_session.flush()
             response = repo_response(repo)
@@ -190,7 +213,7 @@ async def create_repo(
             local_path=body.local_path,
             url=stored_url,
             default_branch=stored_branch,
-            settings=body.settings,
+            settings=settings,
         )
         await session.commit()
 
@@ -342,7 +365,9 @@ async def update_repo(
     row_settings = None
     if body.settings is not None:
         row_settings = save_settings(
-            repo.local_path, body.settings, stored_settings(repo.settings_json)
+            repo.local_path,
+            body.settings.model_dump(exclude_unset=True),
+            stored_settings(repo.settings_json),
         )
     if body.name is not None:
         repo.name = body.name
@@ -397,14 +422,16 @@ async def _drop_repo_routing(app_state: Any, repo_id: str) -> None:
         logger.debug("registry_row_delete_failed", extra={"repo_id": repo_id})
 
 
-async def _clear_repo_vectors(app_state: Any, repo_id: str) -> None:
+async def _clear_repo_vectors(app_state: Any, repo_id: str, repo_path: str | Path) -> None:
     from repowise.server.search_helpers import resolve_repo_vector_store
 
     try:
         # create=True: a keyless server opens the store too. Its search
         # resolver skips keyless stores, and a later keyed open would serve
         # the deleted rows.
-        store = await resolve_repo_vector_store(app_state, repo_id, create=True)
+        store = await resolve_repo_vector_store(
+            app_state, repo_id, repo_path=repo_path, create=True
+        )
         if store is None:
             return
         stored = await store.list_page_ids()
@@ -426,25 +453,23 @@ async def delete_repo(
     if repo_id.startswith("ws:") and _forget_workspace_member(app_state, repo_id[3:]):
         return {"ok": True, "deleted_pages": 0}
 
-    await _get_repo_or_404(session, repo_id)
-
-    # Collect page IDs before CASCADE deletes the Page rows
+    repo = await _get_repo_or_404(session, repo_id)
+    repo_path = repo.local_path
     page_ids = await crud.list_page_ids(session, repo_id)
 
-    # Clean up FTS index (FTS5 virtual table has no FK cascade). Use the
-    # repo's own FTS instance when it lives in a per-repo database.
+    # Search stores have their own transactions. Commit first so a failed SQL
+    # delete can't leave a live repository without its search entries.
+    await crud.delete_repository(session, repo_id)
+    await session.commit()
+
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
-        await repo_fts.delete_many(page_ids)
+        try:
+            await repo_fts.delete_many(page_ids)
+        except SQLAlchemyError:
+            logger.warning("repo_fts_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
 
-    # Clear the repo's vector rows too (pages and decisions alike: the store
-    # belongs to this repository). Left in place, semantic search kept
-    # returning pages the database no longer has.
-    await _clear_repo_vectors(app_state, repo_id)
-
-    # Delete repository — CASCADE handles all child ORM tables
-    await crud.delete_repository(session, repo_id)
-
+    await _clear_repo_vectors(app_state, repo_id, repo_path)
     await _drop_repo_routing(app_state, repo_id)
     return {"ok": True, "deleted_pages": len(page_ids)}
 
@@ -780,7 +805,11 @@ async def preflight_index(
 
         plans = approximate_generation_plan(file_count, coverage_pct=coverage_pct)
         est = estimate_cost(plans, provider["name"], provider["model"], repo_path=repo_path)
-        estimate = {"total_pages": est.total_pages, **cost_fields(est), "coverage_pct": coverage_pct}
+        estimate = {
+            "total_pages": est.total_pages,
+            **cost_fields(est),
+            "coverage_pct": coverage_pct,
+        }
 
     return {"provider": provider, "file_count": file_count, "estimate": estimate}
 
@@ -816,15 +845,11 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
     session_factory = _resolve_repo_session_factory(app_state, repo_id)
 
     async def _mark_terminal(status: str, reason: str) -> None:
+        expected = ("pending",) if status == "cancelled" else ("pending", "running")
         try:
-            from repowise.core.persistence.crud import update_job_status
-
             async with get_session(session_factory) as session:
-                await update_job_status(
-                    session,
-                    job_id,
-                    status,
-                    error_message=reason[:500],
+                await crud.finish_job_if_status(
+                    session, job_id, expected_statuses=expected, status=status, reason=reason[:500]
                 )
         except Exception:
             logger.exception("fallback_job_failure_record_failed", extra={"job_id": job_id})
@@ -866,9 +891,9 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
         bg_tasks.discard(t)
         job_tasks.pop(job_id, None)
         if t.cancelled():
-            # execute_job normally records "cancelled" itself; this covers a
-            # cancel that landed before its try block was entered.
-            _fire_and_track(_mark_terminal("cancelled", "Cancelled by user"))
+            # A worker that reached the claim handles its own row. The
+            # fallback only covers a task cancelled before it could start.
+            _fire_and_track(_mark_terminal("cancelled", "Worker cancelled"))
             return
         exc = t.exception()
         if exc is not None:

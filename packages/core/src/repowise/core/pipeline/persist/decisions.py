@@ -212,6 +212,8 @@ async def apply_decision_lifecycle(
 ) -> None:
     """Retire decisions whose commits were reverted, whose ADR file was deleted, or whose
     HEAD artifacts are gone, follow renamed ADR files, and put in force an agent's decisions whose commits landed on the default branch.
+    Last, retire mined background records that say nothing past their title
+    (:mod:`repowise.core.persistence.decision_retention`).
 
     Every run, whether or not it stored decisions. Each pass is best-effort: a
     failure goes to ``skip(step, exc)`` when given, else to the debug log.
@@ -255,3 +257,14 @@ async def apply_decision_lifecycle(
             skip("Decision landing check", _landing_err)
         else:
             logger.debug("decision_landing_check_skipped", error=str(_landing_err))
+    # Last, so a record the landing check just put in force is out of reach and
+    # this run's mined records are judged with the rest. No model call.
+    try:
+        from repowise.core.persistence.decision_retention import apply_retention
+
+        await apply_retention(session, repo_id)
+    except Exception as _retention_err:
+        if skip is not None:
+            skip("Decision background retention", _retention_err)
+        else:
+            logger.debug("decision_retention_skipped", error=str(_retention_err))

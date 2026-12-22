@@ -103,6 +103,12 @@ FAILURE_REASONS: dict[str, str] = {
     "prompt_no_tty": "A question needs an answer and there is no terminal to give it.",
     "structural_page": "--page names a page built from code, which generate does not write.",
     "all_pages_failed": "Every page generate planned failed, so none was written.",
+    # sources sync --source.
+    "source_not_configured": "The source named by --source lacks a setting it needs.",
+    "source_refused": "The source's far side refused a value its settings hold.",
+    "source_unavailable": "The source's far side could not be reached.",
+    "source_failed": "The source's sync raised an error.",
+    "source_not_stored": "The source named by --source ended without storing.",
     # serve.
     "bad_host": "--host names an address this machine cannot bind.",
     "bind_failed": "The API server could not bind its host and port.",

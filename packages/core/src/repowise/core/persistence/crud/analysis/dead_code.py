@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -20,6 +19,7 @@ from repowise.core.analysis.dead_code.serving import (
     finding_origins_from,
     is_safe,
     judged_split,
+    production_language_counts,
     serve_findings,
     split_production,
     tier_of,
@@ -27,7 +27,6 @@ from repowise.core.analysis.dead_code.serving import (
 )
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
-from repowise.core.code_origin import path_origin
 
 from ...batches import scalars_in
 from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
@@ -366,12 +365,7 @@ async def production_languages(session: AsyncSession, repository_id: str) -> dic
         )
     )
     stored = await stored_origins(session, repository_id, None)
-    counts = Counter(
-        language
-        for path, language in rows.tuples()
-        if language and (stored.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
-    )
-    return dict(counts.most_common())
+    return production_language_counts(rows.tuples(), stored)
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:

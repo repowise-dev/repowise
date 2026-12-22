@@ -61,7 +61,7 @@ describe("DecisionAgentPrompts", () => {
 describe("DecisionAgentHero", () => {
   const discover = {
     kind: "discover",
-    text: "Check the background decision records.\n\nRecords to check (12, busiest files first):\n- `f77b06bc` Make update reconcile",
+    text: "Seed this repository's decisions.\n\nRecords to check (12, best evidence on busy production files first):\n- `f77b06bc` Make update reconcile",
     count: 12,
   };
 
@@ -74,7 +74,7 @@ describe("DecisionAgentHero", () => {
       screen.getByRole("heading", { name: "Check 12 background records on the busiest files" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Prompt preview" })).toHaveTextContent(
-      "Records to check (12, busiest files first):",
+      "Records to check (12, best evidence on busy production files first):",
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));

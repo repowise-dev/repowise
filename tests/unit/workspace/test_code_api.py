@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.external_systems import maven_model
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
@@ -528,11 +529,18 @@ class TestSurfaceScope:
 # ---------------------------------------------------------------------------
 
 DEPLOYS = "<distributionManagement></distributionManagement>"
+SKIPS = (
+    "<build><plugins><plugin><artifactId>maven-deploy-plugin</artifactId>"
+    "<configuration><skip>true</skip></configuration></plugin></plugins></build>"
+)
 CHARGE = "public String charge(String id) { return id; }"
 
 
-def _pom(artifact: str, extra: str = "", parent: str = "") -> str:
-    group = f"<parent><groupId>com.acme</groupId><artifactId>{parent}</artifactId></parent>"
+def _pom(artifact: str, extra: str = "", parent: str = "", at: str = "../pom.xml") -> str:
+    group = (
+        f"<parent><groupId>com.acme</groupId><artifactId>{parent}</artifactId>"
+        f"<relativePath>{at}</relativePath></parent>"
+    )
     own = group if parent else "<groupId>com.acme</groupId>"
     return f"<project>{own}<artifactId>{artifact}</artifactId>{extra}</project>"
 
@@ -765,8 +773,28 @@ class TestJvmModules:
                 {"com.acme:b": "b/pom.xml"},
                 "code_unsupported_ecosystem",
             ),
+            (
+                {
+                    "pom.xml": _pom("a", DEPLOYS + SKIPS, "parent", "build/pom.xml"),
+                    "build/pom.xml": _pom("parent", SKIPS),
+                },
+                {},
+                "code_unpublished_manifest",
+            ),
+            (
+                {
+                    "a/pom.xml": _pom("a", DEPLOYS + SKIPS, "parent", "../b/parent.xml"),
+                    "b/parent.xml": _pom("parent", SKIPS),
+                    "b/pom.xml": _pom("b", DEPLOYS),
+                },
+                {"com.acme:b": "b/pom.xml"},
+                "code_unpublished_manifest",
+            ),
         ],
-        ids=["deploys", "gradle", "deep", "outside-the-root-build", "does-not", "open-name", "module-info"],
+        ids=[
+            "deploys", "gradle", "deep", "outside-the-root-build", "does-not", "open-name", "module-info",
+            "skips-below-an-output-dir", "skips-beside-another-module",
+        ],
     )
     def test_a_module_that_deploys_is_published_under_the_name_its_build_gives(
         self, tmp_path: Path, files: dict[str, str], published: dict[str, str], counted: str | None
@@ -775,6 +803,14 @@ class TestJvmModules:
         packages, counts = find_published_packages("r", tmp_path)
         assert {p.name: p.manifest for p in packages} == published
         assert counts == ({counted: 1} if counted else {})
+
+    def test_each_pom_is_parsed_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        _write(tmp_path, {"pom.xml": _pom("a", DEPLOYS), "b/pom.xml": _pom("b", SKIPS, "a")})
+        parsed: list[Path] = []
+        real = maven_model.parse_with_lines
+        monkeypatch.setattr(maven_model, "parse_with_lines", lambda p: parsed.append(p) or real(p))
+        find_published_packages("r", tmp_path)
+        assert sorted(parsed) == [tmp_path.resolve() / "b/pom.xml", tmp_path.resolve() / "pom.xml"]
 
     def test_only_a_file_that_imports_a_java_module_has_unknown_calls(self, jvm_surface):
         assert jvm_surface.stats["app"]["code_calls_unknown"] == 1

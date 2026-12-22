@@ -73,9 +73,25 @@ def start(repo_path: Path, repo_id: str, *, reader: bool = False) -> bool:
     module = __spec__.name if __spec__ is not None else __name__
     # -P: the cwd is the user's repo, and a top-level module there must not shadow ours.
     with contextlib.suppress(OSError):
-        spawn_detached([sys.executable, "-P", "-m", module, str(repo_path), repo_id], str(repo_path))
+        spawn_detached(
+            [sys.executable, "-P", "-m", module, str(repo_path), repo_id], str(repo_path)
+        )
+        _STARTED[str(Path(repo_path).resolve())] = time.monotonic()
         return True
     return False
+
+
+#: Runs this process spawned, by repo path, and when: a run takes its lock a
+#: moment after the spawn, and a reader must not take the gap for "none runs".
+_STARTED: dict[str, float] = {}
+#: How long a spawned run counts as starting before its lock must show.
+STARTING_SECONDS = 30.0
+
+
+def just_started(repo_path: Path | str) -> bool:
+    """Whether this process spawned a run for *repo_path* in the last :data:`STARTING_SECONDS`."""
+    at = _STARTED.get(str(Path(repo_path).resolve()))
+    return at is not None and time.monotonic() - at < STARTING_SECONDS
 
 
 def _index_running(repo_path: Path) -> bool:

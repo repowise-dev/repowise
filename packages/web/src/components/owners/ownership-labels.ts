@@ -43,6 +43,7 @@ export function buildOwnershipLabels(t: OwnershipTranslator, tPage: OwnershipTra
     readQuietUnit: (count) => t("readQuietUnit", { count }),
     readQuietWhy: (days) => t("readQuietWhy", { days }),
     readTruck: t("readTruck"),
+    readTruckUnit: (count) => t("readTruckUnit", { count }),
     readTruckWhy: t("readTruckWhy"),
 
     everyone: t("everyone"),

@@ -22,6 +22,14 @@ from repowise.cli.helpers import NO_SAVE_KEY_ENV, save_config
 from repowise.cli.main import cli
 
 
+@pytest.fixture(autouse=True)
+def _faked_tty_is_a_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stdin whose ``isatty()`` is faked true counts as a console on every OS."""
+    from repowise.cli import _stdio
+
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: True)
+
+
 def _a_source_file(root) -> None:
     """init stops on a folder with nothing to index, so give it one file."""
     (root / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")

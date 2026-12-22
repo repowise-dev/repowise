@@ -8,6 +8,7 @@ on the regenerate endpoint, and the D3 wiring on the incremental sync path.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -40,7 +41,7 @@ from tests.unit.server.conftest import create_test_repo
         ),
         (
             {"selection": {"kind": "path_prefix", "path_prefix": "src/"}},
-            PageSelectionIntent(path_globs=("src/",)),
+            PageSelectionIntent(path_prefixes=("src",)),
         ),
         ({}, PageSelectionIntent(unwritten=True)),
         (
@@ -53,6 +54,59 @@ from tests.unit.server.conftest import create_test_repo
 )
 def test_build_generate_intent(config: dict, expected: PageSelectionIntent) -> None:
     assert _build_generate_intent(config) == expected
+
+
+@pytest.mark.parametrize("prefix", ["src", "src/", "/src", "src\\"])
+def test_path_prefix_selection_stays_root_anchored(prefix: str) -> None:
+    """A server path prefix selects under the root directory only (#5849 review).
+
+    The shared gitignore engine matches a bare name at any depth, so the prefix
+    is anchored before it reaches it: ``src`` must not pull in ``vendor/src`` or
+    ``lib/src``, which would regenerate pages (LLM calls) nobody asked for.
+    """
+    from repowise.core.generation.page_selection import resolve_page_selection
+
+    records = [
+        PageRecord("module_page:src", "module_page", "src", is_template=False),
+        PageRecord("file_page:src/a.py", "file_page", "src/a.py", is_template=False),
+        PageRecord("file_page:vendor/src/b.py", "file_page", "vendor/src/b.py", is_template=False),
+        PageRecord("module_page:lib/src", "module_page", "lib/src", is_template=False),
+        PageRecord("file_page:srcs/c.py", "file_page", "srcs/c.py", is_template=False),
+    ]
+    intent = _build_generate_intent({"selection": {"kind": "path_prefix", "path_prefix": prefix}})
+    selected = resolve_page_selection(records, intent).page_ids
+    assert set(selected) == {"module_page:src", "file_page:src/a.py"}
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        # A trailing space is part of the directory name, not trimmed away.
+        ("src ", {"module_page:src "}),
+        ("src /", {"module_page:src "}),
+        # Brackets are literal: ``[id]`` is not a character class.
+        ("app/[id]", {"module_page:app/[id]", "file_page:app/[id]/page.tsx"}),
+        # A reversed range is a valid name, not a pattern that fails to compile.
+        ("app/[z-a]", {"module_page:app/[z-a]"}),
+        # ``src`` does not reach a name that only starts with it plus a newline.
+        ("src", {"module_page:src"}),
+    ],
+)
+def test_path_prefix_is_a_literal_directory(prefix: str, expected: set[str]) -> None:
+    """The server prefix is a directory name, not a glob (#5849 review)."""
+    from repowise.core.generation.page_selection import resolve_page_selection
+
+    records = [
+        PageRecord("module_page:src", "module_page", "src", is_template=False),
+        PageRecord("module_page:src ", "module_page", "src ", is_template=False),
+        PageRecord("module_page:src\n", "module_page", "src\n", is_template=False),
+        PageRecord("module_page:app/[id]", "module_page", "app/[id]", is_template=False),
+        PageRecord("file_page:app/[id]/page.tsx", "file_page", "app/[id]/page.tsx", is_template=False),
+        PageRecord("module_page:app/i", "module_page", "app/i", is_template=False),
+        PageRecord("module_page:app/[z-a]", "module_page", "app/[z-a]", is_template=False),
+    ]
+    intent = _build_generate_intent({"selection": {"kind": "path_prefix", "path_prefix": prefix}})
+    assert set(resolve_page_selection(records, intent).page_ids) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -293,9 +347,7 @@ def _fake_rehydrated(template_ids: list[str]) -> RehydratedRepo:
         )
         for pid in template_ids
     ]
-    deps = build_page_dependencies(
-        module_groups=[], scc_groups=[], repo_wide_ids=[]
-    )
+    deps = build_page_dependencies(module_groups=[], scc_groups=[], repo_wide_ids=[])
     return RehydratedRepo(
         graph_builder=MagicMock(),
         git_meta_map={},
@@ -318,16 +370,40 @@ async def _seed_generate_job(session_factory, repo_path: Path, config: dict) -> 
 
 
 @pytest.mark.asyncio
-async def test_generate_job_runs_scoped_engine(session_factory, tmp_path) -> None:
+@pytest.mark.parametrize("mode", ["generate", "single_page"])
+@pytest.mark.parametrize("has_baseline", [True, False])
+async def test_generate_job_runs_scoped_engine(
+    session_factory, tmp_path, mode, has_baseline
+) -> None:
     """A generate job resolves the scope and drives the shared core engine."""
     from repowise.server.job_executor import execute_job
+    from repowise.server.scheduler import _inspect_repository
 
-    (tmp_path / ".git").mkdir()
-    job_id = await _seed_generate_job(
-        session_factory,
-        tmp_path,
-        {"mode": "generate", "selection": {"kind": "unwritten"}, "cascade": "none"},
-    )
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "Indexed revision")
+    baseline = git("rev-parse", "HEAD") if has_baseline else None
+    state_path = tmp_path / ".repowise" / "state.json"
+    state_path.parent.mkdir()
+    state = {"last_sync_commit": baseline} if has_baseline else {}
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / "new.py").write_text("def added_later(): pass\n", encoding="utf-8")
+    git("add", "new.py")
+    git("commit", "-q", "-m", "Add a file after indexing")
+    head = git("rev-parse", "HEAD")
+
+    config = {"mode": mode, "cascade": "none"}
+    if mode == "single_page":
+        config["page_id"] = "module_page:a"
+    else:
+        config["selection"] = {"kind": "unwritten"}
+    job_id = await _seed_generate_job(session_factory, tmp_path, config)
     app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
 
     # generate writes the concept layer, so the resolved plan is model-written
@@ -361,13 +437,16 @@ async def test_generate_job_runs_scoped_engine(session_factory, tmp_path) -> Non
 
     execute_mock.assert_awaited_once()
     plan = execute_mock.await_args.kwargs["plan"]
-    assert plan.generate_ids == set(template_ids)
+    assert plan.generate_ids == ({"module_page:a"} if mode == "single_page" else set(template_ids))
 
     async with get_session(session_factory) as session:
         job = await crud.get_generation_job(session, job_id)
         assert job.status == "completed"
         cfg = json.loads(job.config_json)
         assert cfg["pages_generated"] == 1
+
+    assert _inspect_repository(str(tmp_path)) == (baseline, head)
+    assert "total_pages" in json.loads(state_path.read_text(encoding="utf-8"))
 
 
 def test_resolve_generate_scope_ranked_uses_build_ranked_seed() -> None:
@@ -468,3 +547,12 @@ async def test_sync_regen_receives_vector_store_and_prior_pages(session_factory,
     regen_mock.assert_awaited_once()
     assert "vector_store" in regen_mock.await_args.kwargs
     assert "prior_pages" in regen_mock.await_args.kwargs
+
+
+def test_page_selection_intent_keeps_positional_order() -> None:
+    """Adding ``path_prefixes`` must not shift the earlier positional fields."""
+    from repowise.core.generation.page_selection import resolve_page_selection
+
+    records = [PageRecord("module_page:src", "module_page", "src", is_template=False)]
+    intent = PageSelectionIntent(False, False, False, (), ("module_page:src",))
+    assert resolve_page_selection(records, intent).page_ids == {"module_page:src"}

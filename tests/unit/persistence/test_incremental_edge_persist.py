@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
-from repowise.core.ingestion.parse_cache import parser_fingerprint
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import batch_upsert_graph_edges
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 from repowise.core.pipeline.persist import (
@@ -77,7 +77,7 @@ async def _seed_full(
     """
     await persist_graph_nodes(session, repo_id, gb)
     await batch_upsert_graph_edges(session, repo_id, _graph_edges(gb))
-    await stamp_edges_parser_fingerprint(session, repo_id, fingerprint or parser_fingerprint())
+    await stamp_edges_parser_fingerprint(session, repo_id, fingerprint or graph_fingerprint())
 
 
 async def test_incremental_update_reconciles_changed_file_edges(async_session, tmp_path):
@@ -214,7 +214,7 @@ async def _seed_missing_edge(session, tmp_path: Path, fingerprint: str | None):
     (tmp_path / "c.py").write_text("from a import x\n")
 
     gb, parsed = _build_graph(tmp_path)
-    await _seed_full(session, repo.id, gb, fingerprint=fingerprint or parser_fingerprint())
+    await _seed_full(session, repo.id, gb, fingerprint=fingerprint or graph_fingerprint())
     if fingerprint is None:
         await session.execute(
             Repository.__table__.update()
@@ -247,7 +247,7 @@ async def test_parser_change_widens_reconcile_to_unchanged_files(async_session, 
 
     assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
     # Stamped with the running build.
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_store_predating_the_stamp_is_backfilled_once(async_session, tmp_path):
@@ -258,14 +258,14 @@ async def test_store_predating_the_stamp_is_backfilled_once(async_session, tmp_p
     await async_session.commit()
 
     assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_an_unchanged_files_edge_into_a_changed_file_follows_the_graph(
     async_session, tmp_path
 ):
     """Same parser build: a file git did not touch still gains an edge into a changed one."""
-    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, parser_fingerprint())
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
 
     await persist_incremental_edges(async_session, repo.id, gb, parsed, ["a.py"])
     await async_session.commit()
@@ -277,7 +277,7 @@ async def test_an_edge_that_differs_from_the_last_persisted_graph_is_reconciled(
     async_session, tmp_path
 ):
     """The stored snapshot names files whose edges moved without touching the change set."""
-    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, parser_fingerprint())
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
     graph = gb.graph()
     gb.previous_seed_edges = {
         "nodes": [(n, dict(d)) for n, d in graph.nodes(data=True)],
@@ -292,7 +292,7 @@ async def test_an_edge_that_differs_from_the_last_persisted_graph_is_reconciled(
 
 async def test_a_file_the_change_does_not_reach_is_not_reconciled(async_session, tmp_path):
     """With a snapshot that matches it, a file the change does not reach is not read or written."""
-    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, parser_fingerprint())
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
     graph = gb.graph()
     gb.previous_seed_edges = {
         "nodes": [(n, dict(d)) for n, d in graph.nodes(data=True)],
@@ -309,7 +309,7 @@ async def test_unchanged_file_keeps_co_change_rows_the_graph_does_not_cover(
     async_session, tmp_path
 ):
     """Without a complete history walk the graph holds only the changed files' pairs."""
-    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, parser_fingerprint())
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
     async_session.add(
         GraphEdge(
             repository_id=repo.id,
@@ -351,7 +351,7 @@ async def test_index_into_a_fresh_store_stamps_the_parser(async_session, tmp_pat
     )
     await async_session.commit()
 
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_full_reindex_prunes_surplus_edges_and_stamps(async_session, tmp_path):
@@ -402,7 +402,7 @@ async def test_full_reindex_prunes_surplus_edges_and_stamps(async_session, tmp_p
     assert await _db_edge_set(async_session, repo.id) == {
         (u, v, d.get("edge_type", "imports")) for u, v, d in gb.graph().edges(data=True)
     }
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_full_reindex_deletes_removed_edge_and_node(async_session, tmp_path):
@@ -531,7 +531,7 @@ async def test_complete_co_change_refresh_syncs_pairs_between_unchanged_files(
 
 async def test_unchanged_files_keep_their_edges_when_the_graph_is_short(async_session, tmp_path):
     """A failed parse or synthetic-edge pass leaves the graph missing real edges."""
-    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, parser_fingerprint())
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
     gb.traversed_file_paths = {pf.file_info.path for pf in parsed} | {"broken.py"}
     await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
 
@@ -573,7 +573,7 @@ async def test_a_file_that_never_parsed_leaves_the_graph_complete(async_session,
     await async_session.commit()
 
     assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_a_file_that_stopped_parsing_still_makes_the_graph_short(async_session, tmp_path):
@@ -602,7 +602,7 @@ async def test_a_bare_file_node_that_stopped_parsing_leaves_the_graph_complete(a
     await async_session.commit()
 
     assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_rows_restored_for_a_file_that_stopped_parsing_leave_the_graph_complete(
@@ -624,14 +624,64 @@ async def test_rows_restored_for_a_file_that_stopped_parsing_leave_the_graph_com
     await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
     await async_session.commit()
 
-    assert await _stored_fingerprint(async_session, repo.id) == parser_fingerprint()
+    assert await _stored_fingerprint(async_session, repo.id) == graph_fingerprint()
 
 
 async def test_without_a_snapshot_every_file_is_reconciled(async_session, tmp_path):
     """The rebuilt graph alone cannot show a call that stopped resolving."""
-    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, parser_fingerprint())
+    repo, gb, parsed = await _seed_missing_edge(async_session, tmp_path, graph_fingerprint())
 
     await persist_incremental_edges(async_session, repo.id, gb, parsed, ["b.py"])
     await async_session.commit()
 
     assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
+
+
+def _anchor(gb: GraphBuilder, anchor: str, target: str) -> None:
+    gb.graph().add_node(anchor)
+    gb.graph().add_edge(anchor, target, edge_type="framework")
+
+
+def _graph_edge_set(gb: GraphBuilder) -> set[tuple[str, str, str]]:
+    return {(u, v, d.get("edge_type", "imports")) for u, v, d in gb.graph().edges(data=True)}
+
+
+async def test_an_update_writes_the_edges_a_framework_anchor_sources(async_session, tmp_path):
+    """An anchor names no file, so before this no update wrote its edges.
+
+    A route file added after the full index left the store one edge short of
+    the graph, and the snapshot save refused on the count every update after.
+    """
+    repo = await insert_repo(async_session)
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / "b.py").write_text("from a import x\n")
+    gb1, _ = _build_graph(tmp_path)
+    _anchor(gb1, "framework:nextjs", "b.py")
+    _anchor(gb1, "framework:gone", "a.py")
+    await _seed_full(async_session, repo.id, gb1)
+    await async_session.commit()
+
+    # The next build routes a.py instead of b.py, and mints no "gone" anchor.
+    gb2, parsed2 = _build_graph(tmp_path)
+    _anchor(gb2, "framework:nextjs", "a.py")
+    await persist_graph_nodes(async_session, repo.id, gb2)
+    await persist_incremental_edges(async_session, repo.id, gb2, parsed2, [])
+    await async_session.commit()
+
+    assert await _db_edge_set(async_session, repo.id) == _graph_edge_set(gb2)
+
+
+async def test_a_short_graph_leaves_the_anchor_edges_alone(async_session, tmp_path):
+    repo = await insert_repo(async_session)
+    (tmp_path / "a.py").write_text("x = 1\n")
+    gb1, _ = _build_graph(tmp_path)
+    _anchor(gb1, "framework:nextjs", "a.py")
+    await _seed_full(async_session, repo.id, gb1)
+    await async_session.commit()
+
+    gb2, parsed2 = _build_graph(tmp_path)
+    gb2.synthetic_edges_complete = False
+    await persist_incremental_edges(async_session, repo.id, gb2, parsed2, [])
+    await async_session.commit()
+
+    assert ("framework:nextjs", "a.py", "framework") in await _db_edge_set(async_session, repo.id)

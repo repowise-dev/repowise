@@ -88,6 +88,7 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
             hr,
             analyzed_commit=head_sha,
             repo_path=getattr(result, "repo_path", None),
+            traversal_stats=getattr(result, "traversal_stats", None),
             compose_queue=False,
         )
         # Resolved coverage rows, when a report was ingested this run.

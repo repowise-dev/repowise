@@ -174,9 +174,9 @@ async def get_context(
     """Triage card for files, modules or symbols: relationships, not source bytes.
 
     Returns summary, signatures with lines, hotspot, fix_history and
-    decision titles; either risk cue means get_risk. Batch targets in one
-    call. Whole file, body-elided and line-verified: include=["skeleton"]
-    in ONE call, or Read it; do not call get_symbol per signature. Rename:
+    decision titles; either risk cue means get_risk if listed. Batch targets
+    in one call. Whole file, body-elided and line-verified: include=["skeleton"]
+    in ONE call, or Read it; never one call per signature. Rename:
     include=["references"] is the whole edit set when `complete`. Which
     files in a directory lack tests: include=["files"] on it.
 

@@ -23,7 +23,7 @@ comments calls a model.
 ```bash
 repowise init                        # index; mines history once as background
 repowise decision discover           # a prompt for your agent: check the background
-                                     # records on your busiest files, keep the real ones
+                                     # records with the best evidence, keep the real ones
 repowise decision status             # what is in force, what came in this week
 repowise decision pin a1b2c3d4       # hold one as law
 repowise decision config mode read-only   # or off, or full (the default)
@@ -174,10 +174,18 @@ bind nothing, and at most 20 files bind. An ADR whose decision names no such fil
 folders its text names.
 
 `repowise decision discover` turns the background into decisions. It prints a
-prompt that hands your agent the background records on the busiest production
-files (at most 20) to check against the code, put in force with evidence, or
-dismiss. With none, the agent records the decisions behind those files. The
-dashboard copies the same text.
+prompt that hands your agent at most 10 background records on production files,
+each with its decision sentence, to check against the code, put in force with
+evidence, or dismiss. Records with the most evidence come first (a stated
+rationale, independent commits, more sources, the strongest source), then those
+on the busiest files, with at most 2 from one directory while others wait. The
+prompt tells the agent that most records fail the test and that it edits no
+code in this run. If fewer than 5 decisions are then in force, the agent goes
+on to record up to 5 rules the busiest ungoverned files clearly follow, each
+backed by a commit and a verbatim quote, and none if it finds none. With no
+background records, it does only that. It ends with a table of what it did, and
+you review it on the Decisions page under This week. The dashboard copies the
+same text.
 
 ### Lifecycle
 
@@ -197,6 +205,16 @@ An accepted decision has a currency, derived from the code on every read:
   it, so settling a decision clears `needs_review` at once.
 - Sticky review: a dismissed record is kept as a tombstone, so re-indexing
   never proposes it again.
+- Background retention: every `init` and `update` retires mined background
+  records (from PR bodies, commits, code comments and sessions) that say
+  nothing past their title: no decision text, or a decision that only
+  repeats the title (a commit subject prefix aside), with no rationale,
+  context, consequences or alternatives. Such a record that restates another from the
+  same commit folds into it, or is dismissed when that one is in force. It calls no
+  model, and never touches a record in force, pinned, reviewed, flagged as a
+  bundle, or written by a person or an agent. Retired records are tombstones
+  signed `repowise (rule)` with the reason:
+  `repowise decision candidates --state dismissed --format json` lists them.
 - Supersession: `repowise decision deprecate ID --superseded-by ID2` records
   the successor. Lineage comes only from that and from commit reversals.
   Repowise does not infer it from text similarity
@@ -234,10 +252,12 @@ or `import` (the committed manifest or an ADR). The person defaults to
 themselves (`--agent claude_code --session "$SESSION_ID"`); the dashboard
 badges any decision a person did not sign, and a generated `CLAUDE.md` line
 marks it `[accepted by SLUG, not a person]`.
-`repowise decision config agent-acceptance --off` keeps granting to people.
+`repowise decision config agent-acceptance --off` keeps granting to people: an
+agent's decision then waits for `decision confirm` even after its commit lands.
 
-`repowise decision status` is the digest for a person: counts in force and
-pinned, the decisions that came into force in the last seven days with who
+`repowise decision status` is the digest for a person: counts in force (split
+into active, needs review and uncheckable, the same count the MCP server and
+`get_why` quote) and pinned, the decisions that came into force in the last seven days with who
 signed and the commit that landed them, and what capture did.
 
 ### Sharing decisions
@@ -299,9 +319,9 @@ Agents get decisions at the moment they matter, with near-zero fixed cost per se
 
 | Where | What the agent gets |
 |-------|---------------------|
-| Editing a governed file | One line per decision in force (up to three per file, each once a session, at most six a session) |
+| Editing a governed file | One line per decision in force (up to three per file, each once a session, at most six a session), ending in its short id and `needs review` when its code has moved |
 | After a commit | The capture prompt when the message states a choice; with `upkeep_prompt` on, the decisions the commit's files are under and the one command to settle each (still holds, replaced, knowingly broken) |
-| `CLAUDE.md` / `AGENTS.md` | One pointer line to `get_why` when any decision is in force, plus the pinned decisions by name |
+| `CLAUDE.md` / `AGENTS.md` | One pointer line to `get_why` when any decision is in force, plus the pinned decisions by name. While none is in force (mode `full`), one line instead: once setup is finished, offer the user a `repowise decision discover` pass, once. A no runs `repowise next --dismiss decisions`, which drops the line |
 | Stopping | Nothing, unless `decisions.stop_prompt` is on: then, after real work with no decision recorded since, a request to record one or reply that there is none (up to three a session) |
 | Session start | Nothing, unless `decisions.session_start` is on |
 | `get_context`, `get_risk`, `get_change_risk` | A one-line pointer to `get_why` when a decision governs a named file; `get_risk` flags stale or contradicted governance |
@@ -316,8 +336,9 @@ Agents get decisions at the moment they matter, with near-zero fixed cost per se
 | `get_why(query="why is caching split?", targets=[...])` | Ranked decision search, optionally anchored to paths |
 | `get_why(query=..., repo="all")` | The same search across every workspace repo |
 
-When no decision covers a path, `get_why` falls back to git history for that
-file, then to a rationale comment in the source. With `mode: off` it answers
+When no decision covers a path, `get_why` answers with its rules lane empty;
+`include=["history"]` adds the git history for that file and any rationale
+comment in the source. With `mode: off` it answers
 only that decisions are off. Full parameters:
 [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_why).
 

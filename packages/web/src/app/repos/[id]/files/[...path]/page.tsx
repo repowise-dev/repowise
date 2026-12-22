@@ -22,6 +22,7 @@ import {
 } from "@repowise-dev/ui/files";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { FilePageHost } from "@/components/files/file-page-host";
+import { HeadingHashScroll } from "@/components/files/heading-hash-scroll";
 import { FileTestsPanel } from "@/components/files/file-tests-panel";
 import { FileHealthPanel } from "@/components/files/file-health-panel";
 import { FileDocReferencesPanel } from "@/components/files/file-doc-references-panel";
@@ -308,6 +309,9 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
         initialTab={initialTab}
         refetchTabs={refetchTabs}
       />
+      {/* A search hit on a document section links to `file#slug`. Keyed like
+          the host, so moving to another file's section mounts it again. */}
+      {markdown && source !== undefined && <HeadingHashScroll key={detail.file_path} />}
     </PageFrame>
   );
 }

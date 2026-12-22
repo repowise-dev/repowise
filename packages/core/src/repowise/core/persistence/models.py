@@ -139,7 +139,7 @@ class Repository(Base):
     # not flip between ``init`` and ``update`` (issue #1484). NULL until the
     # first full index after this field landed, where the reader falls back.
     function_mod_p80: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # ``parser_fingerprint()`` of the build that last wrote this repo's
+    # ``graph_fingerprint()`` of the build that last wrote this repo's
     # ``graph_edges``. An incremental update only rewrites the git-changed
     # files' edges, so a query/extractor change would otherwise reach a file
     # only when that file happened to change. A mismatch here widens the next
@@ -990,6 +990,64 @@ class ChangeSummary(Base):
     prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
     # {"headline", "before_after", "mechanism", "architecture", "watch"}
     summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeShape(Base):
+    """What one change did to the code's shape, read once and kept.
+
+    Files added, removed or renamed, dependencies, new links between
+    components and public API removed or changed (``changes.structure``), as
+    the "what changed" ranking reads them. Reading one costs a git diff and a
+    parse of both sides, so it is kept by head sha and :data:`version`, apart
+    from ``changes`` so a re-index keeps it. Written by ``changes.ranking``.
+    """
+
+    __tablename__ = "change_shapes"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "head_sha", "version", name="uq_change_shape"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # {"files", "dependencies", "links", "api"}; a fact that was not read is null.
+    shape_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeBriefing(Base):
+    """A model-written "what changed" briefing over one set of changes.
+
+    Keyed by a digest of the window's change ids and summaries, the depth
+    (``plain`` or ``technical``) and the prompt version: the same window is
+    never written twice. Written by ``changes.briefing``.
+    """
+
+    __tablename__ = "change_briefings"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "window_key", "depth", "prompt_version", name="uq_change_briefing"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    window_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    depth: Mapped[str] = mapped_column(String(16), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
     provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(

@@ -949,6 +949,10 @@ not `.drawio.xml`), a non-empty string `version`, and a callable `extract`.
 Supported language extensions and files whose bytes identify a supported
 language (including shebang scripts) cannot be claimed.
 
+For PDF and Word files, install the first-party
+[repowise-documents](PLUGINS.md#pdf-and-word-documents) extractor
+(`repowise plugins add documents`).
+
 Repowise keeps the original path and owns discovery, exclusions, size checks,
 change detection and deletion. Working-tree files and historical Git blobs are
 both converted with the extractor installed now. Extracted Markdown is cached
@@ -957,10 +961,15 @@ and version, with no automatic eviction (deleting the directory only causes
 reconversion). The Markdown also yields `documents` edges to the repository
 files it links to or names ([edge types](../layers/GRAPH.md#edge-types)).
 
-Bump `version` when extraction behaviour changes, then run
-`repowise init --force` to rebuild the index. A version change alone does not
-rescan a clean repository. `repowise plugins` shows which extractor owns a
-claimed extension.
+Bump `version` when extraction behaviour changes. Each index records which
+extractor name and version handled each claimed extension, and
+`repowise update` compares that record with the installed set. When an
+extractor is installed, its extensions' tracked files are indexed. When one
+is removed, their rows and document sections are dropped as if the files had
+been deleted. When the owner or `version` of an extension changes, its files
+are extracted again. No commit is needed, and an unchanged set costs the
+update nothing. Untracked files follow `--working-tree`, as for any other
+change. `repowise plugins` shows which extractor owns a claimed extension.
 
 Size limits for claimed documents:
 
@@ -968,12 +977,12 @@ Size limits for claimed documents:
 |-------|---------|-------|
 | Source file | 500 KB, the limit for any file with no parser | Set `max_source_bytes` (a positive `int`) on the extractor to change it for the extensions it claims. Registration rejects any other value |
 | Source file, hard ceiling | 100 MiB | A larger `max_source_bytes` is clamped to it. The parent process reads the whole file and sends it to a worker |
-| Extracted Markdown | 2 MB, the limit for parseable source files | Fixed |
+| Extracted Markdown | 8 MB, the limit for parseable source files | Fixed |
 
 The source limit is checked before the extractor runs. A document whose
-Markdown is over 2 MB is not indexed, and the run reports it with the other
+Markdown is over 8 MB is not indexed, and the run reports it with the other
 skipped files as
-`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`.
+`Not indexed: <path> (<size> KB, extracted Markdown over the 8,192 KB limit)`.
 An indexed document that crosses either limit is removed on the next update.
 
 Extraction runs in the spawned parse-worker pool with the

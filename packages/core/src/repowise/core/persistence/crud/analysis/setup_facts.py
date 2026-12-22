@@ -28,6 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.actions.setup import (
+    DECISIONS_SEED_STATE_ID,
     NAMED_FILES,
     SETUP_STATE_ID,
     SYNCED_COMMITS_UNLOCK,
@@ -37,7 +38,7 @@ from repowise.core.analysis.actions.setup import (
     stored_rungs_done,
 )
 
-from ...models import CoverageFile, EvidenceRun, GitCommit, Repository
+from ...models import ActionState, CoverageFile, EvidenceRun, GitCommit, Repository
 from .actions import set_action_state
 
 logger = logging.getLogger(__name__)
@@ -118,6 +119,28 @@ async def dismiss_setup(session: AsyncSession, repo_id: str, *, dismissed: bool 
     await set_action_state(
         session, repo_id, SETUP_STATE_ID, state="dismissed" if dismissed else None
     )
+
+
+async def dismiss_decisions_seed(
+    session: AsyncSession, repo_id: str, *, dismissed: bool = True
+) -> None:
+    """Record that the person declined seeding decisions, or (*dismissed*
+    false) clear that answer so agents offer it again while none is in force."""
+    await set_action_state(
+        session, repo_id, DECISIONS_SEED_STATE_ID, state="dismissed" if dismissed else None
+    )
+
+
+async def decisions_seed_declined(session: AsyncSession, repo_id: str) -> bool:
+    """Whether the person declined seeding decisions here: one keyed read."""
+    row = await session.execute(
+        select(ActionState.id).where(
+            ActionState.repository_id == repo_id,
+            ActionState.action_id == DECISIONS_SEED_STATE_ID,
+            ActionState.state == "dismissed",
+        )
+    )
+    return row.first() is not None
 
 
 # -- the index ----------------------------------------------------------------

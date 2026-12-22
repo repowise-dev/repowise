@@ -505,6 +505,84 @@ export interface BlastRadiusResponse {
   overall_risk_score_compatibility: RiskCompatibilityField;
 }
 
+export interface BriefingChange {
+  id: string;
+  ref?: string | null;
+  title: string;
+  headline?: string | null;
+  merged_at?: string | null;
+  production_lines?: number | null;
+}
+
+/**
+ * How much of the window the ranking read; ``structure_pending`` > 0 while
+ * the largest changes' structure is still being read.
+ */
+export interface BriefingCoverage {
+  changes: number;
+  structure_read: number;
+  structure_pending: number;
+  structure_failed?: number;
+  summaries: number;
+  api_eligible?: number;
+  api_checked?: number;
+  api_partial?: number;
+  complete?: boolean;
+}
+
+export interface BriefingRanked {
+  component: string;
+  root?: string | null;
+  score: number;
+  highlight: boolean;
+}
+
+/**
+ * What the changes read for structure did to the code's shape, measured;
+ * each row names its change. Counts cover the ``read`` changes only.
+ */
+export interface BriefingShape {
+  files: Record<string, number>;
+  files_added: Record<string, unknown>[];
+  dependencies: Record<string, unknown>[];
+  links: Record<string, unknown>[];
+  dependencies_total?: number;
+  links_total?: number;
+  read?: number;
+  dependencies_unread?: number;
+  links_unread?: number;
+}
+
+/** One of the window's top-ranked components and the changes behind it. */
+export interface BriefingTheme {
+  component: string;
+  title?: string | null;
+  root?: string | null;
+  score: number;
+  highlight: boolean;
+  signals: Record<string, number>;
+  changes: BriefingChange[];
+  more_changes?: number;
+}
+
+/**
+ * ``7d`` | ``30d`` | ``since``; ``until`` is the merge time of the newest
+ * change the window holds (inclusive), or of the repository's newest change
+ * when the window is empty.
+ */
+export interface BriefingWindow {
+  kind: string;
+  since?: string | null;
+  until?: string | null;
+  cursor?: string | null;
+  history_reset?: boolean;
+  history_rebuilt?: boolean;
+  history_from?: string | null;
+  changes: number;
+  production_changes: number;
+  components_touched: number;
+}
+
 export interface C4ComponentResponse {
   id: string;
   name: string;
@@ -659,6 +737,27 @@ export interface ChangeBlastRadiusResponse {
   missing_partners_total?: number | null;
   review?: ChangeReview | null;
   review_unavailable?: string | null;
+}
+
+/**
+ * What changed in a window: ranked themes, shape and what might break, and
+ * the model's prose over them when a model is configured.
+ */
+export interface ChangeBriefingResponse {
+  window: BriefingWindow;
+  depth: "plain" | "technical";
+  themes: BriefingTheme[];
+  might_break: Record<string, unknown>[];
+  might_break_total?: number;
+  might_break_measured?: number;
+  shape: BriefingShape;
+  other_changes: number;
+  ranked: BriefingRanked[];
+  roots?: Record<string, string>;
+  coverage: BriefingCoverage;
+  prose?: string | null;
+  refs?: Record<string, string>;
+  prose_status: string;
 }
 
 export interface ChangeCandidateModel {
@@ -4985,7 +5084,7 @@ export interface RepoCreate {
   local_path: string;
   url?: string;
   default_branch?: string;
-  settings?: Record<string, unknown> | null;
+  settings?: RepoSettings | null;
   index?: boolean;
 }
 
@@ -5015,6 +5114,14 @@ export interface RepoResponse {
   git_tier?: string | null;
   index_scope?: Record<string, unknown> | null;
   initial_job_id?: string | null;
+}
+
+export interface RepoSettings {
+  exclude_patterns?: unknown;
+  wiki_style?: unknown;
+  analysis_ran_at?: unknown;
+  unindexed_submodules?: unknown;
+  tech_stack?: unknown;
 }
 
 export interface RepoStatsResponse {
@@ -5060,7 +5167,7 @@ export interface RepoUpdate {
   name?: string | null;
   url?: string | null;
   default_branch?: string | null;
-  settings?: Record<string, unknown> | null;
+  settings?: RepoSettings | null;
 }
 
 export interface ReposSummaryResponse {
@@ -6804,6 +6911,9 @@ export interface WorkspaceRepoEntry {
   status?: string;
   docs_enabled?: boolean;
   docs_skip_reason?: string | null;
+  indexed_commit?: string | null;
+  live_head?: string | null;
+  index_behind?: boolean | null;
 }
 
 /** Response returned when a repo is removed from the workspace config. */

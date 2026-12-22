@@ -16,7 +16,7 @@ Two forms reach here, and they anchor differently:
    ``/`` is the *web* root, which is almost never the repository root: Flask
    serves ``static/`` from ``app/static/``, Django collects from
    ``<app>/static/``, and Vite treats the directory holding ``index.html`` as
-   the project root. Two anchors are tried, in order:
+   the project root. These anchors are tried, in order:
 
    a. The referencing page's own directory. This is the bundler convention and
       it is what makes the flagship edge work — ``ui/index.html`` writing
@@ -25,7 +25,10 @@ Two forms reach here, and they anchor differently:
    b. Its ``public/`` subdirectory, which Vite, CRA and Vue CLI copy to the
       web root verbatim — ``ui/index.html`` writing ``/ico/favicon.png`` means
       ``ui/public/ico/favicon.png``.
-   c. Failing both, a unique path suffix anywhere in the repo, for the
+   c. A folder a server mounts at the URL's prefix, read from its static
+      mount (``app.use('/setup', express.static('web/public'))``, aiohttp
+      ``add_static``, Starlette ``StaticFiles``): see ``static_mounts``.
+   d. Failing those, a unique path suffix anywhere in the repo, for the
       server-rooted case (``templates/page.html`` referencing
       ``/static/app.css`` that lives in ``myapp/static/app.css``). Only when
       exactly one repo path ends with it — a tie yields no edge rather than a
@@ -43,6 +46,8 @@ from __future__ import annotations
 
 import posixpath
 from typing import TYPE_CHECKING
+
+from .static_mounts import resolve_mounted
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -79,7 +84,11 @@ def resolve_html_asset(
         public = posixpath.normpath(posixpath.join(importer_dir, "public", tail))
         if public in ctx.path_set:
             return public
-        # (c) otherwise a unique suffix anywhere in the repo.
+        # (c) a folder a server mounts at the URL's prefix (static_mounts.py).
+        mounted = resolve_mounted(tail, ctx)
+        if mounted is not None:
+            return mounted
+        # (d) otherwise a unique suffix anywhere in the repo.
         return _unique_suffix_match(tail, ctx)
 
     resolved = posixpath.normpath(posixpath.join(importer_dir, raw))

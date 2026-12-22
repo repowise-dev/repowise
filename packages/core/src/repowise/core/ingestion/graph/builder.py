@@ -64,6 +64,12 @@ def _clear_resolved_imports(parsed: ParsedFile) -> None:
             binding.source_file = None
 
 
+def _record_candidates(imp: Import, targets: tuple[str, ...]) -> None:
+    """Give *imp*'s bindings every file it resolved to, when there is more than one."""
+    for binding in imp.bindings:
+        binding.candidate_files = targets if len(targets) > 1 else ()
+
+
 def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
     """Fold one more import into an edge's ``type_only`` / ``deferred`` /
     ``guarded`` marks, by :func:`~repowise.core.ingestion.models.combine_load_kinds`
@@ -451,6 +457,7 @@ class GraphBuilder(
                 language=sym.language,
                 parent_name=sym.parent_name,
                 signature=sym.signature,
+                extension_receiver=sym.extension_receiver,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
                 explicit_interface=sym.explicit_interface,
@@ -516,7 +523,7 @@ class GraphBuilder(
             if module is None:
                 module = PurePosixPath(path).with_suffix("").as_posix().replace("/", ".")
             for sym in parsed.symbols:
-                prefix = f"{module}.{sym.parent_name}" if sym.parent_name else module
+                prefix = f"{module}.{sym.parent_name.replace('::', '.')}" if sym.parent_name else module
                 sym.qualified_name = f"{prefix}.{sym.name}"
                 if sym.id in self._graph:
                     self._graph.nodes[sym.id]["qualified_name"] = sym.qualified_name
@@ -652,6 +659,7 @@ class GraphBuilder(
             for imp, targets in zip(parsed.imports, resolved, strict=True):
                 if targets:
                     imp.resolved_file = targets[0]
+                _record_candidates(imp, targets)
                 for target in targets:
                     file_imports.add(target)
                     self._add_import_edge(path, target, imp, _unit_fanout, _own_dir)
@@ -737,7 +745,8 @@ class GraphBuilder(
             self._resolve_fsharp_compile_order(ctx, progress=progress)
 
         # --- Phase 2: Resolve heritage (extends/implements) ---
-        self._resolve_heritage(import_targets, progress=progress, scope=scope_set)
+        jvm = getattr(ctx, JVM_INDEX_KEY, None)
+        self._resolve_heritage(import_targets, progress=progress, scope=scope_set, jvm_index=jvm)
 
         # --- Phase 2b: Resolve Go structural interface satisfaction ---
         # Go has no `implements` keyword; connect concrete types to the
@@ -754,7 +763,7 @@ class GraphBuilder(
             registrations=run_global,
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
-            jvm_index=getattr(ctx, JVM_INDEX_KEY, None),
+            jvm_index=jvm,
             dotnet_index=getattr(ctx, "_dotnet_index", None),
         )
         self._seeded_pairings = None  # read once: the next build seeds again or resolves

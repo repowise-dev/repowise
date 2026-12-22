@@ -9,7 +9,6 @@ the other's internals.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 import click
@@ -40,10 +39,15 @@ class CostGateDeclined(Exception):  # noqa: N818 — a control-flow signal, not 
 
 
 def _is_noninteractive_stream() -> bool:
-    """True when stdin is not a terminal or ``--progress json`` owns stdout."""
+    """True when stdin is not a terminal or ``--progress json`` owns stdout.
+
+    Not ``isatty()``: on Windows it is true for ``< NUL``, how agents start a
+    command, and the prompt then fails on an empty read.
+    """
+    from repowise.cli._stdio import stdin_is_console
     from repowise.cli.agent_events import active
 
-    return not sys.stdin.isatty() or active() is not None
+    return not stdin_is_console() or active() is not None
 
 
 def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bool:
