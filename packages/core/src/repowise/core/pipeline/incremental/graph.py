@@ -1328,7 +1328,7 @@ async def rebuild_graph_and_git(
         patch_plan=getattr(graph_builder, "patch_plan", None),
     )
     graph_builder.incremental_graph_decision |= {
-        "edited_files": len(file_diffs),
+        "edited_files": sum(not _excluded(fd.path) for fd in file_diffs),
         "indexed_files": len(parsed_files),
     }
     if reused:
