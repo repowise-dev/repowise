@@ -2906,38 +2906,72 @@ class CallResolver(
             hit = self._module_alias_call(file_path, held, call, caller_id)
             if hit is not None:
                 return self._body_typed_call(caller_id, hit.callee_id, "import", call.line)
-        local = self._import_maps.local_binding(file_path, receiver_name, call.line)
-        if local is not None:
-            binding, guessed = local
-            # A parameter holds what its caller passes, never the module.
-            if binding is None or (
-                guessed and self._python_parameter_at(file_path, call.line, receiver_name)
-            ):
-                return None
-            module_file = binding.source_file if binding.is_module_alias else None
-            if module_file is None and self._language_of(file_path) == "python":
-                # ``from . import util`` in a body binds the submodule itself,
-                # so ``util.warn()`` follows its ``__init__`` re-export.
-                module_file = self._module_bound(binding)
-            name_file = binding.source_file
-        else:
-            guessed = False
-            module_file = self._module_aliases.get(file_path, {}).get(receiver_name)
-            if module_file is None:
-                # ``from . import util`` at module scope, likewise.
-                module_file = self._python_from_imported_module(file_path, receiver_name, caller_id)
-            name_file = self._import_names.get(file_path, {}).get(receiver_name)
+        resolved = self._module_receiver_binding(file_path, call, caller_id)
+        if resolved is None:
+            return None
+        module_file, name_file, guessed = resolved
         # Strategy 1: receiver is a module alias (e.g. "import models" → "models.User()")
         if module_file:
             hit = self._module_alias_call(file_path, module_file, call, caller_id)
             return _guessed(hit) if guessed else hit
+        return self._module_receiver_name_call(file_path, call, caller_id, name_file, guessed)
 
-        # Strategy 1b: receiver in import names (non-alias fallback for backward compat)
+    def _module_receiver_binding(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[str | None, str | None, bool] | None:
+        """``(module file, name file, guessed)`` the receiver's import binds,
+        or None where the receiver is refused outright: a function-body
+        import answers first, else the file-wide maps."""
+        local = self._import_maps.local_binding(file_path, call.receiver_name, call.line)
+        if local is not None:
+            return self._module_receiver_local_binding(file_path, call, local)
+        return self._module_receiver_scope_binding(file_path, call, caller_id)
+
+    def _module_receiver_local_binding(
+        self, file_path: str, call: CallSite, local: tuple[NamedBinding | None, bool]
+    ) -> tuple[str | None, str | None, bool] | None:
+        """The binding a function-body import gives the receiver, or None
+        where it holds no module: a parameter holds what its caller
+        passes, never the module."""
+        binding, guessed = local
+        if binding is None or (
+            guessed and self._python_parameter_at(file_path, call.line, call.receiver_name)
+        ):
+            return None
+        module_file = binding.source_file if binding.is_module_alias else None
+        if module_file is None and self._language_of(file_path) == "python":
+            # ``from . import util`` in a body binds the submodule itself,
+            # so ``util.warn()`` follows its ``__init__`` re-export.
+            module_file = self._module_bound(binding)
+        return module_file, binding.source_file, guessed
+
+    def _module_receiver_scope_binding(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[str | None, str | None, bool]:
+        """The binding the file-wide maps give the receiver at module scope."""
+        receiver_name = call.receiver_name
+        module_file = self._module_aliases.get(file_path, {}).get(receiver_name)
+        if module_file is None:
+            # ``from . import util`` at module scope, likewise.
+            module_file = self._python_from_imported_module(file_path, receiver_name, caller_id)
+        name_file = self._import_names.get(file_path, {}).get(receiver_name)
+        return module_file, name_file, False
+
+    def _module_receiver_name_call(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        name_file: str | None,
+        guessed: bool,
+    ) -> ResolvedCall | None:
+        """Strategy 1b: receiver in import names (non-alias fallback for
+        backward compat)."""
         if name_file is None:
             return None
         handled, hit = self._python_imported_name_call(file_path, call, caller_id)
         if not handled:
-            published = self._published_by(name_file, receiver_name, call.target_name)
+            published = self._published_by(name_file, call.receiver_name, call.target_name)
             hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         return _guessed(hit) if guessed else hit
 

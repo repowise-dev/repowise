@@ -696,26 +696,49 @@ class ReceiverTypingMixin(
             if "::" in type_name:
                 return self._java_member_target(file_path, call, caller_id, type_name)
         if self._language_of(file_path) == "python" and "." in type_name:
-            # ``ops.DropIndexOp``: the class its import head names, or
-            # nothing. Its bare tail is never looked up repo-wide.
-            found = self._python_dotted_class(file_path, type_name)
-            if found is None:
-                return None
-            sym_id = self._declares(found[1], call.target_name)
-            return None if sym_id is None else (sym_id, found[2])
+            return self._python_dotted_receiver_target(file_path, call, type_name)
         bare = id_segment_name(type_name)
+        found = self._typed_receiver_bare_lookup(file_path, call, caller_id, type_name, bare)
+        if found is not None:
+            return found
+        return self._typed_receiver_fallback(file_path, call, caller_id, bare)
+
+    def _python_dotted_receiver_target(
+        self, file_path: str, call: CallSite, type_name: str
+    ) -> tuple[str, str] | None:
+        """The member *call* names on the class a dotted Python annotation
+        names: ``ops.DropIndexOp`` is the class its import head names, or
+        nothing — its bare tail is never looked up repo-wide."""
+        found = self._python_dotted_class(file_path, type_name)
+        if found is None:
+            return None
+        sym_id = self._declares(found[1], call.target_name)
+        return None if sym_id is None else (sym_id, found[2])
+
+    def _typed_receiver_bare_lookup(
+        self, file_path: str, call: CallSite, caller_id: str, type_name: str, bare: str
+    ) -> tuple[str, str] | None:
+        """The direct lookup for *type_name*: a qualified spelling first,
+        taken only where it answers inside a scope, else its bare name."""
         if bare != type_name:
             found = self._typed_receiver_lookup(file_path, call, caller_id, type_name)
             if found is not None and found[1] != "global":
                 return found
-        found = self._typed_receiver_lookup(file_path, call, caller_id, bare, type_name)
-        if found is None and self._strategies_for(file_path).inherited_typed_receiver:
+        return self._typed_receiver_lookup(file_path, call, caller_id, bare, type_name)
+
+    def _typed_receiver_fallback(
+        self, file_path: str, call: CallSite, caller_id: str, bare: str
+    ) -> tuple[str, str] | None:
+        """Where the direct lookup found nothing: the inherited, Go-embedded
+        and C++ reached/base-class routes, in that order."""
+        if self._strategies_for(file_path).inherited_typed_receiver:
             return self._inherited_typed_target(file_path, call, caller_id, bare)
-        if found is None and self._language_of(file_path) == "go":
+        if self._language_of(file_path) == "go":
             promoted = self._go_embedded_method(file_path, bare, call.target_name)
             if promoted is not None and promoted[1] != caller_id:
                 return promoted[1], "import"
-        if found is None and self._language_of(file_path) == "cpp":
+        found = None
+        if self._language_of(file_path) == "cpp":
             found = self._cpp_reached_method(file_path, call, caller_id, bare)
         if found is None and self._language_of(file_path) == "cpp":
             return self._cpp_base_class_target(call, caller_id, bare)
