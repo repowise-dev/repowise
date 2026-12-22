@@ -862,6 +862,10 @@ def _explained_target(
         return None
     handler, workloads = found
     listed = [row for row, _ in picked if not row.get("routes")]
+    # The handler breakdown counts self time only. It cannot explain waits
+    # or safely add them to the shares of the functions it drives.
+    if any(row.get("wait_share") is not None for row in listed):
+        return None
     run_id = _target_run(view, workloads, listed)
     if run_id is None:
         return None
