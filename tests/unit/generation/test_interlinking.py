@@ -278,6 +278,24 @@ def test_a_shared_symbol_name_means_the_pages_own_file_or_none():
     assert index.resolve("only", "lib/utils.ts") == "file_page:src/a/index.ts"
 
 
+@pytest.mark.parametrize("name", ["get_context", "fileHref", "MAX_LINKS"])
+def test_a_code_name_shared_with_a_test_means_the_production_file(name):
+    files = [_parsed("tests/test_index.ts", name), _parsed("src/a/index.ts", name)]
+    for order in (files, files[::-1]):
+        index = LinkIndex.build(SHARED, order)
+        assert index.resolve(name, "lib/utils.ts") == "file_page:src/a/index.ts"
+
+
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [("table", "tests/test_index.ts"), ("get_context", "src/b/index.ts")],
+    ids=["a plain word", "two production files"],
+)
+def test_a_name_without_one_clear_owner_gets_no_link(name, other):
+    index = LinkIndex.build(SHARED, [_parsed("src/a/index.ts", name), _parsed(other, name)])
+    assert index.resolve(name, "lib/utils.ts") is None
+
+
 def test_a_file_without_a_page_still_makes_its_name_shared():
     index = LinkIndex.build([_make_page("file_page", "src/a/setup.py")], [_parsed("lib/setup.py")])
     assert index.resolve("setup.py", "docs/guide.md") is None

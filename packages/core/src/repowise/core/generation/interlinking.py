@@ -22,6 +22,9 @@ from typing import Any
 
 import structlog
 
+from repowise.core.analysis.decisions.rule_check import code_shaped
+from repowise.core.code_origin import path_origin
+
 from .models import GeneratedPage, compute_page_id
 
 log = structlog.get_logger(__name__)
@@ -56,6 +59,18 @@ def _add_file(files: dict[str, str | set[str]], name: str, path: str) -> None:
         known.add(path)
     elif known != path:
         files[name] = {known, path}
+
+
+def _defining_file(name: str, files: str | set[str] | None) -> str:
+    """The one production file among the *files* that share *name*, else ``""``.
+
+    Only for a name shaped like code: a plain word such as ``json`` rarely means
+    the symbol that happens to have it.
+    """
+    if not isinstance(files, set) or not code_shaped(name):
+        return ""
+    production = [path for path in files if path_origin(path) == "production"]
+    return production[0] if len(production) == 1 else ""
 
 
 @dataclass
@@ -152,7 +167,8 @@ class LinkIndex:
         # A path or page target written in full.
         if ref in self.by_target:
             return self.by_target[ref]
-        return self._page_of(self.files_by_symbol.get(ref), (own_file,))
+        files = self.files_by_symbol.get(ref)
+        return self._page_of(files, (own_file, _defining_file(ref, files)))
 
     def _page_of(self, files: str | set[str] | None, near: tuple[str, ...]) -> str | None:
         """The page of the only file, or of the first *near* path among several."""
