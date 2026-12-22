@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
 from typing import NamedTuple
 
 from ..framework_routes import java_code, scan_code
@@ -105,10 +106,13 @@ _BLOCK_COMMENT = re.compile(r"/\*(?:.|\n)*?\*/")
 _NEWLINE = re.compile(r"\n")
 
 # Python annotates after the name: ``x: T``. The closer keeps the pattern off
-# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T.
+# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T. The
+# colon and the type share the name's line: ``if s:`` opens a block. A dotted or
+# quoted type is also what a dict, a slice or a lambda spells after a colon, so
+# ``_python_annotates`` checks where one stands.
 _PY_TYPE = r"""(?P<quote>["']?)(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|[A-Z]\w*)(?P=quote)"""
 _PY_ANNOTATED = re.compile(
-    rf"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*{_PY_TYPE}\s*(?=(?P<closer>[=,)\]\n]))"
+    rf"(?<![\w.])(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=(?P<closer>[=,)\]\n]))"
 )
 
 # ``x = T(...)``. Bare-named: ``x = Foo.bar(...)`` is a call on a class, not a
@@ -121,7 +125,7 @@ _PY_CONSTRUCTED = re.compile(r"(?m)^[ \t]*(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-
 # enclosing class wherever it sits, never of the body that makes it. A chain
 # is refused as ``_KT_CONSTRUCTED`` refuses one.
 _PY_SELF_ANNOTATED = re.compile(
-    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*{_PY_TYPE}\s*(?=[=\n])"
+    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=[=\n])"
 )
 _PY_SELF_CONSTRUCTED = re.compile(
     r"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*"
@@ -1470,7 +1474,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             if not _reads_type(match, cleaned, named_traits):
                 continue
             if (
-                pattern is _GO_FIELD or pattern in (_PY_ANNOTATED, _PY_SELF_ANNOTATED)
+                pattern in (_GO_FIELD, _PY_ANNOTATED, _PY_SELF_ANNOTATED)
             ) and "." in raw:
                 # ``pkg.T`` kept whole: its bare ``T`` may be another package/module's type.
                 type_name, unwrapped = raw, False
@@ -1951,8 +1955,63 @@ def _cpp_construction_ends(cleaned: str, match: re.Match[str]) -> bool:
     return _ends_statement(cleaned, _call_end(cleaned, opener + 1), "cpp")
 
 
+# A single-line string is one token, so a bracket in it opens nothing. A line
+# opening a ``def`` or ``class`` is in no bracket, whatever came before it; a
+# ``def`` token runs to its parameter list. Ceiling: a type parameter list
+# holding brackets (``def f[T: list[int]](..)``) hides the parameters.
+_PY_BRACKET = re.compile(
+    r"""(?m)"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()\[\]{}]"""
+    r"|^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+\s*(?:\[[^\[\]]*\])?\s*\(|class\b)"
+)
+_PY_OPEN_LAMBDA = re.compile(r"\blambda\b[^:]*$")
+
+
+class _PyBracket(NamedTuple):
+    start: int
+    parameters: bool
+
+
+@lru_cache(maxsize=1)
+def _python_brackets(cleaned: str) -> tuple[list[int], list[_PyBracket | None]]:
+    """The offsets where the innermost open bracket changes, and that bracket."""
+    offsets: list[int] = [0]
+    innermost: list[_PyBracket | None] = [None]
+    stack: list[_PyBracket] = []
+    for match in _PY_BRACKET.finditer(cleaned):
+        token = match.group()
+        if token[0] in "\"'":
+            continue
+        if len(token) > 1:
+            stack.clear()
+        if token[-1] in "([{":
+            stack.append(_PyBracket(match.end(), len(token) > 1))
+        elif stack:
+            stack.pop()
+        offsets.append(match.end())
+        innermost.append(stack[-1] if stack else None)
+    return offsets, innermost
+
+
+def _python_annotates(cleaned: str, match: re.Match[str]) -> bool:
+    """Does *match* stand where Python reads an annotation: a parameter or a whole statement?
+
+    Asked of a dotted or quoted type only: ``{s: conf.value}``, ``xs[s:xs.end]``
+    and ``lambda s: s.name`` spell one after a colon too.
+    """
+    if not match.group("quote") and "." not in match.group("type"):
+        return True
+    start = match.start("name")
+    offsets, innermost = _python_brackets(cleaned)
+    opened = innermost[bisect_right(offsets, start) - 1]
+    if opened is None:
+        return cleaned[cleaned.rfind("\n", 0, start) + 1 : start].strip() in ("", "self.")
+    return opened.parameters and not _PY_OPEN_LAMBDA.search(cleaned, opened.start, start)
+
+
 # Declaration shapes a regex cannot close by itself, checked past the match.
 _MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
+    _PY_ANNOTATED: _python_annotates,
+    _PY_SELF_ANNOTATED: _python_annotates,
     _CPP_CONSTRUCTED: _cpp_construction_ends,
     _CPP_DIRECT_INIT: _cpp_constructs_in_place,
     _KT_CONSTRUCTED_LAMBDA: lambda cleaned, match: _ends_statement(

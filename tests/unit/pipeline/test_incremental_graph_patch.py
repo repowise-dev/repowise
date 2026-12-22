@@ -2361,13 +2361,20 @@ _PY_RETURNS = {
         "        return cls()\n\n"
         "    def draw(self):\n"
         "        return 1\n\n\n"
+        "class Tile(Shape):\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return 0\n\n"
+        "    def draw(self):\n"
+        "        return 2\n\n\n"
         "def load():\n"
         "    from pkg import red as found\n\n"
         "    return found\n"
     ),
     "use.py": (
-        "from pkg.make import Shape, load\n\n\n"
+        "from pkg.make import Shape, Tile, load\n\n\n"
         "def shape():\n    made = Shape.create()\n    made.draw()\n\n\n"
+        "def tile():\n    made = Tile.create()\n    made.draw()\n\n\n"
         "def paint_all():\n    load().paint()\n"
     ),
 }
@@ -2375,19 +2382,26 @@ _PY_RETURNS = {
 
 @pytest.mark.parametrize("back", [False, True], ids=["edit", "undo"])
 @pytest.mark.parametrize(
-    ("old", "new"),
+    "swaps",
     [
-        ("return cls()", "return None"),
-        ("return cls()", "cls = object\n        return cls()"),
-        ("import red as", "import blue as"),
-        ("return found", "return None"),
+        (("return cls()", "return None"),),
+        (("return cls()", "cls = object\n        return cls()"),),
+        (("return cls()", "return 1"), ("return 0", "return cls()")),
+        (("import red as", "import blue as"),),
+        (("return found", "return None"),),
+        (("return found", "found = 3\n    return found"),),
+        (("def load():", "found = 3\n\n\ndef load():"),),
     ],
+    ids=["cls", "cls_rebound", "cls_moved", "module", "module_gone", "rebound", "rebound_above"],
 )
 def test_a_python_body_that_types_another_files_call_re_resolves_it(
-    tmp_path: Path, old: str, new: str, back: bool
+    tmp_path: Path, swaps: tuple[tuple[str, str], ...], back: bool
 ) -> None:
     made = _PY_RETURNS["pkg/make.py"]
-    before, after = (made.replace(old, new), made)[:: 1 if back else -1]
+    changed = made
+    for old, new in swaps:
+        changed = changed.replace(old, new)
+    before, after = (changed, made)[:: 1 if back else -1]
     tree = tmp_path / "tree"
     _write(tree, {**_PY_RETURNS, "pkg/make.py": before})
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])

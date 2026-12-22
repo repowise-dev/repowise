@@ -8,6 +8,7 @@ from collections.abc import Iterable
 
 from ..decorator_names import decorator_base, is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
+from ..languages.receiver_types import scan_binding_positions
 from ..models import NamedBinding, ParsedFile, Symbol
 from ..return_types import declared_return_type
 from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
@@ -109,6 +110,40 @@ def _own_body(symbol: Symbol, symbols: Iterable[Symbol]) -> list[int]:
     ]
 
 
+def _declares_cls(symbol: Symbol, symbols: Iterable[Symbol]) -> bool:
+    """Whether a def or class inside *symbol* is itself named ``cls``."""
+    return any(
+        s.name == "cls"
+        and (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
+        and symbol.start_line < s.start_line <= symbol.end_line
+        for s in symbols
+    )
+
+
+def _binds_outside_imports(
+    name: str,
+    body: Iterable[int],
+    lines: list[str],
+    symbols: Iterable[Symbol],
+    positions: Iterable[tuple[int, int, str]],
+) -> bool:
+    """Whether *name* is bound, in *body* or at module scope, other than by an import.
+
+    *positions* are the file's ``scan_binding_positions``. A def or class of
+    that name anywhere in the file counts.
+    """
+    defined = [s for s in symbols if s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS]
+    if any(s.name == name for s in defined):
+        return True
+    own = set(body)
+    scoped = [(s.start_line, s.end_line) for s in defined]
+    return any(
+        line in own or not any(start <= line <= end for start, end in scoped)
+        for line, _, bound in positions
+        if bound == name and line <= len(lines) and not _IMPORT_LINE.match(lines[line - 1])
+    )
+
+
 def _name_returned(expr: str) -> str | None:
     """The name or dotted name *expr* is, or None for any other expression."""
     name = _NAME_RETURNED.fullmatch(expr)
@@ -127,18 +162,27 @@ def _import_sources(parsed: ParsedFile) -> dict[str, set[str]]:
 
 
 def _telling_return(
-    symbol: Symbol, own: list[int], lines: list[str], imported: dict[str, set[str]]
+    symbol: Symbol, parsed: ParsedFile, text: str, lines: list[str], imported: dict[str, set[str]]
 ) -> str | None:
-    """What the body lines *own* of *symbol* return when it types a call, else None."""
+    """What *symbol*'s body returns when that types a call, else None."""
+    own = _own_body(symbol, parsed.symbols)
     if not _ends_in_return(lines, own, symbol.start_line):
         return None
     body = [lines[n - 1] for n in own if n <= len(lines)]
     if _returns_only_cls_calls(body):
-        if any(_CLS_REBOUND.search(line) for line in lines[symbol.start_line : symbol.end_line]):
+        if _declares_cls(symbol, parsed.symbols) or any(
+            _CLS_REBOUND.search(line) for line in lines[symbol.start_line : symbol.end_line]
+        ):
             return None
-        return " ".join(["cls", *(decorator_base(d) for d in symbol.decorators)])
+        return " ".join([f"{symbol.parent_name}.cls", *(decorator_base(d) for d in symbol.decorators)])
     names = {_name_returned(ret.group(1)) for line in body if (ret := _RETURN.match(line))}
     if not names or not names <= imported.keys() or any(_YIELD.search(line) for line in body):
+        return None
+    positions = scan_binding_positions(text, "python")
+    if any(
+        _binds_outside_imports(name.split(".")[0], own, lines, parsed.symbols, positions)
+        for name in names
+    ):
         return None
     return " ".join(sorted({source for name in names for source in imported[name]}))
 
@@ -149,7 +193,6 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
     A classmethod returning ``cls(...)`` and a function handing on an imported
     module, which ``PythonReturnTypes`` reads from the body, so a caller can
     tell whether an edit changed one. Functions of one name share an entry.
-    Ceiling: an imported name the function also rebinds still reads as the import.
     """
     if parsed.file_info.language != "python":
         return {}
@@ -169,7 +212,7 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
             n <= symbol.end_line for n in telling[at : at + 1]
         ):
             continue
-        found = _telling_return(symbol, _own_body(symbol, parsed.symbols), lines, imported)
+        found = _telling_return(symbol, parsed, text, lines, imported)
         if found is not None:
             out[symbol.name] = f"{out[symbol.name]}|{found}" if symbol.name in out else found
     return out
@@ -214,12 +257,7 @@ class PythonReturnTypes:
     def _redeclares_cls(self, symbol: Symbol, path: str) -> bool:
         """Whether a def or class inside *symbol* is itself named ``cls``."""
         parsed = self._parsed_files.get(path)
-        return parsed is not None and any(
-            s.name == "cls"
-            and (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
-            and symbol.start_line < s.start_line <= symbol.end_line
-            for s in parsed.symbols
-        )
+        return parsed is not None and _declares_cls(symbol, parsed.symbols)
 
     def _python_qualified_class(
         self, file_path: str, type_name: str
@@ -363,28 +401,16 @@ class PythonReturnTypes:
             return None
         return None if self._published(source, exported, top_level=True) else source
 
-    def _bound_outside_imports(self, path: str, body: list[int], name: str) -> bool:
-        """Whether *name* is bound, in *body* or at module scope, other than by an import.
-
-        A def or class of that name anywhere in the file counts.
-        """
-        lines = self._lines_of(path)
-        own = set(body)
+    def _bound_outside_imports(self, path: str, body: Iterable[int], name: str) -> bool:
+        """``_binds_outside_imports`` of *name* in *path*."""
         parsed = self._parsed_files.get(path)
-        defined = [
-            s
-            for s in (parsed.symbols if parsed is not None else ())
-            if s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS
-        ]
-        if any(s.name == name for s in defined):
-            return True
-        scoped = [(s.start_line, s.end_line) for s in defined]
-        for line, _, bound in self._binding_positions_for(path, "python"):
-            if bound != name or line > len(lines) or _IMPORT_LINE.match(lines[line - 1]):
-                continue
-            if line in own or not any(start <= line <= end for start, end in scoped):
-                return True
-        return False
+        return _binds_outside_imports(
+            name,
+            body,
+            self._lines_of(path),
+            parsed.symbols if parsed is not None else (),
+            self._binding_positions_for(path, "python"),
+        )
 
     def _property_type_id(self, class_file: str, class_id: str, name: str) -> str | None:
         """The class a Python ``@property`` getter *class_id* declares returns.
