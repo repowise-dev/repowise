@@ -142,6 +142,35 @@ def test_inconclusive_pid_probe_preserves_an_old_lock(update_guard, monkeypatch)
     release()
 
 
+def test_delayed_release_succeeds_if_the_lock_is_already_gone(update_guard, caplog):
+    path, acquire, release = update_guard
+    assert acquire() is None
+    owner = locks._read_payload(path)
+    release()
+    assert not path.exists()
+
+    assert locks._release_with_retries(path, owner, (0,))
+    assert str(path) not in caplog.text
+
+
+def test_release_warns_and_preserves_an_unreadable_lock(update_guard, monkeypatch, caplog):
+    path, acquire, release = update_guard
+    assert acquire() is None
+    original = path.read_bytes()
+
+    def deny_read(current):
+        raise PermissionError(current)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(locks, "_read_payload", deny_read)
+        release()
+
+    assert f"Could not read {path} during release" in caplog.messages
+    assert path.read_bytes() == original
+    release()
+    assert not path.exists()
+
+
 def test_release_retries_when_the_guard_stays_busy(update_guard, monkeypatch, caplog):
     path, acquire, release = update_guard
     assert acquire() is None
