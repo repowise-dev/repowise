@@ -255,8 +255,8 @@ async def indexed(tmp_path: Path):
         await engine.dispose()
 
 
-async def _add(factory, repo_id: str, *, deps=(), files=(), sites=()) -> None:
-    from repowise.core.persistence.models import ExternalSystem, HealthFileMetric, StatementSiteRow
+async def _add(factory, repo_id: str, *, deps=(), files=()) -> None:
+    from repowise.core.persistence.models import ExternalSystem, HealthFileMetric
 
     async with get_session(factory) as session:
         session.add_all(
@@ -268,11 +268,6 @@ async def _add(factory, repo_id: str, *, deps=(), files=(), sites=()) -> None:
             HealthFileMetric(repository_id=repo_id, file_path=path, code_origin=origin)
             for path, origin in files
         )
-        session.add_all(
-            StatementSiteRow(repository_id=repo_id, ordinal=i, file_path=path, line=1,
-                             channel=channel, target="table", via="call")
-            for i, (path, channel) in enumerate(sites)
-        )  # fmt: skip
         await session.commit()
 
 
@@ -332,13 +327,13 @@ async def test_signals_read_the_registry_package_of_an_alias(indexed) -> None:
     }
 
 
-async def test_postgrest_calls_in_production_code_suggest_postgres(indexed) -> None:
+async def test_a_supabase_client_suggests_postgres(indexed) -> None:
     root, factory, repo_id = indexed
     await _add(
         factory,
         repo_id,
-        files=(("src/db.ts", "production"), ("tests/db.test.ts", "test")),
-        sites=(("src/db.ts", "postgrest"), ("tests/db.test.ts", "postgrest"), ("src/db.ts", "sql")),
+        deps=(("@supabase/supabase-js", "npm", "package.json", False),),
+        files=(("src/db.ts", "production"),),
     )
 
     async with get_session(factory) as session:
@@ -347,7 +342,7 @@ async def test_postgrest_calls_in_production_code_suggest_postgres(indexed) -> N
     # No remote: the forge has nothing to read.
     assert signals == {
         "postgres": Signal(
-            "postgres", "statement_sites:postgrest", "1 PostgREST call in production code"
+            "postgres", "postgres_driver", "@supabase/supabase-js in package.json"
         )
     }
 

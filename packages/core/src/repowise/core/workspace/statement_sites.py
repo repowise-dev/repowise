@@ -44,8 +44,10 @@ no name, so it can make a join ambiguous but never wrong. Test, docs-example,
 vendored and build files issue no production statements and are skipped
 (``code_origin``).
 
-:func:`refresh_statement_sites` is the one entry point the CLI and the hosted
-indexer call, with their own session.
+Only database evidence reads the sites, and a read is the whole repository. So
+an index or update calls :func:`keep_statement_sites`, which reads only for a
+store that holds such evidence, and adding the first one calls
+:func:`ensure_statement_sites`.
 """
 
 from __future__ import annotations
@@ -3042,6 +3044,47 @@ async def read_statement_sites(
     return attach_functions(sites, spans)
 
 
+async def keep_statement_sites(
+    session: Any,
+    repo_id: str,
+    repo_path: Path | str,
+    *,
+    changed_paths: Iterable[str] | None = None,
+) -> int | None:
+    """:func:`refresh_statement_sites` for a store whose evidence reads the sites.
+
+    Any other store gets no read: its rows are marked out of date when they may
+    be, for :func:`ensure_statement_sites` to read again.
+    """
+    from repowise.core.persistence.crud.statement_sites import (
+        holds_site_evidence,
+        stamp_sites_fingerprint,
+        stored_sites_fingerprint,
+    )
+
+    if await holds_site_evidence(session, repo_id):
+        return await refresh_statement_sites(
+            session, repo_id, repo_path, changed_paths=changed_paths
+        )
+    stored = await stored_sites_fingerprint(session, repo_id)
+    if stored is not None and (
+        changed_paths is None
+        or stored != sites_fingerprint(Path(repo_path))
+        or sites_relevant(changed_paths)
+    ):
+        async with session.begin_nested():
+            await stamp_sites_fingerprint(session, repo_id, None)
+    return None
+
+
+async def ensure_statement_sites(session: Any, repo_id: str, repo_path: Path | str) -> None:
+    """Read the sites if no read is stored or it is out of date."""
+    from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+
+    if await stored_sites_fingerprint(session, repo_id) is None:
+        await refresh_statement_sites(session, repo_id, repo_path)
+
+
 async def refresh_statement_sites(
     session: Any,
     repo_id: str,
@@ -3051,7 +3094,7 @@ async def refresh_statement_sites(
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
-    *changed_paths* None (an init) always reads. Given (an update), it reads
+    *changed_paths* None always reads. Given (an update), it reads
     only when one of them can move a site (:func:`_touches`, against what the
     last read used) or the stored rows were read with another fingerprint,
     and returns None when it skipped. A read is the whole repo (a helper's
@@ -3099,7 +3142,9 @@ async def refresh_statement_sites(
 __all__ = [
     "STATEMENT_SITES_VERSION",
     "attach_functions",
+    "ensure_statement_sites",
     "graph_calls",
+    "keep_statement_sites",
     "read_python_sites",
     "read_schedule_sites",
     "read_sites",

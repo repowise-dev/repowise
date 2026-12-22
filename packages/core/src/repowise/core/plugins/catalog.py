@@ -203,7 +203,7 @@ class Signal:
 
     #: The entry's id.
     id: str
-    #: The detector that found it (``error_reporter:sentry``, ``statement_sites:postgrest``).
+    #: The detector that found it (``error_reporter:sentry``, ``postgres_driver``).
     detector: str
     #: What it found, for a person: ``sentry-sdk in requirements.txt``.
     evidence: str
@@ -214,9 +214,8 @@ async def load_signals(session: Any, repository_id: str, root: Path) -> dict[str
 
     Error trackers and Postgres drivers from the stored runtime dependencies of
     production code
-    (:func:`~repowise.core.evidence.runtime_setup.production_dependencies`), else
-    PostgREST calls in production code for Postgres; the forge from a GitHub or
-    GitLab remote. A signal says the repository has a reason, not that a step is
+    (:func:`~repowise.core.evidence.runtime_setup.production_dependencies`); the
+    forge from a GitHub or GitLab remote. A signal says the repository has a reason, not that a step is
     left: :func:`catalog_rows` says that (a set forge token, a stored sync).
     """
     from repowise.core.evidence.runtime_setup import production_dependencies
@@ -232,38 +231,10 @@ async def load_signals(session: Any, repository_id: str, root: Path) -> dict[str
     for named, package, manifest in await production_dependencies(session, repository_id, label):
         detector = _BY_ID[named].signal or named
         found.setdefault(named, Signal(named, detector, f"{package} in {manifest}"))
-    if "postgres" not in found and (calls := await _postgrest_calls(session, repository_id)):
-        noun = "call" if calls == 1 else "calls"
-        found["postgres"] = Signal(
-            "postgres", "statement_sites:postgrest", f"{calls} PostgREST {noun} in production code"
-        )
     forge = _forge_signal(root)
     if forge is not None:
         found["forge"] = forge
     return found
-
-
-async def _postgrest_calls(session: Any, repository_id: str) -> int:
-    """Stored PostgREST statement sites (a Supabase client's queries) in production files."""
-    from sqlalchemy import func, select
-
-    from repowise.core.persistence.models import HealthFileMetric, StatementSiteRow
-
-    query = (
-        select(func.count())
-        .select_from(StatementSiteRow)
-        .join(
-            HealthFileMetric,
-            (HealthFileMetric.repository_id == StatementSiteRow.repository_id)
-            & (HealthFileMetric.file_path == StatementSiteRow.file_path),
-        )
-        .where(
-            StatementSiteRow.repository_id == repository_id,
-            StatementSiteRow.channel == "postgrest",
-            HealthFileMetric.code_origin == "production",
-        )
-    )
-    return int((await session.execute(query)).scalar_one())
 
 
 def _forge_signal(root: Path) -> Signal | None:

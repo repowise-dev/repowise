@@ -111,6 +111,12 @@ class EvidenceKind:
     stores_empty: bool = False
 
     @property
+    def may_join_sites(self) -> bool:
+        """Whether an entry may join through the statement sites: a query count
+        does when it names no code location."""
+        return self.join == "statement" or self.name == "query_count"
+
+    @property
     def production_only(self) -> bool:
         """Every run of the kind is production: it needs no class flag and no commit."""
         return self.classes == ("production",)

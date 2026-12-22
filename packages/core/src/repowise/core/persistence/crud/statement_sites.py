@@ -1,6 +1,6 @@
 """CRUD for the statement-site index (``statement_sites``), see :mod:`repowise.core.workspace.statement_sites`.
 
-Written whole by every read, with the fingerprint of that read in
+Written whole by a read, which waits until evidence needs it, with the fingerprint of that read in
 ``statement_sites_stamp``, and read back as
 :class:`~repowise.core.evidence.statement_join.StatementSite`.
 """
@@ -15,7 +15,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...evidence.statement_join import Clauses, Columns, SiteRelationship, StatementSite
-from ..models import StatementSiteRow, StatementSitesStamp
+from ..models import EvidenceRun, StatementSiteRow, StatementSitesStamp
 from ._shared import _BATCH_SIZE
 
 
@@ -81,7 +81,7 @@ async def stamp_sites_fingerprint(
     fingerprint: str | None,
     inputs: Mapping[str, Any] | None = None,
 ) -> None:
-    """Record the read the stored sites come from; None makes the next update re-read."""
+    """Record the read the stored sites come from; None says they are out of date."""
     await session.merge(
         StatementSitesStamp(
             repository_id=repository_id,
@@ -150,6 +150,17 @@ async def relationship_loads(
     return out
 
 
+async def holds_site_evidence(session: AsyncSession, repository_id: str) -> bool:
+    """Whether a stored run may join through the statement sites, which nothing else reads."""
+    from ...evidence.kinds import evidence_kinds
+
+    kinds = [name for name, kind in evidence_kinds.items() if kind.may_join_sites]
+    query = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id, EvidenceRun.kind.in_(kinds)
+    )
+    return (await session.execute(query.limit(1))).first() is not None
+
+
 async def stored_sites_stamp(
     session: AsyncSession, repository_id: str
 ) -> tuple[str | None, dict[str, Any] | None]:
@@ -178,6 +189,7 @@ async def stored_sites_fingerprint(session: AsyncSession, repository_id: str) ->
 
 
 __all__ = [
+    "holds_site_evidence",
     "list_statement_sites",
     "relationship_loads",
     "replace_statement_sites",

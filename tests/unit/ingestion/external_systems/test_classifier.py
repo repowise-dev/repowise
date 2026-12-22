@@ -138,6 +138,8 @@ def test_error_reporters_are_named_per_ecosystem(name, ecosystem, source):
         ("gorm.io/driver/postgres", "go", True),
         ("deadpool-postgres", "cargo", True),
         ("@neondatabase/serverless", "npm", True),
+        ("@supabase/supabase-js", "npm", True),
+        ("supabase", "pypi", True),
         # An ORM names no database, and a name means another package elsewhere.
         ("sqlalchemy", "pypi", False),
         ("@prisma/client", "npm", False),
