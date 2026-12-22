@@ -396,6 +396,24 @@ def is_safe(f: Any) -> bool:
 PRODUCTION_ORIGIN = "production"
 
 
+def production_language_counts(
+    rows: Iterable[tuple[str, str | None]], origins: Mapping[str, str | None]
+) -> dict[str, int]:
+    """``{language: production files}``, most files first, from ``(path, language)`` file rows.
+
+    A file's origin is its stored ``code_origin`` in *origins*, else its
+    path's (:func:`~repowise.core.code_origin.path_origin`). The fold behind
+    :func:`~repowise.core.persistence.crud.analysis.dead_code.production_languages`,
+    over plain values for a caller without a database session.
+    """
+    counts = Counter(
+        language
+        for path, language in rows
+        if language and (origins.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
+    )
+    return dict(counts.most_common())
+
+
 def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
     """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
     path = field(f, "file_path")

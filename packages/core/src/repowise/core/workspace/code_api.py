@@ -48,7 +48,6 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.analysis.published_packages import BuildFacts, jvm_published
 from repowise.core.fsutils import repo_relative
 from repowise.core.ids import SYMBOL_SEP
-from repowise.core.ingestion.external_systems.maven_model import load_maven_reactor
 from repowise.core.ingestion.symbol_identity import local_symbol_id, outer_scope
 from repowise.core.pyparse import parse_python
 from repowise.core.workspace.maven_dependencies import _declared_reactor_projects
@@ -324,7 +323,7 @@ def _cargo(text: str, root: str, crate_dir: Path) -> tuple[str, frozenset[str]] 
 def _maven_packages(alias: str, repo_path: Path, counts: dict[str, int]) -> list[PublishedPackage]:
     facts = BuildFacts(repo_path)
     modules = {d: a for d, a in jvm_published(facts).items() if "pom.xml" in facts.tree[d]}
-    reactor = load_maven_reactor(repo_path, [repo_path / d / "pom.xml" for d in modules])
+    reactor = facts.maven_reactor
     declared = _declared_reactor_projects(reactor.projects, reactor.declared_manifests)
     projects = {p.manifest.rpartition("/")[0]: p for p in declared}
     module_infos = [d for d, files in facts.tree.items() if "module-info.java" in files]

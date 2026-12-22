@@ -199,6 +199,11 @@ async def changes_briefing(
     repo_id: str,
     window: str = Query("7d", description="7d | 30d | since (with ``since``)"),
     since: str | None = Query(None, description="ISO 8601 start of a ``since`` window"),
+    after: str | None = Query(
+        None,
+        description="A ``since`` window's cursor (``window.cursor`` of an earlier briefing):"
+        " the changes stored after it, whatever their merge time; ``since`` is then for display",
+    ),
     depth: str = Query("plain", description="plain | technical"),
     session: AsyncSession = Depends(get_db_session),
 ) -> ChangeBriefingResponse:
@@ -219,14 +224,18 @@ async def changes_briefing(
         raise HTTPException(
             status_code=422, detail="a since window needs since, and since needs window=since"
         )
+    try:
+        req = BriefingRequest(window=window, since=start, depth=depth, after=after)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
+    # The prose is written over the change summaries: start the ones an init
+    # left missing, and the prose waits for that run (not written twice).
+    await start_if_missing(session, repo_id, repo.local_path)
     out = await change_briefing(
-        resolve_request_session_factory(request),
-        repo_id,
-        repo.local_path,
-        BriefingRequest(window=window, since=start, depth=depth),
+        resolve_request_session_factory(request), repo_id, repo.local_path, req
     )
     if out is None:
         raise HTTPException(status_code=404, detail="No changes indexed")

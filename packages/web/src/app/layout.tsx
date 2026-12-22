@@ -22,6 +22,8 @@ import { UpgradeBanner } from "@/components/layout/upgrade-banner";
 import { ReleaseMoment } from "@/components/layout/release-moment";
 import { ViewTelemetry } from "@/components/layout/view-telemetry";
 import { TimeZoneSync } from "@/components/layout/time-zone-sync";
+import { orderRepositories } from "@/lib/repo-order";
+import { getRepoOrder } from "@/lib/repo-order.server";
 import { RouteError } from "@repowise-dev/ui/shared/route-states";
 import { callerBearer } from "@/lib/api/caller-credential";
 import { ApiClientError } from "@/lib/api/client";
@@ -94,6 +96,10 @@ export default async function RootLayout({
     reposUnavailable = true;
   }
 
+  const navRepos = orderRepositories(
+    repos, await getRepoOrder(), (repo) => repo.workspace_alias ?? repo.name, locale,
+  );
+
   return (
     <html
       lang={locale}
@@ -133,12 +139,12 @@ export default async function RootLayout({
                 </div>
                 <div className="flex flex-1 overflow-hidden print:block print:overflow-visible">
                 <Sidebar
-                  repos={repos}
+                  repos={navRepos}
                   workspace={workspace}
                   reposUnavailable={reposUnavailable}
                 />
                 <div className="flex flex-1 flex-col min-w-0 overflow-hidden print:block print:overflow-visible">
-                  <MobileNav repos={repos} workspace={workspace} />
+                  <MobileNav repos={navRepos} workspace={workspace} />
                   {/* A flex column, so anything a route layout stacks above
                       the page (repo breadcrumb, reindex hint, active-job
                       banner) is subtracted from the page's own height rather
@@ -162,7 +168,7 @@ export default async function RootLayout({
                 </div>
                 </div>
               </div>
-              <CommandPalette repos={repos} workspace={workspace} />
+              <CommandPalette repos={navRepos} workspace={workspace} />
               <ViewTelemetry />
             </ContextDrawerShell>
           </Suspense>

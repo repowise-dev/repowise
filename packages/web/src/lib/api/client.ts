@@ -17,7 +17,7 @@
  */
 
 import { configureApiClient } from "@repowise-dev/api-client";
-import { asCaller, callerBearer } from "./caller-credential";
+import { asCaller, asReaderHost, callerBearer } from "./caller-credential";
 
 // Client-side: empty string → relative requests proxied via Next.js rewrites.
 // Server-side: use REPOWISE_API_URL (the backend) since server `fetch` bypasses rewrites.
@@ -36,12 +36,15 @@ function getApiKey(): string | null {
 }
 
 // A request that arrived with its own bearer is answered with that bearer, not
-// the server's key. `next/headers` exists only on the server, so it is loaded
+// the server's key, and every read names the reader's Host for the API's
+// rebinding check. `next/headers` exists only on the server, so it is loaded
 // behind the `window` check, which the client build drops.
 const serverFetch: typeof fetch = async (input, init) => {
   const { headers } = await import("next/headers");
-  const bearer = callerBearer(await headers());
-  return fetch(input, bearer ? asCaller(init, bearer) : init);
+  const incoming = await headers();
+  const bearer = callerBearer(incoming);
+  const named = asReaderHost(init, incoming.get("host"));
+  return fetch(input, bearer ? asCaller(named, bearer) : named);
 };
 
 configureApiClient({

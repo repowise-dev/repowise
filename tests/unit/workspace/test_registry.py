@@ -122,6 +122,23 @@ class TestResolveRepoParam:
         assert registry.resolve_repo_param("frontend/") == "frontend"
         assert registry.resolve_repo_param(str((tmp_path / "frontend").resolve())) == "frontend"
 
+    def test_caller_alias_overrides_the_configured_default(self, tmp_path: Path) -> None:
+        from repowise.core.workspace.registry import caller_alias
+
+        config = _make_workspace(tmp_path, ["backend", "frontend"], default="backend")
+        registry = RepoRegistry(tmp_path, config)
+        token = caller_alias.set("frontend")
+        try:
+            assert registry.get_default_alias() == "frontend"
+            assert registry.resolve_repo_param(None) == "frontend"
+        finally:
+            caller_alias.reset(token)
+        token = caller_alias.set("gone")  # not a member: the configured default
+        try:
+            assert registry.get_default_alias() == "backend"
+        finally:
+            caller_alias.reset(token)
+
     def test_dot_names_the_default_repo(self, tmp_path: Path) -> None:
         config = _make_workspace(tmp_path, ["backend", "frontend"], default="frontend")
         registry = RepoRegistry(tmp_path, config)
@@ -316,6 +333,31 @@ class TestLRUEviction:
 
         # Load other2 — should evict other1, not default_repo
         await registry.get("other2")
+        assert "default_repo" in registry._contexts
+        assert "other1" not in registry._contexts
+
+        await registry.close()
+
+    @pytest.mark.asyncio
+    async def test_configured_default_kept_while_a_caller_alias_is_bound(
+        self, tmp_path: Path
+    ) -> None:
+        from repowise.core.workspace.registry import caller_alias
+
+        names = ["default_repo", "other1", "other2"]
+        config = _make_workspace(tmp_path, names, default="default_repo")
+        for name in names:
+            await _seed_repo_db(tmp_path / name, name)
+        registry = RepoRegistry(tmp_path, config)
+        registry.MAX_LOADED = 1
+
+        await registry.get("default_repo")
+        token = caller_alias.set("other1")  # a session working in other1
+        try:
+            await registry.get("other1")
+            await registry.get("other2")
+        finally:
+            caller_alias.reset(token)
         assert "default_repo" in registry._contexts
         assert "other1" not in registry._contexts
 

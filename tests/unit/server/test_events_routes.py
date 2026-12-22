@@ -61,6 +61,28 @@ async def test_events_are_cloudevents_oldest_first(client: AsyncClient, app) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("since", "expected"),
+    [
+        ("2026-10-02T05:30:00+05:30", [2]),
+        ("2026-10-01T20:30:00-04:00", []),
+        ("0001-01-01T00:00:00+01:00", [1, 2]),
+        ("9999-12-31T23:59:59-01:00", []),
+    ],
+)
+async def test_since_uses_the_timestamp_offset(
+    client: AsyncClient, app, since: str, expected: list[int]
+) -> None:
+    repo = await create_test_repo(client)
+    await _seed(app, repo["id"])
+
+    result = await client.get(f"/api/repos/{repo['id']}/events", params={"since": since})
+
+    assert result.status_code == 200
+    assert [event["id"] for event in result.json()["events"]] == [f"{i:032d}" for i in expected]
+
+
+@pytest.mark.asyncio
 async def test_an_empty_list_says_why(client: AsyncClient, app) -> None:
     repo = await create_test_repo(client)
     url = f"/api/repos/{repo['id']}/events"

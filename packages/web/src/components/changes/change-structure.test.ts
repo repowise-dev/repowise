@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
-import { mapHref, mapTargets } from "./change-structure";
+import { mapHref, mapTargets, rowCertainty } from "./change-structure";
 
 const components: EvidenceItem = {
   kind: "components_touched",
@@ -32,5 +32,16 @@ describe("on the map", () => {
 
   it("focuses the knowledge graph on the file's stable id", () => {
     expect(mapHref("r1", "a b/c.py")).toBe("/repos/r1/knowledge-graph?focus=zm%3AF%3Aa%20b%2Fc.py");
+  });
+});
+
+describe("may break callers", () => {
+  it("calls a signature change confirmed only when the server measured it", () => {
+    expect(rowCertainty({ change: "signature", certainty: "uncertain" })).toBe("uncertain");
+    expect(rowCertainty({ change: "signature", certainty: "measured" })).toBe("measured");
+    // Rows stored before certainty existed: removal or a breaking effect is measured.
+    expect(rowCertainty({ change: "removed" })).toBe("measured");
+    expect(rowCertainty({ change: "signature", effect: "breaking" })).toBe("measured");
+    expect(rowCertainty({ change: "signature", effect: "unknown" })).toBe("uncertain");
   });
 });

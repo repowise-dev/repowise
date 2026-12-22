@@ -40,7 +40,14 @@ def _offline_sources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(
         importlib.util,
         "find_spec",
-        lambda name, *a: None if name == "fastembed" else real_find_spec(name, *a),
+        lambda name, *a: (
+            None
+            if name == "fastembed"
+            # uv-made test environments have no pip: say it is there unless a test says not.
+            else importlib.util.spec_from_loader("pip", loader=None)
+            if name == "pip"
+            else real_find_spec(name, *a)
+        ),
     )
     staged = tmp_path / "staged"
     staged.mkdir()
@@ -155,6 +162,26 @@ def test_wheels_runs_pip_download_for_this_version_and_platform(
     assert "--only-binary=:all:" in cmd
     assert cmd[-4:] == ["--platform", "manylinux2014_x86_64", "--python-version", "3.12"]
     assert "repowise[local-embed]" in result.output
+
+
+def test_wheels_without_pip_fails_with_the_command_that_adds_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "pip" else real_find_spec(name, *a),
+    )
+    monkeypatch.setattr(
+        offline_cmd.subprocess, "run", lambda *a, **k: pytest.fail("pip must not run without pip")
+    )
+    result = _run(str(tmp_path / "bundle"), "--wheels")
+
+    assert result.exit_code != 0
+    assert "FAIL wheels" in result.output
+    assert "pip is not installed" in result.output
+    assert "OK   web UI" in result.output
 
 
 @pytest.mark.parametrize("arch", ["x86_64", "aarch64"])

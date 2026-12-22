@@ -30,6 +30,7 @@ from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._symbol_facts import shows_call_origin
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server._wrapper_callers import forwarding_wrapper_callers
 from repowise.server.schemas.intelligence import SYMBOL_RELATION_GROUP_OF
 
@@ -674,13 +675,17 @@ async def _resolve_file_level_callers(
     via_interface = sum(1 for e in entries if e.get("via") == VIA_INTERFACE)
     if via_interface:
         result_data["callers_via_interface"] = via_interface
-        # The gap a reader sees next to get_risk: dependents are file-level
-        # edges, these are calls, and neither is a subset of the other.
         note += (
             f" {via_interface} files reach it only through a base method it "
-            "implements (via: interface). get_risk's dependents_count counts "
-            "file-level edges (import, type use, injection), not calls."
+            "implements (via: interface)."
         )
+        if tool_listed("get_risk"):
+            # The gap a reader sees next to get_risk: dependents are file-level
+            # edges, these are calls, and neither is a subset of the other.
+            note += (
+                " get_risk's dependents_count counts file-level edges (import, "
+                "type use, injection), not calls."
+            )
     result_data["_call_graph_note"] = note
     if repository is not None and not result_data.get("callers"):
         result_data["callers_basis"] = await call_resolution_basis(

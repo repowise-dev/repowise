@@ -146,7 +146,7 @@ async def collect_facts(
             "bus_factor": rolled.get("bus_factor"),
             "test_reach": rolled.get("test_reach"),
             "dead_code": rolled.get("dead_code"),
-            "hotspots": sorted(p for p in paths if git_rows.get(p, {}).get("is_hotspot")),
+            "hotspots": sorted(p for p in paths if _shown_hotspot(p, git_rows)),
             "ownership": _ownership(paths, git_rows, commits.values(), resolve, key, capped),
             "decisions": _component_decisions(paths, governing, stale),
             "contracts": _component_contracts(paths, contracts),
@@ -184,18 +184,37 @@ def _definition(comp: Any) -> str:
     return _digest(json.dumps([sorted(comp.paths), comp.root, comp.source]))
 
 
+def _shown_hotspot(path: str, git_rows: dict[str, dict[str, Any]]) -> bool:
+    """A hotspot the hotspot list shows: flagged, and its stored origin not held."""
+    from repowise.core.analysis.held_origins import counts_as_hotspot
+
+    row = git_rows.get(path, {})
+    return counts_as_hotspot(
+        row.get("is_hotspot"),
+        row.get("code_origin"),
+        row.get("is_test"),
+        unscored_path=path if row.get("health_row_id") is None else None,
+    )
+
+
 async def _git_rows(session: Any, repository_id: str) -> dict[str, dict[str, Any]]:
     from repowise.core.persistence.crud import code_file_rows
-    from repowise.core.persistence.models import GitMetadata
+    from repowise.core.persistence.models import GitMetadata, HealthFileMetric
 
+    g, h = GitMetadata, HealthFileMetric
     rows = await session.execute(
         select(
-            GitMetadata.file_path,
-            GitMetadata.is_hotspot,
-            GitMetadata.primary_owner_name,
-            GitMetadata.primary_owner_email,
-            GitMetadata.top_authors_json,
-        ).where(code_file_rows(repository_id))
+            g.file_path,
+            g.is_hotspot,
+            g.primary_owner_name,
+            g.primary_owner_email,
+            g.top_authors_json,
+            h.code_origin,
+            h.is_test,
+            h.id.label("health_row_id"),
+        )
+        .outerjoin(h, (h.repository_id == g.repository_id) & (h.file_path == g.file_path))
+        .where(code_file_rows(repository_id))
     )
     return {r.file_path: dict(r._mapping) for r in rows}
 

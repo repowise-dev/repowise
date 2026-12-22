@@ -19,7 +19,7 @@ import { formatDate } from "@repowise-dev/ui/lib/format";
 import type { ZoomMap, ZoomNode } from "@repowise-dev/ui/zoom";
 import type { BriefingWindowKind, ChangeBriefingResponse } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
-import { defaultWindow, keepSeenMarker, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
+import { defaultWindow, keepSeenMarker, markerDate, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
 import {
   BreakList,
   signalsText,
@@ -71,7 +71,7 @@ function loadFailed(error: unknown, briefing: ChangeBriefingResponse | undefined
 function useKeepMarker(repoId: string, marker: string | null | undefined, briefing: ChangeBriefingResponse | undefined) {
   useEffect(() => {
     if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
-      keepSeenMarker(repoId, briefing.window.until);
+      keepSeenMarker(repoId, briefing.window);
     }
   }, [repoId, marker, briefing]);
 }
@@ -160,7 +160,7 @@ function SinceStatus({ since }: { since: ZoomSince }) {
   if (b.window.changes === 0) {
     return (
       <p className="m-0 text-xs text-[var(--color-text-secondary)]">
-        {b.window.kind === "since" ? o("nothingSince", { date: formatDate(since.marker ?? b.window.since) }) : o("nothingInWindow")}
+        {b.window.kind === "since" ? o("nothingSince", { date: formatDate(markerDate(since.marker) ?? b.window.since) }) : o("nothingInWindow")}
       </p>
     );
   }
@@ -267,7 +267,7 @@ export function ZoomSinceSection({
       <ThemeChanges repoId={repoId} theme={theme} />
       <span className={MICRO}>{o("mightBreakTitle")}</span>
       {/* A capped list may hold none of this component's rows; never claim "nothing" then. */}
-      {rows.length > 0 || !capped ? <BreakList repoId={repoId} rows={rows} total={rows.length} /> : null}
+      {rows.length > 0 || !capped ? <BreakList repoId={repoId} rows={rows} total={rows.length} briefing={briefing} /> : null}
       {capped && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("breakCapped")}</p>}
     </section>
   );

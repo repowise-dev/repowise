@@ -34,6 +34,7 @@ from itertools import chain
 from pathlib import Path
 
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.test_paths import is_test_related_path
 
 from .constants import (
@@ -50,8 +51,9 @@ from .models import DocReference, DriftKind
 # Two kinds of span must never contribute a reference:
 #
 # 1. Fenced code blocks. Their paths and symbols are illustrative by
-#    construction. The decision extractor already tracks fences for the same
-#    reason (``decisions/extractor.py:475``).
+#    construction. ``ingestion/markdown_fence.py`` reads them, the same
+#    reader document sections use, so a fence opened inside a list item is
+#    one fence on both surfaces.
 # 2. Repowise's own generated blocks. ``editor_files/base.py:28`` wraps them in
 #    START / END HTML comment markers, so they are skippable exactly. The
 #    traverser deliberately does NOT drop generated markdown
@@ -62,7 +64,6 @@ from .models import DocReference, DriftKind
 # on its prefix rather than the full literal.
 # ---------------------------------------------------------------------------
 
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # Hyphens belong in the tag: ``ALL-CONTRIBUTORS-LIST:START`` is the commonest
 # generated block in the wild, and it is a wall of avatar image links.
 _GENERATED_START_RE = re.compile(r"<!--\s*[A-Z][A-Z0-9_-]*:START\b")
@@ -75,8 +76,7 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
     Line numbers stay absolute across skipped spans, because a finding's line
     has to point at the real file.
     """
-    in_fence = False
-    fence_marker = ""
+    fence = ""
     in_generated = False
     # Split on newlines only. ``str.splitlines()`` also breaks on the
     # vertical tab, form feed, NEL and U+2028/U+2029, which git and every
@@ -87,26 +87,13 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
     for i, raw_line in enumerate(text.split("\n"), start=1):
         line = raw_line.rstrip("\r")
 
-        m = _FENCE_RE.match(line)
-        if m:
-            marker = m.group(1)
-            if not in_fence:
-                in_fence, fence_marker = True, marker
-            elif (
-                marker[0] == fence_marker[0]
-                and len(marker) >= len(fence_marker)
-                and not line[m.end():].strip()
-            ):
-                # A closer has the same character, at least the opener's run
-                # length, and no info string. Shorter or tagged runs are content.
-                in_fence, fence_marker = False, ""
-            continue
-
-        if in_fence:
+        new_fence = fence_after(line, fence)
+        if fence or new_fence:
             # Checked before the generated-marker tests, not after. A document
             # that *shows* a START marker in an example --- this project's own
             # docs do --- would otherwise turn the skip on with no matching END
             # outside the fence, silently discarding the rest of the file.
+            fence = new_fence
             continue
 
         if _GENERATED_START_RE.search(line):

@@ -27,7 +27,7 @@ from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from starlette.authentication import AuthCredentials
 from starlette.datastructures import Headers
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -151,13 +151,30 @@ def _metadata_doc(scope: Scope, resource_path: str) -> dict:
     return protected_resource_metadata(origin + prefix + resource_path, servers)
 
 
+def _keyless_allows(conn: HTTPConnection) -> bool:
+    """Whether a server with no credential serves this request.
+
+    The peer must be loopback, as on the REST API. ``Host`` (and
+    ``X-Forwarded-Host``) must not be a name DNS could rebind, and a browser
+    ``Origin`` must be on loopback (any port, as the SDK's own loopback
+    allowlist), since a wildcard bind turns the SDK's rebinding check off.
+    """
+    from repowise.server.deps import _hosts_not_rebindable, _loopback_port, client_is_local
+
+    if not client_is_local(conn) or not _hosts_not_rebindable(conn.headers):
+        return False
+    origin = conn.headers.get("origin")
+    return origin is None or _loopback_port(origin) is not None
+
+
 class BearerGate:
     """ASGI wrapper: serves the metadata document, rejects missing or invalid
     bearers with 401, and hands the principal to the MCP app.
 
     Whether a credential is configured is checked per request, so a tokens
-    file created after start-up gates the transport too; with none, requests
-    pass straight through as before.
+    file created after start-up gates the transport too. With none, a loopback
+    peer passes straight through and any other gets 403, as on the REST API
+    (``LocalAuthenticator.authenticate``).
     """
 
     def __init__(self, app: ASGIApp, endpoint: str) -> None:
@@ -166,8 +183,19 @@ class BearerGate:
         self.verifier = PrincipalTokenVerifier()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not get_authenticator().configured():
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
+            return
+        if not get_authenticator().configured():
+            if _keyless_allows(HTTPConnection(scope)):
+                await self.app(scope, receive, send)
+                return
+            body = {
+                "error": "forbidden",
+                "error_description": "This server has no API key, so it answers only "
+                "local tools on this machine. Set REPOWISE_API_KEY to serve others.",
+            }
+            await _send_json(send, 403, body, [])
             return
         root = scope.get("root_path", "")
         path = scope["path"]

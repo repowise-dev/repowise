@@ -1,4 +1,5 @@
-"""Server base paths applied to the routes they prefix, before matching.
+"""Server base paths applied to the routes they prefix, before matching. The same
+helper, :func:`put_base_path`, puts a call's base path in front of the call.
 
 A Spring service with ``server.servlet.context-path: /uaa`` declares
 ``@PostMapping("/users")`` and serves ``POST /uaa/users``; its callers name the
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 #: Frameworks a Spring base path prefixes. Ceiling: JAX-RS under Spring Boot
 #: (Jersey) and Micronaut's own ``micronaut.server.context-path`` are not read.
 _FRAMEWORKS = frozenset({"spring"})
-#: The path a provider declared, kept so a re-run recomputes rather than stacks.
+#: The path the code of a route or a call writes, kept so a re-run recomputes rather than stacks.
 DECLARED_PATH = "declared_path"
 
 
@@ -46,6 +47,19 @@ def _declared_path(c: Contract) -> str | None:
     return c.meta.get(DECLARED_PATH, c.meta.get("path"))
 
 
+def put_base_path(contract: Contract, base: str) -> None:
+    """Give HTTP *contract* the path it declares under *base*, kept in ``meta["declared_path"]``;
+    ``""`` gives the declared path back."""
+    declared = contract.meta.get(DECLARED_PATH, contract.meta["path"])
+    path = normalize_http_path(compose_prefix(base, declared)) if base else declared
+    contract.contract_id = f"http::{contract.meta['method']}::{path}"
+    contract.meta["path"] = path
+    if base:
+        contract.meta[DECLARED_PATH] = declared
+    else:
+        contract.meta.pop(DECLARED_PATH, None)
+
+
 def apply_base_paths(contracts: list[Contract], base_paths: Iterable[BasePath]) -> None:
     """Prefix each Spring provider route with its module's base path, in place.
 
@@ -57,14 +71,5 @@ def apply_base_paths(contracts: list[Contract], base_paths: Iterable[BasePath]) 
     for b in base_paths:
         by_repo.setdefault(b.repo, []).append(b)
     for c in contracts:
-        declared = _declared_path(c)
-        if declared is None:
-            continue
-        base = _base_path_for(c, by_repo)
-        path = normalize_http_path(compose_prefix(base, declared)) if base else declared
-        c.contract_id = f"http::{c.meta['method']}::{path}"
-        c.meta["path"] = path
-        if base:
-            c.meta[DECLARED_PATH] = declared
-        else:
-            c.meta.pop(DECLARED_PATH, None)
+        if _declared_path(c) is not None:
+            put_base_path(c, _base_path_for(c, by_repo))

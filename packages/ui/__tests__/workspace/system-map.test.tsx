@@ -120,8 +120,10 @@ describe("Segmented", () => {
     expect(option).toHaveAccessibleDescription("No provider contract changed.");
     fireEvent.click(option);
     expect(onChange).not.toHaveBeenCalled();
-    // A tap shows the reason as visible text, not only a tooltip.
-    expect(screen.getByText("No provider contract changed.", { selector: "p" })).toBeInTheDocument();
+    // A tap has no hover, so it shows the reason too: in a tooltip that takes
+    // no room, since a line under the group moved it out from under the pointer.
+    expect(screen.getByRole("tooltip")).toHaveTextContent("No provider contract changed.");
+    expect(screen.queryByText("No provider contract changed.", { selector: "p" })).toBeNull();
   });
 
   it("keeps the group in the tab order when the active option is disabled", () => {

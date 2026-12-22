@@ -635,3 +635,53 @@ async def test_without_a_snapshot_every_file_is_reconciled(async_session, tmp_pa
     await async_session.commit()
 
     assert ("c.py", "a.py", "imports") in await _db_edge_set(async_session, repo.id)
+
+
+def _anchor(gb: GraphBuilder, anchor: str, target: str) -> None:
+    gb.graph().add_node(anchor)
+    gb.graph().add_edge(anchor, target, edge_type="framework")
+
+
+def _graph_edge_set(gb: GraphBuilder) -> set[tuple[str, str, str]]:
+    return {(u, v, d.get("edge_type", "imports")) for u, v, d in gb.graph().edges(data=True)}
+
+
+async def test_an_update_writes_the_edges_a_framework_anchor_sources(async_session, tmp_path):
+    """An anchor names no file, so before this no update wrote its edges.
+
+    A route file added after the full index left the store one edge short of
+    the graph, and the snapshot save refused on the count every update after.
+    """
+    repo = await insert_repo(async_session)
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / "b.py").write_text("from a import x\n")
+    gb1, _ = _build_graph(tmp_path)
+    _anchor(gb1, "framework:nextjs", "b.py")
+    _anchor(gb1, "framework:gone", "a.py")
+    await _seed_full(async_session, repo.id, gb1)
+    await async_session.commit()
+
+    # The next build routes a.py instead of b.py, and mints no "gone" anchor.
+    gb2, parsed2 = _build_graph(tmp_path)
+    _anchor(gb2, "framework:nextjs", "a.py")
+    await persist_graph_nodes(async_session, repo.id, gb2)
+    await persist_incremental_edges(async_session, repo.id, gb2, parsed2, [])
+    await async_session.commit()
+
+    assert await _db_edge_set(async_session, repo.id) == _graph_edge_set(gb2)
+
+
+async def test_a_short_graph_leaves_the_anchor_edges_alone(async_session, tmp_path):
+    repo = await insert_repo(async_session)
+    (tmp_path / "a.py").write_text("x = 1\n")
+    gb1, _ = _build_graph(tmp_path)
+    _anchor(gb1, "framework:nextjs", "a.py")
+    await _seed_full(async_session, repo.id, gb1)
+    await async_session.commit()
+
+    gb2, parsed2 = _build_graph(tmp_path)
+    gb2.synthetic_edges_complete = False
+    await persist_incremental_edges(async_session, repo.id, gb2, parsed2, [])
+    await async_session.commit()
+
+    assert ("framework:nextjs", "a.py", "framework") in await _db_edge_set(async_session, repo.id)

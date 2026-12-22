@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from repowise.core.ingestion.external_systems import (
+    affects_packages,
     cargo,
     extract_external_systems,
     go,
@@ -293,3 +294,11 @@ def test_one_unreadable_nuget_file_keeps_the_others(tmp_path):
 
 def test_a_central_versions_edit_refreshes_the_packages():
     assert is_manifest_path("Directory.Packages.props")
+
+
+def test_directory_build_props_is_a_version_input_not_a_manifest():
+    for name in ("Directory.Build.props", "src/Directory.Build.props"):
+        assert affects_packages(name)
+        assert not is_manifest_path(name)
+    assert not affects_packages("Directory.Build.targets")
+    assert affects_packages("Directory.Packages.props")

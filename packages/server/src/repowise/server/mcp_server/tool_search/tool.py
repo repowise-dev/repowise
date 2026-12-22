@@ -17,6 +17,7 @@ from repowise.server.mcp_server._answer_pipeline.leg_record import (
     degraded_legs,
     retrieval_legs,
 )
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._helpers import (
     _get_repo,
@@ -98,9 +99,19 @@ def _query_from_pattern(query: str, pattern: str | None, ignored: list[dict[str,
 #: budget would shed them anyway, at several times the bytes.
 MAX_LIMIT = 20
 
+#: Results one call returns when ``limit`` is not passed, or spells no number.
+DEFAULT_LIMIT = 5
 
-def _clamp_limit(limit: int, ignored: list[dict[str, Any]]) -> int:
-    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*."""
+
+def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
+    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*.
+
+    A numeric string counts as its number. One that spells no number takes
+    :data:`DEFAULT_LIMIT` and is reported in *ignored*.
+    """
+    limit, unread = numeric_argument(limit, DEFAULT_LIMIT)
+    if unread is not None:
+        ignored.append({"argument": "limit", "values": [unread], "default": DEFAULT_LIMIT})
     if limit <= MAX_LIMIT:
         return limit
     ignored.append({"argument": "limit", "values": [limit], "clamped_to": MAX_LIMIT})
@@ -229,7 +240,7 @@ async def _concept_search(
 )
 async def search_codebase(
     query: str = "",
-    limit: int = 5,
+    limit: int = DEFAULT_LIMIT,
     page_type: str | None = None,
     kind: str | None = None,
     repo: str | None = None,

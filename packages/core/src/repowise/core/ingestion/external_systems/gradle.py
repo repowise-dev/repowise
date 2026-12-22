@@ -50,6 +50,7 @@ from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
 
 filenames: tuple[str, ...] = ("build.gradle", "build.gradle.kts", "libs.versions.toml")
+version_inputs: tuple[str, ...] = ("gradle.properties",)
 #: The manifest format. Records carry ``maven``: Gradle resolves Maven coordinates.
 ecosystem: str = "gradle"
 _RECORD_ECOSYSTEM = "maven"
@@ -281,7 +282,7 @@ def _properties(directory: Path, repo_root: Path, cache: dict[Path, dict[str, st
     )
     values = dict(inherited)
     try:
-        text = (directory / "gradle.properties").read_text(encoding="utf-8", errors="replace")
+        text = (directory / version_inputs[0]).read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
     for line in text.splitlines():

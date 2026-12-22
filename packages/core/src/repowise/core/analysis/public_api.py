@@ -76,7 +76,7 @@ def api_roots(
     return roots
 
 
-def _forwards(imp: Any, pf: Any) -> bool:
+def forwards(imp: Any, pf: Any) -> bool:
     """Whether *imp* publishes what it imports (a re-export), not just uses it."""
     if getattr(imp, "deferred", False):
         return False
@@ -84,6 +84,23 @@ def _forwards(imp: Any, pf: Any) -> bool:
         return True
     # A Python package's ``__init__`` imports are its published namespace.
     return pf.file_info.path.rsplit("/", 1)[-1] == "__init__.py"
+
+
+def import_reexports(imp: Any, pf: Any, parsed: Mapping[str, Any]) -> Iterator[_Export]:
+    """Each ``(public name, what it is in the file, the file)`` that *imp* of *pf* re-exports.
+
+    A star gives ``(None, "*", file)``; ``export * as ns`` gives ``(ns, None, file)``."""
+    if not forwards(imp, pf) or imp.resolved_file not in parsed:
+        return
+    if "*" in imp.imported_names:
+        # ``export * as ns`` publishes the module itself under ``ns``.
+        ns = next((b.exported_name for b in imp.bindings if b.local_name == "*"), None)
+        yield (ns, None, imp.resolved_file) if ns else (None, "*", imp.resolved_file)
+        return
+    for b in imp.bindings:
+        source = b.source_file or imp.resolved_file
+        if b.local_name != "*" and not b.is_module_alias:
+            yield b.local_name, b.exported_name or b.local_name, source
 
 
 def _declared(pf: Any) -> dict[str, Any]:
@@ -295,12 +312,12 @@ class _Resolver:
         # though the existing eager-export reader does not publish a module
         # namespace row for it.  It must still win over a same-named lazy
         # fallback.  Imports inside a deferred function are excluded by
-        # ``_forwards`` above.
+        # ``forwards`` above.
         if pf.file_info.language == "python":
             published_names.update(
                 binding.local_name
                 for imp in pf.imports
-                if _forwards(imp, pf) and imp.resolved_file in self._parsed
+                if forwards(imp, pf) and imp.resolved_file in self._parsed
                 for binding in imp.bindings
                 if binding.local_name != "*"
             )
@@ -333,17 +350,7 @@ class _Resolver:
 
     def _reexports(self, pf: Any) -> Iterator[_Export]:
         for imp in pf.imports:
-            if not _forwards(imp, pf) or imp.resolved_file not in self._parsed:
-                continue
-            if "*" in imp.imported_names:
-                # ``export * as ns`` publishes the module itself under ``ns``.
-                ns = next((b.exported_name for b in imp.bindings if b.local_name == "*"), None)
-                yield (ns, None, imp.resolved_file) if ns else (None, "*", imp.resolved_file)
-                continue
-            for b in imp.bindings:
-                source = b.source_file or imp.resolved_file
-                if b.local_name != "*" and not b.is_module_alias:
-                    yield b.local_name, b.exported_name or b.local_name, source
+            yield from import_reexports(imp, pf, self._parsed)
 
     def _exports(self, path: str) -> list[_Export]:
         if path not in self._exports_of:

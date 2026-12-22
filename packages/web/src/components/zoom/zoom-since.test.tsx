@@ -61,7 +61,7 @@ describe("ZoomSincePanel", () => {
   it("lists the lit components; a placed one selects its card, an unplaced one says so", () => {
     const onPick = vi.fn();
     render(<ZoomSincePanel since={since()} onPick={onPick} />);
-    expect(screen.getByText(/5 changes merged in the 7 days up to/)).toBeTruthy();
+    expect(screen.getByText(/^5 changes · .* · 7 days up to/)).toBeTruthy();
     // Only the placed component is lit, so the note counts one.
     expect(screen.getByText(/The component that changed most is lit, everything else is faint\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Static" }));
@@ -94,8 +94,8 @@ describe("ZoomSinceSection", () => {
   it("never claims nothing breaks when the list was capped before this component", () => {
     const capped = { ...BRIEFING, might_break: BRIEFING.might_break.slice(1), might_break_total: 40 };
     render(<ZoomSinceSection repoId="r1" briefing={capped} component="static" />);
-    expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
-    expect(screen.getByText(/lists the first 20 public API changes/)).toBeTruthy();
+    expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
+    expect(screen.getByText(/lists the first 20 possible breaks/)).toBeTruthy();
   });
 
   it("renders nothing for a component outside the themes", () => {

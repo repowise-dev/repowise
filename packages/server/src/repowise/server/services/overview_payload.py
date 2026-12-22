@@ -255,9 +255,20 @@ def snapshot_history(snapshot: Any) -> list[dict]:
             "taken_at": s.taken_at.isoformat() if s.taken_at else None,
             "average_health": round(s.average_health, 2),
             "hotspot_health": (round(s.hotspot_health, 2) if s.hotspot_health is not None else None),
+            # Which scoring wrote the point, so a move across a scoring change is not read as news.
+            "analyzer_version": s.analyzer_version,
         }
         for s in latest_per_day(snapshot.recent)[-HEALTH_HISTORY_POINTS:]
     ]
+
+
+def _headline_analyzer(repo: Any) -> int | None:
+    from pathlib import Path
+
+    from repowise.server.job_state import stored_health_analyzer
+
+    path = getattr(repo, "local_path", None)
+    return stored_health_analyzer(Path(path)) if path else None
 
 
 async def health_block(
@@ -312,6 +323,10 @@ async def health_block(
         # The true total, not the length of the windowed read.
         "snapshot_count": snapshot.snapshot_count,
         "history": snapshot_history(snapshot),
+        # The scoring that wrote the rows behind the headline scores above (not
+        # this process's: an upgraded server has not rescored them yet), to
+        # compare with each history point's. None when the index did not record it.
+        "analyzer_version": _headline_analyzer(repo),
     }
 
 

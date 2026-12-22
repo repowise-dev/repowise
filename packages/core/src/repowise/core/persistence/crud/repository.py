@@ -15,11 +15,12 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
 from ...git_head import read_head_commit, resolve_git_dir
+from ...repo_config import FILE_SETTING_KEYS
 from ...utc import as_utc
 from ..models import (
     GenerationJob,
@@ -113,7 +114,7 @@ async def upsert_repository(
             local_path=local_path,
             url=url or "",
             default_branch=default_branch or "main",
-            settings_json=json.dumps(settings or {}),
+            settings_json=json.dumps(keep_analysis_ran(None, settings or {})),
             head_commit=resolved_head,
         )
         session.add(repo)
@@ -172,17 +173,19 @@ def _settings_dict(raw: str | None) -> dict:
 UNINDEXED_SUBMODULES_KEY = "unindexed_submodules"
 
 
+TECH_STACK_KEY = "tech_stack"
+
+SERVER_OWNED_SETTINGS_KEYS = frozenset({ANALYSIS_RAN_KEY, UNINDEXED_SUBMODULES_KEY, TECH_STACK_KEY})
+
+
 def keep_analysis_ran(old_json: str | None, new_settings: dict) -> dict:
     """Carry the index-written keys (stage stamps, skipped submodules) across a
     wholesale settings replace."""
     old = _settings_dict(old_json)
-    kept = {k: v for k, v in new_settings.items() if k != UNINDEXED_SUBMODULES_KEY}
-    if ANALYSIS_RAN_KEY in old and ANALYSIS_RAN_KEY not in kept:
-        kept[ANALYSIS_RAN_KEY] = old[ANALYSIS_RAN_KEY]
-    # Only an index writes the submodule list: a settings save that read it
-    # before a reindex must not put the old list back.
-    if UNINDEXED_SUBMODULES_KEY in old:
-        kept[UNINDEXED_SUBMODULES_KEY] = old[UNINDEXED_SUBMODULES_KEY]
+    request_owned = SERVER_OWNED_SETTINGS_KEYS.union(FILE_SETTING_KEYS)
+    kept = {k: v for k, v in old.items() if k not in request_owned}
+    kept.update((k, v) for k, v in new_settings.items() if k not in SERVER_OWNED_SETTINGS_KEYS)
+    kept.update((k, old[k]) for k in SERVER_OWNED_SETTINGS_KEYS if k in old)
     return kept
 
 
@@ -572,8 +575,8 @@ async def delete_repository(session: AsyncSession, repo_id: str) -> bool:
 
     Returns True if deleted, False if not found.
 
-    NOTE: The caller should clean up the FTS index *before* calling this,
-    since the CASCADE will delete Page rows and we lose the page IDs.
+    Collect page IDs before the cascade and remove any separate search
+    entries after the caller commits the deletion.
 
     ``PageVersion`` is swept explicitly first. Its ``page_id`` foreign key is
     declared without ``ondelete="CASCADE"``, so the cascade that removes the
@@ -631,6 +634,38 @@ async def upsert_generation_job(
 async def get_generation_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
     """Return a GenerationJob by primary key, or None."""
     return await session.get(GenerationJob, job_id)
+
+
+async def claim_pending_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
+    """Mark a pending job running and return it to the winning worker."""
+    now = _now_utc()
+    return await session.scalar(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status == "pending")
+        .values(
+            status="running",
+            updated_at=now,
+            started_at=func.coalesce(GenerationJob.started_at, now),
+        )
+        .returning(GenerationJob)
+    )
+
+
+async def finish_job_if_status(
+    session: AsyncSession,
+    job_id: str,
+    *,
+    expected_statuses: tuple[str, ...],
+    status: str,
+    reason: str,
+) -> None:
+    """Write a background job's terminal status if the row is still in scope."""
+    now = _now_utc()
+    await session.execute(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status.in_(expected_statuses))
+        .values(status=status, updated_at=now, finished_at=now, error_message=reason)
+    )
 
 
 async def update_job_status(

@@ -16,7 +16,7 @@ from repowise.core.analysis.change_risk import (
 from repowise.core.analysis.change_risk.features import revspec_head
 from repowise.core.analysis.change_risk.service import scored_revspec
 from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _argument_shapes, _state
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_change_risk as _pkg
@@ -432,6 +432,8 @@ async def get_change_risk(
     """
     if repo == "all":
         return _unsupported_repo_all("get_change_risk")
+    if (unknown := _argument_shapes.unknown_arguments_reply("get_change_risk")) is not None:
+        return unknown
     ctx = await _pkg._resolve_repo_context(repo)
     if not _state.git_available():
         from repowise.server.mcp_server._savings.interaction import error_reply

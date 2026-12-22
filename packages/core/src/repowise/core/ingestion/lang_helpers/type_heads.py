@@ -8,6 +8,8 @@ from functools import cache
 from tree_sitter import Node
 
 from ..extractors import fsharp_type_name, node_text
+from ..extractors.synthetic_symbols._helpers import enclosing_type_name
+from ..language_configs import LANGUAGE_CONFIGS
 from ..language_data import get_builtin_types
 from ..models import TypeMention, TypeMentionKind
 from ..type_names import is_resolvable_type_name, scoped_type_segments
@@ -761,6 +763,9 @@ _JAVA_NAME_NODES = ("type_identifier", "identifier")
 _JAVA_SCOPED_NODES = ("scoped_type_identifier", "scoped_identifier")
 _JAVA_ANNOTATION_NODES = ("annotation", "marker_annotation")
 _JAVA_HERITAGE_LISTS = ("super_interfaces", "extends_interfaces")
+_JAVA_TYPE_DECLARATIONS = LANGUAGE_CONFIGS["java"].parent_class_types
+# Every part of a type declaration but its body is the type's header.
+_JAVA_TYPE_BODIES = frozenset({"class_body", "interface_body", "enum_body", "annotation_type_body"})
 
 
 def _java_dotted(node: Node, src: str) -> str | None:
@@ -824,7 +829,7 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
     ``@type.mention`` captures, builtins included, and each type parameter the
     file declares (``parameter``): the binder asks the scope of a mention of
     that name whether it declares it."""
-    seen: set[tuple[str, int, str]] = set()
+    seen: set[tuple[str, int, str, str | None]] = set()
     out = [
         TypeMention(node_text(n, src), n.start_point[0] + 1, "parameter")
         for match in matches
@@ -841,7 +846,8 @@ def java_type_mentions(matches: list[dict], src: str) -> list[TypeMention]:
         kind = _java_mention_kind(node, capture)
         if not name or name == "var" or kind is None:
             continue
-        key = (name, node.start_point[0] + 1, kind)
+        header = enclosing_type_name(node, src, _JAVA_TYPE_DECLARATIONS, _JAVA_TYPE_BODIES)
+        key = (name, node.start_point[0] + 1, kind, header)
         if key not in seen:
             seen.add(key)
             out.append(TypeMention(*key))  # type: ignore[arg-type]

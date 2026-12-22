@@ -10,6 +10,13 @@ from ..helpers import node_text
 from ..synthetic_symbols.lombok import superbuilder_parent
 
 
+def _written(type_node: Node, src: str) -> str:
+    # type_heads imports the extractors package, which imports this module.
+    from ...lang_helpers.type_heads import _java_written_type
+
+    return _java_written_type(type_node, src) or ""
+
+
 def _superclass(
     def_node: Node, name: str, line: int, src: str, out: list[HeritageRelation]
 ) -> None:
@@ -20,12 +27,21 @@ def _superclass(
     parent = bare_type_name(node_text(superclass, src).strip().removeprefix("extends"))
     if not parent:
         return
-    out.append(HeritageRelation(child_name=name, parent_name=parent, kind="extends", line=line))
+    written = _written(superclass.named_children[-1], src)
+    out.append(
+        HeritageRelation(
+            child_name=name, parent_name=parent, kind="extends", line=line, written=written
+        )
+    )
     builder_parent = superbuilder_parent(def_node, src, parent)
     if builder_parent is not None:
         out.append(
             HeritageRelation(
-                child_name=f"{name}Builder", parent_name=builder_parent, kind="extends", line=line
+                child_name=f"{name}Builder",
+                parent_name=builder_parent,
+                kind="extends",
+                line=line,
+                written=f"{written}.{builder_parent}" if written else "",
             )
         )
 
@@ -91,6 +107,7 @@ def _interfaces(
                                 parent_name=parent,
                                 kind=kind,
                                 line=line,
+                                written=_written(type_node, src),
                             )
                         )
             continue

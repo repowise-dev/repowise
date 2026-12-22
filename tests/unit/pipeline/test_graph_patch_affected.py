@@ -211,6 +211,12 @@ _CASES = [
     pytest.param(_STAR_TS, _edit(src__old_DOT_ts=None), id="ts-remove-middle-barrel"),
     pytest.param(_STAR_TS, _edit(src__mid_DOT_ts="export * from './third';\n", src__index_DOT_ts="export * from './old';\nexport * from './mid';\n"), id="ts-add-middle-barrel"),
     pytest.param(_STAR_TS, _edit(src__old_DOT_ts="export * from './other';\n"), id="ts-repoint-middle-barrel"),
+    # The keyword alone turns an own-use import into a clause that beats the star.
+    pytest.param(
+        {**_STAR_TS, "src/index.ts": "import { deep } from './other';\nexport * from './third';\n"},
+        _edit(src__index_DOT_ts="export { deep } from './other';\nexport * from './third';\n"),
+        id="ts-import-becomes-a-reexport",
+    ),
     pytest.param(_STAR_PY, _edit(pkg__old_DOT_py=None), id="py-remove-middle-barrel"),
     pytest.param(_STAR_PY, _edit(pkg__old_DOT_py="from .other import *\n"), id="py-repoint-middle-barrel"),
     # A function that happens to be called ``default``, bound by global name.

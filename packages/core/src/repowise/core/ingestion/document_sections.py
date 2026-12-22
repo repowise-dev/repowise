@@ -17,7 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.document_extractors import is_extracted_document, source_fingerprint
+from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.ingestion.source_reader import read_source
+from repowise.core.persistence.batches import scalars_in
 from repowise.core.persistence.models import Page
 
 _log = logging.getLogger("repowise.core.ingestion.document_sections")
@@ -25,7 +28,6 @@ _log = logging.getLogger("repowise.core.ingestion.document_sections")
 _MAX_SECTION_CHARS = 3000
 _TINY_SECTION_CHARS = 40
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+)?$")
-_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 # Text nobody here wrote: sectioning it would let a copied library's README or
 # a generated reference outrank the repository's own docs.
 _SKIPPED_ORIGINS = frozenset({"vendored", "generated", "build"})
@@ -78,19 +80,6 @@ def slugify(text: str) -> str:
     return slug or "section"
 
 
-def _check_fence(stripped: str, fence: str) -> str:
-    """The fence open after *stripped*: ``""`` outside one, else its opener."""
-    if fence:
-        if stripped and set(stripped) == {fence[0]} and len(stripped) >= len(fence):
-            return ""
-        return fence
-    m = _FENCE_OPEN_RE.match(stripped)
-    # A backtick opener's info string holds no backtick, so ```x``` is inline code.
-    if m is None or (m.group(1)[0] == "`" and "`" in m.group(2)):
-        return ""
-    return m.group(1)
-
-
 def _parse_raw_sections(lines: list[str]) -> list[dict[str, Any]]:
     raw_sections: list[dict[str, Any]] = []
     current_heading: str | None = None
@@ -116,8 +105,7 @@ def _parse_raw_sections(lines: list[str]) -> list[dict[str, Any]]:
             )
 
     for i, line in enumerate(lines, 1):
-        stripped = line.strip()
-        new_fence = _check_fence(stripped, fence)
+        new_fence = fence_after(line, fence)
         if fence or new_fence:
             fence = new_fence
             current_lines.append(line)
@@ -344,7 +332,7 @@ def split_document_into_sections(
 def is_document_file(path: Path | str, file_info: Any | None = None) -> bool:
     """Whether *path* is an extracted document or a plain Markdown file."""
     p_str = str(path).lower()
-    if p_str.endswith(".md"):
+    if p_str.endswith(tuple(REGISTRY.get("markdown").extensions)):
         return True
     if file_info is not None and getattr(file_info, "extractor_name", None) is not None:
         return True
@@ -462,6 +450,11 @@ async def _sync_file_sections(
     # Replace the file's rows wholesale: one DELETE and one INSERT batch rather
     # than a primary-key SELECT per section through ``session.merge``.
     await _delete_section_rows(session, [op.id for op in old_pages])
+    # A page id does not name its repository, so in a shared database another
+    # repository can hold the same id. Its row stays and this section is left
+    # out, until ``wiki_pages`` is keyed per repository (#2532).
+    held = set(await scalars_in(session, select(Page.id), Page.id, current_ids))
+    new_pages = [page for page in new_pages if page.id not in held]
     session.add_all(new_pages)
     await session.flush()
     rows = [

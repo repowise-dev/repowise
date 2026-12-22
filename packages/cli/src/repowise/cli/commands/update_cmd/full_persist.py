@@ -22,9 +22,11 @@ from repowise.core.pipeline.incremental.persist_index import (
     EXTERNAL_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
+    index_doc_sections_fts,
     mark_tombstones,
     open_update_repository,
     persist_doc_drift,
+    persist_document_sections,
     persist_edges,
     persist_git,
     persist_health,
@@ -408,6 +410,9 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
     # Last of the store writes: the steps above upsert rows for deleted paths
     # too. Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # As in the index-only writer: every parsed document resyncs by its
+    # fingerprint, so an index from before sections existed gains them here.
+    Step("Document sections persist", persist_document_sections, guarded=False),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Statement site refresh", refresh_statement_site_index),
@@ -444,6 +449,13 @@ async def delete_vectors(ctx: FullUpdatePersist) -> None:
     clear_cleanup_debt(Path(ctx.repo_path), "vectors", ctx.vector_cleanup_ids)
 
 
+async def embed_doc_sections(ctx: FullUpdatePersist) -> None:
+    from repowise.core.ingestion.document_sections import embed_section_pages
+
+    with timed(ctx.timings, "persist.vectors"):
+        await embed_section_pages(ctx.decision_vector_store, ctx.new_doc_pages)
+
+
 def _record_fts_debt(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.cleanup_debt import record_cleanup_debt
 
@@ -464,12 +476,23 @@ FULL_UPDATE_CLEANUP: tuple[Step, ...] = (
         on_error=_record_fts_debt,
         reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
     ),
+    # After the deletes above: a rewritten section keeps its id.
+    Step(
+        "Document sections full-text index",
+        index_doc_sections_fts,
+        when=lambda ctx: bool(ctx.new_doc_pages),
+    ),
     Step(
         "Deferred vector cleanup",
         delete_vectors,
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.decision_vector_store is not None,
         on_error=_record_vector_debt,
         reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
+    ),
+    Step(
+        "Document sections vector embedding",
+        embed_doc_sections,
+        when=lambda ctx: bool(ctx.new_doc_pages) and ctx.decision_vector_store is not None,
     ),
 )
 

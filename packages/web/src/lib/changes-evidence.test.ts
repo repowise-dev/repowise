@@ -48,7 +48,7 @@ describe("the structure line", () => {
     }
     const t = createTranslator({ locale: "en", messages: en, namespace: "views.changes" });
     expect(t("evidenceLine.structure", params)).toBe(
-      "2 files added, removed or renamed; 1 new dependency; 1 new link between components; 2 public API changes that may break callers",
+      "2 files added, removed or renamed; 1 new dependency; 1 new link between components; 2 removed or changed declarations that may break callers",
     );
   });
 });

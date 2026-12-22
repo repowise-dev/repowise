@@ -45,8 +45,8 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
     ),
     "get_context": (
         "Triage card for files, modules or symbols: summary, signatures with lines, "
-        "hotspot, fix_history, decision titles; a risk cue means get_risk. Batch targets "
-        "in one call. Whole file: Read it in your checkout, not get_symbol per signature. "
+        "hotspot, fix_history, decision titles; risk cue: get_risk if listed. Batch "
+        "targets in one call. Whole file: Read it in your checkout, not get_symbol per signature. "
         'Rename: grep your checkout. include=["files"] on a directory lists files '
         "lacking tests."
     ),
@@ -100,7 +100,7 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "What history says about touching these files: bug fixes, churn, owners, "
         "co-change, graph reach. `dependents`, `co_change_partners` and `directive.reach` "
         "are a floor and correlation, not proof of breakage. With `changed_files` (PR "
-        "mode) read `directive` first. For a commit or range use get_change_risk.\n"
+        "mode) read `directive` first. Commit or range: get_change_risk if listed.\n"
         "Args:\n"
         "targets: file paths; defaults to changed_files.\n"
         "changed_files: the PR's files.\n"
@@ -158,7 +158,12 @@ NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
 
 #: Tool name -> arguments it does not list with no checkout. ``rename_to`` edits
 #: live lines; the lean get_context wording sends a rename to the agent's checkout.
-NO_CHECKOUT_DROPPED: dict[str, tuple[str, ...]] = {"get_context": ("rename_to",)}
+#: CEILING: get_answer's ``identifiers`` stays unlisted until the hosted port serves
+#: it, so the per-turn list keeps its byte budget; drop it from here then.
+NO_CHECKOUT_DROPPED: dict[str, tuple[str, ...]] = {
+    "get_context": ("rename_to",),
+    "get_answer": ("identifiers",),
+}
 
 
 def phrase_pattern(old: str) -> re.Pattern[str]:

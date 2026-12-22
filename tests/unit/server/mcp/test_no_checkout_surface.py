@@ -109,6 +109,13 @@ def test_the_no_checkout_list_stays_under_its_byte_ceiling():
     assert _size(listed) <= NO_CHECKOUT_LIST_CEILING, _size(listed)
 
 
+def test_identifiers_wait_for_the_hosted_port():
+    (full,) = tool_definitions(["get_answer"], workspace=False)
+    (lean,) = tool_definitions(["get_answer"], workspace=False, no_checkout=True)
+    assert "identifiers" in full["inputSchema"]["properties"]
+    assert "identifiers" not in lean["inputSchema"]["properties"]
+
+
 def _named(description: str, arg: str) -> bool:
     """*arg* named before the colon of an ``Args:`` line, alone or under a ``prefix_*``."""
     _head, _heading, args = description.partition("\nArgs:\n")

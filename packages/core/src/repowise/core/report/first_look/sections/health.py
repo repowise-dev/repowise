@@ -111,13 +111,22 @@ def _lowest_files(ctx: FirstLookContext) -> list[Item]:
             break
         if m.score is None or not ctx.is_production(m.file_path):
             continue
-        score = round(float(m.score), 1)
+        raw_score = float(m.score)
+        score = round(raw_score, 1)  # one decimal for display only
+        # The band must come from the raw score: rounding to one decimal can
+        # cross a cutoff (8.46 -> 8.5) and drop a Good file as if Excellent.
+        band = band_for(raw_score)
+        # "Do these first" is a to-do list: an Excellent file has nothing a
+        # refactor would improve, and an empty file has no code to refactor.
+        # The CLI says "nothing eligible" for the same clean repo.
+        if band == "excellent" or m.nloc == 0:
+            continue
         items.append(
             Item(
                 id=item_id(SECTION, "lowest_health_file", m.file_path),
                 section=SECTION,
                 rule="lowest_health_file",
-                title_facts={"score": score, "band": band_for(score), **_sizes(ctx, m.file_path)},
+                title_facts={"score": score, "band": band, **_sizes(ctx, m.file_path)},
                 locations=(Location(m.file_path),),
                 locations_total=1,
                 confidence="medium",
@@ -126,7 +135,7 @@ def _lowest_files(ctx: FirstLookContext) -> list[Item]:
                 effort="M",
                 link=Link("health_file", {"path": m.file_path}),
                 prompt=PromptRef("first_look_item"),
-                fingerprint=fingerprint(band_for(score)),
+                fingerprint=fingerprint(band),
                 origin=ctx.origin(m.file_path),
             )
         )

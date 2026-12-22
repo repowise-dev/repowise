@@ -105,6 +105,10 @@ CANDIDATE_REVIEW_STATES: tuple[str, ...] = (
     "dismissed",
 )
 
+#: Review states that close a candidate. ``accepted`` is absent: with no
+#: acceptance row behind it, the record is a candidate again.
+CLOSED_REVIEW_STATES: tuple[str, ...] = ("dismissed", "merged", "needs_split")
+
 #: Punctuation that joins independent choices into one claim. A candidate
 #: carrying any of them is flagged for review and never split by machine: a
 #: wrong split files one decision under the other's evidence, which is a

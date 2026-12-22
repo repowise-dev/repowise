@@ -41,6 +41,7 @@ import {
   useContext,
   useMemo,
   type ComponentPropsWithoutRef,
+  type ReactNode,
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -156,7 +157,10 @@ function MarkdownCode({
   );
 }
 
-function buildComponents(s: Scale, measure: string): Components {
+/** Renders one link in place of the default new-tab anchor. */
+export type MarkdownLinkRenderer = (href: string, children: ReactNode) => ReactNode;
+
+function buildComponents(s: Scale, measure: string, renderLink?: MarkdownLinkRenderer): Components {
   const compact = s.body !== "text-base";
   return {
     h1: ({ children }) => (
@@ -214,7 +218,7 @@ function buildComponents(s: Scale, measure: string): Components {
         {children}
       </blockquote>
     ),
-    a: ({ href, children }) => (
+    a: ({ href, children }) => renderLink && href ? renderLink(href, children) : (
       <a
         href={href}
         className="text-[var(--color-accent-primary)] underline underline-offset-2 [overflow-wrap:anywhere]"
@@ -332,9 +336,16 @@ export interface MarkdownProps {
    *  screen-reader text, so the mark never rests on color alone. */
   flags?: readonly MarkdownFlag[];
   flagLabel?: string;
+  /** Renders links the host owns, such as in-app links that should not open a
+   *  new tab. Keep it stable (module level or memoized). */
+  renderLink?: MarkdownLinkRenderer;
+  /** Text written from repository content (a model's briefing): images are
+   *  dropped, so a generated page never loads a remote image. */
+  untrusted?: boolean;
 }
 
 const REMARK_PLUGINS = [remarkGfm];
+const UNTRUSTED_DROPPED = ["img"];
 
 export function Markdown({
   content,
@@ -343,11 +354,13 @@ export function Markdown({
   fill = false,
   flags,
   flagLabel = "Flagged",
+  renderLink,
+  untrusted = false,
 }: MarkdownProps) {
   const measure = density === "reading" && !fill ? "max-w-[72ch]" : "max-w-full";
   const components = useMemo(
-    () => buildComponents(SCALES[density], measure),
-    [density, measure],
+    () => buildComponents(SCALES[density], measure, renderLink),
+    [density, measure, renderLink],
   );
   const remarkPlugins = useMemo(
     () =>
@@ -358,7 +371,11 @@ export function Markdown({
   );
   return (
     <StreamingContext.Provider value={streaming}>
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        components={components}
+        {...(untrusted ? { disallowedElements: UNTRUSTED_DROPPED } : {})}
+      >
         {content}
       </ReactMarkdown>
     </StreamingContext.Provider>

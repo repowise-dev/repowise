@@ -1035,16 +1035,60 @@ async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -
     return [p for p in paths if origins[p] == "production"]
 
 
-async def change_structure(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Any:
+def _own_paths(pair: Any, row: Any) -> Any:
+    """*pair* narrowed to the paths *row* stores, for an unnamed merge.
+
+    Such a merge may have had changes it carried split out as their own
+    (:mod:`.reconstruct`); it keeps only the files of the commits left to it,
+    while its diff against the first parent still holds theirs. Reading the
+    whole diff would count their structure twice. A capped file list is left
+    whole (a floor, not the change's files). Ceiling: a path both a split-out
+    change and the merge's own commits touched still reads its whole diff;
+    the upgrade is a diff over the merge's own commits only.
+    """
+    from dataclasses import replace
+
+    from repowise.core.changes.reconstruct import KIND_MERGE
+    from repowise.core.changes.store import stored_files
+
+    if getattr(row, "identity_kind", None) != KIND_MERGE:
+        return pair
+    own = {p for p, _, _ in stored_files(row.files_json)}
+    if len(own) < (row.files_changed or 0):
+        return pair
+    kept = [c for c in pair.changes if c.head_path in own or c.base_path in own]
+    return pair if len(kept) == len(pair.changes) else replace(pair, changes=kept)
+
+
+async def change_structure(
+    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, history: bool = False
+) -> Any:
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
-    rest of its checklist: what a summary is told, so it never contradicts them."""
+    rest of its checklist: what a summary is told, so it never contradicts them.
+    *history* also reads when the main line gained each measured symbol, which
+    only a window's ranking uses (``api_history``)."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
+    from repowise.core.changes import structure as st
+    from repowise.core.utc import as_utc
 
     root = str(repo_root)
-    pair = await asyncio.to_thread(_pair, root, row.head_sha)
+    pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
     api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
-    return await _structure(session, repo_id, root, pair, manifest, api)
+    facts = await _structure(session, repo_id, root, pair, manifest, api)
+    landed = getattr(row, "merged_at", None)
+    if not history or not facts.api or landed is None:
+        return facts
+    # When the main line gained each measured symbol, so a window can tell a
+    # symbol its reader never had from a real break (``ranking.mark_born``).
+    try:
+        found = await asyncio.to_thread(
+            st.api_history, root, pair, as_utc(landed).timestamp(), facts.api
+        )
+    except Exception as exc:  # the history is extra: losing it costs no other fact
+        logger.debug("change_history_failed", change=row.change_id, error=str(exc))
+        found = {}
+    return replace(facts, api_history=found)
 
 
 async def _production_links(
@@ -1093,13 +1137,14 @@ async def _structure(
         return st.StructureFacts(**facts, links_reason=NO_INDEX, api_reason=NO_INDEX)
     added = [r["path"] for r in files if r["status"] == "added"]
     links = await _guard(_production_links(session, repo_id, root, added, manifest))
-    api_rows, api_reason = _api_facts(api)
+    api_rows, api_reason, added_api = _api_facts(api)
     return st.StructureFacts(
         **facts,
         links=None if isinstance(links, Unavailable) else links,
         links_reason=links.reason if isinstance(links, Unavailable) else None,
         api=api_rows,
         api_reason=api_reason,
+        api_added=added_api,
     )
 
 
@@ -1113,13 +1158,16 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
         rows = await asyncio.to_thread(
             dependency_rows, GitRevisionSource(root), pair.base_sha or None, head, entries
         )
+    except ValueError as exc:  # the reader's own why: too many, unread or unparsed manifests
+        return None, str(exc)
     except Exception as exc:  # a manifest the parsers cannot read costs this fact only
         return None, f"could not be read: {type(exc).__name__}"
     return rows, None
 
 
-def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """The public API rows from the parsed sides, or ``None`` and why they were not compared."""
+def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None, list[str]]:
+    """The public API rows from the parsed sides, or ``None`` and why they were
+    not compared; then the public symbols the change added."""
     from repowise.core.changes import structure as st
 
     if isinstance(api, st.ApiInputs):
@@ -1131,8 +1179,9 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             if api.unparsed
             else None
         )
-        return st.api_rows(st.api_impact(api), api), missed
-    return None, api.reason if isinstance(api, Unavailable) else "not compared"
+        impact = st.api_impact(api)
+        return st.api_rows(impact, api), missed, st.api_added(api)
+    return None, api.reason if isinstance(api, Unavailable) else "not compared", []
 
 
 __all__ = [

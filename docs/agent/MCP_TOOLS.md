@@ -173,6 +173,7 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 | `question` | string | required | The question, in plain language |
 | `scope` | string | none | Path prefix to restrict retrieval, e.g. `"src/auth/"` |
 | `include` | list[string] | none | `evidence` (full evidence, larger budget, ignored without an LLM provider), `diagnostics` (adds `retrieval_quality`) |
+| `identifiers` | list[string] | none | Up to 12 names you believe are involved (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments` |
 | `repo` | string | default repo | `"all"` not supported |
 
 **Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
@@ -571,7 +572,13 @@ get_conformance(repo="frontend")
 
 ## Workspace mode
 
-A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo from one process. `repowise mcp --no-workspace` forces single-repo mode for a nested repo. A `repo` parameter takes an alias, path or absolute path from `list_repos`. Omitted, it targets the default repo.
+A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo from one process. `repowise mcp --no-workspace` forces single-repo mode for a nested repo. A `repo` parameter takes an alias, path or absolute path from `list_repos`. Omitted, it targets, in order:
+
+1. The repo the streamable HTTP server URL names with `?repo=<alias or path>`. A value that names no repo, or one the credential may not read, is refused on every call, never ignored.
+2. The repo the client's MCP roots name, skipping repos the credential may not read. A root in a git worktree is served like `repo=<that path>`.
+3. The default repo. On a shared HTTP server with several repos, `_meta.default_repo_note` then names the repo that answered and why: no roots, no root in a repo the credential may read, roots unanswered, or roots spanning several repos, where the first wins.
+
+A stdio server is launched per client, so its default is the repo it was started in. The client's roots still take precedence there, without a note.
 
 | Tool | `repo="all"` |
 |------|--------------|

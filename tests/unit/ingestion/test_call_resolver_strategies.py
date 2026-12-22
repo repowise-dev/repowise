@@ -62,11 +62,13 @@ def _edges(
     parsed: dict[str, ParsedFile],
     tmp_path: Path,
     import_targets: dict[str, set[str]] | None = None,
+    heritage_parents: dict[str, set[str]] | None = None,
 ) -> list[tuple[str, str, float, str]]:
     resolver = CallResolver(
         parsed,
         import_targets if import_targets is not None else {p: set() for p in parsed},
         repo_path=str(tmp_path),
+        heritage_parents=heritage_parents,
     )
     return [
         (rc.caller_id, rc.callee_id, rc.confidence, rc.origin)
@@ -2089,6 +2091,131 @@ class TestJavaMemberTypes:
             assert callees == ["b/Base.java::Inner::z"]
         else:
             assert callees == ["c/Inner.java::Inner::y", "c/Inner.java::Inner::z"]
+
+
+class TestJavaReturnTypeOfItsDeclaringFile:
+    """A chained call's receiver is the type the file declaring the inner method names."""
+
+    _ITEM = "{\n    public Item tag(int t) { return this; }\n}\n"
+    _OUTER = "package a;\npublic class Outer {\n    public static class Item " + _ITEM + "}\n"
+    _INNER = _OUTER.replace("static ", "")
+    _D_ITEM = "package d;\npublic class Item " + _ITEM
+    _IN_INTERFACE = _OUTER.replace("class Outer", "interface Outer").replace("static ", "")
+    _INTERFACE = _OUTER.replace("static class", "interface").replace("public Item", "default Item")
+    _INHERITS = "package a;\npublic class Outer extends Base {}\n"
+    _AT_OUTER = ("a/Outer.java::Item::tag", "return_type_import")
+    _AT_D = ("d/Item.java::Item::tag", "return_type_import")
+
+    def _tag_edges(
+        self, tmp_path: Path, files: dict[str, str], links: dict[str, dict[str, str]]
+    ) -> list[tuple[str, str]]:
+        parsed = _parse_all(tmp_path, {k: ("java", v) for k, v in files.items()})
+        _link_imports(parsed, links)
+        parents = {"a/Outer.java::Outer": {"a/Base.java::Base"}}
+        edges = _edges(parsed, tmp_path, heritage_parents=parents)
+        return [(callee, origin) for _, callee, _, origin in edges if callee.endswith("::tag")]
+
+    def _chain(
+        self, tmp_path: Path, header: str, returns: str, types: dict[str, str]
+    ) -> list[tuple[str, str]]:
+        """``c.Use`` calls ``d.Factory.make().tag(1)``; the package ``c`` holds an ``Item`` too."""
+        files = {
+            "d/Factory.java": f"package d;\n{header}public class Factory {{\n"
+            f"    public static {returns} make() {{ return null; }}\n}}\n",
+            "c/Use.java": "package c;\nimport d.Factory;\n"
+            "class Use {\n    void run() { Factory.make().tag(1); }\n}\n",
+            "c/Item.java": "package c;\npublic class Item " + self._ITEM,
+        } | types
+        return self._tag_edges(tmp_path, files, {"c/Use.java": {"d.Factory": "d/Factory.java"}})
+
+    def test_a_package_private_type_of_its_package_in_another_source_root(
+        self, tmp_path: Path
+    ) -> None:
+        files = {
+            "src/main/java/p/Item.java": "package p;\nclass Item " + self._ITEM,
+            "src/test/java/p/Factory.java": "package p;\n"
+            "class Factory {\n    static Item make() { return null; }\n}\n",
+            "src/test/java/p/UseTest.java": "package p;\nclass UseTest {\n    class Item "
+            + self._ITEM
+            + "    void run() { Factory.make().tag(1); }\n}\n",
+        }
+        assert self._tag_edges(tmp_path, files, {}) == [
+            ("src/main/java/p/Item.java::Item::tag", "return_type_same_package")
+        ]
+
+    @pytest.mark.parametrize(
+        ("header", "returns", "types", "expected"),
+        [
+            ("import a.Outer.*;\n", "Item", {"a/Outer.java": _INNER}, [_AT_OUTER]),
+            (
+                "import a.Outer.*;\nimport b.Outer.*;\n",
+                "Item",
+                {"a/Outer.java": _OUTER, "b/Outer.java": _OUTER.replace("a;", "b;")},
+                [],
+            ),
+            (
+                "import a.Outer.*;\nimport com.lib.*;\n",
+                "Item",
+                {"a/Outer.java": _INHERITS, "a/Base.java": _OUTER.replace("Outer", "Base")},
+                [],
+            ),
+            ("import com.lib.Item;\nimport a.Outer.*;\n", "Item", {"a/Outer.java": _OUTER}, []),
+            (
+                "import a.Outer.*;\n",
+                "Item",
+                {"a/Outer.java": _OUTER, "d/Item.java": _D_ITEM},
+                [_AT_D],
+            ),
+            ("import a.Outer;\n", "Item", {"a/Outer.java": _OUTER}, []),
+            ("import com.lib.Item;\n", "Item", {}, []),
+            ("import x.a.*;\n", "Item", {"x/a/Item.java": "package x.a;\nclass Item " + _ITEM}, []),
+            ("", "Item[]", {"d/Item.java": _D_ITEM}, []),
+            ("", "<Item> Item", {"d/Item.java": _D_ITEM}, []),
+        ],
+        ids=[
+            "a-member-type-its-wildcard-import-of-a-class-brings-in",
+            "two-member-types-of-two-wildcard-imports",
+            "a-wildcard-of-a-class-brings-in-no-inherited-member-type",
+            "an-import-from-outside-shadows-a-wildcard-member-type",
+            "the-declaring-package-shadows-a-wildcard-member-type",
+            "an-import-of-a-class-brings-in-no-member-type",
+            "an-import-from-outside",
+            "a-package-private-type-of-another-package",
+            "an-array",
+            "a-type-parameter-of-the-method",
+        ],
+    )
+    def test_the_type_is_the_one_the_declaring_file_names(
+        self,
+        tmp_path: Path,
+        header: str,
+        returns: str,
+        types: dict[str, str],
+        expected: list[tuple[str, str]],
+    ) -> None:
+        assert self._chain(tmp_path, header, returns, types) == expected
+
+    @pytest.mark.parametrize(
+        ("outer", "returns", "expected"),
+        [
+            (_OUTER, "Item", [_AT_OUTER]),
+            (_INNER, "Item", []),
+            (_OUTER.replace("static class Item", "record Item()"), "Item", [_AT_OUTER]),
+            (_IN_INTERFACE, "Item", [_AT_OUTER]),
+            (_INTERFACE, "Item", [_AT_OUTER]),
+            (
+                "package a;\n@lombok.Builder\npublic class Outer {\n    int tag;\n}\n",
+                "OuterBuilder",
+                [("a/Outer.java::OuterBuilder::tag", "return_type_import")],
+            ),
+        ],
+        ids=["static", "not-static", "record", "in-an-interface", "interface", "lombok-builder"],
+    )
+    def test_a_static_wildcard_of_a_class_brings_in_its_static_member_types(
+        self, tmp_path: Path, outer: str, returns: str, expected: list[tuple[str, str]]
+    ) -> None:
+        header = "import static a.Outer.*;\nimport com.lib.*;\n"
+        assert self._chain(tmp_path, header, returns, {"a/Outer.java": outer}) == expected
 
 
 class TestJavaQualifiedTypeReceiver:

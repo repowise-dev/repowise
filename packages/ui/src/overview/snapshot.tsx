@@ -44,31 +44,31 @@ export const SNAPSHOT_COPY: SnapshotCopy = {
   health: "Code health",
   healthUnit: "/ 10",
   band: (band) => HEALTH_BAND_LABEL[band],
-  healthEmpty: "Scores land with the first health run.",
-  proofLift: (lift, pct) => `Predicts bugs: ${lift}× the ${pct}% baseline`,
+  healthEmpty: "Health has not been calculated yet.",
+  proofLift: (lift, pct) =>
+    `In past history, the lowest-scoring files needed bug fixes ${lift}× as often as the ${pct}% baseline`,
   proofHits: (hits, k) =>
-    `${formatNumber(hits)} of the ${formatNumber(k)} lowest-scoring files needed a bug fix`,
-  healthReport: "Full health report",
-  openReport: "Open report",
-  hotspots: "Hotspots",
+    `In past history, ${formatNumber(hits)} of the ${formatNumber(k)} lowest-scoring files needed a bug fix`,
+  healthReport: "Explore code health",
+  openReport: "View repository report",
+  hotspots: "Hotspot health",
   hotspotsCaption: (count) =>
     `average of the ${formatNumber(count)} ${count === 1 ? "file" : "files"} changed and fixed most`,
-  security: "Security",
+  security: "Security findings",
   securityCaption: (high) =>
     high > 0 ? `in your code, not tests · ${formatNumber(high)} high` : "in your code, not tests · none high",
-  tests: "Tests",
-  testsCaption: "of lines covered",
+  tests: "Line coverage",
+  testsCaption: "from the latest coverage report",
   testsNone: "No coverage report yet",
-  ownership: "Ownership",
-  ownershipCaption: (files, total) =>
-    `of ${formatNumber(total)} files ${files === 1 ? "has" : "have"} a single author`,
-  docs: "Documentation",
-  docsCaption: (pages, prose) =>
+  ownership: "Single-author files",
+  ownershipCaption: (_files, total) => `of ${formatNumber(total)} files`,
+  docs: "Documentation pages",
+  docsCaption: (_pages, prose) =>
     prose == null
-      ? `${pages === 1 ? "page" : "pages"}`
+      ? "in the wiki"
       : prose === 0
-        ? "pages, all built from the index"
-        : `pages, ${formatNumber(prose)} with model-written prose`,
+        ? "all built from the index"
+        : `${formatNumber(prose)} with model-written prose`,
 };
 
 export interface SnapshotFigure {
@@ -76,6 +76,8 @@ export interface SnapshotFigure {
   label: string;
   /** Absent when there is nothing to count yet; the caption then says why. */
   value?: string;
+  /** Set small after the value, e.g. "/ 10" for a score. */
+  unit?: string;
   caption: string;
   href: string;
   /** An optional setup step that would fill or complete this figure. */
@@ -124,6 +126,7 @@ export function buildSnapshotFigures(
       key: "hotspots",
       label: c.hotspots,
       value: formatScore(health.hotspot_health),
+      unit: c.healthUnit,
       caption: c.hotspotsCaption(stats.hotspot_count),
       href: `${hrefs.base}/code-health`,
     });
@@ -176,6 +179,8 @@ export function buildSnapshotFigures(
 }
 
 const LABEL = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+const CAPTION =
+  "text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] [text-wrap:pretty]";
 const LINK =
   "inline-flex items-center gap-1 rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
@@ -222,7 +227,8 @@ export function Snapshot({
   return (
     <section
       aria-label={c.label}
-      className="grid grid-cols-1 gap-8 border-y border-[var(--color-border-default)] py-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12"
+      // Top rule only: the section after it ("Do next") opens with its own.
+      className="grid grid-cols-1 gap-8 border-t border-[var(--color-border-default)] pt-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12"
     >
       <div className="flex min-w-0 flex-col gap-2">
         <span className={LABEL}>{c.health}</span>
@@ -269,31 +275,35 @@ export function Snapshot({
         <ul className="m-0 grid list-none grid-cols-2 gap-x-6 gap-y-5 p-0 sm:grid-cols-3">
           {figures.map((f) => (
             <li key={f.key} className="flex min-w-0 flex-col gap-1 border-t border-[var(--color-border-default)] pt-3">
+              {/* The whole figure is the door, caption included; a setup
+                  prompt keeps its own link after it. */}
               <A
                 href={f.href}
                 className="group flex flex-col gap-1 rounded-sm no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
               >
                 <span className={`${LABEL} group-hover:text-[var(--color-text-secondary)]`}>{f.label}</span>
                 {f.value != null ? (
-                  <span className="text-[22px] font-semibold leading-none tabular-nums text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
-                    {f.value}
+                  <span className="flex items-baseline gap-1">
+                    <span className="text-[22px] font-semibold leading-none tabular-nums text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
+                      {f.value}
+                    </span>
+                    {f.unit ? <span className="text-xs text-[var(--color-text-tertiary)]">{f.unit}</span> : null}
                   </span>
                 ) : null}
+                {f.prompt ? null : <span className={CAPTION}>{f.caption}</span>}
               </A>
-              <p className="m-0 text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
-                {f.caption}
-                {f.prompt ? (
-                  <>
-                    {" · "}
-                    <A
-                      href={f.prompt.href}
-                      className="rounded-sm underline decoration-[var(--color-border-hover)] underline-offset-2 hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-                    >
-                      {f.prompt.label}
-                    </A>
-                  </>
-                ) : null}
-              </p>
+              {f.prompt ? (
+                <p className={`m-0 ${CAPTION}`}>
+                  {f.caption}
+                  {" · "}
+                  <A
+                    href={f.prompt.href}
+                    className="rounded-sm underline decoration-[var(--color-border-hover)] underline-offset-2 hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                  >
+                    {f.prompt.label}
+                  </A>
+                </p>
+              ) : null}
             </li>
           ))}
         </ul>

@@ -11,7 +11,7 @@ from repowise.core.ingestion.ts_declarations import is_declaration_file
 from repowise.core.support_paths import DOC_EXTENSIONS
 from repowise.core.test_paths import is_test_related_path
 
-from .patterns import SECRET_KINDS
+from .patterns import _KEYWORD_KINDS, SECRET_KINDS
 
 # Broader than ``is_test_related_path`` on purpose. That one asks whether a file
 # is a test and keeps bare ``fixtures/``, ``mocks/`` and ``spec/`` as production
@@ -100,10 +100,18 @@ def _holds_no_written_code(file_path: str, origin: str) -> bool:
 
 # Secrets found by a heuristic: a keyword's value, a URL's userinfo, a PEM block.
 # In tests, docs and samples these are demo values. Every other secret kind is a
-# provider's own key format (AWS, GitHub, Stripe...), real wherever it sits.
+# provider's own key format (AWS, GitHub, Stripe...), whose value is real more often.
 _HEURISTIC_SECRET_KINDS = frozenset(
     {"hardcoded_password", "hardcoded_secret", "git_url_credentials", "private_key_pem"}
 )
+# Where a heuristic match is someone else's text, not a credential this repository
+# set: a copied library, a generator's output.
+_FOREIGN_TEXT_ORIGINS = frozenset({"vendored", "generated"})
+# Files of records or text a program reads, and a data folder's content:
+# ``api_key = "..."`` there is quoted data. Keyword matches only: a PEM key in a
+# JSON file is a service account's key file. Config formats (YAML, TOML, .env)
+# and HTML, whose inline script ships, are not on the list.
+_DATA_FILE_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".txt")
 
 
 def is_provider_key(kind: str) -> bool:
@@ -111,16 +119,34 @@ def is_provider_key(kind: str) -> bool:
     return kind in SECRET_KINDS and kind not in _HEURISTIC_SECRET_KINDS
 
 
-def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
+def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str, file_path: str = "") -> bool:
     """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
 
-    Nor do scripts, tools, build files or a data folder's code carry a shipped sink, though
-    a secret there still leaks. A provider key format keeps its severity in
-    every origin.
+    Nor does a copied library or a generator's output carry a heuristic secret
+    of this repository's, nor a data file a keyword secret. Scripts, tools, build files and a data folder's
+    code carry no shipped sink, though a secret there still leaks. A provider key
+    format is never ``low`` for its path (:func:`_is_med_for_path`).
     """
     if kind in SECRET_KINDS:
-        return is_low_sev_file and not is_provider_key(kind)
+        return not is_provider_key(kind) and (
+            is_low_sev_file
+            or origin in _FOREIGN_TEXT_ORIGINS
+            or (
+                kind in _KEYWORD_KINDS
+                and (origin == "data" or file_path.lower().endswith(_DATA_FILE_EXTENSIONS))
+            )
+        )
     return is_low_sev_file or origin in _NON_SHIPPING_ORIGINS
+
+
+def _is_med_for_path(kind: str, origin: str) -> bool:
+    """A provider key format in a test, docs page or sample rates ``med``.
+
+    Its value there is usually a fake shaped like a real key, so it is listed
+    without failing a gate at the default ``high``. The origin alone decides:
+    a key in a root README or a bare ``fixtures/`` folder keeps its severity.
+    """
+    return origin in _LOW_SEVERITY_ORIGINS and is_provider_key(kind)
 
 
 # Compiled languages with no ``eval`` and no JavaScript of their own. An

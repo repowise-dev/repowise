@@ -490,3 +490,20 @@ def test_every_unit_a_pass_judges_belongs_to_an_exempt_language():
     )
 
     assert set(_EXEMPT_LANGUAGE_UNITS) <= _DEAD_CODE_EXEMPT_LANGUAGES
+
+
+def test_production_language_counts_reads_the_stored_origin_before_the_path():
+    from repowise.core.analysis.dead_code.serving import production_language_counts
+
+    rows = [
+        ("src/a.py", "python"),
+        ("src/b.py", "python"),
+        ("src/c.ts", "typescript"),
+        ("tests/test_a.py", "python"),
+        ("src/gen.py", "python"),
+        ("README.md", None),
+    ]
+    origins = {"src/gen.py": "generated", "tests/test_a.py": None}
+    out = production_language_counts(rows, origins)
+    assert out == {"python": 2, "typescript": 1}
+    assert list(out) == ["python", "typescript"]

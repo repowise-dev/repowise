@@ -44,7 +44,6 @@ export function RepoSettingsFormWrapper({ repo }: Props) {
         name: next.name,
         default_branch: next.default_branch,
         settings: {
-          ...repo.settings,
           exclude_patterns: next.exclude_patterns,
           wiki_style: nextStyle,
         },

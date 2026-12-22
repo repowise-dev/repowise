@@ -418,8 +418,9 @@ async def persist_knowledge_graph(ctx: IncrementalPersist) -> None:
 
 
 async def refresh_externals(ctx: IncrementalPersist) -> None:
-    # Refresh external systems (C4 L1) when a dependency manifest changed —
-    # otherwise the architecture panel serves the init-time dep list forever.
+    # Refresh external systems (C4 L1) when a dependency manifest or a file it
+    # takes versions from changed — otherwise the architecture panel serves the
+    # init-time dep list forever.
     # Gated + no LLM (see refresh_external_systems).
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(

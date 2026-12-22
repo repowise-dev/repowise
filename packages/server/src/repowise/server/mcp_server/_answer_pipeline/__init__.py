@@ -115,12 +115,22 @@ _FILENAME_LEG_RRF_K = _SYMBOL_LEG_RRF_K
 # prompts on public repos and checked on held-out questions.
 _NAME_DOC_LEG_WEIGHT = 1.0
 
+# The caller's ``identifiers`` (names it believes are involved) query the same
+# name documents as a leg of their own, never appended to the question: words
+# added to the question dilute every other leg. 1.0 over 0.25, 0.4, 0.7 and
+# 1.5, chosen on the dev split of real prompts on public repos with names
+# guessed from the prompt alone, and checked on held-out questions.
+_IDENTIFIER_LEG_WEIGHT = 1.0
 
-async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) -> list[dict]:
+
+async def hybrid_retrieve(
+    question: str, ctx: Any, *, scope: str | None = None, identifiers: tuple[str, ...] = ()
+) -> list[dict]:
     """Run the five legs in parallel and fuse them by RRF, best first.
 
     A ``scope`` narrows every leg but the vector one inside its own search,
-    so its whole window is spent under it.
+    so its whole window is spent under it. ``identifiers`` add a sixth leg:
+    the name documents ranked against those names alone.
 
     Hits are ``{page_id, title, score, snippet, page_type, _sources}`` plus each
     leg's rank (``_fts_rank``, ``_vec_rank``, ``_sym_rank``): RRF compresses
@@ -139,9 +149,19 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
     sym_task = _safe_symbol_search(ctx, question, pageless=True, scope=scope)
     name_task = _safe_filename_search(ctx, question, scope)
     doc_task = _safe_name_document_search(ctx, question, scope)
-    fts_results, vec_results, sym_results, name_results, doc_results = await asyncio.gather(
-        fts_task, vec_task, sym_task, name_task, doc_task
-    )
+    legs = [fts_task, vec_task, sym_task, name_task, doc_task]
+    if identifiers:
+        legs.append(
+            _safe_name_document_search(ctx, " ".join(identifiers), scope, leg="identifiers")
+        )
+    (
+        fts_results,
+        vec_results,
+        sym_results,
+        name_results,
+        doc_results,
+        *id_legs,
+    ) = await asyncio.gather(*legs)
 
     fused: dict[str, dict] = {}
     for rank, h in enumerate(fts_results):
@@ -169,14 +189,9 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
             rank + (_RRF_K if full else _FILENAME_LEG_RRF_K)
         )
         entry["_sources"].add("filename")
-    # A page ranks among the leg's pages, so pageless rows never move it; a
-    # pageless row ranks at its own place, so the leg's weak tail stays weak.
-    for full_rank, (rank, h) in enumerate(leg_ranks(doc_results)):
-        if h.page_type == PAGELESS_FILE:
-            rank = full_rank
-        entry = fused.setdefault(h.page_id, _hit_dict_from_result(h))
-        entry["score"] = entry.get("score", 0.0) + _NAME_DOC_LEG_WEIGHT / (rank + _RRF_K)
-        entry["_sources"].add("names")
+    _fuse_name_documents(fused, doc_results, _NAME_DOC_LEG_WEIGHT, "names")
+    for id_results in id_legs:
+        _fuse_name_documents(fused, id_results, _IDENTIFIER_LEG_WEIGHT, "identifiers")
 
     for entry in fused.values():
         entry["score"] = entry["score"] * _RRF_SCORE_SCALE
@@ -184,6 +199,17 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
     merged = list(fused.values())
     merged.sort(key=lambda h: h["score"], reverse=True)
     return merged
+
+
+def _fuse_name_documents(fused: dict[str, dict], results: list, weight: float, source: str) -> None:
+    # A page ranks among the leg's pages, so pageless rows never move it; a
+    # pageless row ranks at its own place, so the leg's weak tail stays weak.
+    for full_rank, (rank, h) in enumerate(leg_ranks(results)):
+        if h.page_type == PAGELESS_FILE:
+            rank = full_rank
+        entry = fused.setdefault(h.page_id, _hit_dict_from_result(h))
+        entry["score"] = entry.get("score", 0.0) + weight / (rank + _RRF_K)
+        entry["_sources"].add(source)
 
 
 def stamp_hybrid_rank(hits: list[dict]) -> None:
@@ -372,22 +398,22 @@ async def _safe_filename_search(
 
 
 async def _safe_name_document_search(
-    ctx: Any, question: str, scope: str | None = None
+    ctx: Any, question: str, scope: str | None = None, *, leg: str = "names"
 ) -> list[_SymbolLegResult]:
-    """Production files whose name document matches the question; [] on failure."""
+    """Production files whose name document matches *question*; [] on failure."""
     try:
         pages = await asyncio.wait_for(
             name_document_pages(ctx, question, max_files=_RETRIEVAL_FETCH_LIMIT, scope=scope),
             timeout=5.0,
         )
     except TimeoutError:
-        _record_leg("names", "timeout")
+        _record_leg(leg, "timeout")
         return []
     except Exception:
-        _record_leg("names", "error")
+        _record_leg(leg, "error")
         _log.debug("name-document leg failed; page retrieval stands", exc_info=True)
         return []
-    _record_leg("names", "ok")
+    _record_leg(leg, "ok")
     return [
         _SymbolLegResult(p["page_id"], p["title"], p["summary"][:200], p["page_type"], [])
         for p in pages
@@ -432,6 +458,7 @@ __all__ = [
     "_GRAPH_EXPAND_TOP_N",
     "_HUB_DEGREE_FLOOR",
     "_HUB_DEGREE_PERCENTILE",
+    "_IDENTIFIER_LEG_WEIGHT",
     "_LEG_RECORD",
     "_NAME_DOC_LEG_WEIGHT",
     "_PAGERANK_BIAS_MAX",

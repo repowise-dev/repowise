@@ -106,6 +106,10 @@ export function buildFilePanels({
         wikiPage={data.wiki_page}
         docSlot={docSlot}
         referencesPanel={docReferencesPanel}
+        documentSymbols={data.document_symbols}
+        documentSymbolCount={data.document_symbol_count}
+        symbolHref={symbolHref}
+        {...link}
       />
     ),
     health: healthPanel,

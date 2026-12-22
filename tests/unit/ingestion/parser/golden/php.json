@@ -264,7 +264,8 @@
         "child_name": "AssertionsTest",
         "parent_name": "TestCase",
         "kind": "extends",
-        "line": 4
+        "line": 4,
+        "written": ""
       }
     ],
     "docstring": null,

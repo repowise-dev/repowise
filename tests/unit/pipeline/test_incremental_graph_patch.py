@@ -65,6 +65,8 @@ public class Order {
     private BuySell side;
 }
 """,
+    # A parent written with its package: an edit of the package alone picks another type.
+    "z_mod/src/com/y/Sell.java": "package com.y;\npublic class Sell extends com.x.BuySell {}\n",
     # A field initializer calls the class's own method: the call resolves onto
     # the same class -> method pair as the structural ``has_method`` link.
     "src/com/acme/svc/Holder.java": """package com.acme.svc;
@@ -342,6 +344,11 @@ def test_resolution_cache_is_written_only_when_requested(tmp_path: Path) -> None
             ),
             "dependency surface",
             id="heritage-change",
+        ),
+        pytest.param(
+            lambda t: _write(t, {"z_mod/src/com/y/Sell.java": _FILES["z_mod/src/com/y/Sell.java"].replace("x.B", "y.B")}),
+            "dependency surface",
+            id="heritage-package-change",
         ),
         pytest.param(
             lambda t: _write(

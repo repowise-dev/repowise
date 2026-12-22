@@ -21,11 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from .base import (
-    ENV,
     Claim,
     ServiceNameSource,
     SourceFile,
-    host_of,
+    env_claims,
     join_config_path,
     with_defaults,
 )
@@ -91,10 +90,7 @@ def _service_claims(svc: str, conf: dict[str, Any], base: Path) -> Iterator[Clai
     if at is not None or aliases:
         for name in sorted(names):
             yield Claim(name=name, at=at, aliases=aliases)
-    for key, value in _environment(conf.get("environment")):
-        host = host_of(key, with_defaults(value))
-        if host:
-            yield Claim(name=key.lower(), kind=ENV, ref=host)
+    yield from env_claims((k, with_defaults(v)) for k, v in _environment(conf.get("environment")))
 
 
 def read(file: SourceFile) -> Iterable[Claim]:

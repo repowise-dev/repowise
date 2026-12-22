@@ -45,6 +45,45 @@ def test_tilde_fences_are_fences_too():
     assert _targets(text, DriftKind.PATH) == []
 
 
+def test_fence_opened_after_a_list_marker_closes_at_its_closer():
+    """fzf's ADVANCED.md opens a fence as ``- ```` inside a nested list item.
+
+    Missing that opener made its closer read as an opener, so everything after
+    it counted as code and a real heading dropped out of the anchors.
+    """
+    text = (
+        "- Offsets\n"
+        "    - `+3` adds three lines\n"
+        "        - ```\n"
+        "          `src/invented.py`\n"
+        "          ```\n"
+        "\n"
+        "After: `src/b.py`\n"
+    )
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+    assert [n for n, _ in prose_lines(text)] == [1, 2, 6, 7, 8]
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [("1. ```sh", "   ```"), ("* - ~~~", "    ~~~"), ("- 2) ````", "  ````")],
+)
+def test_list_item_fences_of_every_marker_and_character(opener: str, closer: str):
+    text = f"{opener}\n   `src/invented.py`\n{closer}\nAfter: `src/b.py`\n"
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+
+
+def test_inline_triple_backticks_do_not_open_a_fence():
+    """A backtick opener's info string holds no backtick, so this is inline code."""
+    text = "```make``` first.\nThen `src/b.py`.\n"
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+
+
+def test_list_marker_line_inside_a_fence_is_content_not_a_closer():
+    text = "```\n- ```\n`src/invented.py`\n```\nAfter: `src/b.py`\n"
+    assert _targets(text, DriftKind.PATH) == ["src/b.py"]
+
+
 def test_generated_span_is_skipped():
     """Repowise's own output is not a drift target.
 

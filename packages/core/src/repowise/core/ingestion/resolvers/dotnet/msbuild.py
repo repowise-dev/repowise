@@ -364,7 +364,8 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
     return project
 
 
-_SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Build.targets")
+BUILD_PROPS = "Directory.Build.props"
+_SHARED_BUILD_FILES = (BUILD_PROPS, "Directory.Build.targets")
 
 # ``'$(Name)' == 'value'``, the one condition shape read; any other is unknown.
 _PROPERTY_CONDITION_RE = re.compile(r"^\s*'\$\((\w+)\)'\s*(==|!=)\s*'([^'$]*)'\s*$")
@@ -489,7 +490,7 @@ def _expand(value: str, properties: list[dict[str, str]]) -> str | None:
 
 
 def _shared_props(
-    project: MSBuildProject, repo_root: Path, cache: SharedProps, name: str = _SHARED_BUILD_FILES[0]
+    project: MSBuildProject, repo_root: Path, cache: SharedProps, name: str = BUILD_PROPS
 ) -> MSBuildProject | None:
     """The nearest *name* (``Directory.Build.props``) above *project*, parsed once per *cache*."""
     path = _nearest_above(project.project_dir, repo_root, name)

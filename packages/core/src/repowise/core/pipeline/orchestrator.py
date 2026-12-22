@@ -294,7 +294,6 @@ async def run_pipeline(
     repo_path = Path(repo_path).resolve()
     start = time.monotonic()
     progress = hooked_progress(progress)
-    checkpointer = await start_checkpointer(job_store, repo_path)
     attach_cost_tracker(llm_client, cost_tracker)
     run = PipelineRun(
         repo_path=repo_path,
@@ -306,7 +305,6 @@ async def run_pipeline(
         generate_docs=generate_docs and mode.allows_doc_generation,
         git_tier=mode.git_tier,
         progress=progress,
-        checkpointer=checkpointer,
         commit_depth=max(1, commit_depth),
         follow_renames=follow_renames,
         skip_tests=skip_tests,
@@ -336,14 +334,15 @@ async def run_pipeline(
     from ._run.generation import run_generation_phase, trace_execution_flows
     from ._run.index import run_index_phase
 
-    await run_index_phase(run)
-    await run_analysis_phase(run)
-    await run_generation_phase(run)
-    await trace_execution_flows(run)
-    # Close only on success: after an exception the checkpointer stays open so
-    # interrupted phases stay RUNNING for a resumable re-run.
-    if checkpointer is not None:
-        await checkpointer.aclose()
+    checkpointer = await start_checkpointer(job_store, repo_path)
+    try:
+        await run_index_phase(run)
+        await run_analysis_phase(run)
+        await run_generation_phase(run)
+        await trace_execution_flows(run)
+    finally:
+        if checkpointer is not None:
+            await checkpointer.aclose()
     return _build_result(run)
 
 

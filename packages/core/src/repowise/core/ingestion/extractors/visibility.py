@@ -425,6 +425,29 @@ _TS_CLASSLIKE_ANCESTORS = frozenset(
     }
 )
 
+# The name of a ``declare module "<name>"`` block is a string literal, which is
+# what tells a module augmentation from ``declare module X`` (an identifier)
+# and from ``namespace X`` (an ``internal_module``).
+_TS_AUGMENTATION_NAME_TYPES = frozenset({"string", "template_string"})
+
+
+def _ts_in_module_augmentation(export_node: Node) -> bool:
+    """True when *export_node* is a member of ``declare module "<name>"``.
+
+    An augmentation merges into the named package's types. Its members are not
+    exports of this file, so nothing imports them from here and the unused
+    export pass has nothing to say about them.
+    """
+    node = export_node.parent
+    while node is not None:
+        if node.type == "module":
+            name = node.child_by_field_name("name")
+            return name is not None and name.type in _TS_AUGMENTATION_NAME_TYPES
+        if node.type == "program":
+            return False
+        node = node.parent
+    return False
+
 
 def ts_deferred_export_names(src: str) -> frozenset[str] | None:
     """Names exported after their declaration, or ``None`` when unsafe to track.
@@ -521,6 +544,8 @@ def refine_ts_visibility(
     node = def_node.parent
     while node is not None:
         if node.type == "export_statement":
+            if _ts_in_module_augmentation(node):
+                break
             return "public"
         if node.type in _TS_CLASSLIKE_ANCESTORS:
             return current_visibility

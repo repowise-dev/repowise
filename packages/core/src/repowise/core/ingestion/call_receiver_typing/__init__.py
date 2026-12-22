@@ -566,14 +566,12 @@ class ReceiverTypingMixin(
             return None
         index = self._get_jvm_index()
         package = index.package_for_file(path) if index is not None else None
-        if package is None:
-            seen = posixpath.dirname(path) == posixpath.dirname(file_path)
-        else:
-            parsed = self._parsed_files.get(file_path)
-            wanted = {f"{package}.{name}", f"{package}.*"}
-            seen = index.package_for_file(file_path) == package or any(
-                imp.module_path in wanted for imp in (parsed.imports if parsed else ())
-            )
+        parsed = self._parsed_files.get(file_path)
+        wanted = {f"{package}.{name}", f"{package}.*"}
+        seen = self._same_jvm_package(path, file_path) or (
+            package is not None
+            and any(imp.module_path in wanted for imp in (parsed.imports if parsed else ()))
+        )
         return (sym_id, "import") if seen else None
 
     def _writes_one_type(self, file_path: str, other_path: str, name: str) -> bool:

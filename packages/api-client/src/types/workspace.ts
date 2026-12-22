@@ -28,6 +28,12 @@ export interface WorkspaceRepoEntry {
   status?: "indexed" | "needs_index" | "missing_dir" | null;
   docs_enabled?: boolean | null;
   docs_skip_reason?: string | null;
+  // Index-vs-checkout freshness, as the repo summary reports it. Optional for
+  // a server that predates it; `index_behind` null means the comparison could
+  // not run, which is not the same as current.
+  indexed_commit?: string | null;
+  live_head?: string | null;
+  index_behind?: boolean | null;
 }
 
 export interface WorkspaceSyncResult {

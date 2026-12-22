@@ -84,10 +84,16 @@ def test_defect_accuracy_survives_a_malformed_details_blob() -> None:
 
 def test_snapshot_history_rounds_and_keeps_missing_hotspot_none() -> None:
     snap = SimpleNamespace(
-        recent=[SimpleNamespace(taken_at=None, average_health=7.456, hotspot_health=None)]
+        recent=[
+            SimpleNamespace(
+                taken_at=None, average_health=7.456, hotspot_health=None, analyzer_version=49
+            )
+        ]
     )
+    # Each point names the scoring that wrote it, so a move across a scoring
+    # change is not read as news.
     assert snapshot_history(snap) == [
-        {"taken_at": None, "average_health": 7.46, "hotspot_health": None}
+        {"taken_at": None, "average_health": 7.46, "hotspot_health": None, "analyzer_version": 49}
     ]
 
 
@@ -99,6 +105,7 @@ def test_snapshot_history_draws_one_point_per_day() -> None:
             taken_at=datetime(2026, 11, day, hour, tzinfo=UTC),
             average_health=avg,
             hotspot_health=None,
+            analyzer_version=49,
         )
 
     snap = SimpleNamespace(recent=[at(22, 9, 8.0), at(23, 9, 8.8), at(23, 18, 8.6)])
@@ -115,13 +122,19 @@ def test_snapshot_history_counts_days_not_runs() -> None:
 
     days = [
         SimpleNamespace(
-            taken_at=datetime(2026, 10, d, tzinfo=UTC), average_health=7.0, hotspot_health=None
+            taken_at=datetime(2026, 10, d, tzinfo=UTC),
+            average_health=7.0,
+            hotspot_health=None,
+            analyzer_version=49,
         )
         for d in range(1, HEALTH_HISTORY_POINTS + 2)
     ]
     reruns = [
         SimpleNamespace(
-            taken_at=datetime(2026, 10, 31, h, tzinfo=UTC), average_health=8.0, hotspot_health=None
+            taken_at=datetime(2026, 10, 31, h, tzinfo=UTC),
+            average_health=8.0,
+            hotspot_health=None,
+            analyzer_version=49,
         )
         for h in range(20)
     ]

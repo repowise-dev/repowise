@@ -264,7 +264,8 @@
         "child_name": "TestFoo",
         "parent_name": "Test",
         "kind": "extends",
-        "line": 3
+        "line": 3,
+        "written": ""
       }
     ],
     "docstring": null,

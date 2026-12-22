@@ -166,6 +166,8 @@ class HealthSnapshotScalars(NamedTuple):
     taken_at: datetime | None
     average_health: float
     hotspot_health: float | None
+    #: The health analyzer version that wrote the row; None when not recorded.
+    analyzer_version: int | None = None
 
 
 class HealthSnapshotHeadline(NamedTuple):
@@ -212,6 +214,7 @@ async def get_health_snapshot_headline(
                 HealthSnapshot.hotspot_health,
                 HealthSnapshot.taken_at,
                 HealthSnapshot.average_health,
+                HealthSnapshot.analyzer_version,
             )
             .where(HealthSnapshot.repository_id == repository_id)
             .order_by(HealthSnapshot.taken_at.asc(), HealthSnapshot.id.asc())
@@ -219,15 +222,15 @@ async def get_health_snapshot_headline(
     ).all()
     if not rows:
         return HealthSnapshotHeadline(None, None, 0)
-    hotspot_health, taken_at, _ = rows[-1]
+    hotspot_health, taken_at, _, _ = rows[-1]
     window = rows[-recent:] if recent > 0 else []
     return HealthSnapshotHeadline(
         hotspot_health,
         taken_at,
         len(rows),
         tuple(
-            HealthSnapshotScalars(r_taken_at, float(r_avg), r_hotspot)
-            for r_hotspot, r_taken_at, r_avg in window
+            HealthSnapshotScalars(r_taken_at, float(r_avg), r_hotspot, r_version)
+            for r_hotspot, r_taken_at, r_avg, r_version in window
         ),
     )
 

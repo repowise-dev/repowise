@@ -20,7 +20,7 @@ from ..model import (
     fingerprint,
     shared_priority,
 )
-from ._text import code, plural, week_to
+from ._text import code, days_to, plural, week_to
 
 #: Files that tell the week's story as well as the quarter's: busy fragile
 #: files someone touched this week, strongest first.
@@ -432,7 +432,9 @@ def fragile_file(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     if ctx.history_too_short:
         return RuleOutcome(rule, "not_applicable", HISTORY_TOO_SHORT)
     if ctx.fix_commits_90d == 0:
-        return RuleOutcome(rule, "not_applicable", "No bug-fix commits in the last 90 days.")
+        return RuleOutcome(
+            rule, "not_applicable", f"No bug-fix commits {days_to(ctx.anchor, 90)}."
+        )
     # A file Fix first already names carries one action, not two.
     named = fix_first_paths(facts)
     fragile = sorted(
@@ -608,6 +610,7 @@ def fix_concentration(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
                 files=(files_per_folder[folder], n_prod),
                 members=[(p, production[p]) for p in members],
                 includes=includes,
+                anchor=ctx.anchor,
             )
         )
     reason = (
@@ -626,6 +629,7 @@ def _folder_action(
     files: tuple[int, int],
     members: list[tuple[str, FileFacts]],
     includes: tuple[str, ...],
+    anchor: datetime | None,
 ) -> Action:
     """The folder's action: ``fixes`` is (the folder's bug-fix commits, the
     repository's), ``files`` (its production files, the repository's)."""
@@ -639,7 +643,7 @@ def _folder_action(
         severity="high",
         title=f"Stabilise {code(folder + '/')}: first, {first}",
         impact=(
-            f"{n} of the {total} bug-fix commits in the last 90 days ({share}%) "
+            f"{n} of the {total} bug-fix commits {days_to(anchor, 90)} ({share}%) "
             f"touched this folder's {plural(files[0], 'file')}, "
             f"{files[0] / files[1]:.1%} of the production files."
         ),

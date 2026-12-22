@@ -949,6 +949,10 @@ not `.drawio.xml`), a non-empty string `version`, and a callable `extract`.
 Supported language extensions and files whose bytes identify a supported
 language (including shebang scripts) cannot be claimed.
 
+For PDF and Word files, install the first-party
+[repowise-documents](PLUGINS.md#pdf-and-word-documents) extractor
+(`repowise plugins add documents`).
+
 Repowise keeps the original path and owns discovery, exclusions, size checks,
 change detection and deletion. Working-tree files and historical Git blobs are
 both converted with the extractor installed now. Extracted Markdown is cached
@@ -973,12 +977,12 @@ Size limits for claimed documents:
 |-------|---------|-------|
 | Source file | 500 KB, the limit for any file with no parser | Set `max_source_bytes` (a positive `int`) on the extractor to change it for the extensions it claims. Registration rejects any other value |
 | Source file, hard ceiling | 100 MiB | A larger `max_source_bytes` is clamped to it. The parent process reads the whole file and sends it to a worker |
-| Extracted Markdown | 2 MB, the limit for parseable source files | Fixed |
+| Extracted Markdown | 8 MB, the limit for parseable source files | Fixed |
 
 The source limit is checked before the extractor runs. A document whose
-Markdown is over 2 MB is not indexed, and the run reports it with the other
+Markdown is over 8 MB is not indexed, and the run reports it with the other
 skipped files as
-`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`.
+`Not indexed: <path> (<size> KB, extracted Markdown over the 8,192 KB limit)`.
 An indexed document that crosses either limit is removed on the next update.
 
 Extraction runs in the spawned parse-worker pool with the

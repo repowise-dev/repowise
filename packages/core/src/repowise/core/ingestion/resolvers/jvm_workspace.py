@@ -24,6 +24,7 @@ import structlog
 
 from repowise.core.fs_walk import glob_via
 from repowise.core.ingestion.source_text import decode_source
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 if TYPE_CHECKING:
     from .context import ResolverContext
@@ -250,6 +251,13 @@ class JvmWorkspaceIndex:
                 return files
         return ()
 
+    def type_id_in_package(self, package: str, *path: str) -> str:
+        """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
+        unless one file declares its top-level type. Ceiling: a type or a ``package``
+        line in a comment or a text block reads as a declaration."""
+        files = self.files_for_fqn(f"{package}.{path[0]}")
+        return make_symbol_id(files[0], *path) if len(files) == 1 else ""
+
     def file_in_package_by_stem(self, pkg_fqn: str, name: str) -> str | None:
         """Match a simple name against the files of one package only.
 
@@ -281,11 +289,14 @@ class JvmWorkspaceIndex:
         """Return the package FQN for a file, or None."""
         return self.file_to_package.get(file_path)
 
-    def same_package_files(self, file_path: str) -> tuple[str, ...]:
-        """Return all sibling files in the same package (excluding the file itself)."""
+    def same_package_files(self, file_path: str, among: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """Return all sibling files in the same package (excluding the file itself).
+
+        A file of no package gets the files of *among* in its directory."""
         pkg_fqn = self.file_to_package.get(file_path)
         if not pkg_fqn:
-            return ()
+            here = PurePosixPath(file_path).parent
+            return tuple(f for f in among if f != file_path and PurePosixPath(f).parent == here)
         pkg = self.packages.get(pkg_fqn)
         if not pkg:
             return ()

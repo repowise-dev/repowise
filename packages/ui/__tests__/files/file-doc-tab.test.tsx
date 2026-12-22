@@ -28,6 +28,47 @@ describe("FileDocTab", () => {
     expect(screen.getByText("<div>x</div>")).toBeVisible();
     expect(article.querySelector("div")).toBeNull();
     expect(article.nextElementSibling).toBe(screen.getByText("References"));
+    expect(screen.queryByRole("heading", { name: "Code this document refers to" })).toBeNull();
+  });
+
+  it("links code mentioned in the document before the incoming references", () => {
+    render(
+      <FileDocTab
+        wikiPage={null}
+        docSlot="Guide"
+        referencesPanel={references}
+        symbolHref={(id) => `/symbols/${encodeURIComponent(id)}`}
+        documentSymbols={[
+          {
+            symbol_id: "invoice.py::render",
+            name: "render",
+            kind: "method",
+            file_path: "invoice.py",
+            line: 4,
+            section: "Invoice",
+          },
+          {
+            symbol_id: "util.py::parse_config",
+            name: "parse_config",
+            kind: "function",
+            file_path: "util.py",
+            line: 5,
+            section: "Invoice",
+          },
+        ]}
+      />,
+    );
+    const section = screen.getByRole("heading", {
+      name: "Code this document refers to",
+    }).parentElement;
+    expect(screen.getByRole("article").nextElementSibling).toBe(section);
+    expect(section?.nextElementSibling).toBe(screen.getByText("References"));
+    expect(screen.getByRole("link", { name: "render" })).toHaveAttribute(
+      "href", "/symbols/invoice.py%3A%3Arender",
+    );
+    expect(screen.getByRole("link", { name: "parse_config" })).toHaveAttribute(
+      "href", "/symbols/util.py%3A%3Aparse_config",
+    );
   });
 
   it("preserves plain fences, runs diagrams strict and shows image alt text", () => {

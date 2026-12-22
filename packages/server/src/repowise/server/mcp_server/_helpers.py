@@ -29,7 +29,7 @@ from repowise.core.persistence.sql import (  # noqa: F401
     escape_like,
     is_missing_table,
 )
-from repowise.server.mcp_server import _checkout, _state
+from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._query_shape import _is_path  # noqa: F401
 from repowise.server.mcp_server._why_relevance import floor_ranked, question_terms
 
@@ -326,6 +326,9 @@ async def _open_repo_context(repo: str | None) -> Any:
 
 async def _workspace_repo_context(registry: Any, repo: str | None) -> Any:
     """The context of the workspace member *repo* names, the default without one."""
+    if repo is None:
+        _checkout.note_default()
+        repo = _caller_repo.repo_less_repo()
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):
         raise ValueError(

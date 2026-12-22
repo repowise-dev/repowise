@@ -15,7 +15,7 @@ import re
 import shlex
 from collections.abc import Iterable, Iterator
 
-from .base import ENV, Claim, ServiceNameSource, SourceFile, host_of
+from .base import Claim, ServiceNameSource, SourceFile, env_claims
 
 _CONTINUATION_RE = re.compile(r"\\\r?\n")
 _ENV_RE = re.compile(r"^\s*ENV\s+(.+)$", re.IGNORECASE | re.MULTILINE)
@@ -39,10 +39,7 @@ def _pairs(args: str) -> Iterator[tuple[str, str]]:
 
 def read(file: SourceFile) -> Iterable[Claim]:
     for m in _ENV_RE.finditer(_CONTINUATION_RE.sub(" ", file.text)):
-        for key, value in _pairs(m.group(1)):
-            host = host_of(key, value)
-            if host:
-                yield Claim(name=key.lower(), kind=ENV, ref=host)
+        yield from env_claims(_pairs(m.group(1)))
 
 
 SOURCE = ServiceNameSource(
