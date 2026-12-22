@@ -53,6 +53,11 @@ def parts(t: Type) -> Iterator[Type]:
             yield t[index]
 
 
+def _is_fixed(t: tuple[Any, ...]) -> bool:
+    """Whether *t* plainly holds no type parameter: most types are a bare name."""
+    return t[0] in ("c", "x", "o") and not t[2]
+
+
 def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
     new = list(t)
     for index, many in _PARTS.get(t[0], ()):
@@ -65,7 +70,7 @@ def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
 
 def substitute(t: Type, bindings: Mapping[Any, Type]) -> Type:
     """*t* with each type parameter in *bindings* replaced."""
-    if t is None or not bindings:
+    if t is None or not bindings or _is_fixed(t):
         return t
     if t[0] == "v":
         return bindings.get(t, t)
@@ -74,7 +79,7 @@ def substitute(t: Type, bindings: Mapping[Any, Type]) -> Type:
 
 def mentions(t: Type, owner: str) -> bool:
     """Whether *t* mentions a type parameter of *owner*."""
-    if t is None:
+    if t is None or _is_fixed(t):
         return False
     if t[0] == "v":
         return bool(t[1] == owner)

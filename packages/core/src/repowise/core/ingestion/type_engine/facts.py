@@ -16,7 +16,7 @@ A ``TRef``, a type as written::
 An ``Expr`` is a tuple too, its first item the form. A language lowers to the forms
 it needs::
 
-    ("lit", TRef)                               ("null",)
+    ("lit", TRef) or ("lit", TRef, integer)     ("null",)
     ("name", name, targs, site)                 ("member", expr, name, targs, site)
     ("this",)  ("base",)                        ("type", TRef)
     ("call", callee, args)                      ("index", expr, args)
@@ -138,7 +138,9 @@ class FileFacts(NamedTuple):
 def plain(value: Any) -> Any:
     """*value* with each record as a bare tuple: smaller, and it loads faster.
     A lowering calls this for a record it puts inside an expression."""
-    return tuple(map(plain, value)) if isinstance(value, tuple) else value
+    if not isinstance(value, tuple):
+        return value
+    return tuple([plain(v) if isinstance(v, tuple) else v for v in value])
 
 
 def pack(facts: FileFacts) -> bytes:
@@ -188,3 +190,15 @@ def unpack_bodies(packed: bytes) -> tuple[Body, ...] | None:
 def digest(value: Any) -> str:
     """A hash that two equal values share, which their pickle bytes need not."""
     return hashlib.sha256(repr(plain(value)).encode()).hexdigest()
+
+
+def visible_digest(packed: bytes) -> str:
+    """A hash of what other files see of this one: its header, without where in the
+    file each declaration stands."""
+    types, members = unpack_header(packed)
+
+    def seen(held: tuple[Member, ...]) -> tuple[Member, ...]:
+        return tuple([m._replace(line=0, body=0 if m.body is not None else None) for m in held])
+
+    shown = tuple(t._replace(line=0, members=seen(t.members)) for t in types)
+    return digest((shown, seen(members)))
