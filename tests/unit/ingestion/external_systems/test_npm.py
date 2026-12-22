@@ -5,7 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from repowise.core.ingestion.external_systems import extract_external_systems, npm
+import pytest
+import yaml
+
+from repowise.core.ingestion.external_systems import (
+    affects_packages,
+    extract_external_systems,
+    is_manifest_path,
+    npm,
+)
 
 
 def _write(tmp_path: Path, rel: str, data: dict) -> Path:
@@ -106,11 +114,72 @@ def test_local_protocol_versions_are_not_external(tmp_path):
                 "@org/a": "workspace:^",
                 "@org/b": "link:../b",
                 "@org/c": "file:../c",
+                "@org/d": "portal:../d",
                 "react": "^18",
             },
         },
     )
     assert {r.name for r in npm.parse(manifest, tmp_path)} == {"react"}
+
+
+_CATALOG_YAML = """
+catalog:
+  react: ^18.3.1
+  db: npm:pg@^8.11.0
+catalogs:
+  next:
+    react: ^19.0.0
+"""
+
+
+def _catalog_member(tmp_path: Path) -> dict[str, str | None]:
+    _write(
+        tmp_path,
+        "packages/web/package.json",
+        {
+            "dependencies": {"react": "catalog:", "db": "catalog:default", "zod": "^3"},
+            "devDependencies": {"vite": "catalog:"},
+        },
+    )
+    _write(tmp_path, "packages/next/package.json", {"dependencies": {"react": "catalog:next"}})
+    return {
+        f"{r.declared_in.split('/')[1]} {r.package or r.name}": r.version
+        for r in extract_external_systems(tmp_path)
+    }
+
+
+@pytest.mark.parametrize("filename", ["pnpm-workspace.yaml", ".yarnrc.yml"])
+def test_catalog_versions_come_from_the_workspace_file(tmp_path, filename):
+    (tmp_path / filename).write_text(_CATALOG_YAML, encoding="utf-8")
+    assert _catalog_member(tmp_path) == {
+        "web react": "^18.3.1",
+        "web pg": "npm:pg@^8.11.0",
+        "web zod": "^3",
+        # In no catalog: kept as the manifest writes it.
+        "web vite": "catalog:",
+        "next react": "^19.0.0",
+    }
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_catalog_versions_come_from_a_bun_root_manifest(tmp_path, nested):
+    catalogs = yaml.safe_load(_CATALOG_YAML)
+    globs = {"packages": ["packages/*"]}
+    root = {"workspaces": {**globs, **catalogs}} if nested else {"workspaces": globs, **catalogs}
+    _write(tmp_path, "package.json", root)
+    versions = _catalog_member(tmp_path)
+    assert (versions["web react"], versions["next react"]) == ("^18.3.1", "^19.0.0")
+
+
+def test_an_unreadable_workspace_file_leaves_the_catalog_reference(tmp_path):
+    (tmp_path / "pnpm-workspace.yaml").write_text("catalog: [", encoding="utf-8")
+    assert _catalog_member(tmp_path)["web react"] == "catalog:"
+
+
+def test_a_catalog_edit_refreshes_the_packages():
+    for name in ("pnpm-workspace.yaml", ".yarnrc.yml"):
+        assert affects_packages(name)
+        assert not is_manifest_path(name)
 
 
 def test_pnpm_workspace_deps_not_external(tmp_path):
