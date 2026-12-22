@@ -2502,6 +2502,27 @@ class TestJavaNamedArguments:
         assert ("app/Use.java::Use::useDollarAndUpperVar", sink_item) in edges
         assert ("app/Use.java::Use::useStringColonReceiver", sink_str) in edges
 
+    def test_a_java_call_does_not_hide_a_kotlin_class_fields(self, tmp_path: Path) -> None:
+        """A Java argument read through a Kotlin class leaves its fields typed for Kotlin callers."""
+        files = {
+            "app/AUse.java": (
+                "java",
+                "package app;\npublic class AUse {\n"
+                "  void put(String s) { }\n  void put(Segment s) { }\n"
+                "  void use(Buffer out) { put(out.first(1).push()); }\n}\n",
+            ),
+            "app/Buffer.kt": (
+                "kotlin",
+                "package app\n\nclass Buffer {\n  var head: Segment? = null\n"
+                "  fun first(n: Int): Segment = head!!\n"
+                "  fun last() {\n    head!!.push()\n  }\n}\n",
+            ),
+            "app/Segment.kt": ("kotlin", "package app\n\nclass Segment {\n  fun push() {}\n}\n"),
+            "app/Other.kt": ("kotlin", "package app\n\nclass Other {\n  fun push() {}\n}\n"),
+        }
+        edges = _edges(tmp_path, files)
+        assert ("app/Buffer.kt::Buffer::last", "app/Segment.kt::Segment::push") in edges
+
     @pytest.mark.parametrize("with_t_class", [False, True], ids=["no-t-class", "with-t-class"])
     def test_type_variable_named_like_repo_class_takes_string_and_array(
         self, tmp_path: Path, with_t_class: bool
