@@ -587,6 +587,39 @@ def test_go_sibling_declaration_edit_matches_full_build(
     _assert_equals_full(tree, patched, tmp_path)
 
 
+_PY_CLIENT = (
+    "class Other:\n    def fetch(self):\n        return 2\n\n\n"
+    "class Client:\n    def __enter__(self):\n        self.opened = 1\n        return self\n\n"
+    "    def __exit__(self, *exc):\n        pass\n\n    def fetch(self):\n        return 1\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "patches"),
+    [
+        # The unedited file's ``with`` target is no longer a ``Client``.
+        ("return self\n", "return Other()\n", False),
+        ("self.opened = 1", "self.opened = 2", True),
+    ],
+    ids=["returns-another", "body"],
+)
+def test_python_enter_edit_matches_full_build(
+    tmp_path: Path, old: str, new: str, patches: bool
+) -> None:
+    tree = tmp_path / "repo"
+    use = "from client import Client\n\n\ndef run():\n    with Client() as c:\n        return c.fetch()\n"
+    _write(tree, {"client.py": _PY_CLIENT, "use.py": use})
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    assert first.graph().has_edge("use.py::run", "client.py::Client::fetch")
+    (tree / "client.py").write_text(_PY_CLIENT.replace(old, new))
+
+    patched = _patched(tree, _seed_rows(first))
+
+    assert patched.patch_plan.eligible is patches
+    assert patched.graph().has_edge("use.py::run", "client.py::Client::fetch") is patches
+    _assert_equals_full(tree, patched, tmp_path)
+
+
 def test_go_method_moved_above_its_type_drops_the_seeded_has_method(tmp_path: Path) -> None:
     """The parse owns an edited file's containment edges; the seed must not restore them."""
     tree = tmp_path / "repo"

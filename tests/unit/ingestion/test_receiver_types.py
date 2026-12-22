@@ -951,6 +951,43 @@ class TestPythonCallAssignments:
         """``u = f(); u = 3`` rebinds where no binding scan looks."""
         assert scan_call_assignments("def f():\n    u = g(); u = 3\n", "python") == ()
 
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "with Client(':', x=[1, 2]) as a, pool.get() as b:",
+            "with (Client() as a, pool.get() as b):",
+            "with (\n        Client() as a,\n        pool.get() as b,\n    ):",
+        ],
+    )
+    def test_with_targets(self, header: str) -> None:
+        found = scan_call_assignments(f"def f():\n    {header}\n        pass\n", "python")
+        assert [(a.name, a.receiver, a.target, a.enter) for a in found] == [
+            ("a", None, "Client", "__enter__"),
+            ("b", "pool", "get", "__enter__"),
+        ]
+
+    def test_an_async_with_target_below_its_call(self) -> None:
+        body = "async def f():\n    async with Client(\n        1\n    ) as c:\n        pass\n"
+        assert scan_call_assignments(body, "python") == (
+            CallAssignment(4, "c", None, "Client", enter="__aenter__", call_line=2),
+        )
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "with lock:",
+            "with Client():",
+            "with Client().open() as c:",
+            "with Client() or other as c:",
+            "with (Client(), Client()) as c:",
+            "with Client() as (a, b):",
+            "with Client() as self.c:",
+            "with Client() as c: c = 3",
+        ],
+    )
+    def test_with_items_that_bind_no_one_call(self, header: str) -> None:
+        assert scan_call_assignments(f"def f():\n    {header}\n        pass\n", "python") == ()
+
 
 class TestKotlinSwiftDartCallAssignments:
     """``val x = f(..)``, ``let x = try f(..)``, ``final x = await f(..);``."""

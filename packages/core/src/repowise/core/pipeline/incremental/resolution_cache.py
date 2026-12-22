@@ -18,7 +18,8 @@ removes files compares against to find the unchanged files it re-routes, and
 the field types each file's classes declare, which another file's chained
 calls read from its source (``obj.field.method()``): an edit that changes them
 reaches every file that spells the field. A Go named container type's
-container and its package variables are recorded beside them. A C/C++ file's record also holds
+container, its package variables and what a Python context manager yields are
+recorded beside them. A C/C++ file's record also holds
 the other facts resolving another file reads from its source
 (:mod:`repowise.core.ingestion.cpp_cross_file_facts`).
 """
@@ -65,9 +66,12 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
     A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`.
+    A Python class records what its ``__enter__``/``__aenter__`` yields, which
+    types the target of another file's ``with``.
     """
     from repowise.core.ingestion.call_receiver_typing import (
         class_field_types,
+        entered_types,
         go_named_containers,
     )
     from repowise.core.ingestion.languages.go_selector_types import package_variable_types
@@ -80,6 +84,8 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
     if parsed.file_info.language == "go" and (variables := package_variable_types(text)):
         out[GO_PACKAGE_VARIABLES] = variables
+    for type_id, results in entered_types(parsed, text).items():
+        out.setdefault(type_id, {}).update(results)
     return out
 
 

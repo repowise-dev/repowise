@@ -61,12 +61,16 @@ def changed_field_names(
     file with no record to compare, or no source, makes the answer unknown
     (``None``), and so does a Go named container type whose container changed
     (``type methodTrees []methodTree``): a range over it reads the declaration
-    through fields, parameters and return types no name of the edit spells.
+    through fields, parameters and return types no name of the edit spells. So
+    does an edited file's Python class whose ``__enter__`` or ``__aenter__`` now
+    yields something else: a ``with`` spells neither.
     Added and removed files count every field they declare. A
     C/C++ file's other source-read facts are compared the same way
     (:mod:`repowise.core.ingestion.cpp_cross_file_facts`), adding the names
     that reach a fact that changed.
     """
+    from repowise.core.ingestion.call_receiver_typing import CONTEXT_METHODS
+
     from .resolution_cache import GO_CONTAINER_FIELD, field_types
     from .surface import is_inert
 
@@ -84,6 +88,8 @@ def changed_field_names(
             old, new = before.get(class_id, {}), after.get(class_id, {})
             changed = {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
             if GO_CONTAINER_FIELD in changed:
+                return None
+            if entry is not None and parsed is not None and changed & CONTEXT_METHODS:
                 return None
             names |= changed
         fact_names = _changed_fact_names(path, parsed, entry, source_map)

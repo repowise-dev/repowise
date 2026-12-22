@@ -134,6 +134,9 @@ Tables, intervals and pre-registrations are in
   on an imported module (`def load(): import mod; return mod`) types its call
   as that module, so `load().f()` and `m = load(); m.f()` reach `mod.f` under
   the return-type and local-typed origins.
+- **Python `with` targets.** `with Client() as c` types `c` from what
+  `Client.__enter__` returns (`__aenter__` for `async with`): `self`, or the
+  class its annotation names. Anything else leaves `c` untyped.
 - **Chained calls on values.** A chained call nothing types on the result of a
   library call or a constructor (`Path(p).resolve()`, a library builder) never
   falls back to a module-level function of the same name, because that result

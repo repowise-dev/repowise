@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from ..decorator_names import is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
-from ..models import NamedBinding, Symbol
+from ..languages.receiver_types import scan_binding_positions
+from ..models import NamedBinding, ParsedFile, Symbol
 from ..return_types import declared_return_type
+from ..type_names import bare_type_name
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
 
 # A ``return`` statement opening its line, or following a compound statement's
@@ -60,6 +63,80 @@ def _ends_in_return(lines: list[str], body: list[int], start_line: int) -> bool:
     return indent(last) == min(map(indent, statements)) and _ENDS.match(last) is not None
 
 
+def _own_body_lines(symbol: Symbol, symbols: Iterable[Symbol]) -> list[int]:
+    """*symbol*'s lines, its signature's included, outside any def or class nested in it."""
+    nested = [
+        (s.start_line, s.end_line)
+        for s in symbols
+        if (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
+        and symbol.start_line < s.start_line <= symbol.end_line
+    ]
+    return [
+        n
+        for n in range(symbol.start_line, symbol.end_line + 1)
+        if not any(start <= n <= end for start, end in nested)
+    ]
+
+
+# What ``with`` and ``async with`` call for the value they bind.
+CONTEXT_METHODS = frozenset({"__enter__", "__aenter__"})
+# What ``context_results`` records for a method that hands back its own object.
+_OWN_OBJECT = "self"
+_ONE_LINE_RETURNS_SELF = re.compile(r"\s*(?:async\s+)?def\b.*:\s*return\s+self\s*(?:#.*)?")
+
+
+def _returns_self(
+    symbol: Symbol, parsed: ParsedFile, lines: list[str], self_bound: list[int]
+) -> bool:
+    """Whether every ``return`` of the method *symbol* is ``self``, never rebound in it.
+
+    *self_bound* holds a line for each binding of ``self`` in the file, the
+    parameter's included. Read as ``_python_returned_module`` reads a body,
+    but for a one-line ``def``, which is read here.
+    """
+    if symbol.start_line == symbol.end_line:
+        return _ONE_LINE_RETURNS_SELF.fullmatch(lines[symbol.start_line - 1]) is not None
+    body = _own_body_lines(symbol, parsed.symbols)
+    returned = [_RETURN.match(lines[n - 1]) for n in body]
+    names = [_NAME_RETURNED.fullmatch(r.group(1)) for r in returned if r is not None]
+    return (
+        bool(names)
+        and all(name is not None and name.group(1) == "self" for name in names)
+        and not any(_YIELD.search(lines[n - 1]) for n in body)
+        and sum(line in body for line in self_bound) == 1
+        and _ends_in_return(lines, body, symbol.start_line)
+    )
+
+
+def context_results(parsed: ParsedFile, text: str) -> dict[str, str | None]:
+    """``{method id: what it yields}`` for each ``__enter__``/``__aenter__`` in *parsed*.
+
+    ``_OWN_OBJECT`` where every return is ``self`` or the annotation is
+    ``Self``, else the bare class name the annotation writes, else None. The
+    body answers first: a method annotated with its own class still hands a
+    subclass back as itself. Two defs of one id that disagree yield None.
+    """
+    methods = [
+        s for s in parsed.symbols if s.name in CONTEXT_METHODS and s.kind in _FUNCTION_KINDS
+    ]
+    if parsed.file_info.language != "python" or not methods:
+        return {}
+    lines = text.splitlines()
+    self_bound = [line for line, _, name in scan_binding_positions(text, "python") if name == "self"]
+    out: dict[str, str | None] = {}
+    for symbol in methods:
+        written = (declared_return_type(symbol.signature or "") or "").strip("\"' ")
+        result: str | None = None
+        if symbol.is_async is not (symbol.name == "__aenter__") or symbol.end_line > len(lines):
+            pass
+        elif _returns_self(symbol, parsed, lines, self_bound) or bare_type_name(written) == "Self":
+            result = _OWN_OBJECT
+        elif written.isidentifier():
+            result = written
+        out[symbol.id] = result if out.get(symbol.id, result) == result else None
+    return out
+
+
 class PythonReturnTypes:
     """Python return typing: the annotation's class, else a returned module object."""
 
@@ -105,7 +182,8 @@ class PythonReturnTypes:
         if symbol.id in self._returned_modules:
             return self._returned_modules[symbol.id]
         lines = self._lines_of(path)
-        body = self._own_body_lines(symbol, path)
+        parsed = self._parsed_files.get(path)
+        body = _own_body_lines(symbol, parsed.symbols if parsed is not None else ())
         returned: set[str | None] = set()
         for n in body:
             text = lines[n - 1] if n <= len(lines) else ""
@@ -125,20 +203,32 @@ class PythonReturnTypes:
         self._returned_modules[symbol.id] = found
         return found
 
-    def _own_body_lines(self, symbol: Symbol, path: str) -> list[int]:
-        """*symbol*'s lines, its signature's included, outside any def or class nested in it."""
-        parsed = self._parsed_files.get(path)
-        nested = [
-            (s.start_line, s.end_line)
-            for s in (parsed.symbols if parsed is not None else ())
-            if (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
-            and symbol.start_line < s.start_line <= symbol.end_line
-        ]
-        return [
-            n
-            for n in range(symbol.start_line, symbol.end_line + 1)
-            if not any(start <= n <= end for start, end in nested)
-        ]
+    def _entered_type_id(self, type_id: str | None, method: str) -> str | None:
+        """The class id ``with`` binds when it enters a *type_id*, through its *method*.
+
+        The first class in the MRO to declare *method* is the one that runs. A
+        base outside the repository ends the walk, since it may declare it.
+        """
+        for owner in (self._mro(type_id) or (type_id,)) if type_id in self._symbols_by_id else ():
+            path = self._symbol_paths_by_id.get(owner)
+            if path is None:
+                return None
+            sym_id = self._declares(owner, method)
+            if sym_id is None or self._type_checking_only(sym_id):
+                continue
+            result = self._context_results_for(path).get(sym_id)
+            if result == _OWN_OBJECT:
+                return type_id
+            found = self._class_named(path, result) if result is not None else None
+            return None if found is None else found[1]
+        return None
+
+    def _context_results_for(self, path: str) -> dict[str, str | None]:
+        found = self._context_results.get(path)
+        if found is None:
+            found = context_results(self._parsed_files[path], self._text_of(path))
+            self._context_results[path] = found
+        return found
 
     def _module_named(self, path: str, body: list[int], name: str, head: str) -> str | None:
         """The module file an import in *path* binds *name* to, as read in *body*.

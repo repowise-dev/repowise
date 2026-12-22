@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
+from ..call_inheritance import _extract_class_id
 from ..lang_helpers.anonymous_classes import is_anonymous_member
 from ..lang_helpers.python import is_nested_function
 from ..languages.receiver_types import (
@@ -91,7 +92,7 @@ from .csharp import CSharpTypeVisibility
 from .framework import FrameworkReceiverTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
-from .python import PythonReturnTypes
+from .python import CONTEXT_METHODS, PythonReturnTypes, context_results  # noqa: F401
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust import RustReturnTypes
 
@@ -322,6 +323,19 @@ def go_named_containers(parsed: ParsedFile, text: str) -> dict[str, str]:
     return out
 
 
+def entered_types(parsed: ParsedFile, text: str) -> dict[str, dict[str, str | None]]:
+    """``{class id: {method: what it yields}}`` for the context managers *parsed* declares.
+
+    The same reading a ``with Client() as c`` in another file makes of the
+    class's source, so a caller can tell whether an edit changed it.
+    """
+    out: dict[str, dict[str, str | None]] = {}
+    for method_id, result in context_results(parsed, text).items():
+        if class_id := _extract_class_id(method_id):
+            out.setdefault(class_id, {})[bare_type_name(method_id)] = result
+    return out
+
+
 def _type_symbols(symbols: Sequence[Symbol]) -> list[Symbol]:
     """The types *symbols* declare, less an ``impl`` or a forward declaration of one beside it.
 
@@ -458,6 +472,7 @@ class ReceiverTypingMixin(
         self._module_types: dict[str, dict[str, str | None]] = {}
         # {python function id: module file every return of it hands on, or None}
         self._returned_modules: dict[str, str | None] = {}
+        self._context_results: dict[str, dict[str, str | None]] = {}
         # {file: {type name: [type symbol ids]}}, built once on first use.
         self._type_ids: dict[str, dict[str, list[str]]] | None = None
         # {directory: its Go files}, built once on first use, as ``_type_ids``.
@@ -2195,7 +2210,8 @@ class ReceiverTypingMixin(
         body also binds other than by a call assignment is skipped, and one
         whose call assignments do not all yield a type is unanswerable. So is
         a C++ one: sibling blocks reuse a name, and the body is read as one
-        scope. A C++ free call that is no function call records a name (see
+        scope. A ``with`` target that enters as another class than a declaration
+        gives its name makes the name unanswerable too. A C++ free call that is no function call records a name (see
         ``_cpp_call_assigned_type``).
         """
         assignments = self._call_assignments_for(file_path, language)
@@ -2205,9 +2221,13 @@ class ReceiverTypingMixin(
         in_body = [a for a in assignments[first:] if a.line <= end]
         rebound = self._rebound_names(file_path, language, in_body, (start, end))
         for assignment in in_body:
-            if assignment.name in declared or assignment.name in rebound:
+            if assignment.name in declared:
+                if assignment.enter is None:
+                    continue
+            elif assignment.name in rebound:
                 continue
-            site = sites.get((assignment.line, assignment.receiver, assignment.target))
+            line = assignment.call_line or assignment.line
+            site = sites.get((line, assignment.receiver, assignment.target))
             if language == "cpp":
                 type_id = self._cpp_call_assigned_type(
                     file_path, site, assignment.target, assignment.receiver
@@ -2216,7 +2236,14 @@ class ReceiverTypingMixin(
                 type_id = None
             else:
                 type_id = self._site_returned_type_id(file_path, site, assignment.awaited)
-            if type_id is not None:
+            if assignment.enter is not None:
+                type_id = self._entered_type_id(type_id, assignment.enter)
+            if assignment.name in declared:
+                named = types[assignment.name]
+                found = self._class_named(file_path, named) if named is not None else None
+                if type_id is not None and (found is None or found[1] != type_id):
+                    types[assignment.name] = None
+            elif type_id is not None:
                 record_type(types, assignment.name, type_id)
             elif language in ("cpp", "python", "rust"):
                 types[assignment.name] = None

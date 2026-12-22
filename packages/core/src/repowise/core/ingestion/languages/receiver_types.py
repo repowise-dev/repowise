@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import NamedTuple
 
 from ..framework_routes import java_code, scan_code
@@ -1616,6 +1616,10 @@ class CallAssignment(NamedTuple):
     # Python ``x = await f()``: an ``async def`` yields its annotation only then.
     # Rust ``let x = f()?``: a ``Result``/``Option`` yields its ``T`` only then.
     awaited: bool = False
+    # Python ``with f() as x``: the method whose result ``x`` holds, and the
+    # line of the call where the header puts ``x`` on a later one.
+    enter: str | None = None
+    call_line: int | None = None
 
 
 # The call a local is assigned from: ``[receiver.]target(``. A Kotlin, Swift or
@@ -1974,11 +1978,70 @@ def _rust_call_ends(cleaned: str, opened: int) -> tuple[bool, bool]:
     return _ends_statement(cleaned, end, "rust"), unwrap is not None
 
 
+# ``with f() as x``, ``async with a.f() as x``: the statement's head, one item's
+# call, and the target after it.
+_PY_WITH = re.compile(r"(?m)^[ \t]*(?P<is_async>async[ \t]+)?with\b")
+_PY_WITH_GROUP = re.compile(r"\s*\(")
+_PY_WITH_CALL = re.compile(rf"\s*(?P<call>{_CALL_HEAD})")
+_PY_WITH_TARGET = re.compile(r"\s*as\s+(?P<name>[a-z_]\w*)\s*")
+_REST_OF_LINE_BLANK = re.compile(r"[ \t]*(?:\n|\Z)")
+
+
+def _top_level(text: str, index: int, wanted: str) -> Iterator[int]:
+    """Each index from *index* on of a *wanted* character outside brackets and strings."""
+    depth = 0
+    while index < len(text):
+        char = text[index]
+        if char in _QUOTES:
+            index += 1
+            while index < len(text) and text[index] != char:
+                index += 2 if text[index] == "\\" else 1
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char in wanted and not depth:
+            yield index
+        index += 1
+
+
+def _python_with_targets(cleaned: str, starts: list[int]) -> Iterator[CallAssignment]:
+    """Each ``with f(..) as x`` item of *cleaned*, parenthesised or not.
+
+    Ceiling: a body on the header's own line is not read, since it may rebind
+    the target where no scan looks.
+    """
+    for head in _PY_WITH.finditer(cleaned):
+        colon = next(_top_level(cleaned, head.end(), ":"), None)
+        if colon is None or not _REST_OF_LINE_BLANK.match(cleaned, colon + 1):
+            continue
+        enter = "__aenter__" if head.group("is_async") else "__enter__"
+        header, first = cleaned[head.end() : colon].rstrip(), 0
+        group = _PY_WITH_GROUP.match(header)
+        if group is not None and _call_end(header, group.end()) == len(header):
+            header, first = header[:-1], group.end()
+        for end in [*_top_level(header, first, ","), len(header)]:
+            call = _PY_WITH_CALL.match(header, first, end)
+            closed = _call_end(header, call.end()) if call is not None else -1
+            target = _PY_WITH_TARGET.fullmatch(header, closed, end) if closed >= 0 else None
+            if call is not None and target is not None:
+                yield CallAssignment(
+                    bisect_right(starts, head.end() + target.start("name")),
+                    target.group("name"),
+                    call.group("receiver"),
+                    call.group("target"),
+                    enter=enter,
+                    call_line=bisect_right(starts, head.end() + call.start("call")),
+                )
+            first = end + 1
+
+
 def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...]:
     """Every local *text* declares from a single call, in line order.
 
     The call must be the whole right-hand side: ``x := f().g()`` or
-    ``x := f() + 1`` gives ``x`` no type from ``f``.
+    ``x := f() + 1`` gives ``x`` no type from ``f``. A Python ``with f() as x``
+    is one too, typed from what entering the call's result yields.
     """
     pattern = _CALL_ASSIGNMENT_PATTERNS.get(language)
     if pattern is None:
@@ -2005,6 +2068,9 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
                 awaited,
             )
         )
+    if language == "python":
+        found.extend(_python_with_targets(cleaned, starts))
+        found.sort(key=lambda assignment: assignment.line)
     return tuple(found)
 
 
