@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....analysis.finding_registry import excluded_types
@@ -223,6 +223,11 @@ async def upsert_health_findings(
     *dimension* replaces that dimension's findings alone; *keep_dimension*
     replaces all but that one's.
     """
+    kept_types = {
+        field(f, "biomarker_type")
+        for f in findings
+        if keep_dimension is not None and field(f, "dimension") == keep_dimension
+    }
     # One pass per piece of the paths. A finding's public id carries its file,
     # so it only ever folds into a triaged row of its own piece.
     for chunk in chunked(sorted(set(file_paths))):
@@ -233,9 +238,10 @@ async def upsert_health_findings(
         if dimension is not None:
             predicates.append(HealthFinding.dimension == dimension)
         if keep_dimension is not None:
-            # A row from before the column names no dimension.
+            # A row from before the column names no dimension: its type tells.
             own = HealthFinding.dimension
-            predicates.append(or_(own.is_(None), own != keep_dimension))
+            untold = and_(own.is_(None), HealthFinding.biomarker_type.not_in(kept_types))
+            predicates.append(or_(untold, own != keep_dimension))
         await _delete_open(session, predicates)
 
         allowed = set(chunk)

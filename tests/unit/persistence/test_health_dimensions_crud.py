@@ -312,7 +312,10 @@ async def test_a_history_rescore_stamps_the_commit_it_read(async_session, monkey
 
 
 @pytest.mark.asyncio
-async def test_a_history_rescore_leaves_the_performance_queue_alone(async_session, monkeypatch):
+@pytest.mark.parametrize("stored_dimension", ["performance", None])
+async def test_a_history_rescore_leaves_the_performance_queue_alone(
+    async_session, monkeypatch, stored_dimension
+):
     """The queue finalizer runs before the rescore, so a row written again here lost its verdict."""
     import repowise.core.persistence.crud as crud
     from repowise.core.pipeline.incremental import refresh_unchanged_history
@@ -333,6 +336,7 @@ async def test_a_history_rescore_leaves_the_performance_queue_alone(async_sessio
     await save_health_findings(async_session, repo.id, [slow])
     (row,) = await get_health_findings(async_session, repo.id, include_withheld=True)
     row.queue_eligible, row.queue_tier = True, 1
+    row.dimension = stored_dimension  # None: a row from before the column
     row_id = row.id
     await async_session.commit()
 
