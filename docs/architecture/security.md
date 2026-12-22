@@ -79,7 +79,7 @@ prefix, is written by hand. That covers a placeholder word (`test`, `mock`,
 times, a counting run of six (`123456`, `abcdef`), lowercase letters only, or
 too few distinct characters for its length. An issued key is random over its
 alphabet, so none of these happens to one at any useful rate. A real-format key
-keeps its severity in test files, as in every other origin.
+in a test, docs page or sample is `med` (see below).
 
 ## Baseline keys
 
@@ -118,8 +118,19 @@ summarises.
   `examples`, is recorded at `low`, as is a key file named as a test or demo
   key (`test-auth-1.key.pem`, `example.com-key.pem`). For secrets this covers
   only the heuristic kinds (`hardcoded_password`, `hardcoded_secret`,
-  `git_url_credentials`, `private_key_pem`). A provider key format keeps its
-  severity wherever it sits.
+  `git_url_credentials`, `private_key_pem`).
+- **Provider key formats in tests, docs and samples.** A provider key format
+  (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes)
+  is `med` when the file's code origin is `test` or `docs_example`: such a value
+  is usually a fake shaped like a real key, so it is listed without failing a
+  gate at the default `high`. The origin alone decides, so a key in a root
+  README or a bare `fixtures/` folder keeps its severity, as it does in every
+  other origin. A Stripe test-mode key is `low` wherever it sits (see below).
+- **Heuristic secrets in someone else's text.** The heuristic kinds are `low` in
+  vendored and generated code. A keyword secret is also `low` in data code and
+  in a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file, which holds records, not
+  code. A PEM key there keeps its severity: in a JSON file that is a service
+  account's key file.
 - **Scripts, tools, build files, benchmarks and migrations.** A non-secret
   finding there is `low`. A secret keeps its severity.
 - **Keys named as fakes.** A PEM key is `low` when the name it is assigned to says
@@ -130,8 +141,16 @@ summarises.
 - **Values that may be a name.** A keyword secret made of words is `low` when the
   words repeat its own name or name a credential
   (`API_TOKEN = "productionAccessKey"`), or when its name says it holds an
-  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`). So is a vendor's public
-  client key (`phc_`, `pk_live_`, `pk.eyJ`).
+  identifier (`CLAIM_TOKEN`, `OPTION_PASSWORD`).
+- **Public client keys and test-mode keys.** A keyword secret or a
+  `public_env_secret` whose value is a key a vendor issues for client code is
+  `low`: a PostHog project key (`phc_`), a publishable Stripe key (`pk_live_`,
+  `pk_test_`), a Mapbox public token (`pk.eyJ`), a Supabase anon key (a JWT
+  Supabase issued whose `role` claim is `anon`) and a reCAPTCHA site key (`6L`
+  plus 38 characters) assigned to a name that says `captcha` and has no
+  `secret`, `priv` or `server` in it, since the secret key has the same shape. A Stripe test-mode key
+  (`sk_test_`, `rk_test_`) is `low` too: it opens test data only. A Chrome extension manifest's `"key"`
+  is the extension's public key and never fires.
 - **Gradle signing blocks.** The password is `low` when its `storeFile` is a
   keystore committed to the repository (on disk and not gitignored).
 - **Client-side Google API keys.** A `google_api_key` is `low` in a Firebase
