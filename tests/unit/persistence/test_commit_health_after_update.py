@@ -301,6 +301,34 @@ async def test_only_a_spent_budget_hands_off_to_the_background(
         await engine.dispose()
 
 
+@pytest.mark.parametrize(
+    ("drains", "captured", "inline", "spawns"),
+    [
+        ("1", _SHAS[-1:], _SHAS[-1:], 1),  # its own commit now, the backlog later
+        ("1", _SHAS, _SHAS, 0),  # nothing older waits
+        ("1", [], [], 1),  # no new commit, so no inline scan at all
+        ("1", None, _SHAS, 0),  # the run cannot say what is new
+        ("0", _SHAS[-1:], _SHAS, 0),  # no drain would take the rest
+    ],
+)
+async def test_an_update_scans_its_own_commits_and_leaves_older_ones_to_the_drain(
+    repo, monkeypatch, spawned, drains, captured, inline, spawns
+) -> None:
+    monkeypatch.setenv(drain_mod.BACKGROUND_ENV, drains)
+    engine, sf, repo_id = await _store_with_commits(repo)
+    try:
+        monkeypatch.setattr(scan_mod, "scan_commits", _scanner(str(repo)))
+
+        await refresh_commit_health_after_update(
+            sf, repo_id, str(repo), background=True, captured=captured
+        )
+
+        assert await _stored_in(sf, repo_id) == set(inline)
+        assert spawned == [(str(repo), repo_id)] * spawns
+    finally:
+        await engine.dispose()
+
+
 async def test_a_held_lock_skips_the_inline_scan_and_queues_a_drain(
     repo, monkeypatch, spawned
 ) -> None:
