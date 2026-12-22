@@ -37,7 +37,12 @@ from repowise.core.fts_query import meaningful_terms as _meaningful_terms
 
 from .batches import chunked
 from .database import ReadOnlyStoreError, hold_schema_lock, is_read_only
-from .information_floor import information_floor, meets_information_floor, substantive_text
+from .information_floor import (
+    information_floor,
+    meets_information_floor,
+    substantive_char_count,
+    substantive_text,
+)
 
 
 @dataclass
@@ -112,6 +117,26 @@ _VOCABULARY_SQL = (
     "CASE WHEN json_valid(metadata_json) "
     f"THEN COALESCE(json_extract(metadata_json, '$.{FILE_VOCABULARY_KEY}'), '') "
     "ELSE '' END"
+)
+
+# Store the count, so lowering the floor can make these sections eligible
+# again. Replacing a section replaces its metadata and invalidates the count.
+# Bump the key if substantive_char_count changes its counting semantics.
+_SECTION_LENGTH_PATH = "$.fts_section_substantive_chars_v1"
+_SECTION_LENGTH_SQL = (
+    "CASE WHEN json_valid(metadata_json) THEN "
+    f"CASE WHEN json_type(metadata_json, '{_SECTION_LENGTH_PATH}') = 'integer' "
+    f"THEN json_extract(metadata_json, '{_SECTION_LENGTH_PATH}') END END"
+)
+_LIVE_SECTIONS_SQL = (
+    "FROM wiki_pages WHERE repository_id = :repo "
+    "AND page_type = 'document_section' AND freshness_status = 'fresh' "
+)
+_REMEMBER_SECTION_LENGTH_SQL = (
+    f"UPDATE wiki_pages SET metadata_json = json_set(metadata_json, '{_SECTION_LENGTH_PATH}', :size) "
+    "WHERE id = :pid AND repository_id = :repo AND page_type = 'document_section' "
+    "AND freshness_status = 'fresh' AND content = :content AND COALESCE(digest, '') = :digest "
+    "AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json) = 'object' ELSE 0 END"
 )
 
 # SQLite allows 999 host parameters per statement by default.
@@ -750,36 +775,51 @@ class FullTextSearch:
         if self._dialect != "sqlite":
             return  # PostgreSQL maintains its GIN index in the page transaction.
 
+        floor = information_floor()
         # page_id is UNINDEXED in FTS5. Build the membership set once rather
         # than running a correlated scan of the virtual table for every page.
-        live = (
-            "FROM wiki_pages WHERE repository_id = :repo "
-            "AND page_type = 'document_section' AND freshness_status = 'fresh' "
+        eligibility = (
+            f"AND COALESCE({_SECTION_LENGTH_SQL}, :floor) >= :floor " if floor else ""
         )
+        params = {"repo": repository_id, "floor": min(floor, 2**63 - 1)}
         async with self._engine.connect() as conn:
             ids = await conn.scalars(
                 text(
-                    "SELECT id " + live
+                    "SELECT id " + _LIVE_SECTIONS_SQL + eligibility
                     + "AND id NOT IN (SELECT page_id FROM page_fts WHERE page_id IS NOT NULL)"
                 ),
-                {"repo": repository_id},
+                params,
             )
 
         # An interrupted first index can leave the entire corpus to replay.
-        # Bound the text held at once and close the read before each SQLite write.
-        read = text(
-            "SELECT id, title, content, summary, target_path, digest " + live + "AND id IN :ids"
-        ).bindparams(bindparam("ids", expanding=True))
+        # Bound the text held at once.
         for batch in chunked(ids.all()):
-            async with self._engine.connect() as conn:
-                rows = await conn.execute(read, {"repo": repository_id, "ids": batch})
-                missing = [
-                    (pid, title, content, summary, path, digest)
-                    for pid, title, content, summary, path, digest in rows
-                    if meets_information_floor(content, digest=digest or "")
-                ]
-            if missing:
-                await self.index_many(missing)
+            await self._repair_section_batch(repository_id, batch, floor)
+
+    async def _repair_section_batch(
+        self, repository_id: str, batch: Sequence[str], floor: int
+    ) -> None:
+        read = text(
+            "SELECT id, title, content, summary, target_path, digest "
+            + _LIVE_SECTIONS_SQL + "AND id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True))
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(read, {"repo": repository_id, "ids": batch})
+        missing, excluded = [], []
+        for pid, title, content, summary, path, digest in rows:
+            size = substantive_char_count(content, digest or "") if floor else 0
+            if size < floor:
+                excluded.append(
+                    dict(pid=pid, repo=repository_id, content=content, digest=digest or "", size=size)
+                )
+            else:
+                missing.append((pid, title, content, summary, path, digest))
+        if excluded:
+            # Close the read before writing. Only annotate the text we inspected.
+            async with self._engine.begin() as conn:
+                await conn.execute(text(_REMEMBER_SECTION_LENGTH_SQL), excluded)
+        if missing:
+            await self.index_many(missing)
 
     async def list_indexed_ids(self) -> set[str]:
         """Return the set of page IDs currently in the FTS index.

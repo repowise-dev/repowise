@@ -22,6 +22,7 @@ __all__ = [
     "meets_information_floor",
     "pages_denied_a_vector",
     "reset_pages_denied_a_vector",
+    "substantive_char_count",
     "substantive_text",
 ]
 
@@ -165,6 +166,11 @@ def reset_pages_denied_a_vector() -> None:
     _pages_denied_a_vector = 0
 
 
+def substantive_char_count(content: str, digest: str = "") -> int:
+    """Count the substantive text indexed from the body and digest together."""
+    return len(substantive_text(f"{content}\n{digest}"))
+
+
 def meets_information_floor(content: str, floor: int | None = None, digest: str = "") -> bool:
     """Whether *content* and the page's *digest* say enough to be worth an index slot.
 
@@ -175,4 +181,4 @@ def meets_information_floor(content: str, floor: int | None = None, digest: str 
     limit = information_floor() if floor is None else floor
     if limit <= 0:
         return True
-    return len(substantive_text(f"{content}\n{digest}")) >= limit
+    return substantive_char_count(content, digest) >= limit

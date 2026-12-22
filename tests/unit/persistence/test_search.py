@@ -293,6 +293,70 @@ async def test_section_repair_only_writes_missing_live_sections_for_one_repo(
     assert await fts.list_indexed_ids() == {"indexed", "missing"}
 
 
+async def test_section_repair_remembers_thin_rows_without_reloading_their_text(
+    async_engine, async_session, fts, monkeypatch
+):
+    from sqlalchemy import event, text
+
+    from repowise.core.persistence import crud
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "30")
+    await crud.upsert_repository(
+        async_session, name="one", local_path="/tmp/one", repo_id="one"
+    )
+    page = dict(
+        page_id="thin",
+        repository_id="one",
+        page_type="document_section",
+        title="Thin",
+        content="# A long heading that does not count as substantive prose\nA refund.",
+        digest="Details.",
+        target_path="thin.md",
+        source_hash="one",
+        model_name="markdown",
+        provider_name="template",
+        metadata={"slug": "thin"},
+    )
+    await crud.upsert_page(async_session, **page)
+    await async_session.commit()
+    await fts.repair_missing_sections("one")
+    assert await fts.list_indexed_ids() == set()
+    assert await async_session.scalar(
+        text("SELECT json_extract(metadata_json, '$.slug') FROM wiki_pages WHERE id = 'thin'")
+    ) == "thin"
+    await async_session.rollback()
+
+    def reject_section_body_read(*args):
+        statement = args[2]
+        assert "SELECT id, title, content" not in statement
+
+    event.listen(async_engine.sync_engine, "before_cursor_execute", reject_section_body_read)
+    try:
+        # SQLite remembers the exclusion across FTS instances.
+        await FullTextSearch(async_engine).repair_missing_sections("one")
+    finally:
+        event.remove(async_engine.sync_engine, "before_cursor_execute", reject_section_body_read)
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "17")
+    await fts.repair_missing_sections("one")
+    assert await fts.list_indexed_ids() == {"thin"}
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "30")
+    await fts.delete("thin")
+    page.update(content="The refund policy includes all returned purchases within 30 days.")
+    await crud.upsert_page(async_session, **page)
+    await async_session.commit()
+    await fts.repair_missing_sections("one")
+    assert await fts.list_indexed_ids() == {"thin"}
+
+
+async def test_section_repair_is_a_noop_for_postgresql():
+    from types import SimpleNamespace
+
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    await FullTextSearch(engine).repair_missing_sections("one")
+
+
 async def test_full_text_search_repository_id_filter(async_engine, async_session):
     """When repository_id is given, only pages belonging to that repository are returned."""
     from repowise.core.persistence import crud
