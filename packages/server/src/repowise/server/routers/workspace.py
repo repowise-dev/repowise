@@ -27,6 +27,7 @@ from repowise.server.deps import (
     resolve_session_factory,
     verify_api_key,
 )
+from repowise.server.routers._repo_summary import index_freshness
 from repowise.server.schemas import (
     WorkspaceArchitectureResponse,
     WorkspaceBlastRadiusResponse,
@@ -115,6 +116,30 @@ def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
     return dict(stats)
 
 
+def _member_freshness(
+    ws_config, ws_root: Path, stats: dict[str, dict]
+) -> dict[str, tuple[str | None, str | None, bool | None]]:
+    """``alias -> (indexed commit, live HEAD, index behind)`` for each indexed
+    member, read the same way the dashboard reads it. Plain file reads (the
+    checkout's HEAD and the index's state file), so it is not cached; a member
+    with no index has nothing to compare and is left out."""
+    out: dict[str, tuple[str | None, str | None, bool | None]] = {}
+    for r in ws_config.repos:
+        if stats.get(r.alias, {}).get("status", "indexed") != "indexed":
+            continue
+        # The index's own state file names its commit. The member's row commit
+        # is not read: that would open every member's wiki.db on each listing,
+        # which the stored stats exist to avoid. Ceiling: an index with no state
+        # file reads as unknown, never as current; carry the row commit in the
+        # stored member stats to close it.
+        try:
+            out[r.alias] = index_freshness(str((ws_root / r.path).resolve()))
+        except OSError:
+            # Unknown, not current: the row then carries no marker either way.
+            continue
+    return out
+
+
 # ---------------------------------------------------------------------------
 # GET /api/workspace
 # ---------------------------------------------------------------------------
@@ -140,6 +165,11 @@ async def get_workspace(
     all_stats = (
         await asyncio.to_thread(_member_stats, ws_config, ws_root_path) if ws_root_path else {}
     )
+    freshness = (
+        await asyncio.to_thread(_member_freshness, ws_config, ws_root_path, all_stats)
+        if ws_root_path
+        else {}
+    )
     repo_entries = []
     for r in ws_config.repos:
         stats = dict(all_stats.get(r.alias, {}))
@@ -147,6 +177,7 @@ async def get_workspace(
         # The member's own store first: a repo updated on its own leaves the
         # config's time behind.
         indexed_at = stats.pop("indexed_at", r.indexed_at)
+        indexed_commit, live_head, index_behind = freshness.get(r.alias, (None, None, None))
         repo_entries.append(
             WorkspaceRepoEntry(
                 alias=r.alias,
@@ -154,6 +185,9 @@ async def get_workspace(
                 is_primary=r.is_primary,
                 indexed_at=indexed_at,
                 last_commit_at_index=r.last_commit_at_index,
+                indexed_commit=indexed_commit,
+                live_head=live_head,
+                index_behind=index_behind,
                 **stats,
             )
         )
@@ -341,7 +375,8 @@ async def get_co_change_structure(
             source_file=source_file,
             target_repo=target_repo,
             target_file=target_file,
-        )    )
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +398,9 @@ async def get_workspace_graph(
 
     # Build nodes from repo metadata
     all_stats = (
-        await asyncio.to_thread(_member_stats, ws_config, ws_root_path, member_stats) if ws_root_path else {}
+        await asyncio.to_thread(_member_stats, ws_config, ws_root_path, member_stats)
+        if ws_root_path
+        else {}
     )
     repo_id_map: dict[str, str] = {}  # alias → repo_id
     nodes: list[WorkspaceGraphNode] = []
@@ -723,8 +760,7 @@ async def get_workspace_actions(
                     title=f"Resolve {count} breaking contract change{'' if count == 1 else 's'}",
                     impact=(
                         "A provider changed a route, topic or table that another repository "
-                        "consumes"
-                        + (f"; {', '.join(impacted)} depend on it." if impacted else ".")
+                        "consumes" + (f"; {', '.join(impacted)} depend on it." if impacted else ".")
                     ),
                     count=count,
                     repos=impacted,
@@ -1220,4 +1256,3 @@ async def remove_workspace_repo(
         alias=alias,
         remaining_repos=len(ws_config.repos),
     )
-

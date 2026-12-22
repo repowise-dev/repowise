@@ -1,14 +1,24 @@
 """Barrel re-export forwarding mixed into ``CallResolver``.
 
 Records, for each file that re-exports names it does not declare, the file
-that declares each one, following chains of barrels to their origin.
+that declares each one, following chains of barrels to their origin. In a
+TypeScript or JavaScript barrel, a name exported by a clause
+(``export { x } from "./real"``) beats the same name of an ``export *``, as in ES.
+
+Ceilings: the star wins over a clause that renames, a default or namespace clause, a clause
+of a package or through a path alias of ``tsconfig.json``, a clause whose file exports another
+binding under the name, and ``export { x }`` of an imported ``x``. A file that imports ``x`` for
+its own use and exports another binding as ``x`` forwards the import. Through
+``export { z as x } from "./m"``, a call of ``x`` can go to the file that the ``x`` of ``m``
+comes from.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 
-from .models import Import, NamedBinding
+from ..analysis.public_api import import_reexports
+from .models import TS_JS_LANGUAGES, Import, NamedBinding, ParsedFile
 
 
 def _flattened_wildcard_source(imp: Import) -> str | None:
@@ -31,6 +41,21 @@ def _flattened_wildcard_source(imp: Import) -> str | None:
     return imp.resolved_file
 
 
+def _clause_origins(parsed: ParsedFile, parsed_files: dict[str, ParsedFile]) -> dict[str, str]:
+    # A clause changes an answer only where a star of the same barrel gives the name too.
+    if parsed.file_info.language not in TS_JS_LANGUAGES or not any(
+        _flattened_wildcard_source(imp) for imp in parsed.imports
+    ):
+        return {}
+    return {
+        name: source
+        for imp in parsed.imports
+        if not imp.type_only
+        for name, in_source, source in import_reexports(imp, parsed, parsed_files)
+        if name == in_source
+    }
+
+
 def _renames_on_the_way(binding: NamedBinding | None, name: str) -> bool:
     return binding is not None and (binding.exported_name or name) != name
 
@@ -46,19 +71,43 @@ class BarrelForwardingMixin:
         When downstream code imports from the barrel, we follow chains to
         find the actual defining file.
         """
-        self._record_direct_barrel_origins()
-        wildcard_sources = self._record_wildcard_barrel_origins()
-        self._forward_barrels_over_barrels(wildcard_sources)
-        self._deepen_barrel_chains()
+        self._barrel_clauses = {
+            path: clauses
+            for path, parsed in self._parsed_files.items()
+            if (clauses := _clause_origins(parsed, self._parsed_files))
+        }
+        while True:
+            self._barrel_origins.clear()
+            self._record_direct_barrel_origins()
+            wildcard_sources = self._record_wildcard_barrel_origins()
+            self._forward_barrels_over_barrels(wildcard_sources)
+            self._deepen_barrel_chains()
+            # Barrels over this one read its origins in the same passes, so a clause whose
+            # file does not give the name is dropped and all is built again.
+            kept = {
+                path: {name: file for name, file in clauses.items() if self._gives_name(file, name)}
+                for path, clauses in self._barrel_clauses.items()
+            }
+            if kept == self._barrel_clauses:
+                break
+            self._barrel_clauses = kept
 
     def _record_direct_barrel_origins(self) -> None:
         for path, name_to_file in self._import_names.items():
             file_syms = self._file_symbols.get(path, {})
-            for name, source_file in name_to_file.items():
+            for name, source_file in {**name_to_file, **self._barrel_clauses.get(path, {})}.items():
                 # An origin outside the repo names no file a reader of this
                 # map can look up; the wildcard pass refuses one too.
                 if name not in file_syms and not source_file.startswith("external:"):
                     self._barrel_origins[path][name] = source_file
+
+    def _gives_name(self, path: str, name: str) -> bool:
+        parsed = self._parsed_files.get(path)
+        # ``export { other as name }``: a symbol or an origin under ``name`` is of another binding.
+        if parsed and name in parsed.export_aliases:
+            return False
+        origins = self._barrel_origins.get(path, {})
+        return name in self._file_symbols.get(path, {}) or name in origins
 
     def _record_wildcard_barrel_origins(self) -> dict[str, list[str]]:
         """Forward every name a wildcard import publishes; return each file's sources.
@@ -92,7 +141,7 @@ class BarrelForwardingMixin:
             else tuple(source_syms)
         )
         for sym_name in published:
-            if sym_name not in file_syms:
+            if sym_name not in file_syms and sym_name not in self._barrel_clauses.get(path, {}):
                 self._barrel_origins[path][sym_name] = resolved
 
     def _forward_barrels_over_barrels(self, wildcard_sources: dict[str, list[str]]) -> None:

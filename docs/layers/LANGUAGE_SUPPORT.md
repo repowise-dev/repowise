@@ -165,7 +165,9 @@ Details in
 References from repo code into packages and the standard library are kept in
 the `external_call_sites` table, beside the graph, so no graph node, edge or
 metric depends on them. Each row has a file, line, enclosing symbol, the package
-it reaches, and a `kind`.
+it reaches, and a `kind`. The enclosing symbol is one the source declares, not a
+member a generator makes, except for a construction; a name in a Java type's
+header (annotations, `extends`, `implements`) is held by the type.
 
 | Language | Recorded | Bound by |
 |----------|----------|----------|

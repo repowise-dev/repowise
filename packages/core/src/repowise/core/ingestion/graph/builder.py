@@ -451,6 +451,7 @@ class GraphBuilder(
                 language=sym.language,
                 parent_name=sym.parent_name,
                 signature=sym.signature,
+                extension_receiver=sym.extension_receiver,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
                 explicit_interface=sym.explicit_interface,
@@ -737,7 +738,8 @@ class GraphBuilder(
             self._resolve_fsharp_compile_order(ctx, progress=progress)
 
         # --- Phase 2: Resolve heritage (extends/implements) ---
-        self._resolve_heritage(import_targets, progress=progress, scope=scope_set)
+        jvm = getattr(ctx, JVM_INDEX_KEY, None)
+        self._resolve_heritage(import_targets, progress=progress, scope=scope_set, jvm_index=jvm)
 
         # --- Phase 2b: Resolve Go structural interface satisfaction ---
         # Go has no `implements` keyword; connect concrete types to the
@@ -754,7 +756,7 @@ class GraphBuilder(
             registrations=run_global,
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
-            jvm_index=getattr(ctx, JVM_INDEX_KEY, None),
+            jvm_index=jvm,
             dotnet_index=getattr(ctx, "_dotnet_index", None),
         )
         self._seeded_pairings = None  # read once: the next build seeds again or resolves

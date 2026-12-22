@@ -156,7 +156,10 @@ def client_is_local(request: HTTPConnection) -> bool:
 
     Known limitation: behind a reverse proxy on the same host every peer is
     loopback, so those deployments still need ``REPOWISE_API_KEY``. Forwarded
-    headers are deliberately not trusted, since any client can send them.
+    headers are deliberately not trusted, since any client can send them:
+    ``repowise serve`` and the Docker image start uvicorn with proxy headers
+    off, so ``request.client`` is the socket peer. A server started another way
+    must do the same.
     """
     client = request.client
     if client is None or not client.host:
@@ -201,11 +204,39 @@ def ui_ports(request: HTTPConnection) -> set[int]:
     return ports
 
 
-def _hosts_are_loopback(headers: Headers) -> bool:
-    """``Host``, and ``X-Forwarded-Host`` when present, both name loopback."""
+def _not_rebindable(host: str) -> bool:
+    """True when a ``Host`` value is a loopback name or a literal address.
+
+    DNS rebinding needs a name the attacker's DNS answers, so an address
+    literal (``127.0.0.1``, ``[::1]``, the ``0.0.0.0`` a wildcard bind prints)
+    cannot be rebound; any other name can.
+    """
+    parts = urlsplit(f"http://{host}")
+    try:
+        parts.port  # noqa: B018 - a malformed port raises here
+    except ValueError:
+        return False
+    name = parts.hostname
+    if not name:
+        return False
+    if name in _LOOPBACK_NAMES:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _hosts_not_rebindable(headers: Headers) -> bool:
+    """``Host``, and ``X-Forwarded-Host`` when present, both pass ``_not_rebindable``.
+
+    The UI's proxy and its server-rendered pages put the browser's ``Host`` in
+    ``X-Forwarded-Host``, so a rebound name on the UI port is seen here too.
+    """
     forwarded = headers.get("x-forwarded-host")
-    return _loopback_port(f"http://{headers.get('host') or ''}") is not None and (
-        forwarded is None or _loopback_port(f"http://{forwarded}") is not None
+    return _not_rebindable(headers.get("host") or "") and (
+        forwarded is None or _not_rebindable(forwarded)
     )
 
 
@@ -213,22 +244,22 @@ def from_other_page(request: HTTPConnection) -> bool:
     """True when a browser sent this request for a page that is not this
     server's own UI on loopback.
 
-    A request with neither ``Origin`` nor ``Sec-Fetch-Site`` is not from a
-    browser (the CLI, the VS Code extension, scripts) and returns False. A page
-    cannot forge either header. ``Host`` and the ``X-Forwarded-Host`` the UI's
-    proxy sets must name loopback, which turns away a DNS-rebound name on the
-    API port and on the UI port. A same-origin GET carries no ``Origin``.
-
-    Ceiling: a browser without Fetch Metadata (pre-2020) sends no browser header
-    on a no-cors load or a same-origin GET, so DNS rebinding there reads as a
-    tool; every cross-origin fetch it makes still carries ``Origin``.
+    ``Host``, and the ``X-Forwarded-Host`` the UI sets, are checked first and
+    on every request: a DNS-rebound name is refused on the API port and on the
+    UI port whatever other headers came with it, since a browser sends no
+    Fetch Metadata to a plain-http origin and no ``Origin`` on a same-origin
+    GET. Local tools (the CLI, the VS Code extension, scripts) name loopback or
+    an address. After that, a request with neither ``Origin`` nor
+    ``Sec-Fetch-Site`` is a tool and returns False; a page cannot forge either.
     """
     headers = request.headers
+    if not _hosts_not_rebindable(headers):
+        return True
     origin = headers.get("origin")
     site = headers.get("sec-fetch-site")
     if origin is None and site is None:
         return False
-    if not _hosts_are_loopback(headers) or site not in (None, "same-origin", "none"):
+    if site not in (None, "same-origin", "none"):
         return True
     if origin is None:
         return False

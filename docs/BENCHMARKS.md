@@ -16,7 +16,7 @@ code, against answer keys we did not write, with every sample published in
 | **Up to 99.5% less noise** | Test, install and git output trimmed before the agent reads it, with every error line kept. [Details](#4-command-output-compression) |
 | **15 million lines on a laptop** | dotnet/runtime indexed on one laptop with no API key, building the map with 10x less memory than the next tool. [Details](#scale) |
 
-Also measured: **94.2% to 99.8%** of the calls it draws are confirmed by the
+Also measured: **94.2% to 100%** of the calls it draws are confirmed by the
 language's own compiler ([by language](#accuracy-by-language)), and **97.5%**
 correct on which tests to run for a change ([tests](#test-intelligence)).
 
@@ -236,27 +236,31 @@ Guide: [docs/agent/DISTILL.md](agent/DISTILL.md).
 ## Call graph accuracy by language
 
 When repowise says "function A calls function B", the language's own compiler
-checks it. Precision is **0.942 to 0.998** on Go, TypeScript, Dart, C and
-Python, **0.898 to 1.000** on Java, and **0.863 to 0.978** on Kotlin, C#, C++
-and Rust. Held-out repositories, never used to pick a fix, sit beside the ones
-accuracy work is developed against. Measured October 2026 on repowise main; C, C++
-and C# rows November 2026.
+checks it. Median precision is **0.963** at **0.844** recall, across the 39
+compiler-checked repositories in 10 languages.
+
+- Go, TypeScript, Dart, C and Python: **0.942 to 1.000** precision.
+- Java: **0.901 to 1.000**.
+- Kotlin, C#, C++ and Rust: **0.887 to 0.978**.
+
+Held-out repositories, never used to pick a fix, sit beside the ones accuracy
+work is developed against. Measured December 2026 on repowise 0.65.
 
 | Language | Repository | Set | Answer key | Precision | Recall | Edges |
 |---|---|---|---|---:|---:|---:|
-| Go | gitleaks | dev | scip-go (Go compiler) | **0.996** | 0.986 | 1,596 |
-| Go | goldmark | held out | scip-go (Go compiler) | **0.994** | 0.781 | 1,712 |
-| TypeScript | zod | dev | `tsc` | **0.995** | 0.796 | 1,269 |
-| TypeScript | hono | dev | `tsc` | **0.976** | 0.806 | 706 |
-| Dart | pub | dev | Dart analyzer | **0.994** | 0.885 | 2,311 |
-| Dart | dart_style | held out | Dart analyzer | **0.998** | 0.870 | 2,571 |
-| Python | httpx | dev | jedi | **0.994** | 0.839 | 1,752 |
-| Python | click | dev | jedi | **0.959** | 0.746 | 2,246 |
-| Python | attrs | dev | jedi | **0.942** | 0.757 | 1,472 |
-| Python | typer | held out | jedi | **0.963** | 0.847 | 2,099 |
-| Python | alembic | held out | jedi | **0.991** | 0.696 | 1,319 |
+| Go | gitleaks | dev | scip-go (Go compiler) | **1.000** | 0.991 | 1,596 |
+| Go | goldmark | held out | scip-go (Go compiler) | **0.996** | 0.824 | 1,712 |
+| TypeScript | zod | dev | `tsc` | **0.997** | 0.797 | 1,269 |
+| TypeScript | hono | dev | `tsc` | **0.981** | 0.823 | 706 |
+| Dart | pub ¹ | dev | Dart analyzer | **0.994** | 0.885 | 2,311 |
+| Dart | dart_style | held out | Dart analyzer | **0.998** | 0.868 | 2,571 |
+| Python | httpx | dev | jedi | **0.995** | 0.844 | 1,752 |
+| Python | click | dev | jedi | **0.959** | 0.748 | 2,246 |
+| Python | attrs | dev | jedi | **0.966** | 0.759 | 1,472 |
+| Python | typer | held out | jedi | **0.965** | 0.850 | 2,099 |
+| Python | alembic | held out | jedi | **0.991** | 0.704 | 1,319 |
 | C | redis | dev | scip-clang (clang) | **0.942** | 0.835 | 32,787 |
-| C | git | held out | scip-clang (clang) | **0.974** | 0.920 | 27,797 |
+| C | git | held out | scip-clang (clang) | **0.975** | 0.921 | 27,797 |
 | C++ | fmt | dev | scip-clang (clang) | **0.907** | 0.813 | 1,348 |
 | C++ | ninja | dev | scip-clang (clang) | **0.978** | 0.964 | 1,059 |
 | C++ | leveldb | dev | scip-clang (clang) | **0.963** | 0.910 | 1,861 |
@@ -265,24 +269,27 @@ and C# rows November 2026.
 | C++ | yaml-cpp | held out | scip-clang (clang) | **0.887** | 0.736 | 1,360 |
 | C++ | jsoncpp 1.9.6 | held out | scip-clang (clang) | **0.942** | 0.797 | 1,136 |
 | C++ | SFML 3.1.0 | held out | scip-clang (clang) | **0.913** | 0.860 | 6,856 |
-| Java | jsoup | dev | scip-java (javac) | **0.980** | 0.943 | 4,332 |
-| Java | gson | dev | scip-java (javac) | **0.958** | 0.949 | 1,760 |
-| Java | eclipse-hawkbit (Spring Boot application) | dev | scip-java (javac) | **0.937** | 0.845 | 5,977 |
-| Java | spring-petclinic-rest | dev | scip-java (javac) | **1.000** | 0.966 | 355 |
-| Java | javapoet | held out | scip-java (javac) | **0.950** | 0.917 | 698 |
-| Java | jackson-core | held out | scip-java (javac) | **0.963** | 0.933 | 4,832 |
-| Java | joda-time | held out | scip-java (javac) | **0.898** | 0.866 | 8,164 |
-| Kotlin | nowinandroid | dev | Kotlin K2 compiler | **0.975** | 0.801 | 643 |
-| Kotlin | ktor-samples | dev | Kotlin K2 compiler | **0.973** | 0.821 | 347 |
-| Kotlin | okio (JVM) | dev | Kotlin K2 compiler | **0.901** | 0.654 | 1,468 |
+| Java | jsoup | dev | scip-java (javac) | **0.981** | 0.954 | 4,332 |
+| Java | gson | dev | scip-java (javac) | **0.966** | 0.951 | 1,760 |
+| Java | eclipse-hawkbit (Spring Boot application) | dev | scip-java (javac) | **0.944** | 0.860 | 5,977 |
+| Java | spring-petclinic-rest | dev | scip-java (javac) | **1.000** | 0.972 | 355 |
+| Java | javapoet | held out | scip-java (javac) | **0.953** | 0.930 | 698 |
+| Java | jackson-core | held out | scip-java (javac) | **0.963** | 0.936 | 4,832 |
+| Java | joda-time | held out | scip-java (javac) | **0.901** | 0.884 | 8,164 |
+| Kotlin | nowinandroid | dev | Kotlin K2 compiler | **0.976** | 0.816 | 643 |
+| Kotlin | ktor-samples | dev | Kotlin K2 compiler | **0.977** | 0.844 | 347 |
+| Kotlin | okio (JVM) | dev | Kotlin K2 compiler | **0.910** | 0.699 | 1,468 |
 | C# | FluentValidation | dev | scip-dotnet (Roslyn) | **0.978** | 0.851 | 572 |
 | C# | Polly (4 projects) | dev | scip-dotnet (Roslyn) | **0.919** | 0.810 | 895 |
-| C# | eShopOnWeb (ASP.NET Core application) | dev | scip-dotnet (Roslyn) | **0.971** | 0.903 | 185 |
-| C# | AutoMapper | held out | scip-dotnet (Roslyn) | **0.885** | 0.429 | 3,057 |
+| C# | eShopOnWeb (ASP.NET Core application) | dev | scip-dotnet (Roslyn) | **0.965** | 0.892 | 185 |
+| C# | AutoMapper | held out | scip-dotnet (Roslyn) | **0.887** | 0.429 | 3,057 |
 | C# | Stateless 5.21.0 | held out | scip-dotnet (Roslyn) | **0.962** | 0.674 | 595 |
-| Rust | fd | dev | rust-analyzer | **0.917** | 0.661 | 233 |
-| Rust | ripgrep | dev | rust-analyzer | **0.863** | 0.546 | 4,567 |
-| Apex | 7 public Salesforce repositories | dev | census of literal references, 90 hand-graded edges | **90/90** | 0.999 | 40,907 |
+| Rust | fd | dev | rust-analyzer | **0.942** | 0.691 | 233 |
+| Rust | ripgrep | dev | rust-analyzer | **0.908** | 0.628 | 4,567 |
+| Rust | just 1.58.0 | held out | rust-analyzer | **0.908** | 0.527 | 1,695 |
+| Apex ¹ | 7 public Salesforce repositories | dev | census of literal references, 90 hand-graded edges | **90/90** | 0.999 | 40,907 |
+
+¹ Measured October 2026.
 
 The graph declines to guess a call it cannot prove, such as dynamic dispatch,
 instead of drawing several edges where one is right. [Method](#method-graph).
@@ -306,8 +313,8 @@ every call site. Each cell is precision / recall.
 | gitleaks (with tests) | **0.989** / 0.939 | 0.971 / 0.895 | 0.922 / 0.945 | 0.995 / 0.832 | 0.800 / 0.032 |
 | syft (no tests) | **0.979** / 0.539 | 0.872 / 0.508 | 0.635 / 0.542 | 0.771 / 0.447 | 0.968 / 0.201 |
 | syft (with tests) | **0.982** / 0.341 | 0.864 / 0.338 | 0.673 / 0.361 | 0.802 / 0.273 | 0.966 / 0.086 |
-| zod (no tests) | **0.995** / **0.796** | 0.729 / 0.373 | 0.987 / 0.694 | 0.825 / 0.248 | 0.932 / 0.652 |
-| hono (no tests) | **0.976** / **0.806** | 0.805 / 0.684 | 0.949 / 0.686 | 0.980 / 0.688 | 0.966 / 0.691 |
+| zod (no tests) | **0.997** / **0.797** | 0.729 / 0.373 | 0.987 / 0.694 | 0.825 / 0.248 | 0.932 / 0.652 |
+| hono (no tests) | **0.981** / **0.823** | 0.805 / 0.684 | 0.949 / 0.686 | 0.980 / 0.688 | 0.966 / 0.691 |
 
 > **In all seven cells, no tool that finds as much of the call graph as we do
 > gets more of it right.**
@@ -432,8 +439,9 @@ because by then we have also built the git-history layer, the wiki, the decision
 the health pass. With model-written prose on, it is **135x**.
 
 <sub>Competitors measured at CodeGraph 1.5.0, Graphify 0.9.31, Serena 1.6.2.dev0 and
-code-review-graph 2.3.7 in August 2026. Repowise compiler-graded figures are from main
-on 2026-10-03; the other Repowise rows are from `081a59fa`, August 2026.</sub>
+code-review-graph 2.3.7 in August 2026. Repowise compiler-graded figures are repowise 0.65
+(December 2026) on zod and hono and October 2026 main on the Go cells. The other
+Repowise rows are from `081a59fa`, August 2026.</sub>
 
 ### Against CodeScene, as a code health tool
 
@@ -750,6 +758,9 @@ Reports:
   of literal `new X(` and `X.m(` references and its precision from 30
   hand-graded edges on each of three repositories. Every cell carries a 95%
   confidence interval in the published artifacts.
+- **Constructors and ungraded sites.** On Kotlin and Dart, a constructor counts
+  at its class. On Rust and C#, a call at a site the answer key does not examine
+  is not graded.
 - **Held out means never tuned on.** Held-out repositories are chosen in advance
   and never used to pick a fix, and every held-out row is published.
 - **Recall depends on entry points** (4 on gitleaks, 268 on syft with tests), so
@@ -763,8 +774,8 @@ Reports:
   dependencies. cobra, a library, is analysed through its test binaries.
   Graphify tags 93% of its call edges `INFERRED` and all are scored;
   code-review-graph is scored on resolved rows only. Competitor columns are
-  August 2026 runs at the pinned versions; the repowise column is October 2026
-  main.
+  August 2026 runs at the pinned versions. The repowise column is repowise 0.65
+  (December 2026) on zod and hono, and October 2026 main on the Go cells.
 
 Reference versions: scip-go 0.2.7, scip-java 0.13.1, scip-dotnet 0.2.14,
 scip-clang 0.3.1, rust-analyzer 1.96.0, jedi 0.20.0, Dart analyzer 14.5.0,

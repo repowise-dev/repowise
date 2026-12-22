@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from repowise.core.docs_mode import DocsMode
 from repowise.core.forges import strip_credentials
@@ -13,12 +14,22 @@ from repowise.core.index_scope import load_index_scope
 from repowise.server.schemas._datetime import UTCDateTime
 
 
+class RepoSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    exclude_patterns: Any = None
+    wiki_style: Any = None
+    analysis_ran_at: Any = Field(default=None, exclude=True)
+    unindexed_submodules: Any = Field(default=None, exclude=True)
+    tech_stack: Any = Field(default=None, exclude=True)
+
+
 class RepoCreate(BaseModel):
     name: str
     local_path: str
     url: str = ""
     default_branch: str = "main"
-    settings: dict | None = None
+    settings: RepoSettings | None = None
     # Enqueue the first full index immediately after registration. On by
     # default so adding a repo from the UI takes it straight to indexed;
     # pass false to register metadata only.
@@ -41,7 +52,7 @@ class RepoUpdate(BaseModel):
     name: str | None = None
     url: str | None = None
     default_branch: str | None = None
-    settings: dict | None = None
+    settings: RepoSettings | None = None
 
 
 class RepoResponse(BaseModel):

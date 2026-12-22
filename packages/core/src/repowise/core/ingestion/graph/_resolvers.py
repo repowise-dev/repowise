@@ -70,12 +70,16 @@ class ResolveMixin:
         import_targets: dict[str, set[str]],
         progress: Any | None = None,
         scope: frozenset[str] | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         """Resolve heritage relations and add EXTENDS/IMPLEMENTS edges."""
         from ..heritage_resolver import HeritageResolver
 
         resolver = HeritageResolver(
-            self._parsed_files, import_targets, import_maps=self._shared_import_maps()
+            self._parsed_files,
+            import_targets,
+            import_maps=self._shared_import_maps(),
+            jvm_index=jvm_index,
         )
         total_resolved = 0
 

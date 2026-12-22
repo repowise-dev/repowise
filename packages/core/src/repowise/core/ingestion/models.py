@@ -506,6 +506,7 @@ class HeritageRelation:
     parent_name: str  # superclass, interface, or trait name
     kind: HeritageKind  # relationship type
     line: int  # 1-indexed line of the class definition
+    written: str = ""  # the parent as a Java heading writes it
 
 
 # ---------------------------------------------------------------------------
@@ -891,6 +892,8 @@ class TypeMention:
     name: str
     line: int
     kind: TypeMentionKind = "type"
+    #: The name of the type whose header holds the mention. Java only.
+    header_of: str | None = None
 
 
 @dataclass(frozen=True)

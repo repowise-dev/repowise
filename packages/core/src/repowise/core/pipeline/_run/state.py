@@ -21,7 +21,6 @@ class PipelineRun:
     generate_docs: bool
     git_tier: Any
     progress: Any
-    checkpointer: Any
     commit_depth: int
     follow_renames: bool
     skip_tests: bool

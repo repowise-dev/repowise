@@ -5,7 +5,7 @@ import { formatNumber } from "../lib/format";
 import { AttentionAreas, type AttentionAreasCopy } from "./attention-areas";
 import { AttentionRows } from "./attention-rows";
 import { inventoryRows, type InventoryCopy } from "./overview-model";
-import { OverviewSection } from "./section";
+import { OverviewSection, SectionLink } from "./section";
 
 /** Ranked rows shown when the server predates the area rollup. */
 const ATTENTION_ROWS = 6;
@@ -26,6 +26,8 @@ export interface AttentionSectionCopy {
   description: string;
   inventoryTitle: string;
   inventoryDescription: string;
+  /** From the inventory to Code Health's ranked list (Fix first). */
+  fixFirstLink: string;
   scopeAreas: (areas: number) => string;
   scopeOpen: (open: number) => string;
   areas?: Partial<AttentionAreasCopy> | undefined;
@@ -35,9 +37,10 @@ export interface AttentionSectionCopy {
 export const ATTENTION_SECTION_COPY: AttentionSectionCopy = {
   title: "Needs attention",
   description: "Each area of work, led by the worst thing in it.",
-  inventoryTitle: "Everything we found",
+  inventoryTitle: "All findings by area",
   inventoryDescription:
-    "Every detector's open count by area. The actions above are the part worth doing.",
+    "Every detector's open count, by area. Do next picks the part worth doing, and Code Health ranks the health fixes.",
+  fixFirstLink: "View ranked health fixes",
   scopeAreas: (areas) => `${formatNumber(areas)} ${areas === 1 ? "area" : "areas"}`,
   scopeOpen: (open) => `${formatNumber(open)} open`,
 };
@@ -89,6 +92,11 @@ export function AttentionSection({
         </span>
       }
     >
+      {inventory ? (
+        <SectionLink href={`${base}/code-health#fix-first`} LinkComponent={LinkComponent}>
+          {c.fixFirstLink}
+        </SectionLink>
+      ) : null}
       {areas.length > 0 ? (
         <AttentionAreas areas={areas} prefix={base} LinkComponent={LinkComponent} copy={c.areas} />
       ) : (
