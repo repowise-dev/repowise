@@ -32,6 +32,7 @@ import {
   intervalText,
   perOpText,
   plural,
+  rankedCost,
   rowLocation,
   rowSubject,
   shareText,
@@ -255,16 +256,20 @@ function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
 }
 
 /** "self with libraries 22.0 s · total 76.9 s" when the run's total is a time, else "total 6.8%". */
-function timeText(row: MeasuredRow, seconds: number | null): string | null {
-  if (row.share == null) return null;
+function timeText(
+  row: MeasuredRow,
+  cost: ReturnType<typeof rankedCost>,
+  seconds: number | null,
+): string | null {
+  if (cost.share == null) return null;
   const total =
     row.inclusive != null
       ? `total ${seconds != null ? secondsText(row.inclusive * seconds) : shareText(row.inclusive)}`
       : null;
-  const self = seconds != null ? `self with libraries ${secondsText(row.share * seconds)}` : null;
+  const duration = seconds != null ? `${cost.label} ${secondsText(cost.share * seconds)}` : null;
   // No-break spaces inside each part: the narrow figures column wraps between
   // "self with libraries 1.8 s" and "total 1.8 s", never inside one.
-  const parts = [self, total].filter((part): part is string => part != null);
+  const parts = [duration, total].filter((part): part is string => part != null);
   return parts.map((part) => part.replace(/ /g, " ")).join(" · ") || null;
 }
 
@@ -287,11 +292,12 @@ function MeasuredRowItem({
   onOpenCause?: ((opportunityId: string) => void) | undefined;
   onPrompt: (row: MeasuredRow) => void;
 }) {
-  const time = timeText(row, seconds);
+  const cost = rankedCost(row);
+  const time = timeText(row, cost, seconds);
   const name = rowSubject(row);
   const closure = closureText(row);
   const findings = row.on_static_findings ?? [];
-  const interval = intervalText(row.share_low, row.share_high);
+  const interval = intervalText(cost.share_low, cost.share_high);
   const verdict = verdictText(row);
   return (
     <li className="group/row grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 gap-y-2 px-1 py-3.5 hover:bg-[var(--color-bg-elevated)] lg:grid-cols-[28px_minmax(0,1fr)_210px_auto] lg:items-start">
@@ -333,17 +339,18 @@ function MeasuredRowItem({
         </p>
       </div>
       <div className="col-start-2 min-w-0 lg:col-start-auto">
-        {run.ordering_only || row.share == null ? (
+        {run.ordering_only || cost.share == null ? (
           <span className="font-mono text-xs text-[var(--color-text-tertiary)]">
             rank {formatNumber(row.rank)}
           </span>
         ) : (
           <>
             <span className="font-mono text-[13px] font-medium tabular-nums text-[var(--color-text-primary)]">
-              {shareText(row.share)}
+              {cost.prefix}
+              {shareText(cost.share)}
             </span>{" "}
             <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-              {[interval, row.samples != null ? plural(row.samples, "sample") : null]
+              {[interval, cost.samples != null ? plural(cost.samples, "sample") : null]
                 .filter(Boolean)
                 .join(" · ")}
             </span>
@@ -352,7 +359,7 @@ function MeasuredRowItem({
                 {time}
               </span>
             ) : null}
-            <ShareMeter row={row} scale={scale} />
+            <ShareMeter row={cost} scale={scale} />
           </>
         )}
       </div>
@@ -477,9 +484,11 @@ function MeasuredRows({
   const group = data?.measured ?? data?.measured_in_tests ?? null;
   const rows = group?.rows ?? [];
   const total = group?.total ?? 0;
-  // One scale for every bar: the widest interval. A row counts the libraries it
-  // called, so it can be larger than the run's repo-code share.
-  const scale = Math.max(0, ...rows.map((r) => r.share_high ?? r.share ?? 0));
+  // Self intervals and wait shares use the same scale.
+  const scale = Math.max(0, ...rows.map((row) => {
+    const cost = rankedCost(row);
+    return cost.share_high ?? cost.share ?? 0;
+  }));
   const promptFor = (subset: MeasuredRow[]): AiPromptRequest => ({
     title: "Prompt for your agent",
     description: `${plural(subset.length, "function")} measured in ${run.workload_name}, in rank order.`,
@@ -1080,7 +1089,7 @@ function LeadRun({
         run={run}
         seconds={secondsOf(view, run.run_id)}
         heading={`Measured cost in ${run.workload_name}`}
-        description="Production functions ranked by self time with the libraries they call, waits excluded; total adds what each one calls. A share is of the whole run, with its interval. A function with no row has no evidence, which is not the same as cheap."
+        description="Production functions ranked by self time including libraries, then by time spent waiting. Shares are of the whole run. Total includes callees. A function with no row has no evidence, which is not the same as cheap."
         onOpenCause={onOpenCause}
         onPrompt={onPrompt}
       />

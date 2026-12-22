@@ -5,6 +5,7 @@ import {
   constructedClass,
   databaseText,
   intervalText,
+  rankedCost,
   rowLocation,
   rowSubject,
   shareText,
@@ -28,14 +29,14 @@ import {
 
 const PARTS = {
   source:
-    "Repowise ranked the functions below by the self time a stored profile run measured: what each function costs itself, with the libraries it calls and without waits.",
+    "A stored profile ranks functions by self time including libraries. Functions ranked by their own wait time follow and are marked with 'waits'.",
   open: "each function, its callers and its tests",
   mcpTail:
     "For each function, read its body at its path:start-end, then call `get_risk([file])` before editing.",
 };
 
 const CONSTRAINTS = [
-  "Take the functions in rank order; the rank is by measured self time, with the libraries each one calls.",
+  "Take the functions in rank order.",
   "Read each function before changing it. A function can cost a lot because its callers run it often, and changing the call pattern can beat tuning the body.",
   "One function per change, each independently revertible.",
   "Preserve results exactly.",
@@ -87,11 +88,12 @@ function closureLine(row: MeasuredRow): string | null {
 }
 
 function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
-  const interval = intervalText(row.share_low, row.share_high);
+  const { prefix, share, share_low, share_high } = rankedCost(row);
+  const interval = intervalText(share_low, share_high);
   const cost =
-    orderingOnly || row.share == null
+    orderingOnly || share == null
       ? `rank ${row.rank}`
-      : `${shareText(row.share)} of the run${interval ? ` (${interval})` : ""}, rank ${row.rank}`;
+      : `${prefix}${shareText(share)} of the run${interval ? ` (${interval})` : ""}, rank ${row.rank}`;
   const lines = [
     `${index + 1}. \`${rowSubject(row)}\` in \`${rowLocation(row)}\`: ${cost}`,
     `   - Symbol id: \`${row.symbol_id}\``,

@@ -18,6 +18,22 @@ export function shareText(share: number): string {
   return formatPercent(share, 1);
 }
 
+/** A wait rank has no self-time interval or sample count of its own. */
+export function rankedCost(row: MeasuredRow) {
+  if (row.wait_share != null) {
+    return {
+      label: "waits",
+      prefix: "waits ",
+      share: row.wait_share,
+      share_low: null,
+      share_high: null,
+      samples: null,
+    };
+  }
+  const { share, share_low, share_high, samples } = row;
+  return { label: "self with libraries", prefix: "", share, share_low, share_high, samples };
+}
+
 /** The share's interval, "2.5 to 3.4%", or null when the run counted no samples. */
 export function intervalText(low: number | null, high: number | null): string | null {
   if (low == null || high == null) return null;
