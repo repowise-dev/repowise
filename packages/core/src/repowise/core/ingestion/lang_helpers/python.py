@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
+
+from ..return_types import signature_parameters
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -68,6 +71,14 @@ def is_local(symbol: Mapping[str, Any]) -> bool:
     return symbol.get("language") == "python" and (
         LOCAL in (symbol.get("modifiers") or ())
         or (symbol.get("kind") == "function" and symbol.get("parent_name") is not None)
+    )
+
+
+def parameter_names(symbol: Symbol) -> frozenset[str]:
+    """The names a Python function's parameters bind."""
+    return frozenset(
+        re.split(r"[:=]", piece, maxsplit=1)[0].strip().lstrip("*")
+        for piece in signature_parameters(symbol.signature or "") or ()
     )
 
 

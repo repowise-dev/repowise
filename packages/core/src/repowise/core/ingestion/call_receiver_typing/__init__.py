@@ -695,9 +695,9 @@ class ReceiverTypingMixin(
         it arrives already read, as a type id.
         """
         if self._language_of(file_path) == "python":
-            _, local = self._python_local_named(file_path, type_name, caller_id)
+            _, local = self._python_local_named(file_path, type_name, caller_id, call.line)
             if local is not None:
-                method = self._declares(local, call.target_name)
+                method = self._python_class_method(local, call.target_name)
                 return None if method is None else (method, "same_file")
         if self._language_of(file_path) == "java":
             type_name = self._read_java_type(file_path, caller_id, type_name)
@@ -709,17 +709,25 @@ class ReceiverTypingMixin(
             if found is not None and found[1] != "global":
                 return found
         found = self._typed_receiver_lookup(file_path, call, caller_id, bare, type_name)
-        if found is None and self._strategies_for(file_path).inherited_typed_receiver:
+        if found is not None:
+            return found
+        return self._undeclared_typed_target(file_path, call, caller_id, bare)
+
+    def _undeclared_typed_target(
+        self, file_path: str, call: CallSite, caller_id: str, bare: str
+    ) -> tuple[str, str] | None:
+        """``_typed_receiver_class_target`` for a method the type *bare* itself lacks."""
+        if self._strategies_for(file_path).inherited_typed_receiver:
             return self._inherited_typed_target(file_path, call, caller_id, bare)
-        if found is None and self._language_of(file_path) == "go":
+        language = self._language_of(file_path)
+        if language == "go":
             promoted = self._go_embedded_method(file_path, bare, call.target_name)
             if promoted is not None and promoted[1] != caller_id:
                 return promoted[1], "import"
-        if found is None and self._language_of(file_path) == "cpp":
-            found = self._cpp_reached_method(file_path, call, caller_id, bare)
-        if found is None and self._language_of(file_path) == "cpp":
-            return self._cpp_base_class_target(call, caller_id, bare)
-        return found
+        if language == "cpp":
+            reached = self._cpp_reached_method(file_path, call, caller_id, bare)
+            return reached or self._cpp_base_class_target(call, caller_id, bare)
+        return None
 
     def _member_target(
         self, typing_file: str, call: CallSite, caller_id: str, type_name: str, language: str
@@ -2090,7 +2098,7 @@ class ReceiverTypingMixin(
         if self._method_name_set is None:
             self._method_name_set = frozenset(
                 method for _, method in (*self._global_methods, *self._extension_methods)
-            )
+            ).union(self._python_local_methods)
         return self._method_name_set
 
     def _receiver_type_is_external(self, file_path: str, call: CallSite, caller_id: str) -> bool:
@@ -2459,7 +2467,9 @@ class ReceiverTypingMixin(
         self, file_path: str, call: CallSite, caller_id: str, type_id: str
     ) -> ResolvedCall | None:
         """``_call_typed_receiver`` for a class: no package tier."""
-        hit = self._located(file_path, self._declares(type_id, call.target_name))
+        local = is_local_definition(self._symbols_by_id[type_id])
+        find = self._python_class_method if local else self._declares
+        hit = self._located(file_path, find(type_id, call.target_name))
         if hit is None or self._refuses_recursion(hit[1], caller_id, call):
             return None
         return self._body_typed_call(caller_id, hit[1], hit[2], call.line)

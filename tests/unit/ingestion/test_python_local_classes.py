@@ -393,3 +393,135 @@ def test_of_two_local_classes_with_one_name_the_later_one_holds_the_id(tmp_path)
     assert "sample.py::make::Store::quick" in graph
     assert "sample.py::make::Store::slow" in graph
     assert _unused(graph).isdisjoint({"Store", "quick", "slow"})
+
+
+def test_a_method_only_a_local_class_declares_is_found(tmp_path):
+    parsed = _parse(tmp_path, """def make():
+    class Store:
+        def run(self):
+            self.save()
+
+        def save(self):
+            return 1
+    store = Store()
+    store.run()
+    return store
+""")
+    assert _edges(_graph(tmp_path, parsed), "calls") == {
+        ("make", "make::Store"),
+        ("make", "make::Store::run"),
+        ("make::Store::run", "make::Store::save"),
+    }
+
+
+@pytest.mark.parametrize("call", ["Leaf().stop()", "Leaf.stop(1)", "leaf = Leaf()\n    leaf.stop()"])
+@pytest.mark.parametrize("base", ["file", "local"])
+def test_a_local_class_has_the_methods_of_its_bases(tmp_path, base, call):
+    declared = "class Base:\n    def stop(self): pass\n"
+    local = "".join(f"    {line}\n" for line in declared.splitlines())
+    parsed = _parse(tmp_path, (
+        (declared + "def make():\n" if base == "file" else "def make():\n" + local)
+        + f"    class Leaf(Base): pass\n    {call}\n"
+        + "def other():\n    class Leaf: pass\n    return Leaf\n"
+    ))
+    stop = "Base::stop" if base == "file" else "make::Base::stop"
+    assert ("make", stop) in _edges(_graph(tmp_path, parsed), "calls")
+
+
+def test_a_method_behind_an_unread_base_or_on_a_function_is_not_guessed(tmp_path):
+    parsed = _parse(tmp_path, """from elsewhere import Far
+
+class Base:
+    def stop(self): pass
+
+def make():
+    class Leaf(Far, Base): pass
+    def wrap():
+        def stop(): pass
+        return stop
+    leaf = Leaf()
+    leaf.stop()
+    wrap.stop()
+""")
+    assert not {target for _, target in _edges(_graph(tmp_path, parsed), "calls")} & {
+        "Base::stop", "make::wrap::stop",
+    }
+
+
+def test_a_value_in_a_local_class_body_is_the_name_the_function_binds(tmp_path):
+    parsed = _parse(tmp_path, """def conv(v):
+    return v
+
+class Base: pass
+
+def make():
+    def conv(v):
+        return 1
+    class Base: pass
+    class Leaf(Base):
+        table = dict(a=conv)
+    return Leaf
+
+def shadowed(conv):
+    class Leaf:
+        table = dict(a=conv)
+    return Leaf
+
+def rebound():
+    class Leaf:
+        table = dict(a=conv)
+        conv = 1
+    return Leaf
+
+def bound():
+    class Leaf:
+        conv = 1
+        table = dict(a=conv)
+    return Leaf
+""")
+    graph = _graph(tmp_path, parsed)
+    used = _edges(graph, "references", "extends")
+    assert {edge for edge in used if edge[0].endswith("Leaf")} == {
+        ("make::Leaf", "make::conv"), ("make::Leaf", "make::Base"), ("rebound::Leaf", "conv"),
+    }
+
+
+@pytest.mark.parametrize("source", [
+    "def make(Base):\n    class Leaf(Base): pass\n    return Leaf\n",
+    "def make(*, Base=None):\n    def inner():\n        class Leaf(Base): pass\n    return inner\n",
+    "def make():\n    from far import Base\n    class Leaf(Base): pass\n    return Leaf\n",
+])
+def test_a_base_the_function_binds_is_not_the_class_of_the_file(tmp_path, source):
+    far = _parse(tmp_path, "class Base: pass\n", "far.py")
+    parsed = _parse(tmp_path, "class Base: pass\n" + source)
+    for bound in parsed.imports:
+        bound.resolved_file = "far.py"
+    bases = {target for _, target in _edges(_graph(tmp_path, far, parsed), "extends")}
+    assert bases == ({"far.py::Base"} if "import" in source else set())
+
+
+def test_local_classes_do_not_cost_a_base_its_other_implementations(tmp_path):
+    base = "class Base:\n    def convert(self): pass\nclass Leaf(Base):\n    def convert(self): pass\n"
+
+    def dispatched(count):
+        classes = "".join(
+            f"    class L{i}(Base):\n        def convert(self): pass\n" for i in range(count)
+        )
+        graph = _graph(tmp_path, _parse(tmp_path, base + "def make():\n" + classes))
+        return {target for source, target in _edges(graph, "dispatches_to")}
+
+    assert dispatched(2) == {"Leaf::convert", "make::L0::convert", "make::L1::convert"}
+    assert dispatched(30) == {"Leaf::convert"}
+
+
+def test_a_member_of_a_class_is_not_used_by_a_function_s_namesake(tmp_path):
+    parsed = _parse(tmp_path, """class make:
+    class _Store: pass
+
+def make():
+    class _Store: size = 1
+    return _Store.size
+""")
+    user = _parse(tmp_path, "from sample import make\nmake()\n", "user.py")
+    user.imports[0].resolved_file = "sample.py"
+    assert "_Store" in _unused(_graph(tmp_path, parsed, user))

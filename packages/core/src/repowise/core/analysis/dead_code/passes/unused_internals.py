@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
-from repowise.core.ingestion.lang_helpers.python import LOCAL
+from repowise.core.ingestion.lang_helpers.python import LOCAL, is_local
 from repowise.core.ingestion.python_local_refs import local_ref_key
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
@@ -38,6 +38,13 @@ class _FileMembers(NamedTuple):
 
     by_parent: dict[str, list[str]]
     type_names: Counter[str]
+
+
+def _is_judgeable_name(name: str) -> bool:
+    """Whether a call would be written with *name*: not a dunder, an entry point the
+    runtime calls, or a namespace path (``eShop.ClientApp``)."""
+    dunder = name.startswith("__") and name.endswith("__")
+    return not dunder and name not in _ENTRY_POINT_SYMBOL_NAMES and "." not in name
 
 
 class UnusedInternalPass:
@@ -103,7 +110,7 @@ class UnusedInternalPass:
             return True
         # A closure or local class that its function returns, stores or passes on.
         local_refs = self.graph.nodes.get(file_path, {}).get("local_refs") or ()
-        if local_ref_key(node_data.get("parent_name"), sym_name) in local_refs:
+        if is_local(node_data) and local_ref_key(node_data["parent_name"], sym_name) in local_refs:
             return True
         if node_data.get("kind") in _TYPE_DECLARATION_KINDS and self._used_through_a_member(
             node, file_path, sym_name
@@ -180,22 +187,18 @@ class UnusedInternalPass:
             return False
         return self._is_judgeable_internal(node_data, dynamic_patterns)
 
+    def _is_member_of_local_class(self, node_data: dict) -> bool:
+        """What code outside does with an object of a local class is not followed."""
+        if LOCAL not in (node_data.get("modifiers") or ()):
+            return False
+        around = make_symbol_id(node_data["file_path"], node_data.get("parent_name"))
+        return self.graph.nodes.get(around, {}).get("kind") == "class"
+
     def _is_judgeable_internal(self, node_data: dict, dynamic_patterns: tuple[str, ...]) -> bool:
         """Whether a missing call edge says anything about this private symbol."""
         sym_name = node_data.get("name", "")
-        if sym_name.startswith("__") and sym_name.endswith("__"):
+        if not _is_judgeable_name(sym_name) or self._is_member_of_local_class(node_data):
             return False
-        if sym_name in _ENTRY_POINT_SYMBOL_NAMES:
-            return False
-        # Namespace-path fragments (e.g. ``eShop.ClientApp``) and
-        # non-callable kinds bypass the call-edge pass by design.
-        if "." in sym_name:
-            return False
-        # What code outside does with an object of a local class is not followed.
-        if LOCAL in (node_data.get("modifiers") or ()):
-            around = make_symbol_id(node_data["file_path"], node_data.get("parent_name"))
-            if self.graph.nodes.get(around, {}).get("kind") == "class":
-                return False
         # No source declares a generator's output, as in the export pass.
         if node_data.get("is_synthesized"):
             return False

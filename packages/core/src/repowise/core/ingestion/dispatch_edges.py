@@ -41,6 +41,7 @@ from collections import defaultdict
 import structlog
 
 from .heritage_resolver import heritage_ancestors
+from .lang_helpers.python import is_local
 from .languages.go_interface_satisfaction import GO_METHOD_SET_HINT
 from .symbol_identity import id_segment_name, symbol_id_arity
 from .type_names import bare_type_name
@@ -67,7 +68,8 @@ _MAX_EXPAND_DEPTH = 3
 # too broad to say anything useful about — every implementation would gain an
 # incoming edge from it and the base would gain the out-degree of a hub it is
 # not. Refused whole rather than truncated, so the cap cannot be mistaken for
-# a complete answer.
+# a complete answer. Classes local to a Python function do not count: only that
+# function can name them, so they never cost the base its other implementations.
 _MAX_IMPLEMENTATIONS = 24
 
 # Name-matched, no signature compared, so the relation is a possible dispatch
@@ -251,6 +253,8 @@ def resolve_override_dispatch(
     refused = 0
     for base in sorted(candidates):
         impls = candidates[base]
+        if len(impls) > max_implementations:
+            impls = {impl for impl in impls if not is_local(graph.nodes[impl])}
         if len(impls) > max_implementations:
             refused += 1
             continue

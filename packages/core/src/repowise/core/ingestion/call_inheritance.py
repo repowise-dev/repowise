@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from .lang_helpers.python import is_local_definition
-from .models import CallSite, Symbol
+from .models import CallSite, HeritageRelation, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .symbol_identity import outer_scope
 
@@ -68,6 +68,21 @@ def _is_class(symbol: Symbol | None) -> bool:
     """A class, or a C++ ``struct``, which differs from one only in default access."""
     kind = getattr(symbol, "kind", None)
     return kind == "class" or (kind == "struct" and symbol.language == "cpp")
+
+
+def _relations_of(symbol: Symbol, parsed: ParsedFile) -> list[HeritageRelation]:
+    """The bases *parsed* records for *symbol*, and not for a namesake local to a function."""
+    relations = [r for r in parsed.heritage if r.child_name == symbol.name]
+
+    def outside(of: Symbol, relation: HeritageRelation) -> bool:
+        return not of.start_line <= relation.line <= of.end_line
+
+    if is_local_definition(symbol):
+        return [r for r in relations if not outside(symbol, r)]
+    if all(not outside(symbol, r) for r in relations):
+        return relations
+    local = [s for s in parsed.symbols if s.name == symbol.name and is_local_definition(s)]
+    return [r for r in relations if all(outside(s, r) for s in local)]
 
 
 def _extract_class_id(symbol_id: str) -> str | None:
@@ -170,7 +185,7 @@ class InheritanceMixin:
         parsed = self._parsed_files.get(file_path) if file_path else None
         if symbol is None or file_path is None or parsed is None:
             return None
-        relations = [r for r in parsed.heritage if r.child_name == symbol.name]
+        relations = _relations_of(symbol, parsed)
         if len({r.line for r in relations}) > 1:
             return None
         parents = self._heritage_parents.get(class_id, ())
@@ -241,14 +256,24 @@ class InheritanceMixin:
         class_id = self._caller_class_id(caller_id)
         if self._declares(class_id, method_name) is not None:
             return None
-        for ancestor in (self._mro(class_id) or ())[1:]:
-            if ancestor.startswith(_EXTERNAL_PREFIX):
+        found = self._first_declaring((self._mro(class_id) or ())[1:], method_name)
+        return None if found == caller_id else found
+
+    def _first_declaring(self, classes: Iterable[str], method_name: str) -> str | None:
+        """The method the first of *classes*, in MRO order, declares at runtime."""
+        for class_id in classes:
+            if class_id.startswith(_EXTERNAL_PREFIX):
                 return None
-            sym_id = self._declares(ancestor, method_name)
-            if sym_id is None or self._type_checking_only(sym_id):
-                continue
-            return None if sym_id == caller_id else sym_id
+            sym_id = self._declares(class_id, method_name)
+            if sym_id is not None and not self._type_checking_only(sym_id):
+                return sym_id
         return None
+
+    def _python_class_method(self, class_id: str, method_name: str) -> str | None:
+        """The method a Python class has under *method_name*, its own or an inherited one."""
+        if not _is_class(self._symbols_by_id.get(class_id)):
+            return None
+        return self._first_declaring(self._mro(class_id) or (class_id,), method_name)
 
     def _type_checking_only(self, sym_id: str) -> bool:
         """Whether a Python def sits inside an ``if TYPE_CHECKING:`` block of its class.
