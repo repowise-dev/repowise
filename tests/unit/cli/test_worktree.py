@@ -396,6 +396,26 @@ def test_seed_keeps_worktree_inputs_and_replaces_only_index_artifacts(
     assert (source / "config.yaml").read_text() == "exclude_patterns: [base/]\n"
 
 
+def test_seed_copies_nested_vector_files_without_reusing_stale_segments(
+    base_repo: Path, tmp_path: Path
+) -> None:
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    source = base_repo / ".repowise" / "vectors" / "segments"
+    target = wt / ".repowise" / "vectors" / "segments"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    (source / "current.bin").write_bytes(b"current")
+    (target / "old.bin").write_bytes(b"stale")
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert (target / "current.bin").read_bytes() == b"current"
+    assert not (target / "old.bin").exists()
+
+
 def test_seed_restores_worktree_files_if_preservation_fails(
     base_repo: Path, tmp_path: Path, monkeypatch
 ) -> None:
