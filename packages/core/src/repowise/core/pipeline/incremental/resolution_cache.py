@@ -18,7 +18,7 @@ removes files compares against to find the unchanged files it re-routes, and
 the field types each file's classes declare, which another file's chained
 calls read from its source (``obj.field.method()``): an edit that changes them
 reaches every file that spells the field. A Go named container type's
-container is recorded beside them. A C/C++ file's record also holds
+container and its package variables are recorded beside them. A C/C++ file's record also holds
 the other facts resolving another file reads from its source
 (:mod:`repowise.core.ingestion.cpp_cross_file_facts`).
 """
@@ -37,7 +37,7 @@ from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 log = structlog.get_logger(__name__)
 
 _FILENAME = "resolved_imports.pkl"
-_VERSION = 5
+_VERSION = 6
 
 _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 
@@ -54,17 +54,23 @@ def _resolver_text(source: bytes) -> str:
 #: under (``type methodTrees []methodTree``); no real field spells it.
 GO_CONTAINER_FIELD = "<container>"
 
+#: The pseudo-class a Go file's package variables are recorded under, each with
+#: what types it. No symbol id spells it.
+GO_PACKAGE_VARIABLES = "<package>"
+
 
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
 
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
+    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`.
     """
     from repowise.core.ingestion.call_receiver_typing import (
         class_field_types,
         go_named_containers,
     )
+    from repowise.core.ingestion.languages.go_selector_types import package_variable_types
 
     if source is None:
         return None
@@ -72,6 +78,8 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     out: FieldTypes = class_field_types(parsed, text)
     for type_id, container in go_named_containers(parsed, text).items():
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
+    if parsed.file_info.language == "go" and (variables := package_variable_types(text)):
+        out[GO_PACKAGE_VARIABLES] = variables
     return out
 
 
@@ -126,7 +134,7 @@ def save_resolutions(
     A file whose source is not in *source_map* is saved with no field record,
     which the next patch also treats as unknown.
     """
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     try:
         previous = load_resolutions(Path(index_dir))
@@ -138,7 +146,7 @@ def save_resolutions(
                 files[pf.file_info.path] = _snapshot(pf, targets, record)
         payload = {
             "version": _VERSION,
-            "fingerprint": parser_fingerprint(),
+            "fingerprint": graph_fingerprint(),
             "files": files,
             "config_inputs": config_inputs,
         }
@@ -151,13 +159,13 @@ def save_resolutions(
 
 
 def _load_payload(index_dir: Path) -> dict[str, Any] | None:
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     try:
         payload = load_sealed_pickle(Path(index_dir) / _FILENAME, domain=_FILENAME)
     except Exception:
         return None
-    if payload.get("version") != _VERSION or payload.get("fingerprint") != parser_fingerprint():
+    if payload.get("version") != _VERSION or payload.get("fingerprint") != graph_fingerprint():
         return None
     return payload
 

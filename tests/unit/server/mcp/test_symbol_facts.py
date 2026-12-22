@@ -271,3 +271,58 @@ async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
 
     docs = (await get_context(targets=[target]))["targets"][target]["docs"]
     assert docs["used_by"] == ["web/src/a.tsx"]
+
+
+@pytest.mark.asyncio
+async def test_java_same_package_callers_are_resolved(setup_mcp, session):
+    """A Java caller in the target's package needs no import, so it counts.
+
+    The framework-rule origin is left out, and the same origins from a Kotlin
+    caller are not counted: only Java's were measured.
+    """
+    repo = await _repo(session)
+    target = "src/p/Helper.java::Helper::load"
+    callers = {
+        "src/p/Main.java::Main::run": "same_package",
+        "src/p/Main.java::Main::start": "receiver_same_package",
+        "src/p/Main.java::Main::stop": "receiver_typed_same_package",
+        "src/p/Worker.java::Worker::work": "receiver_field_same_package",
+        "src/p/Worker.java::Worker::chain": "return_type_same_package",
+        "src/p/Tasks.java::Tasks::submit": "receiver_framework_same_package",
+        "src/p/Main.kt::run": "same_package",
+    }
+    for node_id in (target, *callers):
+        path = node_id.split("::")[0]
+        session.add(
+            GraphNode(
+                id=f"jv_{node_id}",
+                repository_id=repo.id,
+                node_id=node_id,
+                node_type="symbol",
+                name=node_id.split("::")[-1],
+                file_path=path,
+                kind="method",
+                language="kotlin" if path.endswith(".kt") else "java",
+                start_line=1,
+                end_line=3,
+                created_at=_NOW,
+            )
+        )
+    for source, origin in callers.items():
+        session.add(
+            GraphEdge(
+                id=f"jv_{source}",
+                repository_id=repo.id,
+                source_node_id=source,
+                target_node_id=target,
+                edge_type="calls",
+                confidence=0.9,
+                resolution_origin=origin,
+                created_at=_NOW,
+            )
+        )
+    await session.flush()
+
+    card = await symbol_card_facts(session, repo.id, target)
+
+    assert card["facts"] == "5 resolved callers"

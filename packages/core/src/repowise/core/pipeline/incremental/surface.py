@@ -26,10 +26,11 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.models import Symbol
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -140,25 +141,16 @@ def parse_is_empty(parsed: Any) -> bool:
     )
 
 
+# A body edit moves these without changing what the symbol is to another file.
+# Every other field counts, so one added to ``Symbol`` is compared by default.
+_BODY_FIELDS = frozenset({"start_line", "end_line", "docstring", "complexity_estimate"})
+_VISIBLE_FIELDS = tuple(f.name for f in fields(Symbol) if f.name not in _BODY_FIELDS)
+
+
 def _symbol_key(sym: Any) -> tuple:
-    return (
-        sym.id,
-        sym.name,
-        sym.qualified_name,
-        str(sym.kind),
-        sym.signature,
-        sym.visibility,
-        tuple(sym.decorators),
-        tuple(sym.modifiers),
-        sym.parent_name,
-        sym.is_declaration,
-        sym.is_exported_symbol,
-        sym.is_async,
-        sym.type_parameter_count,
-        sym.extension_receiver,
-        sym.written_receiver,
-        sym.language,
-    )
+    """Everything another file can see of *sym*, hashable."""
+    values = (getattr(sym, name) for name in _VISIBLE_FIELDS)
+    return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
 
 def surface_fingerprint(parsed: Any) -> str:

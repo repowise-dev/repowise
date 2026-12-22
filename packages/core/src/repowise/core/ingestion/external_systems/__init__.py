@@ -126,6 +126,8 @@ def manifest_ecosystem(path: Path | str) -> str | None:
 def extract_external_systems(
     repo_root: Path,
     manifest_paths: Iterable[Path] | None = None,
+    *,
+    keep_first_party: bool = False,
 ) -> list[ExternalSystemRecord]:
     """Return the deduplicated list of external systems declared in ``repo_root``.
 
@@ -133,6 +135,10 @@ def extract_external_systems(
     traverser already walks the repo and can hand us the manifests it saw).
     Otherwise the function does its own bounded walk (depth ≤ 4) so it can be
     called standalone from tests.
+
+    ``keep_first_party`` keeps the dependencies on the repo's own packages,
+    which are no external system but are still declared dependencies (a
+    change's dependency diff reads them so).
     """
     candidates = list(manifest_paths) if manifest_paths is not None else _discover(repo_root)
 
@@ -155,7 +161,9 @@ def extract_external_systems(
         if paths:
             with suppress(Exception):  # parser bugs must not break ingestion
                 records.extend(parser.parse_many(paths, repo_root))
-    return _deduplicate(_drop_first_party(records, repo_root, candidates))
+    if not keep_first_party:
+        records = _drop_first_party(records, repo_root, candidates)
+    return _deduplicate(records)
 
 
 def _dist_key(name: str) -> str:

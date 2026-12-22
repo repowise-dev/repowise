@@ -12,7 +12,13 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from repowise.core.changes.briefing import _CITATION, coverage_line, signals_text
+from repowise.core.changes.briefing import (
+    _CITATION,
+    NOTHING_BREAKS,
+    coverage_line,
+    shape_line,
+    signals_text,
+)
 from repowise.core.changes.structure import UNCERTAIN
 
 #: ``href(kind, item) -> url | None``.
@@ -51,22 +57,25 @@ def theme_lines(themes: list[dict], plain: bool, href: Href | None = None) -> li
 def break_lines(rows: list[dict], href: Href | None = None) -> list[str]:
     lines = ["Might break for you:"]
     for r in rows:
-        if r.get("change") == "removed":
-            what = "removed"
+        # A row the comparison could not confirm is said as possible, as the web
+        # says it, removals too, with the reason it is in doubt.
+        removed = r.get("change") == "removed"
+        if r.get("certainty") == UNCERTAIN:
+            what = f": {'possible removal' if removed else 'possible change'}, not confirmed"
         else:
-            # An effect the comparison could not settle is said as possible, as the web says it.
-            what = "possibly changed" if r.get("certainty") == UNCERTAIN else "changed"
+            what = " removed" if removed else " changed incompatibly"
+        why = f" ({r['reason']})" if r.get("reason") else ""
         name = r.get("qualified") or r.get("symbol")
         path = _link(str(r.get("path")), "file", r, href)
-        lines.append(f"     {_ref(r, href)}  {name} in {path} {what}")
-    return lines if rows else [*lines, "     Nothing measured changes a public interface."]
+        lines.append(f"     {_ref(r, href)}  {name} in {path}{what}{why}")
+    return lines if rows else [*lines, f"     {NOTHING_BREAKS}"]
 
 
 def coverage_lines(coverage: dict) -> list[str]:
     """What the shape and break lines above did not read yet, as the web briefing says it.
 
     Without these a window whose structure is still to read prints "0 file(s)
-    added" and "Nothing measured changes a public interface" as if measured.
+    added" and "Nothing measured removes or breaks a public declaration" as if measured.
     """
     lines = []
     if pending := coverage.get("structure_pending"):
@@ -91,17 +100,27 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     lines = [
         f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
         f" code, {w['components_touched']} component(s).",
-        *theme_lines(out["themes"], out["depth"] == "plain", href),
     ]
+    # The reader's place: lost to a rebuilt store, or moved by rewritten history.
+    if w.get("history_rebuilt"):
+        lines.append(
+            "The index was rebuilt since the last visit, so the exact place is lost:"
+            f" this is every change merged since {w['since'][:10]}."
+        )
+    elif w.get("history_reset"):
+        lines.append(
+            "History was rewritten since the last visit: this is the changes stored since."
+        )
+    lines += theme_lines(out["themes"], out["depth"] == "plain", href)
     shape = out["shape"]
-    files = shape["files"]
-    deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"]) or "none"
-    lines.append(
-        f"Shape: {files['added']} file(s) added, {files['removed']} removed, {files['renamed']}"
-        f" renamed; dependencies {deps}; {shape['links_total']} current connection(s) from added"
-        " files to other components."
-    )
+    # Scoped to the changes read for structure, as the web and the prose say it.
+    lines.append(f"Shape: {shape_line(shape, w['changes'])}")
+    if shape["dependencies"]:
+        deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"])
+        lines.append(f"     Dependencies: {deps}")
     lines += break_lines(out["might_break"], href)
+    if (more := out.get("might_break_total", 0) - len(out["might_break"])) > 0:
+        lines.append(f"     and {more} more")
     if "api_eligible" in (out.get("coverage") or {}):
         lines.append(f"     {coverage_line(out['coverage'])}")
     if out["other_changes"]:

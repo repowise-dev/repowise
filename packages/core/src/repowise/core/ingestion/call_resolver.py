@@ -1,9 +1,13 @@
-"""Three-tier call resolution engine for the symbol-level dependency graph.
+"""Scope-aware call resolution for the symbol-level dependency graph.
 
 Resolves CallSite objects (extracted from AST) to concrete symbol node IDs
 in the graph, producing CALLS edges with confidence scores.
 
-Resolution tiers (checked in order, first match wins):
+Python lexical-function lookup precedes the headline tiers below. Names bound
+by local scopes can refuse broader lookup rather than falling through to a
+same-named symbol elsewhere.
+
+Headline resolution tiers (checked in order, first match wins):
 
     Tier 1 — Same-file exact match (confidence 0.95)
         The call target matches a symbol defined in the same file.
@@ -95,13 +99,14 @@ from .call_rust_paths import RustPathCallsMixin
 from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
+from .lang_helpers.python import is_nested_function
 from .language_data import (
     get_builtin_methods,
     get_builtin_types,
     get_external_receiver_types,
     get_external_return_types,
 )
-from .languages.receiver_types import external_type_name, holds_function
+from .languages.receiver_types import _is_java_array, external_type_name, holds_function
 from .models import (
     TS_JS_LANGUAGES,
     CallReceiver,
@@ -284,12 +289,12 @@ _EXTENSION_KINDS = frozenset({"impl"})
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
 PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "typescript"}
+    {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "rust", "typescript"}
 )
 
 # Chain languages that type the inner call by the identity of the type it
 # returns (``_returned_type_id``); the rest read its type name.
-_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python"})
+_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python", "rust"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
@@ -310,6 +315,8 @@ def _overload_return_types(
             normalized = normalize_return_type(raw_return, symbol.language) if raw_return else None
             if normalized is None:
                 continue
+            if symbol.language == "java" and raw_return.endswith("[]"):
+                normalized += "[]"  # ``Item[] pick(String)`` is no ``Item pick(int)``
             key = (
                 path,
                 symbol.parent_name,
@@ -537,6 +544,8 @@ class CallResolver(
 
         # Global symbol index: {name: [symbol_ids]} — for Tier 3
         self._global_symbols: dict[str, list[str]] = defaultdict(list)
+        # Lexical closures are neither module exports nor receiver methods.
+        self._python_nested: dict[tuple[str, str], str] = {}
 
         # Overload sets whose members have their own ids. Every index above
         # holds a set by its representative, the first declared member, so the
@@ -746,6 +755,9 @@ class CallResolver(
                 continue
             # An overload set is indexed once, under its representative.
             index_id = representatives.get(sym.id, sym.id)
+            if self._index_python_nested(path, sym, index_id):
+                # Lexical closures must stay out of the file, class and global indexes.
+                continue
             decl_key = (sym.parent_name, sym.name)
             if sym.is_declaration:
                 # A Go interface method spec is not a prototype: its body is
@@ -799,6 +811,14 @@ class CallResolver(
         self._file_symbols[path] = file_syms
         self._file_top_level[path] = top_level
         self._file_methods[path] = file_methods
+
+    def _index_python_nested(self, path: str, sym: Symbol, index_id: str) -> bool:
+        """Index a Python closure by lexical owner, returning whether it was handled."""
+        if not is_nested_function(sym):
+            return False
+        self._python_nested[(f"{path}::{sym.parent_name}", sym.name)] = index_id
+        self._record_callability(index_id, False)
+        return True
 
     def _extended_type_for_symbol(self, path: str, sym: Symbol) -> str | None:
         if sym.language == "pascal":
@@ -1271,23 +1291,29 @@ class CallResolver(
         With *external*, a call bound to no repo symbol whose callee an import
         provably binds to a package is appended there instead
         (:meth:`_external_call_site`); it never becomes an edge.
+
+        A language with an engine (:meth:`_engine_for`) is answered by it alone:
+        its empty answer is final and never reaches the tiers.
         """
         results: list[ResolvedCall] = []
         self._chain_inner_resolved.clear()
         self._site_memo.clear()
+        engine = self._engine_for(file_path)
 
         for call in calls:
             if not call.caller_symbol_id:
                 # Module-level call — assign to synthetic __module__ symbol
                 call = replace(call, caller_symbol_id=module_symbol_id(file_path))
-            call = self._typed_arguments(file_path, call)
 
-            resolved = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
-            if resolved:
-                resolved = self._cpp_type_name_callee(resolved, call)
-            if resolved:
-                resolved = self._settle_callee(resolved, call)
-            if resolved is None and external is not None:
+            hits: tuple[ResolvedCall, ...]
+            if engine is not None:
+                hits = engine.edges(file_path, call)
+            else:
+                call = self._typed_arguments(file_path, call)
+                hit = self._tiered_call(file_path, call)
+                hits = (hit,) if hit is not None else ()
+
+            if not hits and external is not None:
                 try:
                     site = self._external_call_site(file_path, call)
                 except Exception as exc:  # a derived record never fails the graph
@@ -1297,21 +1323,27 @@ class CallResolver(
                     site = None
                 if site is not None:
                     external.append(site)
-            if resolved:
-                # The edge type is a property of the call syntax, not of the
-                # tier that answered, so it is stamped once here.
-                if call.edge_type != "calls":
-                    resolved = replace(resolved, edge_type=call.edge_type)
-
-                if call.spawned:
-                    resolved = replace(resolved, spawned=True)
-
+            for resolved in hits:
+                # Properties of the call syntax, not of whoever answered it.
+                resolved = replace(
+                    resolved,
+                    edge_type=call.edge_type,
+                    spawned=call.spawned,
+                    supplied_props=call.supplied_props,
+                )
                 results.extend(
                     replace(resolved, callee_id=variant)
                     for variant in self._build_variants(resolved, call)
                 )
 
         return results
+
+    def _tiered_call(self, file_path: str, call: CallSite) -> ResolvedCall | None:
+        """The one callee the tiers bind *call* to, carried through to its body."""
+        resolved = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        if resolved:
+            resolved = self._cpp_type_name_callee(resolved, call)
+        return self._settle_callee(resolved, call) if resolved else None
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Carry *resolved* through prototypes, aliases and overload sets to its body.
@@ -1343,7 +1375,7 @@ class CallResolver(
             return self._resolve_cobol_call(file_path, call, caller_id)
         receiver_call = call.receiver_call
         if _is_super_call(call, language):
-            return self._with_props(self._super_call(call, caller_id), call)
+            return self._super_call(call, caller_id)
         # A language with an `external_return_types` table reaches the tier for
         # that table alone; only the constant above admits the full lane.
         if receiver_call is not None and (
@@ -1362,19 +1394,18 @@ class CallResolver(
             handled, hit = self._resolve_member_call(file_path, call, caller_id)
             if not handled and call.bare_name_fallback and bare_fallback:
                 hit = self._resolve_free_call(file_path, call, caller_id)
-            return self._with_props(hit, call)
+            return hit
         if receiver_call is not None and not (bare_fallback and strategies.chain_bare_fallback):
             return None
         if call.on_unnamed_object:
             # A call on an object no pattern names: a tier keyed on the
             # caller's file, class or imports would read the method as theirs.
-            return self._with_props(self._global_unique_call(file_path, call, caller_id), call)
+            return self._global_unique_call(file_path, call, caller_id)
 
         # --- Free function call: function() ---
         if strategies.free_exclusive:
-            hit = self._first_strategy_hit(strategies.free, file_path, call, caller_id)
-            return self._with_props(hit, call)
-        return self._with_props(self._resolve_bare_call(file_path, call, caller_id), call)
+            return self._first_strategy_hit(strategies.free, file_path, call, caller_id)
+        return self._resolve_bare_call(file_path, call, caller_id)
 
     def _chain_from_repo_function(
         self, file_path: str, call: CallSite, caller_id: str, *, value_of: str | None = None
@@ -1577,11 +1608,6 @@ class CallResolver(
         top = self._file_top_level.get(file_path, {}).get(call.target_name)
         return any(sym_id in self._callable_ids for sym_id in (own, top) if sym_id is not None)
 
-    def _with_props(self, res: ResolvedCall | None, call: CallSite) -> ResolvedCall | None:
-        if res is not None and call.supplied_props is not None:
-            return replace(res, supplied_props=call.supplied_props)
-        return res
-
     def _resolve_return_typed_chain(
         self,
         file_path: str,
@@ -1633,7 +1659,7 @@ class CallResolver(
                 )
                 if extension is not None:
                     return True, extension
-        if language in ("python", "dart", "kotlin"):
+        if language in ("python", "dart", "kotlin", "rust"):
             # A type name read in the caller's file is not evidence, and an
             # inherited method or an extension is not a refusal: the bare name
             # keeps the site where the language allows one.
@@ -1817,7 +1843,10 @@ class CallResolver(
         caller_id: str,
         language: str,
     ) -> str | None:
-        """The repository symbol the inner call of a chain resolves to."""
+        """The repository symbol the inner call of a chain resolves to.
+
+        Ceiling: overloads of a class and its superclass are told apart by argument count only.
+        """
         if language not in self._return_type_chain_languages:
             # Admitted by its table alone; inferring from repository return
             # types is not admitted for this language.
@@ -1933,7 +1962,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin"):
+        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "rust"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -1951,7 +1980,12 @@ class CallResolver(
     def _callee_return_type(
         self, callee_id: str, argument_count: int | None, language: str
     ) -> str | None:
-        """The type a call to *callee_id* yields, unless its overloads disagree."""
+        """The type a call to *callee_id* yields, unless its overloads disagree.
+
+        Ceiling, Java: a type parameter names no type, also where the value's type argument is a
+        repository type. Wrong, Java: two overloads of one argument count that return one name, a
+        type in the first and a type parameter of the method in a later one, read it as the type.
+        """
         if language == "cpp":
             return self._cpp_chain_return_class(callee_id, argument_count)
         symbol = self._symbols_by_id.get(callee_id)
@@ -1968,8 +2002,9 @@ class CallResolver(
         if self._overloads_disagree(symbol, symbol_path, argument_count):
             return None
         if type_name is not None and language == "java":
-            # Read where the method declares it, with its member types in scope.
-            return self._read_java_type(symbol_path, callee_id, type_name)
+            # Read where the method declares it: the caller's file may see another type of the name.
+            found = self._java_class_named(symbol_path, callee_id, type_name)
+            return found[1] if found and not _is_java_array(raw_return, language) else None
         return type_name
 
     def _return_typed_call(self, caller_id: str, sym_id: str, tier: str, line: int) -> ResolvedCall:
@@ -2055,6 +2090,9 @@ class CallResolver(
         # Every tier keys on the target name, so a name the repo declares
         # nowhere can only be matched under an import alias (2a below).
         declared = target_name in self._global_symbols
+        handled, nested = self._python_nested_call(file_path, call, caller_id)
+        if handled:
+            return nested
         # A parameter or local of that name hides every tier below.
         if self._shadowed_by_local(file_path, call, caller_id):
             return None
@@ -2106,14 +2144,14 @@ class CallResolver(
         local = self._import_maps.local_binding(file_path, target_name, call.line)
         if local is not None and local[1]:
             return self._module_star_import_call(file_path, call, caller_id) or _guessed(
-                self._bound_import_call(call, caller_id, local[0])[1]
+                self._bound_import_call(file_path, call, caller_id, local[0])[1]
             )
         binding = (
             local[0]
             if local is not None
             else self._import_bindings.get(file_path, {}).get(target_name)
         )
-        handled, hit = self._bound_import_call(call, caller_id, binding)
+        handled, hit = self._bound_import_call(file_path, call, caller_id, binding)
         if handled:
             return hit
         # A static import names one repo type's member, declared or inherited. When
@@ -2152,6 +2190,32 @@ class CallResolver(
             file_path, call, caller_id
         )
 
+    def _python_nested_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """A bare Python name in the caller's lexical functions, innermost first."""
+        if self._language_of(file_path) != "python" or call.receiver_name:
+            return False, None
+        scope_id = caller_id
+        chains = self._scope_chains(file_path, "python")
+        while (scope := self._symbols_by_id.get(scope_id)) is not None:
+            if scope.kind not in _FUNCTION_KINDS:
+                break
+            scopes = chains.get(scope_id, ())
+            if scopes and call.target_name in scopes[0].escaped:
+                break  # ``global`` deliberately bypasses enclosing functions.
+            if scopes and call.target_name in scopes[0].first_bound:
+                return True, None  # this scope rebinds it to an unread value
+            target = self._python_nested.get((scope_id, call.target_name))
+            if target is not None:
+                if target == caller_id and not self._is_bare_recursion(file_path, call, caller_id):
+                    return True, None
+                return True, ResolvedCall(caller_id, target, 0.95, call.line, "same_file")
+            if not is_nested_function(scope):
+                break
+            scope_id = f"{file_path}::{scope.parent_name}"
+        return False, None
+
     def _first_strategy_hit(
         self,
         strategies: tuple[str, ...],
@@ -2173,6 +2237,13 @@ class CallResolver(
         caller_id: str,
     ) -> tuple[bool, ResolvedCall | None]:
         """Tier 1, as ``(handled, edge)``: a handled None is a refusal."""
+        language = self._language_of(file_path)
+        if language == "csharp" and call.is_construction:
+            # The flat index and the one-parent method key are last-wins across
+            # same-named nested types, so a construction asks the line scopes.
+            decided = self._csharp_same_file_construction(file_path, call, caller_id)
+            if decided is not None:
+                return decided
         own = self._enclosing_class_method(file_path, call, caller_id)
         # Own scope answers recursion, where the site proves it is recursion.
         own_refused = own == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
@@ -2184,7 +2255,6 @@ class CallResolver(
         # Python, Go and Rust share the member rule but keep the flat table as
         # a fallback for names no top-level symbol claims (class-scoped
         # bindings live there alone).
-        language = self._language_of(file_path)
         if language == "rust":
             item = self._rust_block_call(file_path, call, caller_id)
             if item is not None:
@@ -2389,12 +2459,17 @@ class CallResolver(
 
     def _bound_import_call(
         self,
+        file_path: str,
         call: CallSite,
         caller_id: str,
         binding: NamedBinding | None,
     ) -> tuple[bool, ResolvedCall | None]:
         """2a: the specific imported name, binding-aware."""
         published = self._imported_symbol(binding, call.target_name, caller_id)
+        if published is not None and binding is not None and binding.candidate_files:
+            published = self._imported_extension_by_receiver(file_path, call, binding, published)
+            if published is None:
+                return True, None
         return self._scoped_import_result(caller_id, call.line, published)
 
     def _imported_symbol(
@@ -2772,6 +2847,10 @@ class CallResolver(
         method_name = call.target_name
         assert receiver_name is not None
 
+        handled, hit = self._python_local_self_call(file_path, call, caller_id)
+        if handled:
+            return True, hit
+
         hit = self._first_strategy_hit(
             self._strategies_for(file_path).constructor, file_path, call, caller_id
         )
@@ -2836,6 +2915,38 @@ class CallResolver(
             # The method is the external type's: refused, not left to a name match.
             return True, None
         return hit is not None, hit
+
+    def _python_local_self_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """A closure's own ``self`` binding cannot name its enclosing instance."""
+        receiver = call.receiver_name or ""
+        if self._language_of(file_path) != "python" or (
+            receiver != "self" and not receiver.startswith("self.")
+        ):
+            return False, None
+        chains = self._scope_chains(file_path, "python")
+        scope_id = caller_id
+        while (symbol := self._symbols_by_id.get(scope_id)) is not None and is_nested_function(symbol):
+            own = chains[scope_id][0]
+            if "self" in own.escaped:
+                return True, None
+            if "self" in own.first_bound:
+                # An unread local type is a refusal, including for a chained
+                # receiver; do not fall back to a same-named class method.
+                if receiver != "self":
+                    return True, None
+                type_name, _, typing_file = self._receiver_type_and_scope(
+                    file_path, caller_id, "python", "self", call.line
+                )
+                if type_name is None:
+                    return True, None
+                if "::" in type_name:
+                    return True, self._call_typed_receiver(file_path, call, caller_id, type_name)
+                found = self._typed_receiver_target(typing_file, call, caller_id, type_name)
+                return True, self._body_typed_call(caller_id, *found, call.line) if found else None
+            scope_id = f"{file_path}::{symbol.parent_name}"
+        return False, None
 
     def _bodiless_callee_named(self, file_path: str, method_name: str) -> bool:
         """Whether a bodiless method ``_global_symbols`` leaves out can be the callee.
@@ -3175,6 +3286,10 @@ class CallResolver(
         ):
             return None
         caller_class = _extract_class_from_symbol_id(caller_id)
+        if self._language_of(file_path) == "python":
+            enclosing_class = self._symbols_by_id.get(self._caller_class_id(caller_id))
+            if enclosing_class is not None:
+                caller_class = enclosing_class.name
         if not caller_class:
             return None
         sym_id = self._file_methods.get(file_path, {}).get(

@@ -98,12 +98,18 @@ export function AskAnythingRow({
 
   return (
     <div className="flex flex-col gap-2.5">
+      {/* The field's focus ring sits on the whole composer, drawn as the shared
+          ring is (2px --color-focus-ring outline, 2px offset): an outline, so
+          it stays in forced-colors mode, and only for the field, so a focused
+          Ask button shows its own ring and not two. The field itself takes
+          none (`!outline-none`, as the chat composer's does), since the
+          unlayered global `:focus-visible` rule would draw a second ring. */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           ask(question, true);
         }}
-        className="group relative flex items-center gap-2.5 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] py-2 pl-3.5 pr-2 transition-colors focus-within:border-[var(--color-border-hover)] focus-within:ring-2 focus-within:ring-[var(--color-focus-ring)]"
+        className="group relative flex items-center gap-2.5 overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] py-2 pl-3.5 pr-2 transition-colors focus-within:border-[var(--color-border-hover)] has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[var(--color-focus-ring)]"
       >
         {/* Plum rail on the leading edge. This was the Code Health hero's
             ember, borrowed so the two read as related; the row is now on the
@@ -130,7 +136,7 @@ export function AskAnythingRow({
             keep(e.target.value);
           }}
           placeholder={t(canAsk ? PLACEHOLDER_KEY : "ask.placeholderNoModel")}
-          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] !outline-none"
         />
         {canAsk ? (
           <button

@@ -434,6 +434,8 @@ class TestRequestSuperagentNeedleAndHttp:
             ({"cfg.js": _OF(_E + ", a: { ...x }")}, "api", "BILLING"),
             ({"cfg.js": _OF("...base, " + _E)}, "api", "BILLING"),
             ({"cfg.js": _ENV + "// process.env.X = 1; exports.api = 2\n"}, "api", "BILLING"),
+            ({"cfg.js": _ENV + "const t = \"module['exports']\";\n"}, "api", "BILLING"),
+            ({"cfg.js": _ENV + "const myexports = 1, exports2 = 2;\n"}, "api", "BILLING"),
             ({"cfg.js": _ENV, "prod.js": _ENV}, "api", "BILLING"),
             ({"cfg/index.js": _ENV, "prod.js": _LOCAL}, "api", "BILLING"),
             # Each form below may give the member another value: the token stays its name.
@@ -451,6 +453,9 @@ class TestRequestSuperagentNeedleAndHttp:
             ({"cfg.js": _OF("a: 1, a: { " + _E + " }, a: 2")}, "a.api", "api"),
             ({"cfg.js": _OF(_E + " /* a */ || '/x' /* b */")}, "api", "api"),
             ({"cfg.js": _ENV + "module['exports'].api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": _ENV + "exports.api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": "const m = module;\n" + _ENV + "m.exports.api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": _ENV + "Object.defineProperty(module, 'exports', {});\n"}, "api", "api"),
             ({"cfg.js": "if (\n  dev\n)\n" + _ENV}, "api", "api"),
             ({"cfg.js": "dev && (" + _ENV.rstrip(";\n") + ");\n"}, "api", "api"),
             ({"cfg.js": _NESTED, "prod.js": _OF("a: '{'")}, "a.api", "api"),

@@ -80,21 +80,24 @@ export interface WorkspaceNextActionsCopy {
   notIncluded: (list: string) => string;
 }
 
-const windowOf = (h: ActionHorizonKey) => (h === "week" ? "this week" : "this quarter");
+// Named as the tabs read. The line names the time frame, not where the work came
+// from: a live secret or a cross-repository change is listed in both, and each
+// repository's window ends at its own last indexed commit.
+const windowOf = (h: ActionHorizonKey) => `the ${h === "week" ? 7 : 90}-day time frame`;
 
 export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   title: "Do next",
   timeFrame: "Time frame",
-  week: "Week",
+  week: "7 days",
   weekHint: "What each repository's 7 days of commits up to its last indexed commit changed",
-  quarter: "Quarter",
+  quarter: "90 days",
   quarterHint: "What the 90 days up to each repository's last indexed commit say is worth planning",
   statusWork: (total, repos, h) =>
-    `${plural(total, "recommended action")} ${windowOf(h)} across ${plural(repos, "repository", "repositories")}.`,
+    `${plural(total, "recommended action")} in ${windowOf(h)} across ${plural(repos, "repository", "repositories")}.`,
   statusClear: (checked, h) =>
-    `Nothing stands out ${windowOf(h)} in ${plural(checked, "repository", "repositories")}.`,
+    `Nothing stands out in ${windowOf(h)} across ${plural(checked, "repository", "repositories")}.`,
   statusPartial: (checked, notChecked, h) =>
-    `Nothing stands out ${windowOf(h)} in the ${plural(checked, "repository", "repositories")} checked. ${formatNumber(notChecked)} not checked.`,
+    `Nothing stands out in ${windowOf(h)} in the ${plural(checked, "repository", "repositories")} checked. ${formatNumber(notChecked)} not checked.`,
   statusNoneChecked: "No repository could be checked, so there is nothing to recommend yet.",
   acrossRepositories: "Across repositories",
   previewCaption: "The top recommendation in each repository, most urgent first.",

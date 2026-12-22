@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, TypeMention
 from repowise.core.ingestion.parser import parse_file
@@ -140,6 +142,63 @@ def test_rows_carry_the_import_node_and_caller(tmp_path: Path) -> None:
     assert sites[(24, "static_call")].package == "java.lang"
 
 
+@pytest.mark.parametrize(
+    ("src", "holders"),
+    [
+        # A record's constructor starts on its header line, and no source declares it.
+        (
+            "@Deprecated record Amount(long cents) implements Comparable<Amount> {\n"
+            "    public int compareTo(Amount o) { return 0; }\n}\n",
+            "Amount",
+        ),
+        # A member, or a nested type, starts on the line of a header after its ``{``.
+        ("class B extends Thread { Thread m() {\n    return null;\n}\n}\n", "B B::m"),
+        ("class P extends Thread { Thread f; class In extends Thread {} }\n", "P P::In"),
+        # The type whose header it is, by name, by line and by kind: not its constructor.
+        ("class K extends Thread { K() {} }\n", "K"),
+        ("class A {\n    class X {}\n}\nclass B {\n    class X extends Thread {}\n}\n", "B::X"),
+        # Each kind of type, and each part of its header.
+        (
+            "class A<T extends Thread> { class C {}\n}\n"
+            "interface I extends Thread { class C {}\n}\n"
+            "enum E implements Thread { X; class C {}\n}\n"
+            "record R(Thread t) implements Comparable<List<List<Thread>>> { class C {}\n}\n"
+            "@Deprecated @interface N { class C {}\n}\n",
+            "A I E R N",
+        ),
+        # A name in a member is the member's, in the body of each kind of type.
+        (
+            "class A {\n    @Deprecated <T extends Thread> void m() {}\n}\n"
+            "interface I {\n    Thread m();\n}\n"
+            "enum E {\n    X;\n    Thread m() { return null; }\n}\n"
+            "@interface N {\n    Class<? extends Thread> v();\n}\n",
+            "A::m I::m E::m N::v",
+        ),
+        # A class declared in a method is no symbol: the method holds its header.
+        ("class Outer {\n    void m() { class Local extends Thread {} }\n}\n", "Outer::m"),
+    ],
+)
+def test_a_name_in_a_types_header_is_held_by_the_type(
+    tmp_path: Path, src: str, holders: str
+) -> None:
+    path = "src/p/A.java"
+    sites = _build(tmp_path, {path: "package p;\n\n" + src}).external_call_sites[path]
+    assert {s.caller_symbol_id for s in sites} == {f"{path}::{h}" for h in holders.split()}
+
+
+def test_a_member_no_source_declares_holds_no_written_name_but_its_construction(
+    tmp_path: Path,
+) -> None:
+    path = "src/p/Dto.java"
+    src = "package p;\nimport lombok.Getter;\nclass Dto {\n    @Getter Thread t = new Thread();\n}"
+    sites = _build(tmp_path, {path: src}).external_call_sites[path]
+    assert {(s.kind, s.caller_symbol_id) for s in sites if s.kind != "import"} == {
+        ("annotation", f"{path}::Dto"),
+        ("type", f"{path}::Dto"),
+        ("new", f"{path}::Dto::getT"),
+    }
+
+
 def test_jdk_imports_make_no_graph_node(tmp_path: Path) -> None:
     graph = _build(tmp_path, _FILES).graph()
     external = {n for n in graph.nodes if n.startswith("external:")}
@@ -221,10 +280,10 @@ class A<K> extends B implements C {
     assert [(i.module_path, i.line) for i in parsed.imports] == [("java.util.List", 1)]
     mentions = set(parsed.type_mentions)
     assert {
-        TypeMention("Deprecated", 2, "annotation"),
+        TypeMention("Deprecated", 2, "annotation", "A"),
         TypeMention("K", 3, "parameter"),
-        TypeMention("B", 3, "extends"),
-        TypeMention("C", 3, "extends"),
+        TypeMention("B", 3, "extends", "A"),
+        TypeMention("C", 3, "extends", "A"),
         TypeMention("Object", 4, "type"),
         TypeMention("Thread", 4, "type"),
         TypeMention("java.io.IOException", 5, "type"),
@@ -344,6 +403,20 @@ class A {
     }
 
 
+def test_a_wildcard_of_a_class_brings_in_only_its_own_member_types(tmp_path: Path) -> None:
+    """``import q.Outer.*;`` brings in ``Outer.Mid``, not ``Outer.Mid.Entry``; ``r.Outer`` too."""
+    files = {
+        "src/p/A.java": "package p;\n\nimport q.Outer.*;\nimport r.Outer.*;\nimport org.lib.*;\n\n"
+        "class A {\n    Entry e;\n    Mid m;\n}\n",
+        "src/q/Outer.java": "package q;\npublic class Outer {\n"
+        "    public static class Mid { public static class Entry {} }\n}\n",
+        "src/r/Outer.java": "package r;\npublic class Outer {\n    public static class Mid {}\n}\n",
+    }
+    rows = _rows(_build(tmp_path, files), "src/p/A.java")
+    assert (8, "type", "org.lib.Entry", "", "wildcard") in rows
+    assert not {row for row in rows if row[1] == "type" and row[2].endswith(".Mid")}
+
+
 def test_a_member_type_inherited_through_a_repo_parent_is_not_the_wildcards(
     tmp_path: Path,
 ) -> None:
@@ -361,6 +434,32 @@ class A extends B {
     rows = _rows(_build(tmp_path, files), "src/p/A.java")
     # Thread.State, inherited, shadows whatever org.lib holds.
     assert {r[1] for r in rows} == {"import"}
+
+
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        # A top-level supertype sees no member type (JLS 6.3).
+        (
+            "import java.util.*;\n\nclass Bag extends ArrayList<Bag> {}\n",
+            {(5, "extends", "java.util.ArrayList", "", "wildcard")},
+        ),
+        # A nested type's header is in the body around it: Thread may declare an ArrayList.
+        (
+            "import java.util.*;\n\nclass O extends Thread { class In extends ArrayList<In> {} }\n",
+            {(5, "extends", "java.lang.Thread", "", "implicit")},
+        ),
+        # A repo member type that a single-type import names wins over the wildcard.
+        (
+            "import p.H.Cb;\nimport org.lib.*;\n\nclass B implements Cb {}\nclass H { interface Cb {} }\n",
+            set(),
+        ),
+    ],
+)
+def test_a_top_level_supertype_binds_a_wildcard(tmp_path: Path, src: str, expected: set) -> None:
+    path = "src/p/A.java"
+    rows = _rows(_build(tmp_path, {path: "package p;\n\n" + src}), path)
+    assert {r for r in rows if r[1] != "import"} == expected
 
 
 def test_default_package_siblings_shadow_java_lang_and_wildcards(tmp_path: Path) -> None:

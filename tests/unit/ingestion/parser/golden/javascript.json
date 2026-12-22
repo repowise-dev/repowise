@@ -200,7 +200,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": 1,
-            "column": 6
+            "column": 6,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,

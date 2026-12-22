@@ -35,7 +35,8 @@ from typing import Any
 from repowise.core.code_origin import code_origin
 from repowise.core.pyparse import parse_python
 
-from ...ingestion.extractors.visibility import _TS_BLOCK_COMMENT, _TS_CJS_EXPORTS_RE
+from ...ingestion.commonjs_exports import EXPORTS_DEFAULT_RE, EXPORTS_MEMBER_RE, EXPORTS_WRITE_RE
+from ...ingestion.extractors.visibility import _TS_BLOCK_COMMENT
 from ...ingestion.languages.registry import REGISTRY
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import RISK_CAP_CONFIDENCE
@@ -52,11 +53,6 @@ _DEFAULT_EXPORT_RE = re.compile(
     r"(?:(?:abstract[ \t]+)?class|function\*?)?[ \t]*([A-Za-z_$][\w$]*)?",
     re.MULTILINE,
 )
-# CommonJS: a whole-module ``module.exports = x`` (not an object of names) is
-# the default; any ``exports.name`` / ``module.exports.name`` is a named export.
-_CJS_DEFAULT_RE = re.compile(r"^[ \t]*module\.exports[ \t]*=(?![=>])(?![ \t]*\{)", re.MULTILINE)
-_CJS_NAMED_RE = re.compile(r"\b(?:module\.)?exports[ \t]*(?:\.[ \t]*[A-Za-z_$]|\[)")
-
 _LOOPS_AND_BLOCKS = (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)
 
 
@@ -65,10 +61,10 @@ def export_shape(path: str, public_names: frozenset[str], blob: bytes | None) ->
     if blob is None or REGISTRY.from_extension(PurePosixPath(path).suffix) not in _JS_FAMILY:
         return public_names
     text = _TS_BLOCK_COMMENT.sub("", blob.decode("utf-8", "ignore"))
-    if _TS_CJS_EXPORTS_RE.search(text):
+    if EXPORTS_WRITE_RE.search(text):
         # Ingestion keeps every top-level name public in a CommonJS file, so
         # only a lone whole-module assignment says anything about its shape.
-        lone = _CJS_DEFAULT_RE.search(text) and not _CJS_NAMED_RE.search(text)
+        lone = EXPORTS_DEFAULT_RE.search(text) and not EXPORTS_MEMBER_RE.search(text)
         return frozenset({"default"}) if lone else public_names
     defaults = list(_DEFAULT_EXPORT_RE.finditer(text))
     if not defaults:

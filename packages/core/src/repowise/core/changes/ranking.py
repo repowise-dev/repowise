@@ -80,6 +80,11 @@ class Shape:
     #: Ids of public symbols the change brought into being; ``None`` for a
     #: shape kept before this was recorded (not known: nothing reads as born).
     api_added: list[str] | None = None
+    #: ``{symbol_id: {"commit", "gained", "since"}}``: the main-line commit
+    #: that last gained a measured row's symbol (:func:`~.structure.api_history`);
+    #: ``None`` for a shape kept before this was recorded, and a row left out
+    #: is not known.
+    api_history: dict[str, dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +268,7 @@ def shape_from_facts(facts: Any) -> Shape:
         facts.api,
         api_partial=facts.api is not None and bool(facts.api_reason),
         api_added=list(facts.api_added),
+        api_history=dict(facts.api_history),
     )
 
 
@@ -299,6 +305,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "failed": shape.failed,
         "api_partial": shape.api_partial,
         "api_added": shape.api_added,
+        "api_history": shape.api_history,
     }
 
 
@@ -311,6 +318,7 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         bool(data.get("failed")),
         bool(data.get("api_partial")),
         data.get("api_added"),
+        data.get("api_history"),
     )
 
 
@@ -327,7 +335,7 @@ async def read_shapes(
     async def one(row: Any) -> tuple[str, Shape]:
         async with gate, AsyncSession(session.bind, expire_on_commit=False) as reader:
             try:
-                facts = await change_structure(reader, repo_id, repo_root, row)
+                facts = await change_structure(reader, repo_id, repo_root, row, history=True)
             except Exception as exc:
                 # One unreadable change costs its own facts only, and is kept
                 # as read with every fact unknown, so no request reads it again.
@@ -449,14 +457,26 @@ BORN_REASON = "added inside this window"
 
 def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Shape]:
     """*shapes* with each API row of a symbol born inside the window marked
-    ``uncertain``: an earlier change of the window brought it into being
-    (``api_added``), then a later one removed or changed it. A reader who was
-    on the window's start never had it, so it is no measured break for them.
-    The row stays: birth is read from the window's changes, not from the
-    main line at the window's start, so it is never strong enough to hide
-    a row. *rows* are the window's changes, newest first.
+    ``uncertain``: a reader who was on the window's start never had it, so
+    its later removal or change is no measured break for them. The row stays
+    (a mark, never a hide). *rows* are the window's changes, newest first.
 
-    A birth counts only on clear evidence:
+    Two kinds of evidence:
+
+    * the row's own main-line history (``api_history``, read with the
+      change): the commit that last gained the symbol at its path is one of
+      the window's own changes, and the file was checked to lack it from
+      before the window's oldest change. This holds whichever changes of the
+      window were read, so an addition by a small change outside the read set
+      still counts. A row with a history is decided by it (a gain before the
+      window, or one whose file may have reached the symbol before, keeps it
+      measured), unless its gain is inside the window but no change of the
+      window names its commit (inside a merged branch): then ``api_added``
+      decides;
+    * an earlier change of the window brought it into being (``api_added``),
+      read from the window's changes as below.
+
+    A birth from ``api_added`` counts only on clear evidence:
 
     * a symbol an earlier read change of the window already removed or changed
       existed before, and a later re-add is no birth;
@@ -468,16 +488,28 @@ def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Sha
       the same second) have no order between them, so their adds count for
       neither each other nor later changes.
 
-    Ceilings: only read changes say what they added, so a symbol an unread
-    change added stays measured. Births are not checked against the main line
-    at the window's start (a staged move behind a forwarding import, a path
-    renamed away and re-created, a change split out of a merge alone); that
-    check, at shape time, is the upgrade path, and the reason it is a mark.
+    Ceilings: only read changes say what they added; a row whose history
+    reads not known and whose symbol an unread change added stays measured.
+    ``api_added`` is not checked against the main line (a staged move behind
+    a forwarding import, a path renamed away and re-created, a change split
+    out of a merge alone), the reason a birth is a mark. The window's start
+    is its oldest change's merge time: a window by cursor that holds a
+    backdated change starts earlier, and a gain the reader saw before the
+    cursor is no change of the window, so neither reads born. But a cursor
+    window can hold a change older than the reader's cursor head that was
+    first stored after it (a rebuild with a deeper commit limit): its gain
+    reads inside the window though the reader had it. Checking the gain
+    against the cursor head's ancestry is the upgrade path.
     """
     from collections import Counter
 
+    from repowise.core.utc import as_utc
+
     times = Counter(r.merged_at for r in rows)
-    births = _Births()
+    dated = [as_utc(r.merged_at).timestamp() for r in rows if r.merged_at is not None]
+    births = _Births(
+        start=min(dated) if dated else None, heads={getattr(r, "head_sha", None) for r in rows}
+    )
     out = dict(shapes)
     for row in reversed(rows):
         shape = out.get(row.change_id)
@@ -509,6 +541,10 @@ class _Births:
     unread: set[str] = field(default_factory=set)
     #: An earlier change's file list was cut short: no add is trusted after it.
     blind: bool = False
+    #: The window's start (epoch seconds), its oldest change's merge time.
+    start: float | None = None
+    #: The head commits of the window's changes.
+    heads: set[str] = field(default_factory=set)
 
     def distrust(self, row: Any) -> None:
         files = stored_files(row)
@@ -518,10 +554,38 @@ class _Births:
     def mark(self, shape: Shape) -> Shape:
         api = shape.api or []
         self.existed.update(r.get("symbol_id") for r in api)
-        if not any(r.get("symbol_id") in self.born for r in api):
+        # A history decides its row, unless its gain is one inside the window
+        # that no change of the window names (a commit inside a merged branch):
+        # that proves neither way, and the window's own reading stands.
+        history = {sid: h for sid, h in (shape.api_history or {}).items() if isinstance(h, Mapping)}
+        open_ = {sid for sid, h in history.items() if self._unplaced(h)}
+        born = {sid for sid in self.born if sid not in history or sid in open_}
+        born |= {sid for sid, h in history.items() if self._gained_inside(h)}
+        if not any(r.get("symbol_id") in born for r in api):
             return shape
-        return replace(
-            shape, api=[_born_row(r) if r.get("symbol_id") in self.born else r for r in api]
+        return replace(shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in api])
+
+    def _unplaced(self, h: Mapping[str, Any]) -> bool:
+        """Whether the gain falls inside the window but no change of it names
+        its commit."""
+        return (
+            self.start is not None
+            and h.get("commit") not in self.heads
+            and int(h.get("gained", 0)) >= self.start
+        )
+
+    def _gained_inside(self, h: Mapping[str, Any]) -> bool:
+        """Whether one of the window's own changes gained the symbol, with
+        the file checked to lack it in the version the window started on: one
+        from strictly before its oldest change (a version of that same second
+        may be that change itself, so it proves nothing). Ceiling: the start
+        is the oldest change's merge time, not the window's own bound, so a
+        main-line commit stored as no change (a merge whose commits other
+        changes all claimed) between the two is read as inside the window."""
+        return (
+            self.start is not None
+            and h.get("commit") in self.heads
+            and int(h.get("since", self.start)) < self.start
         )
 
     def _existed(self, sid: str) -> bool:

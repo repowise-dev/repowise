@@ -9,7 +9,10 @@ import { ApiClientError } from "@/lib/api/client";
 import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
 
 const mocks = vi.hoisted(() => ({ hook: vi.fn() }));
-vi.mock("@/lib/hooks/use-change-briefing", () => ({ useChangeBriefing: mocks.hook }));
+vi.mock("@/lib/hooks/use-change-briefing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/hooks/use-change-briefing")>()),
+  useChangeBriefing: mocks.hook,
+}));
 const model = vi.hoisted(() => ({ ready: true }));
 vi.mock("@/components/setup/use-setup", () => ({ useCanAsk: () => model.ready }));
 
@@ -91,7 +94,7 @@ describe("SinceYouLooked", () => {
     // Numbers first: changes, components, possible breaks, then the dates.
     expect(screen.getByText(/^12 changes · 3 components · 1 possible break · 7 days up to/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph?since=true&window=7d&component=core");
-    expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 public API change")).toBeTruthy();
+    expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 removed or changed public declaration")).toBeTruthy();
     // The headline when a model wrote one, else the title, each to its change page.
     expect(screen.getByRole("link", { name: "Files now parse twice as fast" }).getAttribute("href")).toBe(
       "/repos/r1/changes/pr-12",
@@ -128,7 +131,7 @@ describe("SinceYouLooked", () => {
   it("says plainly when nothing measured breaks", async () => {
     seen({ briefing: briefing({ might_break: [], might_break_total: 0 }) });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
-    expect(await screen.findByText("Nothing measured changes a public interface.")).toBeTruthy();
+    expect(await screen.findByText("Nothing measured removes or breaks a public declaration.")).toBeTruthy();
   });
 
   it("shows the short version, then one row per section that opens the full briefing", async () => {
@@ -163,7 +166,7 @@ describe("SinceYouLooked", () => {
     // One row per later section; the might-break row reads the measured rows, not the prose.
     expect(screen.getByRole("button", { name: /What is different now/ }).textContent).toContain("Faster parsing");
     const breakRow = screen.getByRole("button", { name: /Might break for you/ });
-    expect(breakRow.textContent).toContain("1 measured interface change.");
+    expect(breakRow.textContent).toContain("1 public declaration measured as removed or changed.");
     expect(breakRow.textContent).toContain("Checked 12 of 12 changes for interface breaks.");
     fireEvent.click(breakRow);
     const sheet = await screen.findByRole("dialog");
@@ -262,9 +265,25 @@ describe("SinceYouLooked", () => {
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText("None found in the 3 checked.")).toBeTruthy();
     expect(screen.getByText("Checked 3 of 8 changes for interface breaks, 1 of them only in part.")).toBeTruthy();
-    expect(screen.queryByText("Nothing measured changes a public interface.")).toBeNull();
+    expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
     // The summary line does not claim "no breaks" either.
     expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();
+  });
+
+  it("says breaks are not checked yet, and that it is refreshing, while nothing has been read", async () => {
+    seen({
+      briefing: {
+        ...briefing({ might_break: [], might_break_total: 0, prose_status: "writing" }),
+        shape: { ...briefing().shape, read: 0 },
+        coverage: { changes: 12, structure_read: 0, structure_pending: 5, structure_failed: 0, summaries: 4, api_checked: 0, api_eligible: 8, api_partial: 0, complete: false },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText("Not checked yet. The changes are still being read.")).toBeTruthy();
+    expect(screen.getByText(/· breaks not checked yet ·/)).toBeTruthy();
+    expect(screen.queryByText(/None found in the 0 checked/)).toBeNull();
+    expect(screen.queryByText(/no breaks found/)).toBeNull();
+    expect(screen.getAllByRole("status").some((el) => el.textContent === "Refreshing")).toBe(true);
   });
 
   it("claims no coverage a server did not report", async () => {
@@ -339,8 +358,36 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText(/Still being prepared after two minutes/)).toBeTruthy();
-    expect(screen.getByText(/History was rewritten or re-indexed since your last visit/)).toBeTruthy();
+    expect(screen.getByText(/History was rewritten since your last visit/)).toBeTruthy();
     expect(screen.queryByText(/is writing a summary/)).toBeNull();
+  });
+
+  it.each([
+    [{ read: 0 }, "The structure of none of the 12 changes was read."],
+    [{ files: { added: 0, removed: 0, renamed: 0 }, read: 5 }, "No structural change measured in the 5 of 12 changes read for structure (dependency version changes and references to folders in this repository are not counted)."],
+    [{ dependencies: [{ change: "added", name: "httpx" }], dependencies_total: 1, read: 5, dependencies_unread: 2 }, "In the 5 of 12 changes read for structure: 2 files added, 1 dependency added or removed (version changes and references to folders in this repository are not counted) (not measured in 2 of the 5 read)"],
+  ])("says the shape for what was read (%#)", async (shape, text) => {
+    const base = briefing().shape;
+    seen({ briefing: briefing({ shape: { ...base, ...(shape.read === 0 ? { files: { added: 0, removed: 0, renamed: 0 } } : {}), ...shape } as ChangeBriefingResponse["shape"] }) });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
+
+  it("says a rebuilt index lost the reader's place, and scopes the shape to the changes read", async () => {
+    seen({
+      briefing: briefing({
+        window: { ...briefing().window, history_reset: true, history_rebuilt: true },
+        shape: { ...briefing().shape, read: 5, dependencies_unread: 5, links_unread: 2 },
+      }),
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/The index was rebuilt since your last visit/)).toBeTruthy();
+    expect(screen.queryByText(/History was rewritten/)).toBeNull();
+    expect(
+      screen.getByText(
+        "In the 5 of 12 changes read for structure: 2 files added, dependencies not measured, connections involving the files added not measured in 2 of the 5 changes read",
+      ),
+    ).toBeTruthy();
   });
 
   it("notes quietly what is still being prepared", async () => {

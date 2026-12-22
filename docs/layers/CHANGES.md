@@ -142,11 +142,18 @@ code's shape, with no model involved:
 - Files it added, removed or renamed.
 - Dependencies it declared or dropped, per manifest. Each touched dependency manifest
   (`pyproject.toml`, `package.json`, `go.mod`, `pom.xml`, `Cargo.toml` and the
-  rest the index reads) is parsed at both sides of the change.
+  rest the index reads) is parsed at both sides of the change. A dependency on
+  one of the repository's own packages counts too (a workspace member a
+  manifest now requires is still something to install); only a package
+  naming itself, as in its own extras, does not. The forms that are the
+  repository's own code by construction (npm `workspace:`, Cargo and Gemfile
+  `path`) are never read as dependencies.
 - New links between components: import edges in the indexed graph through a
   file the change added, between two components, both ends production code.
   An edge into the new file counts only when its importer is part of the same
-  change. Imports a change added to a file it only edited are not read.
+  change. An import of an outside package (React, `asyncio`) is no link
+  between components. Imports a change added to a file it only edited are not
+  read.
 - Public API it removed, or whose signature it changed in a way not known to
   be safe for callers. Only production files count, by their `code_origin`;
   a test, example or tooling file never does. Not a removal: a member a base
@@ -167,11 +174,13 @@ Only a public API change makes the item ask for attention; the rest describes.
 When the API could not be compared (no index, more than 200 production code
 files, or a file that could not be read or parses on one side only), the item
 reads unknown and says why. A dependency manifest that could not be read, or a
-JSON or TOML one that does not parse, leaves the dependencies unknown. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
+JSON or TOML one that does not parse, leaves the dependencies unknown, and so
+do more than 20 touched manifests (reading only some would say the rest
+changed nothing). A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
 [change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
 
 Every fact is read from the change's own files: up to 200 production code files
-and 20 manifests per side. A list longer than 50 rows says where it was cut. On
+and 20 manifests per change. A list longer than 50 rows says where it was cut. On
 the five repositories it was validated on (Python, Go, JavaScript, Java and
 this one), the facts took a median of 0.2 to 0.9 seconds per change, on top of
 the checklist's own build.
@@ -216,8 +225,9 @@ components, so one huge change cannot drown the rest:
 
 - production lines changed in it (files whose code origin is production; tests,
   docs, examples and generated files never count);
-- what changed in its shape: production files added, new links to other
-  components, dependencies declared or dropped;
+- what changed in its shape: production files added, links between
+  components with an added file at either end (each end counts),
+  dependencies declared or dropped;
 - public API removed or changed in a breaking way, counting `measured` rows
   only (an `uncertain` one never lifts a component);
 - changes whose summary says something a user would notice, when summaries
@@ -227,23 +237,38 @@ Production code no component covers (a Go repository's root package, for
 example) is ranked as one more component, `(outside components)`, rather than
 dropped. At most 7 components lead, and never more than half of those the window
 touched (one when it touched one). Each comes with its changes, largest first. Then come the shape of
-the code over the window and a "Might break for you" list of the public API
-changes, each naming its change. A symbol an earlier change of the same window
-brought into being, then a later one removed or changed, reads `uncertain`
-("added inside this window"): a reader who was on the window's start never had
-it. The mark needs clear evidence (no earlier change of the window left unread
-or partly compared in that file, no earlier removal of the same symbol, no two
-changes sharing a merge time), and the row always stays in the list.
+the code over the window and a "Might break for you" list of removed or
+changed public declarations, each naming its change. A symbol the window's reader never had reads
+`uncertain` ("added inside this window"), and the row always stays in the list.
+Two kinds of evidence count. First, each measured row's own history: when
+a change on the main line is read, so is the main line's history of each
+measured symbol's file up to that change. The versions where a line naming the
+symbol was added or removed find the commit that last gained it (at most 20),
+and the versions before it are checked to lack it, with no wildcard import, no
+import, export or export alias of the name and, for a member, no bases on its
+class. A row reads born when that gain is one of the window's own changes and
+the file lacked the symbol in the version the window started on, whichever of
+the window's changes were read. A row with a history is decided by it: a gain
+before the window, or one where the symbol may have been reachable just before
+(a file the commit changed named it, or the version before fails the check),
+keeps it measured. A history that cannot be read cleanly says nothing. Second,
+for a row with no history (or whose gain inside the window no change of it
+names), an earlier read change of the window brought it into being, on clear
+evidence (no earlier change of the window left unread or partly compared in
+that file, no earlier removal of the same symbol, no two changes sharing a
+merge time).
 
 - Works with no model: the ranking, shape and breaking facts are measured.
 - With a model (the same switch, gate and spend rules as the summaries above),
   the repository's model also writes the briefing as prose, at a `plain` or
   `technical` depth, over the stored summaries and the measured facts. It
   cites change ids, which every surface shows as the forge names them (`#12`,
-  `!12` on GitLab, `PR 12` on Azure DevOps). Its "Might break for you" section
-  must agree with the measured rows: it cites only changes with a measured
-  break and names every one, or it is written from the rows. A line saying how
-  many production changes were checked always follows it. A reply that is
+  `!12` on GitLab, `PR 12` on Azure DevOps). Its "Shape of the code" and
+  "Might break for you" sections are never the model's: both are written from
+  the measured facts and placed in the prose, so no wording can drop,
+  understate or contradict a measured break. "Might break for you" lists the
+  measured rows, then the possible ones as not confirmed, and a line saying
+  how many production changes were checked always follows it. A reply that is
   empty, cut off at the token limit or missing its sections is rejected, and
   the measured briefing stays. Spend is
   recorded under `change_briefing`; on the validation repositories one
@@ -251,7 +276,15 @@ changes sharing a merge time), and the row always stays in the list.
 - Shape facts cost a git read and a parse per change, so they are read for the
   window's 30 largest changes and every change that edits a dependency
   manifest, once each, and kept. A change's kept checklist supplies them
-  when it has one. A change whose structure cannot be read is counted in
+  when it has one. The shape's counts are over those changes only
+  (`shape.read` of them), and every surface says so: "In the 34 of 243 changes
+  read for structure: ...". Dependencies count as added or removed (a version
+  change is not counted, nor a reference to a folder in the repository by path or workspace, such as npm `workspace:` or a Cargo `path`), and a fact a read change could not measure (a
+  manifest that did not parse, more than 20 manifests, links with no index)
+  reads "not measured", never zero (`shape.dependencies_unread`,
+  `shape.links_unread`). Links are the current connections between
+  components that involve an added file, at either end: an edited file that
+  now imports a new one counts. Each link row's `component` is its importer's. A change whose structure cannot be read is counted in
   `coverage.structure_failed` and its facts are unknown. `coverage.api_checked`
   of `coverage.api_eligible` says how many production changes had their
   interfaces compared; when they differ, "nothing might break" means nothing
@@ -273,7 +306,10 @@ changes sharing a merge time), and the row always stays in the list.
   second as a change you saw, one indexed later or backdated, the PRs a release
   branch brought in. A change rebuilt by a re-index is not new. When the newest
   change you saw is gone (a force-push), the briefing says history was rewritten
-  (`window.history_reset`).
+  (`window.history_reset`). When the store was built afresh since (a new
+  database, a full re-index), your exact place is lost: the window is every
+  change merged since your last visit's date, and the briefing says so
+  (`window.history_rebuilt`).
 - A window's ranking reads kept structure only for its own 30 largest changes
   and manifest edits, so opening another window never changes it.
 - `window.until` is the merge time of the newest change the window holds,

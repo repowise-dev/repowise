@@ -97,7 +97,7 @@ describe("WorkspaceNextActions", () => {
     // Says how the three were picked, and counts with units.
     expect(screen.getByText(/^Cross-repository work first/)).toBeInTheDocument();
     expect(
-      screen.getByText("5 recommended actions this week across 2 repositories."),
+      screen.getByText("5 recommended actions in the 7-day time frame across 2 repositories."),
     ).toBeInTheDocument();
   });
 
@@ -121,7 +121,9 @@ describe("WorkspaceNextActions", () => {
   it("starts a new time frame on its three rows, never leaving an open list without its toggle", () => {
     render(<WorkspaceNextActions data={data} {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "More, by repository" }));
-    fireEvent.click(screen.getByRole("radio", { name: /Quarter/ }));
+    // The time frames name their length: rolling windows, not calendar periods.
+    expect(screen.getByRole("radio", { name: /^7 days/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
     expect(screen.queryByRole("heading", { level: 3 })).toBeNull();
   });
 
@@ -158,7 +160,7 @@ describe("WorkspaceNextActions", () => {
         {...props}
       />,
     );
-    expect(screen.getByText("Nothing stands out this quarter in 2 repositories.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing stands out in the 90-day time frame across 2 repositories.")).toBeInTheDocument();
     expect(screen.getByText(/why nothing came up/)).toBeInTheDocument();
   });
 
@@ -170,7 +172,7 @@ describe("WorkspaceNextActions", () => {
       />,
     );
     expect(
-      screen.getByText("Nothing stands out this quarter in the 1 repository checked. 1 not checked."),
+      screen.getByText("Nothing stands out in the 90-day time frame in the 1 repository checked. 1 not checked."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/why nothing came up/)).toBeNull();
     expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();

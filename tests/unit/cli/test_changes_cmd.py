@@ -420,14 +420,15 @@ def test_brief_prints_themes_shape_and_what_might_break():
     }
     lines = brief_lines(out)
     assert lines[0] == "What changed in the 7 days to 2026-03-10: 3 change(s), 2 to production code, 2 component(s)."
-    assert "1. HTTP API: 1,200 production lines, 2 changes, 1 public API changes" in lines
+    assert "1. HTTP API: 1,200 production lines, 2 changes, 1 removed or changed public declarations" in lines
     assert "     pr-7  Downloads resume" in lines  # plain reads the headline
     assert "     pr-7  get in api/routes.py removed" in lines
-    assert any("dependencies added httpx" in line for line in lines)
+    assert "     Dependencies: added httpx" in lines
+    assert any(line.startswith("Shape: 1 new production file,") for line in lines)
     out["depth"], out["might_break"] = "technical", []
     lines = brief_lines(out)
     assert "     pr-7  feat: ranges" in lines
-    assert "     Nothing measured changes a public interface." in lines
+    assert "     Nothing measured removes or breaks a public declaration." in lines
     assert not any("structure of" in line for line in lines)
 
 
@@ -468,7 +469,17 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
                   "dependencies": [], "links": [], "links_total": 0},
         "other_changes": 0,
     }
-    assert "     #7  Api.get in api/routes.py possibly changed" in brief_lines(out)
+    assert "     #7  Api.get in api/routes.py: possible change, not confirmed" in brief_lines(out)
+    # A rebuilt store is said apart from rewritten history, and a capped list says what is left.
+    rebuilt = {**out, "window": {**out["window"], "kind": "since", "history_reset": True, "history_rebuilt": True}}
+    assert any(line.startswith("The index was rebuilt") for line in brief_lines(rebuilt))
+    assert "     and 4 more" in brief_lines({**out, "might_break_total": 5})
+    # A removal the comparison could not confirm is possible too, with its reason.
+    moved = {**out["might_break"][0], "change": "removed", "reason": "moved to api/v2.py"}
+    assert (
+        "     #7  Api.get in api/routes.py: possible removal, not confirmed (moved to api/v2.py)"
+        in brief_lines({**out, "might_break": [moved]})
+    )
 
     def href(kind, item):
         return {"change": f"https://x/c/{item.get('ref')}", "component": "https://x/m/api", "file": None}[kind]
@@ -476,7 +487,7 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
     linked = brief_lines(out, href)
     assert "1. [api](https://x/m/api): 3 production lines" in linked
     assert "     [#7](https://x/c/#7)  feat: ranges" in linked
-    assert "     [#7](https://x/c/#7)  Api.get in api/routes.py possibly changed" in linked
+    assert "     [#7](https://x/c/#7)  Api.get in api/routes.py: possible change, not confirmed" in linked
     assert show_refs("a [pr-7]", {"pr-7": "#7"}, href) == "a [#7](https://x/c/#7)"
     odd = {**out["might_break"][0], "path": "src/a].py"}
     assert "[src/a\\].py](https://x/f%28a%29)" in brief_lines(
