@@ -6,6 +6,7 @@ import { ArrivalsTimeline } from "./arrivals-timeline";
 import { ChronotypeList } from "./chronotype-list";
 import { ChurnLedger } from "./churn-ledger";
 import { Gauges, type Gauge } from "./gauges";
+import { statsLabels, type StatsLabels, type TagWrapper } from "./labels";
 import { LanguageSplit } from "./language-split";
 import { ageLabel, gapLabel, momentum, shortCount } from "./numbers";
 import { OriginBlock } from "./origin-block";
@@ -18,6 +19,7 @@ export interface StatsReportProps extends RecordLinks {
   /** Weekday indices (0 = Monday) the reader counts as the weekend. */
   weekendDays?: readonly number[];
   contributorsHref?: string | undefined;
+  labels?: Partial<StatsLabels> | undefined;
 }
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
@@ -28,20 +30,18 @@ function monthYear(iso: string): string {
   return formatDateWith(iso, { month: "short", year: "numeric" });
 }
 
-function span(start: string, end: string): string {
-  return `${formatDate(start)} to ${formatDate(end)}`;
+function span(start: string, end: string, l: StatsLabels): string {
+  return l.dateRange(formatDate(start), formatDate(end));
 }
 
 /** What history the rhythm was drawn from, said beside the chart it qualifies. */
-function scopeSentence(data: StatsHighlights): string | undefined {
+function scopeSentence(data: StatsHighlights, l: StatsLabels): string | undefined {
   const w = data.rhythm.window;
   if (!w?.first_at || !w.last_at) return undefined;
-  const range = `${monthYear(w.first_at)} to ${monthYear(w.last_at)}`;
+  const range = l.dateRange(monthYear(w.first_at), monthYear(w.last_at));
   return w.complete
-    ? `Every commit, ${range}.`
-    : `Drawn from the latest ${formatNumber(w.commits)} of ${formatNumber(
-        data.origin.total_commits,
-      )} commits, ${range}.`;
+    ? l.scopeComplete(range)
+    : l.scopePartial(w.commits, data.origin.total_commits, range);
 }
 
 /**
@@ -49,33 +49,36 @@ function scopeSentence(data: StatsHighlights): string | undefined {
  * work, with the evidence that earned the name right under it. When there is
  * too little history to name a rhythm, the size class leads instead.
  */
-function Headline({ data, weekendDays }: { data: StatsHighlights; weekendDays: readonly number[] }) {
-  const name = data.repo.name || "This repo";
-  const archetype = repoArchetype(data.rhythm.punch_card?.matrix, weekendDays);
-  const { size_class: size } = data.scale;
+function Headline({
+  data,
+  weekendDays,
+  l,
+}: {
+  data: StatsHighlights;
+  weekendDays: readonly number[];
+  l: StatsLabels;
+}) {
+  const name = data.repo.name || l.thisRepo;
+  const archetype = repoArchetype(data.rhythm.punch_card?.matrix, weekendDays, l);
+  const size = l.sizeClass(data.scale.size_class);
   const asOf = data.origin.last_commit_at;
+  const strong: TagWrapper = (chunks) => <strong className="font-semibold">{chunks}</strong>;
+
   return (
     <header className="flex flex-col gap-3 pb-8">
-      {asOf && <span className={MICRO}>As of {formatDate(asOf)}</span>}
+      {asOf && <span className={MICRO}>{l.asOf(formatDate(asOf))}</span>}
       <p className="max-w-[24ch] text-[clamp(28px,6.5vw,44px)] font-normal leading-[1.1] tracking-[-0.02em] text-[var(--color-text-primary)] [text-wrap:balance]">
-        {archetype ? (
-          <>
-            {name} ships like a <strong className="font-semibold">{archetype.name}</strong>.
-          </>
-        ) : (
-          <>
-            {name} is a <strong className="font-semibold">{size.name}</strong>.
-          </>
-        )}
+        {archetype
+          ? l.headlineArchetype(name, archetype.name, strong)
+          : l.headlineSize(name, size.name, strong)}
       </p>
       <p className="max-w-[60ch] text-[18px] leading-snug text-[var(--color-text-secondary)] [text-wrap:pretty]">
         {archetype ? archetype.because : size.blurb}
       </p>
-      <OriginBlock data={data.origin} />
+      <OriginBlock data={data.origin} labels={l} />
       {data.index_storage_bytes ? (
         <p className="-mt-2 text-xs text-[var(--color-text-tertiary)]">
-          Its Repowise index (documentation, symbols and vectors) takes{" "}
-          {formatBytes(data.index_storage_bytes)} on disk.
+          {l.indexStorage(formatBytes(data.index_storage_bytes))}
         </p>
       ) : null}
     </header>
@@ -83,120 +86,146 @@ function Headline({ data, weekendDays }: { data: StatsHighlights; weekendDays: r
 }
 
 /** The two "per 100" readouts: test lines against source, and lines taken back. */
-function ratioGauges({ scale, churn }: StatsHighlights): Gauge[] {
+function ratioGauges({ scale, churn }: StatsHighlights, l: StatsLabels): Gauge[] {
   const tests = scale.test_nloc ?? 0;
   const source = scale.total_nloc - tests;
   const out: Gauge[] = [];
   if (tests > 0 && source > 0) {
-    out.push({ label: "Tests", value: String(Math.round((tests / source) * 100)), unit: "per 100", sub: "lines of source" });
+    out.push({
+      label: l.gaugeTests,
+      value: String(Math.round((tests / source) * 100)),
+      unit: l.perHundredUnit,
+      sub: l.gaugeTestsSub,
+    });
   }
   if (churn && churn.lines_added > 0) {
     out.push({
-      label: "Taken back",
+      label: l.gaugeTakenBack,
       value: String(Math.round(churn.deleted_per_hundred)),
-      unit: "per 100",
-      sub: "lines ever written",
+      unit: l.perHundredUnit,
+      sub: l.gaugeTakenBackSub,
     });
   }
   return out;
 }
 
-function leadGauges(data: StatsHighlights, contributorsHref: string | undefined): Gauge[] {
+function leadGauges(
+  data: StatsHighlights,
+  contributorsHref: string | undefined,
+  l: StatsLabels,
+): Gauge[] {
   const { scale, origin, rhythm } = data;
   const w = rhythm.window;
   const nloc = shortCount(scale.total_nloc);
   const exact = formatNumber(scale.total_nloc);
   const out: Gauge[] = [
-    { label: "Lines of code", value: nloc, exact: nloc === exact ? undefined : exact, sub: scale.size_class.name },
+    {
+      label: l.gaugeLinesOfCode,
+      value: nloc,
+      exact: nloc === exact ? undefined : exact,
+      sub: l.sizeClass(scale.size_class).name,
+    },
   ];
   if (origin.age_days != null) {
-    const since = origin.first_commit_at ? `since ${monthYear(origin.first_commit_at)}` : undefined;
-    out.push({ label: "Age", ...ageLabel(origin.age_days), sub: since });
+    const since = origin.first_commit_at ? l.sinceDate(monthYear(origin.first_commit_at)) : undefined;
+    out.push({ label: l.gaugeAge, ...ageLabel(origin.age_days, l), sub: since });
   }
   out.push(
-    { label: "People", value: formatNumber(origin.contributor_count), sub: "have committed", href: contributorsHref },
     {
-      label: "Active days",
-      value: formatNumber(rhythm.active_days),
-      sub: w && !w.complete ? `in the latest ${formatNumber(w.commits)} commits` : "with at least one commit",
+      label: l.gaugePeople,
+      value: formatNumber(origin.contributor_count),
+      sub: l.gaugePeopleSub,
+      href: contributorsHref,
     },
-    ...ratioGauges(data),
+    {
+      label: l.gaugeActiveDays,
+      value: formatNumber(rhythm.active_days),
+      sub: w && !w.complete ? l.gaugeActiveDaysPartial(w.commits) : l.gaugeActiveDaysAll,
+    },
+    ...ratioGauges(data, l),
   );
   return out;
 }
 
 const markInk = "bg-[var(--color-text-primary)]";
 
-const days = (n: number) => (n === 1 ? "day" : "days");
-
-function streakGauge({ longest_streak: s }: StatsHighlights["rhythm"]): Gauge | null {
+function streakGauge({ longest_streak: s }: StatsHighlights["rhythm"], l: StatsLabels): Gauge | null {
   if (!s) return null;
   const ticks = Array.from({ length: Math.min(s.days, 60) }, (_, i) => (
     <span key={i} className={`max-w-[3px] flex-1 ${markInk} opacity-50`} />
   ));
   return {
-    label: "Longest streak",
+    label: l.gaugeLongestStreak,
     value: formatNumber(s.days),
-    unit: days(s.days),
+    unit: l.daysUnit(s.days),
     mark: <div className="flex h-3 gap-px overflow-hidden">{ticks}</div>,
-    sub: span(s.start, s.end),
+    sub: span(s.start, s.end, l),
   };
 }
 
-function silenceGauge({ longest_silence: s }: StatsHighlights["rhythm"]): Gauge | null {
+function silenceGauge({ longest_silence: s }: StatsHighlights["rhythm"], l: StatsLabels): Gauge | null {
   if (!s) return null;
   return {
-    label: "Longest silence",
-    ...gapLabel(s.hours),
+    label: l.gaugeLongestSilence,
+    ...gapLabel(s.hours, l),
     mark: (
       <div className="relative h-3 border-x border-[var(--color-text-tertiary)]">
         <span className="absolute inset-x-0 top-1/2 border-t border-dashed border-[var(--color-text-tertiary)]" />
       </div>
     ),
-    sub: span(s.start, s.end),
+    sub: span(s.start, s.end, l),
   };
 }
 
-function busiestDayGauge({ busiest_day: day, busiest_month: month }: StatsHighlights["rhythm"]): Gauge | null {
+function busiestDayGauge(
+  { busiest_day: day, busiest_month: month }: StatsHighlights["rhythm"],
+  l: StatsLabels,
+): Gauge | null {
   if (!day) return null;
-  const monthNote = month
-    ? `. Busiest month ${monthYear(`${month.month}-01`)}, ${formatNumber(month.total)}`
-    : "";
+  const date = formatDate(day.date);
   return {
-    label: "Busiest day",
+    label: l.gaugeBusiestDay,
     value: formatNumber(day.commits),
-    unit: "commits",
-    sub: `${formatDate(day.date)}${monthNote}`,
+    unit: l.commitsUnit(day.commits),
+    sub: month ? l.busiestDayWithMonth(date, monthYear(`${month.month}-01`), month.total) : date,
   };
 }
 
-function halfLifeGauge({ code_half_life_days: d }: StatsHighlights["rhythm"]): Gauge | null {
+function halfLifeGauge({ code_half_life_days: d }: StatsHighlights["rhythm"], l: StatsLabels): Gauge | null {
   if (d == null) return null;
   return {
-    label: "Code half-life",
+    label: l.gaugeCodeHalfLife,
     value: formatNumber(d),
-    unit: days(d),
+    unit: l.daysUnit(d),
     mark: (
       <div className="flex h-1.5">
         <span className={`flex-1 ${markInk} opacity-35`} />
         <span className={`flex-1 ${markInk} opacity-10`} />
       </div>
     ),
-    sub: "Half the files have gone unchanged this long",
+    sub: l.gaugeCodeHalfLifeSub,
   };
 }
 
 /** The 90 days before against the last 90, drawn only when the comparison holds. */
-function PaceBars({ v }: { v: StatsVelocity }) {
+function PaceBars({
+  v,
+  beforeLabel,
+  last90Label,
+}: {
+  v: StatsVelocity;
+  beforeLabel: string;
+  last90Label: string;
+}) {
   const peak = Math.max(v.recent_90d, v.prior_90d, 1);
-  const bars: Array<[string, number, string]> = [
-    ["before", v.prior_90d, "opacity-35"],
-    ["last 90", v.recent_90d, "opacity-80"],
+  const bars: Array<[string, string, number, string]> = [
+    ["before", beforeLabel, v.prior_90d, "opacity-35"],
+    ["last90", last90Label, v.recent_90d, "opacity-80"],
   ];
   return (
     <div className="grid gap-1 font-mono text-[10px] text-[var(--color-text-tertiary)]">
-      {bars.map(([label, n, op]) => (
-        <div key={label} className="grid grid-cols-[42px_minmax(0,1fr)] items-center gap-1.5">
+      {bars.map(([key, label, n, op]) => (
+        <div key={key} className="grid grid-cols-[42px_minmax(0,1fr)] items-center gap-1.5">
           {label}
           <span className={`h-1.5 ${markInk} ${op}`} style={{ width: `${Math.round((n / peak) * 100)}%` }} />
         </div>
@@ -205,21 +234,24 @@ function PaceBars({ v }: { v: StatsVelocity }) {
   );
 }
 
-function paceGauge({ velocity: v }: StatsHighlights["rhythm"]): Gauge | null {
-  const m = momentum(v);
+function paceGauge({ velocity: v }: StatsHighlights["rhythm"], l: StatsLabels): Gauge | null {
+  const m = momentum(v, l);
   if (!v || !m) return null;
   return {
-    label: "Last 90 days",
+    label: l.gaugeLast90Days,
     value: m.value,
     unit: m.unit,
-    mark: v.pct_change != null ? <PaceBars v={v} /> : undefined,
+    mark:
+      v.pct_change != null ? (
+        <PaceBars v={v} beforeLabel={l.paceBefore} last90Label={l.paceLast90} />
+      ) : undefined,
     sub: m.sub,
   };
 }
 
-function tempoGauges(data: StatsHighlights): Gauge[] {
+function tempoGauges(data: StatsHighlights, l: StatsLabels): Gauge[] {
   return [streakGauge, silenceGauge, busiestDayGauge, halfLifeGauge, paceGauge]
-    .map((g) => g(data.rhythm))
+    .map((g) => g(data.rhythm, l))
     .filter((g): g is Gauge => g !== null);
 }
 
@@ -236,20 +268,22 @@ export function StatsReport({
   data,
   weekendDays = DEFAULT_WEEKEND_PRESET.days,
   contributorsHref,
+  labels,
   ...links
 }: StatsReportProps) {
+  const l = statsLabels(labels);
   const { churn, rhythm, people, records } = data;
   const sample = rhythm.window;
   const partial = sample != null && !sample.complete;
-  const tempo = tempoGauges(data);
+  const tempo = tempoGauges(data, l);
   const languages = data.scale.languages ?? [];
   const block = "border-b border-[var(--color-border-default)] py-7";
 
   return (
     <div className="flex min-w-0 flex-col">
-      <Headline data={data} weekendDays={weekendDays} />
+      <Headline data={data} weekendDays={weekendDays} l={l} />
       <Gauges
-        gauges={leadGauges(data, contributorsHref)}
+        gauges={leadGauges(data, contributorsHref, l)}
         LinkComponent={links.LinkComponent}
         className="border-y border-t-[var(--color-text-primary)] border-b-[var(--color-border-default)]"
       />
@@ -258,16 +292,17 @@ export function StatsReport({
         <PunchCard
           data={rhythm.punch_card}
           weekendDays={weekendDays}
-          scope={scopeSentence(data)}
+          scope={scopeSentence(data, l)}
           partialCommits={partial ? sample.commits : undefined}
+          labels={l}
         />
       </div>
 
       {tempo.length > 0 && (
-        <section aria-label="Tempo" className={`${block} flex flex-col gap-2`}>
+        <section aria-label={l.tempoTitle} className={`${block} flex flex-col gap-2`}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <h2 className={H2}>Tempo</h2>
-            {partial && <span className={MICRO}>Latest {formatNumber(sample.commits)} commits</span>}
+            <h2 className={H2}>{l.tempoTitle}</h2>
+            {partial && <span className={MICRO}>{l.latestCommits(sample.commits)}</span>}
           </div>
           <Gauges gauges={tempo} />
         </section>
@@ -277,26 +312,29 @@ export function StatsReport({
         <div className="min-w-0 lg:col-span-7 lg:pr-6">
           <RecordsList
             records={records}
-            commitScope={partial ? `latest ${formatNumber(sample.commits)}` : undefined}
+            commitScope={partial ? l.latestCount(sample.commits) : undefined}
+            labels={l}
             {...links}
           />
         </div>
         <aside className="flex min-w-0 flex-col gap-8 border-t border-[var(--color-border-default)] pt-8 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-          {churn && <ChurnLedger data={churn} />}
-          {languages.length > 0 && <LanguageSplit languages={languages} />}
-          <ArrivalsTimeline arrivals={people.arrivals} partialSince={partial ? sample.first_at : null} />
+          {churn && <ChurnLedger data={churn} labels={l} />}
+          {languages.length > 0 && <LanguageSplit languages={languages} labels={l} />}
+          <ArrivalsTimeline
+            arrivals={people.arrivals}
+            partialSince={partial ? sample.first_at : null}
+            labels={l}
+          />
         </aside>
       </div>
 
       {people.chronotypes.length > 0 ? (
         <div className="py-7">
-          <ChronotypeList people={people.chronotypes} weekendDays={weekendDays} />
+          <ChronotypeList people={people.chronotypes} weekendDays={weekendDays} labels={l} />
         </div>
       ) : (
         rhythm.punch_card.timezone_mode === "utc" && (
-          <p className="py-7 text-xs text-[var(--color-text-secondary)]">
-            Commit-hour habits need each commit&apos;s local time, which this index does not carry.
-          </p>
+          <p className="py-7 text-xs text-[var(--color-text-secondary)]">{l.chronotypesUnavailable}</p>
         )
       )}
     </div>

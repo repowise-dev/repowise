@@ -8,6 +8,12 @@
 
 import type { StatsVelocity } from "@repowise-dev/types/stats";
 import { formatNumber } from "../lib/format";
+import {
+  DEFAULT_STATS_LABELS,
+  statsLabels,
+  type StatsNumbersLabels,
+  type StatsTimeLabels,
+} from "./labels";
 
 /** Full below 100k, short above: 13,377 but 504k and 1.26M. */
 export function shortCount(n: number): string {
@@ -40,46 +46,69 @@ export interface Momentum {
  * reaches past the indexed sample (`pct_change` null) there is nothing honest
  * to compare against, so only the recent count shows.
  */
-export function momentum(v: StatsVelocity | null | undefined): Momentum | null {
+export function momentum(
+  v: StatsVelocity | null | undefined,
+  labels?: Partial<StatsNumbersLabels & Pick<StatsTimeLabels, "commitsUnit">> | undefined,
+): Momentum | null {
   if (!v) return null;
+  const l = statsLabels(labels);
   const { recent_90d: recent, prior_90d: prior } = v;
   if (v.pct_change == null) {
-    return { value: formatNumber(recent), unit: "commits", sub: "in the last 90 days" };
+    return { value: formatNumber(recent), unit: l.commitsUnit(recent), sub: l.momentumRecentOnly };
   }
   if (recent < MOMENTUM_MIN_COMMITS || prior < MOMENTUM_MIN_COMMITS) {
-    return { value: formatNumber(recent), unit: "commits", sub: `${countTrend(recent, prior)} the 90 days before` };
+    return {
+      value: formatNumber(recent),
+      unit: l.commitsUnit(recent),
+      sub: countTrend(recent, prior, l),
+    };
   }
   const pct = Math.round(((recent - prior) / prior) * 100);
-  const sub = `${formatNumber(recent)} commits against ${formatNumber(prior)} the 90 days before`;
-  if (Math.abs(pct) < 10) return { value: "Steady", sub };
+  const sub = l.momentumCompare(recent, prior);
+  if (Math.abs(pct) < 10) return { value: l.momentumSteady, sub };
   return { value: `${pct > 0 ? "+" : ""}${pct}%`, sub };
 }
 
-/** "up from 7", "down from 40", "the same as 12". */
-function countTrend(recent: number, prior: number): string {
-  if (recent === prior) return `the same as ${formatNumber(prior)}`;
-  return `${recent > prior ? "up" : "down"} from ${formatNumber(prior)}`;
+function countTrend(recent: number, prior: number, l: StatsNumbersLabels): string {
+  if (recent === prior) return l.momentumSame(prior);
+  return recent > prior ? l.momentumUp(prior) : l.momentumDown(prior);
 }
 
 /** A gap in hours: "Under an hour", whole hours under two days, whole days above. */
-export function gapLabel(hours: number): { value: string; unit: string } {
-  if (hours < 1) return { value: "Under", unit: "an hour" };
+export function gapLabel(
+  hours: number,
+  labels?:
+    | Partial<
+        Pick<StatsNumbersLabels, "underAnHourValue" | "underAnHourUnit"> &
+          Pick<StatsTimeLabels, "hoursUnit" | "daysUnit">
+      >
+    | undefined,
+): { value: string; unit: string } {
+  const l = statsLabels(labels);
+  if (hours < 1) return { value: l.underAnHourValue, unit: l.underAnHourUnit };
   if (hours < 48) {
     const whole = Math.round(hours);
-    return { value: formatNumber(whole), unit: whole === 1 ? "hour" : "hours" };
+    return { value: formatNumber(whole), unit: l.hoursUnit(whole) };
   }
   const days = Math.round(hours / 24);
-  return { value: formatNumber(days), unit: "days" };
+  return { value: formatNumber(days), unit: l.daysUnit(days) };
 }
 
 /** An age in days, as days under a year and whole years above. */
-export function ageLabel(days: number): { value: string; unit: string } {
-  if (days < 365) return { value: formatNumber(days), unit: days === 1 ? "day" : "days" };
+export function ageLabel(
+  days: number,
+  labels?: Partial<Pick<StatsTimeLabels, "daysUnit" | "yearsUnit">> | undefined,
+): { value: string; unit: string } {
+  const l = statsLabels(labels);
+  if (days < 365) return { value: formatNumber(days), unit: l.daysUnit(days) };
   const years = Math.max(1, Math.floor(days / 365.25));
-  return { value: formatNumber(years), unit: years === 1 ? "year" : "years" };
+  return { value: formatNumber(years), unit: l.yearsUnit(years) };
 }
 
 /** 0 -> "12am", 13 -> "1pm". */
-export function hourLabel(h: number): string {
-  return `${h % 12 === 0 ? 12 : h % 12}${h < 12 ? "am" : "pm"}`;
+export function hourLabel(
+  h: number,
+  labels?: Partial<Pick<StatsTimeLabels, "hourLabel">> | undefined,
+): string {
+  return (labels?.hourLabel ?? DEFAULT_STATS_LABELS.hourLabel)(h);
 }
