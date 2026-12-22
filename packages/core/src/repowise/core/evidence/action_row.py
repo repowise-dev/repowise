@@ -853,11 +853,21 @@ def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def compact_cost(row: Mapping[str, Any]) -> str:
+    """The cost beside a compact row, shared by get_answer and repowise ask."""
+    waits = row.get("wait_share")
+    if waits is not None:
+        return f"waits {_pct(waits)}"
+    share = row.get("share")
+    return f"{share:.0%}" if isinstance(share, int | float) else ""
+
+
 def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
     """The MCP form of a JSON-form *row*: what to do, what it costs and how to
     verify a fix; unset fields left out, no bookkeeping.
 
-    ``share`` is the cost (self time); ``next`` the step. ``verify`` is on the
+    A profile row keeps self time in ``share`` and adds ``wait_share`` when waits
+    earned the rank. ``next`` is the step. ``verify`` is on the
     row only when a benchmark measures the function: a workload rerun is the
     same for every row of a run, so it sits on the run once
     (:func:`run_verify`). Why, drivers, tests, owner and last change are the
@@ -869,6 +879,8 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
         "run_id": row["run_id"],
         "share": row.get("share"),
     }
+    if row.get("wait_share") is not None:
+        out["wait_share"] = row["wait_share"]
     step = row.get("next_step")
     if step:
         out["next"] = step["next"]
@@ -962,6 +974,7 @@ __all__ = [
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "compact_cost",
     "database_words",
     "relationship_facts",
     "route_facts",
