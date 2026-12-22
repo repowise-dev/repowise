@@ -407,6 +407,14 @@ class ExecutionGraphIndex:
         walk(self.reverse, forward_reached, reverse_depth)
         return affected
 
+    def files_reaching(self, symbols: Iterable[str], *, depth: int = 4) -> set[str]:
+        """The files of *symbols*, and of every caller up to *depth* calls above them."""
+        seen = frontier = set(symbols)
+        for _ in range(depth):
+            frontier = {s for node in frontier for s in self.reverse.get(node, ())} - seen
+            seen = seen | frontier
+        return {file_of_symbol(symbol) for symbol in seen}
+
     def forward_reachable(
         self,
         seeds: Iterable[str],

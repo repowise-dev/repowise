@@ -72,6 +72,7 @@ from .knowledge_graph import (
     refresh_knowledge_graph,
 )
 from .loaders import (
+    load_stored_calls,
     load_stored_coverage_map,
     load_stored_function_mod_p80,
     load_stored_git_meta,
@@ -105,6 +106,7 @@ __all__ = [
     "_refreshed_metric",
     "build_filtered_changed_paths",
     "build_repo_graph",
+    "load_stored_calls",
     "load_stored_coverage_map",
     "load_stored_function_mod_p80",
     "load_stored_git_meta",

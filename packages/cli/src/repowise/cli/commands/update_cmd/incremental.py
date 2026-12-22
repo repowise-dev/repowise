@@ -341,6 +341,7 @@ def _run_partial_analysis(
     ``None`` if its analysis failed (both are best-effort).
     """
     from repowise.core.pipeline.incremental import (
+        load_stored_calls,
         load_stored_coverage_map,
         run_partial_analysis,
     )
@@ -348,6 +349,7 @@ def _run_partial_analysis(
     # Same row as the caller's stored reads: the table accumulates repeats.
     with timed(timings, "analysis.stored_reads"):
         coverage_map = run_async(load_stored_coverage_map(repo_path, log=console.print))
+        stored_calls = run_async(load_stored_calls(repo_path, log=console.print))
     return run_partial_analysis(
         repo_path,
         graph_builder,
@@ -357,6 +359,7 @@ def _run_partial_analysis(
         source_map=source_map,
         stored_git_meta=stored_git_meta,
         stored_performance_callers=stored_performance_callers,
+        stored_calls=stored_calls,
         repo_function_mod_p80=repo_function_mod_p80,
         coverage_map=coverage_map,
         log=console.print,

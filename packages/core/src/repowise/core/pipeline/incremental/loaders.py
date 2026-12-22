@@ -139,6 +139,56 @@ async def load_stored_performance_callers(
         return None
 
 
+async def load_stored_calls(
+    repo_path: Any, *, log: LogFn | None = None
+) -> set[tuple[str, str]] | None:
+    """The stored ``(caller, callee)`` pairs that support an execution claim.
+
+    What the stored performance findings were computed with, so the difference to
+    this run's graph names the calls an edit moved. ``None`` when unreadable.
+    """
+    log = log or _noop_log
+    if not _has_store(repo_path):
+        return None
+    try:
+        from sqlalchemy import select
+
+        from repowise.core.analysis.execution_graph import is_reliable_execution_edge
+        from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.database import resolve_db_url
+        from repowise.core.persistence.models import GraphEdge
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                if repo is None:
+                    return None
+                rows = await session.execute(
+                    select(
+                        GraphEdge.source_node_id,
+                        GraphEdge.target_node_id,
+                        GraphEdge.edge_type,
+                        GraphEdge.resolution_origin,
+                    ).where(
+                        GraphEdge.repository_id == repo.id,
+                        GraphEdge.edge_type.in_(EXECUTION_EDGE_TYPES),
+                    )
+                )
+                return {
+                    (source, target)
+                    for source, target, edge_type, origin in rows
+                    if source != target and is_reliable_execution_edge(edge_type, origin)
+                }
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        log(f"[yellow]Stored calls unavailable: {exc}[/yellow]")
+        return None
+
+
 async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = None) -> int | None:
     """Load the repo-wide p80 of per-function modification counts.
 
