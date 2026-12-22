@@ -30,9 +30,9 @@ Java, C#, COBOL and Apex code reads sharper. Dead code knows what JVM, .NET and 
 
 In the 11 days since 0.64.1:
 
-- **311 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
-- **1,459 files** changed, **+110,747 / -8,403** lines
-- **224 fixes, 65 features, 3 performance changes**, 5 refactors and 5 documentation changes
+- **314 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
+- **1,459 files** changed, **+110,853 / -8,418** lines
+- **227 fixes, 65 features, 3 performance changes**, 5 refactors and 5 documentation changes
 - **515 test files** touched, **114** of them new
 - **108 issues** closed
 
