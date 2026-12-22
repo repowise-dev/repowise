@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
 from .call_receiver_typing import (
@@ -44,6 +44,14 @@ from .symbol_identity import base_symbol_id, outer_scope
 from .type_names import bare_type_name, dotted_type_segments
 
 
+class CallEngine(Protocol):
+    """Answers every call of one language in place of the tiers."""
+
+    def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
+        """The repo symbols *call* reaches; empty when it leaves the repo or is not known."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class _LanguageCallStrategies:
     """What a language resolves that the language-neutral tiers cannot.
@@ -68,6 +76,9 @@ class _LanguageCallStrategies:
     a receiver call, and ``free_exclusive`` makes ``free`` the only answer to a
     bare one: a decline is a refusal, never left to the class- and file-keyed
     tiers, for a language whose scoping those tiers cannot model.
+
+    ``engine`` names the ``CallResolver`` method that builds the language's
+    :class:`CallEngine`. With one, no strategy above is asked.
     """
 
     free: tuple[str, ...] = ()
@@ -81,6 +92,7 @@ class _LanguageCallStrategies:
     inherited_fields: bool = False
     member_exclusive: bool = False
     free_exclusive: bool = False
+    engine: str | None = None
 
 
 _NO_LANGUAGE_STRATEGIES = _LanguageCallStrategies()
@@ -488,6 +500,8 @@ class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
     def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
+        self._engines: dict[str, CallEngine] = {}  # by builder name, made on first use
+
         # Rust cross-crate resolution
         self._repo_path = repo_path
         self._rust_crate_src: dict[str, str] | None = None  # lazy
@@ -608,6 +622,15 @@ class LanguageStrategiesMixin:
         parsed = self._parsed_files.get(file_path)
         language = parsed.file_info.language if parsed else ""
         return _LANGUAGE_CALL_STRATEGIES.get(language, _NO_LANGUAGE_STRATEGIES)
+
+    def _engine_for(self, file_path: str) -> CallEngine | None:
+        """The engine answering this file's calls; None for a language of the tiers."""
+        name = self._strategies_for(file_path).engine
+        if name is None:
+            return None
+        if name not in self._engines:
+            self._engines[name] = getattr(self, name)()
+        return self._engines[name]
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""
