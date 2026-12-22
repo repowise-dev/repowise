@@ -156,6 +156,7 @@ _FULL_RUN_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "pytest.toml",
             ".pytest.toml",
             "pytest.ini",
+            ".pytest.ini",
             "tox.ini",
             "noxfile.py",
             "Makefile",

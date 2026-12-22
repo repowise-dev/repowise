@@ -327,6 +327,7 @@ def test_chained_updates_keep_the_record_current(
         # The traverser reads pytest configs for the test roots.
         ("pkg/pytest.toml", True),
         (".pytest.toml", True),
+        ("pkg/.pytest.ini", True),
         ("yarn.lock", False),
         ("docs/logo.png", False),
     ],
