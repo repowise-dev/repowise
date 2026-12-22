@@ -1023,6 +1023,7 @@ class TestKotlinSwiftDartCallAssignments:
             ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
+            ("java", "var r = make()\n    .other();"),
         ],
     )
     def test_a_call_continued_on_the_next_line_is_refused(

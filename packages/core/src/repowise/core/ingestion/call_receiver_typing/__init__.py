@@ -2504,6 +2504,8 @@ class ReceiverTypingMixin(
         language: str,
     ) -> dict[str, dict[str, str | None]]:
         """``{class_id: {name: type}}`` for the fields one file's classes declare."""
+        # Read in the file's own language: the caller may be Java and the class Kotlin.
+        language = self._language_of(file_path) or language
         by_class = self._field_types.get(file_path)
         if by_class is None:
             by_class = self._class_scope_types(
