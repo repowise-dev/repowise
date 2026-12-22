@@ -190,6 +190,14 @@ public class Tie {
     public void Over(Action<ICfg> a) { }
     public void Over(Action<Item> i) { }
 }
+public class Expr { }
+public class Mixed {
+    public Mixed(Expr e) { }
+    public Mixed(System.Action<ICfg> callback) { }
+}
+public class Plain {
+    public Plain(Expr e) { }
+}
 public class Outer {
     public Outer(Action<Inner> i) { }
 }
@@ -355,4 +363,28 @@ def test_a_qualified_callee_leaves_the_lambda_parameter_untyped(tmp_path: Path) 
     """``mapper.Map(cfg => ..)``'s callee is qualified, so it is not read."""
     body = '        var c = Tie.Over(cfg => cfg.AddMap("x"));\n'
     # A qualified callee is refused on purpose; only the construction edge stays.
+    assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]
+
+
+def test_a_class_overload_is_no_reading_for_a_lambda(tmp_path: Path) -> None:
+    """``Mixed(Expr)`` cannot take the literal, so only the delegate overload reads."""
+    body = '        var c = new Mixed(cfg => { cfg.AddMap("a"); });\n'
+    assert (4, ADD, "receiver_typed_import") in _lambda_edges(tmp_path, body)
+
+
+def test_a_class_parameter_alone_leaves_the_lambda_untyped(tmp_path: Path) -> None:
+    """With no overload the literal can bind, nothing is read to type it."""
+    body = '        var c = new Plain(a => a.AddMap("x"));\n'
+    assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]
+
+
+def test_a_target_typed_new_reads_the_declared_type(tmp_path: Path) -> None:
+    """``Config c = new(cfg => ..)`` types the literal from the left of the ``=``."""
+    body = '        Config c = new(cfg => { cfg.AddMap("a"); });\n'
+    assert (4, ADD, "receiver_typed_import") in _lambda_edges(tmp_path, body)
+
+
+def test_a_target_typed_new_without_a_type_leaves_the_lambda_untyped(tmp_path: Path) -> None:
+    """``var c = new(cfg => ..)`` names no type, so the literal reads untyped."""
+    body = '        var c = new(cfg => cfg.AddMap("x"));\n'
     assert not [e for e in _lambda_edges(tmp_path, body) if e[1] == ADD]

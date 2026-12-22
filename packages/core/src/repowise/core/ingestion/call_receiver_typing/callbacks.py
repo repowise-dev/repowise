@@ -226,9 +226,14 @@ class CSharpLambdaParameterTypes:
         Only ``Action`` and ``Func`` delegates are read, whose arguments name
         the lambda's parameters directly. The callee is every repo symbol the
         literal's call can name — a constructor for ``new C(..)``, a method of
-        that name otherwise — and one whose parameter count is not the call's
-        argument count is no overload of it. Every survivor must read the same
-        types, or the parameter stays unread.
+        that name otherwise — read through every overload the index collapsed
+        onto it, and one whose parameter count is not the call's argument
+        count is no overload of it. One whose parameter at the literal's
+        position is typed by a repo class, struct, interface or enum cannot
+        take a lambda at all, so it is no reading either rather than an
+        unread one — the tie a ``Config(Expr)`` next to a
+        ``Config(Action<ICfg>)`` would otherwise leave untyped. Every
+        survivor must read the same types, or the parameter stays unread.
         """
         readings = set()
         for sym_id in self._global_symbols.get(lam.callee, ()):
@@ -240,19 +245,31 @@ class CSharpLambdaParameterTypes:
                     continue
             elif sym.kind not in ("method", "function"):
                 continue
-            parameters = _csharp_signature_parameters(sym.signature)
-            if parameters is None or len(parameters) != lam.count:
-                continue
-            declared = self._csharp_declared_type_parameters(sym)
-            if declared is None:
-                readings.add((None,) * len(lam.params))
-                continue
-            readings.add(
-                _csharp_delegate_parameters(parameters, lam.index, len(lam.params), declared)
-            )
+            for overload in self._csharp_overloads_of(sym):
+                self._csharp_read_overload(overload, lam, readings)
         if len(readings) != 1:
             return (None,) * len(lam.params)
         return next(iter(readings))
+
+    def _csharp_read_overload(self, sym, lam: CSharpLambda, readings: set) -> None:
+        """Add one overload's reading of *lam*'s parameters to *readings*.
+
+        An overload the literal cannot bind — wrong parameter count, or its
+        parameter at the literal's position typed by a repo class — adds no
+        reading at all; every other one adds exactly one, read or unread.
+        """
+        parameters = _csharp_signature_parameters(sym.signature)
+        if parameters is None or len(parameters) != lam.count:
+            return
+        if self._csharp_lambda_unbindable(parameters[lam.index]):
+            return
+        declared = self._csharp_declared_type_parameters(sym)
+        if declared is None:
+            readings.add((None,) * len(lam.params))
+            return
+        readings.add(
+            _csharp_delegate_parameters(parameters, lam.index, len(lam.params), declared)
+        )
 
     def _csharp_declared_type_parameters(self, sym) -> frozenset[str] | None:
         """The type parameter names *sym* or its class declare, or None if unreadable.
@@ -285,6 +302,45 @@ class CSharpLambdaParameterTypes:
         at = sym.start_line - 1
         return lines[at] if 0 <= at < len(lines) else ""
 
+    def _csharp_overloads_of(self, sym):
+        """*sym* and every overload of it the global index collapsed onto it.
+
+        The index lists an overload set once under its representative, so a
+        set's other members are read from the member ids recorded for it;
+        a lone symbol answers as itself.
+        """
+        members = self._overload_members.get(sym.id)
+        if not members:
+            return (sym,)
+        found = tuple(
+            overload
+            for overload in (self._symbols_by_id.get(member_id) for member_id, _ in members)
+            if overload is not None and overload.name == sym.name
+        )
+        return found or (sym,)
+
+    def _csharp_lambda_unbindable(self, spelling: str) -> bool:
+        """Whether a parameter typed as *spelling* cannot take a lambda at all.
+
+        Only a bare name the repo declares as a ``class``, ``struct``,
+        ``interface`` or ``enum`` answers yes: a custom ``delegate`` (a
+        ``function`` symbol), a ``delegate``-typed or unknown name may take
+        one and stays an unread reading. A lambda cannot bind to a plain
+        class parameter, so its overload is dropped before the tie check.
+        """
+        written = _csharp_written_type(spelling)
+        if not _CSHARP_IDENT.fullmatch(written) or written in ("Action", "Func"):
+            return False
+        for sym_id in self._global_symbols.get(written, ()):
+            sym = self._symbols_by_id.get(sym_id)
+            if (
+                sym is not None
+                and sym.name == written
+                and sym.kind in ("class", "struct", "interface", "enum")
+            ):
+                return True
+        return False
+
 
 _CS_DELEGATE = re.compile(r"^(?:System\.)?(?:Action|Func)\s*<(.+)>\s*$")
 
@@ -307,6 +363,21 @@ def _csharp_signature_parameters(signature: str) -> tuple[str, ...] | None:
     return None
 
 
+def _csharp_written_type(spelling: str) -> str:
+    """The type text *spelling* declares before its parameter's own name.
+
+    A modifier (``ref``, ``out``, ``in``, ``params``) is dropped first; an
+    untyped or nameless spelling answers as the empty string.
+    """
+    for modifier in ("ref ", "out ", "in ", "params "):
+        spelling = spelling.removeprefix(modifier)
+    name = spelling.rstrip()
+    at = len(name) - 1
+    while at >= 0 and (name[at].isalnum() or name[at] == "_"):
+        at -= 1
+    return name[: at + 1].strip()
+
+
 def _csharp_delegate_parameters(
     parameters: tuple[str, ...], index: int, arity: int, declared: frozenset[str]
 ) -> tuple[str | None, ...]:
@@ -320,14 +391,7 @@ def _csharp_delegate_parameters(
     """
     if index >= len(parameters):
         return (None,) * arity
-    spelling = parameters[index]
-    for modifier in ("ref ", "out ", "in ", "params "):
-        spelling = spelling.removeprefix(modifier)
-    name = spelling.rstrip()
-    at = len(name) - 1
-    while at >= 0 and (name[at].isalnum() or name[at] == "_"):
-        at -= 1
-    written = name[: at + 1].strip()
+    written = _csharp_written_type(parameters[index])
     match = _CS_DELEGATE.match(written)
     if match is None:
         return (None,) * arity

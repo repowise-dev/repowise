@@ -2768,8 +2768,9 @@ def _csharp_lambda_call(
     parenthesis over separators, brackets closed within an earlier argument
     and a whole earlier lambda; a parenthesized parameter list contributes
     its own parenthesis first, which *parenthesized* tells that walk to step
-    over. None where what precedes the literal is an expression the walk
-    cannot read whole: a callee qualified (``mapper.Map(cfg => ..)``) or
+    over. A target-typed ``new`` reads its type from the assignment it sits
+    in instead. None where what precedes the literal is an expression the
+    walk cannot read whole: a callee qualified (``mapper.Map(cfg => ..)``) or
     generic (``Foo<int>(..)``), an operator inside an earlier argument, or
     an assignment (``var f = cfg => ..``) all leave the callee unread.
     """
@@ -2785,12 +2786,49 @@ def _csharp_lambda_call(
     before = _skip_back_ws(cleaned, callee_end)
     if before >= 0 and cleaned[before] == ".":
         return None
+    if callee == "new":
+        # ``Config c = new(cfg => ..)``: the construction names no type
+        # before its argument list, so the assignment's left side is read.
+        declared = _csharp_target_typed_new(cleaned, callee_end)
+        return None if declared is None else (declared, True, opened)
     constructed = False
     if before >= 0:
         token, _ = _csharp_identifier_back(cleaned, before)
         if token == "new":
             constructed = True
     return callee, constructed, opened
+
+
+_CSHARP_TYPELESS_NEW = frozenset({"var", "new", "return", "await", "using", "yield"})
+
+
+def _csharp_target_typed_new(cleaned: str, new_end: int) -> str | None:
+    """The type a ``Type name = new(..)`` construction is typed by, or None.
+
+    Only that exact shape names the type: ``return new(..)`` and ``var
+    name = new(..)`` read none, and a type the ``=``'s left side does not
+    spell as one bare name — qualified, generic, arrayed — is refused the
+    way a qualified callee is.
+    """
+    at = _skip_back_ws(cleaned, new_end)
+    if at < 0 or cleaned[at] != "=":
+        return None
+    at = _skip_back_ws(cleaned, at - 1)
+    if at < 0:
+        return None
+    name, name_end = _csharp_identifier_back(cleaned, at)
+    if not _CSHARP_IDENT.fullmatch(name):
+        return None
+    at = _skip_back_ws(cleaned, name_end)
+    if at < 0:
+        return None
+    type_name, type_end = _csharp_identifier_back(cleaned, at)
+    if not _CSHARP_IDENT.fullmatch(type_name) or type_name in _CSHARP_TYPELESS_NEW:
+        return None
+    before = _skip_back_ws(cleaned, type_end)
+    if before >= 0 and (cleaned[before] == "." or cleaned[before] in "[]<>()"):
+        return None
+    return type_name
 
 
 def _csharp_argument_list_open(cleaned: str, head_begin: int, parenthesized: bool) -> int | None:
