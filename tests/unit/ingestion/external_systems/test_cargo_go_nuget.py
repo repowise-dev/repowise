@@ -70,6 +70,32 @@ replace github.com/internal/lib => ../lib
     assert by_name["github.com/gin-gonic/gin"].version == "v1.10.0"
 
 
+def test_go_major_version_suffix_is_not_the_module_name(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/labstack/echo/v4 v4.12.0
+    github.com/jackc/pgx/v5 v5.6.0
+    github.com/go-resty/resty/v2 v2.13.1
+    gopkg.in/yaml.v3 v3.0.1
+    github.com/gin-gonic/gin v1.10.0
+)
+""",
+    )
+    records = go.parse(p, tmp_path)
+    assert [(r.name, r.display_name, r.category, r.io_kind) for r in records] == [
+        ("github.com/labstack/echo/v4", "Echo", "framework", None),
+        ("github.com/jackc/pgx/v5", "Pgx", "library", "db"),
+        ("github.com/go-resty/resty/v2", "Resty", "library", "network"),
+        ("gopkg.in/yaml.v3", "Yaml", "library", None),
+        ("github.com/gin-gonic/gin", "Gin", "framework", None),
+    ]
+
+
 def test_go_drops_local_path_replacements(tmp_path):
     p = _write(
         tmp_path,

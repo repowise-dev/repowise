@@ -21,6 +21,8 @@ ecosystem: str = "go"
 
 _REQ_LINE = re.compile(r"^\s*([^\s]+)\s+([^\s]+)(?:\s*//\s*(indirect))?\s*$")
 _REPLACE_LINE = re.compile(r"^\s*([^\s]+)(?:\s+[^\s]+)?\s*=>\s*(\S+)")
+# The major version that ends a module path: ``pgx/v5``, ``gopkg.in/yaml.v3``.
+_MAJOR_VERSION = re.compile(r"[/.]v\d+$")
 
 
 def _single_line_form(
@@ -92,15 +94,16 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
         if name in replaced_by_local or name in seen:
             continue
         seen.add(name)
+        short_name = _MAJOR_VERSION.sub("", name).split("/")[-1]
         records.append(
             ExternalSystemRecord(
                 name=name,
                 ecosystem=ecosystem,
                 declared_in=declared_in,
                 version=version,
-                display_name=display_name_for(name.split("/")[-1]),
-                category=classify(name.split("/")[-1]),
-                io_kind=classify_io_kind(name.split("/")[-1]),
+                display_name=display_name_for(short_name),
+                category=classify(short_name),
+                io_kind=classify_io_kind(short_name),
                 is_dev_dep=indirect,
             )
         )
