@@ -92,7 +92,7 @@ def test_a_type_stays_as_written() -> None:
 
 
 def test_a_form_that_is_not_read_differs_from_nothing_written() -> None:
-    held = _types("class A { int[,] grid; void F(int* p) {} }")["A"].members
+    held = _types("class A { int* at; void F(int* p) {} }")["A"].members
     assert held[0].ret == facts.UNREAD
     assert held[1].params[0].type == facts.UNREAD
 

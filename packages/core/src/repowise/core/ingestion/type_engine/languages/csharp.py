@@ -1,0 +1,496 @@
+"""C#: its scoping order, its conversions and what its standard types are for."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
+
+from ...resolvers.dotnet.type_catalog import with_enclosing
+from ...resolvers.dotnet.type_scope import AliasName, FileScope, Found, FoundInRepo, NamespaceName
+from ..facts import Expr
+from ..frontend import LIBRARY, UNDECIDED, Place
+from ..index import Index, MemberInfo, TypeInfo
+from ..types import NULL, Type
+from ..values import Namespace, TypeName, Value
+
+if TYPE_CHECKING:
+    from ..relate import Relations
+    from ..walk import Env, Walker
+
+_STUBS = f"{LIBRARY}|"
+
+
+def _system(name: str) -> tuple[Any, ...]:
+    return ("c", f"{_STUBS}System.{name}", ())
+
+
+_ROOT, _VOID, _BOOL, _INT, _CHAR, _STRING, _VALUE = map(
+    _system, ("Object", "Void", "Boolean", "Int32", "Char", "String", "ValueType")
+)
+_NULLABLE = f"{_STUBS}System.Nullable`1"
+_EXPRESSION = f"{_STUBS}System.Linq.Expressions.Expression`1"
+_GENERIC = f"{_STUBS}System.Collections.Generic."
+_SEQUENCES = (f"{_GENERIC}IEnumerable`1", f"{_GENERIC}IAsyncEnumerable`1")
+#: The interfaces a collection expression can be.
+_LIST_INTERFACES = frozenset(
+    f"{_GENERIC}{name}`1"
+    for name in ("IEnumerable", "IReadOnlyCollection", "IReadOnlyList", "ICollection", "IList")
+)
+_QUERYABLE = f"{_STUBS}System.Linq.IQueryable`1"
+_SPANS = (f"{_STUBS}System.Span`1", f"{_STUBS}System.ReadOnlySpan`1")
+_TASKS = f"{_STUBS}System.Threading.Tasks."
+_PLAIN_TASKS = (f"{_TASKS}Task", f"{_TASKS}ValueTask")
+_TASK, _VALUE_TASK = f"{_TASKS}Task`1", f"{_TASKS}ValueTask`1"
+
+#: The number types an implicit conversion reaches from each, nearest first.
+_WIDER = {
+    "SByte": "Int16 Int32 Int64 Single Double Decimal",
+    "Byte": "Int16 UInt16 Int32 UInt32 Int64 UInt64 Single Double Decimal",
+    "Int16": "Int32 Int64 Single Double Decimal",
+    "UInt16": "Int32 UInt32 Int64 UInt64 Single Double Decimal",
+    "Char": "UInt16 Int32 UInt32 Int64 UInt64 Single Double Decimal",
+    "Int32": "Int64 Single Double Decimal",
+    "UInt32": "Int64 UInt64 Single Double Decimal",
+    "Int64": "Single Double Decimal",
+    "UInt64": "Single Double Decimal",
+    "Single": "Double",
+    "Double": "",
+    "Decimal": "",
+}
+_WIDENINGS: dict[Type, tuple[Type, ...]] = {
+    _system(name): tuple(map(_system, wider.split())) for name, wider in _WIDER.items()
+}
+#: The first number each type holds, and the first it is too small for.
+_INTEGER_RANGES: dict[Type, tuple[int, int]] = {
+    _system(name): (-(1 << bits - 1), 1 << bits - 1) if signed else (0, 1 << bits)
+    for name, bits, signed in (
+        ("SByte", 8, True),
+        ("Byte", 8, False),
+        ("Int16", 16, True),
+        ("UInt16", 16, False),
+        ("UInt32", 32, False),
+        ("UInt64", 64, False),
+    )
+}
+_COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+_UNIVERSAL = frozenset({"ToString", "Equals", "GetHashCode", "GetType"})
+#: What a nullable value has itself; every other member is its value's.
+_OF_NULLABLE = frozenset({"Value", "HasValue", "GetValueOrDefault"})
+#: Expressions C# lets stand as a statement, so a lambda without a value may be one.
+_STATEMENTS = frozenset({"call", "new", "assign", "await", "exit", "seq", "member", "choice"})
+#: Where a stub looks a name up besides its own namespaces.
+_STUB_USINGS = ("System", "System.Collections.Generic", "System.Linq")
+
+
+class CSharp:
+    root: Type = _ROOT
+    void: Type = _VOID
+    truth: Type = _BOOL
+
+    def __init__(
+        self,
+        scope_of: Callable[[str], FileScope],
+        home_of: Callable[[str], str],
+        homes_seen_from: Callable[[str], Iterable[str]],
+    ) -> None:
+        self._scope_of = scope_of
+        self._home_of = home_of
+        self._homes_seen_from = homes_seen_from
+        self._heads: dict[tuple[str, int, str], Any] = {}
+        self._namespaces: dict[tuple[str, int], frozenset[str]] = {}
+        self._stub_spaces: frozenset[str] | None = None
+
+    # -- Names -------------------------------------------------------------
+
+    def aliased(self, ref: tuple[Any, ...], at: Place, index: Index) -> Value:
+        if ref[0] == "n":
+            return self._meaning(ref, at, index)
+        t = index.resolve(ref, at)
+        return TypeName(t) if t is not None else None
+
+    def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
+        meaning = self._meaning(ref, at, index)
+        if isinstance(meaning, TypeName):
+            return meaning.type
+        name, written = ref[1], ref[2]
+        if meaning is not None or any(not t.library for t in index.declared(name, len(written))):
+            return None
+        # Nobody in the repo declares it: a type of some package, by its written name.
+        return ("x", name, tuple(index.resolve(arg, at) for arg in written))
+
+    def _meaning(self, ref: tuple[Any, ...], at: Place, index: Index) -> Value:
+        _, name, written, qualifier = ref
+        targs = tuple(index.resolve(arg, at) for arg in written)
+        if qualifier is None:
+            return self.lookup(name, targs, at, index)
+        around = self._meaning(qualifier, at, index) if qualifier[0] == "n" else None
+        if isinstance(around, Namespace):
+            return self.within(around.path, name, targs, at, index)
+        if isinstance(around, TypeName):
+            nested = index.nested(around.type, name, len(targs))
+            if nested is not None:
+                info, outer = nested
+                return TypeName(("c", info.key, outer + targs))
+        return None
+
+    def lookup(self, name: str, targs: tuple[Type, ...], at: Place, index: Index) -> Value:
+        if not targs and name in at.params:
+            return TypeName(at.params[name])
+        # A keyword type (``int``) is lowered to its full name.
+        if name.startswith("System.") and _STUBS + name in index.types:
+            return TypeName(("c", _STUBS + name, targs))
+        found = self._around(name, targs, at, index)
+        if found is not None:
+            return TypeName(found)
+        index.log.ask(("type", name))
+        arity = _arity(targs)
+        if at.path == LIBRARY:
+            return self._in_stubs(name + arity, targs, at, index)
+        key = (at.path, at.line, name + arity)
+        if key not in self._heads:
+            self._heads[key] = self._scope_of(at.path).head(name + arity, at.line)
+        index.log.ask(("scope", at.path))
+        placed = self._placed(self._heads[key], targs, at, index)
+        if placed is None and self._heads[key] is None:
+            # The imports keep no alias of a type inside a generic one, the facts do.
+            alias: Value = index.alias(at.path, name) if not targs else None
+            return alias or self._only_one(index.declared(name, len(targs)), targs, at, index)
+        return placed
+
+    def _only_one(
+        self, same: list[TypeInfo], targs: tuple[Type, ...], at: Place, index: Index
+    ) -> Value:
+        """The type a name nothing imports still means where a single one has it: a
+        build file nobody could follow may import its namespace."""
+        if len(same) != 1 or same[0].outer is not None:
+            return None
+        if not same[0].library and index.library_has(same[0].name):
+            return None
+        home = self._home_of(at.path)
+        seen = same[0].library or same[0].home == home
+        if seen or same[0].home in self._homes_seen_from(home):
+            return TypeName(("c", same[0].key, targs))
+        return None
+
+    def within(
+        self, space: str, name: str, targs: tuple[Type, ...], at: Place, index: Index
+    ) -> Value:
+        key = f"{_STUBS}{space}.{name}{_arity(targs)}"
+        if at.path == LIBRARY:
+            if key in index.types:
+                return TypeName(("c", key, targs))
+            full = f"{space}.{name}"
+            return Namespace(full) if self._is_stub_space(full, index) else None
+        index.log.ask(("type", name))
+        index.log.ask(("ns", f"{space}.{name}"))
+        found = self._scope_of(at.path).within(space, name + _arity(targs))
+        return self._placed(found, targs, at, index)
+
+    def _around(self, name: str, targs: tuple[Type, ...], at: Place, index: Index) -> Type:
+        """The type *name* that is one of those around *at*, or is nested in one."""
+        owner = at.owner
+        while owner is not None:
+            if owner.name == name and len(owner.params) == len(targs):
+                return ("c", owner.key, self._outer_args(owner, at) + targs)
+            nested = index.nested(owner.instance, name, len(targs))
+            if nested is not None:
+                info, outer = nested
+                return ("c", info.key, outer + targs)
+            owner = owner.outer
+        return None
+
+    @staticmethod
+    def _outer_args(info: TypeInfo, at: Place) -> tuple[Type, ...]:
+        """The arguments of the types around *info*: their own parameters, seen from inside."""
+        outer = info.all_params[: len(info.all_params) - len(info.params)]
+        return tuple(p if p is not None and at.params.get(p[2]) == p else None for p in outer)
+
+    def _in_stubs(self, name: str, targs: tuple[Type, ...], at: Place, index: Index) -> Value:
+        around = [at.space[: len(at.space) - cut] for cut in _tails(at.space)]
+        for inside in (*around, *_STUB_USINGS):
+            key = f"{_STUBS}{inside}.{name}"
+            if key in index.types:
+                return TypeName(("c", key, targs))
+            if self._is_stub_space(f"{inside}.{name}", index):
+                return Namespace(f"{inside}.{name}")
+        return Namespace(name) if self._is_stub_space(name, index) else None
+
+    def _is_stub_space(self, name: str, index: Index) -> bool:
+        if self._stub_spaces is None:
+            self._stub_spaces = with_enclosing(t.space for t in index.types.values() if t.library)
+        return name in self._stub_spaces
+
+    def _placed(self, found: Any, targs: tuple[Type, ...], at: Place, index: Index) -> Value:
+        """What :class:`FileScope` found, as one of the index's types."""
+        if isinstance(found, AliasName):
+            meant: Value = index.alias(at.path, found.name)
+            return meant or self._placed(found.found, targs, at, index)
+        if isinstance(found, NamespaceName):
+            return Namespace(found.name)
+        if isinstance(found, Found):
+            name = found.type.fqn
+            known = _STUBS + name in index.types
+            return TypeName(("c", _STUBS + name, targs) if known else ("x", name, targs))
+        if isinstance(found, FoundInRepo):
+            space, owner, name = found.type
+            name = name.partition("`")[0]
+            if space is None:
+                return TypeName(("x", name, targs))
+            info = self._chosen(
+                [
+                    t
+                    for t in index.declared(name, len(targs))
+                    if t.space == space and (t.outer.name if t.outer is not None else None) == owner
+                ],
+                at,
+            )
+            if info is not None:
+                return TypeName(("c", info.key, self._outer_args(info, at) + targs))
+        return None
+
+    def _chosen(self, types: list[TypeInfo], at: Place) -> TypeInfo | None:
+        """The one of several projects' types of one name that the file at *at* sees."""
+        if len(types) < 2:
+            return types[0] if types else None
+        home = self._home_of(at.path)
+        own = [t for t in types if t.home == home]
+        seen = own or [t for t in types if t.home in self._homes_seen_from(home)]
+        return seen[0] if len(seen) == 1 else None
+
+    def member_imports(self, at: Place, index: Index) -> tuple[Type, ...]:
+        if at.path == LIBRARY:
+            return ()
+        index.log.ask(("scope", at.path))
+        found = []
+        for full in self._scope_of(at.path).statics_at(at.line):
+            space, _, name = full.rpartition(".")
+            meaning = self.within(space, name, (), at, index)
+            if meaning is None:
+                # Written inside a namespace, it may name a type an outer ``using`` imports.
+                meaning = self.lookup(name, (), Place(at.path, at.line), index)
+            if isinstance(meaning, TypeName):
+                found.append(meaning.type)
+        return tuple(found)
+
+    def visible(self, extension: MemberInfo, at: Place, index: Index) -> bool:
+        owner = extension.owner
+        if extension.library or owner is None:
+            return True
+        index.log.ask(("scope", at.path))
+        key = (at.path, at.line)
+        if key not in self._namespaces:
+            scope = self._scope_of(at.path)
+            self._namespaces[key] = scope.namespaces_at(at.line) | set(scope.statics_at(at.line))
+        full = f"{owner.space}.{owner.name}" if owner.space else owner.name
+        return not self._namespaces[key].isdisjoint((owner.space, full))
+
+    # -- What its types are for --------------------------------------------
+
+    def optional(self, t: Type, index: Index) -> Type:
+        return ("c", _NULLABLE, (t,)) if self._is_value(t, index) else t
+
+    def _is_value(self, t: Type, index: Index) -> bool:
+        if t is not None and t[0] == "v":
+            return _VALUE in index.bounds(t)
+        info = index.info(t)
+        if info is None:
+            return t is not None and t[0] == "t"
+        return info.kind in ("struct", "enum") or "struct" in info.mods
+
+    def array_bases(self, elem: Type) -> tuple[Type, ...]:
+        return (
+            ("c", f"{_GENERIC}IList`1", (elem,)),
+            ("c", f"{_GENERIC}IReadOnlyList`1", (elem,)),
+            _system("Array"),
+        )
+
+    def callable_member(self, info: TypeInfo) -> MemberInfo | None:
+        return info.members["Invoke"][0] if info.kind == "delegate" else None
+
+    def unwrapped(self, t: Type) -> Type:
+        if t is not None and t[0] == "c" and t[1] == _EXPRESSION:
+            inside: Type = t[2][0]
+            return inside
+        return t
+
+    def awaited(self, t: Type) -> Type:
+        if t is None or t[0] != "c":
+            return None
+        if t[1] in (_TASK, _VALUE_TASK):
+            inside: Type = t[2][0]
+            return inside
+        return _VOID if t[1] in _PLAIN_TASKS else None
+
+    def element(self, t: Type, index: Index) -> Type:
+        if t is None:
+            return None
+        if t[0] == "a":
+            inside: Type = t[1]
+            return inside
+        if t == _STRING:
+            return _CHAR
+        for sequence in _SEQUENCES:
+            seen = index.as_ancestor(t, sequence)
+            if seen is not None and seen[0] is not None:
+                elem: Type = seen[0][2][0]
+                return elem
+        for hit in index.members(t, "GetEnumerator").hits:
+            for current in index.members(index.value_of(hit), "Current").hits:
+                return index.value_of(current)
+        return None
+
+    def receiver(self, t: Type, name: str) -> Type:
+        if t is not None and t[0] == "c" and t[1] == _NULLABLE and name not in _OF_NULLABLE:
+            inside: Type = t[2][0]
+            return inside
+        return t
+
+    def is_universal(self, name: str) -> bool:
+        return name in _UNIVERSAL
+
+    # -- Conversions -------------------------------------------------------
+
+    def converts(self, a: Type, p: Type, relations: Relations) -> int | None:
+        if a is None or p is None:
+            return UNDECIDED
+        index = relations.index
+        if p[0] == "c" and p[1] == _NULLABLE:
+            if a == NULL:
+                return 1
+            if a[0] == "c" and a[1] == _NULLABLE:
+                return relations.converts(a[2][0], p[2][0])
+            score = relations.converts(a, p[2][0])
+            return None if score is None else score + 1
+        if a[0] == "c" and a[1] == _NULLABLE:
+            info = index.info(p)
+            if p == _ROOT or p[0] != "c" or info is None:
+                return UNDECIDED
+            return relations.converts(a[2][0], p) if info.kind == "interface" else None
+        if a == NULL:
+            return None if self._is_value(p, index) else UNDECIDED
+        if p == _VALUE:
+            if self._is_value(a, index):
+                return 1
+            return UNDECIDED if a[0] in ("v", "x") else None
+        if a in _WIDENINGS and p in _WIDENINGS:
+            wider = _WIDENINGS[a]
+            return 1 + wider.index(p) if p in wider else None
+        if p[0] == "c" and p[1] in _SPANS and (a[0] == "a" or a == _STRING):
+            return 3
+        return UNDECIDED
+
+    def fits_constant(self, value: int, p: Type, index: Index) -> int | None:
+        if p is not None and p[0] == "c" and p[1] == _NULLABLE:
+            p = p[2][0]
+        low, high = _INTEGER_RANGES.get(p, (0, 0))
+        info = index.info(p)
+        zero = value == 0 and info is not None and info.kind == "enum"
+        return 1 if low <= value < high or zero else None
+
+    # -- Expressions -------------------------------------------------------
+
+    def fits_lambda(self, expr: tuple[Any, ...], wanted: Type) -> bool:
+        _, _, body, block, waits, ends = expr
+        if wanted is None:
+            return True
+        void = wanted == _VOID
+        if not block:
+            return not void or (body is not None and body[0] in _STATEMENTS)
+        if not waits:
+            return ends == "never" or (ends == "value") != void
+        if wanted[0] == "c" and not void:
+            gives = wanted[1] in (_TASK, _VALUE_TASK)
+            if not gives and wanted[1] not in _PLAIN_TASKS:
+                return False
+            return ends == "never" or gives == (ends == "value")
+        return ends != "value" or not void
+
+    def fits_list(self, t: Type, index: Index) -> bool:
+        info = index.info(t)
+        if info is not None and t is not None and info.kind == "interface":
+            return t[1] in _LIST_INTERFACES
+        return self.element(t, index) is not None
+
+    def lambda_result(
+        self, expr: tuple[Any, ...], result: Type, has_value: bool, wanted: Type
+    ) -> Type:
+        if not expr[4]:
+            return result
+        plain = wanted is not None and wanted[0] == "c" and wanted[1] in _PLAIN_TASKS
+        if plain or not has_value:
+            return wanted if plain else ("c", _PLAIN_TASKS[0], ())
+        if result is None:
+            return None
+        asked = wanted[1] if wanted is not None and wanted[0] == "c" else None
+        return ("c", asked if asked == _VALUE_TASK else _TASK, (result,))
+
+    def binary(self, op: str, left: Type, right: Type, walker: Walker) -> Type:
+        if op in _COMPARISONS:
+            return _BOOL
+        a, b = self.receiver(left, ""), self.receiver(right, "")
+        if op == "+" and _STRING in (a, b):
+            return _STRING
+        declared = self._operator(op, a, b, walker)
+        if declared is not None:
+            return declared
+        if a in _WIDENINGS and b in _WIDENINGS:
+            wider = a if b == a or a in _WIDENINGS[b] else b
+            # Nothing is computed in a type narrower than ``int``.
+            return _INT if _INT in _WIDENINGS[wider] else wider
+        return a if a == b else None
+
+    @staticmethod
+    def _operator(op: str, a: Type, b: Type, walker: Walker) -> Type:
+        """What the operator *op* one of the operands declares gives."""
+        index, relations = walker.index, walker.relations
+        given: set[Type] = set()
+        for t in (a, b):
+            if t is None or t[0] != "c":
+                continue
+            for hit in index.members(t, f"op{op}").hits:
+                params = index.signature(hit.member).params
+                if len(params) == 2 and all(
+                    relations.converts(x, p) is not None
+                    for x, p in zip((a, b), params, strict=True)
+                ):
+                    given.add(index.value_of(hit))
+        return given.pop() if len(given) == 1 else None
+
+    def read(self, expr: Expr, env: Env, walker: Walker) -> Value:
+        if expr is None or expr[0] != "query":
+            return None
+        inner = env.inner()
+        kind, elem = _SEQUENCES[0], None
+        for keyword, name, written, exprs in expr[1]:
+            first = walker.value(exprs[0], inner) if exprs else None
+            walker.read_all(exprs[1:], inner)
+            if keyword == "from":
+                if elem is None and walker.index.as_ancestor(first, _QUERYABLE) is not None:
+                    kind = _QUERYABLE
+                declared = walker.index.resolve(written, env.at)
+                inner.names[name] = (
+                    declared if written is not None else self.element(first, walker.index)
+                )
+            elif keyword == "let":
+                inner.names[name] = first
+            elif keyword == "join":
+                inner.names[name] = self.element(first, walker.index)
+            elif keyword == "into":
+                inner.names[name] = elem
+            elif keyword == "select":
+                elem = first
+            elif keyword == "group":
+                elem = None
+        return ("c", kind, (elem,))
+
+
+def _arity(targs: tuple[Type, ...]) -> str:
+    return f"`{len(targs)}" if targs else ""
+
+
+def _tails(path: str) -> list[int]:
+    """The lengths to cut from *path* for it and each path around it."""
+    cuts, at = [0], len(path)
+    while (at := path.rfind(".", 0, at)) > 0:
+        cuts.append(len(path) - at)
+    return cuts

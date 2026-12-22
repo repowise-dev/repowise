@@ -122,9 +122,6 @@ class SyntaxReader:
             case "nullable_type":
                 return ("opt", self.type(node.child_by_field_name("type")))
             case "array_type":
-                rank = node.child_by_field_name("rank")
-                if rank is not None and "," in self.text(rank):
-                    return UNREAD
                 return ("arr", self.type(node.child_by_field_name("type")))
             case "tuple_type":
                 elements = [c for c in node.children if c.type == "tuple_element"]
@@ -239,6 +236,14 @@ def _implied_name(value: Expr) -> str | None:
     if value is None:
         return None
     return value[1] if value[0] == "name" else value[2] if value[0] == "member" else None
+
+
+#: The types an integer can have, first fit: its end, and the suffixes it may have.
+_INTEGERS = (
+    ("Int32", 1 << 31, ""),
+    ("UInt32", 1 << 32, "u"),
+    ("Int64", 1 << 63, "l"),
+)
 
 
 class BodyReader(SyntaxReader):
@@ -388,10 +393,14 @@ class BodyReader(SyntaxReader):
     # -- Values ------------------------------------------------------------
 
     def _integer_literal(self, node: Any) -> Expr:
-        written = self.text(node).lower()
-        if "l" in written[-2:]:
-            return ("lit", framework_type("Int64"))
-        return ("lit", framework_type("UInt32") if written.endswith("u") else _INT)
+        written = self.text(node).lower().replace("_", "")
+        digits = written.rstrip("ul")
+        base = {"0x": 16, "0b": 2}.get(digits[:2], 10)
+        value, suffix = int(digits, base), written[len(digits) :]
+        for name, size, needs in _INTEGERS:
+            if value < size and set(suffix) <= set(needs):
+                return ("lit", framework_type(name), value)
+        return ("lit", framework_type("UInt64"), value)
 
     def _real_literal(self, node: Any) -> Expr:
         kinds = {"f": "Single", "m": "Decimal"}

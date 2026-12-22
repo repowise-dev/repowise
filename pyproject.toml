@@ -195,7 +195,7 @@ include = ["repowise*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"repowise.core.ingestion" = ["queries/*.scm"]
+"repowise.core.ingestion" = ["queries/*.scm", "type_engine/stubs/*"]
 # Recursive: the keyless stubs and onboarding templates live in subfolders, and
 # a build that skips MANIFEST.in (a plain source copy) would otherwise ship
 # without them, failing every keyless module, flow and overview page.

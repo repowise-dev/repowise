@@ -1,6 +1,7 @@
 """C# declarations as type-engine facts. Bodies are read by :mod:`.csharp_body`.
 
-Usings are not part of the facts: ``ParsedFile.imports`` and ``type_scope`` own them.
+Of the usings only aliases are kept, for their type arguments: which names a file sees
+is ``type_scope``'s, from ``ParsedFile.imports``.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ class _File(SyntaxReader):
         super().__init__(source)
         self._ids = ids
         self._types: list[_Open] = []
+        self._aliases: list[TypeDecl] = []
         self._bodies: list[Body] = []
         self._statements: list[Any] = []
 
@@ -52,8 +54,31 @@ class _File(SyntaxReader):
         if self._statements:
             body = self._body(lambda reader: ("block", tuple(map(reader.read, self._statements))))
             script = (Member("<script>", "script", mods=("static",), body=body),)
+        self._forget_shared_ids()
         types = tuple(t.decl._replace(members=tuple(t.members)) for t in self._types)
+        # Last, for a nested type names the one around it by its place.
+        types += tuple(self._aliases)
         return FileFacts(Header(types, script), tuple(self._bodies))
+
+    def _forget_shared_ids(self) -> None:
+        """Takes the symbol off types of different scopes that share one, and gives
+        constructors that do their type's: an edge to it would construct them all."""
+        paths: list[tuple[Any, ...]] = []
+        scopes: dict[str | None, set[Any]] = {None: {1, 2}}
+        for held in self._types:
+            decl = held.decl
+            around = paths[decl.outer] if decl.outer is not None else (decl.space,)
+            paths.append((*around, (decl.name, len(decl.tparams))))
+            scopes.setdefault(decl.symbol_id, set()).add(around)
+            for member in held.members:
+                if member.kind == "constructor" and member.mods != ("primary",):
+                    scopes.setdefault(member.symbol_id, set()).add(paths[-1])
+        for held in self._types:
+            if len(scopes[held.decl.symbol_id]) > 1:
+                held.decl = held.decl._replace(symbol_id=None)
+            for i, member in enumerate(held.members):
+                if member.kind == "constructor" and len(scopes[member.symbol_id]) > 1:
+                    held.members[i] = member._replace(symbol_id=held.decl.symbol_id)
 
     def _body(self, read: Callable[[BodyReader], Expr]) -> int | None:
         """The number of the body *read* makes with a fresh reader. None for no body,
@@ -87,8 +112,20 @@ class _File(SyntaxReader):
             elif outer is not None:
                 if self._ids.keeps(node):
                     self._member(node, self._types[outer])
+            elif node.type == "using_directive":
+                self._alias(node, space)
             elif node.type == "global_statement":
                 self._statements.append(node)
+
+    def _alias(self, node: Any, space: str) -> None:
+        name = node.child_by_field_name("name")
+        if name is None or name.next_sibling is None:
+            return
+        target = name.next_sibling.next_sibling
+        decl = TypeDecl(
+            self.text(name), "alias", space, line=node.start_point[0] + 1, target=self.type(target)
+        )
+        self._aliases.append(decl)
 
     def _type(self, node: Any, space: str, outer: int | None) -> None:
         kind = _TYPE_NODES[node.type]
@@ -175,6 +212,13 @@ class _File(SyntaxReader):
         match node.type:
             case "method_declaration":
                 self._method(node, held)
+            case "constructor_declaration" if self._is_extension_block(node, held):
+                receiver = node.child_by_field_name("parameters")
+                self._extensions(node, receiver, node.child_by_field_name("body"), held)
+            case "extension_declaration":
+                parts = {c.type: c for c in node.children}
+                receiver = parts.get("receiver_parameter")
+                self._extensions(node, receiver, parts.get("extension_body"), held)
             case "constructor_declaration":
                 self._constructor(node, held)
             case "field_declaration" | "event_field_declaration":
@@ -192,6 +236,37 @@ class _File(SyntaxReader):
         written = next((c for c in node.children if c.type == "explicit_interface_specifier"), None)
         return f"{self.text(written).rstrip('.')}.{name}" if written is not None else name
 
+    def _is_extension_block(self, node: Any, held: _Open) -> bool:
+        """Whether *node* is an ``extension(T) { ... }`` an older grammar reads as a
+        constructor, which a static class cannot have."""
+        named = self.text(node.child_by_field_name("name")) == "extension"
+        return named and "static" in held.decl.mods
+
+    def _extensions(self, node: Any, receiver: Any, body: Any, held: _Open) -> None:
+        """The members of an extension block, each as the classic extension it stands for."""
+        if receiver is None or body is None:
+            return
+        around = self.type_parameters(node)
+        holder = next((c for c in receiver.children if c.type == "parameter"), receiver)
+        field = holder.child_by_field_name
+        # A block for the type alone (``extension(Order)``) gives only the type.
+        written = field("type") or field("name")
+        written = written or next((c for c in holder.children if c.is_named), None)
+        extended = Param(self.text(field("name")) if field("type") else "_", self.type(written))
+        for member in body.children:
+            if member.type in ("method_declaration", "local_function_statement"):
+                self._method(member, held)
+                made = held.members[-1]
+                static = "static" in made.mods
+                first = extended._replace(mode="type" if static else "this")
+                held.members[-1] = made._replace(
+                    params=(first, *made.params),
+                    tparams=(*around[0], *made.tparams),
+                    bounds=(*around[2], *made.bounds),
+                    mods=made.mods if static else (*made.mods, "static"),
+                    receiver=extended.type,
+                )
+
     def _method(self, node: Any, held: _Open) -> None:
         field = node.child_by_field_name
         name = self.text(field("name"))
@@ -205,7 +280,7 @@ class _File(SyntaxReader):
                 params,
                 names,
                 bounds,
-                self.type(field("returns")),
+                self.type(field("returns") or field("type")),
                 self.modifiers(node),
                 extends,
                 self._ids.at(node, name),
