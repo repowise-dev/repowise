@@ -225,6 +225,25 @@ async def test_measured_groups_by_class_and_filters_one_run(
 
 
 @pytest.mark.asyncio
+async def test_function_waits_come_only_from_the_basis_run(ev_client: AsyncClient, session_factory) -> None:
+    repo_id = await _repo(ev_client, session_factory)
+    await _seed(session_factory, repo_id)
+    async with session_factory() as session:
+        await replace_symbol_hotness(session, repo_id, [
+            {"symbol_id": LOGIN, "run_id": "r1", "rank": 1, "tier": "ranked",
+             "self_share": 0, "wait_share": 0.9, "freshness": "current"},
+        ])
+        await replace_workload_hotness(session, repo_id, [
+            _ranked(LOGIN, "r2", 1, wait_share=0.4),
+            _ranked(LOGIN, "r1", 1, wait_share=0.6534),
+        ])
+        await session.commit()
+    base = f"/api/repos/{repo_id}/evidence/functions"
+    (fn,) = (await ev_client.get(base, params={"symbol_id": LOGIN})).json()["functions"]
+    assert (fn["own_wait_share"], fn["wait_share"], fn["self_share"]) == (0.6534, 0.9, 0)
+
+
+@pytest.mark.asyncio
 async def test_functions_by_symbol_and_by_file(ev_client: AsyncClient, session_factory) -> None:
     repo_id = await _repo(ev_client, session_factory)
     await _seed(session_factory, repo_id)
@@ -237,6 +256,7 @@ async def test_functions_by_symbol_and_by_file(ev_client: AsyncClient, session_f
     login = one[0]
     # The uncalibrated lead tier is never claimed: it reads as ranked.
     assert (login["tier"], login["rank"], login["workload_class"]) == ("ranked", 1, "entry_point")
+    assert "own_wait_share" not in login
     assert login["file_path"] == "src/auth/service.py"
     assert login["measured_at"] == "2026-11-15T00:00:00Z"
 

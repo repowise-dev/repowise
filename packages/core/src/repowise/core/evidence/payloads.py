@@ -190,6 +190,8 @@ def functions_payload(
 def function_payload(row: Any, findings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """One ``symbol_hotness`` row as the route lists it, with its next step."""
     payload = _function_fields(row)
+    if (waits := getattr(row, "own_wait_share", None)) is not None:
+        payload["own_wait_share"] = waits
     # A function the newest run no longer measures has nothing to act on.
     if row.freshness == SUPERSEDED:
         payload["next_step"] = None

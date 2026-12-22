@@ -331,9 +331,11 @@ def _basis(row: Any, windows: Mapping[str, str] = _NO_WINDOWS) -> str:
 
 
 def _share(row: Any) -> str | None:
-    """The self share (the cost) with its interval; a tracer run orders and gives none."""
+    """The wait share or self share with its interval. A tracer gives neither."""
     if row.ordering_only:
         return "ordering only"
+    if (waits := getattr(row, "own_wait_share", None)) is not None:
+        return f"waits {_pct(waits)}"
     if row.self_share is not None and row.share_low is not None and row.share_high is not None:
         return f"{_pct(row.self_share)} self+libraries, {_low(row.share_low)}-{_pct(row.share_high)}"
     if row.self_share is not None:

@@ -54,6 +54,13 @@ def test_symbol_line_names_basis_self_share_interval_repo_self_and_age():
     assert "50%" not in line and "explains" not in line
 
 
+def test_symbol_and_file_use_the_functions_own_waits_without_self_interval():
+    row = _row(self_share=0, wait_share=0.9, own_wait_share=0.6534)
+    for line in (symbol_line(row, NOW), file_line([row], NOW)):
+        assert "waits 65%" in line
+        assert "90%" not in line and "self+libraries" not in line and "10-14%" not in line
+
+
 def test_a_run_stored_without_its_split_leaves_it_out():
     assert symbol_line(_row(repo_self_share=None), NOW) == (
         'rank 3 of repo code in entry_point "cli build" (12% self+libraries, 10-14%), 2d old'

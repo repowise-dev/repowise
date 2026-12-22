@@ -3544,6 +3544,7 @@ export interface MeasuredDriver {
 
 /** What runtime evidence says about one function, from its basis run. */
 export interface MeasuredFunction {
+  own_wait_share?: number | null;
   symbol_id: string;
   file_path: string;
   tier: "measured" | "ranked";

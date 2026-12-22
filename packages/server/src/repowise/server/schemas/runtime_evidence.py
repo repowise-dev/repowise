@@ -715,8 +715,12 @@ class MeasuredNextStep(_Strict):
     static: str | None = None
 
 
-class MeasuredFunction(_Strict):
+class MeasuredFunction(_OmitAbsentWindow):
     """What runtime evidence says about one function, from its basis run."""
+
+    _omit_absent: ClassVar[tuple[str, ...]] = ("own_wait_share",)
+    #: Only the waits that earned this function its rank. wait_share is run-wide.
+    own_wait_share: float | None = None
 
     symbol_id: str
     file_path: str
