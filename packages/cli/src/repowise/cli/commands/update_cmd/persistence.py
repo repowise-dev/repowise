@@ -1445,7 +1445,7 @@ def parser_changed(repo_path: Path) -> bool:
     """Whether the stored graph edges were written by a different parser.
 
     Compares the fingerprint ``persist_incremental_edges`` stamped on the repo
-    row with the running ``parser_fingerprint()``. An unstamped row **is** a
+    row with the running ``graph_fingerprint()``. An unstamped row **is** a
     change: ``init`` stamps a fresh store, so an unstamped one was written
     before the stamp or re-indexed over older edges, and the re-parse this
     triggers is the widen that reconciles and stamps it. Reading absence as
@@ -1459,7 +1459,7 @@ def parser_changed(repo_path: Path) -> bool:
     """
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.core.analysis.test_reachability import unscanned_test_files
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -1482,7 +1482,7 @@ def parser_changed(repo_path: Path) -> bool:
                     # into: there is nothing a re-parse could reconcile.
                     if await has_graph_edges(session, repo.id):
                         return True
-                elif stored != parser_fingerprint():
+                elif stored != graph_fingerprint():
                     return True
                 return bool(await unscanned_test_files(session, repo.id))
         finally:

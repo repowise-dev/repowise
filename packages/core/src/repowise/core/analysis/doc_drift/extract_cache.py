@@ -23,21 +23,20 @@ from typing import Any
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.code_digest import code_digest
 
 log = structlog.get_logger(__name__)
 
 _CACHE_FILENAME = "doc_drift_extract_cache.pkl"
-_HERE = Path(__file__).resolve().parent
-_CORE = _HERE.parent.parent
 # Every module whose code decides an extraction result: the extractor, and the
 # language registry and test-path rules it consults.
 _EXTRACTOR_SOURCES = (
-    _HERE / "extractor.py",
-    _HERE / "models.py",
-    _HERE / "constants.py",
-    _HERE / "extract_cache.py",
-    _CORE / "ingestion" / "languages" / "registry.py",
-    _CORE / "test_paths.py",
+    "analysis/doc_drift/extractor.py",
+    "analysis/doc_drift/models.py",
+    "analysis/doc_drift/constants.py",
+    "analysis/doc_drift/extract_cache.py",
+    "ingestion/languages/registry.py",
+    "test_paths.py",
 )
 
 Extracted = tuple[list[Any], list[Any]]
@@ -47,13 +46,9 @@ Extracted = tuple[list[Any], list[Any]]
 def extract_fingerprint() -> str | None:
     """Digest of what decides an extraction besides the text; ``None`` disables the cache."""
     try:
-        h = hashlib.sha256(sys.version.encode())
-        for source in _EXTRACTOR_SOURCES:
-            h.update(source.name.encode())
-            h.update(source.read_bytes())
-    except Exception:
+        return f"{sys.version}|{code_digest(*_EXTRACTOR_SOURCES)}"
+    except OSError:
         return None
-    return h.hexdigest()
 
 
 class ExtractCache:
