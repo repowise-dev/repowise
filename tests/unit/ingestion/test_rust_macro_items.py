@@ -141,3 +141,12 @@ def test_mod_scope_macro_block_keeps_its_mod_parent() -> None:
     # the same fn written outside any macro block does.
     deep = _find(syms, "deep", "method", parent="inner")
     assert deep.start_line == 3
+
+
+def test_a_mod_declaration_inside_a_macro_block_yields_no_symbol() -> None:
+    """``mod x;`` names another file; a ``mod x { .. }`` with a body is still a symbol."""
+    syms = _symbols("cfg_rt! {\n    mod worker;\n    mod inline { pub fn go() {} }\n}\n")
+
+    assert _named(syms, "worker") == []
+    assert _find(syms, "inline", "module").start_line == 3
+    assert _find(syms, "go", "method", parent="inline").start_line == 3

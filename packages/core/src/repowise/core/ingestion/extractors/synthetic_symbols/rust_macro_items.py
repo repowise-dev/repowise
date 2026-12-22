@@ -76,7 +76,20 @@ def rust_macro_item_symbols(root: Node, src: str, file_info: FileInfo) -> list[S
         return []
     matches = _run_query(query, inner_root)
     config = LANGUAGE_CONFIGS["rust"]
-    return _extract_symbols(matches, config, file_info, blanked.decode("utf-8", errors="replace"))
+    # ``mod x;`` declares a file, whose own symbols answer for it. A symbol here
+    # would hide the function a ``pub use x::x`` beside it re-exports.
+    declared = {
+        node.start_point[0] + 1
+        for captures in matches
+        for node in captures.get("symbol.def", ())
+        if node.type == "mod_item" and node.child_by_field_name("body") is None
+    }
+    text = blanked.decode("utf-8", errors="replace")
+    return [
+        symbol
+        for symbol in _extract_symbols(matches, config, file_info, text)
+        if not (symbol.kind == "module" and symbol.start_line in declared)
+    ]
 
 
 def _qualifying_blocks(root: Node, src: str) -> list[_Block]:
@@ -205,36 +218,38 @@ def _blanked_source(src: str, blocks: list[_Block]) -> bytes | None:
     and byte offsets match the original file exactly.
     """
     raw = src.encode("utf-8")
-    buf = bytearray(0x0A if byte == 0x0A else 0x20 for byte in raw)
-    keep: list[tuple[int, int]] = []
+    kept = bytearray(_spaces(raw))
     for block in blocks:
-        children = block.tree.children
-        if len(children) < 2:
-            continue
-        # The interior between the braces.
-        keep.append((children[0].end_byte, children[-1].start_byte))
-        # Enclosing ``mod`` framing, so items keep their mod parent.
-        ancestor = block.anchor.parent
-        while ancestor is not None:
-            if ancestor.type == "mod_item":
-                body = ancestor.child_by_field_name("body")
-                if body is not None:
-                    keep.append((ancestor.start_byte, body.start_byte + 1))
-                    keep.append((body.end_byte - 1, ancestor.end_byte))
-            ancestor = ancestor.parent
-    for start, end in keep:
-        if 0 <= start <= end <= len(raw):
-            buf[start:end] = raw[start:end]
-    # Blank every qualifying invocation's framing (name, ``!``, braces):
-    # a nested invocation's framing sits inside its outer block's interior,
-    # and must not survive into the re-parse.
+        for start, end in _kept_spans(block):
+            kept[start:end] = raw[start:end]
+    # Then blank every invocation's framing (name, ``!``, braces): a nested
+    # one's sits inside its outer block's interior, and must not survive.
     for block in blocks:
         for start, end in block.framing:
-            if 0 <= start <= end <= len(buf):
-                for i in range(start, end):
-                    if buf[i] != 0x0A:
-                        buf[i] = 0x20
-    return bytes(buf)
+            kept[start:end] = _spaces(kept[start:end])
+    return bytes(kept)
+
+
+def _spaces(text: bytes | bytearray) -> bytes:
+    """*text* with every byte but a newline turned into a space."""
+    return bytes(0x0A if byte == 0x0A else 0x20 for byte in text)
+
+
+def _kept_spans(block: _Block) -> list[tuple[int, int]]:
+    """Byte spans of *block*'s interior, and of the ``mod`` framing around it."""
+    children = block.tree.children
+    if len(children) < 2:
+        return []
+    spans = [(children[0].end_byte, children[-1].start_byte)]
+    # Enclosing ``mod`` framing, so items keep their mod parent.
+    ancestor = block.anchor.parent
+    while ancestor is not None:
+        body = ancestor.child_by_field_name("body") if ancestor.type == "mod_item" else None
+        if body is not None:
+            spans.append((ancestor.start_byte, body.start_byte + 1))
+            spans.append((body.end_byte - 1, ancestor.end_byte))
+        ancestor = ancestor.parent
+    return spans
 
 
 def _framing_spans(block: Node, tree: Node) -> list[tuple[int, int]]:
