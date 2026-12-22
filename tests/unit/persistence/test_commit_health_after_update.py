@@ -338,6 +338,7 @@ async def test_an_update_without_git_input_scans_a_few_older_commits(
     monkeypatch.setattr(scan_mod, "scan_commits", _scanner(str(repo), 0))
     await _persist(repo)
     monkeypatch.setenv(drain_mod.BACKGROUND_ENV, "1")
+    spawned.clear()  # the first update left everything
 
     monkeypatch.setattr(scan_mod, "scan_commits", _scanner(str(repo)))
     await persist_incremental_index(
