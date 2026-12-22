@@ -75,6 +75,7 @@ _INTEGER_RANGES: dict[Type, tuple[int, int]] = {
     )
 }
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+_ANY_FUNCTION = frozenset({"System.Delegate", "System.MulticastDelegate"})
 #: What every value has, with how many arguments it takes.
 _UNIVERSAL = {"ToString": 0, "Equals": 1, "GetHashCode": 0, "GetType": 0}
 #: What a nullable value has itself; every other member is its value's.
@@ -443,7 +444,11 @@ class CSharp:
         return tuple(base for base, held in read if held is None or held.kind != "interface")
 
     def may_be_function(self, t: Type) -> bool:
-        return t is None or type_catalog().may_have(t[1], "Invoke", None) is not False
+        if t is None:
+            return True
+        name = t[1].removeprefix(_STUBS) if t[0] in ("c", "x") else ""
+        outside = t[0] == "x" and type_catalog().may_have(name, "Invoke", None) is not False
+        return outside or name in _ANY_FUNCTION
 
     def is_universal(self, name: str, arguments: int | None = None) -> bool:
         return name in _UNIVERSAL and arguments in (None, _UNIVERSAL[name])

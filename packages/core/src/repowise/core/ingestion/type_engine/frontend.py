@@ -119,7 +119,8 @@ class FrontEnd(Protocol):
         that many *arguments* if they are given. *static*: static members count too."""
 
     def may_be_function(self, t: Type) -> bool:
-        """Whether *t*, an outside type, may be one of functions."""
+        """Whether *t*, which says nothing of what a function takes and gives, may still
+        be one: a type nobody read, or one that any function is."""
 
     def is_universal(self, name: str, arguments: int | None = None) -> bool:
         """Whether every value has a member *name*, so that it proves nothing."""

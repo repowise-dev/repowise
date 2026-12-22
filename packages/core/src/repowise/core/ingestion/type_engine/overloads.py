@@ -320,10 +320,9 @@ class Overloads:
         fixed = substitute(wanted, bound)
         function = self._index.function_type(fixed)
         if function is None:
-            if fixed is not None and fixed[0] == "x" and not self._lang.may_be_function(fixed):
-                return None
-            untyped = fixed is None or fixed[0] in ("v", "x") or fixed == self._lang.root
-            return Score(FREE, open=True) if untyped else None
+            untyped = fixed is None or fixed[0] == "v" or fixed == self._lang.root
+            maybe = untyped or self._lang.may_be_function(fixed)
+            return Score(FREE, open=True) if maybe else None
         if isinstance(value, Deferred):
             return self._lambda_fits(value, function, own, bound, infer)
         assert isinstance(value, Group)
@@ -453,8 +452,7 @@ class Overloads:
         if value is None or p is None or q is None:
             return 0
         if isinstance(value, Group) or _is_lambda(value):
-            unknown = a.scores[i].open or b.scores[i].open
-            return self._better_function(p, q, a.scores[i].gives, unknown)
+            return self._better_function(p, q, a.scores[i], b.scores[i])
         if agrees(p, q):
             return 0
         exact, other = a.scores[i].distance == SAME, b.scores[i].distance == SAME
@@ -466,24 +464,32 @@ class Overloads:
         maybe = FREE in (a.scores[i].distance, b.scores[i].distance)
         return -1 if maybe else self._closer(p, q)
 
-    def _better_function(self, p: Type, q: Type, gives: Type, unknown: bool) -> int:
-        """As :meth:`_better_argument` for a function that gives *gives*. With an *unknown*
-        result it rules neither of two that want different ones out, so neither wins."""
+    def _better_function(self, p: Type, q: Type, a: Score, b: Score) -> int:
+        """As :meth:`_better_argument` for a function. One with an unknown result rules
+        neither of two that want different ones out, so neither wins."""
         f, g = self._index.function_type(p), self._index.function_type(q)
         if f is None or g is None:
-            other = p if f is None else q
-            outside = other is not None and other[0] == "x"
-            return -1 if outside else (f is not None) - (g is not None)
-        r, s = f[2], g[2]
-        if len(f[1]) != len(g[1]) or r == s:
+            if self._beats_any(f, q, a):
+                return 1
+            return -1 if f is not None or g is not None else 0
+        if len(f[1]) != len(g[1]) or f[2] == g[2]:
             return 0
-        if unknown:
-            return -1
+        return -1 if a.open or b.open else self._better_result(f[2], g[2], a.gives)
+
+    def _better_result(self, r: Type, s: Type, gives: Type) -> int:
         if self._lang.void in (r, s):
             return 1 if s == self._lang.void else -1
         if gives is not None and gives in (r, s):
             return 1 if r == gives else -1
         return self._closer(r, s)
+
+    def _beats_any(self, function: Any, other: Type, score: Score) -> bool:
+        """Whether *function*, matched with *score*, is surely better than *other*, which
+        does not say what it takes: *other* may be a function too, and an unknown result
+        may not fit *function*."""
+        if function is None or other is None or other[0] == "x":
+            return False
+        return not score.open or function[2] == self._lang.void
 
     def _closer(self, p: Type, q: Type) -> int:
         """1 when *p* converts to *q* and not back: the nearer of the two."""

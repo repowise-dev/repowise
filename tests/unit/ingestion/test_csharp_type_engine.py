@@ -485,6 +485,28 @@ public class Use {
     }
 
 
+def test_a_lambda_may_go_where_any_function_goes() -> None:
+    found = _one("""using System; using Vendor;
+public class Own { public int Number() => 1; }
+public class Use {
+  static void Map(Delegate d) {}
+  static void Map(Func<int> f) {}
+  static void Run(object o) {}
+  static void Run(Action a) {}
+  static void Only(string s, Delegate d) {}
+  void Go(Client c, Own o) {
+    /*open*/Map(() => c.Save()); /*known*/Map(() => o.Number()); /*void*/Run(() => c.Save());
+    /*only*/Only("/", () => c.Save());
+  }
+}""")
+    assert found == {
+        "open": ["?overload"],
+        "known": ["Use.Map@5"],
+        "void": ["Use.Run@7"],
+        "only": ["Use.Only@8"],
+    }
+
+
 def test_an_argument_of_an_unread_type_does_not_choose_what_it_may_be() -> None:
     found = _one("""using System.Diagnostics;
 public class Own {}
