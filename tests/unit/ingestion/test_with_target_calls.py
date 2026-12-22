@@ -115,3 +115,22 @@ def test_a_base_outside_the_repository_may_declare_enter(tmp_path: Path) -> None
 )
 def test_targets(tmp_path: Path, use: str, expected: set[str]) -> None:
     assert _fetched(tmp_path, _RETURNS_SELF, use) == expected
+
+
+@pytest.mark.parametrize(
+    ("use", "expected"),
+    [
+        ("def f(c: Client, p):\n    with open(p) as c:\n        c.fetch()\n", set()),
+        ("def f(\n    p,\n    c: Client\n):\n    with open(p) as c:\n        c.fetch()\n", set()),
+        ("def f(p):\n    c = Client()\n    with open(p) as c:\n        c.fetch()\n", set()),
+        # The annotation is there to say what the ``with`` binds.
+        (
+            "def f(p):\n    c: Client\n    with open(p) as c:\n        c.fetch()\n",
+            {"Client"},
+        ),
+    ],
+)
+def test_a_target_nothing_types_takes_the_type_from_its_name(
+    tmp_path: Path, use: str, expected: set[str]
+) -> None:
+    assert _fetched(tmp_path, _RETURNS_SELF, use) == expected

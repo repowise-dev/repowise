@@ -7,7 +7,7 @@ from collections.abc import Iterable
 
 from ..decorator_names import is_property_accessor, is_property_getter
 from ..languages.python_modules import module_parts
-from ..languages.receiver_types import scan_binding_positions
+from ..languages.receiver_types import CallAssignment, scan_binding_positions
 from ..models import NamedBinding, ParsedFile, Symbol
 from ..return_types import declared_return_type
 from ..type_names import bare_type_name
@@ -108,6 +108,18 @@ def _returns_self(
     )
 
 
+def _context_result(
+    symbol: Symbol, parsed: ParsedFile, lines: list[str], self_bound: list[int]
+) -> str | None:
+    """What the ``__enter__`` or ``__aenter__`` *symbol* yields, for ``context_results``."""
+    if symbol.is_async is not (symbol.name == "__aenter__") or symbol.end_line > len(lines):
+        return None
+    written = (declared_return_type(symbol.signature or "") or "").strip("\"' ")
+    if _returns_self(symbol, parsed, lines, self_bound) or bare_type_name(written) == "Self":
+        return _OWN_OBJECT
+    return written if written.isidentifier() else None
+
+
 def context_results(parsed: ParsedFile, text: str) -> dict[str, str | None]:
     """``{method id: what it yields}`` for each ``__enter__``/``__aenter__`` in *parsed*.
 
@@ -125,14 +137,7 @@ def context_results(parsed: ParsedFile, text: str) -> dict[str, str | None]:
     self_bound = [line for line, _, name in scan_binding_positions(text, "python") if name == "self"]
     out: dict[str, str | None] = {}
     for symbol in methods:
-        written = (declared_return_type(symbol.signature or "") or "").strip("\"' ")
-        result: str | None = None
-        if symbol.is_async is not (symbol.name == "__aenter__") or symbol.end_line > len(lines):
-            pass
-        elif _returns_self(symbol, parsed, lines, self_bound) or bare_type_name(written) == "Self":
-            result = _OWN_OBJECT
-        elif written.isidentifier():
-            result = written
+        result = _context_result(symbol, parsed, lines, self_bound)
         out[symbol.id] = result if out.get(symbol.id, result) == result else None
     return out
 
@@ -222,6 +227,36 @@ class PythonReturnTypes:
             found = self._class_named(path, result) if result is not None else None
             return None if found is None else found[1]
         return None
+
+    def _with_target_agrees(
+        self,
+        path: str,
+        types: dict[str, str | None],
+        target: CallAssignment,
+        type_id: str | None,
+        start: int,
+    ) -> bool:
+        """Whether a ``with`` that binds a *type_id* to *target* leaves its declared type standing.
+
+        *type_id* None is a value nothing types, such as ``open(p)``. The
+        name's earlier type says nothing about it, unless a bare ``c: Client``
+        in the body that starts at *start* is there to say what it binds.
+        """
+        named = types[target.name]
+        if named is None:
+            return True
+        if type_id is not None:
+            found = self._class_named(path, named)
+            return found is not None and found[1] == type_id
+        lines = self._text_of(path).splitlines()
+        return any(
+            d.name == target.name
+            and d.closer == "\n"
+            and start < d.line <= target.line
+            # The last parameter of a signature ends its line the same way.
+            and not lines[d.line].lstrip().startswith(")")
+            for d in self._declarations_for(path, "python")
+        )
 
     def _context_results_for(self, path: str) -> dict[str, str | None]:
         found = self._context_results.get(path)

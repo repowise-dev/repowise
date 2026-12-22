@@ -2210,9 +2210,9 @@ class ReceiverTypingMixin(
         body also binds other than by a call assignment is skipped, and one
         whose call assignments do not all yield a type is unanswerable. So is
         a C++ one: sibling blocks reuse a name, and the body is read as one
-        scope. A ``with`` target that enters as another class than a declaration
-        gives its name makes the name unanswerable too. A C++ free call that is no function call records a name (see
-        ``_cpp_call_assigned_type``).
+        scope. A ``with`` target may take a declared name's type away too (see
+        ``_with_target_agrees``). A C++ free call that is no function call
+        records a name (see ``_cpp_call_assigned_type``).
         """
         assignments = self._call_assignments_for(file_path, language)
         sites = self._call_sites_for(file_path)
@@ -2239,9 +2239,7 @@ class ReceiverTypingMixin(
             if assignment.enter is not None:
                 type_id = self._entered_type_id(type_id, assignment.enter)
             if assignment.name in declared:
-                named = types[assignment.name]
-                found = self._class_named(file_path, named) if named is not None else None
-                if type_id is not None and (found is None or found[1] != type_id):
+                if not self._with_target_agrees(file_path, types, assignment, type_id, start):
                     types[assignment.name] = None
             elif type_id is not None:
                 record_type(types, assignment.name, type_id)
