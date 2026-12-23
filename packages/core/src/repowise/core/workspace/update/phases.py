@@ -100,10 +100,12 @@ async def run_cross_repo_hooks(
     timings.on_phase_done("workspace_store")
     _log_phase(timings, "workspace_store")
 
-    # A run that failed anywhere is retried on the next update rather than
-    # stamped as done.
+    # A run that failed anywhere is retried on the next update: not stamped as
+    # done, nor left with the stamp of the run before it.
     if settled:
         stamp_analysis_config(ws_config, workspace_root)
+    else:
+        _stamp_path(workspace_root).unlink(missing_ok=True)
 
     # Each updated repo snapshotted its components before contracts were
     # extracted at its new commit; measure them now. An unchanged provider
