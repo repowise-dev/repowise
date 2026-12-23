@@ -526,6 +526,28 @@ def test_a_property_is_called_only_with_what_it_takes(
     assert _one(text) == {"1": expected}
 
 
+@pytest.mark.parametrize(
+    ("outer", "call", "expected"),
+    [
+        ("", 'act("x")', "K.act"),
+        ("", 'act("x", "y")', "?overload K.act"),
+        ("val act: (Long) -> String = TODO()\n", 'act("x")', "?overload K.act act"),
+    ],
+)
+def test_a_property_that_takes_no_such_arguments_is_certain_only_alone_and_by_their_number(
+    outer: str, call: str, expected: str
+) -> None:
+    text = (
+        f"package app\n{outer}class K {{\n    val act: (Int) -> String = TODO()\n"
+        f"    fun go() {{ {call} }}\n}}\n"
+    )
+    parsed = _parsed({"app/m.kt": text})
+    engine = CallResolver(parsed, {"app/m.kt": set()}, repo_path=None)._engine_for("app/m.kt")
+    answer = engine.answers("app/m.kt")[text.encode().index(call.encode())]
+    symbols = [s.partition("::")[2].replace("::", ".") for s in (*answer.symbols, *answer.candidates)]
+    assert " ".join([f"?{answer.unknown}"] * bool(answer.unknown) + symbols) == expected
+
+
 def test_a_property_called_on_a_receiver_takes_the_arguments_behind_it() -> None:
     text = (
         'class Ctx\nclass K {\n    val act: Ctx.(List<String>) -> String = { "" }\n'

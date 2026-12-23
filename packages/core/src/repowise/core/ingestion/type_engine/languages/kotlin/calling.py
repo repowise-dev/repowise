@@ -337,7 +337,7 @@ class Caller(Evaluator):
             return False, None
         if misfits:
             return True, self._misfit(misfits, [] if refused else near, site, args)
-        return self.invoked(refused[0].type, site, args, env, wanted, refused[0].symbol)
+        return True, self._refused(list(dict.fromkeys(refused)), site, args, env, wanted)
 
     def _is_called(self, value: Held) -> bool:
         return self.index.function_type(value.type) is not None
@@ -361,6 +361,20 @@ class Caller(Evaluator):
         self.settle(args)
         is_type = scope.outside.rpartition(".")[2][:1].isupper()
         return True, ("x", scope.outside, ()) if is_type else None
+
+    def _refused(
+        self, held: list[Held], site: int | None, args: list[Given], env: Env, wanted: Type
+    ) -> Type:
+        """Answers a call that none of the values *held* takes, as :meth:`_misfit` does."""
+        only = held[0]
+        function = only.type is not None and only.type[0] == "f"
+        if len(held) == 1 and not (function and not self.chooser.counts(only.type, args)):
+            # Nothing else has the name, so an argument was read wrong.
+            return self.invoked(only.type, site, args, env, wanted, only.symbol)[1]
+        self.settle(args)
+        symbols = tuple(value.symbol for value in held if value.symbol is not None)
+        self.answer(site, Answer(unknown="overload", candidates=symbols))
+        return None
 
     def _misfit(
         self,

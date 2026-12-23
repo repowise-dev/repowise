@@ -127,15 +127,19 @@ class Chooser:
             placed = place(self._defaulted(member, params), args)
         return placed
 
-    def takes(self, function: Any, args: Sequence[Given]) -> bool:
-        """Whether a value of the type *function* is called with *args*. One that is
+    @staticmethod
+    def counts(function: Any, args: Sequence[Given]) -> bool:
+        """Whether a value of the type *function* takes this many arguments. One that is
         written like an extension has its receiver in front of them or as the first."""
         params = function[1]
-        if params is None:
-            return True
+        return params is None or len(params) - len(args) in (0, 1 if function[3] else 0)
+
+    def takes(self, function: Any, args: Sequence[Given]) -> bool:
+        """Whether a value of the type *function* is called with *args*."""
+        params = function[1]
+        if params is None or not self.counts(function, args):
+            return params is None
         missing = len(params) - len(args)
-        if missing not in (0, 1 if function[3] else 0):
-            return False
         return all(
             arg.label is None and arg.mode != SPREAD and self._score(arg, to) is not None
             for arg, to in zip(args, params[missing:], strict=True)
