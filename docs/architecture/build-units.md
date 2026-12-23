@@ -251,8 +251,8 @@ same answer from its nodes alone. Rows that carry a service are stamped with
 `RepoServices.fingerprint()`: a manifest change that moves a service has them
 read again even when no source file changed. An index that could not be read, or
 that an older release wrote without units, says nothing about services: the repo
-keeps the ones its rows were placed in (`services_or_last`) until it is indexed
-again.
+keeps the ones its contracts and routes were placed in, under the names the last
+system graph had, until it is indexed again.
 
 Ceiling: a `package.json` or other manifest read only by the fallback shares its
 root's one unit, so its files are not told apart from another package's there.

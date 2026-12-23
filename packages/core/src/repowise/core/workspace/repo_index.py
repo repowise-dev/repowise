@@ -453,8 +453,6 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
     for a repo that lost its services (:func:`services_or_last`).
     """
     from repowise.core.build_units.services import NO_SERVICES, load_repo_services
-    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
-    from repowise.core.persistence.crud.build_units import has_build_units
 
     from .registry import open_repo_db, repo_db_path
 
@@ -468,14 +466,10 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
                 repo = await checkout_repository(session, repo_path)
                 if repo is None:
                     return NO_SERVICES
-                # Only an index this build wrote can say that the repo has none.
-                # Ceiling: a repo of Dockerfile folders alone, new to the workspace
-                # with an older index, is one service until it is indexed again.
-                current = repo.graph_edges_parser_fingerprint == graph_fingerprint()
-                if not current and not await has_build_units(session, repo.id):
+                services = await load_repo_services(session, repo.id)
+                if services is None:
                     _log.info("'%s' keeps its services until it is indexed again", alias)
-                    return None
-                return await load_repo_services(session, repo.id)
+                return services
             finally:
                 await _close_index_db(session, engine)
         except Exception:
@@ -487,16 +481,23 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
 
 
 def services_or_last(
-    loaded: Mapping[str, RepoServices], aliases: Iterable[str], contracts: Iterable[Contract]
+    loaded: Mapping[str, RepoServices],
+    aliases: Iterable[str],
+    contracts: Iterable[Contract],
+    named: Mapping[str, RepoServices] | None = None,
 ) -> dict[str, RepoServices]:
-    """*loaded*, and for each other repo of *aliases* the services its *contracts* were placed in."""
+    """*loaded*, and for each other repo of *aliases* the services its *contracts* were placed in.
+
+    Contracts hold no names: *named* is where a caller that shows them had them last.
+    """
     from repowise.core.build_units.services import RepoServices
 
     paths: dict[str, set[str]] = {a: set() for a in aliases if a not in loaded}
     for contract in contracts if paths else ():
         if contract.service and contract.repo in paths:
             paths[contract.repo].add(contract.service)
-    return {**loaded, **{a: RepoServices.from_paths(p) for a, p in paths.items()}}
+    names = {a: named[a].names if named and a in named else {} for a in paths}
+    return {**loaded, **{a: RepoServices(tuple(p), names[a]) for a, p in paths.items()}}
 
 
 async def open_workspace_index(

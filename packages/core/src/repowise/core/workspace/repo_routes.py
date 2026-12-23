@@ -579,6 +579,7 @@ async def refresh_route_table(
     :func:`read_routes`'s.
     """
     from repowise.core.persistence.crud.http_routes import (
+        list_http_routes,
         replace_http_routes,
         stamp_routes_fingerprint,
         stored_routes_fingerprint,
@@ -591,6 +592,9 @@ async def refresh_route_table(
         return None
     try:
         services = await load_repo_services(session, repo_id)
+        if services is None:
+            stored_routes = await list_http_routes(session, repo_id)
+            services = RepoServices.from_paths({r.service for r in stored_routes if r.service})
         fingerprint = routes_fingerprint(repo_path, services)
         if changed_paths is not None:
             stored = await stored_routes_fingerprint(session, repo_id)

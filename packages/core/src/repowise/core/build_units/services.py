@@ -217,18 +217,32 @@ def _serves(folder: str) -> bool:
     return not folder or _ships(f"{folder}/_")
 
 
-async def load_repo_services(session: AsyncSession, repository_id: str) -> RepoServices:
-    """The services of a repository, from its stored build units and files."""
+async def load_repo_services(session: AsyncSession, repository_id: str) -> RepoServices | None:
+    """The services of a repository, from its stored build units and files.
+
+    None when they are not known: the index has no units, and an older build
+    wrote it, so it cannot say that the repo has none. A caller with stored rows
+    keeps the services those were placed in.
+    """
     from sqlalchemy import select
 
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence.crud import indexed_file
     from repowise.core.persistence.crud.build_units import (
         load_build_unit_rows,
         load_owned_files,
     )
-    from repowise.core.persistence.models import GraphNode
+    from repowise.core.persistence.models import GraphNode, Repository
 
     units = await load_build_unit_rows(session, repository_id)
+    if not units:
+        # Ceiling: a repo of Dockerfile folders alone, with an older index and no
+        # stored rows, is one service until it is indexed again.
+        written_by = await session.scalar(
+            select(Repository.graph_edges_parser_fingerprint).where(Repository.id == repository_id)
+        )
+        if written_by != graph_fingerprint():
+            return None
     shared = shared_root_units(units)
     owned: Mapping[str, Iterable[str]] = (
         await load_owned_files(session, repository_id, shared) if shared else {}

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import posixpath
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -376,11 +377,16 @@ def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServic
     file. That holds for nodes and links written by the same build, which a
     workspace update always does.
     """
-    paths: dict[str, list[str]] = {}
+    names: dict[str, dict[str, str]] = {}
     for node in nodes:
         if path := node.get("service_path"):
-            paths.setdefault(node["repo"], []).append(path)
-    return {repo: RepoServices.from_paths(found) for repo, found in paths.items()}
+            names.setdefault(node["repo"], {})[path] = node.get("name") or ""
+    return {
+        repo: RepoServices(
+            tuple(found), {p: n for p, n in found.items() if n and n != posixpath.basename(p)}
+        )
+        for repo, found in names.items()
+    }
 
 
 class _GraphBuilder:
@@ -642,8 +648,13 @@ async def run_system_graph_build(
     """
     if services_by_repo is None:
         services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
+    aliases = [r.alias for r in ws_config.repos]
+    last = None if services_by_repo.keys() >= set(aliases) else load_system_graph(workspace_root)
     services_by_repo = services_or_last(
-        services_by_repo, [r.alias for r in ws_config.repos], store.contracts
+        services_by_repo,
+        aliases,
+        store.contracts,
+        services_from_nodes(n.to_dict() for n in last.nodes) if last else None,
     )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
