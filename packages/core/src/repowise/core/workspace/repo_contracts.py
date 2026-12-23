@@ -35,6 +35,7 @@ from repowise.core.workspace.config import ContractConfig
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     CONTRACTS_VERSION,
+    INDEXED_KEY,
     ContractStore,
     normalize_contract_id,
     write_contract_store,
@@ -47,8 +48,6 @@ _log = logging.getLogger("repowise.workspace.repo_contracts")
 
 #: ``repo_provenance`` key holding the uncommitted-files fingerprint.
 DIRTY_FP_KEY = "dirty_fp"
-#: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
-INDEXED_KEY = "indexed"
 
 
 def repo_contracts_path(repo_path: Path) -> Path:
@@ -197,16 +196,7 @@ def diff_repo_contracts(previous: ContractStore, current: ContractStore) -> Repo
     def ends(store: ContractStore) -> set[tuple[str, str | None, str]]:
         return {(c.role, c.service, normalize_contract_id(c.contract_id)) for c in store.contracts}
 
-    # The engine indexes providers by contract id alone, and two services of
-    # one repo can serve the same id: diffed together, one service's removal
-    # hides behind the other's surviving copy. Diff each service on its own.
-    prev_parts, curr_parts = _by_provider_service(previous), _by_provider_service(current)
-    changes: list[BreakingChange] = []
-    for owner in sorted(set(prev_parts) | set(curr_parts), key=str):
-        empty = ContractStore()
-        changes += detect_breaking_changes(
-            prev_parts.get(owner, empty), curr_parts.get(owner, empty)
-        ).changes
+    changes = detect_breaking_changes(previous, current).changes
     changed = (ends(previous) ^ ends(current)) | {
         ("provider", c.provider_service, normalize_contract_id(c.contract_id)) for c in changes
     }
@@ -218,19 +208,6 @@ def diff_repo_contracts(previous: ContractStore, current: ContractStore) -> Repo
             key = (c.provider_repo, c.provider_service, normalize_contract_id(c.contract_id))
             breaking.setdefault(key, c)
     return RepoContractChange(changed=len(changed), breaking=list(breaking.values()))
-
-
-def _by_provider_service(store: ContractStore) -> dict[tuple[str, str | None], ContractStore]:
-    """*store*'s providers and their links, one store per (repo, service)."""
-    parts: dict[tuple[str, str | None], ContractStore] = {}
-    for c in store.contracts:
-        if c.role == "provider":
-            parts.setdefault((c.repo, c.service), ContractStore()).contracts.append(c)
-    for lk in store.contract_links:
-        part = parts.get((lk.provider_repo, lk.provider_service))
-        if part is not None:
-            part.contract_links.append(lk)
-    return parts
 
 
 def _stamp_holds(

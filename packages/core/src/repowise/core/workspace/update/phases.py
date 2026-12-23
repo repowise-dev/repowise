@@ -392,18 +392,14 @@ def _breaking_change_phase(
 ) -> None:
     """Diff the previous (on-disk) contracts against the fresh set and persist the report.
 
-    Gated on the SHAPE of the result, not on whether an exception escaped.
-    Diffing a populated baseline against an empty set reports every contract
-    in the workspace as removed, and extraction has more than one way to hand
-    back nothing: it raises, or it returns an empty store early because fewer
-    than two repos are currently indexed (a repo unmounted, renamed, or having
-    just lost its .repowise/). Both would publish themselves as the largest
-    breaking change the workspace has ever seen. An empty result is only
-    trustworthy when the baseline is empty too.
+    Skipped when extraction read no repo at all: it raised, or it returned an
+    empty store because fewer than two repos are indexed. That says nothing
+    about the baseline, so the last report stands. A single repo that was not
+    read is left out by the comparison itself.
     """
     from ..breaking_change import run_breaking_change_detection
 
-    if extraction_ok and (store.contracts or not previous_store.contracts):
+    if extraction_ok and (store.repo_provenance or not previous_store.contracts):
         report = None
         timings.on_phase_start("breaking_change", None)
         try:
@@ -418,9 +414,8 @@ def _breaking_change_phase(
         )
     else:
         _log.warning(
-            "Skipping breaking-change detection: extraction produced no contracts "
-            "(ok=%s) while the previous artifact holds %d — diffing these would "
-            "report the whole workspace as removed",
+            "Skipping breaking-change detection: extraction read no repo "
+            "(ok=%s) while the previous artifact holds %d contract(s)",
             extraction_ok,
             len(previous_store.contracts),
         )
