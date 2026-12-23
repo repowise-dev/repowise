@@ -49,8 +49,16 @@ async def load_repo_components(
     repo_root: Path | str,
     *,
     is_excluded: Callable[[str], bool] | None = None,
+    in_workspace: bool = False,
 ) -> RepoComponents:
-    """Declared and derived components for one indexed repository."""
+    """Declared and derived components for one indexed repository.
+
+    A member of a workspace is found from its checkout; *in_workspace* says so
+    for a caller that knows it without one.
+    """
+    from repowise.core.workspace.config import find_workspace_root
+
+    root = Path(repo_root).resolve()
     catalog = read_catalog(repo_root)
     rows = (
         await session.execute(
@@ -62,8 +70,9 @@ async def load_repo_components(
     rows = [r for r in rows if not (is_excluded and is_excluded(r[0]))]
     files = [r[0] for r in rows]
 
-    repo_name = Path(repo_root).resolve().name
-    derived = await _build_unit_components(session, repository_id, files, repo_name)
+    repo_name = root.name
+    member = in_workspace or find_workspace_root(root) is not None
+    derived = await _build_unit_components(session, repository_id, files, repo_name, member)
     if not derived:
         modules = (
             await session.execute(
@@ -86,15 +95,19 @@ async def load_repo_components(
 
 
 async def _build_unit_components(
-    session: Any, repository_id: str, files: list[str], repo_name: str
+    session: Any, repository_id: str, files: list[str], repo_name: str, short_names: bool
 ) -> list[Component]:
-    """Components for the repo's stored build units (:func:`derive_from_build_units`)."""
-    from repowise.core.persistence.crud.build_units import load_build_units
+    """Components for the repo's stored build units (:func:`derive_from_build_units`).
 
-    index = await load_build_units(session, repository_id)
-    return derive_from_build_units(
-        ((u.name, u.root) for u in index.units.values()), files, repo_name
-    )
+    With *short_names* a unit goes by the last part of its package name, close to
+    the folder its service is named by: a Go module's name is its whole path.
+    """
+    from repowise.core.build_units.services import short_package_name
+    from repowise.core.persistence.crud.build_units import load_build_unit_rows
+
+    units = await load_build_unit_rows(session, repository_id)
+    named = [(short_package_name(u.name) if short_names else u.name, u.root) for u in units]
+    return derive_from_build_units(named, files, repo_name)
 
 
 _GIT_COLUMNS = (

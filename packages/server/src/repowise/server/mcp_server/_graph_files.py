@@ -88,13 +88,18 @@ def file_ext(path: str) -> str:
 
 
 def keep_projected_edge(
-    src_file: str, tgt_file: str, edge_type: str | None, confidence: float | None
+    src_file: str,
+    tgt_file: str,
+    edge_type: str | None,
+    confidence: float | None,
+    origin: str | None,
 ) -> bool:
     """Whether a symbol edge projected onto its two files is a real relation.
 
     Three guards, all load-bearing:
 
-    * a ``calls`` edge below :data:`CALLS_CONF_FLOOR` is heuristic noise;
+    * a ``calls`` edge below :data:`CALLS_CONF_FLOOR` is heuristic noise (*origin*, how
+      the call was resolved, is not judged: every guess sits at or above the floor);
     * a self-loop is what the projection manufactures out of every intra-file
       call, and those outnumber the cross-file ones;
     * a cross-extension pair is a graph coincidence rather than dependency flow

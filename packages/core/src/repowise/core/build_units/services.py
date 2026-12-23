@@ -141,7 +141,7 @@ def services_from_units(
         secondary = _secondary(at_root, owned_files) if len(at_root) > 1 else []
         for unit in secondary:
             paths.add(unit.manifest)
-            names[unit.manifest] = _short_name(unit.name)
+            names[unit.manifest] = short_package_name(unit.name)
             manifests[unit.manifest] = unit.manifest
         manifests[root] = min(u.manifest for u in at_root if u not in secondary)
     folders = {root for root in by_root if root}
@@ -151,7 +151,7 @@ def services_from_units(
     return RepoServices(tuple(paths), names, manifests)
 
 
-def _short_name(package: str) -> str:
+def short_package_name(package: str) -> str:
     """The last part of a package's name, without a Go module's ``/v2``."""
     parts = package.split("/")
     if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]):
@@ -271,4 +271,5 @@ __all__ = [
     "services_from_units",
     "services_of_index",
     "shared_root_units",
+    "short_package_name",
 ]

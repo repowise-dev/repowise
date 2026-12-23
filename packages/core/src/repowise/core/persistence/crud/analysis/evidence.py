@@ -1138,24 +1138,15 @@ async def _called_at_import(session: AsyncSession, repository_id: str, functions
     from ....evidence.ingest import load_origins
     from ....evidence.next_step import CALLED_KINDS
     from ....ingestion.symbol_identity import file_of_symbol
-    from ...models import GraphEdge
+    from ..graph import get_links_into
 
     seen = set(functions)
     frontier = set(functions)
     while frontier:
         # ``a.py::App::run`` also runs when ``a.py::App`` is called.
-        targets = sorted(frontier | {s.rsplit("::", 1)[0] for s in frontier if s.count("::") > 1})
-        sources: set[str] = set()
-        for i in range(0, len(targets), _BATCH_SIZE):
-            result = await session.execute(
-                select(GraphEdge.source_node_id).where(
-                    GraphEdge.repository_id == repository_id,
-                    GraphEdge.edge_type == "calls",
-                    GraphEdge.target_node_id.in_(targets[i : i + _BATCH_SIZE]),
-                )
-            )
-            sources.update(result.scalars())
-        sources -= seen
+        targets = frontier | {s.rsplit("::", 1)[0] for s in frontier if s.count("::") > 1}
+        links = await get_links_into(session, repository_id, targets)
+        sources = {link.source for link in links} - seen
         origins = await load_origins(session, repository_id, {file_of_symbol(s) for s in sources})
         sources = {s for s in sources if origins.get(file_of_symbol(s)) == "production"}
         if not sources:
