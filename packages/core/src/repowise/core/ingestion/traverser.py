@@ -217,6 +217,13 @@ class TraversalStats:
     list above, which a repo full of ``.xml`` or ``.properties`` fills.
     """
 
+    repo_read_files: list[str] = field(default_factory=list)
+    """Files no grammar reads that a later read of the repository takes
+    (``REPO_READ_EXTENSIONS``), so it need not walk the tree again for them.
+
+    Uncapped: a dropped name would be a file that read misses. In no order.
+    """
+
     def unindexed_source_files(self) -> list[tuple[str, str]]:
         """``(path, reason)`` for each dropped file the dead-code analyzer reads.
 
@@ -272,6 +279,12 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".xml",
         ".tld",  # a JSP tag library names its tag classes
     }
+)
+
+#: Unparsed formats read for statement sites (``workspace/statement_sites.py``):
+#: build files, JPA mappings, Spring settings, Prisma schemas and ``go.mod``.
+REPO_READ_EXTENSIONS: frozenset[str] = frozenset(
+    {".gradle", ".groovy", ".mod", ".prisma", ".properties", ".xml"}
 )
 
 #: Page and text templates no grammar reads. One names the scripts, exports and
@@ -1123,8 +1136,12 @@ class FileTraverser:
         return language
 
     def _note_unknown_language(self, abs_path: Path, rel_str: str, size_bytes: int) -> None:
+        # A walk that keeps these formats still drops the generated ones.
+        repo_read = abs_path.suffix.lower() in REPO_READ_EXTENSIONS and not _is_generated(abs_path)
         with self._count_lock:
             self.stats.skipped_unknown_language += 1
+            if repo_read:
+                self.stats.repo_read_files.append(rel_str)
             # Dead-code analysis reads these to see whether a symbol is named
             # in a file nothing parses. The graph is untouched either way.
             suffix = abs_path.suffix.lower()
@@ -1740,6 +1757,13 @@ def _looks_minified(abs_path: Path) -> bool | None:
         return False
     # +1 so a single-line file measures its own full length.
     return len(sample) / (sample.count(b"\n") + 1) > _MINIFIED_MEAN_LINE_BYTES
+
+
+def walk_order(path: str) -> list[tuple[int, str]]:
+    """Sort key giving repo-relative *path* its place in :meth:`FileTraverser.traverse`:
+    a directory's files by name, then its subdirectories by name."""
+    *dirs, name = path.split("/")
+    return [*((1, d) for d in dirs), (0, name)]
 
 
 def _is_generated(abs_path: Path) -> bool:
