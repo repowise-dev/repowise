@@ -881,9 +881,10 @@ def test_an_impl_that_asks_for_what_it_gives_is_used_once(
     monkeypatch.setattr(Inference, "fresh", counted)
     found = asked("""pub trait Service<R> { fn call(&mut self, r: R); }
 impl<S, R> Service<R> for &mut S where S: Service<R> { fn call(&mut self, r: R) {} }
-pub struct W<S>(S);
-impl<S> W<S> { fn run<R>(&mut self, r: R) where S: Service<R> { go(&mut self.0, r); } }
+pub trait Own: Service<u8> {}
+fn made<T>() -> T { loop {} }
 fn go<S: Service<R>, R>(s: S, r: R) { s./*bound*/call(r); }
+fn run(own: &mut dyn Own) { go(own, made()); }
 """)
     assert found["bound"].endswith("@1")
     assert made < 100
