@@ -31,7 +31,7 @@ What stays quiet, because the index describes the main checkout's indexed commit
 | Edit capture for attribution | It writes events; worktree edits are recovered from transcripts instead |
 | Health gate on commit and push | It checks against an index of the checkout itself, which the worktree does not have |
 
-The worktree never writes the main checkout's index. Hook bookkeeping (the session ledger that `repowise hook stats` reads) does land in the main checkout's `.repowise/`, so worktree sessions are counted with the rest. No `.repowise/` is created in the worktree, so the post-commit hook stays inert there and never starts an update.
+Decisions are the only thing a worktree writes to the main checkout's index. Hook bookkeeping (the session ledger that `repowise hook stats` reads) does land in the main checkout's `.repowise/`, so worktree sessions are counted with the rest. No `.repowise/` is created in the worktree, so the post-commit hook stays inert there and never starts an update.
 
 To turn the fallback off, set `REPOWISE_WORKTREE_FALLBACK=0` in the environment your agent or editor runs in. The hooks and the MCP server then treat the worktree as an unindexed checkout.
 
@@ -52,7 +52,15 @@ and catches it up with repowise update instead of indexing from scratch.
 Pass --no-seed for a full init here.
 ```
 
-The seeded index is the worktree's own, so every surface above answers for your branch, and the post-commit hook keeps it current. The copy is the size of the base's `.repowise/` directory, so seeding pays off for a worktree you work in for days, not one an agent uses for a single task. Deleting the worktree deletes its index. The base checkout is never modified.
+The seeded index is the worktree's own, so every surface above answers for your branch, and the post-commit hook keeps it current. The copy is the size of the base's `.repowise/` directory, so seeding pays off for a worktree you work in for days, not one an agent uses for a single task. Deleting the worktree deletes its index. The base checkout's files are never modified, and neither is its index, except for decisions.
+
+`repowise decision add`, `confirm`, `dismiss`, `deprecate`, `reaffirm`, `pin`, `unpin` and `merge` write to the base checkout's index first and then to the worktree's, so a decision outlives the worktree. A decision an agent records there comes into force in the base once its commit lands and the base runs `repowise update`.
+
+- If one of the two indexes cannot be written, for example because an update holds it, the other still is, and the output names the one that was. Run the command again to write the base.
+- An id that only one of the two indexes holds is applied there, and the output says so.
+- If the base refuses a change, for example to a pinned decision, the worktree's index does not change either.
+- Two branches that record a decision with the same title share one record in the base, and the later text wins.
+- Dismissed findings stay in the worktree's index, because they judge the branch's code.
 
 ## When seeding is skipped
 
