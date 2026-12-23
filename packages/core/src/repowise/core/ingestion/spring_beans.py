@@ -1,14 +1,14 @@
 """The owner of Spring's beans and their injection.
 
-:func:`read` gives the beans of one Java file with their labels (a bean name, a ``@Qualifier`` or
-``@Named`` value) and its injection points, and :func:`bindings` the ``@Bean`` method Spring
-injects at each point of a repository.
+:func:`read` gives the ``@Bean`` methods of one Java file with their labels (a bean name, a
+``@Qualifier`` or ``@Named`` value) and its injection points, and :func:`bindings` the ``@Bean``
+method Spring injects at each point of a repository.
 
 Ceilings, by what the code looks like:
 
-- A point gets a bean only by a literal ``@Qualifier`` or ``@Named`` value that exactly one bean of
-  the repository carries, and that bean is a ``@Bean`` method of the point's own type. A point with
-  no qualifier, ``@Primary``, the name of the point and a bean of a subtype give no bean.
+- A point gets a bean only by a literal ``@Qualifier`` or ``@Named`` value that exactly one
+  ``@Bean`` method of the repository carries, one of the point's own type. A point with no
+  qualifier, ``@Primary``, the name of the point and a bean of a subtype give no bean.
 - The points read are the parameters of a constructor and the fields with ``@Autowired`` or
   ``@Inject``. ``@Resource``, setters, the parameters of ``@Bean`` and ``@Autowired`` methods, the
   constructor Lombok makes and inherited fields are not read.
@@ -27,11 +27,11 @@ Ceilings, by what the code looks like:
   start, or chooses between the two beans (by ``@Primary``, by the name of the point, or as the
   later of one bean name), and the bean given may be wrong. Such a bean is one whose name or
   qualifier is no string literal (``@Bean(NAME)``), one that a Kotlin, Groovy, Scala or XML file
-  declares, one that the repository registers in code (``registerBean``, an
-  ``ImportBeanDefinitionRegistrar``, an ``ImportSelector``), one that gets ``@Bean``,
-  ``@Qualifier`` or its stereotype through an annotation of the repository, one that a library on
-  the class path declares, a record, and a class whose label is not the ``value`` of its
-  stereotype or its simple name (its ``@Qualifier``, ``@Named("x")``).
+  declares, a class (then wrong only where the ``@Bean`` method has the label as its qualifier, or
+  is left out of the application), one that the repository registers in code (``registerBean``, an
+  ``ImportBeanDefinitionRegistrar``, an ``ImportSelector``), one that gets ``@Bean`` or
+  ``@Qualifier`` through an annotation of the repository, and one that a library on the class path
+  declares.
 - A label is compared as written: one with an escape is another label than the text it stands for.
 - A bean is hidden, and the bean given may be wrong, in a part of a file that the Java grammar
   cannot read, and in a file whose Spring annotations are all written with a space or a comment
@@ -55,31 +55,20 @@ from .extractors.synthetic_symbols.lombok import (
 )
 from .parser.grammars import _get_language
 
-#: The stereotypes of Spring's component scan, as ``framework_edges/spring.py`` reads them.
-COMPONENTS = (
-    "Component",
-    "Service",
-    "Repository",
-    "Controller",
-    "RestController",
-    "Configuration",
-    "ControllerAdvice",
-    "RestControllerAdvice",
-)
 _INJECT = frozenset(("Autowired", "Inject"))
 # The declarations that hold a label or a point.
 _READ = frozenset(("class_declaration", "constructor_declaration", "method_declaration"))
 # What a file must hold to declare a label or a point.
-_GATE_RE = re.compile(rf"@(?:[\w.]+\.)?(?:Bean|Qualifier|Named|{'|'.join(COMPONENTS)})\b")
+_GATE_RE = re.compile(r"@(?:[\w.]+\.)?(?:Bean|Qualifier|Named)\b")
 
 
 class Declaration(NamedTuple):
-    """A ``@Bean`` method, or a class with a stereotype, whose *method* is None, and its labels."""
+    """A ``@Bean`` method and its labels."""
 
     labels: frozenset[str]
-    line: int = 0
-    method: str | None = None
-    type: str = ""
+    line: int
+    method: str
+    type: str
 
 
 class Point(NamedTuple):
@@ -120,22 +109,13 @@ def _qualifiers(notes: dict[str, Any], src: str) -> list[str]:
     return [s for n in ("Qualifier", "Named") for s in _values(notes.get(n), src, "value") or ()]
 
 
-def _class_labels(name: str, notes: dict[str, Any], src: str) -> frozenset[str]:
-    stereotype = next((notes[n] for n in COMPONENTS if n in notes), None)
-    given = _values(stereotype, src, "value")
-    if stereotype is not None and given is None:
-        # java.beans.Introspector.decapitalize, as AnnotationBeanNameGenerator names a class.
-        given = [name if name[1:2].isupper() else name[:1].lower() + name[1:]]
-    return frozenset(given or ())
-
-
-def _method_labels(name: str, notes: dict[str, Any], src: str) -> frozenset[str]:
+def _labels(name: str, notes: dict[str, Any], src: str) -> frozenset[str]:
     given = _values(notes["Bean"], src, "name", "value")
     return frozenset([*([name] if given is None else given), *_qualifiers(notes, src)])
 
 
 def read(text: str) -> tuple[tuple[Declaration, ...], tuple[Point, ...]]:
-    """The declarations that carry a label, and the injection points, of the Java file *text*."""
+    """The ``@Bean`` methods and the injection points of the Java file *text*."""
     language = _get_language("java")
     if language is None:
         return (), ()
@@ -147,18 +127,16 @@ def read(text: str) -> tuple[tuple[Declaration, ...], tuple[Point, ...]]:
         stack.extend(reversed(node.named_children))
         if node.type not in _READ:
             continue
-        notes, line = _notes(node, text), node.start_point[0] + 1
-        name = node_text(node.child_by_field_name("name"), text)
+        name, line = node_text(node.child_by_field_name("name"), text), node.start_point[0] + 1
         found: list[tuple[str, dict[str, Any]]] = []
         if node.type == "class_declaration":
-            declarations.append(Declaration(_class_labels(name, notes, text)))
             fields = _class_fields(node, text)
             found = [(f.type_text, f.annotations) for f in fields if f.annotations.keys() & _INJECT]
         elif node.type == "constructor_declaration":
             params = getattr(node.child_by_field_name("parameters"), "named_children", ())
             found = [(_type(p, text), _notes(p, text)) for p in params]
-        elif "Bean" in notes:
-            labels = _method_labels(name, notes, text)
+        elif "Bean" in (notes := _notes(node, text)):
+            labels = _labels(name, notes, text)
             declarations.append(Declaration(labels, line, name, _type(node, text)))
         for typ, own in found:
             qualifier = next(iter(_qualifiers(own, text)), None)
@@ -191,8 +169,6 @@ def bindings(
             candidates = [
                 c for c in carriers.get(point.qualifier, ()) if path in tests or c[0] not in tests
             ]
-            if len(candidates) != 1 or candidates[0][1].method is None:
-                continue
-            if same_type(path, point, *candidates[0]):
+            if len(candidates) == 1 and same_type(path, point, *candidates[0]):
                 bound.append((path, point, *candidates[0]))
     return bound

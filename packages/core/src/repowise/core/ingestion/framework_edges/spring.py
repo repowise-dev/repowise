@@ -59,7 +59,16 @@ if TYPE_CHECKING:
     import networkx as nx
 
 
-_SPRING_BEAN_ANNOT = tuple(f"@{name}" for name in spring_beans.COMPONENTS)
+_SPRING_BEAN_ANNOT = (
+    "@Component",
+    "@Service",
+    "@Repository",
+    "@Controller",
+    "@RestController",
+    "@Configuration",
+    "@ControllerAdvice",
+    "@RestControllerAdvice",
+)
 _SPRING_INJECT_FIELD_RE = re.compile(
     r"@(?:Autowired|Inject|Resource)\s+(?:private|protected|public|final|\s)*\s*([A-Z][\w<>,\s.]*?)\s+\w+\s*[;=]"
 )
