@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from repowise.core.workspace.contracts import normalize_contract_id
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
 from repowise.core.workspace.reads import _consumer_id, _link_haystack, _matches_terms, link_row
 from repowise.core.workspace.system_graph import (
     boundaries_from_nodes,
@@ -57,9 +58,7 @@ _CO_CHANGE_FIELDS = (
 
 
 #: Contracts stored per call site. Topic, socket and table contracts keep only a
-#: file's first site, so their line cannot rule out another. Ceiling: HTTP also
-#: drops a repeat when the symbol index found the route, and then the line is a
-#: site of the contract but may not be the only one.
+#: file's first site, so their line cannot rule out another.
 _LINED_KINDS = ("http::", "grpc::")
 
 
@@ -88,8 +87,8 @@ class LinksIndex:
     #: ``(role, repo, file, contract_id) -> origin``; first contract row wins.
     origins: dict[tuple, str | None] = field(default_factory=dict)
     #: :func:`_end_key` -> line, for the kinds in ``_LINED_KINDS``. None when
-    #: the end's contract has several lines, or a row without one: no single
-    #: line is known to be the link's.
+    #: the end's contract has several lines, or a row that may not name them
+    #: all: no single line is known to be the link's.
     lines: dict[tuple, int | None] = field(default_factory=dict)
     #: The graph and the contracts come from different builds, so some links
     #: may resolve to services the graph no longer has and drop out.
@@ -171,7 +170,10 @@ def build_links_index(graph: dict, store: dict, overlay: dict | None = None) -> 
         key = (c.get("role"), c.get("repo"), c.get("file_path"), c.get("contract_id"))
         index.origins.setdefault(key, c.get("origin"))
         if str(c.get("contract_id")).startswith(_LINED_KINDS):
-            line = c.get("line")
+            # A route read through the symbol index has its repeats in the file
+            # dropped before it is stored, so its line may not be the only one.
+            by_index = (c.get("meta") or {}).get(EXTRACTION_LAYER_KEY) == LAYER_INDEX
+            line = None if by_index else c.get("line")
             end = _end_key(c["contract_id"], key[0], key[1], c.get("service"), key[2])
             index.lines[end] = line if index.lines.get(end, line) == line else None
     return index
