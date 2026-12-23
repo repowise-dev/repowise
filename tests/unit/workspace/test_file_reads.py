@@ -309,8 +309,10 @@ def test_what_was_read_without_an_index_is_read_again_with_one(tmp_path: Path) -
 
 
 def test_a_caller_may_change_the_rows_it_gets(repo: Path) -> None:
-    _keep(repo)
-    for _ in range(2):  # rows read from the store, then rows saved again from it
+    # Rows just read, then rows out of the store. An edit in between makes the
+    # second save write: it is skipped when nothing was read.
+    for edit in (lambda _root: None, _swap("web/client.js", "/api/users", "/api/people")):
+        edit(repo)
         routes, calls = kept = _kept(repo)
         found = HttpExtractor().extract(
             repo, "r", repo_index=_index(repo), route_reads=routes, call_reads=calls
@@ -320,7 +322,7 @@ def test_a_caller_may_change_the_rows_it_gets(repo: Path) -> None:
             contract.meta["changed"] = "yes"
         for reads in kept:
             reads.save()
-    assert _read(repo, _index(repo), _kept(repo)) == _read(repo, _index(repo))
+        assert _read(repo, _index(repo), _kept(repo)) == _read(repo, _index(repo))
 
 
 def test_a_full_read_takes_nothing_from_the_store(repo: Path) -> None:
