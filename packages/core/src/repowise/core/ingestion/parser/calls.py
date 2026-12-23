@@ -11,9 +11,10 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers import swift
 from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
-from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
+from ..models import CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
     _argument_literal_types,
     _argument_names,
@@ -39,9 +40,6 @@ _JAVA_MEMBER_TYPE_PATH = re.compile(
     r"[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+"
 )
 
-_KOTLIN_STRING_LITERALS = ("string_literal", "multiline_string_literal")
-
-
 def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     """Describe an inner call captured as another call's receiver.
 
@@ -57,9 +55,7 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         and node.child_by_field_name("function") is None
         and node.child_by_field_name("arguments") is None
     ):
-        if any(child.type == "call_suffix" for child in node.named_children):
-            return _swift_call_receiver(node, src)
-        return _kotlin_call_receiver(node, src)
+        return _swift_call_receiver(node, src)
     arguments = node.child_by_field_name("arguments")
     argument_count = _count_arguments(arguments) if arguments is not None else None
 
@@ -175,53 +171,6 @@ def _swift_receiver_name(receiver: Node, src: str) -> str | None:
     return None
 
 
-def _kotlin_call_receiver(call: Node, src: str) -> CallReceiver | None:
-    """Describe a Kotlin call captured as another call's receiver."""
-    named = call.named_children
-    callee = named[0] if named else None
-    arguments = next((child for child in named if child.type == "value_arguments"), None)
-    if callee is None or arguments is None:
-        return None
-    count = _count_arguments(arguments)
-
-    callee = _kotlin_operand(callee)
-    if callee.type == "identifier":
-        return CallReceiver(_node_text(callee, src).strip(), None, count)
-    if callee.type != "navigation_expression" or len(callee.named_children) != 2:
-        return None
-
-    receiver, target = callee.named_children
-    if target.type != "identifier":
-        return None
-
-    receiver = _kotlin_operand(receiver)
-    if receiver.type == "call_expression":
-        receiver_name = None
-    elif receiver.type in ("identifier", "this_expression", *_KOTLIN_STRING_LITERALS) or (
-        receiver.type == "navigation_expression"
-        and [child.type for child in receiver.named_children] == ["this_expression", "identifier"]
-    ):
-        receiver_name = _receiver_text("kotlin", receiver, src)
-    else:
-        return None
-
-    if receiver.type != "call_expression" and receiver_name is None:
-        return None
-    return CallReceiver(_node_text(target, src).strip(), receiver_name, count)
-
-
-def _kotlin_operand(node: Node) -> Node:
-    """The name under a Kotlin prefix or postfix operator, else *node* itself.
-
-    tree-sitter-kotlin binds the operator before the call, so ``!a.f()`` and
-    ``a!!.f()`` put ``!a`` / ``a!!`` where the receiver goes.
-    """
-    named = node.named_children
-    if node.type == "unary_expression" and len(named) == 1 and named[0].type == "identifier":
-        return named[0]
-    return node
-
-
 def _function_target(function: Node) -> tuple[Node | None, Node | None]:
     """``(target, receiver)`` named by an inner call's ``function`` field."""
     if function.type in ("identifier", "property_identifier", "field_identifier"):
@@ -327,7 +276,6 @@ _PATH_RECEIVERS = frozenset(
         ("apex", "field_access"),
         ("java", "field_access"),
         ("csharp", "member_access_expression"),
-        ("kotlin", "navigation_expression"),
         ("swift", "navigation_expression"),
     }
 )
@@ -346,18 +294,10 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
         if sibling is not None and sibling.type == "super":
             # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
             return None
-    if language == "kotlin" and node.type in _KOTLIN_STRING_LITERALS:
-        return STRING_LITERAL_RECEIVER
-    if language == "kotlin" and node.type == "super_expression":
-        # ``super<I>`` keeps ``I`` as the call's scope; ``super@Outer`` is dropped.
-        return None if "@" in _node_text(node, src) else "super"
     text = _node_text(node, src).strip()
     if (language, node.type) not in _PATH_RECEIVERS:
         return text
     path = "".join(text.split())
-    if language == "kotlin":
-        # ``a.b!!.c`` and ``a?.b`` name the same fields as ``a.b.c`` and ``a.b``.
-        path = path.replace("!!", "").replace("?.", ".")
     return path if _DOTTED_PATH.fullmatch(path) else None
 
 
@@ -488,6 +428,8 @@ def _extract_calls(
     for capture_dict in matches:
         if "call.site" not in capture_dict:
             continue
+        if file_info.language == "swift" and swift.runs_optional_closure(capture_dict["call.site"][0]):
+            continue
         found = _call_from_match(
             capture_dict, config, file_info.language, src, call_builtins, scopes
         )
@@ -566,7 +508,7 @@ def _call_from_match(
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
         receiver_call = _java_chain_receiver(receiver_call_nodes[0], receiver_call, src)
-    if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
+    if receiver_call_nodes and receiver_call is None and language == "swift":
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])
@@ -593,6 +535,7 @@ def _call_from_match(
         argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
+        argument_labels=swift.call_labels(arg_nodes[0].parent) if language == "swift" and arg_nodes else None,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
         # Ceiling: schedulers matched by name, the task followed within its
@@ -656,12 +599,9 @@ def _call_arguments(
 ) -> tuple[list[Node], int | None]:
     """A call's argument expressions for overload reading, and how many it passes.
 
-    A Kotlin infix call's argument capture is its right operand, the one argument.
     A C++ call written with template arguments (``f<int>(x)``) names its member
     by them, so its arguments are not read.
     """
-    if language == "kotlin" and site_node.type == "infix_expression":
-        return arg_nodes, 1
     if (
         language == "csharp"
         and not arg_nodes
@@ -728,6 +668,7 @@ _OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
     "java": _java_object_is_unnamed,
     "csharp": _csharp_call_has_object,
     "rust": _rust_call_has_object,
+    "swift": swift.is_implicit_member,
 }
 
 

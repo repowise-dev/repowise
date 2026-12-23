@@ -122,7 +122,7 @@ decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
 `*Mixin`, `*Command`, `register_*`, `on_*`, `*_view`, `*_endpoint`,
 `*_route`, `*_callback`, `*_signal`, `*_task`), framework inner classes
 (Python `Meta` and `Config`, and Graphene's `Arguments` in a file that imports
-`graphene`), same-file TS/JS type uses, and Python local references.
+`graphene`), same-file TS/JS type uses, and Python and Swift local references.
 
 Base confidence (`_unused_export_confidence`):
 

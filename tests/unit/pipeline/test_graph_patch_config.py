@@ -980,3 +980,33 @@ def test_a_tsconfig_parent_of_any_suffix_falls_back_when_added_or_removed(
     assert not patched.patch_plan.eligible
     assert "configs/aliases.conf: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+_EXTRA_BY = "kotlin { sourceSets { val extraMain by creating {}\n val jvmMain by getting { %s } } }\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "after"),
+    [
+        ("build.gradle.kts", _EXTRA_BY % "dependsOn(extraMain)", _EXTRA_BY % ""),
+        ("build.gradle.kts", _EXTRA_BY % "", _EXTRA_BY % "dependsOn(extraMain)"),
+        ("settings.gradle.kts", 'includeBuild("b")\n', ""),
+    ],
+)
+def test_a_gradle_script_that_decides_what_a_file_sees_refuses_the_patch(
+    tmp_path: Path, path: str, before: str, after: str
+) -> None:
+    tree = tmp_path / "repo"
+    _write(
+        tree,
+        {
+            path: before,
+            "src/extraMain/kotlin/e.kt": "package p\nfun e() {}\n",
+            "src/jvmMain/kotlin/j.kt": "package p\nfun j() { e() }\n",
+        },
+    )
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    same = _update(tree, seed, {path: before + "// a comment\n"})
+    assert same.patch_plan.eligible
+    moved = _update(tree, _snapshot(same), {path: after})
+    assert "the graph build reads changed" in moved.patch_plan.reason

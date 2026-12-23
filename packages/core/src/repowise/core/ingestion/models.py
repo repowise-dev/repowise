@@ -329,9 +329,6 @@ class NamedBinding:
     # it is not read as a shadowing local.
     line: int | None = None
     column: int | None = None
-    # Every file the import resolved to, in rank order, when there is more than
-    # one (a Go package, a Kotlin name declared in several files of its package).
-    candidate_files: tuple[str, ...] = ()
 
 
 @dataclass
@@ -479,13 +476,15 @@ class CallSite:
     # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
+    # Swift: the argument labels written in parentheses, then those of the trailing closures.
+    argument_labels: tuple[tuple[str | None, ...], tuple[str | None, ...]] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False
 
     @property
     def on_unnamed_object(self) -> bool:
-        """A Java, C# or Rust call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
+        """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
         Only repo-wide uniqueness binds a Java one, and only the object's type a
         C# one. A call with a receiver never is one.

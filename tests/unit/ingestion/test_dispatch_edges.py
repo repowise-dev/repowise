@@ -582,7 +582,7 @@ def test_a_bare_call_reaches_an_inherited_method_in_an_implicit_receiver_languag
         "kotlin",
     )
     assert ("web/Child.kt::Child::run", "base/Base.kt::Base::helper") in _calls_by_origin(
-        graph, "enclosing_inherited"
+        graph, "type_engine"
     )
 
 
@@ -620,10 +620,8 @@ def test_a_same_package_bare_call_reaches_the_ancestor_it_inherits_from(
     if decoy:
         sources.update([_DECOYS[language]])
     graph = _build(tmp_path, sources, language)
-    ext = "java" if language == "java" else "kt"
-    assert _calls_by_origin(graph, "enclosing_inherited") == {
-        (f"p/B.{ext}::B::f", f"p/A.{ext}::A::helper")
-    }
+    ext, origin = ("java", "enclosing_inherited") if language == "java" else ("kt", "type_engine")
+    assert _calls_by_origin(graph, origin) == {(f"p/B.{ext}::B::f", f"p/A.{ext}::A::helper")}
 
 
 def test_a_python_bare_call_is_not_read_as_an_implicit_receiver(tmp_path: Path) -> None:
