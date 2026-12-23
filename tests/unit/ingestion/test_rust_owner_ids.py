@@ -399,3 +399,38 @@ def test_a_trait_method_stays_the_callee(tmp_path: Path) -> None:
     }
     callees = _graph(files, tmp_path).successors("store.rs::run")
     assert [c for c in callees if c.endswith("put")] == ["store.rs::Store::put"]
+
+
+_TWINS = {
+    "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    "src/main.rs": '#[cfg(unix)]\n#[path = "unix.rs"]\nmod imp;\n'
+    '#[cfg(windows)]\n#[path = "windows.rs"]\nmod imp;\nmod run;\nfn main() { imp::f(); }\n',
+    "src/run.rs": "pub fn run() { crate::imp::f(); }\n",
+    "src/unix.rs": "pub fn f() {}\n",
+    "src/windows.rs": "pub fn g() {}\n",
+    "src/other.rs": "pub fn f() {}\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "woken"),
+    [
+        ("src/windows.rs", "pub fn g() {}\npub fn f() {}\n", True),
+        ("src/main.rs", _TWINS["src/main.rs"].replace("windows.rs", "other.rs"), True),
+        ("src/unix.rs", "pub fn h() {}\n", True),
+        ("src/windows.rs", "pub fn g() { let _ = 1; }\n", False),
+    ],
+    ids=["gains the name", "another path", "loses the name", "body only"],
+)
+def test_an_update_of_one_file_of_a_module_with_two(
+    path: str, text: str, woken: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    repo = PatchedRepo(tmp_path, _TWINS)
+    # There and back: the way back takes away what the first update added.
+    for files in ({**_TWINS, path: text}, _TWINS):
+        plan, wrong, moved = repo.update(files)
+        assert wrong == []
+        assert ("src/run.rs" in moved) == woken
+        # Rust has no patch for a changed surface: only a body edit is patched.
+        assert plan.eligible is not woken
