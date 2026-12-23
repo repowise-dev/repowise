@@ -19,6 +19,8 @@ from .known import DEFAULT_SPACES, library_key
 #: How directly the first path sees what the second one declares, lowest first, None for
 #: not at all. The last argument: it is an ``expect`` declaration.
 Rank = Callable[[str, str, bool], int | None]
+#: Whether the first path sees what the second one declares at all.
+Sees = Callable[[str, str], bool]
 
 #: A script is compiled on its own: nothing but its imports is in its scope. That of a
 #: build sees its build logic too.
@@ -57,8 +59,9 @@ def path_of(found: MemberInfo | TypeInfo) -> str:
 
 
 class Names:
-    def __init__(self, rank: Rank) -> None:
+    def __init__(self, rank: Rank, sees: Sees) -> None:
         self._rank = rank
+        self._sees = sees
         self._library_names: dict[str, list[Any]] | None = None
         self._spaces: frozenset[str] | None = None
         self._local: dict[str, dict[str, list[TypeInfo]]] = {}
@@ -173,7 +176,7 @@ class Names:
                     continue
                 if path.endswith(_SCRIPT) and not (imported or path.endswith(_BUILD_SCRIPT)):
                     continue
-                if self.rank(path, it) is None:
+                if not self._sees(path, other):
                     continue
             seen.append(it)
         return self.nearest(seen, path)

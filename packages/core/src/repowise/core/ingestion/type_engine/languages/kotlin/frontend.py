@@ -27,7 +27,7 @@ from .known import (
     UNSIGNED,
     library_key,
 )
-from .names import Names, Rank, is_neighbour
+from .names import Names, Rank, Sees, is_neighbour
 from .reading import KotlinReader
 
 if TYPE_CHECKING:
@@ -40,11 +40,12 @@ def kotlin_engine(
     files: Mapping[str, bytes],
     neighbours: Iterable[tuple[str, Header]],
     rank: Rank,
+    sees: Sees,
 ) -> TypeEngine:
     """The engine of a repo's Kotlin *files*. *neighbours*: its Java files."""
     stubs = [(f"{LIBRARY}{name}", header) for name, header in library.items()]
     return TypeEngine(
-        Kotlin(Names(rank)),
+        Kotlin(Names(rank, sees)),
         Header(),
         files.items(),
         # Every file keeps its own declarations: which of two of one name is meant is

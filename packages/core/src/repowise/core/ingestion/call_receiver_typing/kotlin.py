@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import cache
+
 from repowise.core.code_origin import path_origin
 
 from ..models import ParsedFile
@@ -33,19 +35,27 @@ class KotlinTypes:
             for path, parsed in parsed_files.items()
             if parsed.file_info.language == "java"
         ]
-        ranks: dict[tuple[str, str, bool], int | None] = {}
-
-        def rank(importer: str, candidate: str, is_expect: bool) -> int | None:
-            key = (importer, candidate, is_expect)
-            if key not in ranks:
-                ranks[key] = self._kotlin_rank(importer, candidate, is_expect)
-            return ranks[key]
-
-        return kotlin_engine(library_modules("kotlin"), files, java, rank)
+        return kotlin_engine(
+            library_modules("kotlin"), files, java, cache(self._kotlin_rank), cache(self._sees)
+        )
 
     def _java_package(self, path: str) -> str:
         index = self._get_jvm_index()  # type: ignore[attr-defined]
         return (index.package_for_file(path) if index is not None else None) or ""
+
+    def _sees(self, importer: str, candidate: str) -> bool:
+        """Whether *importer* may see a declaration of *candidate* at all."""
+        return self._distance_in_module(importer, candidate, False) is not None
+
+    def _distance_in_module(self, importer: str, candidate: str, is_expect: bool) -> int | None:
+        if not self._in_reach_of_build(importer, candidate):  # type: ignore[attr-defined]
+            return None
+        graph = self._get_source_set_graph()  # type: ignore[attr-defined]
+        rank = declaration_rank(importer, candidate, is_expect, graph)
+        if rank is not None:
+            return rank
+        scope = graph.scope(importer, candidate)
+        return _UNREAD_SET if scope and scope[0].may_see(scope[1], scope[2]) else None
 
     def _kotlin_rank(self, importer: str, candidate: str, is_expect: bool) -> int | None:
         """How directly *importer* sees a declaration of *candidate*, None for not at all.
@@ -54,17 +64,13 @@ class KotlinTypes:
         an edge nobody could read comes last in its module, and tests come after everything
         for production code.
         """
-        if not self._in_reach_of_build(importer, candidate):  # type: ignore[attr-defined]
-            return None
-        graph = self._get_source_set_graph()  # type: ignore[attr-defined]
-        rank = declaration_rank(importer, candidate, is_expect, graph)
+        rank = self._distance_in_module(importer, candidate, is_expect)
         if rank is None:
-            scope = graph.scope(importer, candidate)
-            if scope is None or not scope[0].may_see(scope[1], scope[2]):
-                return None
-            rank = _UNREAD_SET
+            return None
         test = path_origin(candidate) != "production"
-        far = graph.module_distance(importer, candidate)
+        far = self._get_source_set_graph().module_distance(  # type: ignore[attr-defined]
+            importer, candidate
+        )
         if test and path_origin(importer) == "production":
             far += 3
         return far * _MODULE + 2 * rank + test
