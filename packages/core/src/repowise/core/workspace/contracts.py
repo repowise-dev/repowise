@@ -133,7 +133,11 @@ INDEXED_KEY = "indexed"
 # the workspace repo whose routes its calls hit (#7549); ignores Python client
 # names inside other receivers (#7363) and reads explicit methods on aiohttp
 # route decorators (#7366).
-CONTRACTS_VERSION = 20
+# Version 21 keeps a ``.proto`` service whose options hold ``/*`` in a string,
+# reads a Go ``NewXClient(`` as gRPC only for an ``XService`` or in a file that
+# imports gRPC or a generated package, and names the queue of a two-argument Spring
+# ``convertAndSend``.
+CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
