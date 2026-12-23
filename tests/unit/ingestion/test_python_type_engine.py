@@ -303,7 +303,7 @@ def go(both: Both, late: Late, early: Early):
 """)
     assert found == {
         "above": "Left.a", "skipped": "Right.b", "diamond": "Right.b",
-        "behind_unread": "?receiver", "before_unread": "Base.a", "unread": "?receiver",
+        "behind_unread": "?receiver", "before_unread": "Base.a", "unread": "outside",
     }
 
 
@@ -909,3 +909,35 @@ def pair() -> tuple[Shape, Other]: ...
     def test_a_call_types_the_name(self, one, body: str, runs: str | None) -> None:
         found = one(_SHAPES + self._MAKERS + f"async def run(c: Client):\n    {body}\n")["1"]
         assert found == runs if runs else not found.endswith("draw")
+
+
+_MODELS = """from django.db import models
+
+class Base:
+    def label(self): ...
+
+class Doc(models.Model, Base):
+    def save(self):
+        super().«1»save()
+
+class Open(models.Model):
+    def __getattr__(self, name): ...
+
+"""
+
+
+@pytest.mark.parametrize(
+    ("call", "runs"),
+    [
+        ("Doc.objects.«2»filter()", "outside"),
+        ("d.«2»delete()", "outside"),
+        ("d.«2»save()", "Doc.save"),
+        # A class behind the outside one has the name too: either may answer.
+        ("d.«2»label()", "?receiver"),
+        ("o.«2»delete()", "?receiver"),
+        ("Doc.objects.first().«2»save()", "?receiver"),
+    ],
+)
+def test_what_only_a_class_outside_the_repo_can_have(one, call: str, runs: str) -> None:
+    found = one(_MODELS + f"def run(d: Doc, o: Open):\n    {call}\n")
+    assert found == {"1": "outside", "2": runs}

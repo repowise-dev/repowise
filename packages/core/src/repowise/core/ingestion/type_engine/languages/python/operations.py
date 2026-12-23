@@ -151,10 +151,29 @@ class Operations:
 
     def _computed(self, whole: Type, t: Type, name: str) -> Type:
         """What ``__getattr__`` gives for a name nothing declares."""
-        if self.program.open_ended(whole) or name.startswith("__"):
+        if name.startswith("__"):
             return None
+        if self.program.open_ended(whole):
+            return self._from_outside(whole, name)
         hook = self.look(whole, "__getattr__")
         return self.call(self.read_on(hook, t, whole), None) if hook is not None else None
+
+    def _from_outside(self, whole: Type, name: str, after: str | None = None) -> Type:
+        """The attribute *name* of a class with ancestors outside the repo, where only one
+        of those can have it. With *after*, as :meth:`look` reads it."""
+        outside: Type = None
+        waiting = after is not None
+        for above, info, _ in self.program.index.ancestors(whole).chain:
+            if waiting:
+                waiting = info is None or info.key != after
+                continue
+            if info is None:
+                if above is None or above[0] != "x":
+                    return None
+                outside = outside or above
+            elif any(self.program.own_member(info, n) for n in (name, "__getattr__")):
+                return None
+        return self.attribute(outside, name)
 
     def nearest(self, hits: Sequence[Hit], t: Type, name: str, unseen: bool) -> Found | None:
         """:meth:`look`, where the members *name* of *t* are known already. With a class
@@ -250,7 +269,7 @@ class Operations:
 
     def _of_metaclass(self, whole: Type, t: Type, name: str) -> Type:
         if self.program.open_ended(whole):
-            return None
+            return None if name.startswith("__") else self._from_outside(whole, name)
         for _, info, _ in self.program.index.ancestors(whole).chain:
             meta = self.program.metaclass(info) if info is not None else None
             if meta is not None:
@@ -268,7 +287,7 @@ class Operations:
             return None
         found = self.look(whole, name, after=key)
         if found is None:
-            return None
+            return None if name.startswith("__") else self._from_outside(whole, name, key)
         if on_class or name == "__new__":
             return self._on_class(found, receiver[1] if on_class else receiver)
         return self.read_on(found, receiver, whole)
