@@ -154,22 +154,27 @@ async def callers_basis(
         return basis
     # A call from its own body is no caller, as in the list this stands beside.
     count = len({call.caller for call in calls.reaching(node)} - {node.node_id})
+    unread = len(calls.unread_files)
+    partly = f"Calls in {unread} file{'s' if unread > 1 else ''} were not read in full" if unread else ""
     if count:
         where = "1 place" if count == 1 else f"{count} places"
         note = (
             f"Could not decide the calls to this name in {where}, "
             "so an empty list is not proof that nothing calls it."
         )
-    elif basis["resolved_call_edges"]:
-        note = (
-            "No undecided call could run this symbol. A name built at run time and code outside "
-            "the index are not seen."
-        )
-    else:
+        if partly:
+            note += f" {partly}."
+        return {**basis, "unresolved_call_sites": count, "note": note}
+    if partly:
+        # A call of this name may be in one of those files, so there is no count to state.
+        return {**basis, "note": f"{partly}, and one may call this symbol. {basis['note']}"}
+    if not basis["resolved_call_edges"]:
         return basis
-    if unread := len(calls.unread_files):
-        note += f" Calls in {unread} file{'s' if unread > 1 else ''} were not read in full."
-    return {**basis, "unresolved_call_sites": count, "note": note}
+    note = (
+        "No undecided call could run this symbol. A name built at run time and code outside "
+        "the index are not seen."
+    )
+    return {**basis, "unresolved_call_sites": 0, "note": note}
 
 
 def same_file_basis(users: int) -> dict[str, Any]:

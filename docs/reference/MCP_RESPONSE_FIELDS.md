@@ -195,7 +195,7 @@ Per target, under `targets`:
 | `error` (submodule) | A target inside a git submodule the index skipped: `"<path> is a git submodule (<url>) that is not indexed"` |
 | `cross_repo` | Workspace: `co_changes_with` in other repos, contract `consumers` / `providers` |
 | `in_repo_contracts` | With `contracts.in_repo` on: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
-| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none. Under `callers` for a symbol, `unresolved_call_sites` is the number of places (functions, or a file's module code) that call its name where the resolver could not decide what runs. Names collide, so it is not a count of callers. `null` means the index has no answer: it recorded no such calls, or it resolved no call in this language |
+| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none. Under `callers` for a symbol, `unresolved_call_sites` is the number of places (functions, or a file's module code) that call its name where the resolver could not decide what runs. Names collide, so it is not a count of callers. `null` means the index has no answer: it recorded no such calls, it resolved no call in this language, or it found none while the calls of some files were not read in full |
 
 Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `dropped_targets` with `recovery` when the budget dropped targets.
 
