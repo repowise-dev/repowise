@@ -105,9 +105,9 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    and the offsets of calls located but not named."""
+    the offsets of calls located but not named, and whether a dialect failed."""
 
-    __slots__ = ("lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -115,6 +115,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.failed = False
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,14 @@ class ScanContext:
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
         self._memo.unresolved.add(offset)
+
+    def note_failure(self) -> None:
+        """Record that a dialect raised on this file, so what was read may be short."""
+        self._memo.failed = True
+
+    @property
+    def failed(self) -> bool:
+        return self._memo.failed
 
     @property
     def unresolved_calls(self) -> int:

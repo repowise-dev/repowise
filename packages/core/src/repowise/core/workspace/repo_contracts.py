@@ -260,6 +260,7 @@ async def _extract(
     from .contracts import _extract_one_repo, _RepoExtraction, link_contracts
     from .extractors import build_message_type_index
     from .extractors.base import make_exclude_predicate
+    from .extractors.http.file_reads import RouteReads
     from .extractors.masstransit import MessageTypeIndex
     from .repo_index import WorkspaceIndex, open_repo_index
     from .service_names import build_service_name_map, service_names_fingerprint
@@ -293,6 +294,8 @@ async def _extract(
             message_types=message_types,
             services_by_repo={alias: services},
             workspace_index=workspace_index,
+            # The routes the index just read for its route table (:mod:`.repo_routes`).
+            route_reads=RouteReads(repo_path / ".repowise"),
         )
         contracts, stats = await _extract_one_repo(extraction, alias, repo_path)
     finally:

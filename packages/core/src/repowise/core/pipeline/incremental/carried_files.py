@@ -44,6 +44,7 @@ from repowise.core.pipeline.cleanup_debt import CLEANUP_DEBT_FILENAME
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME as _GRAPH_SEED
 from repowise.core.pipeline.incremental.resolution_cache import _FILENAME as _RESOLVED_IMPORTS
 from repowise.core.precedent.store import EPISODES_DIRNAME
+from repowise.core.workspace.extractors.http.file_reads import ROUTE_READS_FILENAME
 
 __all__ = ["CARRIED_DIRS", "CARRIED_FILES", "CARRIED_GLOBS", "SEALED_FILES"]
 
@@ -63,6 +64,7 @@ SEALED_FILES: tuple[str, ...] = (
     _HEALTH_WALK,
     _DEAD_CODE_TOKENS,
     _DOC_DRIFT_EXTRACT,
+    ROUTE_READS_FILENAME,
 )
 
 #: Single files directly under ``.repowise/``. ``wiki.db`` is a live SQLite
