@@ -9,7 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
-from ..lang_helpers.python import definition_time_scopes
+from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
@@ -447,7 +447,12 @@ def _extract_calls(
     call_builtins = get_builtin_calls(file_info.language)
 
     symbol_ranges = sorted(
-        [(s.start_line, s.end_line, s.id) for s in symbols],
+        # The body of a class in a function runs as part of that function.
+        [
+            (s.start_line, s.end_line, s.id)
+            for s in symbols
+            if s.kind != "class" or not is_local_definition(s)
+        ],
         key=lambda t: (t[0], -t[1]),
     )
 
