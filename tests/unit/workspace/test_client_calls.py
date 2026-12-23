@@ -692,6 +692,14 @@ def test_a_base_with_a_path_of_its_own_keeps_it(tmp_path: Path, name: str, sourc
     assert found == ["http::GET::/api/x"]
 
 
+def test_a_base_on_a_literal_host_with_an_open_port_brings_its_host(tmp_path: Path) -> None:
+    source = "const API = `http://localhost:${PORT}/api`;\nfetch(`${API}/x`);\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["host"]) == ("http::GET::/api/x", "localhost")
+    assert "base_token" not in call.meta
+
+
 @pytest.mark.parametrize(
     "source",
     [

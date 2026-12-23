@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 
-from ..strings import match_paren
+from ..strings import OPEN_PORT_RE, match_paren
 
 # `{id?}`, `{id:int?}`, `{*rest?}`: a route parameter marked optional.
 _OPTIONAL_PARAM_RE = re.compile(r"\{(\*{0,2}[A-Za-z_]\w*(?::[^{}?]*)?)\?\}")
@@ -128,17 +128,13 @@ def extract_path_from_url(url: str) -> str:
     return after[slash_idx:] if slash_idx >= 0 else "/"
 
 
-# The hole of `127.0.0.1:${port}/x`, right after a literal host.
-_OPEN_PORT_RE = re.compile(r"(?<=[\w\]]):\$\{[^{}]*\}(?=/|$)")
-
-
 def _authority(url: str) -> str | None:
     """The ``host:port`` of an absolute URL, a port the file does not settle left out; ``None``
     when relative or not a literal host."""
     after = _after_authority(url)
     if after is None:
         return None
-    authority = _OPEN_PORT_RE.sub("", after).split("/", 1)[0]
+    authority = OPEN_PORT_RE.sub("", after).split("/", 1)[0]
     if "$" in authority or "{" in authority:
         return None  # the host is itself an unresolved expression, not a literal
     return authority

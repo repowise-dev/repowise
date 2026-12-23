@@ -521,6 +521,8 @@ _BASE_WITH_PATH_RE = re.compile(
 )
 
 
+# The hole of `127.0.0.1:${port}/x`, right after a literal host.
+OPEN_PORT_RE = re.compile(r"(?<=[\w\]]):\$\{[^{}]*\}(?=/|$)")
 _WORD_RE = re.compile(r"[\w$]+")
 _ASSIGNED_RE = re.compile(r"(?<![\w$.])([\w$]+)\s*[-+*/|&?:]{0,2}=(?![=>~])")
 # The names each captures are bound by a function, a block or a loop. Spans are
@@ -577,7 +579,8 @@ def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], conte
         return url
     rest = url[m.end() :]
     path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
-    return (m.group() if "${" in base["host"] else base["host"]) + path + rest
+    literal = "${" not in OPEN_PORT_RE.sub("", base["host"])
+    return (base["host"] if literal else m.group()) + path + rest
 
 
 def string_constants(
