@@ -476,7 +476,10 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
 async def load_libraries_by_repo(
     repo_paths: Mapping[str, Path], services_by_repo: Mapping[str, RepoServices]
 ) -> dict[str, dict[str, tuple[str, ...]]]:
-    """What each service of each repo ships (:func:`..build_units.services.load_libraries`)."""
+    """What each service of each repo ships (:func:`..build_units.services.load_libraries`).
+
+    A repo with services that is not in it could not be read.
+    """
     from repowise.core.build_units.services import load_libraries
 
     async def load(alias: str, session: Any, repo_id: str) -> dict[str, tuple[str, ...]]:

@@ -35,6 +35,8 @@ class RunViewNode(BaseModel):
     libraries: list[str]
     evidence: list[RunViewEvidence]
     evidence_total: int
+    #: Rows over the cap by repo. Absent when every row is in ``evidence``.
+    evidence_more: dict[str, int] | None = None
     #: A file at the workspace root says some of it.
     root_file: bool
     #: A topic no reader, or no sender, was found for. Absent when that cannot be told.
@@ -55,6 +57,8 @@ class RunViewEdge(BaseModel):
     repos: list[str]
     evidence: list[RunViewEvidence]
     evidence_total: int
+    #: Rows over the cap by repo. Absent when every row is in ``evidence``.
+    evidence_more: dict[str, int] | None = None
     root_file: bool
 
 

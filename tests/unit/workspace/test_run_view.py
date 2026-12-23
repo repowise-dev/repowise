@@ -525,7 +525,12 @@ def test_a_shared_topic_says_only_what_the_visible_repo_wrote(tmp_path: Path) ->
     # The cap is for each repo, so many rows of one do not push out the other's.
     assert whole["evidence_total"] == MAX_EVIDENCE + 7
     assert [e["repo"] for e in whole["evidence"]].count("a") == MAX_EVIDENCE
+    # A reader of ``a`` is told of its own rows over the cap, and of no other.
+    assert whole["evidence_more"] == {"a": 6}
+    of_a = _nodes(visible_run_view(view, ["a"]))["placed"]
+    assert (len(of_a["evidence"]), of_a["evidence_total"]) == (MAX_EVIDENCE, MAX_EVIDENCE + 6)
     seen = _nodes(visible_run_view(view, ["b"]))
+    assert "evidence_more" not in seen["placed"]
     assert set(seen) == {"b", "placed", "quiet"}
     assert [e["says"] for e in seen["placed"]["evidence"]] == ["reads Placed"]
     assert seen["placed"]["evidence_total"] == 1
@@ -729,6 +734,29 @@ def test_a_workspace_update_stores_the_view(tmp_path: Path) -> None:
     view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
     assert view is not None and view["repos"] == ["api", "web"]
     assert view["services_first"]["running"] == 2
+
+
+def test_a_repo_whose_libraries_cannot_be_read_is_noted_and_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("api", "web"):
+        files = {"svc/main.go": "package main\n", "svc/Dockerfile": "FROM go\n", ".git/HEAD": ""}
+        _write(tmp_path / name, files)
+        asyncio.run(store_units(tmp_path / name))
+    config = WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in ("api", "web")])
+
+    def notes() -> list[tuple[str | None, str]]:
+        asyncio.run(run_cross_repo_hooks(config, tmp_path, []))
+        view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+        assert view is not None
+        return [(n["repo"], n["code"]) for n in view["notes"] if n["code"] == "libraries_not_read"]
+
+    with monkeypatch.context() as broken:
+        broken.setattr("repowise.core.build_units.services.load_libraries", None)
+        assert notes() == [("api", "libraries_not_read"), ("web", "libraries_not_read")]
+    assert analysis_config_changed(config, tmp_path)
+    assert notes() == []
+    assert not analysis_config_changed(config, tmp_path)
 
 
 @pytest.mark.parametrize("left", ["nothing", "an older version", "a failed build"])

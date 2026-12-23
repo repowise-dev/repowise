@@ -77,7 +77,13 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
     def kept(row: Row) -> Row | None:
         """*row* with its visible evidence; the total from before would tell of the rest."""
         evidence = [e for e in row["evidence"] if e["repo"] in allowed]
-        return {**row, "evidence": evidence, "evidence_total": len(evidence)} if evidence else None
+        if not evidence:
+            return None
+        more = {r: n for r, n in row.get("evidence_more", {}).items() if r in allowed}
+        total = len(evidence) + sum(more.values())
+        rest = {k: v for k, v in row.items() if k != "evidence_more"}
+        shown = {**rest, "evidence": evidence, "evidence_total": total}
+        return {**shown, "evidence_more": more} if more else shown
 
     nodes: dict[str, Row] = {}
     for node in view["nodes"]:

@@ -467,7 +467,8 @@ async def _run_view_phase(
         nodes=len(view["nodes"]) if view else 0,
         edges=len(view["edges"]) if view else 0,
     )
-    return view is not None
+    # A repo whose libraries could not be read is noted in the view and read again next time.
+    return view is not None and all(n["code"] != "libraries_not_read" for n in view["notes"])
 
 
 def _breaking_change_phase(

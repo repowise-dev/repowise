@@ -5395,6 +5395,7 @@ export interface RunViewEdge {
   repos: string[];
   evidence: RunViewEvidence[];
   evidence_total: number;
+  evidence_more?: Record<string, number> | null;
   root_file: boolean;
 }
 
@@ -5418,6 +5419,7 @@ export interface RunViewNode {
   libraries: string[];
   evidence: RunViewEvidence[];
   evidence_total: number;
+  evidence_more?: Record<string, number> | null;
   root_file: boolean;
   unread?: boolean | null;
   unwritten?: boolean | null;

@@ -76,11 +76,18 @@ class _Evidence:
             if kept[row[0]] < MAX_EVIDENCE:
                 kept[row[0]] += 1
                 shown.append(row)
+        more = Counter(row[0] for row in self.rows) - kept
         keys = ("repo", "file", "line", "says")
         return {
             "evidence": [dict(zip(keys, row, strict=True)) for row in shown],
             "evidence_total": len(self.rows),
             "root_file": self.root_file,
+            # A root file's rows are only for a reader of all, who has the total.
+            **(
+                {"evidence_more": hidden}
+                if (hidden := {r: n for r, n in more.items() if r})
+                else {}
+            ),
         }
 
 
@@ -601,6 +608,16 @@ class _Builder:
         notes: list[dict[str, str | None]] = [
             {"repo": r, "code": "no_deploy_files", "text": f"No deploy file found in {r}"}
             for r in sorted(shown - deployed)
+        ]
+        notes += [
+            {
+                "repo": repo,
+                "code": "libraries_not_read",
+                "text": f"What the services of {repo} ship could not be read,"
+                " so calls in its shared code may be missing",
+            }
+            for repo in sorted(self._services)
+            if self._services[repo].paths and repo not in self._shipped
         ]
         left_out = (
             ("unread_images", self._deployment.unread, "the file does not name its image"),
