@@ -13,7 +13,7 @@ import type { EdgeFamily } from "./edge-families";
 import { drawnLabel } from "./flow-elements";
 import type { LevelView } from "./levels";
 import { BandPanel, GroupPanel } from "./system-map-aggregate-panel";
-import type { LoadLinksBetween } from "./routes-between";
+import type { LoadLinksBetween } from "./link-evidence";
 import { SystemMapDrawer, drawerHasSubject, type SystemMapDrawerData } from "./system-map-drawer";
 import { SystemMapRoutesPanel } from "./system-map-routes-panel";
 import type { RepoHealth, SystemMapSelection } from "./types";

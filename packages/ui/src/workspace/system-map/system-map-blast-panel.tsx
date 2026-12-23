@@ -15,7 +15,8 @@
 import { Zap } from "lucide-react";
 import type { CrossRepoBlastRadius, ImpactedNode } from "@repowise-dev/types";
 import { impactBadgeTone } from "./blast-radius";
-import { RailChip, RailEyebrow, SystemMapRailPanel } from "./system-map-rail";
+import { RailChip, RailEyebrow } from "../rail-chip";
+import { SystemMapRailPanel } from "./system-map-rail";
 
 export interface SystemMapBlastPanelProps {
   result: CrossRepoBlastRadius | null;

@@ -39,7 +39,7 @@ import { SystemMapFocusContext, createSystemMapFocusStore, type SystemMapFocusSt
 import { legendKeyFor } from "./system-map-legend";
 import { SystemMapList } from "./system-map-list";
 import { SystemMapNavActions } from "./system-map-nav-actions";
-import type { LoadLinksBetween } from "./routes-between";
+import type { LoadLinksBetween } from "./link-evidence";
 import { railContent } from "./system-map-rail-content";
 import type { RepoHealth, SystemMapOverlay, SystemMapSelection } from "./types";
 import { useDropUndrawnAggregate, useMapLevel, type MapLevel } from "./use-map-level";

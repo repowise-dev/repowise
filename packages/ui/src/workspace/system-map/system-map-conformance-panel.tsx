@@ -14,7 +14,8 @@ import type {
   ConformanceViolation,
   DependencyCycle,
 } from "@repowise-dev/types";
-import { RailChip, SystemMapRailPanel } from "./system-map-rail";
+import { RailChip } from "../rail-chip";
+import { SystemMapRailPanel } from "./system-map-rail";
 
 export interface SystemMapConformancePanelProps {
   report: ConformanceReport | null;

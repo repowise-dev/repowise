@@ -59,23 +59,16 @@ import {
   buildEdgeAiPrompt,
   buildServiceAiPrompt,
 } from "./system-map-ai-prompt";
-import type { LoadLinksBetween } from "./routes-between";
+import { routeKey, type ContractRef, type LoadLinksBetween } from "./link-evidence";
 import { RouteRow } from "./system-map-route-row";
-import { routeKey } from "./routes-between";
 import type { RepoHealth, SystemMapSelection } from "./types";
-import { useEdgeRoutes, type EdgeRoutes } from "./use-routes-between";
+import { useEdgeRoutes, type EdgeRoutes } from "./use-edge-routes";
 import { formatNumber } from "../../lib/format";
 
 /** Contracts listed in the drawer before it hands off to the Contracts page. */
 export const DRAWER_CONTRACT_ROWS = 8;
 /** Evidence rows listed on an edge before it hands off. */
 export const DRAWER_EVIDENCE_ROWS = 20;
-
-export interface ContractRef {
-  contract_id: string;
-  repo: string;
-  file_path?: string | undefined;
-}
 
 /** What the host supplies beyond the graph: data it fetched and its routes. */
 export interface SystemMapDrawerData {
