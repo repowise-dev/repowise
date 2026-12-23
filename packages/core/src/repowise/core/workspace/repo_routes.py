@@ -28,7 +28,7 @@ import json
 import logging
 import posixpath
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -500,8 +500,15 @@ def routes_relevant(paths: Iterable[str]) -> bool:
     return any(relevant(p) for p in paths)
 
 
-async def read_routes(repo_path: Path, index: RepoIndex | None) -> list[Route]:
+async def read_routes(
+    repo_path: Path,
+    index: RepoIndex | None,
+    held: Mapping[str, bytes | None] | None = None,
+) -> list[Route]:
     """Every route *repo_path* registers, handlers resolved in *index*.
+
+    *held* is every file an index just walked with its bytes, where it has
+    them; None walks the repo.
 
     Raises on an extractor failure; nothing is written here.
     """
@@ -528,6 +535,8 @@ async def read_routes(repo_path: Path, index: RepoIndex | None) -> list[Route]:
         boundaries_by_repo=None,
         # Not closed here: the index belongs to the caller's session.
         workspace_index=WorkspaceIndex({alias: index} if index is not None else {}),
+        routes_only=True,
+        held=held,
     )
     contracts, _stats = await _extract_one_repo(extraction, alias, repo_path)
     cache: dict[str, str | None] = {}
@@ -546,6 +555,7 @@ async def refresh_route_table(
     repo_path: Path | str,
     *,
     changed_paths: Iterable[str] | None = None,
+    held: Mapping[str, bytes | None] | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -555,7 +565,8 @@ async def refresh_route_table(
     and returns None when it skipped. A missing checkout reads nothing. A
     failed read is logged, keeps the stored rows and clears the stamp so the
     next update reads again (None too). The write is one savepoint: a database
-    error leaves the rows as they were and is the caller's.
+    error leaves the rows as they were and is the caller's. *held* is
+    :func:`read_routes`'s.
     """
     from repowise.core.persistence.crud.http_routes import (
         replace_http_routes,
@@ -576,7 +587,7 @@ async def refresh_route_table(
     try:
         index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
         await index._load(repo_id)
-        routes = await read_routes(repo_path, index)
+        routes = await read_routes(repo_path, index, held)
     except Exception as exc:
         _log.warning("route table not refreshed: %r", exc)
         async with session.begin_nested():
