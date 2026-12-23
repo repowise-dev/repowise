@@ -1056,7 +1056,7 @@ def docs_indexed(tmp_path: Path) -> tuple[Path, dict[str, list]]:
         pytest.param(
             _both(
                 _add("CHANGELOG.md", "# 1.0\n"),
-                _edit("web/fmt.ts", "export function fmt(s: string) { return s + ''; }\n"),
+                _edit("web/fmt.ts", "export function fmt(s: string) { s.trim(); return s; }\n"),
             ),
             ("CHANGELOG.md", "web/fmt.ts"),
             (),

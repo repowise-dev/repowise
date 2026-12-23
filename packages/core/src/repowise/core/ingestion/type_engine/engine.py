@@ -76,7 +76,7 @@ class TypeEngine:
             key = (call.caller_symbol_id or "", call.target_name)
         return self.answers(file_path).get(key, _NOT_READ)
 
-    def rests_on(self, file_path: str) -> frozenset[Key]:
+    def rests_on(self, file_path: str) -> tuple[Key, ...]:
         """The declarations what was answered for the file rests on (:mod:`.stored_reads`)."""
         return self.reads.leaves(file_path)
 

@@ -235,7 +235,7 @@ class GraphBuilder(
         self.import_resolutions: dict[str, list[tuple[str, ...]]] = {}
         # {path: what its typed calls rest on}, for the files the last build()
         # resolved whose language keeps that (``type_engine.stored_reads``).
-        self.engine_reads: dict[str, frozenset[tuple[Any, ...]]] = {}
+        self.engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
         # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
         self.macro_reparsed_paths: frozenset[str] = frozenset()
         # Files a resolution pass skipped this build (``resolution_containment``).

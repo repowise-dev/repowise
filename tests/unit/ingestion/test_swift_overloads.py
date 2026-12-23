@@ -335,6 +335,27 @@ def test_a_local_function_is_called_by_its_bare_name_where_it_stands(tmp_path: P
     }
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\n  func a() { work() }; func b() { work() }\n  a(); b()\n",
+        "\n  func a() { func b() { work() }; b() }\n  a()\n",
+        " func a() { func b() { work() }; b() }; a() ",
+    ],
+)
+def test_local_functions_on_one_line_are_not_inside_each_other(tmp_path: Path, body: str) -> None:
+    """Each as the body around the other was a circle that never ended."""
+    source = f"func work() {{}}\nfunc top() {{{body}}}\n"
+    assert any(target == "work" for _, target in _calls(tmp_path, {"F.swift": source}))
+
+
+def test_a_function_inside_another_on_one_line_is_not_seen_outside(tmp_path: Path) -> None:
+    source = "func b() {}\nfunc top() {\n  func a() { func b() {}; b() }\n  a(); b()\n}\n"
+    calls = _calls(tmp_path, {"F.swift": source})
+    assert ("top", "b") in calls
+    assert ("top", "top::a::b") not in calls
+
+
 def test_an_implicit_member_is_static(tmp_path: Path) -> None:
     source = "class C {\n func load(_ i: Int) {}\n}\nfunc go() { take(.load(1)) }\nfunc take(_ s: S) {}\n"
     assert _calls(tmp_path, {"F.swift": source}) == {("go", "take")}

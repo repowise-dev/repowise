@@ -528,7 +528,8 @@ def refine_ts_visibility(
         return current_visibility
     if deferred_exports is None:
         return current_visibility
-    node = def_node.parent
+    # ``export default () => {}`` is itself the definition.
+    node = def_node if def_node.type == "export_statement" else def_node.parent
     while node is not None:
         if node.type == "export_statement":
             if _ts_in_module_augmentation(node):

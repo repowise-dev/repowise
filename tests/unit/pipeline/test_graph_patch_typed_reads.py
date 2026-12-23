@@ -141,13 +141,15 @@ def _no_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     parse_in_process(monkeypatch)
 
 
-def _check(tmp_path: Path, files: dict[str, str], edits: dict[str, str]) -> set[str]:
+def _check(
+    tmp_path: Path, files: dict[str, str], edits: dict[str, str], moves: str = "app/use.py"
+) -> set[str]:
     """The files the update redid, once it equals the full build and patched."""
     repo = PatchedRepo(tmp_path, files)
     plan, wrong, moved = repo.update({**files, **edits})
     assert plan.eligible, plan.reason
     assert not wrong, "\n".join(wrong)
-    assert "app/use.py" in moved, "the edit must move a file it does not touch"
+    assert moves in moved, "the edit must move a file it does not touch"
     return set(plan.scope)
 
 
@@ -284,7 +286,8 @@ def test_a_row_follows_answers_that_need_each_other() -> None:
     }.items():
         log.reads[reader] = asked
     both = {("export", "a.py", "x"), ("export", "a.py", "y")}
-    assert log.leaves("a.py") == log.leaves("b.py") == both
+    for path in ("a.py", "b.py"):
+        assert sorted(log.leaves(path)) == sorted(both)
 
 
 def test_a_new_base_or_impl_reaches_who_asked_for_the_types_of_a_head() -> None:
@@ -301,7 +304,7 @@ def test_a_new_base_or_impl_reaches_who_asked_for_the_types_of_a_head() -> None:
 
 
 def test_rows_survive_packing() -> None:
-    rows = {"a.py": frozenset({("type", "A"), ("member", "a.py|A", "x")}), "b.py": frozenset()}
+    rows = {"a.py": (("type", "A"), ("member", "a.py|A", "x")), "b.py": ()}
     assert unpack_rows(pack_rows(rows)) == rows
 
 
@@ -312,7 +315,7 @@ def test_a_patch_replaces_the_rows_of_what_it_redid(tmp_path: Path) -> None:
     repo.update({**_CHAIN, "app/use.py": text})
     after = unpack_rows(load_cache(tmp_path / "patched" / ".repowise").engine_reads or b"")
 
-    assert ("export", "app/apart.py", "apart") in after["app/use.py"] - before["app/use.py"]
+    assert ("export", "app/apart.py", "apart") in set(after["app/use.py"]) - set(before["app/use.py"])
     assert {p: row for p, row in after.items() if p != "app/use.py"} == {
         p: row for p, row in before.items() if p != "app/use.py"
     }
@@ -400,3 +403,48 @@ def start(app):
 def test_a_file_that_could_not_be_lowered_is_one_the_engine_does_not_have() -> None:
     unread = SimpleNamespace(flow=None, file_info=SimpleNamespace(language="python"))
     assert ("file", "a.py") in _changed_declarations({"a.py": (unread, unread)})
+
+
+_OBJECTS = _files("""
+=== src/table.ts
+export const table = {
+    first() { return 1; },
+};
+=== src/use.ts
+import { table } from './table';
+
+export function use() { return table.first(); }
+=== src/hand.ts
+import { table } from './table';
+
+export function hand() { return table; }
+=== src/chain.ts
+import { hand } from './hand';
+
+export function chain() { return hand().second(); }
+=== src/apart.ts
+export function apart(list: Set<number>) { list.add(1); return new Map().get('first'); }
+
+export const second = 2;
+""")
+
+
+def test_a_function_of_an_object_reaches_its_callers_and_not_who_spells_its_name(
+    tmp_path: Path,
+) -> None:
+    table = _OBJECTS["src/table.ts"].replace("};", "    second() { return 2; },\n    add() {},\n};")
+    redone = _check(tmp_path, _OBJECTS, {"src/table.ts": table}, moves="src/chain.ts")
+    assert "src/apart.ts" not in redone
+
+
+def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path: Path) -> None:
+    edits = {
+        "src/extra.ts": "export function extra() { return 1; }\n",
+        "src/hand.ts": "import { extra } from './extra';\n"
+        + _OBJECTS["src/hand.ts"]
+        + "\nfunction more() { return extra(); }\n",
+    }
+    plan, wrong, _ = PatchedRepo(tmp_path, _OBJECTS).update({**_OBJECTS, **edits})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "src/chain.ts" not in plan.scope
