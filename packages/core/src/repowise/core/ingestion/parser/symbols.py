@@ -32,6 +32,7 @@ from ..extractors.synthetic_symbols.csharp_extension_blocks import (
 )
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
+from ..lang_helpers import swift
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
 from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
@@ -549,7 +550,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
             + _cpp_member_qualifiers(def_node, language)
-            + ((LOCAL,) if function_owner and (language != "python" or not nested_function) else ())
+            + ((LOCAL,) if function_owner and (language in _TS_JS_LANGUAGES or not nested_function) else ())
         ),
     )
     return symbol, def_node
@@ -561,6 +562,9 @@ def _function_owner(def_node: Node, name: str, language: str) -> tuple[str | Non
         owner = lexical_owner(def_node)
         is_function = def_node.type == "function_definition" and not is_member(def_node)
         return owner, owner is not None and is_function
+    if language == "swift" and def_node.type == "function_declaration":
+        owner = swift.lexical_owner(def_node)
+        return owner, owner is not None
     if def_node.type in _TS_FUNCTION_NODES and language in ("typescript", "javascript"):
         owner = handed_out_owner(def_node, name)
         return owner, owner is not None
@@ -678,11 +682,15 @@ def _symbol_kind(
     # ``proc``, which defines a real command when the proc around it runs.
     if language == "tcl" and node_type == "procedure" and is_tcl_switch_arm(def_node):
         return None
+    # A Swift ``let`` in an initializer, accessor or closure is a local: none of those is a symbol.
+    if language == "swift" and node_type == "property_declaration" and swift.in_body(def_node):
+        return None
     if (
         not keep_nested
         and node_type not in _MODULE_ANCHORED_NODE_TYPES
         and not (language == "perl" and is_perl_package_sub(def_node))
         and not (language == "tcl" and node_type == "procedure")
+        and not (language == "swift" and swift.is_displaced(def_node))
         and _has_callable_ancestor(def_node, config.symbol_node_types, container_ids)
     ):
         return None

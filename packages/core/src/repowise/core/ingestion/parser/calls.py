@@ -11,9 +11,10 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers import swift
 from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
-from ..models import CallReceiver, CallSite, FileInfo, Symbol
+from ..models import TS_JS_LANGUAGES, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
     _argument_literal_types,
     _argument_names,
@@ -416,14 +417,14 @@ def _extract_calls(
         [
             (s.start_line, s.end_line, s.id)
             for s in symbols
-            if not is_local_definition(s) or (s.kind != "class" and s.language == "python")
+            if not is_local_definition(s) or (s.kind != "class" and s.language not in TS_JS_LANGUAGES)
         ],
         key=lambda t: (t[0], -t[1]),
     )
     nested = [
         (s.start_line, s.end_line)
         for s in symbols
-        if s.language == "python" and is_local_definition(s)
+        if s.language not in TS_JS_LANGUAGES and is_local_definition(s)
     ]
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
@@ -431,6 +432,8 @@ def _extract_calls(
     scopes = _Scopes(symbol_ranges, _innermost_by_line(symbol_ranges), nested)
     for capture_dict in matches:
         if "call.site" not in capture_dict:
+            continue
+        if file_info.language == "swift" and swift.runs_optional_closure(capture_dict["call.site"][0]):
             continue
         found = _call_from_match(
             capture_dict, config, file_info.language, src, call_builtins, scopes
@@ -533,10 +536,11 @@ def _call_from_match(
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        argument_types=_argument_literal_types(arguments, src, language) if arguments else None,
+        argument_types=_written_types(language, site_node, arguments, src),
         argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
+        argument_labels=swift.call_labels(arg_nodes[0].parent) if language == "swift" and arg_nodes else None,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
         # Ceiling: schedulers matched by name, the task followed within its
@@ -584,6 +588,15 @@ def _split_tcl_command(name: str) -> tuple[str, str | None]:
         return name, None
     qualifier, _, leaf = name.rpartition("::")
     return leaf, qualifier or "::"
+
+
+def _written_types(
+    language: str, site_node: Node, arguments: list[Node], src: str
+) -> tuple[str | None, ...] | None:
+    """The types the arguments show; empty for a C++ call written with template arguments."""
+    if arguments:
+        return _argument_literal_types(arguments, src, language)
+    return () if language == "cpp" and _cpp_explicit_template_call(site_node) else None
 
 
 def _call_arguments(
@@ -660,6 +673,7 @@ _OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
     "java": _java_object_is_unnamed,
     "csharp": _csharp_call_has_object,
     "rust": _rust_call_has_object,
+    "swift": swift.is_implicit_member,
 }
 
 
@@ -750,6 +764,25 @@ _OWN_METHODS = frozenset({"perl", "python", "typescript", "javascript"})
 _KEEPS_UNNAMED = frozenset({"typescript", "javascript"})
 
 
+def _cpp_reads_as_comparison(target_node: Node) -> bool:
+    """Is ``f<..>(x)`` written ``a < b > (c)`` or ``a < b && c > (d)``?
+
+    The grammar has no names to tell the two apart. A template's ``<`` follows its name.
+    """
+    named = target_node.parent
+    if named is None or named.type != "template_function":
+        return False
+    arguments = named.child_by_field_name("arguments")
+    if arguments is None or arguments.start_byte != target_node.end_byte:
+        return True
+    return any(
+        child.type == "binary_expression"
+        and (operator := child.child_by_field_name("operator")) is not None
+        and operator.type in ("&&", "||")
+        for child in arguments.named_children
+    )
+
+
 def _call_names(
     capture_dict: dict,
     site_node: Node,
@@ -785,7 +818,11 @@ def _call_names(
         target_name in call_builtins
         and not (language in _OWN_METHODS and on_value)
         and not (language == "rust" and site_node.type != "macro_invocation")
+        # A header may define its own ``assert`` or ``free``; the resolver asks the includes.
+        and not (language in ("c", "cpp") and target_node.parent == site_node)
     ):
+        return None
+    if language == "cpp" and _cpp_reads_as_comparison(target_node):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function

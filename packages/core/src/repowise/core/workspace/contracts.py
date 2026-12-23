@@ -53,6 +53,9 @@ _log = logging.getLogger("repowise.workspace.contracts")
 
 CONTRACTS_FILENAME = "contracts.json"
 
+#: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
+INDEXED_KEY = "indexed"
+
 #: Artifact schema version. Bumped to 2 when contracts gained ``symbol_id``,
 #: to 3 when providers gained a signature-derived ``schema``, to 4 when a
 #: package surface became a ``code`` contract, and to 5 when ASP.NET minimal
@@ -309,7 +312,8 @@ class ContractStore:
     #: contract count has no denominator, and 26 consumers looks like 26
     #: consumers rather than 26 out of 130.
     extraction_stats: dict[str, dict[str, int]] = field(default_factory=dict)
-    #: Per-repo-alias provenance: ``{"head": <sha>, "extracted_at": <iso>}``.
+    #: Per-repo-alias provenance: ``{"head": <sha>, "extracted_at": <iso>}``,
+    #: plus :data:`INDEXED_KEY`.
     #: What makes an incremental run auditable — ``generated_at`` says when the
     #: artifact was written, this says which commit each repo's rows describe.
     #: A repo absent from here has never been extracted by a provenance-aware
@@ -763,7 +767,7 @@ async def run_contract_extraction(
 
     now_iso = datetime.now(UTC).isoformat()
     all_contracts, extraction_stats, provenance = _merge_repo_results(
-        repo_paths, fresh, prior, heads, config_fp, now_iso
+        repo_paths, fresh, prior, heads, config_fp, now_iso, workspace_index
     )
 
     # Resolve each consumer's target service / third-party host, then match.
@@ -1177,6 +1181,7 @@ def _merge_repo_results(
     heads: dict[str, str | None],
     config_fp: str,
     now_iso: str,
+    workspace_index: WorkspaceIndex | None,
 ) -> tuple[list[Contract], dict[str, dict[str, int]], dict[str, dict[str, str]]]:
     """Merge fresh and carried-forward repos into ``(contracts, stats, provenance)``.
 
@@ -1194,6 +1199,7 @@ def _merge_repo_results(
                 "head": head or "",
                 "extracted_at": now_iso,
                 "config_fp": config_fp,
+                INDEXED_KEY: "1" if workspace_index and workspace_index.get(alias) else "",
             }
         else:
             # Rows, counters and stamp move as one unit, so the coverage ratio

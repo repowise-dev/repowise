@@ -58,6 +58,11 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
             for key in ("calls", "references"):
                 for site in row[key]:
                     assert site.pop("namespace") is None
+        if info.language != "swift":
+            # Keep Swift-only call metadata out of other languages' snapshots.
+            for key in ("calls", "references"):
+                for site in row[key]:
+                    assert site.pop("argument_labels") is None
         if info.language != "java":
             # Keep Java-only mention metadata out of other languages' snapshots.
             for mention in row["type_mentions"]:

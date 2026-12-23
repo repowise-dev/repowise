@@ -324,7 +324,7 @@ The breaking-change guard answers **did a provider contract change incompatibly?
 
 | Kind | Severity | Fires when |
 |------|----------|-----------|
-| `removed_endpoint` | breaking | A provider route / gRPC method / topic that existed before is gone |
+| `removed_endpoint` | breaking | A service no longer provides a route or gRPC method it had, even when another repo serves the same path. A topic or table counts once no repo declares it |
 | `removed_field` | breaking (response) / warning (request) | A request or response field disappeared |
 | `field_type_changed` | breaking | A field's type changed (e.g. `string -> int64`) |
 | `field_number_changed` | breaking | A proto field's wire number changed |
@@ -335,6 +335,8 @@ The breaking-change guard answers **did a provider contract change incompatibly?
 | `schema_comparison_uncertain` | warning | The schema source or the selected response changed, so fields were not compared |
 
 Field-level comparison covers proto, signatures and a supported subset of OpenAPI `3.0.x` to `3.2.x`. Anything outside it becomes a `schema_comparison_uncertain` warning, never a false removal. The boundary is in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md#openapi-comparison-boundary).
+
+Only repos read in both runs are compared. A member whose index is missing or cannot be opened is left out with a warning in the log, not reported as removed.
 
 Compatible changes stay quiet, such as an optional request field, a widened request enum, an extra response field, or a new endpoint. A rename reads as a removal plus an addition.
 

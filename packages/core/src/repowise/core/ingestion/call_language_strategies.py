@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
+from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase, is_cpp_header
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -20,6 +21,8 @@ from .call_receiver_typing import (
     _store_capped,
 )
 from .extractors.tcl import tcl_scope
+from .lang_helpers.preproc_twins import defined_under_condition, macros_an_include_replaces
+from .language_data import get_builtin_calls
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
@@ -33,6 +36,7 @@ from .resolvers.jvm_gradle import (
     source_set_dir,
 )
 from .resolvers.perl import is_perl_pragma
+from .return_types import signature_parameter_range
 from .source_text import source_bytes
 from .symbol_identity import outer_scope
 from .type_engine.stored_reads import READS_KEPT
@@ -229,6 +233,16 @@ def _is_member_function(symbol: Symbol | None) -> bool:
     )
 
 
+#: The kinds of symbol a C or C++ ``name(..)`` runs: a function or function macro, an object
+#: macro standing for one, a variable holding one.
+_CPP_CALLED_KINDS = frozenset({"function", "variable", "constant"})
+
+
+def _is_unqualified(call: CallSite) -> bool:
+    """Is *call* written ``name(..)``, with no receiver and no scope?"""
+    return not (call.receiver_name or call.receiver_call is not None or call.scope_name)
+
+
 def _is_std_scope(scope: str) -> bool:
     return scope == "std" or scope.startswith("std::")
 
@@ -250,7 +264,7 @@ def _is_free_function(symbol: Symbol | None) -> bool:
 # method for the pair index to hold. A field a base class declares types a
 # receiver as an own one does (``lexer_.ReadToken()`` in a derived parser).
 _CPP_STRATEGIES = _LanguageCallStrategies(
-    free=("_resolve_cpp_scoped_call", "_resolve_cpp_same_target"),
+    free=("_resolve_cpp_scoped_call", "_resolve_cpp_included_call", "_resolve_cpp_same_target"),
     member_fallback=_TYPED_RECEIVER,
     inherited_fields=True,
 )
@@ -1030,20 +1044,231 @@ class LanguageStrategiesMixin:
         scope = call.scope_name
         if _is_std_scope(scope or ""):
             return None
-        found = [
-            sym_id
-            for path in self._cpp_include_closure(file_path)
-            if (sym_id := self._file_top_level.get(path, {}).get(call.target_name))
-            and getattr(self._symbols_by_id.get(sym_id), "kind", None) == "function"
-            and (not scope or self._cpp_in_namespace(sym_id, bare_type_name(scope)))
-        ]
-        settled = self._collapse_declarations(found)
-        if len(settled) != 1 or caller_id in settled:
+        reachable = self._cpp_reachable_named(file_path, call)
+        if len(reachable) != 1 or caller_id in reachable:
             return None
-        sym_id = settled.pop()
+        ((settled, sym_id),) = reachable.items()
+        if self._symbols_by_id[settled].kind != "function":
+            return None
         if self._symbol_paths_by_id.get(sym_id) == file_path:
             return ResolvedCall(caller_id, sym_id, 0.95, call.line, "same_file")
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
+
+    def _cpp_reachable_named(self, file_path: str, call: CallSite) -> dict[str, str]:
+        """``{definition: its declaration in reach}`` of what *call* can name from its file.
+
+        The declaration holds the whole overload set, the definition only its own member.
+
+        An object macro or a function pointer answers a call as a function does,
+        so each counts as a rival of a function of that name.
+        """
+        name, scope = call.target_name, call.scope_name
+        key = (file_path, name, scope)
+        known = self._cpp_reachable.get(key)
+        if known is not None:
+            return known
+        reach = self._cpp_include_closure(file_path)
+        paths = {self._symbol_paths_by_id.get(s, "") for s in self._global_symbols.get(name, ())}
+        found: dict[str, str] = {}
+        for path in sorted(paths & reach):
+            sym_id = self._file_top_level.get(path, {}).get(name)
+            if not sym_id or (scope and not self._cpp_in_namespace(sym_id, bare_type_name(scope))):
+                continue
+            (settled,) = self._collapse_declarations([sym_id])
+            # Read off the definition: ``struct buf`` and a prototype ``buf()`` beside it share an id.
+            if self._symbols_by_id[settled].kind in _CPP_CALLED_KINDS:
+                found.setdefault(settled, sym_id)
+        self._cpp_reachable[key] = found
+        return found
+
+    def _resolve_cpp_included_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        """An unqualified call answered by the one declaration its translation unit includes.
+
+        Several leave it to the tiers below, which read the direct includes, and
+        then to :meth:`_undecided_among`. An include the repository does not hold
+        cannot change a single answer: a second function of the name would not compile.
+        So does a macro with a second ``#define`` in reach, as the parser keeps
+        one ``#if`` arm of it.
+        """
+        if not _is_unqualified(call):
+            return None
+        hit = self._cpp_free_rival(file_path, call, caller_id)
+        if hit is None or not self._cpp_includes_declaration(file_path, call.target_name):
+            return None
+        if self._names_own_member(file_path, call, caller_id):
+            return None
+        defines = self._c_macro_definitions().get(call.target_name, ())
+        if len(defines) > 1:
+            reach = self._cpp_include_closure(file_path)
+            if sum(path in reach for path in defines) > 1:
+                return None
+        takes = self._symbol_paths_by_id.get(hit.callee_id) in defines or self._takes_count(
+            hit.callee_id, call.argument_count
+        )
+        return hit if takes else None
+
+    def _takes_count(self, callee_id: str, argument_count: int | None) -> bool:
+        """Can C++ *callee_id*, or a member of its overload set, take that many arguments?
+
+        A friend found by its arguments (``compare(a, b)``) has a namesake in
+        reach that cannot.
+        """
+        if argument_count is None:
+            return True
+        found = self._cpp_takes.get((callee_id, argument_count))
+        if found is None:
+            members = self._overload_members.get(self._overload_rep.get(callee_id, callee_id)) or [
+                (callee_id, signature_parameter_range(self._symbols_by_id[callee_id].signature or "", "cpp"))
+            ]
+            found = self._cpp_takes[callee_id, argument_count] = any(
+                admitted is None or _overload_phase(admitted, argument_count) is not None
+                for _, admitted in members
+            )
+        return found
+
+    def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
+        """Does a written ``#include`` lead *file_path* to a declaration of *name*?
+
+        A type it uses widens the include closure too, and is no include. A
+        header may take names from the units that include it, so its closure stands.
+        """
+        if is_cpp_header(file_path, self._language_of(file_path)):
+            return True
+        key = (file_path, name)
+        known = self._cpp_declared_in_includes.get(key)
+        if known is None:
+            declaring = {
+                self._symbol_paths_by_id.get(s) for s in self._global_symbols.get(name, ())
+            }
+            known = self._cpp_declared_in_includes[key] = (
+                file_path in declaring
+                or not declaring.isdisjoint(self._c_written_includes(file_path))
+            )
+        return known
+
+    def _names_c_library(self, file_path: str, call: CallSite) -> bool:
+        """Is C or C++ *call* written with a name the language's own library has (``free(p)``)?"""
+        if not _is_unqualified(call):
+            return False
+        language = self._language_of(file_path)
+        return language in ("c", "cpp") and call.target_name in get_builtin_calls(language)
+
+    def _c_library_name_call(
+        self, file_path: str, call: CallSite
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
+        """The repository's own ``assert`` or ``free``, where the caller's includes reach it.
+
+        Where only some builds define it, the call may be either's. Anything
+        else is the library's, and is no open question.
+        """
+        caller_id = call.caller_symbol_id
+        assert caller_id is not None
+        if call.target_name not in self._global_symbols or self._shadowed_by_local(
+            file_path, call, caller_id
+        ):
+            return None, None
+        if self._names_own_member(file_path, call, caller_id):
+            member, why = self._tiered_call(file_path, call)
+            own = member is not None and self._symbols_by_id[member.callee_id].parent_name
+            return (member, why) if own else (None, None)
+        hit = self._resolve_cpp_included_call(file_path, call, caller_id)
+        if hit is None or not self._cpp_sees_namespace_of(hit.callee_id, (file_path, call.line)):
+            return None, None
+        if self._c_conditional_macro(hit.callee_id):
+            return None, Undecided("unresolved", (hit.callee_id,))
+        return self._settle_callee(hit, call), None
+
+    def _names_own_member(self, file_path: str, call: CallSite, caller_id: str) -> bool:
+        """Does the C++ caller's class, or a base of it, declare the bare name *call* writes?
+
+        Such a member hides every function the includes bring, body or not,
+        unless the call writes ``::name(..)``.
+        """
+        caller = self._symbols_by_id.get(caller_id)  # none for a file's top-level code
+        if caller is None or not caller.parent_name or self._language_of(file_path) != "cpp":
+            return False
+        _, class_id = self._field_owner(file_path, caller_id, "cpp")
+        if class_id is None:
+            return False
+        around = (class_id, *self._ancestors_of(class_id))
+        if all(self._declares(c, call.target_name) is None for c in around):
+            return False
+        lines = self._text_of(file_path).splitlines()[call.line - 1 : call.line]
+        qualified = re.compile(rf"(?<![\w>])::\s*{re.escape(call.target_name)}\s*\(")
+        return not any(qualified.search(line) for line in lines)
+
+    def _c_conditional_macro(self, sym_id: str) -> bool:
+        """Is *sym_id* a macro whose ``#define`` stands in an ``#if`` arm?"""
+        found = self._c_conditional_macros.get(sym_id)
+        if found is None:
+            path, symbol = self._symbol_paths_by_id[sym_id], self._symbols_by_id[sym_id]
+            found = path in self._c_macro_definitions().get(
+                symbol.name, ()
+            ) and defined_under_condition(
+                self._text_of(path).encode(), symbol.start_line, symbol.name
+            )
+            self._c_conditional_macros[sym_id] = found
+        return found
+
+    def _c_left_to_an_include(self, file_path: str, sym_id: str) -> bool:
+        """Is *sym_id* a macro that, for a caller elsewhere, some builds take from a library?"""
+        path = self._symbol_paths_by_id[sym_id]
+        name = self._symbols_by_id[sym_id].name
+        if path == file_path or path not in self._c_macro_definitions().get(name, ()):
+            return False
+        names = self._c_include_macros.get(path)
+        if names is None:
+            names = self._c_include_macros[path] = macros_an_include_replaces(self._text_of(path))
+        return name in names
+
+    def _undecided_among(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        """The functions an unanswered C or C++ *call* may mean, by what its file includes."""
+        if self._language_of(file_path) not in C_LINKAGE_LANGUAGES or not _is_unqualified(call):
+            return ()
+        return tuple(sorted(self._cpp_reachable_named(file_path, call)))
+
+    def _competing_definitions(self, file_path: str, callee_id: str) -> tuple[str, ...]:
+        """The bodies C or C++ prototype *callee_id* may be linked with, when it has several.
+
+        Two programs of one repository can each define the function a shared
+        header declares, and only the build says which one a caller is linked to.
+        A test's stand-in is linked with that test alone, so other code never
+        means it, which may leave one body.
+        """
+        tested = self._is_test_code(file_path)
+        known = self._c_prototype_bodies.get((callee_id, tested))
+        if known is not None:
+            return known
+        bodies = self._linked_bodies(callee_id)
+        if len(bodies) < 2:
+            bodies = set()
+        elif not tested:
+            shipped = {b for b in bodies if not self._is_test_code(self._symbol_paths_by_id[b])}
+            bodies = shipped or bodies
+        found = self._c_prototype_bodies[callee_id, tested] = tuple(sorted(bodies))
+        return found
+
+    def _linked_bodies(self, callee_id: str) -> set[str]:
+        """Every body C or C++ prototype *callee_id* may be linked with; none for another symbol."""
+        declared = self._symbols_by_id.get(callee_id)
+        if (
+            declared is None
+            or not declared.is_declaration
+            or declared.parent_name is not None
+            or declared.language not in C_LINKAGE_LANGUAGES
+        ):
+            return set()
+        return {
+            sym_id
+            for sym_id in self._global_symbols.get(declared.name, ())
+            if sym_id not in self._tu_local_ids
+            and (body := self._symbols_by_id[sym_id]).kind == "function"
+            and body.parent_name is None
+            and not body.is_declaration
+            and body.language in C_LINKAGE_LANGUAGES
+        }
 
     def _cpp_namespace_function(
         self, file_path: str, call: CallSite, caller_id: str, hit: ResolvedCall | None

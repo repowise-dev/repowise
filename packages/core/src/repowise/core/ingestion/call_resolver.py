@@ -86,6 +86,7 @@ from .call_overload_selection import (  # noqa: F401
     _takes,
     _unboxed_fit,
     _untyped_agree,
+    is_cpp_header,
 )
 from .call_receiver_typing import (
     _FUNCTION_KINDS,
@@ -94,10 +95,12 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
+from .call_swift import SwiftCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
+from .lang_helpers.preproc_twins import macro_calls_itself, macro_definitions
 from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
@@ -313,11 +316,6 @@ def _generator_template(path: str, parsed_files: Mapping[str, object]) -> bool:
     return stem.suffix == ".in" and str(file.with_name(stem.stem + file.suffix)) in parsed_files
 
 
-def is_cpp_header(path: str, language: str | None) -> bool:
-    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
-    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
-
-
 # A header's context is read off at most this many of its units, spread evenly
 # over them in path order. Ceiling: a widely included header's shared reach is
 # taken from the sample, since intersecting every unit's closure for every
@@ -372,6 +370,7 @@ class CallResolver(
     CppConstructionMixin,
     JavaClassScopeMixin,
     ExternalCallsMixin,
+    SwiftCallsMixin,
 ):
     """Resolve raw CallSites to symbol-level edges.
 
@@ -438,7 +437,7 @@ class CallResolver(
         self._cpp_context_closures: dict[str, frozenset[str]] = {}
         self._cpp_includer_map: dict[str, list[str]] | None = None
         self._cpp_included_aliases: dict[tuple[str, str, bool], tuple[str, str] | None] = {}
-        self._cpp_namespace_directives: dict[tuple[str, frozenset[str]], bool] = {}
+        self._cpp_namespace_directives: dict[tuple[str, str], bool] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
         self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}
@@ -546,6 +545,15 @@ class CallResolver(
         # {C file: every file its written includes reach}; see ``_c_written_includes``.
         self._c_include_closure: dict[str, set[str]] = {}
         self._c_macro_files: dict[str, list[str]] | None = None
+        self._c_conditional_macros: dict[str, bool] = {}
+        self._c_include_macros: dict[str, frozenset[str]] = {}
+        # What a C or C++ file's includes answer, by the name called: every call
+        # of a name asks again, and the name may have thousands of definitions.
+        self._cpp_reachable: dict[tuple[str, str, str | None], dict[str, str]] = {}
+        self._cpp_declared_in_includes: dict[tuple[str, str], bool] = {}
+        self._c_prototype_bodies: dict[tuple[str, bool], tuple[str, ...]] = {}
+        self._cpp_takes: dict[tuple[str, int], bool] = {}
+        self._test_paths: dict[str, bool] = {}
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -595,6 +603,13 @@ class CallResolver(
         # reads the whole caller body. Cleared per file, like the chain memo.
         self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
+        self._swift_locals: dict[str, tuple[dict[str, list[Symbol]], dict[str, Symbol]]] = {}
+        self._swift_types: dict[str, list[Symbol]] | None = None
+        self._swift_by_name: dict[tuple[str | None, str], tuple[tuple[str, str], ...]] = {}
+        # {(file, type or None, name, labels): the functions such a call may run}
+        self._swift_taking: dict[tuple[Any, ...], list[str]] = {}
+        # What the last call may run where its labels leave several.
+        self._swift_tied: tuple[str, ...] = ()
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
 
@@ -914,7 +929,8 @@ class CallResolver(
         C-family prototypes pair member by member (``_c_definition_of``).
         """
         redirects: dict[str, str] = {}
-        for decl_file, decl, decl_index in declarations:
+        wrappers = self._self_wrapping_macros(definitions)
+        for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:
                 target = self._c_definition_of(decl_file, decl, decl_index, rows)
@@ -929,6 +945,25 @@ class CallResolver(
             if defined is not None:
                 redirects[decl_index] = defined
         return redirects
+
+    def _self_wrapping_macros(self, definitions: _Definitions) -> _Declarations:
+        """The C and C++ macros that call the function they are named after, out of *definitions*.
+
+        ``#define error(...) (error(__VA_ARGS__), -1)`` is one more declaration
+        of ``error``: its call is never expanded again. Only a name that also
+        has a body is read, which keeps source reads off every other macro.
+        """
+        wrappers: _Declarations = []
+        for name, defined_in in self._c_macro_definitions().items():
+            rows = definitions.get((None, name), [])
+            if len(rows) < 2:
+                continue
+            for row in list(rows):
+                path, index_id, sym = row
+                if path in defined_in and macro_calls_itself(self._lines_of(path), sym):
+                    wrappers.append((path, sym, index_id))
+                    rows.remove(row)
+        return wrappers
 
     def _defining_set(
         self, decl_file: str, parent: str | None, candidates: list[tuple[str, str]]
@@ -965,6 +1000,9 @@ class CallResolver(
         Platform variants defining one signature in two files stay unlinked. A
         generator's template (``lexer.in.cc``) beside its output is no candidate.
         """
+        # ``struct buf`` and ``buf()`` live in two C name spaces: only a function defines one.
+        is_function = decl.kind in _FUNCTION_KINDS
+        rows = [row for row in rows if (row[2].kind in _FUNCTION_KINDS) == is_function]
         # A same-file definition shares the prototype's id: already defined.
         if any(sym.id == decl.id for _f, _i, sym in rows):
             return None
@@ -1037,7 +1075,10 @@ class CallResolver(
         return found
 
     def _is_test_code(self, path: str) -> bool:
-        return is_test_code(path, self._parsed_files.get(path))
+        found = self._test_paths.get(path)
+        if found is None:
+            found = self._test_paths[path] = is_test_code(path, self._parsed_files.get(path))
+        return found
 
     def _cpp_includers(self) -> dict[str, list[str]]:
         """``{file: the repository files whose import targets hold it}``, built once."""
@@ -1237,6 +1278,7 @@ class CallResolver(
             hits: tuple[ResolvedCall, ...]
             site: ExternalCallSite | None = None
             why: Undecided | None
+            library = False
             if engine is not None:
                 answered = engine.edges(file_path, call)
                 hits = tuple(
@@ -1250,11 +1292,15 @@ class CallResolver(
                 if answered and not hits:
                     why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:
-                call = self._typed_arguments(file_path, call)
-                hit, why = self._tiered_call(file_path, call)
+                library = self._names_c_library(file_path, call)
+                if library:
+                    hit, why = self._c_library_name_call(file_path, call)
+                else:
+                    call = self._typed_arguments(file_path, call)
+                    hit, why = self._tiered_call(file_path, call)
                 hits = (hit,) if hit is not None else ()
 
-            if not hits and external is not None:
+            if not hits and external is not None and not library:
                 try:
                     site = self._external_call_site(file_path, call)
                 except Exception as exc:  # a derived record never fails the graph
@@ -1303,14 +1349,27 @@ class CallResolver(
     ) -> tuple[ResolvedCall | None, Undecided | None]:
         """The one callee the tiers bind *call* to, carried through to its body, and why
         that is not certain, if it is not."""
-        found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        if self._language_of(file_path) == "swift":
+            found = self._swift_call(file_path, call)
+        else:
+            found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
         if found:
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
         if settled is not None:
+            bodies = self._competing_definitions(file_path, settled.callee_id)
+            if len(bodies) > 1:
+                return None, Undecided("unresolved", bodies)
+            if bodies:
+                settled = replace(settled, callee_id=bodies[0])
+            if self._c_left_to_an_include(file_path, settled.callee_id):
+                return None, Undecided("unresolved", (settled.callee_id,))
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
-        return None, Undecided("unresolved")
+        if self._swift_tied:
+            tied, self._swift_tied = self._swift_tied, ()
+            return None, Undecided("overload", tied)
+        return None, Undecided("unresolved", self._undecided_among(file_path, call))
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Carry *resolved* through prototypes, aliases and overload sets to its body.
@@ -1328,7 +1387,9 @@ class CallResolver(
         )
         if not member_paired:
             resolved = self._redirect_to_definition(resolved)
-        if resolved:
+        if resolved and callee is not None and callee.language == "swift":
+            resolved = self._swift_overload(resolved, call)
+        elif resolved:
             resolved = self._narrow_overload(resolved, call)
         return self._redirect_to_definition(resolved) if resolved else None
 
@@ -2421,8 +2482,8 @@ class CallResolver(
                     text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
                 except OSError:
                     continue
-                for match in _C_DEFINE_LINE.finditer(text):
-                    found[match.group(1)].append(path)
+                for name in macro_definitions(text):
+                    found[name].append(path)
             self._c_macro_files = found
         return self._c_macro_files
 
@@ -2786,6 +2847,7 @@ class CallResolver(
         self._declared_types[name] = found
         return found
 
+
 def _index_bare_name(
     sym: Symbol, index_id: str, file_syms: dict[str, str], top_level: dict[str, str]
 ) -> None:
@@ -2878,7 +2940,6 @@ def _declaration_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
 
 
-_C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.

@@ -26,10 +26,11 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.lang_helpers import swift
 from repowise.core.ingestion.models import Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
@@ -169,6 +170,8 @@ _VISIBLE_FIELDS = tuple(f.name for f in fields(Symbol) if f.name not in _BODY_FI
 
 def _symbol_key(sym: Any) -> tuple:
     """Everything another file can see of *sym*, hashable."""
+    if sym.language == "swift" and sym.signature:
+        sym = replace(sym, signature=swift.seen_by_callers(sym.signature))
     values = (getattr(sym, name) for name in _VISIBLE_FIELDS)
     return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
