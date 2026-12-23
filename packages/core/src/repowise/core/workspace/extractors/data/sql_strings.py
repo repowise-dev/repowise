@@ -746,6 +746,8 @@ def _looks_like_sql(s: str, cpp: bool) -> bool:
 
 #: Languages whose strings interpolate a bare ``$name``.
 _DOLLAR_NAMES = KOTLIN | PHP
+#: ``level$n``. A ``$`` that no name follows is a plain character there too.
+_DOLLAR_NAME_RE = re.compile(r"\$[^\W\d]")
 
 
 class SqlStringsDialect:
@@ -773,7 +775,7 @@ class SqlStringsDialect:
                 if (
                     table_raw.lower().strip('"`[]') in _SQL_KEYWORDS
                     or (ctx.suffix in CPP and _DYNAMIC_TABLE in table_raw.lower())
-                    or (ctx.suffix in _DOLLAR_NAMES and "$" in table_raw)
+                    or (ctx.suffix in _DOLLAR_NAMES and _DOLLAR_NAME_RE.search(table_raw))
                 ):
                     continue
                 key = table_raw.lower()
@@ -809,10 +811,18 @@ class SqlStringsDialect:
         return literals
 
     def _tables_in(self, literal: str) -> list[tuple[str, str]]:
-        """``(raw_table, verb)`` pairs, AST-first with regex fallback."""
-        parsed = self._parse_tables(literal)
-        if parsed is not None:
-            return parsed
+        """``(raw_table, verb)`` pairs, AST-first with regex fallback.
+
+        Written tables come first: the caller keeps the first verb of a table.
+        """
+        found = self._parse_tables(literal)
+        if found is None:
+            found = self._match_tables(literal)
+        return sorted(found, key=lambda pair: pair[1] not in _WRITE_VERBS)
+
+    @staticmethod
+    def _match_tables(literal: str) -> list[tuple[str, str]]:
+        """Table names by pattern, for a literal that does not parse."""
         found: list[tuple[str, str]] = []
         scopes = _cte_scopes(literal)
         for verb, pattern in _VERB_TABLE_RES:
@@ -829,8 +839,7 @@ class SqlStringsDialect:
                     or table.lower() not in _names_bound_at(scopes, m.start(1))
                 ):
                     found.append((name, verb))
-        # Written tables first, as on the parsed path: DELETE FROM also matches FROM.
-        return sorted(found, key=lambda pair: pair[1] not in _WRITE_VERBS)
+        return found
 
     @staticmethod
     def _parse_tables(literal: str) -> list[tuple[str, str]] | None:
@@ -860,9 +869,7 @@ class SqlStringsDialect:
             # only those that come after the binding: inside the body of a
             # CTE, the names of the CTEs before it are bound, and its own (and
             # the later ones) only under WITH RECURSIVE.
-            # Written tables first: the caller keeps the first verb of a table.
-            tables = sorted(stmt.find_all(exp.Table), key=lambda t: id(t) not in written)
-            for table in tables:
+            for table in stmt.find_all(exp.Table):
                 name = table.name
                 verb = written.get(id(table), "select")
                 if not name or verb is None:

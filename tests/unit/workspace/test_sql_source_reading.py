@@ -126,6 +126,15 @@ class TestSqlStrings:
         ("DELETE FROM accounts WHERE id = %s", {"accounts": "delete"}),
         # Written and read in one statement: the write says more.
         ("INSERT INTO accounts (x) SELECT x FROM accounts WHERE x > 1", {"accounts": "insert"}),
+        # Read by one statement and written by a later one.
+        (
+            "SELECT id FROM accounts; DELETE FROM accounts WHERE id = 1",
+            {"accounts": "delete"},
+        ),
+        (
+            "SELECT id FROM accounts; DELETE FROM accounts WHERE id = %s",
+            {"accounts": "delete"},
+        ),
     ],
 )
 def test_only_the_target_of_a_write_is_written(statement: str, verbs: dict[str, str]) -> None:
@@ -146,6 +155,11 @@ def test_only_the_target_of_a_write_is_written(statement: str, verbs: dict[str, 
 )
 def test_a_name_that_runs_into_an_interpolation_is_no_table(literal: str, suffix: str) -> None:
     assert _verbs(f"db.execute({literal})", suffix) == {}
+
+
+@pytest.mark.parametrize("suffix", [".kt", ".php"])
+def test_a_dollar_that_no_name_follows_is_part_of_the_table(suffix: str) -> None:
+    assert _verbs('db.execute("SELECT x FROM v$ WHERE y = 1")', suffix) == {"v$": "select"}
 
 
 def test_a_joined_update_writes_the_table_whose_column_it_sets() -> None:
