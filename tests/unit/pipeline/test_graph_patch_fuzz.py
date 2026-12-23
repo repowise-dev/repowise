@@ -38,6 +38,10 @@ _UNREAD = {
     "php": {"return_type", "field_type", "initialiser"},
 }
 
+#: Languages whose engine reads what a function without a written return gives back
+#: from its body, for every file that calls it.
+_TYPED_FROM_BODIES = {"python": {"body"}}
+
 
 @pytest.fixture(autouse=True)
 def _no_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,7 +124,7 @@ def test_a_changed_declaration_is_seen_and_a_body_is_not(name: str) -> None:
         if _seen_by_others(name, path, language.files[path])
         == _seen_by_others(name, path, render(language, {kind})[path])
     }
-    assert unseen == {"body"} | _UNREAD.get(name, set())
+    assert unseen == ({"body"} | _UNREAD.get(name, set())) - _TYPED_FROM_BODIES.get(name, set())
 
 
 @pytest.mark.parametrize(

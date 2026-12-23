@@ -19,6 +19,7 @@ from ...type_engine.facts import FlowFacts, Header, pack
 from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
+from .python import lower_python
 from .rust import lower_rust
 from .symbols import SymbolIds
 
@@ -28,6 +29,7 @@ _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "csharp": lower_csharp,
+    "python": lower_python,
     "rust": lower_rust,
 }
 
@@ -56,11 +58,19 @@ def flow_facts(
 
 
 @lru_cache
-def library_header(language: str, suffix: str) -> Header:
-    """The declarations of the bundled library signatures, empty without a grammar."""
+def library_header(language: str, name: str) -> Header:
+    """The declarations of one file of bundled library signatures, empty without a
+    grammar."""
     grammar = _get_language(language)
     if grammar is None:
         return Header()
-    source = (_STUBS / f"{language}.{suffix}").read_bytes()
+    source = (_STUBS / name).read_bytes()
     root = Parser(grammar).parse(source).root_node
     return LOWERERS[language](root, source, SymbolIds((), ())).header
+
+
+@lru_cache
+def library_modules(language: str) -> dict[str, Header]:
+    """The bundled signatures of a language that keeps a file per module, by its name."""
+    files = sorted((_STUBS / language).iterdir())
+    return {f.name.partition(".")[0]: library_header(language, f"{language}/{f.name}") for f in files}

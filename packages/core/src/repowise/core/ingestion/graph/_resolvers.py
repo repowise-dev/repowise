@@ -17,7 +17,13 @@ from ...cancellation import check_cancelled
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
-from ..models import CONTAINMENT_EDGE_TYPES, REGISTRATION_HINT, CallSite, ParsedFile
+from ..models import (
+    CONTAINMENT_EDGE_TYPES,
+    REGISTRATION_HINT,
+    UNPLACED,
+    CallSite,
+    ParsedFile,
+)
 from ..resolution_containment import Failure, resolve_contained
 from ..resolved_call import ResolvedCall
 from ..symbol_identity import file_of_symbol, make_symbol_id, module_symbol_id
@@ -842,6 +848,9 @@ class ResolveMixin:
         called = {path for path, _ in files_with_calls}
         uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
         self._add_external_refs(resolver, uncalled, external_sites)
+        for path, _ in self._scoped_items(scope):
+            if (row := resolver.engine_reads(path)) is not None:
+                self.engine_reads[path] = row
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -1116,6 +1125,7 @@ def _decorator_sites(parsed: ParsedFile, registrar_names: set[str]) -> list[Call
                         caller_symbol_id=sym.id,
                         line=sym.start_line,
                         argument_count=None,
+                        start_byte=UNPLACED,
                         edge_type="references",
                     )
                 )

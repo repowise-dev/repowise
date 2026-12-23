@@ -382,9 +382,10 @@ class TestTheImportMergedTierRefusesAStdName:
             {
                 "parser.py": ("python", "def URL():\n    return 1\n"),
                 "other.py": ("python", "def URL():\n    return 2\n"),
-                "caller.py": ("python", "def run():\n    return URL()\n"),
+                "caller.py": ("python", "from parser import *\n\ndef run():\n    return URL()\n"),
             },
         )
+        parsed["caller.py"].imports[0].resolved_file = "parser.py"
         assert "URL" not in get_builtin_methods("python")
         edges = _edges_with_imports(
             parsed,
@@ -392,7 +393,7 @@ class TestTheImportMergedTierRefusesAStdName:
             {"caller.py": {"parser.py"}, "parser.py": set(), "other.py": set()},
         )
         assert [
-            e for e in edges if e[1] == "parser.py::URL" and e[2] == "import_merged"
+            e for e in edges if e[1] == "parser.py::URL" and e[2] == "type_engine"
         ]
 
 

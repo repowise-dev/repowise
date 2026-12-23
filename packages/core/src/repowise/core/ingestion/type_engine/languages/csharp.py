@@ -118,6 +118,9 @@ class CSharp:
     def called(self, name: str) -> str:
         return name
 
+    def spelled(self, info: TypeInfo) -> str:
+        return info.name
+
     def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
         return None
 

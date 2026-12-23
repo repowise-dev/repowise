@@ -15,8 +15,6 @@ instead of a type checker.
 per-body scan would re-read every line two spans share.
 
 Adding a language means adding its shapes to ``_LANGUAGE_PATTERNS``.
-``_FRAMEWORK_DECORATOR_TYPES`` covers a decorator that changes what a symbol
-is; ``_PY_BINDINGS`` says only that a name is taken, a refusal, not a type.
 """
 
 from __future__ import annotations
@@ -24,7 +22,6 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
-from functools import lru_cache
 from typing import NamedTuple
 
 from ..framework_routes import java_code, scan_code
@@ -91,11 +88,6 @@ _CS_FOREACH_TYPED = re.compile(
 # Truncating at ``//`` also cuts a URL in a string: it can only lose a
 # declaration, never invent one.
 _LINE_COMMENT = re.compile(r"//.*")
-_HASH_COMMENT = re.compile(r"#.*")
-
-# Docstring prose reads as annotations (``context: The caller``), so triple-quoted
-# runs are blanked, keeping newlines so line numbers survive.
-_DOCSTRING = re.compile(r"(\"\"\"|''')(?:.|\n)*?\1")
 
 # A block comment, blanked to its newlines. Needed where doc-comment prose
 # matches the language's own shape: KDoc's `@param connection: Store` is
@@ -105,32 +97,7 @@ _BLOCK_COMMENT = re.compile(r"/\*(?:.|\n)*?\*/")
 
 _NEWLINE = re.compile(r"\n")
 
-# Python annotates after the name: ``x: T``. The closer keeps the pattern off
-# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T. The
-# colon and the type share the name's line: ``if s:`` opens a block. A dotted or
-# quoted type is also what a dict, a slice or a lambda spells after a colon, so
-# ``_python_annotates`` checks where one stands.
-_PY_TYPE = r"""(?P<quote>["']?)(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|[A-Z]\w*)(?P=quote)"""
-_PY_ANNOTATED = re.compile(
-    rf"(?<![\w.])(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=(?P<closer>[=,)\]\n]))"
-)
 
-# ``x = T(...)``. Bare-named: ``x = Foo.bar(...)`` is a call on a class, not a
-# construction. Anchored to a statement start, or ``dispatch(logger=Emitter())``
-# would read as declaring ``logger``.
-_PY_CONSTRUCTED = re.compile(r"(?m)^[ \t]*(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*\(")
-
-# ``self.x: T`` and ``self.x = T(...)`` in a method: the fields a Python class
-# gives its instances. The ``member`` group marks a declaration of the
-# enclosing class wherever it sits, never of the body that makes it. A chain
-# is refused as ``_KT_CONSTRUCTED`` refuses one.
-_PY_SELF_ANNOTATED = re.compile(
-    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=[=\n])"
-)
-_PY_SELF_CONSTRUCTED = re.compile(
-    r"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*"
-    r"\((?![^()]*\)\s*\.)"
-)
 
 # TypeScript annotates after the name: parameters, fields, ``const x: T``. An
 # optional or definite marker (``x?: T``, ``x!: T``) still leaves a ``T``. The
@@ -268,7 +235,7 @@ _KT_ANNOTATED = re.compile(
 # `val x = Foo(...)`. Anchored to `val`/`var`, since a named argument
 # `dispatch(logger = Emitter())` also uses `=`; bare-named, since `Foo.bar()` is
 # a call on a class. The lookahead refuses a chain (`Builder().build()` is not
-# a `Builder`); `_PY_CONSTRUCTED` does not refuse one yet. Ceiling: `[^()]*`
+# a `Builder`). Ceiling: `[^()]*`
 # cannot cross a nested call, so `Foo(bar(1)).baz()` is still typed.
 _KT_CONSTRUCTED = re.compile(
     r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)\s*(?P<closer>=)\s*(?P<type>[A-Z]\w*)\s*"
@@ -424,7 +391,6 @@ _GO_FAMILY = (_GO_PARAM, _GO_SHORT_DECL, _GO_VAR_DECL, _GO_FIELD, _GO_EMBEDDED_F
 _KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED, _KT_CONSTRUCTED_LAMBDA)
 _SWIFT_FAMILY = (_SWIFT_ANNOTATED, _SWIFT_CONSTRUCTED)
 _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
-_PY_FAMILY = (_PY_ANNOTATED, _PY_CONSTRUCTED, _PY_SELF_ANNOTATED, _PY_SELF_CONSTRUCTED)
 _TS_FAMILY = (_TS_ANNOTATED, _TS_PARAMETER_PROPERTY, _TS_CONSTRUCTED)
 
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -443,7 +409,6 @@ _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     ),
     "kotlin": _KT_FAMILY,
     "pascal": (_PASCAL_DECLARATION,),
-    "python": _PY_FAMILY,
     "swift": _SWIFT_FAMILY,
     "typescript": _TS_FAMILY,
 }
@@ -451,9 +416,7 @@ _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
 RECEIVER_TYPE_LANGUAGES = frozenset(_LANGUAGE_PATTERNS)
 
 # Languages where a field can be named with no qualifier, the only case where a
-# class-scope declaration may answer for a bare receiver. Python is absent: it
-# writes ``self.foo.bar()``, a dotted receiver the grammar mints no call site
-# for, so class scope could only bind a bare local to a field. Membership rests
+# class-scope declaration may answer for a bare receiver. Membership rests
 # on the scan actually finding typed fields in the language's idiom.
 IMPLICIT_FIELD_LANGUAGES = frozenset(
     {"apex", "cpp", "csharp", "dart", "java", "kotlin", "pascal", "swift"}
@@ -473,65 +436,7 @@ _EXTERNAL_TYPE = "external:"
 #: A Kotlin string literal receiver, typed as a declared ``String`` would be.
 STRING_LITERAL_TYPE = _EXTERNAL_TYPE + "String"
 
-# A decorator that changes what the symbol it wraps *is*: `@shared_task` leaves
-# no function behind, so `add.s(...)` is a method call on `Task`. A table, since
-# the decorator lives in an imported framework. Ceiling: an entry earns nothing
-# unless the repo also declares the type.
-_FRAMEWORK_DECORATOR_TYPES: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
-    "python": (
-        # celery: `@task`, `@shared_task`, `@app.task`, `@celery.task`, bare or
-        # called with arguments. The qualifier is optional and must end in a
-        # dot, which is what keeps `@mytask` and `@task_group` out.
-        (re.compile(r"@(?:[\w.]+\.)?(?:shared_task|task)\b"), "Task"),
-    ),
-}
-
-FRAMEWORK_DECORATOR_LANGUAGES = frozenset(_FRAMEWORK_DECORATOR_TYPES)
-
-# Every shape that binds a name in a Python body, whatever its value, so the
-# framework scope can refuse a rebound name (`fail = signature(...)`) that the
-# CapWords-only scan cannot see. Over-matching only costs an edge.
-
-# A comma-separated target list (`a, b[0], c.d = ...`, `for a, b in ...`), split
-# by the caller so a subscript or attribute cannot hide the bare names beside it.
-_TARGETS = r"[\w.\[\]]+(?:\s*,\s*[\w.\[\]]+)*"
-
-_PY_TARGET_LISTS = (
-    # An assignment, plain or augmented, at the start of a statement.
-    re.compile(
-        rf"(?m)^[ \t]*(?P<lhs>{_TARGETS})\s*(?::[^=\n]*)?"
-        r"(?:[-+*/%|&^@]|//|\*\*|>>|<<)?=(?!=)"
-    ),
-    # A `for` target, statement or comprehension.
-    re.compile(rf"\bfor\s+(?P<lhs>{_TARGETS})\s+in\b"),
-)
-
-_PY_BINDINGS = (
-    # `with ... as n`, `except ... as n`, `import x as n`.
-    # CapWords names bind too: a local `C = ...` shadows a module-level
-    # class of that name just as a lowercase local shadows a function.
-    re.compile(r"\bas\s+(?P<name>[A-Za-z_]\w*)\b"),
-    re.compile(r"\b(?P<name>[A-Za-z_]\w*)\s*:="),
-)
-
-# Every parameter of any `def` or `lambda` in the span, the enclosing one
-# included: its signature starts its own span. Each lowercase identifier the
-# list binds counts; an annotation or a default binds nothing.
-# Ceiling: a `def` list ends at its first `)`, so a default that calls hides
-# the parameters after it.
-_PY_PARAMETER_LISTS = (
-    re.compile(r"\bdef\s+\w+\s*\((?P<lhs>[^)]*)\)"),
-    re.compile(r"\blambda\b(?P<lhs>[^:\n]*):"),
-)
-_PY_NAME = re.compile(r"(?<![\w.])[a-z_]\w*")
-# A Python parameter list binds CapWords names too (`def f(C): ...` shadows
-# a module-level class `C`); other languages keep reading `_PY_NAME` above.
-_PY_PARAMETER_NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
-
-# A plain `import` in a body is deliberately absent: it names the same module
-# symbol this scope resolves against (`from .tasks import ping`; `ping.delay()`).
-
-_PY_IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
+_LOCAL_NAME = re.compile(r"(?<![\w.])[a-z_]\w*")
 
 # The TypeScript shapes that bind a name, typed or not. Every identifier in a
 # destructuring pattern counts, a renamed key included; a parameter's type
@@ -626,50 +531,11 @@ def _listed_bindings(
     return found
 
 
-# A `class` statement inside a function binds its name as a local, so no other
-# file's class of that name is called. One in a class body is a member symbol.
-_PY_NESTED_CLASS = re.compile(r"(?m)^(?P<indent>[ \t]+)class\s+(?P<name>[A-Za-z_]\w*)")
-_PY_STATEMENT_HEAD = re.compile(r"(?P<indent>[ \t]*)(?P<word>[A-Za-z_]\w*)")
-
-
-def _in_function_body(cleaned: str, start: int, indent: int) -> bool:
-    """Is the statement at *start*, *indent* deep, inside a ``def`` before any ``class``?
-
-    Walks up the lines, each shallower statement being the next enclosing block.
-    """
-    end = start
-    while end > 0:
-        line_start = cleaned.rfind("\n", 0, end - 1) + 1
-        head = _PY_STATEMENT_HEAD.match(cleaned, line_start, end)
-        end = line_start
-        if head is None or len(head.group("indent")) >= indent:
-            continue
-        if head.group("word") in ("def", "async"):
-            return True
-        if head.group("word") == "class":
-            return False
-        indent = len(head.group("indent"))
-    return False
-
-
-def _python_target_bindings(cleaned: str) -> set[tuple[int, str]]:
-    found: set[tuple[int, str]] = set()
-    for pattern in _PY_TARGET_LISTS:
-        for match in pattern.finditer(cleaned):
-            for target in match.group("lhs").split(","):
-                # `self.x = ...` and `d[k] = ...` bind no bare name.
-                name = target.strip()
-                if _PY_IDENTIFIER.match(name):
-                    found.add((match.start("lhs"), name))
-    for match in _PY_NESTED_CLASS.finditer(cleaned):
-        if _in_function_body(cleaned, match.start(), len(match.group("indent"))):
-            found.add((match.start("name"), match.group("name")))
-    return found
 
 
 # The languages ``scan_bindings`` reads: only there can a scope be shown not
 # to bind a name. JavaScript binds with TypeScript's shapes, less annotations.
-BINDING_LANGUAGES = frozenset({"javascript", "python", "typescript"})
+BINDING_LANGUAGES = frozenset({"javascript", "typescript"})
 _BINDING_SCAN_AS = {"javascript": "typescript"}
 
 # Names a body binds whatever their type: an untyped local, a loop variable, a
@@ -756,14 +622,10 @@ def scan_binding_positions(
     cleaned = _without_comments(text, language)
     starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
     if local is not None:
-        found = _named_bindings(local[0], cleaned) | _listed_bindings(local[1], _PY_NAME, cleaned)
-    elif language == "typescript":
+        found = _named_bindings(local[0], cleaned) | _listed_bindings(local[1], _LOCAL_NAME, cleaned)
+    else:
         found = _named_bindings(_TS_BINDINGS if jsx else _TS_BINDINGS_NO_JSX, cleaned)
         found |= _listed_bindings(_TS_TARGET_LISTS, _TS_IDENTIFIER, cleaned)
-    else:
-        found = _python_target_bindings(cleaned)
-        found |= _named_bindings(_PY_BINDINGS, cleaned)
-        found |= _listed_bindings(_PY_PARAMETER_LISTS, _PY_PARAMETER_NAME, cleaned)
     positions = set()
     for offset, name in found:
         line = bisect_right(starts, offset)
@@ -966,14 +828,12 @@ def dart_named_constructors(body: str, class_name: str) -> frozenset[str]:
 
 # What a scope binds beyond its positional bindings. A TypeScript/JavaScript
 # ``function`` declaration is hoisted, so it binds from the top of its scope
-# whatever its line. A Python ``global`` name is the module's in that scope,
-# however the body assigns it.
+# whatever its line.
 _HOISTED = {"typescript": re.compile(r"(?<![\w$.])function\*?\s+(?P<name>[A-Za-z_$][\w$]*)")}
-_ESCAPES = {"python": re.compile(r"\bglobal\s+(?P<names>\w+(?:\s*,\s*\w+)*)")}
 
 
 class ScopeMarks(NamedTuple):
-    """Names a scope treats specially, each in line order.
+    """The names a scope hoists, in line order.
 
     A hoisted entry is ``(line, name, brace depth)``: a declaration hoists
     only into the function whose body holds it directly, one brace below the
@@ -982,7 +842,6 @@ class ScopeMarks(NamedTuple):
     """
 
     hoisted: tuple[tuple[int, str, int], ...]
-    escaped: tuple[tuple[int, str], ...]
     line_depths: tuple[int, ...]
 
 
@@ -1009,27 +868,19 @@ def _brace_depths(cleaned: str) -> tuple[list[int], list[int]]:
 
 
 def scan_scope_marks(text: str, language: str) -> ScopeMarks:
-    """The hoisted and module-escaped names *text* declares."""
+    """The hoisted names *text* declares."""
     language = _BINDING_SCAN_AS.get(language, language)
-    hoisted, escapes = _HOISTED.get(language), _ESCAPES.get(language)
-    if hoisted is None and escapes is None:
-        return ScopeMarks((), (), ())
+    hoisted = _HOISTED.get(language)
+    if hoisted is None:
+        return ScopeMarks((), ())
     cleaned = _without_comments(text, language)
     starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
-    found_hoisted: set[tuple[int, str, int]] = set()
-    line_depths: list[int] = []
-    if hoisted is not None:
-        at, line_depths = _brace_depths(cleaned)
-        found_hoisted = {
-            (bisect_right(starts, match.start("name")), match.group("name"), at[match.start()])
-            for match in hoisted.finditer(cleaned)
-        }
-    found_escaped = {
-        (bisect_right(starts, match.start("names")), name.strip())
-        for match in (escapes.finditer(cleaned) if escapes else ())
-        for name in match.group("names").split(",")
+    at, line_depths = _brace_depths(cleaned)
+    found = {
+        (bisect_right(starts, match.start("name")), match.group("name"), at[match.start()])
+        for match in hoisted.finditer(cleaned)
     }
-    return ScopeMarks(tuple(sorted(found_hoisted)), tuple(sorted(found_escaped)), (0, *line_depths))
+    return ScopeMarks(tuple(sorted(found)), (0, *line_depths))
 
 
 def names_in_span(
@@ -1040,18 +891,6 @@ def names_in_span(
     """Every name bound inside one function body."""
     first = bisect_left(bindings, start_line, key=lambda b: b[0])
     return frozenset(name for line, name in bindings[first:] if line <= end_line)
-
-
-def framework_decorated_type(decorators: Iterable[str], language: str) -> str | None:
-    """The type a framework decorator turns the symbol it wraps into."""
-    entries = _FRAMEWORK_DECORATOR_TYPES.get(language)
-    if not entries:
-        return None
-    for decorator in decorators:
-        for pattern, type_name in entries:
-            if pattern.match(decorator):
-                return type_name
-    return None
 
 
 _LANGUAGE_BLOCK_COMMENTS: dict[str, re.Pattern[str]] = {
@@ -1076,7 +915,6 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "kotlin": _LINE_COMMENT,
     "pascal": _LINE_COMMENT,
     "swift": _LINE_COMMENT,
-    "python": _HASH_COMMENT,
     "typescript": _LINE_COMMENT,
 }
 
@@ -1088,10 +926,8 @@ _PASCAL_NON_CODE = re.compile(
 
 
 def _without_comments(text: str, language: str) -> str:
-    """*text* with its comments (and Python docstrings) blanked, newlines kept."""
+    """*text* with its comments blanked, newlines kept."""
     cleaned = text
-    if language == "python":
-        cleaned = _DOCSTRING.sub(lambda m: "\n" * m.group(0).count("\n"), cleaned)
     block = _LANGUAGE_BLOCK_COMMENTS.get(language)
     if block is not None:
         cleaned = block.sub(lambda m: "\n" * m.group(0).count("\n"), cleaned)
@@ -1112,7 +948,7 @@ class Declaration(NamedTuple):
     operator refuses these names.
 
     ``member`` marks a field of the enclosing class declared from inside a
-    method (``self.x = T()``, a constructor parameter property) or, in Go, a
+    method (a constructor parameter property) or, in Go, a
     struct field, which no closer tells from a local. It belongs
     to the class wherever it sits, and never to the body.
     """
@@ -1129,15 +965,13 @@ class Declaration(NamedTuple):
 # shape in both languages, so it carries no closer and class scope drops it.
 _FIELD_CLOSERS = frozenset({";", "="})
 
-# Where a class-scope annotation may end its line: Python's ``x: T`` and a
-# semicolon-free TypeScript ``x: T`` are fields too. Kotlin and Swift keep a
-# closer only on a `val`/`var`/`let` match, so no parameter reaches here: a
+# Where a class-scope annotation may end its line: a semicolon-free TypeScript
+# ``x: T`` is a field too. Kotlin and Swift keep a closer only on a `val`/`var`/`let` match, so no parameter reaches here: a
 # Kotlin constructor property (`class R @Inject constructor(private val api:
 # Api)`) closes on `,` or `)`, a Swift computed property on `{`, as a C# one does.
 _LANGUAGE_FIELD_CLOSERS: dict[str, frozenset[str]] = {
     "csharp": frozenset({";", "=", "{"}),
     "kotlin": frozenset({"=", "\n", ",", ")"}),
-    "python": frozenset({"=", "\n"}),
     "swift": frozenset({"=", "\n", "{"}),
     "typescript": frozenset({";", "=", "\n"}),
 }
@@ -1410,10 +1244,8 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             raw = match.group("type")
             if not _reads_type(match, cleaned):
                 continue
-            if (
-                pattern in (_GO_FIELD, _PY_ANNOTATED, _PY_SELF_ANNOTATED)
-            ) and "." in raw:
-                # ``pkg.T`` kept whole: its bare ``T`` may be another package/module's type.
+            if pattern is _GO_FIELD and "." in raw:
+                # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
                 type_name, unwrapped = raw, False
             else:
                 if raw not in resolved:
@@ -1530,19 +1362,13 @@ class CallAssignment(NamedTuple):
     name: str
     receiver: str | None
     target: str
-    # Python ``x = await f()``: an ``async def`` yields its annotation only then.
+    # Dart ``x = await f()``: a ``Future<T>`` yields its ``T`` only then.
     awaited: bool = False
 
 
 # The call a local is assigned from: ``[receiver.]target(``. A Kotlin, Swift or
 # Dart local annotated with its type is typed by its declaration instead.
 _CALL_HEAD = r"(?:(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.)?(?P<target>[A-Za-z_]\w*)\s*\("
-
-# ``x = f(..)``, ``x = await obj.f(..)``: a plain statement-start assignment
-# that ends its line. The resolver refuses a name the body also binds elsewhere.
-_PY_CALL_ASSIGNMENT = re.compile(
-    rf"(?m)^[ \t]*(?P<name>[a-z_]\w*)[ \t]*=[ \t]*(?P<awaited>await[ \t]+)?{_CALL_HEAD}"
-)
 
 # ``val x = f(..)``, ``let x = try await obj.f(..)``, ``final x = await f(..);``.
 # Swift's ``try?`` value still calls the callee type's methods. A Dart
@@ -1574,7 +1400,6 @@ _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "go": _GO_CALL_DECL,
     "java": _JAVA_CALL_ASSIGNMENT,
     "kotlin": _KT_CALL_ASSIGNMENT,
-    "python": _PY_CALL_ASSIGNMENT,
     "swift": _SWIFT_CALL_ASSIGNMENT,
 }
 
@@ -1583,10 +1408,8 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
-# A Python ``;`` may rebind the name later on the line, where no scan sees it.
 # Dart and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
-    "python": frozenset("\n"),
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
     "java": frozenset(";"),
@@ -1834,63 +1657,10 @@ def _cpp_construction_ends(cleaned: str, match: re.Match[str]) -> bool:
     return _ends_statement(cleaned, _call_end(cleaned, opener + 1), "cpp")
 
 
-# A single-line string is one token, so a bracket in it opens nothing. A line
-# opening a ``def`` or ``class`` is in no bracket, whatever came before it; a
-# ``def`` token runs to its parameter list. Ceiling: a type parameter list
-# holding brackets (``def f[T: list[int]](..)``) hides the parameters.
-_PY_BRACKET = re.compile(
-    r"""(?m)"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()\[\]{}]"""
-    r"|^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+\s*(?:\[[^\[\]]*\])?\s*\(|class\b)"
-)
-_PY_OPEN_LAMBDA = re.compile(r"\blambda\b[^:]*$")
-
-
-class _PyBracket(NamedTuple):
-    start: int
-    parameters: bool
-
-
-@lru_cache(maxsize=1)
-def _python_brackets(cleaned: str) -> tuple[list[int], list[_PyBracket | None]]:
-    """The offsets where the innermost open bracket changes, and that bracket."""
-    offsets: list[int] = [0]
-    innermost: list[_PyBracket | None] = [None]
-    stack: list[_PyBracket] = []
-    for match in _PY_BRACKET.finditer(cleaned):
-        token = match.group()
-        if token[0] in "\"'":
-            continue
-        if len(token) > 1:
-            stack.clear()
-        if token[-1] in "([{":
-            stack.append(_PyBracket(match.end(), len(token) > 1))
-        elif stack:
-            stack.pop()
-        offsets.append(match.end())
-        innermost.append(stack[-1] if stack else None)
-    return offsets, innermost
-
-
-def _python_annotates(cleaned: str, match: re.Match[str]) -> bool:
-    """Does *match* stand where Python reads an annotation: a parameter or a whole statement?
-
-    Asked of a dotted or quoted type only: ``{s: conf.value}``, ``xs[s:xs.end]``
-    and ``lambda s: s.name`` spell one after a colon too.
-    """
-    if not match.group("quote") and "." not in match.group("type"):
-        return True
-    start = match.start("name")
-    offsets, innermost = _python_brackets(cleaned)
-    opened = innermost[bisect_right(offsets, start) - 1]
-    if opened is None:
-        return cleaned[cleaned.rfind("\n", 0, start) + 1 : start].strip() in ("", "self.")
-    return opened.parameters and not _PY_OPEN_LAMBDA.search(cleaned, opened.start, start)
 
 
 # Declaration shapes a regex cannot close by itself, checked past the match.
 _MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
-    _PY_ANNOTATED: _python_annotates,
-    _PY_SELF_ANNOTATED: _python_annotates,
     _CPP_CONSTRUCTED: _cpp_construction_ends,
     _CPP_DIRECT_INIT: _cpp_constructs_in_place,
     _KT_CONSTRUCTED_LAMBDA: lambda cleaned, match: _ends_statement(

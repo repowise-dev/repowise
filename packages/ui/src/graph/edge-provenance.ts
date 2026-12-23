@@ -61,11 +61,6 @@ const ORIGINS = {
     because: "the receiver is a field whose type is a class in this file",
     tier: "direct",
   },
-  receiver_framework_same_file: {
-    label: "Framework type, same file",
-    because: "a framework decorator retyped the receiver, and that class is in this file",
-    tier: "direct",
-  },
   receiver_extension_same_file: {
     label: "Extension method, same file",
     because: "an extension method in this file extends the receiver's type",
@@ -158,16 +153,6 @@ const ORIGINS = {
     because: "the receiver is a field whose type was found in an imported file",
     tier: "scoped",
   },
-  receiver_framework_same_package: {
-    label: "Framework type, same package",
-    because: "a framework decorator retyped the receiver, and that class is in the same package",
-    tier: "scoped",
-  },
-  receiver_framework_import: {
-    label: "Framework type, imported",
-    because: "a framework decorator retyped the receiver, and that class was found in an imported file",
-    tier: "scoped",
-  },
   receiver_chain_import: {
     label: "Field chain, imported",
     because: "each field on the receiver's path has a declared type, bound by an import",
@@ -220,11 +205,6 @@ const ORIGINS = {
     because: "the field's type and method pair exists somewhere in the repo",
     tier: "name_match",
   },
-  receiver_framework_global: {
-    label: "Name match",
-    because: "the framework type and method pair exists somewhere in the repo",
-    tier: "name_match",
-  },
   return_type_global: {
     label: "Name match",
     because: "the returned type and method pair exists somewhere in the repo",
@@ -233,11 +213,6 @@ const ORIGINS = {
   global_unique: {
     label: "Name match",
     because: "the name is unique across the repo, so nothing else could match",
-    tier: "name_match",
-  },
-  import_elsewhere: {
-    label: "Name match",
-    because: "the name is imported only inside another function of this file",
     tier: "name_match",
   },
 } as const satisfies Record<ResolutionOrigin, OriginDescriptor>;

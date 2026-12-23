@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -490,34 +491,39 @@ def _extract_calls(
         ],
         key=lambda t: (t[0], -t[1]),
     )
+    nested = [(s.start_line, s.end_line) for s in symbols if is_local_definition(s)]
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
-    innermost = _innermost_by_line(symbol_ranges)
+    scopes = _Scopes(symbol_ranges, _innermost_by_line(symbol_ranges), nested)
     for capture_dict in matches:
         if "call.site" not in capture_dict:
             continue
         found = _call_from_match(
-            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges, innermost
+            capture_dict, config, file_info.language, src, call_builtins, scopes
         )
         if found is not None:
             calls.append(found)
     return _dedupe_calls(_fold_receiverless_twins(calls))
 
 
-def _caller_of(
-    site_node: Node,
-    language: str,
-    symbol_ranges: list[tuple[int, int, str]],
-    innermost: list[str | None],
-) -> str | None:
-    """The symbol a call is made in. *innermost* holds the answer by line."""
-    line = site_node.start_point[0] + 1
-    defining = definition_time_scopes(site_node) if language == "python" else None
-    if defining:
-        spans = [span for span in symbol_ranges if span[:2] not in defining]
-        return _find_enclosing_symbol(line, spans)
-    return innermost[line] if line < len(innermost) else None
+class _Scopes(NamedTuple):
+    """The symbols of a file by their lines, to find the one a call is made in."""
+
+    ranges: list[tuple[int, int, str]]
+    #: The innermost symbol of each line.
+    innermost: list[str | None]
+    #: The lines of the Python functions and classes inside a function.
+    nested: list[tuple[int, int]]
+
+    def caller_of(self, site_node: Node) -> str | None:
+        line = site_node.start_point[0] + 1
+        if any(start <= line <= end for start, end in self.nested):
+            defining = definition_time_scopes(site_node)
+            if defining:
+                spans = [span for span in self.ranges if span[:2] not in defining]
+                return _find_enclosing_symbol(line, spans)
+        return self.innermost[line] if line < len(self.innermost) else None
 
 
 def _call_from_match(
@@ -526,8 +532,7 @@ def _call_from_match(
     language: str,
     src: str,
     call_builtins: frozenset[str],
-    symbol_ranges: list[tuple[int, int, str]],
-    innermost: list[str | None],
+    scopes: _Scopes,
 ) -> tuple[tuple[int, int, str], CallSite] | None:
     """One call match as ``(site key, CallSite)``, or None to drop it."""
     site_nodes = capture_dict.get("call.site", [])
@@ -590,7 +595,7 @@ def _call_from_match(
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
-        caller_symbol_id=_caller_of(site_node, language, symbol_ranges, innermost),
+        caller_symbol_id=scopes.caller_of(site_node),
         line=line,
         argument_count=argument_count,
         receiver_call=receiver_call,

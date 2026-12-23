@@ -18,12 +18,16 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("bases", type key)``            the type's written bases, and the answer made of them
 ``("bounds", owner, name)``        the bounds of one of its type parameters
 ``("member", type key, name)``     the members of that name the type itself declares
+``("declaring", name)``             the types of the repo that declare a member of that name
+``("callable", name)``              whether the repo has a function or type of that name
 ``("sig", member id)``             a member's resolved signature, an answer
 ``("param", member id, position)`` one parameter's type, an answer
 ``("written", member id)``         its written return type, an answer
 ``("supers", type)``               a type with its ancestors, an answer
 ``("members", type, name)``        the members of a type and its ancestors, an answer
 ``("ext", name)``                  the extension members of that name
+``("import", path, module)``       where that import of the file leads
+``("file", path)``                 whether the repo has that file, or a folder (``a/b/``)
 =================================  ======================================================
 """
 
@@ -32,6 +36,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from .frontend import LIBRARY
+
 Key = tuple[Any, ...]
 #: A file's path, or the key of a cached answer.
 Reader = str | Key
@@ -39,20 +45,25 @@ Reader = str | Key
 
 class ReadLog:
     def __init__(self) -> None:
-        self.reads: dict[Reader, set[Key]] = {}
+        # Kept as tuples: a set takes three times the memory of one, or more.
+        self.reads: dict[Reader, tuple[Key, ...]] = {}
+        self._reader: Reader = ""
         self._reading: set[Key] = set()
-        self._outer: list[set[Key]] = []
+        self._outer: list[tuple[Reader, set[Key]]] = []
 
     def ask(self, key: Key) -> None:
         self._reading.add(key)
 
     def enter(self, reader: Reader) -> None:
         """What is asked from here on, *reader* asks; what it asked before is kept."""
-        self._outer.append(self._reading)
-        self._reading = self.reads.setdefault(reader, set())
+        self._outer.append((self._reader, self._reading))
+        self._reader, self._reading = reader, set()
 
     def leave(self) -> None:
-        self._reading = self._outer.pop()
+        # A reader that is asked again while it reads has left some already.
+        self._reading.update(self.reads.get(self._reader, ()))
+        self.reads[self._reader] = tuple(self._reading)
+        self._reader, self._reading = self._outer.pop()
 
     def reach(self, changed: Iterable[Key]) -> set[str]:
         """The files whose answers may differ once *changed* did."""
@@ -70,6 +81,24 @@ class ReadLog:
                     seen.add(reader)
                     pending.append(reader)
         return files
+
+    def leaves(self, file: str) -> frozenset[Key]:
+        """The declarations the answers of *file* rest on, through every cached answer.
+        The library's own are left out: they only change with the engine."""
+        # Answers can need each other in a circle, so each file follows them afresh.
+        seen: set[Key] = set()
+        found: list[Key] = []
+        pending: list[Reader] = [file]
+        while pending:
+            for key in self.reads.get(pending.pop(), ()):
+                if key in seen:
+                    continue
+                seen.add(key)
+                if key in self.reads:
+                    pending.append(key)
+                elif not str(key[1]).startswith(LIBRARY):
+                    found.append(key)
+        return frozenset(found)
 
 
 class NoLog(ReadLog):

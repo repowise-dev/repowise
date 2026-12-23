@@ -32,7 +32,8 @@ from typing import Any
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.call_java_scope import members_of_shared_names
 from repowise.core.ingestion.models import Symbol
-from repowise.core.ingestion.type_engine.facts import visible_digest
+from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
+from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -92,6 +93,9 @@ class PatchPlan:
     parsed sites name them. ``roots_changed`` are the repo's top-level names
     an added or removed path created or retired; a package call into one of
     them is judged afresh (:func:`~.affected.files_calling_roots`).
+    ``declarations`` are the keys of the declarations a type engine reads that
+    the edit changed (:func:`~repowise.core.ingestion.type_engine.stored_reads.changed_keys`):
+    they reach the files whose typed calls rest on one, whatever those spell.
     ``retyped`` are the Go types an edit declared, dropped or embedded
     differently, with the types they embed: a chain through one spells only its
     fields, which the saved field records name.
@@ -114,6 +118,7 @@ class PatchPlan:
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
+    declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
     widest_name: str | None = None
 
@@ -432,6 +437,24 @@ def _classify_changes(
     return None
 
 
+def _changed_declarations(
+    surface_edits: Mapping[str, tuple[Any | None, Any | None]],
+) -> frozenset[tuple[Any, ...]]:
+    """What the edits changed for the type engines that keep what they read."""
+
+    def header(parsed: Any | None) -> Header | None:
+        # The engine is not given a file that was not lowered: to it there is none.
+        if parsed is None or parsed.flow is None:
+            return None
+        return unpack_header(parsed.flow)
+
+    changed: set[tuple[Any, ...]] = set()
+    for path, (before, after) in surface_edits.items():
+        if (after or before).file_info.language in READS_KEPT:
+            changed |= changed_keys(path, header(before), header(after))
+    return frozenset(changed)
+
+
 def plan_patch(
     *,
     parse_cache: Any,
@@ -507,4 +530,5 @@ def plan_patch(
         switched=keys.switched,
         retyped=keys.retyped,
         roots_changed=roots_changed,
+        declarations=_changed_declarations(surface_edits),
     )

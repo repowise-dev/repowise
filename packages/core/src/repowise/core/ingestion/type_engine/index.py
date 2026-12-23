@@ -130,12 +130,39 @@ class Members(NamedTuple):
     sure: int = 0
 
 
+#: Where an expression that stands for a type (a base in Python) has its last name, and
+#: where the expression it only wraps.
+_LAST_NAME = {"global": 1, "class": 1, "attr": 2, "import": 2}
+_WRAPPED = {"item": 1, "quoted": 1, "decorated": 1}
+
+
+def _core(ref: TRef) -> TRef:
+    """*ref* without what only wraps it, a name of the slice it is in followed."""
+    defs: Sequence[TRef] = ()
+    while ref is not None:
+        if ref[0] in _WRAPPED:
+            ref = ref[_WRAPPED[ref[0]]]
+        elif ref[0] == "slice":
+            defs, ref = ref[1], ref[2]
+        elif ref[0] == "use":
+            first = ref[1][0] if ref[1] and defs else 0
+            ref, defs = defs[first] if ref[1] and defs else None, defs[:first]
+        else:
+            break
+    return ref
+
+
 def head(ref: TRef, tparams: Sequence[str] = ()) -> str:
     """The name a written type is found by: its own, ``[]`` for an array, ``*`` for one of
     *tparams* and for a form that names no type."""
-    if ref is not None and ref[0] == "n" and ref[1] not in tparams:
+    ref = _core(ref)
+    if ref is None:
+        return "*"
+    if ref[0] in _LAST_NAME:
+        return str(ref[_LAST_NAME[ref[0]]]).rpartition(".")[2]
+    if ref[0] == "n" and ref[1] not in tparams:
         return str(ref[1])
-    return "[]" if ref is not None and ref[0] == "arr" else "*"
+    return "[]" if ref[0] == "arr" else "*"
 
 
 class Index:
@@ -149,6 +176,8 @@ class Index:
         #: By :func:`head` of what each extends, made when first asked for.
         self._impls: dict[str, list[TypeInfo]] | None = None
         self._derived: dict[str, list[TypeInfo]] | None = None
+        self._declaring: dict[str, list[TypeInfo]] | None = None
+        self._callable: frozenset[str] | None = None
         self._aliases: dict[tuple[str, str], set[TypeDecl]] = {}
         self._extensions: dict[str, list[MemberInfo]] = {}
         #: The members outside any type, by file and name.
@@ -292,6 +321,55 @@ class Index:
         """The members *name* that *info* itself declares."""
         self.log.ask(("member", info.key, name))
         return info.members.get(name, ())
+
+    def declaring(self, name: str) -> Sequence[TypeInfo]:
+        """The types of the repo that declare a member *name* themselves."""
+        self.log.ask(("declaring", name))
+        if self._declaring is None:
+            self._declaring = {}
+            for info in self.types.values():
+                for member in () if info.library else info.members:
+                    self._declaring.setdefault(member, []).append(info)
+        return self._declaring.get(name, ())
+
+    def below(self, t: Any, written: str) -> tuple[Type, ...]:
+        """The types of the repo that derive from *t*, whose name is *written* in code."""
+
+        def compute() -> tuple[Type, ...]:
+            found: dict[Type, None] = {}
+            pending, seen = [written], {written}
+            while pending:
+                for info in self.derived(pending.pop()):
+                    one = self.instance(info)
+                    if all(a.type is None or a.type[:2] != t[:2] for a in self.ancestors(one).chain):
+                        continue
+                    found[one] = None
+                    name = self.lang.spelled(info)
+                    if name not in seen:
+                        seen.add(name)
+                        pending.append(name)
+            return tuple(found)
+
+        return self.answer(("below", t[:2]), compute, ())
+
+    def declared_below(self, t: Any, written: str, name: str, after: str | None = None) -> bool:
+        """Whether a type of :meth:`below` has a member *name* that the repo declares, in
+        itself or beside *t* in its line. With *after*, only behind that type in the line."""
+        declaring = {info.key for info in self.declaring(name)}
+        for below in self.below(t, written) if declaring else ():
+            line = [a.info.key for a in self.ancestors(below).chain if a.info is not None]
+            if after is not None:
+                line = line[line.index(after) + 1 :] if after in line else []
+            if not declaring.isdisjoint(line):
+                return True
+        return False
+
+    def runs_own(self, name: str) -> bool:
+        """Whether code of the repo has the name a call writes."""
+        self.log.ask(("callable", name))
+        if self._callable is None:
+            self._callable = self.own_names()
+        return name in self._callable
 
     def own_names(self) -> frozenset[str]:
         """The names of what the repo's own code can call, as a call writes them."""
