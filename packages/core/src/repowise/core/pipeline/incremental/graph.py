@@ -241,7 +241,11 @@ def _plan_graph_patch(
         return PatchPlan(False, reason="no parse cache"), None
 
     changed = _fresh_changes(parse_cache, merged, to_parse)
-    unparsed = _unparsed_changes(parse_cache, parsed_files, changed, changed_paths, traversed_paths)
+    saved = load_cache(Path(repo_path) / ".repowise")
+    settled = _settled_paths(parsed_files, saved.resolutions or {})
+    unparsed = _unparsed_changes(
+        parse_cache, parsed_files, changed, changed_paths, traversed_paths, settled
+    )
     if unparsed is None:
         return (
             PatchPlan(
@@ -250,7 +254,6 @@ def _plan_graph_patch(
             ),
             None,
         )
-    saved = load_cache(Path(repo_path) / ".repowise")
     # Whether the walk indexes other files than the last build did, beyond
     # the ones the diff added, deleted or renamed.
     indexed = {pf.file_info.path for pf in parsed_files}
@@ -313,23 +316,42 @@ def _fresh_changes(
     return changed
 
 
+def _settled_paths(parsed_files: list[Any], resolutions: dict[str, tuple]) -> set[str]:
+    """The files the seed graph already holds at their current content.
+
+    A diff is taken against a commit, so it reports an uncommitted edit again
+    on every update after the one that indexed it, and once more when it is
+    committed. The parse cache alone cannot tell: a build that never saved its
+    graph fills it too. Resolutions can: they are never saved beside an older
+    graph snapshot.
+    """
+    return {
+        pf.file_info.path
+        for pf in parsed_files
+        if pf.content_hash
+        and (entry := resolutions.get(pf.file_info.path)) is not None
+        and entry[0] == pf.content_hash
+    }
+
+
 def _unparsed_changes(
     parse_cache: Any,
     parsed_files: list[Any],
     changed: dict[str, Any],
     changed_paths: set[str] | None,
     traversed_paths: set[str],
+    settled: set[str],
 ) -> set[str] | None:
     """Detected changes the walk did not index now or before; ``None`` on a mismatch.
 
     A mismatch is a parse miss the diff did not report, or a detected change
-    to an indexed file that has no fresh parse.
+    to an indexed file that has no fresh parse and is not *settled*.
     """
     known = parse_cache.known_paths()
     detected = set(changed) if changed_paths is None else set(changed_paths)
     # A deleted file has no parse; plan_patch decides whether its removal is safe.
     detected -= known - {pf.file_info.path for pf in parsed_files}
-    unparsed = detected - set(changed)
+    unparsed = detected - set(changed) - settled
     if set(changed) - detected or unparsed & (traversed_paths | known):
         return None
     return unparsed
@@ -849,8 +871,9 @@ pass reads the sources.
     the incremental graph feature is enabled, including when a cache miss forces
     the safe full-build fallback. ``cache_resolutions`` opts into writing the
     supporting per-file import cache. ``changed_paths`` is the
-    complete source/config diff from the update detector; deleted files aside,
-    it must exactly match the parsed cache misses before a patch is considered.
+    complete source/config diff from the update detector; deleted files and
+    edits an earlier update indexed aside, it must exactly match the parsed
+    cache misses before a patch is considered.
     This also catches changed manifests or excluded/unparsed files, which the
     parse cache alone cannot see; ``presence_changed`` names its added, deleted
     and renamed paths (``None``: unknown), which an unindexed file must not be

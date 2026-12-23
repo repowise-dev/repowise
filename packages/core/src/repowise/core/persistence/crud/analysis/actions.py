@@ -53,7 +53,7 @@ from repowise.core.analysis.actions.build import (
     with_leads,
     with_test_reach,
 )
-from repowise.core.analysis.actions.facts import MOCKED_ONLY_VIA, FlowFacts
+from repowise.core.analysis.actions.facts import MOCKED_ONLY_VIA, FileFacts
 from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.actions.setup import SetupFacts
@@ -218,7 +218,7 @@ async def _authors(session: AsyncSession, repo_id: str, since: datetime | None) 
 
 
 async def _recent(
-    session: AsyncSession, repo_id: str, since: datetime | None, files: dict[str, FlowFacts]
+    session: AsyncSession, repo_id: str, since: datetime | None, files: dict[str, FileFacts]
 ) -> dict[str, Any]:
     if since is None:
         return {}
@@ -321,7 +321,7 @@ async def _history(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     return {"history_commits": commits}
 
 
-async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FlowFacts]) -> dict:
+async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFacts]) -> dict:
     """Only a file no test reaches may be told to add tests, so only those few are walked."""
     paths = reach_paths(files)
     if not paths:
@@ -342,7 +342,7 @@ async def _fix_first(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     return {"fix_first": queue.items}
 
 
-async def _secrets(session: AsyncSession, repo_id: str, files: dict[str, FlowFacts]) -> dict:
+async def _secrets(session: AsyncSession, repo_id: str, files: dict[str, FileFacts]) -> dict:
     rows = (
         await session.execute(
             select(
@@ -437,7 +437,7 @@ async def _stored_safe_dead(session: AsyncSession, repo_id: str) -> list[Any]:
 async def _dead(
     session: AsyncSession,
     repo_id: str,
-    files: dict[str, FlowFacts],
+    files: dict[str, FileFacts],
     lookup: CrossRepoLookup | None,
     alias: str | None,
 ) -> dict:
@@ -586,7 +586,7 @@ async def load_repo_facts(
     await read("files", lambda: _files(session, repo_id, since))
     if "files" in values:
         await read("test_map", lambda: _test_map(session, repo_id, values["files"]))
-    files: dict[str, FlowFacts] = values.get("files") or {}
+    files: dict[str, FileFacts] = values.get("files") or {}
     await read("authors", lambda: _authors(session, repo_id, since))
     await read("commit_health", lambda: _recent(session, repo_id, week, files))
     await read("fix_first", lambda: _fix_first(session, repo_id))
