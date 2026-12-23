@@ -979,9 +979,10 @@ def _stamp_xcode_bridging_headers(ctx: ResolverContext, graph: Any) -> None:
     The path is relative to the folder that holds the ``.xcodeproj``. One with
     any other build variable is skipped.
     """
-    if ctx.repo_path is None:
+    repo_path = getattr(ctx, "repo_path", None)
+    if repo_path is None:
         return
-    root = ctx.repo_path.resolve()
+    root = repo_path.resolve()
     for pbxproj, xcodeproj_dir in _scan_rel(ctx, root, "project.pbxproj"):
         try:
             content = pbxproj.read_text(encoding="utf-8", errors="ignore")
