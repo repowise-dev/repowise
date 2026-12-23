@@ -2935,25 +2935,35 @@ def _java_texts(read: Any) -> dict[str, str]:
     }
 
 
-def _repo_texts(repo_path: Path) -> dict[str, str]:
+#: Every suffix :func:`_repo_texts` reads.
+_READ_SUFFIXES = (
+    frozenset({*_SUFFIXES, *_PRISMA_SUFFIXES, ".prisma", ".mod", _GO_SUFFIX}) | _JAVA_READ
+)
+
+
+def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None) -> dict[str, str]:
     """The files sites are read from: Python and SQL, TypeORM candidates,
     with a Prisma schema the remaining TypeScript and JavaScript too,
     and with a ``go.mod`` the Go files and every ``go.mod``.
 
-    One walk of the repo serves every read (each read once walked it again).
+    One walk of the repo serves every read, or none when the caller hands over
+    the files it walked (*held*, :func:`refresh_statement_sites`'s).
     """
-    from .extractors.base import make_exclude_predicate, read_source_files, walk_source_files
+    from .extractors.base import (
+        held_source_files,
+        make_exclude_predicate,
+        read_source_files,
+        walk_source_files,
+    )
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
     suffixes = frozenset({*_SUFFIXES, ".prisma"})
-    walked = list(
-        walk_source_files(
-            repo_path, suffixes | frozenset(_PRISMA_SUFFIXES) | {".mod", _GO_SUFFIX} | _JAVA_READ
-        )
-    )
+    walked = list(walk_source_files(repo_path, _READ_SUFFIXES)) if held is None else []
 
     def read(extensions: Any) -> Any:
+        if held is not None:
+            return held_source_files(repo_path, held, frozenset(extensions), exclude)
         return read_source_files(walked, frozenset(extensions), exclude)
 
     texts = {p: c for p, _suffix, c in read(suffixes)}
@@ -2975,8 +2985,12 @@ async def read_statement_sites(
     repo_id: str,
     repo_path: Path,
     inputs: dict[str, list[str]] | None = None,
+    held: Mapping[str, bytes | None] | None = None,
 ) -> list[StatementSite]:
-    """Every statement site of the checkout at *repo_path*, functions from the stored symbols."""
+    """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
+
+    *held* is :func:`refresh_statement_sites`'s.
+    """
     import asyncio
 
     from sqlalchemy import select
@@ -2984,7 +2998,7 @@ async def read_statement_sites(
     from repowise.core.evidence.ingest import load_origins
     from repowise.core.persistence.models import GraphEdge, WikiSymbol
 
-    texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
+    texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve(), held)
     origins = await load_origins(session, repo_id, texts)
     # A Java build file is ``build`` code; its dependencies still say which
     # libraries write SQL (:mod:`.java_queries`).
@@ -3048,6 +3062,7 @@ async def refresh_statement_sites(
     repo_path: Path | str,
     *,
     changed_paths: Iterable[str] | None = None,
+    held: Mapping[str, bytes | None] | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3058,7 +3073,9 @@ async def refresh_statement_sites(
     callers and imported constants cross files); the prefilter keeps it to
     the files that can hold a site.
     A failed read keeps the stored rows and clears the stamp so the next
-    update reads again. The write is one savepoint.
+    update reads again. The write is one savepoint. *held* is every file an
+    index just walked with its bytes, where it has them
+    (:mod:`repowise.core.pipeline.held_files`); None walks the repo.
     """
     from repowise.core.persistence.crud.statement_sites import (
         replace_statement_sites,
@@ -3080,7 +3097,7 @@ async def refresh_statement_sites(
                 return None
     inputs: dict[str, list[str]] = {}
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs)
+        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held)
     except Exception as exc:
         _log.warning("statement sites not refreshed: %r", exc)
         async with session.begin_nested():

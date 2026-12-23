@@ -22,13 +22,12 @@ import { edgeKindStyle } from "./edge-kinds";
 import {
   directionLabel,
   hiddenRoutesSentence,
-  routeKey,
   routesLede,
   rowsByDirection,
-  type LoadLinksBetween,
   type RouteKindSection,
 } from "./routes-between";
-import { SystemMapRailFrame, type ContractRef } from "./system-map-drawer";
+import { routeKey, type ContractRef, type LoadLinksBetween } from "./link-evidence";
+import { SystemMapRailFrame } from "./system-map-drawer";
 import { MICRO_LABEL } from "./system-map-filters";
 import { buildPairAiPrompt } from "./system-map-pair-prompt";
 import { RouteRow } from "./system-map-route-row";

@@ -524,7 +524,7 @@ async def read_routes(
 
     from .code_api import CodeSurface
     from .contracts import _extract_one_repo, _RepoExtraction
-    from .extractors.base import make_exclude_predicate
+    from .extractors.base import _decoded, make_exclude_predicate
     from .extractors.masstransit import MessageTypeIndex
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
     from .repo_index import WorkspaceIndex
@@ -551,7 +551,9 @@ async def read_routes(
 
     def read_file(rel: str) -> str | None:
         if rel not in cache:
-            cache[rel] = _read(repo_path / rel)
+            # The bytes the route was read from, whatever the file holds by now.
+            raw = held.get(rel) if held is not None else None
+            cache[rel] = _read(repo_path / rel) if raw is None else _decoded(raw)
         return cache[rel]
 
     return await asyncio.to_thread(routes_from_contracts, contracts, index, read_file)
