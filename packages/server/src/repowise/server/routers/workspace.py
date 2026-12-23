@@ -829,8 +829,9 @@ def _first_calls(ws_config: Any, ws_root: Path) -> dict[str, str]:
     for member in ws_config.repos:
         try:
             first = agent_usage((ws_root / member.path).resolve())["first_call_at"]
-        except OSError:
-            continue  # One unreadable member must not stop the wait for the others.
+        except Exception as exc:  # one member must not stop the wait for the others
+            _log.warning("workspace first calls: %s unreadable: %s", member.alias, exc)
+            continue
         if first:
             calls[member.alias] = first
     return calls
