@@ -130,11 +130,12 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         # generation writes the new id, and a page left under the old one is
         # never regenerated and never found by ``generate --page``. The shared
         # helper carries the pages with their versions, parents and FTS rows.
-        from repowise.core.persistence.crud import repo_level_page_rekey_statements
+        from repowise.core.persistence.crud import (
+            PAGE_FTS_HAS_REPOSITORY_SQL,
+            repo_level_page_rekey_statements,
+        )
 
-        has_fts = conn.execute(
-            "SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'"
-        ).fetchone()
+        has_fts = conn.execute(PAGE_FTS_HAS_REPOSITORY_SQL).fetchone()
         for sql, params in repo_level_page_rekey_statements(
             repo_id, old_name, dest_repo.name, has_page_fts=has_fts is not None
         ):
