@@ -1187,8 +1187,12 @@ async def _run_ingestion(
     from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
 
     if incremental_graph_enabled():
+        from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
         from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
+        # An init stopped before it persists must not leave the previous snapshot
+        # beside these resolutions: an update would trust both.
+        invalidate_seed_edge_cache(repo_path)
         save_resolutions(
             repo_path / ".repowise",
             parsed_files,
