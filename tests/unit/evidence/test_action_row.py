@@ -69,6 +69,24 @@ def _row(**over):
     return action_row(_measured(), **{**kw, **over})
 
 
+def test_a_measured_share_under_one_percent_reads_as_less_than_one_percent() -> None:
+    statement = row_text(
+        {"share": 0.0006, "statements": {"calls": 1200, "mean_ms": 0.42, "statements": 1}}
+    )
+    assert statement[-1].startswith("<1% of the window's statement time")
+    route = row_text(
+        {
+            "share": 0.004,
+            "routes": {"routes": ["GET /users/{id}"], "requests": 90, "mean_ms": 3.1},
+        }
+    )
+    assert "<1% of the window's request time" in route[-1]
+    zero = row_text(
+        {"share": 0.0, "statements": {"calls": 1200, "mean_ms": 0.42, "statements": 1}}
+    )
+    assert zero[-1].startswith("0% of the window's statement time")
+
+
 def test_a_benchmark_measuring_the_function_beats_the_workload_rerun() -> None:
     assert row_verify(BENCH, "repowise status", "entry_point") == (BENCH, "benchmark")
     command, basis = row_verify(None, "repowise status", "entry_point")
