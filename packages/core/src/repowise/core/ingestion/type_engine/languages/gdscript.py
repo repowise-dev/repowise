@@ -22,14 +22,18 @@ from ..types import NULL, Type
 
 #: More functions than this and a call may run anything.
 _MAX_TARGETS = 4
-#: A name that more scripts declare than this says nothing of what a call may run.
-_MAX_CANDIDATES = 16
+#: Scripts looked at for the functions a call on something unknown may run; past it the list costs too much.
+_MAX_CANDIDATES = 200
 _SCENE = "PackedScene"
 #: What reads an element of a list, and what gives a value like the one it is asked of.
-_ELEMENTS = frozenset({"front", "back", "pick_random", "pop_back", "pop_front", "pop_at", "get", "min", "max"})
+_ELEMENTS = frozenset(
+    {"front", "back", "pick_random", "pop_back", "pop_front", "pop_at", "get", "min", "max"}
+)
 _COPIES = frozenset({"duplicate", "slice", "filter"})
 #: Values no script can extend: a member of theirs is never a function of the repo.
-_CLOSED = frozenset({"Signal", "Callable", "Dictionary", "String", "StringName", "int", "float", "bool"})
+_CLOSED = frozenset(
+    {"Signal", "Callable", "Dictionary", "String", "StringName", "int", "float", "bool"}
+)
 
 
 class Project(Protocol):
@@ -124,9 +128,7 @@ class GDScript:
             return _script(script) if script is not None else None
         return _engine(name) if certain else None
 
-    def declared(
-        self, t: Type, name: str, index: Index, inside: bool = True
-    ) -> tuple[Type] | None:
+    def declared(self, t: Type, name: str, index: Index, inside: bool = True) -> tuple[Type] | None:
         """What the scripts *t* is made of declare as *name*, None for nothing. Without
         *inside*, only what needs no object."""
         nested = index.nested(t, name, 0)
@@ -332,7 +334,13 @@ class GDScriptReader(Definitions):
             return on[2][0]  # type: ignore[no-any-return]
         if on[1] == "Dictionary" and len(on[2]) == 2:
             key, value = on[2]
-            gives = {"get": value, "get_or_add": value, "keys": ("a", key), "values": ("a", value), "duplicate": on}
+            gives = {
+                "get": value,
+                "get_or_add": value,
+                "keys": ("a", key),
+                "values": ("a", value),
+                "duplicate": on,
+            }
             return gives.get(name)
         return None
 
@@ -340,7 +348,11 @@ class GDScriptReader(Definitions):
         kind, script = self._gd.project.resource(env.at.path, expr[1])
         if kind == "script" and script is not None:
             return ("y", _script(script))
-        return _engine(_SCENE, _script(script) if script is not None else None) if kind == "scene" else None
+        return (
+            _engine(_SCENE, _script(script) if script is not None else None)
+            if kind == "scene"
+            else None
+        )
 
     def _read_type(self, expr: Any, env: Frame, _wanted: Type) -> Type:
         return self.index.resolve(expr[1], env.at)
@@ -361,7 +373,10 @@ class GDScriptReader(Definitions):
         return ("a", _known(join([self.value(one, env) for one in expr[1]])))
 
     def _read_dict(self, expr: Any, env: Frame, _wanted: Type) -> Type:
-        return _engine("Dictionary", *(_known(join([self.value(one, env) for one in part])) for part in expr[1:]))
+        return _engine(
+            "Dictionary",
+            *(_known(join([self.value(one, env) for one in part])) for part in expr[1:]),
+        )
 
     def _read_item(self, expr: Any, env: Frame, _wanted: Type) -> Type:
         """``x[i]``."""
@@ -406,7 +421,10 @@ def says_more(given: Type, written: Type, index: Index) -> Type:
         if written[0] == "x" and written[1] not in _CLOSED:
             return given
         if written[0] == "c" and all(
-            any(a.type is not None and a.type[:2] == written[:2] for a in index.ancestors((*key, ())).chain)
+            any(
+                a.type is not None and a.type[:2] == written[:2]
+                for a in index.ancestors((*key, ())).chain
+            )
             for key in keys
         ):
             return given

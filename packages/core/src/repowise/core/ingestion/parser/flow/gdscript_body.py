@@ -36,7 +36,11 @@ def text(node: Any) -> str:
 
 
 def named(node: Any) -> list[Any]:
-    return [c for c in node.named_children if c.type not in ("comment", "annotations", "region_start", "region_end")]
+    return [
+        c
+        for c in node.named_children
+        if c.type not in ("comment", "annotations", "region_start", "region_end")
+    ]
 
 
 def written_type(node: Any) -> TRef:
@@ -402,7 +406,11 @@ class BodyReader:
             if part.type == "identifier":
                 name = text(part)
                 path = f"{path}.{name}" if path is not None else None
-                held = ref(self.state.names[path]) if path in self.state.names else ("attr", held, name)
+                held = (
+                    ref(self.state.names[path])
+                    if path in self.state.names
+                    else ("attr", held, name)
+                )
                 continue
             path = None
             inner = named(part)

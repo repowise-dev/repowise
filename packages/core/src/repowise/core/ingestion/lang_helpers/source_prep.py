@@ -1,4 +1,4 @@
-"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C and C++."""
+"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++ and GDScript."""
 
 from __future__ import annotations
 

@@ -100,9 +100,7 @@ def _parent_path(path: str, nodes: dict[str, _SceneNode]) -> str | None:
     return "." if node.parent == "." else node.parent
 
 
-def resolve_handler_node(
-    to: str, nodes: dict[str, _SceneNode]
-) -> tuple[str | None, str]:
+def resolve_handler_node(to: str, nodes: dict[str, _SceneNode]) -> tuple[str | None, str]:
     """Return ``(ext_resource id of the script that runs *to*, reason)``.
 
     The reason is a short tag naming the refusal when the id is None, so a

@@ -59,10 +59,16 @@ def _build(root: Path, files: dict[str, str]) -> GraphBuilder:
         plain = _MARK.sub("", text).encode()
         target.write_bytes(plain)
         info = FileInfo(
-            path=path, abs_path=str(target),
+            path=path,
+            abs_path=str(target),
             language="gdscript" if path.endswith(".gd") else "godot_resource",
-            size_bytes=len(plain), git_hash="", last_modified=datetime.now(), is_test=False,
-            is_config=False, is_api_contract=False, is_entry_point=False,
+            size_bytes=len(plain),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
         )
         builder.add_file(ASTParser().parse_file(info, plain))
     builder.build()
@@ -125,10 +131,21 @@ func m():
 	Nothing.«o»shake()
 """
     ) == {
-        "a": "item:Slot.open", "b": "outside", "c": "actor:step", "d": "actor:fall",
-        "e": "m:m", "f": "outside", "g": "item:make", "h": "item:use", "i": "item:Item",
-        "j": "potion:_init", "k": "events:shake", "l": "music:play", "m": "plain:run",
-        "n": "m:Inner.go", "o": "?",
+        "a": "item:Slot.open",
+        "b": "outside",
+        "c": "actor:step",
+        "d": "actor:fall",
+        "e": "m:m",
+        "f": "outside",
+        "g": "item:make",
+        "h": "item:use",
+        "i": "item:Item",
+        "j": "potion:_init",
+        "k": "events:shake",
+        "l": "music:play",
+        "m": "plain:run",
+        "n": "m:Inner.go",
+        "o": "?",
     }
 
 
@@ -180,10 +197,23 @@ func m(p: Item, q, r := Potion.new()):
 """,
         **{"other.gd": "func f(x):\n\tx.written = 1\n"},
     ) == {
-        "a": "item:use", "b": "potion:use", "c": "item:use", "d": "?", "e": "actor:step",
-        "f": "?", "g": "item:use", "h": "?", "i": "potion:use", "j": "actor:step",
-        "k": "item:use", "l": "music:play", "m": "?", "n": "potion:use", "o": "item:use",
-        "p": "item:use", "q": "item:use",
+        "a": "item:use",
+        "b": "potion:use",
+        "c": "item:use",
+        "d": "?",
+        "e": "actor:step",
+        "f": "?",
+        "g": "item:use",
+        "h": "?",
+        "i": "potion:use",
+        "j": "actor:step",
+        "k": "item:use",
+        "l": "music:play",
+        "m": "?",
+        "n": "potion:use",
+        "o": "item:use",
+        "p": "item:use",
+        "q": "item:use",
     }
 
 
@@ -204,8 +234,14 @@ func m(a: Actor, list: Array):
 	kept[0].«h»use()
 """
     ) == {
-        "a": "item:use", "b": "item:use", "c": "item:use", "d": "item:use", "e": "?",
-        "f": "item:use", "g": "item:use potion:use", "h": "?",
+        "a": "item:use",
+        "b": "item:use",
+        "c": "item:use",
+        "d": "item:use",
+        "e": "?",
+        "f": "item:use",
+        "g": "item:use potion:use",
+        "h": "?",
     }
 
 
@@ -234,8 +270,14 @@ func m(x, n: Node, c: bool):
 	scoped.«h»use()
 """
     ) == {
-        "a": "item:use", "b": "?", "c": "item:use", "d": "actor:step", "e": "?",
-        "f": "item:use", "g": "?", "h": "?",
+        "a": "item:use",
+        "b": "?",
+        "c": "item:use",
+        "d": "actor:step",
+        "e": "?",
+        "f": "item:use",
+        "g": "?",
+        "h": "?",
     }
 
 
@@ -273,7 +315,12 @@ def test_each_project_has_its_own_names(tmp_path: Path) -> None:
         "d/main.gd": "func m(h: Hero):\n\th.«f»run()\n",
     }
     assert _ask(tmp_path, files) == {
-        "a": "a/hero:run", "b": "a/bus:ring", "c": "b/hero:run", "d": "?", "e": "?", "f": "?",
+        "a": "a/hero:run",
+        "b": "a/bus:ring",
+        "c": "b/hero:run",
+        "d": "?",
+        "e": "?",
+        "f": "?",
     }
 
 

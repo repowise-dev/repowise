@@ -84,9 +84,9 @@ from ._shared import (
 from .callbacks import CallbackParameterTypes, _TypedCallback
 from .cpp import CppFieldOwners, _CppFacts
 from .csharp import CSharpTypeVisibility
+from .gdscript import GDScriptTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
-from .gdscript import GDScriptTypes
 from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust import RustReturnTypes
