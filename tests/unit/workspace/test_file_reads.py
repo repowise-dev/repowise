@@ -1,4 +1,4 @@
-"""Routes kept between two reads: used again only while everything they rest on stands."""
+"""Routes and calls kept between two reads: used again only while everything they rest on stands."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from repowise.core.workspace import repo_contracts, repo_routes
 from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtractor
 from repowise.core.workspace.extractors.http.file_reads import (
+    CALL_READS_FILENAME,
     ROUTE_READS_FILENAME,
     ROUTE_SOURCES,
+    CallReads,
     RouteReads,
 )
 from repowise.core.workspace.extractors.http.flask import FlaskDialect
@@ -70,8 +72,17 @@ _FILES = {
         'class Items(CrudView):\n    def delete(self):\n        return ""\n\n\n'
         'bp.add_url_rule("/things", view_func=Items.as_view("items"))\n'
     ),
-    # A client, whose calls are always read.
+    # Clients: a call on its own, one through another file's instance, and one
+    # through another file's URL builder.
     "web/client.js": "fetch('/api/users');\n",
+    "web/http.ts": (
+        "import axios from 'axios';\nexport const api = axios.create({ baseURL: '/api' });\n"
+    ),
+    "web/users.ts": "import { api } from './http';\napi.get('/users');\n",
+    "web/endpoints.ts": "export const ping = () => `/v1/ping`;\n",
+    "web/ping.ts": (
+        "import axios from 'axios';\nimport { ping } from './endpoints';\naxios.get(ping());\n"
+    ),
 }
 
 
@@ -120,21 +131,38 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def _read(root: Path, index: RepoIndex, reads: RouteReads | None = None) -> list[dict]:
-    found = HttpExtractor().extract(root, "r", repo_index=index, route_reads=reads)
-    return [c.to_dict() for c in found]
+Kept = tuple[RouteReads, CallReads]
 
 
-def _keep_routes(root: Path) -> None:
-    """What the route table's read leaves behind."""
-    reads = RouteReads(root / ".repowise", reuse=False)
-    HttpRouteExtractor().extract(root, "r", repo_index=_index(root), route_reads=reads)
-    reads.save()
+def _read(
+    root: Path, index: RepoIndex | None, kept: tuple[RouteReads, CallReads | None] | None = None
+) -> tuple[list[dict], dict]:
+    """Every row, and the counters beside them."""
+    routes, calls = kept or (None, None)
+    stats: dict[str, int] = {}
+    found = HttpExtractor().extract(
+        root, "r", repo_index=index, stats=stats, route_reads=routes, call_reads=calls
+    )
+    return [c.to_dict() for c in found], stats
+
+
+def _kept(root: Path) -> Kept:
+    return RouteReads(root / ".repowise"), CallReads(root / ".repowise")
+
+
+def _keep(root: Path) -> None:
+    """What an index leaves behind: the route table's read, then the contracts' own."""
+    routes = RouteReads(root / ".repowise", reuse=False)
+    HttpRouteExtractor().extract(root, "r", repo_index=_index(root), route_reads=routes)
+    routes.save()
+    calls = CallReads(root / ".repowise")
+    HttpExtractor().extract(root, "r", repo_index=_index(root), call_reads=calls)
+    calls.save()
 
 
 def test_kept_routes_give_the_contracts_a_fresh_read_gives(repo: Path) -> None:
     cold = _read(repo, _index(repo))
-    ids = {c["contract_id"] for c in cold if c["role"] == "provider"}
+    ids = {c["contract_id"] for c in cold[0] if c["role"] == "provider"}
     assert ids == {
         "http::GET::/api/users",
         "http::GET::/v1/ping",
@@ -143,10 +171,11 @@ def test_kept_routes_give_the_contracts_a_fresh_read_gives(repo: Path) -> None:
         "http::GET::/things",
         "http::DELETE::/things",
     }
-    _keep_routes(repo)
-    reads = RouteReads(repo / ".repowise")
-    assert _read(repo, _index(repo), reads) == cold
-    assert reads.read == 0 and reads.reused > 0
+    _keep(repo)
+    kept = _kept(repo)
+    assert _read(repo, _index(repo), kept) == cold
+    assert [r.read for r in kept] == [0, 0]
+    assert all(r.reused for r in kept)
 
 
 def _swap(rel: str, old: str, new: str) -> Callable[[Path], None]:
@@ -178,6 +207,11 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _swap("backend/routers/users.py", '"/users"', '"/people"'),
         _swap("svc/main.go", '"/v1"', '"/v2"'),
         _swap("web/app.js", "'/shop'", "'/store'"),
+        # The base of an instance, and a URL builder, other files call through.
+        _swap("web/http.ts", "'/api'", "'/v2'"),
+        _swap("web/endpoints.ts", "/v1/ping", "/v2/ping"),
+        _drop("web/http.ts"),
+        _move("web/endpoints.ts", "web/urls.ts"),
         # A second mount of the same router: neither prefix stands.
         _add(
             "web/other.js",
@@ -198,22 +232,22 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
 )
 def test_an_edit_reads_again_what_it_moves(repo: Path, edit: Callable[[Path], object]) -> None:
     before = _read(repo, _index(repo))
-    _keep_routes(repo)
+    _keep(repo)
     edit(repo)
     after = _read(repo, _index(repo))
     assert after != before  # the edit is one that matters
-    reads = RouteReads(repo / ".repowise")
-    assert _read(repo, _index(repo), reads) == after
-    assert reads.reused  # and the rest stands
+    kept = _kept(repo)
+    assert _read(repo, _index(repo), kept) == after
+    assert all(r.reused for r in kept)  # and the rest stands
 
 
 def test_a_symbol_the_index_moved_is_read_again(repo: Path) -> None:
     # No file changes: only what the index says about a base class does.
-    _keep_routes(repo)
+    _keep(repo)
     symbols = [s for s in _symbols(repo) if s.symbol_id != "flask_app/base.py::CrudView"]
     after = _read(repo, _index(repo, symbols))
     assert after != _read(repo, _index(repo))
-    assert _read(repo, _index(repo, symbols), RouteReads(repo / ".repowise")) == after
+    assert _read(repo, _index(repo, symbols), _kept(repo)) == after
 
 
 def test_a_new_file_answers_a_question_that_had_no_answer(tmp_path: Path) -> None:
@@ -222,7 +256,7 @@ def test_a_new_file_answers_a_question_that_had_no_answer(tmp_path: Path) -> Non
     (root / "config/routes").mkdir(parents=True)
     (root / ".repowise").mkdir()
     (root / "config/routes.rb").write_text(_FILES["config/routes.rb"], encoding="utf-8")
-    _keep_routes(root)
+    _keep(root)
     (root / "config/routes/admin.rb").write_text(_FILES["config/routes/admin.rb"], encoding="utf-8")
     # Only the drawing file, whose own text did not change, is handed over.
     drawing = [("config/routes.rb", ".rb", _FILES["config/routes.rb"])]
@@ -236,16 +270,41 @@ def test_a_new_file_answers_a_question_that_had_no_answer(tmp_path: Path) -> Non
     assert [c.contract_id for c in found] == ["http::GET::/admin/stats"]
 
 
+def test_what_was_read_without_an_index_is_read_again_with_one(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / ".repowise").mkdir(parents=True)
+    (root / "api.ts").write_text(
+        "class Api {\n"
+        "  private async call<T>(path: string): Promise<T> {\n"
+        "    return (await fetch(path)).json();\n"
+        "  }\n"
+        "  get() { return this.call<string>('/api/snapshots'); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    symbols = [
+        IndexedSymbol(
+            f"api.ts::{name}", name, f"Api.{name}", "method", name, "api.ts", start, end, "public"
+        )
+        for name, start, end in (("call", 2, 4), ("get", 5, 5))
+    ]
+    kept = _kept(root)
+    assert _read(root, None, kept) != _read(root, _index(root, symbols))
+    for reads in kept:
+        reads.save()
+    assert _read(root, _index(root, symbols), _kept(root)) == _read(root, _index(root, symbols))
+
+
 def test_a_file_a_dialect_failed_on_is_read_again(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with monkeypatch.context() as broken:
         broken.setattr(FlaskDialect, "extract", lambda _self, _ctx: 1 / 0)
-        _keep_routes(repo)
+        _keep(repo)
         short = _read(repo, _index(repo))
     whole = _read(repo, _index(repo))
     assert short != whole
-    assert _read(repo, _index(repo), RouteReads(repo / ".repowise")) == whole
+    assert _read(repo, _index(repo), _kept(repo)) == whole
 
 
 def test_a_mount_a_client_dialect_contradicts_leaves_the_listing(
@@ -271,15 +330,15 @@ def test_a_mount_a_client_dialect_contradicts_leaves_the_listing(
         monkeypatch.setattr(extractor, "provider_dialects", (Lists(),))
     monkeypatch.setattr(HttpExtractor, "consumer_dialects", ())
     listed = _read(repo, _index(repo))
-    _keep_routes(repo)
+    _keep(repo)
     monkeypatch.setattr(HttpExtractor, "consumer_dialects", (Contradicts(),))
     dropped = _read(repo, _index(repo))
     assert dropped != listed
-    assert _read(repo, _index(repo), RouteReads(repo / ".repowise")) == dropped
+    assert _read(repo, _index(repo), (_kept(repo)[0], None)) == dropped
 
 
 def test_a_store_copied_with_its_checkout_names_the_new_repo(repo: Path) -> None:
-    _keep_routes(repo)
+    _keep(repo)
     found = HttpExtractor().extract(
         repo, "copy", repo_index=_index(repo), route_reads=RouteReads(repo / ".repowise")
     )
@@ -291,19 +350,21 @@ def test_a_store_that_cannot_be_used_only_costs_time(
     repo: Path, damage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cold = _read(repo, _index(repo))
-    _keep_routes(repo)
-    store = repo / ".repowise" / ROUTE_READS_FILENAME
+    _keep(repo)
+    stores = [repo / ".repowise" / ROUTE_READS_FILENAME, repo / ".repowise" / CALL_READS_FILENAME]
     if damage == "missing":
-        store.unlink()
+        for store in stores:
+            store.unlink()
     elif damage == "garbage":
-        store.write_bytes(store.read_bytes()[:-20])
+        for store in stores:
+            store.write_bytes(store.read_bytes()[:-20])
     else:
         from repowise.core.workspace.extractors.http import file_reads
 
         monkeypatch.setattr(file_reads, "_fingerprint", lambda: "another version")
-    reads = RouteReads(repo / ".repowise")
-    assert _read(repo, _index(repo), reads) == cold
-    assert reads.reused == 0
+    kept = _kept(repo)
+    assert _read(repo, _index(repo), kept) == cold
+    assert [r.reused for r in kept] == [0, 0]
 
 
 def test_a_question_that_cannot_be_asked_again_keeps_nothing(
@@ -320,10 +381,10 @@ def test_a_question_that_cannot_be_asked_again_keeps_nothing(
         return real(self, ctx)
 
     monkeypatch.setattr(express.ExpressDialect, "extract", listing)
-    _keep_routes(repo)
-    reads = RouteReads(repo / ".repowise")
-    assert _read(repo, _index(repo), reads) == _read(repo, _index(repo))
-    assert reads.read
+    _keep(repo)
+    kept = _kept(repo)
+    assert _read(repo, _index(repo), kept) == _read(repo, _index(repo))
+    assert kept[0].read
     assert set(listed) == {3}
 
 
@@ -469,6 +530,6 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 
 
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
-    assert repo_routes._reads_for_contracts(repo) is None
+    assert repo_routes._reads_for_contracts(repo, reuse=False) is None
     (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: true\n", encoding="utf-8")
-    assert repo_routes._reads_for_contracts(repo) is not None
+    assert repo_routes._reads_for_contracts(repo, reuse=False) is not None

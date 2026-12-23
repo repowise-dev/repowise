@@ -1,12 +1,12 @@
-"""Each file's routes, kept between two reads of one repository.
+"""Each file's routes and client calls, kept between two reads of one repository.
 
-A file's routes depend on more than its text: a prefix another file mounts it
-under, a base class the index places elsewhere, a ``go.mod``. So a fact here is
-the routes *and* every question their extraction asked outside the file, with
-the answers. It is used again only for the same text and the same answers, a
-"no such file" or "no such key" included. A changed prefix, a moved symbol or a
-new config file therefore re-reads the files that asked about it, and those
-only.
+What a file yields depends on more than its text: a prefix another file mounts
+it under, a client instance it imports, a base class the index places
+elsewhere, a ``go.mod``. So a fact here is the rows *and* every question their
+extraction asked outside the file, with the answers. It is used again only for
+the same text and the same answers, a "no such file" or "no such key" included.
+A changed prefix, a moved symbol or a new config file therefore re-reads the
+files that asked about it, and those only.
 
 The questions are heard because a dialect reaches outside its file through its
 :class:`..base.ScanContext` alone: ``mounts``, ``index`` and ``repo_root`` are
@@ -22,23 +22,28 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from repowise.core.file_facts import FileFacts, fact_fingerprint
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
     from ..base import ScanContext
 
+T = TypeVar("T")
+#: Which mounts a listing of the map is compared over.
+Listing = Literal["routes", "all"]
+
 ROUTE_READS_FILENAME = "route_reads.pkl"
+CALL_READS_FILENAME = "call_reads.pkl"
 #: The code a dialect's answer runs through (``test_file_reads`` checks it against
 #: the imports). What the index stores is compared as an answer, so the parser is not here.
 ROUTE_SOURCES = (
@@ -79,6 +84,8 @@ def _digest(text: str | bytes) -> bytes:
 class _Asked:
     """The questions one file's extraction asked, and what it was told."""
 
+    #: Whether there was a symbol table to ask. Without one no question is heard.
+    indexed: bool
     #: ``key -> value``; None for a key nothing declares.
     mounts: dict[str, str | None] = field(default_factory=dict)
     #: The digest of the whole map, when it was listed.
@@ -92,35 +99,38 @@ class _Asked:
 
 
 @dataclass
-class FileRoutes:
-    """What one file gives a route read, and what it rests on."""
+class FileRead:
+    """What one file gave a read, and what it rests on."""
 
     mounts: list[dict[str, str]]
-    from_parse: list[Contract] = field(default_factory=list)
-    declared: list[Contract] = field(default_factory=list)
+    rows: Any = None
     #: Asked while collecting ``mounts``, which only the disk can answer.
-    asked_for_mounts: _Asked = field(default_factory=_Asked)
-    asked: _Asked = field(default_factory=_Asked)
+    asked_for_mounts: _Asked = field(default_factory=lambda: _Asked(False))
+    asked: _Asked = field(default_factory=lambda: _Asked(False))
 
 
 class _Mounts(Mapping[str, str]):
     """The mount map, noting each key looked up."""
 
-    def __init__(self, world: World, asked: _Asked) -> None:
-        self._world, self._asked = world, asked
+    def __init__(self, world: World, asked: _Asked, listed: Listing) -> None:
+        self._world, self._asked, self._listed = world, asked, listed
 
     def __getitem__(self, key: str) -> str:
-        value = self._asked.mounts[key] = self._world.mounts.get(key)
+        key = sys.intern(key)  # one spelling in the store, however many files ask
+        value = self._world.mounts.get(key)
+        # A listing of the whole map already answers for each key.
+        if self._asked.every_mount is None or self._listed != "all":
+            self._asked.mounts[key] = value
         if value is None:
             raise KeyError(key)
         return value
 
     def __iter__(self) -> Iterator[str]:
-        self._asked.every_mount = self._world.every_mount()
+        self._asked.every_mount = self._world.every_mount(self._listed)
         return iter(self._world.mounts)
 
     def __len__(self) -> int:
-        self._asked.every_mount = self._world.every_mount()
+        self._asked.every_mount = self._world.every_mount(self._listed)
         return len(self._world.mounts)
 
 
@@ -198,21 +208,22 @@ class World:
         #: The mounts route dialects declare. A client dialect's keys never
         #: change a route, so a listing is compared without them.
         self.route_mounts: Mapping[str, str] = {}
-        self._every_mount: bytes | None = None
+        self._every_mount: dict[Listing, bytes] = {}
         self._symbols: dict[tuple[str, str], bytes] = {}
         self._disk: dict[tuple[str, str], bool | bytes | None] = {}
 
     def set_mounts(self, mounts: Mapping[str, str], route_mounts: Mapping[str, str]) -> None:
         self.mounts, self.route_mounts = mounts, route_mounts
-        self._every_mount = None
+        self._every_mount.clear()
 
-    def every_mount(self) -> bytes:
-        if self._every_mount is None:
-            # In order: a dialect may take the first match. Values from the whole
-            # map: a key a client dialect gives another value is dropped from it.
-            listed = [(key, self.mounts.get(key)) for key in self.route_mounts]
-            self._every_mount = _digest(repr(listed))
-        return self._every_mount
+    def every_mount(self, listed: Listing) -> bytes:
+        if listed not in self._every_mount:
+            keys = self.route_mounts if listed == "routes" else self.mounts
+            # As the whole map has them, in its order: a dialect may take the first
+            # match, and a key a client dialect gives another value is dropped.
+            entries = [(key, value) for key, value in self.mounts.items() if key in keys]
+            self._every_mount[listed] = _digest(repr(entries))
+        return self._every_mount[listed]
 
     def symbols(self, accessor: str, argument: str) -> bytes:
         key = (accessor, argument)
@@ -234,11 +245,11 @@ class World:
                     self._disk[key] = None
         return self._disk[key]
 
-    def listening(self, ctx: ScanContext, asked: _Asked) -> ScanContext:
+    def listening(self, ctx: ScanContext, asked: _Asked, listed: Listing) -> ScanContext:
         """*ctx* with each way out of its file noted in *asked*."""
         heard = replace(
             ctx,
-            mounts=_Mounts(self, asked),
+            mounts=_Mounts(self, asked, listed),
             index=None if ctx.index is None else _Index(self, asked),  # type: ignore[arg-type]
             repo_root=_Path(self, asked),  # type: ignore[arg-type]
         )
@@ -246,14 +257,15 @@ class World:
         object.__setattr__(heard, "_memo", ctx._memo)
         return heard
 
-    def still_says(self, asked: _Asked) -> bool:
+    def still_says(self, asked: _Asked, listed: Listing) -> bool:
         """Whether every question in *asked* gets the same answer now."""
         return (
             not asked.lost
+            and asked.indexed == (self.index is not None)
             and all(self.disk(*key) == was for key, was in asked.disk.items())
             and all(self.mounts.get(key) == was for key, was in asked.mounts.items())
             and all(self.symbols(*key) == was for key, was in asked.symbols.items())
-            and (asked.every_mount is None or asked.every_mount == self.every_mount())
+            and (asked.every_mount is None or asked.every_mount == self.every_mount(listed))
         )
 
 
@@ -262,19 +274,21 @@ def _fingerprint() -> str | None:
     return fact_fingerprint(*ROUTE_SOURCES)
 
 
-class RouteReads(FileFacts[FileRoutes]):
-    """``(alias, path, digest of the text) -> routes``, kept in a repository's ``.repowise``.
+class FileReads(FileFacts[FileRead]):
+    """``(alias, path, digest of the text) -> rows``, kept in a repository's ``.repowise``.
 
     *reuse* false starts empty: a full read, for the next one to reuse.
     """
+
+    filename: str
+    #: Which mounts a listing is compared over (:attr:`World.route_mounts`).
+    listed: Listing
 
     def __init__(self, cache_dir: Path, *, reuse: bool = True) -> None:
         self._reuse = reuse
         #: Files answered from the store, and files read.
         self.reused = self.read = 0
-        super().__init__(
-            cache_dir if cache_dir.is_dir() else None, ROUTE_READS_FILENAME, _fingerprint()
-        )
+        super().__init__(cache_dir if cache_dir.is_dir() else None, self.filename, _fingerprint())
 
     def _load(self, path: Path) -> None:
         if self._reuse:
@@ -284,41 +298,50 @@ class RouteReads(FileFacts[FileRoutes]):
         self, ctx: ScanContext, world: World, collect: Callable[[ScanContext], list[dict[str, str]]]
     ) -> list[dict[str, str]]:
         """What *ctx*'s file mounts, kept or read by *collect*."""
-        kept = self._stored.get(_key(ctx))
-        if kept is not None and world.still_says(kept.asked_for_mounts):
-            return kept.mounts
-        asked = _Asked()
-        found = collect(world.listening(ctx, asked))
-        if asked.lost:
-            found = collect(ctx)
-        self._stored.pop(_key(ctx), None)
-        self._fresh[_key(ctx)] = FileRoutes(found, asked_for_mounts=asked)
-        return found
-
-    def routes(
-        self,
-        ctx: ScanContext,
-        world: World,
-        extract: Callable[[ScanContext], tuple[list[Contract], list[Contract]]],
-    ) -> tuple[list[Contract], list[Contract]]:
-        """*ctx*'s routes, kept or read by *extract*; the caller may change the rows."""
         key = _key(ctx)
         kept = self._stored.get(key)
-        if kept is not None and world.still_says(kept.asked):
+        if kept is not None and world.still_says(kept.asked_for_mounts, self.listed):
+            return kept.mounts
+        asked = _Asked(world.index is not None)
+        found = collect(world.listening(ctx, asked, self.listed))
+        if asked.lost:
+            found = collect(ctx)
+        self._stored.pop(key, None)
+        self._fresh[key] = FileRead(found, asked_for_mounts=asked)
+        return found
+
+    def rows(self, ctx: ScanContext, world: World, extract: Callable[[ScanContext], T]) -> T:
+        """*ctx*'s rows, kept or read by *extract*; the caller may change them."""
+        key = _key(ctx)
+        kept = self._stored.get(key)
+        if kept is not None and world.still_says(kept.asked, self.listed):
             self.reused += 1
             self._fresh[key] = kept
-            return copy.deepcopy((kept.from_parse, kept.declared))
+            return copy.deepcopy(kept.rows)
         self.read += 1
-        asked = _Asked()
-        found = extract(world.listening(ctx, asked))
+        asked = _Asked(world.index is not None)
+        found = extract(world.listening(ctx, asked, self.listed))
         if asked.lost:
             found = extract(ctx)
         # A failure may pass (no memory, a locked file): read again next time.
         asked.lost = asked.lost or ctx.failed
         entry = kept if kept is not None else self._fresh[key]
-        from_parse, declared = copy.deepcopy(found)
-        self._fresh[key] = replace(entry, from_parse=from_parse, declared=declared, asked=asked)
+        self._fresh[key] = replace(entry, rows=copy.deepcopy(found), asked=asked)
         return found
+
+
+class RouteReads(FileReads):
+    """The routes, written by the route table's read."""
+
+    filename = ROUTE_READS_FILENAME
+    listed = "routes"
+
+
+class CallReads(FileReads):
+    """The client calls, written by the contracts' own read."""
+
+    filename = CALL_READS_FILENAME
+    listed = "all"
 
 
 def _key(ctx: ScanContext) -> tuple[str, str, bytes]:
@@ -326,4 +349,13 @@ def _key(ctx: ScanContext) -> tuple[str, str, bytes]:
     return ctx.repo_alias, ctx.rel_path, _digest(ctx.content)
 
 
-__all__ = ["ROUTE_READS_FILENAME", "ROUTE_SOURCES", "FileRoutes", "RouteReads", "World"]
+__all__ = [
+    "CALL_READS_FILENAME",
+    "ROUTE_READS_FILENAME",
+    "ROUTE_SOURCES",
+    "CallReads",
+    "FileRead",
+    "FileReads",
+    "RouteReads",
+    "World",
+]
