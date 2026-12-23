@@ -55,7 +55,7 @@ from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics, build_diagnostics
 from repowise.core.workspace.grouping import ServiceGroup, group_services
 from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
-from repowise.core.workspace.repo_index import load_services_by_repo
+from repowise.core.workspace.repo_index import load_services_by_repo, services_or_last
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -642,6 +642,9 @@ async def run_system_graph_build(
     """
     if services_by_repo is None:
         services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
+    services_by_repo = services_or_last(
+        services_by_repo, [r.alias for r in ws_config.repos], store.contracts
+    )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
     graph = build_system_graph(

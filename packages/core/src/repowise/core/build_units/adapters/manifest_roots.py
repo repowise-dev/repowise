@@ -54,16 +54,20 @@ def _root_manifests(repo: Path) -> frozenset[str]:
         return frozenset()
 
 
-def _package_modules(root: str, paths: Collection[str]) -> frozenset[str]:
+def _package_modules(repo: Path, root: str, paths: Collection[str]) -> frozenset[str]:
     """The manifest names at *root* that are modules of a Python package instead.
 
-    A ``setup.py`` beside an ``__init__.py`` is a module named setup (a route
-    file, say): a project root is not itself an importable package. The repo
-    root is exempt, since an old flat layout keeps both there.
+    A ``setup.py`` beside an ``__init__.py`` that names no packaging library is
+    a module called setup (a route file, say). One that does is a flat layout.
     """
-    if root and f"{root}/__init__.py" in paths:
-        return frozenset({"setup.py"})
-    return frozenset()
+    if f"{root}/__init__.py" not in paths:
+        return frozenset()
+    try:
+        text = (repo / root / "setup.py").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return frozenset()
+    packaging = "setuptools" in text or "distutils" in text
+    return frozenset() if packaging else frozenset({"setup.py"})
 
 
 def package_manifests(ctx: ResolverContext) -> dict[str, frozenset[str]]:
@@ -82,7 +86,7 @@ def package_manifests(ctx: ResolverContext) -> dict[str, frozenset[str]]:
         roots = {
             root: kept
             for root, names in roots.items()
-            if (kept := names - _package_modules(root, ctx.path_set))
+            if (kept := names - _package_modules(ctx.repo_path, root, ctx.path_set))
         }
     setattr(ctx, _CACHE_KEY, roots)
     return roots

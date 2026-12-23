@@ -234,10 +234,10 @@ units. A repo with no service below its root is one service.
   deepest folder holding a file wins, which is how the unit owning the file is
   decided too.
 - **Two package units on one root** (a Python server and its npm client) are
-  told apart by the file's language. The unit with the most shipped code keeps
-  the folder. Another with code in other languages is named by its manifest
-  path, `package.json`, and shown under its package name. A unit with no code of
-  its own, or with the same languages as a larger one, adds nothing.
+  told apart by the file's language. Of those with shipped code in their
+  languages, the first by manifest name keeps the folder, and another with other
+  languages is named by its manifest path, `pyproject.toml`, and shown under its
+  package name. A unit with no such code adds nothing.
 - A folder with a **`Dockerfile` and shipped code** outside every package is a
   service.
 - A folder whose code is a test, an example, vendored or tooling

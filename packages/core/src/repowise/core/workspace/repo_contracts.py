@@ -89,7 +89,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     """
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
-    from .repo_index import load_services_by_repo
+    from .repo_index import load_services_by_repo, services_or_last
     from .update import get_head_commit
 
     repo_path = repo_path.resolve()
@@ -115,13 +115,13 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
         asyncio.to_thread(_dirty_fingerprint, repo_path, wanted),
         load_services_by_repo({alias: repo_path}),
     )
-    services = services_by_repo[alias]
-    services_fp = services.fingerprint()
     prior = _read_quietly(out_path)
+    services_fp = services_by_repo[alias].fingerprint() if alias in services_by_repo else None
+    services = services_or_last(services_by_repo, [alias], prior.contracts if prior else ())[alias]
     stamped = (prior.repo_provenance.get(alias) if prior is not None else None) or {}
     if (
         prior is not None
-        and stamped.get(SERVICES_FP_KEY) == services_fp
+        and services_fp in (None, stamped.get(SERVICES_FP_KEY))
         and _stamp_holds(stamped, prior, head, dirty_fp, config_fp, repo_path)
     ):
         assert head is not None
@@ -155,7 +155,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
             "extracted_at": store.generated_at,
             "config_fp": config_fp,
             DIRTY_FP_KEY: dirty_fp or "",
-            SERVICES_FP_KEY: services_fp,
+            SERVICES_FP_KEY: services_fp or "",
             INDEXED_KEY: "1" if indexed else "",
         }
     }

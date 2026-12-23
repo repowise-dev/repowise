@@ -77,7 +77,7 @@ def test_two_packages_on_one_root_split_by_language(tmp_path):
         "client/a.ts": "",
         "client/b.ts": "",
     })  # fmt: skip
-    # More of the code is the client's, so it keeps the root.
+    # The first manifest by name keeps the root.
     assert services.paths == ("pyproject.toml", "viz")
     assert services.name_of("pyproject.toml") == "shop"
     assert services.service_of("shop/app.py") == "pyproject.toml"
@@ -109,10 +109,20 @@ def test_a_second_manifest_with_no_code_of_its_own_splits_nothing(tmp_path, extr
     services = _services(tmp_path, {
         "pyproject.toml": "[project]\nname = 'shop'\n",
         "package.json": '{"name": "tooling"}',
+        "pnpm-workspace.yaml": "packages:\n  - .\n",
         "shop/app.py": "",
         **extra,
     })  # fmt: skip
     assert services == NO_SERVICES
+
+
+def test_a_flat_layout_package_keeps_its_unit(tmp_path):
+    services = _services(tmp_path, {
+        "svc/__init__.py": "",
+        "svc/setup.py": "from setuptools import setup\nsetup(name='svc')\n",
+        "svc/a.py": "",
+    })  # fmt: skip
+    assert services.paths == ("svc",)
 
 
 def test_two_builds_of_the_same_code_are_one_service(tmp_path):

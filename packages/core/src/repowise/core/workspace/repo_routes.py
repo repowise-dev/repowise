@@ -587,13 +587,13 @@ async def refresh_route_table(
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
-    services = await load_repo_services(session, repo_id)
-    fingerprint = routes_fingerprint(repo_path, services)
-    if changed_paths is not None:
-        stored = await stored_routes_fingerprint(session, repo_id)
-        if stored == fingerprint and not routes_relevant(changed_paths):
-            return None
     try:
+        services = await load_repo_services(session, repo_id)
+        fingerprint = routes_fingerprint(repo_path, services)
+        if changed_paths is not None:
+            stored = await stored_routes_fingerprint(session, repo_id)
+            if stored == fingerprint and not routes_relevant(changed_paths):
+                return None
         index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
         await index._load(repo_id)
         routes = await read_routes(repo_path, index, held, services)

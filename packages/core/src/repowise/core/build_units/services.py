@@ -4,9 +4,10 @@ A service is a build unit below the repo root, named by its folder. A repo with
 none is one service, the repo itself (``None``). Four cases the unit list alone
 does not settle:
 
-- **Two packages on one root** (a Flask app and its npm client): the file's
-  language picks. The unit owning most code keeps the folder, any other that
-  owns code of its own is named by its manifest (``package.json``).
+- **Two package units on one root** (a Python server and its npm workspace):
+  the file's language picks. Of the units with code of their own, the first by
+  manifest name keeps the folder, so the ids do not move as the code grows, and
+  the others are named by their manifest (``pyproject.toml``).
 - **A Dockerfile with code beside it and no package around it** is a service: a
   Go program without a ``go.mod`` is still built and run on its own.
 - **Tests, examples, vendored and tooling folders** are not (``code_origin``).
@@ -142,26 +143,21 @@ def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
 def _secondary(
     at_root: list[BuildUnit], owned_files: Mapping[str, Iterable[str]]
 ) -> list[BuildUnit]:
-    """The units at one root that need a name of their own: all but the largest.
+    """The units at one root that need a name of their own: all but the first with code.
 
-    Size is production code files in the languages the unit's manifest builds.
     Units building the same languages are one program (a Maven and a Gradle
-    build of it), and one with no code of its own is build tooling.
+    build of it), and one with no shipped code in its languages is build tooling.
     """
-    size = {
-        unit.id: sum(
-            path_language(path) in REGISTRY.package_manifest_languages(unit.manifest)
-            and _ships(path)
-            for path in owned_files.get(unit.id, ())
-        )
-        for unit in at_root
-    }
-    ranked = sorted((u for u in at_root if size[u.id]), key=lambda u: (-size[u.id], u.id))
     taken: set[str] = set()
     out: list[BuildUnit] = []
-    for i, unit in enumerate(ranked):
+    for unit in sorted(at_root, key=lambda u: (u.manifest, u.id)):
         languages = REGISTRY.package_manifest_languages(unit.manifest)
-        if i and taken.isdisjoint(languages):
+        if not any(
+            path_language(path) in languages and _ships(path)
+            for path in owned_files.get(unit.id, ())
+        ):
+            continue
+        if taken and taken.isdisjoint(languages):
             out.append(unit)
         taken |= languages
     return out
@@ -195,6 +191,8 @@ def _inside(folder: str, roots: set[str]) -> bool:
 
 
 def _ships(path: str) -> bool:
+    # By path alone, so the answer does not wait for the health pass that stores
+    # origins. Ceiling: a file only its header marks generated counts as shipped.
     return path_origin(path) not in NON_SERVING_ORIGINS and not is_example_path(path)
 
 

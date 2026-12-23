@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from repowise.core.build_units.services import RepoServices
+    from repowise.core.workspace.contracts import Contract
 
 _log = logging.getLogger("repowise.workspace.repo_index")
 
@@ -447,13 +448,15 @@ async def open_repo_index(alias: str, repo_path: Path) -> RepoIndex | None:
 async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, RepoServices]:
     """The services of each repo in *repo_paths* (alias to checkout), from its stored build units.
 
-    A repo with no index, or one that cannot be read, is one service.
+    A repo with no index is one service. One whose index could not be read is
+    left out, so a caller does not take a locked file for a repo that lost its
+    services (:func:`services_or_last`).
     """
     from repowise.core.build_units.services import NO_SERVICES, load_repo_services
 
     from .registry import open_repo_db, repo_db_path
 
-    async def load(alias: str, repo_path: Path) -> RepoServices:
+    async def load(alias: str, repo_path: Path) -> RepoServices | None:
         if not repo_db_path(repo_path).is_file():
             return NO_SERVICES
         try:
@@ -466,10 +469,23 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
                 await _close_index_db(session, engine)
         except Exception:
             _log.warning("Could not read the build units of '%s'", alias, exc_info=True)
-            return NO_SERVICES
+            return None
 
     found = await asyncio.gather(*[load(a, p) for a, p in repo_paths.items()])
-    return dict(zip(repo_paths, found, strict=True))
+    return {a: s for a, s in zip(repo_paths, found, strict=True) if s is not None}
+
+
+def services_or_last(
+    loaded: Mapping[str, RepoServices], aliases: Iterable[str], contracts: Iterable[Contract]
+) -> dict[str, RepoServices]:
+    """*loaded*, and for each other repo of *aliases* the services its *contracts* were placed in."""
+    from repowise.core.build_units.services import RepoServices
+
+    paths: dict[str, set[str]] = {a: set() for a in aliases if a not in loaded}
+    for contract in contracts if paths else ():
+        if contract.service and contract.repo in paths:
+            paths[contract.repo].add(contract.service)
+    return {**loaded, **{a: RepoServices.from_paths(p) for a, p in paths.items()}}
 
 
 async def open_workspace_index(

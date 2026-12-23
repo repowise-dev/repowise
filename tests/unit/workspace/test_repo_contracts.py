@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from repowise.core.workspace import repo_contracts
 from repowise.core.workspace.repo_contracts import (
@@ -223,6 +224,26 @@ def test_an_index_from_before_units_were_stored_is_one_service(mono: Path) -> No
     asyncio.run(store_units(mono))  # what the next update does
     assert _run(mono).extracted
     assert set(_services(mono).values()) == {"services/api", "web"}
+
+
+def test_an_unreadable_index_keeps_the_services_it_had(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run(mono)
+    before = _services(mono)
+
+    async def _locked(*_a, **_k):
+        raise OperationalError("select", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as locked:
+        locked.setattr("repowise.core.build_units.services.load_repo_services", _locked)
+        assert not _run(mono).extracted
+        (mono / "services" / "api" / "app.py").write_text(_ROUTE + "\n# note\n")
+        _commit(mono, "note")
+        assert _run(mono).extracted
+        assert _services(mono) == before
+    assert _run(mono).extracted  # its services were not known, so they are read again
+    assert _services(mono) == before
 
 
 def test_outside_git_every_run_extracts(tmp_path: Path) -> None:

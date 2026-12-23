@@ -704,7 +704,7 @@ async def run_contract_extraction(
     from .extractors import build_message_type_index
     from .extractors.base import make_exclude_predicate
     from .extractors.masstransit import MessageTypeIndex
-    from .repo_index import load_services_by_repo
+    from .repo_index import load_services_by_repo, services_or_last
     from .service_names import ServiceNameMap, build_service_name_map, service_names_fingerprint
 
     contract_config = ws_config.contracts
@@ -740,7 +740,8 @@ async def run_contract_extraction(
     )
     if services_by_repo is None:
         services_by_repo = await load_services_by_repo(repo_paths)
-    services_fps = {a: services_by_repo.get(a, NO_SERVICES).fingerprint() for a in repo_paths}
+    services_fps = {alias: s.fingerprint() for alias, s in services_by_repo.items()}
+    services_by_repo = services_or_last(services_by_repo, repo_paths, prior.contracts)
     heads: dict[str, str | None] = {}
     reusable = await _reusable_repos(
         repo_paths, previous_store, prior, set(changed_repos), config_fp, heads, services_fps
@@ -921,7 +922,7 @@ async def _reusable_repos(
             and head is not None
             and head == stamped.get("head")
             and stamped.get("config_fp") == config_fp
-            and stamped.get(SERVICES_FP_KEY) == services_fps[alias]
+            and services_fps.get(alias) in (None, stamped.get(SERVICES_FP_KEY))
             and not dirty
         ):
             reusable.add(alias)
@@ -1208,7 +1209,7 @@ def _merge_repo_results(
                 "head": head or "",
                 "extracted_at": now_iso,
                 "config_fp": config_fp,
-                SERVICES_FP_KEY: services_fps[alias],
+                SERVICES_FP_KEY: services_fps.get(alias, ""),
                 INDEXED_KEY: "1" if workspace_index and workspace_index.get(alias) else "",
             }
         else:
