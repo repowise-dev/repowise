@@ -186,6 +186,10 @@ def test_linked_label_names_the_repo_of_a_module():
     edges = [_edge(f"x{i}", "orchid::api") for i in range(3)]
     linked = [g for g in group_services(nodes, edges)[1] if g.source == "linked"]
     assert [(g.id, g.label) for g in linked] == [("linked:orchid::api", "orchid / api")]
+    # A module named like its repo is still not the whole repo.
+    module.name = "orchid"
+    linked = [g for g in group_services(nodes, edges)[1] if g.source == "linked"]
+    assert [g.label for g in linked] == ["orchid / orchid"]
 
 
 def test_unknown_edge_kind_is_history_and_never_links():

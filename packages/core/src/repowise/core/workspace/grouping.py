@@ -233,7 +233,7 @@ def _by_linkage(nodes: list[SystemNode], edges: list[SystemEdge]) -> list[_Found
 
 
 def _anchor_label(node: SystemNode) -> str:
-    if node.service_path is None or node.name == node.repo:
+    if node.service_path is None:
         return node.repo
     return f"{node.repo} / {node.name}"
 

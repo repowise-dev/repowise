@@ -219,7 +219,7 @@ def test_a_pairs_rows_add_up_to_its_edge_weights():
 def test_rows_carry_the_line_of_their_own_end():
     route = "http::GET::/orders"
 
-    def contract(role: str, line: int, service: str, file: str) -> dict:
+    def contract(role: str, line: int | None, service: str, file: str) -> dict:
         return {
             "role": role,
             "repo": "shop",
@@ -258,4 +258,7 @@ def test_rows_carry_the_line_of_their_own_end():
     assert lines(contracts) == (7, 12)
     # Two call sites in one file: neither line is the link's.
     assert lines([*contracts, contract("consumer", 40, "cart", "cart/client.py")]) == (7, None)
+    # A second site whose line was not recorded may be the link's, too.
+    unknown = contract("consumer", None, "cart", "cart/client.py")
+    assert lines([*contracts, unknown]) == lines([unknown, *contracts]) == (7, None)
     assert lines([]) == (None, None)

@@ -80,7 +80,8 @@ class LinksIndex:
     #: ``(role, repo, file, contract_id) -> origin``; first contract row wins.
     origins: dict[tuple, str | None] = field(default_factory=dict)
     #: ``(role, repo, service, file, contract_id) -> line``. None when several
-    #: contracts share the key on different lines: no single line is the link's.
+    #: contracts share the key on different lines, or one of them has no line:
+    #: no single line is known to be the link's.
     lines: dict[tuple, int | None] = field(default_factory=dict)
     #: The graph and the contracts come from different builds, so some links
     #: may resolve to services the graph no longer has and drop out.
