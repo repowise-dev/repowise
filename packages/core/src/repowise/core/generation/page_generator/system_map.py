@@ -52,7 +52,7 @@ def build_run_system_map(run: Any) -> SystemMap | None:
     package_names = {
         root: name
         for root in services.manifests
-        if (name := container_name(repo_root, services, root))
+        if (name := container_name(repo_root, services, root, run.repo_name))
     }
     return build_system_map(
         files,

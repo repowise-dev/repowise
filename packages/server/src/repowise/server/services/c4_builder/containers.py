@@ -1,7 +1,7 @@
 """Detect C4 L2 containers for an indexed repository.
 
 A container is one of the repository's services, read from its stored build
-units, with top-level directories standing in when it has none
+units, with top-level directories standing in when it has no package
 (:func:`repowise.core.analysis.c4.containers.assign_containers`). One read
 decides both the containers and which one each file is in, so every level of the
 model agrees.
@@ -59,11 +59,12 @@ async def detect_containers(
             grouped[owner[node.node_id]].append(node)
 
     fallback_root_name = (root_name or ".").strip() or "."
+    checkout = Path(local_path) if local_path else None
     containers: list[Container] = []
     for root in sorted(grouped):
         nodes = grouped[root]
         lang = _dominant_language(nodes)
-        name = container_name(Path(local_path) if local_path else None, services, root)
+        name = container_name(checkout, services, root, fallback_root_name)
         containers.append(
             Container(
                 id=container_id(root),

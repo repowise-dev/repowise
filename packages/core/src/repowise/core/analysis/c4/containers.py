@@ -9,10 +9,12 @@ holding production files stand in for what no deployed folder holds.
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Iterable
 from pathlib import Path
 
 from repowise.core.build_units.services import RepoServices
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.workspace_members import manifest_package_name
 from repowise.core.support_paths import is_test_or_example_path
 
@@ -33,8 +35,22 @@ def assign_containers(services: RepoServices, file_paths: Iterable[str]) -> dict
     return owner
 
 
-def container_name(repo_root: Path | None, services: RepoServices, container: str) -> str | None:
-    """The package name the container's manifest declares, read from the checkout."""
+def container_name(
+    repo_root: Path | None, services: RepoServices, container: str, repo_name: str
+) -> str | None:
+    """The package name the container's manifest declares, read from the checkout.
+
+    A second package in a folder goes by its manifest when both have one name.
+    """
+    name = _declared_name(repo_root, services, container)
+    if name and REGISTRY.is_package_manifest(container):
+        folder = posixpath.dirname(container)
+        if name == (_declared_name(repo_root, services, folder) or folder or repo_name):
+            return container
+    return name
+
+
+def _declared_name(repo_root: Path | None, services: RepoServices, container: str) -> str | None:
     # Ceiling: needs the checkout on disk. Without it only a package that shares
     # its folder has a name; persisting them all at index time lifts it.
     manifest = services.manifests.get(container)

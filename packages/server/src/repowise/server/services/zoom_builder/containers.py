@@ -132,7 +132,9 @@ def build_containers(
     containers = tuple(
         ZoomContainer(
             id=container_id(root),
-            name=container_name(checkout_root, services, root) or root or project_name,
+            name=container_name(checkout_root, services, root, project_name)
+            or root
+            or project_name,
             path=root,
             kind=container_kind(packages[root], root in hosts, entries[root]),
             technologies=top_labels(

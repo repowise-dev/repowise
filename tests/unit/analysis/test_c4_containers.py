@@ -44,4 +44,6 @@ def test_a_package_that_shares_its_folder_has_a_name_without_a_checkout():
     services = RepoServices(
         ("pyproject.toml",), {"pyproject.toml": "shop"}, {"pyproject.toml": "pyproject.toml"}
     )
-    assert container_name(None, services, "pyproject.toml") == "shop"
+    assert container_name(None, services, "pyproject.toml", "store") == "shop"
+    # The root box is called "shop" already.
+    assert container_name(None, services, "pyproject.toml", "shop") == "pyproject.toml"
