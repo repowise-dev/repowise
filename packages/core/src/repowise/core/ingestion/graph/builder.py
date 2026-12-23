@@ -27,6 +27,7 @@ from ..cohesion import (
 )
 from ..external_calls import ExternalCallSite
 from ..languages.apex_namespace import spell_apex_names
+from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
 from ..models import Import, ParsedFile, combine_load_kinds
@@ -503,6 +504,17 @@ class GraphBuilder(
             docstring=parsed.docstring,
         )
         self._graph.add_edge(path, module_sym_id, edge_type="defines")
+        self._add_script_functions(parsed)
+
+    def _add_script_functions(self, parsed: ParsedFile) -> None:
+        """HAS_METHOD from a GDScript file's class to the functions at its top level. The
+        script is the class, so no declaration is written around them."""
+        if parsed.file_info.language != "gdscript":
+            return
+        owner = script_symbol_id(parsed)
+        for sym in parsed.symbols:
+            if sym.kind == "function" and sym.parent_name is None:
+                self._graph.add_edge(owner, sym.id, edge_type="has_method")
 
     def _qualify_python_symbols(self) -> None:
         """Rename Python symbols to their importable dotted module.

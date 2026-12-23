@@ -55,7 +55,7 @@ log = structlog.get_logger(__name__)
 # class-scoped boilerplate macro is extracted as a method every subtype
 # "overrides".
 DISPATCH_LANGUAGES: frozenset[str] = frozenset(
-    {"java", "csharp", "kotlin", "swift", "python", "pascal", "go", "rust"}
+    {"java", "csharp", "kotlin", "swift", "python", "pascal", "go", "rust", "gdscript"}
 )
 
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
@@ -81,6 +81,8 @@ _DISPATCH_CONFIDENCE = 0.75
 # Python spells it; the C family names it after the class, which is the same
 # rule `_rivals_a_class_method` encodes in the resolver.
 _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "constructor"})
+# GDScript's own spelling, an ordinary private name anywhere else.
+_GDSCRIPT_CONSTRUCTOR = "_init"
 
 # Languages where `private` is enforced and therefore excludes a member from
 # dispatch entirely: a private base is not virtual and a private member of a
@@ -166,7 +168,9 @@ def _answers_for(graph, impl: str, ancestor: str) -> bool:
     return bool(written) and bare_type_name(written) == graph.nodes[ancestor].get("name")
 
 
-def _is_constructor(name: str, type_id: str) -> bool:
+def _is_constructor(name: str, type_id: str, language: str | None) -> bool:
+    if language == "gdscript" and name == _GDSCRIPT_CONSTRUCTOR:
+        return True
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
 
 
@@ -245,7 +249,7 @@ def resolve_override_dispatch(
                 continue
             for name, bases in methods_of(ancestor).items():
                 impls = child_methods.get(name)
-                if impls is None or _is_constructor(name, ancestor):
+                if impls is None or _is_constructor(name, ancestor, node.get("language")):
                     continue
                 for base in bases:
                     candidates[base].update(

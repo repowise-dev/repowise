@@ -242,6 +242,8 @@ _GODOT_CALLBACK_NAMES: frozenset[str] = frozenset({
     "_input",
     "_unhandled_input",
     "_unhandled_key_input",
+    "_pressed",
+    "_toggled",
     "_shortcut_input",
     "_gui_input",
     "_input_event",

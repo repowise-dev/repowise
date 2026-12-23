@@ -45,6 +45,7 @@ from typing import Any, NamedTuple, TypeVar
 import structlog
 
 from .lang_helpers.python import is_local_definition, parameter_names
+from .languages.godot_project import CLASS_NAME, GodotProjects
 from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
 from .resolvers.java import java_package_of
 from .symbol_identity import make_symbol_id, outer_scope
@@ -197,6 +198,8 @@ class HeritageResolver:
         self._merged_import_types: dict[str, dict[str, str]] = {}
 
         self._jvm_index = jvm_index
+        # Built on the first GDScript relation.
+        self._godot_projects: GodotProjects | None = None
 
         # Keep reference for cross-language checks in Tier 3
         self._parsed_files = parsed_files
@@ -330,7 +333,25 @@ class HeritageResolver:
             package = java_package_of(rel.written)
             if package not in ("", rel.written):
                 return True, self._java_parent(file_path, rel, package)
+        if self._parsed_files[file_path].file_info.language == "gdscript":
+            return True, self._gdscript_parent(file_path, rel)
         return False, None
+
+    def _gdscript_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
+        """The class the script's Godot project knows by the name or path it extends."""
+        if self._godot_projects is None:
+            self._godot_projects = GodotProjects(self._parsed_files)
+        child = next(
+            (
+                symbol
+                for symbol in self._parsed_files[file_path].symbols
+                if symbol.name == rel.child_name
+                and symbol.start_line == rel.line
+                and CLASS_NAME not in symbol.modifiers
+            ),
+            None,
+        )
+        return self._godot_projects.parent_symbol(file_path, rel.written, child)
 
     def _apex_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
         """Apex has no imports: the parent is a type its project reaches, or none."""

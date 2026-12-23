@@ -830,6 +830,9 @@ def _count_arguments(arg_node: Node) -> int:
     ways (``comment``, ``line_comment``, ``block_comment``), hence the
     substring test rather than a fixed set.
     """
+    if arg_node.type == "generator_expression":
+        # Python ``foo(x for x in xs)``: the only argument.
+        return 1
     types = [child.type for child in arg_node.children]
     return sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
 

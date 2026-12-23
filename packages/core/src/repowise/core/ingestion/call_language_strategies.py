@@ -276,6 +276,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     ),
     "php": _LanguageCallStrategies(engine="_php_engine"),
     "python": _LanguageCallStrategies(engine="_python_engine"),
+    "gdscript": _LanguageCallStrategies(engine="_gdscript_engine"),
     # Swift and Dart register the fallback: neither has a package tier of its
     # own, so a typed receiver is looked for in the caller's file, in what the
     # file imports, and then in the global pair index. A Dart chained call is
