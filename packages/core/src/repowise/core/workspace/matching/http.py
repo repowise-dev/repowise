@@ -44,6 +44,7 @@ from .common import find_matching_keys, internal, prefer_target_repo, spans_repo
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
     from repowise.core.workspace.contracts import Contract
 
@@ -579,6 +580,53 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
     return provider.repo == (consumer.meta.get("target_repo") or consumer.repo)
 
 
+def _equal_files(root: Path, paths: Iterable[str]) -> list[str]:
+    """The *paths* under *root* whose bytes another of them holds too."""
+    same: dict[bytes, list[str]] = defaultdict(list)
+    for path in paths:
+        try:
+            same[(root / path).read_bytes()].append(path)
+        except OSError:
+            continue  # Not known to be a copy.
+    return [path for group in same.values() if len(group) > 1 for path in group]
+
+
+def without_copies(
+    state: MatchState, servers: list[Contract], consumer: Contract
+) -> list[Contract]:
+    """*servers* of a call to the local machine, less a route file its service holds twice.
+
+    ``http://127.0.0.1:4000/api/hook`` reaches one running program. A service
+    whose route file has a byte-for-byte copy in another of its folders holds
+    material a scaffolder writes out (project templates), and a link to each
+    copy says the call reaches them all. Two services may well hold equal small
+    files and both run, so files are compared only within one detected service.
+    Only files that register the route in code count: a published copy of an
+    OpenAPI document is still the service's. Files are read only for a local call
+    several files of one service serve. A call only copies serve is settled: no
+    later pass looks for a server elsewhere.
+
+    Ceiling: a call to ``/health`` on a port of another program still links by
+    its path. Only the port tells the two apart, and no reader knows the ports
+    a service listens on.
+    """
+    if consumer.meta.get("host") not in LOCALHOST_HOSTS or consumer.meta.get("target_repo"):
+        return servers
+    files: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for p in servers:
+        if p.service is not None and p.origin == ContractOrigin.ROUTE_REGISTRATION:
+            files[(p.repo, p.service)].add(p.file_path)
+    copies: set[tuple[str, str]] = set()
+    for (repo, _service), paths in files.items():
+        root = state.repo_paths.get(repo)
+        if root is not None and len(paths) > 1:
+            copies.update((repo, path) for path in _equal_files(root, paths))
+    programs = [p for p in servers if (p.repo, p.file_path) not in copies]
+    if servers and not programs:
+        state.mark_served(consumer)
+    return programs
+
+
 def _methods_compatible(consumer_method: str, provider_method: str) -> bool:
     """HTTP methods match if equal or either side is the ``*`` wildcard."""
     return consumer_method == provider_method or consumer_method == "*" or provider_method == "*"
@@ -741,6 +789,7 @@ def candidate_pass(state: MatchState) -> None:
             for p in prefer_target_repo(candidate_index.get(core, []), consumer)
             if not internal(p, consumer) and accepts(p, consumer) and _method_fits(method, p)
         ]
+        servers = without_copies(state, servers, consumer)
         if spans_repos(servers):
             state.refuse(consumer)
             continue
@@ -815,6 +864,7 @@ def _link_param_candidates(
         for p in prefer_target_repo(candidates, consumer)
         if not internal(p, consumer) and accepts(p, consumer)
     ]
+    servers = without_copies(state, servers, consumer)
 
     if spans_repos(servers):
         state.refuse(consumer)
@@ -922,4 +972,5 @@ __all__ = [
     "reaches_own_origin",
     "segment_pass",
     "service_pass",
+    "without_copies",
 ]

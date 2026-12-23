@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import (
     Contract,
@@ -12,6 +13,10 @@ from repowise.core.workspace.contracts import (
     same_service,
 )
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
 
 #: ``meta`` key on a consumer two or more repos could serve, none of them
 #: placed by its host or base: it links to none of them (see :meth:`MatchState.refuse`).
@@ -44,9 +49,13 @@ class MatchState:
     #: Service-level edges for consumers whose target repo is known but whose
     #: route is not (:func:`.http.service_pass`); never mixed into ``links``.
     service_links: list[ContractLink] = field(default_factory=list)
+    #: Each repo's checkout, for a rule that has to read a file.
+    repo_paths: Mapping[str, Path] = field(default_factory=dict)
 
     @classmethod
-    def build(cls, contracts: list[Contract]) -> MatchState:
+    def build(
+        cls, contracts: list[Contract], repo_paths: Mapping[str, Path] | None = None
+    ) -> MatchState:
         """Index providers by normalized id; consumers resolved to a third party are dropped.
 
         A vendored ``.proto`` copy (see :func:`shared_idl`) is not indexed.
@@ -63,7 +72,7 @@ class MatchState:
                 c.meta.pop(AMBIGUOUS_PROVIDER, None)
                 if not c.meta.get("external"):
                     consumers.append(c)
-        return cls(provider_index, consumers)
+        return cls(provider_index, consumers, repo_paths=repo_paths or {})
 
     def unmatched(self, contract_type: str) -> list[Contract]:
         """Consumers of *contract_type* no pass has linked yet."""

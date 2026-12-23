@@ -782,7 +782,7 @@ async def run_contract_extraction(
         names = ServiceNameMap.from_dict(prior.service_names)
     else:
         names = await asyncio.to_thread(build_service_name_map, repo_paths, workspace_root)
-    matched = link_contracts(all_contracts, contract_config.service_bases, names)
+    matched = link_contracts(all_contracts, contract_config.service_bases, names, repo_paths)
     links = matched.links
 
     # Merge manual links
@@ -819,11 +819,15 @@ async def run_contract_extraction(
 
 
 def link_contracts(
-    contracts: list[Contract], service_bases: dict[str, str], names: ServiceNameMap
+    contracts: list[Contract],
+    service_bases: dict[str, str],
+    names: ServiceNameMap,
+    repo_paths: Mapping[str, Path] | None = None,
 ) -> MatchState:
     """Resolve each consumer's target service or third-party host, then match.
 
     Shared by the workspace run and the single-repo run, so both link alike.
+    *repo_paths* lets matching read the few files it has to compare.
     """
     from .matching import annotate_consumer_targets, run_matching
     from .matching.base_paths import apply_base_paths
@@ -832,7 +836,7 @@ def link_contracts(
     apply_base_paths(contracts, names.base_paths)
     annotate_consumer_targets(contracts, service_bases, names)
     mark_third_party_calls(contracts)
-    return run_matching(contracts, names.routes)
+    return run_matching(contracts, names.routes, repo_paths)
 
 
 def _indexed_repo_paths(ws_config: WorkspaceConfig, workspace_root: Path) -> dict[str, Path]:

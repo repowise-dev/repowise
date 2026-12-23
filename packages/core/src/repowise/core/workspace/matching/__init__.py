@@ -12,7 +12,7 @@ Same-repo same-service pairs, and consumers resolved to a third-party host
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -24,6 +24,8 @@ from .common import MatchState, find_matching_keys, internal, prefer_target_repo
 from .http import annotate_consumer_targets
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from repowise.core.workspace.contracts import Contract, ContractLink
     from repowise.core.workspace.service_names import GatewayRoute
 
@@ -50,6 +52,9 @@ class TypeMatcher:
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
     own_service_first: Callable[[Contract], bool] | None = None
+    #: The servers of a consumer that can be a running program, for a type whose
+    #: calls name one.
+    programs: Callable[[MatchState, list[Contract], Contract], list[Contract]] | None = None
 
 
 MATCHERS: dict[str, TypeMatcher] = {
@@ -58,6 +63,7 @@ MATCHERS: dict[str, TypeMatcher] = {
         accepts=http.accepts,
         one_provider_repo=True,
         own_service_first=http.reaches_own_origin,
+        programs=http.without_copies,
         passes=(
             http.gateway_pass,
             http.base_resolved_pass,
@@ -112,6 +118,8 @@ def _exact_pass(state: MatchState) -> None:
         if rules.deferred is not None and rules.deferred(consumer):
             continue
         servers = _servers(state, consumer, rules)
+        if rules.programs is not None:
+            servers = rules.programs(state, servers, consumer)
         if rules.one_provider_repo and spans_repos(servers):
             state.refuse(consumer)
             continue
@@ -133,15 +141,20 @@ def _exact_pass(state: MatchState) -> None:
             state.add(consumer, provider, strategy, via_alias=aliased)
 
 
-def run_matching(contracts: list[Contract], routes: Iterable[GatewayRoute] = ()) -> MatchState:
+def run_matching(
+    contracts: list[Contract],
+    routes: Iterable[GatewayRoute] = (),
+    repo_paths: Mapping[str, Path] | None = None,
+) -> MatchState:
     """Match providers to consumers across repos; the state holds links and service links.
 
     The exact pass runs first for every type, then each registered type's own
     passes in registry order. Target resolution for HTTP consumers is read from
     ``meta`` (see :func:`annotate_consumer_targets`). Each gateway route in
-    *routes* adds its gateway-to-service edge to the service links.
+    *routes* adds its gateway-to-service edge to the service links. *repo_paths*
+    is where :func:`.http.without_copies` reads files; without it no file is a copy.
     """
-    state = MatchState.build(contracts)
+    state = MatchState.build(contracts, repo_paths)
     _exact_pass(state)
     for rules in MATCHERS.values():
         for run in rules.passes:

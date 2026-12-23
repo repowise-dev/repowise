@@ -287,7 +287,7 @@ async def _extract(
         await workspace_index.close()
 
     names = await asyncio.to_thread(build_service_name_map, repos, None)
-    matched = link_contracts(contracts, contract_config.service_bases, names)
+    matched = link_contracts(contracts, contract_config.service_bases, names, repos)
     store = ContractStore(
         version=CONTRACTS_VERSION,
         generated_at=datetime.now(UTC).isoformat(),
