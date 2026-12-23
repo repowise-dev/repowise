@@ -18,6 +18,7 @@ from sqlalchemy import select
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import Page
 from repowise.core.persistence.search import strip_leading_headings
+from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE, hit_file_path
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server._retrieval_rank import rerank_pages_first
@@ -295,8 +296,11 @@ async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
         return len(top)
     try:
         async with get_session(ctx.session_factory) as session:
+            repository = await _get_repo(session)
             res = await session.execute(
-                select(Page.id, Page.content, Page.digest).where(Page.id.in_(page_ids))
+                select(Page.id, Page.content, Page.digest).where(
+                    Page.repository_id == repository.id, Page.id.in_(page_ids)
+                )
             )
             content_by_id = {row[0]: _page_excerpt(row[1], row[2]) for row in res.all()}
     except Exception:
