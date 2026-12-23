@@ -1071,6 +1071,38 @@ def _argument_literal_types(
     return types if any(types) else None
 
 
+def _argument_name(node: Node, src: str, language: str | None = None) -> str | None:
+    if node.type == "identifier" and node.text not in _NOT_NAMES:
+        return node_text(node, src)
+    if _is_member_of_name(node):
+        return node_text(node, src)
+    if language == "java":
+        return _java_argument_name(node, src)
+    return None
+
+
+def _java_argument_name(node: Node, src: str) -> str | None:
+    if node.type == "field_access":
+        owner = node.child_by_field_name("object")
+        field = node.child_by_field_name("field")
+        if owner is not None and node_text(owner, src) == "this" and field is not None:
+            return f"this.{node_text(field, src)}"
+    elif node.type == "method_invocation":
+        return _java_call_argument(node, src)
+    return None
+
+
+def _java_call_argument(node: Node, src: str) -> str | None:
+    target = node.child_by_field_name("name")
+    if target is None:
+        return None
+    owner = node.child_by_field_name("object")
+    args = node.child_by_field_name("arguments")
+    receiver = node_text(owner, src) if owner is not None else ""
+    count = _count_arguments(args) if args is not None else 0
+    return f"call:{receiver}:{node_text(target, src)}:{count}"
+
+
 def _csharp_labelled_shape(node: Node, src: str) -> str | None:
     """``_csharp_argument_shape``, after the parameter a named argument names (``onRetry:=>2``).
 
@@ -1137,17 +1169,14 @@ def _csharp_literal_type(node: Node, src: str) -> str | None:
     return _CSHARP_LITERAL_TYPES.get(node.type)
 
 
-def _argument_names(arguments: list[Node], src: str) -> tuple[str | None, ...] | None:
-    """Each argument that is a bare name (a local, parameter or field), else None.
+def _argument_names(
+    arguments: list[Node], src: str, language: str | None = None
+) -> tuple[str | None, ...] | None:
+    """Each argument that is a bare name (a local, parameter or field) or ``this.field``, else None.
 
     None overall when no argument is one. The resolver reads their declared types.
     """
-    names = tuple(
-        node_text(a, src)
-        if (a.type == "identifier" and a.text not in _NOT_NAMES) or _is_member_of_name(a)
-        else None
-        for a in arguments
-    )
+    names = tuple(_argument_name(a, src, language) for a in arguments)
     return names if any(names) else None
 
 
