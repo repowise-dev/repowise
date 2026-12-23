@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.build_units.model import BuildUnitIndex
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.ingestion.models import Symbol
 from repowise.core.persistence.crud import (
     list_http_routes,
     stamp_routes_fingerprint,
     stored_routes_fingerprint,
 )
+from repowise.core.persistence.crud.build_units import replace_build_units
+from repowise.core.pipeline.persist.graph import stamp_edges_parser_fingerprint
 from repowise.core.workspace.contracts import Contract
-from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
+from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, open_repo_index
 from repowise.core.workspace.repo_routes import (
     Route,
     read_routes,
@@ -20,7 +24,7 @@ from repowise.core.workspace.repo_routes import (
     routes_from_contracts,
 )
 
-from ._repo_index import make_repo_index
+from ._repo_index import make_repo_index, store_units
 
 
 def _sym(path: str, name: str, start: int, end: int) -> IndexedSymbol:
@@ -540,6 +544,39 @@ async def test_the_table_is_written_on_index_and_reread_only_when_a_route_can_mo
         await stamp_routes_fingerprint(session, repo_id, "older")
         assert await refresh_route_table(session, repo_id, repo, changed_paths=["README.md"]) == 0
         assert await list_http_routes(session, repo_id) == []
+    finally:
+        await index.close()
+
+
+async def test_an_index_from_before_units_were_stored_keeps_its_routes_services(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "shop"
+    api = repo / "services" / "api"
+    api.mkdir(parents=True)
+    (api / "app.py").write_text(_APP)
+    (api / "pyproject.toml").write_text('[project]\nname = "users"\n')
+    await store_units(repo)
+    index = await open_repo_index("shop", repo)
+    assert index is not None
+    session, repo_id = index.session, index.repo_id
+
+    async def services() -> list[str | None]:
+        return [r.service for r in await list_http_routes(session, repo_id)]
+
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await services() == ["services/api"]
+
+        await replace_build_units(session, repo_id, BuildUnitIndex.from_units([], []))
+        await stamp_edges_parser_fingerprint(session, repo_id, "older")
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=["app.py"]) == 1
+        assert await services() == ["services/api"]
+
+        # An index this build wrote can say that the repo has no service.
+        await stamp_edges_parser_fingerprint(session, repo_id, graph_fingerprint())
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=()) == 1
+        assert await services() == [None]
     finally:
         await index.close()
 
