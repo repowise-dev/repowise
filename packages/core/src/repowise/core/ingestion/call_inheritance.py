@@ -226,13 +226,19 @@ class InheritanceMixin:
     def _declares(self, class_id: str, method_name: str) -> str | None:
         """The symbol a type node declares under *method_name*, or None.
 
-        Splitting on the *first* separator, not the last: a nested class is
-        ``path::Outer::Inner`` and ``_file_methods`` keys it under ``Inner``
-        in ``path``. A missed lookup would hide an ancestor from
+        A nested class is ``path::Outer::Inner`` and ``_file_methods`` keys it
+        under ``Inner`` in ``path``. A missed lookup would hide an ancestor from
         ``_ancestor_method``'s ambiguity check and let a wrong single candidate through.
         """
-        file_path, _, name = class_id.partition("::")
-        return self._file_methods.get(file_path, {}).get((name.rpartition("::")[2], method_name))
+        # The first separator ends the path, whatever the class is nested in.
+        file_path, _, scope = class_id.partition("::")
+        methods = self._file_methods.get(file_path, {})
+        if class_id in self._namesakes and (own := methods.get((scope, method_name))):
+            return own
+        found = methods.get((scope.rpartition("::")[2], method_name))
+        # Of a class's namesake, unless no class is known to declare it.
+        other = class_id in self._namesakes and found in self._namesake_scopes
+        return None if other else found
 
     def _followed_parents(self, type_id: str) -> list[str]:
         """*type_id*'s resolved parents a walk follows, sorted."""

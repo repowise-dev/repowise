@@ -1636,7 +1636,7 @@ class LanguageStrategiesMixin:
         """``new T(..)``: *type_id*'s constructors when it declares any, else the type."""
         symbol = self._symbols_by_id[type_id]
         path = self._symbol_paths_by_id[type_id]
-        target = self._file_methods.get(path, {}).get((symbol.name, symbol.name), type_id)
+        target = self._declares(type_id, symbol.name) or type_id
         if target == caller_id:
             return None
         if path == file_path:
