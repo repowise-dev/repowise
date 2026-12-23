@@ -7,9 +7,13 @@ refused when it cannot be settled in the file, so a guessed edge never forms.
 
 from __future__ import annotations
 
+import time
+from pathlib import Path
+
 import pytest
 
 from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.client_calls import (
     ClientCallMatch,
     consumer_contracts,
@@ -34,6 +38,7 @@ from repowise.core.workspace.extractors.strings import (
     PYTHON_SYNTAX,
     RUBY_SYNTAX,
     RUST_SYNTAX,
+    _rebound_names,
     call_arguments,
     resolve_string,
     split_first_arg,
@@ -415,7 +420,11 @@ class TestConsumerUrlShapes:
         ("//cdn.example.com/x", "cdn.example.com"),
         ("${API_BASE}/users", None),
         ("http://${HOST}:8080/api", None),
-        ("http://[::1]:${PORT}/api", None),
+        ("http://[::1]:${PORT}/api", "::1"),
+        ("http://127.0.0.1:${port}/health", "127.0.0.1"),
+        ("http://${host}:3000/api", None),
+        ("http://127.0.0.1${suffix}/api", None),
+        ("http://127.0.0.1:${port}${path}", None),
         ("http://[::1/api", None),
     ])
     def test_absolute_host(self, url, host):
@@ -663,3 +672,113 @@ class TestWrapperDetectionGates:
         content = "const opts = { method: 'POST' };\napiCall('/x', opts)"
         (row,) = wrapper_calls(content, frozenset())
         assert (row.callee, row.method) == ("apiCall", None)
+
+
+_BASE_WITH_A_PATH = [
+    ("a.js", "const API = `${HOST}/api`;\nfetch(`${API}/x`);\n"),
+    ("a.ts", "import axios from 'axios';\nconst API = process.env.H + '/api';\naxios.get(API + '/x');\n"),
+    ("a.py", 'import requests\nAPI = f"http://{HOST}/api"\nrequests.get(f"{API}/x")\n'),
+    ("b.py", 'import requests\nAPI = "https://h.example/api/"\nrequests.get(API + "x")\n'),
+    ("slash.js", "const API = `${HOST}/api/`;\nfetch(`${API}/x`);\n"),
+    ("a.php", '<?php\n$api = "http://$host/api";\nHttp::get("$api/x");\n'),
+    ("a.rb", 'API = "http://#{h}/api"\nHTTParty.get("#{API}/x")\n'),
+]
+
+
+@pytest.mark.parametrize(("name", "source"), _BASE_WITH_A_PATH, ids=[n for n, _ in _BASE_WITH_A_PATH])
+def test_a_base_with_a_path_of_its_own_keeps_it(tmp_path: Path, name: str, source: str) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    found = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert found == ["http::GET::/api/x"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A host alone: its name is what places the call.
+        'API = "https://h.example"\ndef f():\n    requests.get(f"{API}/x")\n',
+        # The parameter is not the module's constant.
+        'API = "https://h.example/api"\ndef f(API):\n    requests.get(f"{API}/x")\n',
+        # Set twice.
+        'API = "https://h.example/a"\nAPI = "https://h.example/b"\nrequests.get(f"{API}/x")\n',
+        # Read from the environment.
+        'API = os.getenv("API", "https://h.example/api")\nrequests.get(f"{API}/x")\n',
+        # A hole in the path could be empty or several segments.
+        'API = f"https://h.example/{PREFIX}"\nrequests.get(f"{API}/x")\n',
+    ],
+)
+def test_a_base_that_is_not_settled_stays_a_placeholder(tmp_path: Path, source: str) -> None:
+    (tmp_path / "a.py").write_text("import os\nimport requests\n" + source, encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/x", "API")
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "function f(API) { fetch(`${API}/x`); }",
+        "const f = (API) => fetch(`${API}/x`);",
+        "const f = ({ API }) => fetch(`${API}/x`);",
+        "function f() { const { API } = cfg; fetch(`${API}/x`); }",
+    ],
+)
+def test_a_js_base_another_binding_shadows_stays_a_placeholder(tmp_path: Path, use: str) -> None:
+    (tmp_path / "a.js").write_text(f"const API = `${{HOST}}/admin`;\n{use}\n", encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/x", "API")
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a.rb", 'base = "http://#{h}/admin"\nxs.each { |base| HTTParty.get("#{base}/x") }\n'),
+        ("a.php", '<?php\n$b = "http://$h/admin";\nforeach ($xs as $b) { Http::get("$b/x"); }\n'),
+        ("b.php", '<?php\n$b = "http://$h/admin";\nfunction f($b) { Http::get("$b/x"); }\n'),
+        ("b.rb", 'base = "http://#{h}/admin"\ndef f base\n  HTTParty.get("#{base}/x")\nend\n'),
+        (
+            "b.go",
+            'package a\nimport "net/http"\nvar base = h + "/admin"\n'
+            'func f() { base, err := pick(); http.Get(base + "/x") }\n',
+        ),
+        ("a.js", "let b = `${H}/admin`;\nb = other;\nfetch(`${b}/x`);\n"),
+        (
+            "a.go",
+            'package a\nimport "net/http"\nvar base = h + "/admin"\n'
+            'func f() { for _, base := range xs { http.Get(base + "/x") } }\n',
+        ),
+    ],
+)
+def test_a_base_bound_again_stays_a_placeholder(tmp_path: Path, name: str, source: str) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    found = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert found == ["http::GET::/x"]
+
+
+def test_a_long_word_is_read_once() -> None:
+    started = time.perf_counter()
+    assert _rebound_names("x" * 100_000 + " API") == frozenset()
+    assert time.perf_counter() - started < 5
+
+
+def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
+    source = "const USERS_URL = `${GATEWAY}/api`;\nfetch(`${USERS_URL}/x`);\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/api/x", "USERS_URL")
+
+
+@pytest.mark.parametrize(
+    ("url", "port"),
+    [
+        ("http://localhost:5000/x", 5000),
+        ("http://127.0.0.1:8080/x", 8080),
+        ("http://[::1]:81/x", 81),
+        ("http://localhost/x", None),
+        ("http://localhost:${PORT}/x", None),
+        ("http://users:8080/x", None),
+    ],
+)
+def test_the_port_of_a_loopback_call_is_kept(tmp_path: Path, url: str, port: int | None) -> None:
+    (tmp_path / "a.js").write_text(f"fetch(`{url}`);\n", encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert call.meta.get("port") == port

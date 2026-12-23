@@ -25,6 +25,7 @@ comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
@@ -511,6 +512,72 @@ def inline_names(text: str, names: dict[str, str]) -> str:
     only hole-free constants.
     """
     return _TEMPLATE_INTERP_RE.sub(lambda m: names.get(m.group(1).strip(), m.group(0)), text)
+
+
+_LEADING_NAME_RE = re.compile(r"\$\{\s*([$\w.]+)\s*\}")
+# A base with a literal path after its host: `http://host/api`, `http://${host}/api`, `${HOST}/api`.
+_BASE_WITH_PATH_RE = re.compile(
+    r"(?P<host>(?:https?:)?//[^/]+|\$\{[^{}]+\}(?:://[^/]+)?)(?P<path>/[^/${}?#][^${}?#]*)"
+)
+
+
+_WORD_RE = re.compile(r"[\w$]+")
+_ASSIGNED_RE = re.compile(r"(?<![\w$.])([\w$]+)\s*[-+*/|&?:]{0,2}=(?![=>~])")
+# The names each captures are bound by a function, a block or a loop. Spans are
+# bounded, so text that opens none of them is read once.
+_INNER_BINDING_RES = (
+    # `def f(x)`, `function (x)`, `func (r *R) f(x string)`, `fun f(x: String)`
+    re.compile(
+        r"\b(?:def|function|func?|fn)\b[^(){}\n]{0,120}(?:\([^()]{0,200}\)[ \t]*\w*)?\(([^()]{0,2000})"
+    ),
+    # `(a, x) => `, `save(x): void {`, `void f(String x) throws E {`; a condition binds nothing
+    re.compile(
+        r"(?<!\bif)(?<!\bif )(?<!\bwhile)(?<!\bwhile )(?<!\bswitch)(?<!\bswitch )"
+        r"\(([^()]{0,2000})\)\s{0,20}(?::[^(){};=?\n]{0,200}|throws\b[^(){};]{0,200})?(?:=>|\{)"
+    ),
+    re.compile(r"(?<![\w$])([\w$]+)\s{0,20}[=-]>"),
+    re.compile(r"\{\s*([^{}()\n]{1,200}?)->"),  # Kotlin `{ a, x -> `
+    re.compile(r"\bdef\s+[\w.?!]+[ \t]+([^(=\n]{1,200})"),  # Ruby `def f x`
+    re.compile(r"(?<![\w$,])([\w$]+(?:[ \t]*,[ \t]*[\w$]+){1,8})[ \t]*:="),  # Go `x, err := `
+    re.compile(r"[{o]\s*\|([^|\n]{1,200})\|"),  # Ruby `{ |x| `, `do |x|`
+    re.compile(r"\bfor\b([^{;\n]{1,200}?)(?::|\bin\b)"),  # `for _, x := range`, `for x in`
+    re.compile(r"\bas\s+([^()\n]{1,200})\)"),  # PHP `foreach ($xs as $x)`
+)
+
+
+@lru_cache(maxsize=16)
+def _rebound_names(content: str) -> frozenset[str]:
+    """Names *content* assigns more than once, or a function, block or loop in it also binds.
+
+    One reading for every brace, Python and Ruby syntax, with no scope: such a
+    name may mean another value where it is used, so it is not to be inlined.
+    """
+    assigned = Counter(m.group(1).lstrip("$") for m in _ASSIGNED_RE.finditer(content))
+    names = {name for name, times in assigned.items() if times > 1}
+    for pattern in _INNER_BINDING_RES:
+        for m in pattern.finditer(content):
+            names.update(word.lstrip("$") for word in _WORD_RE.findall(m.group(1)))
+    return frozenset(names).union(*(b.names for b in _js_bindings(content)))
+
+
+def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], content: str) -> str:
+    """Resolved *url* with the path of the base it starts with, when *content* assigns that base one.
+
+    A base placeholder is dropped from a URL's path, so one that holds a path of
+    its own (``API = f"http://{HOST}/api"``) would name the wrong route. A
+    literal host comes along; one that is not keeps the base's own name, which
+    is what places the call (``${API}/api/users``). A base that is a host alone,
+    whose path has a hole, or whose name is bound again (:func:`_rebound_names`) stays as it is.
+    """
+    m = _LEADING_NAME_RE.match(url)
+    raw = _lookup(m.group(1), constants, syntax) if m else None
+    text = resolve_string(raw, syntax, constants) if raw else None
+    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
+    if base is None or m.group(1).lstrip("$") in _rebound_names(content):
+        return url
+    rest = url[m.end() :]
+    path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
+    return (m.group() if "${" in base["host"] else base["host"]) + path + rest
 
 
 def string_constants(
@@ -1547,4 +1614,5 @@ __all__ = [
     "string_constants",
     "syntax_for_suffix",
     "unescape_backslashes",
+    "url_on_base",
 ]

@@ -23,6 +23,7 @@ from .paths import (
     extract_path_from_url,
     flatten_interpolations,
     is_unusable_consumer_path,
+    loopback_port,
     names_a_target,
     normalize_http_path,
     strip_leading_base_expr,
@@ -173,5 +174,5 @@ def build_consumer_contract(
         symbol_name=f"{client}:{method} {url}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host),
+        meta=consumer_meta(method, norm_path, client, base_token, host, loopback_port(url)),
     )
