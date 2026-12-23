@@ -155,6 +155,32 @@ def test_a_classmethod_returning_only_cls_under_another_name(tmp_path: Path) -> 
     assert (_CALLER, _RUN_ENV) in calls
 
 
+def test_a_shadowed_renamed_cls_stays_untyped(tmp_path: Path) -> None:
+    script = (
+        "class Other:\n"
+        "    def run_env(self):\n"
+        "        return 2\n"
+        "\n"
+        "\n"
+        "class ScriptDirectory:\n"
+        "    @classmethod\n"
+        "    def from_config(klass, config):\n"
+        "        klass = Other\n"
+        "        return klass()\n"
+        "\n"
+        "    def run_env(self):\n"
+        "        return 1\n"
+    )
+    calls = _calls(
+        tmp_path,
+        "from .script import ScriptDirectory\n\n\ndef current(config):\n"
+        "    script = ScriptDirectory.from_config(config)\n    return script.run_env()\n",
+        {"pkg/script.py": script},
+    )
+    assert (_CALLER, _RUN_ENV) not in calls
+    assert (_CALLER, "pkg/script.py::Other::run_env") not in calls
+
+
 def test_a_classmethod_with_mixed_returns_stays_untyped(tmp_path: Path) -> None:
     script = (
         "class ScriptDirectory:\n"

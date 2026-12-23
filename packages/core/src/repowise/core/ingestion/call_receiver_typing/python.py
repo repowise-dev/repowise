@@ -11,7 +11,7 @@ from ..decorator_names import decorator_base, is_property_accessor, is_property_
 from ..languages.python_modules import module_parts
 from ..languages.receiver_types import scan_binding_positions
 from ..models import NamedBinding, ParsedFile, Symbol
-from ..return_types import declared_return_type
+from ..return_types import declared_return_type, signature_parameters
 from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
 
@@ -28,8 +28,22 @@ _NAME_RETURNED = re.compile(r"\s*(([A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*)\s*(?:#.*)?"
 # A string literal on one line: a parenthesis or a ``#`` in it is text.
 _STRING = re.compile(r"""'''.*?'''|\"{3}.*?\"{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
 _CLS_RETURNED = re.compile(r"\s*cls\s*\(")
-# ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
-_CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
+
+
+def _receiver_rebound(name: str) -> re.Pattern[str]:
+    """``name = other`` (or ``for name in``, ``as name``, ``global name``,
+    ``name := other``) in a body: *name* is no longer the class it was passed."""
+    word = re.escape(name)
+    return re.compile(
+        rf"^\s*{word}\s*(?:(?::[^=]+)?=(?!=)|,)"
+        rf"|\bfor\s+{word}\b|\bas\s+{word}\b"
+        rf"|\b(?:global|nonlocal|del)\s+{word}\b"
+        rf"|(?<![\w.]){word}\s*:="
+    )
+
+
+# ``cls = other`` in a body: ``cls`` is no longer the class.
+_CLS_REBOUND = _receiver_rebound("cls")
 _IMPORT_LINE = re.compile(r"^\s*(?:from\s+[\w.]+\s+)?import\s")
 # A statement no path runs past: a return or raise, alone or after a ``with``
 # header on its line.
@@ -89,10 +103,31 @@ def _is_whole_cls_call(code: str) -> bool:
     return False
 
 
-def _returns_only_cls_calls(body: list[str]) -> bool:
-    """Whether the body lines never yield, and every ``return`` (one at least) is ``cls(...)``."""
+def _classmethod_receiver(symbol: Symbol) -> str | None:
+    """The name a ``@classmethod``'s first parameter binds the class to, or None.
+
+    Usually ``cls``, but the name is the author's choice: ``def make(klass)``
+    returning ``klass(...)`` constructs the class just the same. None when
+    *symbol* is no classmethod, or its first parameter is no plain name a
+    positional class could bind to (``*args`` and friends).
+    """
+    if not any(decorator_base(d) == "classmethod" for d in symbol.decorators):
+        return None
+    parameters = signature_parameters(symbol.signature or "")
+    if not parameters:
+        return None
+    match = re.match(r"\s*([A-Za-z_]\w*)\s*(?::|=|$)", parameters[0])
+    return match.group(1) if match else None
+
+
+def _returns_only_cls_calls(body: list[str], receiver: str = "cls") -> bool:
+    """Whether the body lines never yield, and every ``return`` (one at least)
+    constructs *receiver*: ``cls(...)``, or ``klass(...)`` under another name."""
     if any(_YIELD.search(text) for text in body):
         return False
+    returned_call = (
+        _CLS_RETURNED if receiver == "cls" else re.compile(rf"\s*{re.escape(receiver)}\s*\(")
+    )
     code = [_STRING.sub('""', text).partition("#")[0] for text in body]
     returned = [
         "\n".join([ret.group(1), *code[index + 1 :]])
@@ -100,7 +135,7 @@ def _returns_only_cls_calls(body: list[str]) -> bool:
         if (ret := _RETURN.match(text))
     ]
     return bool(returned) and all(
-        _CLS_RETURNED.match(expr) and _is_whole_cls_call(expr) for expr in returned
+        returned_call.match(expr) and _is_whole_cls_call(expr) for expr in returned
     )
 
 
@@ -119,10 +154,10 @@ def _own_body(symbol: Symbol, symbols: Iterable[Symbol]) -> list[int]:
     ]
 
 
-def _declares_cls(symbol: Symbol, symbols: Iterable[Symbol]) -> bool:
-    """Whether a def or class inside *symbol* is itself named ``cls``."""
+def _declares_cls(symbol: Symbol, symbols: Iterable[Symbol], name: str = "cls") -> bool:
+    """Whether a def or class inside *symbol* is itself named *name*."""
     return any(
-        s.name == "cls"
+        s.name == name
         and (s.kind in _FUNCTION_KINDS or s.kind in _TYPE_KINDS)
         and symbol.start_line < s.start_line <= symbol.end_line
         for s in symbols
@@ -185,9 +220,11 @@ def _telling_return(
     if not _ends_in_return(lines, own, symbol.start_line):
         return None
     body = [lines[n - 1] for n in own if n <= len(lines)]
-    if _returns_only_cls_calls(body):
-        if _declares_cls(symbol, parsed.symbols) or any(
-            _CLS_REBOUND.search(line) for line in lines[symbol.start_line : symbol.end_line]
+    receiver = _classmethod_receiver(symbol) or "cls"
+    if _returns_only_cls_calls(body, receiver):
+        if _declares_cls(symbol, parsed.symbols, receiver) or any(
+            _receiver_rebound(receiver).search(line)
+            for line in lines[symbol.start_line : symbol.end_line]
         ):
             return None
         return " ".join([f"{symbol.parent_name}.cls", *(decorator_base(d) for d in symbol.decorators)])
@@ -205,7 +242,8 @@ def _telling_return(
 def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
     """``{function name: what its body returns}`` where another file's call is typed by it.
 
-    A classmethod returning ``cls(...)`` and a function handing on an imported
+    A classmethod returning ``cls(...)`` (under whatever name its first
+    parameter binds the class) and a function handing on an imported
     module, which ``PythonReturnTypes`` reads from the body, so a caller can
     tell whether an edit changed one. Functions of one name share an entry.
     """
@@ -227,9 +265,14 @@ def python_body_returns(parsed: ParsedFile, text: str) -> dict[str, str]:
 
     out: dict[str, str] = {}
     for symbol in parsed.symbols:
+        if symbol.kind not in _FUNCTION_KINDS:
+            continue
         at = bisect_left(telling, symbol.start_line)
-        if symbol.kind not in _FUNCTION_KINDS or not any(
-            n <= symbol.end_line for n in telling[at : at + 1]
+        # A classmethod whose receiver is not spelled ``cls`` returns no
+        # telling line above, so its body is read on the decorator alone;
+        # classmethods are few enough for that to stay cheap.
+        if not any(n <= symbol.end_line for n in telling[at : at + 1]) and (
+            _classmethod_receiver(symbol) is None
         ):
             continue
         found = _telling_return(symbol, parsed, lines, imported, positions)
@@ -257,27 +300,37 @@ class PythonReturnTypes:
         )
 
     def _python_classmethod_class(self, symbol: Symbol, path: str) -> str | None:
-        """The class id of *symbol* when it is a ``@classmethod`` returning only ``cls(...)``."""
-        if symbol.parent_name is None or not any(
-            decorator_base(d) == "classmethod" for d in symbol.decorators
-        ):
+        """The class id of *symbol* when it is a ``@classmethod`` returning only
+        a call of its receiver: ``cls(...)``, or ``klass(...)`` under another name."""
+        receiver = _classmethod_receiver(symbol)
+        if symbol.parent_name is None or receiver is None:
             return None
-        if not self._is_python_cls_receiver(path, "cls", symbol.id) or self._redeclares_cls(
-            symbol, path
+        if receiver == "cls":
+            if not self._is_python_cls_receiver(path, "cls", symbol.id) or self._redeclares_cls(
+                symbol, path
+            ):
+                return None
+        elif (
+            any(decorator_base(d) == "staticmethod" for d in symbol.decorators)
+            or self._redeclares_cls(symbol, path, receiver)
+            or self._python_body_binds(path, symbol.id, _receiver_rebound(receiver))
+            # A metaclass method's receiver is a class the metaclass made, so
+            # calling it builds no instance of the declaring class.
+            or self._python_metaclass(self._caller_class_id(symbol.id))
         ):
             return None
         lines = self._lines_of(path)
         body = self._own_body_lines(symbol, path)
-        if not _returns_only_cls_calls([lines[n - 1] for n in body if n <= len(lines)]):
+        if not _returns_only_cls_calls([lines[n - 1] for n in body if n <= len(lines)], receiver):
             return None
         if not _ends_in_return(lines, body, symbol.start_line):
             return None
         return self._caller_class_id(symbol.id)
 
-    def _redeclares_cls(self, symbol: Symbol, path: str) -> bool:
-        """Whether a def or class inside *symbol* is itself named ``cls``."""
+    def _redeclares_cls(self, symbol: Symbol, path: str, name: str = "cls") -> bool:
+        """Whether a def or class inside *symbol* is itself named *name*."""
         parsed = self._parsed_files.get(path)
-        return parsed is not None and _declares_cls(symbol, parsed.symbols)
+        return parsed is not None and _declares_cls(symbol, parsed.symbols, name)
 
     def _python_qualified_class(
         self, file_path: str, type_name: str
