@@ -204,14 +204,26 @@ class PhpReader(Definitions):
         on = self._on(held)
         if on is None:
             return None
-        read: list[Type] = []
+        read: list[tuple[Type, Type]] = []
         for one in on:
             t = self._one(one, name, receiver or one)
             if t is None:
                 return None
             if t != MISSING:
-                read.append(t)
-        return join(read) if read else MISSING
+                read.append((one, t))
+        return join([t for one, t in read if not self._covered(one, read)]) if read else MISSING
+
+    def _covered(self, t: Type, read: list[tuple[Type, Type]]) -> bool:
+        """Whether *t* is a subclass of another class in the union: the wider one is what
+        the code knows, and the member it declares the one the call names."""
+        return any(
+            wide is not None
+            and wide[0] == "c"
+            and t is not None
+            and t[1] != wide[1]
+            and self._program.subclass(t, wide) is True
+            for wide, _ in read
+        )
 
     def _one(self, t: Type, name: str, receiver: Type) -> Type:
         if t is not None and t[0] == "f":
@@ -222,7 +234,7 @@ class PhpReader(Definitions):
             return magic if magic is not None else found
         member = found.member
         if member.is_function:
-            return ("b", member.id, receiver, None)
+            return ("b", member.id, found.lent or receiver, None)
         return self._program.result(found, receiver)
 
     def _owner(self, expr: Any, env: Frame) -> tuple[Type, Type]:

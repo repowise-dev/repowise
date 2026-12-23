@@ -84,6 +84,47 @@ class ArrayObject implements IteratorAggregate, ArrayAccess {
 }
 
 /**
+ * @template TValue
+ * @implements Iterator<int, TValue>
+ * @implements ArrayAccess<int, TValue>
+ */
+class SplDoublyLinkedList implements Iterator, ArrayAccess {
+    /** @return TValue */
+    public function pop() {}
+    /** @return TValue */
+    public function shift() {}
+    /** @return TValue */
+    public function top() {}
+    /** @return TValue */
+    public function bottom() {}
+}
+
+/**
+ * @template TValue
+ * @extends SplDoublyLinkedList<TValue>
+ */
+class SplQueue extends SplDoublyLinkedList {
+    /** @return TValue */
+    public function dequeue() {}
+}
+
+/**
+ * @template TValue
+ * @extends SplDoublyLinkedList<TValue>
+ */
+class SplStack extends SplDoublyLinkedList {}
+
+/**
+ * @template TValue
+ * @implements IteratorAggregate<int, TValue>
+ * @implements ArrayAccess<int, TValue>
+ */
+class SplFixedArray implements IteratorAggregate, ArrayAccess {
+    /** @return TValue[] */
+    public function toArray() {}
+}
+
+/**
  * @template TObject
  * @template TData
  * @implements Iterator<int, TObject>

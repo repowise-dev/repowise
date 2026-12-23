@@ -15,8 +15,6 @@ from ...types import Type
 SCALARS = frozenset({"int", "float", "bool", "string"})
 #: Nothing of that name, which is not the same as a name of unknown type.
 MISSING: Any = ("missing",)
-#: The functions of a namespace are the members of a type of this name and kind.
-FUNCTIONS = "<functions>"
 BOTH = "&"
 EMPTY: Type = ("t", (), ())
 

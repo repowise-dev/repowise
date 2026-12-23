@@ -2,9 +2,56 @@
 
 from __future__ import annotations
 
-from ...types import Type
-from .program import Program
+from ...definitions import join
+from ...types import NULL, Type
+from .program import Found, Program
+from .values import full_name
+
+_ELOQUENT = "~|Illuminate\\Database\\Eloquent"
+_MODEL = f"{_ELOQUENT}.Model"
+_RELATION = f"{_ELOQUENT}\\Relations.Relation"
+#: Relations to one model at most. Any other gives a collection of them.
+_TO_ONE = frozenset(
+    f"{_ELOQUENT}\\Relations.{name}"
+    for name in ("HasOne", "BelongsTo", "MorphOne", "MorphTo", "HasOneThrough")
+)
+_HAS_FACTORY = "Illuminate\\Database\\Eloquent\\Factories\\HasFactory"
 
 
-def magic(_program: Program, _t: Type, _name: str) -> Type | None:
+def magic(program: Program, t: Type, name: str) -> Type | None:
+    """The member *name* that a framework gives a *t* without a declaration of it."""
+    if name.startswith("$"):
+        return _related(program, t, name) if program.as_ancestor(t, _MODEL) is not None else None
+    if name == "factory()":
+        made = _factory(program, program.seen(t))
+        return ("f", None, made, False, None) if made is not None else None
     return None
+
+
+def _related(program: Program, t: Type, name: str) -> Type | None:
+    """A relation of a model, read as a property: what its query gives."""
+    found = program.find(t, f"{name[1:].lower()}()")
+    if not isinstance(found, Found):
+        return None
+    relation = program.result(found, t)
+    above = program.as_ancestor(relation, _RELATION)
+    if relation is None or above is None or not above[2] or above[2][0] is None:
+        return None
+    if relation[1] in _TO_ONE:
+        return join([above[2][0], NULL])
+    return ("c", f"{_ELOQUENT}.Collection", (None, above[2][0]))
+
+
+def _factory(program: Program, t: Type) -> Type:
+    """The factory of a model with the trait for it: the one its docblock names, or the
+    class Laravel looks for by the model's name."""
+    chain = program.index.ancestors(t).chain
+    used = next((a.type for a in chain if a.type is not None and a.type[1] == _HAS_FACTORY), None)
+    if t is None or used is None:
+        return None
+    if used[2]:
+        return used[2][0]  # type: ignore[no-any-return]
+    model = full_name(t[1])
+    below = model.partition("Models\\")[2] or model.rpartition("\\")[2]
+    made = program.named(f"Database\\Factories\\{below}Factory", ())
+    return made if made is not None and made[0] == "c" else None

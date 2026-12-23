@@ -447,6 +447,10 @@ namespace Illuminate\Database\Eloquent {
         public function newQuery() {}
     }
 
+    /**
+     * What a model has not itself it asks a new query of.
+     * @mixin Builder<static>
+     */
     abstract class Model {
         /** @return Builder<static> */
         public static function query() {}
@@ -604,6 +608,77 @@ namespace Illuminate\Database\Eloquent\Relations {
      * @extends Relation<TRelated>
      */
     class HasOneThrough extends Relation {}
+}
+
+namespace Illuminate\Database\Eloquent\Factories {
+    /**
+     * @template TModel
+     */
+    abstract class Factory {
+        /** @return static */
+        public static function new($attributes = []) {}
+        /** @return static */
+        public static function times(int $count) {}
+        /** @return static */
+        public function count(?int $count) {}
+        /** @return static */
+        public function state($state) {}
+        /** @return static */
+        public function sequence(...$sequence) {}
+        /** @return static */
+        public function has($factory, $relationship = null) {}
+        /** @return static */
+        public function for($factory, $relationship = null) {}
+        /** @return static */
+        public function hasAttached($factory, $pivot = [], $relationship = null) {}
+        /** @return static */
+        public function recycle($model) {}
+        /** @return static */
+        public function afterMaking($callback) {}
+        /** @return static */
+        public function afterCreating($callback) {}
+        /** @return static */
+        public function trashed() {}
+        /** @return static */
+        public function connection(?string $connection = null) {}
+        /** @return \Illuminate\Database\Eloquent\Collection<int, TModel>|TModel */
+        public function create($attributes = [], $parent = null) {}
+        /** @return \Illuminate\Database\Eloquent\Collection<int, TModel>|TModel */
+        public function createQuietly($attributes = [], $parent = null) {}
+        /** @return TModel */
+        public function createOne($attributes = []) {}
+        /** @return \Illuminate\Database\Eloquent\Collection<int, TModel> */
+        public function createMany($records = null) {}
+        /** @return \Illuminate\Database\Eloquent\Collection<int, TModel>|TModel */
+        public function make($attributes = [], $parent = null) {}
+        /** @return TModel */
+        public function makeOne($attributes = []) {}
+    }
+}
+
+namespace Illuminate\Foundation\Testing {
+    abstract class TestCase extends \PHPUnit\Framework\TestCase {
+        /** @var \Illuminate\Foundation\Application */
+        protected $app;
+        /**
+         * @template T
+         * @param class-string<T> $abstract
+         * @return \Mockery\MockInterface&T
+         */
+        protected function mock($abstract, $mock = null) {}
+        /**
+         * @template T
+         * @param class-string<T> $abstract
+         * @return \Mockery\MockInterface&T
+         */
+        protected function partialMock($abstract, $mock = null) {}
+        /**
+         * @template T
+         * @param class-string<T> $abstract
+         * @return \Mockery\MockInterface&T
+         */
+        protected function spy($abstract, $mock = null) {}
+    }
 }
 
 namespace Illuminate\Contracts\Pagination {

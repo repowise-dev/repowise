@@ -58,6 +58,8 @@ def read_doc(comment: str | None, names: Names) -> Doc:
         return _NONE
     text = _FRAME.sub("", comment)
     tags = list(_TAG.finditer(text))
+    if not tags:
+        return _NONE
     ends = [m.start() for m in tags[1:]] + [len(text)]
     held = [(m["tag"], m["tool"], text[m.end() : end]) for m, end in zip(tags, ends, strict=True)]
     made = Doc()

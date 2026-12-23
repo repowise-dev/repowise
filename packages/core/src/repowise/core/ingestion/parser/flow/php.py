@@ -6,7 +6,7 @@ expression of its own (``Unit.slice``) for a property or function that writes ne
 
 Members have the names ``save()`` (lower case, PHP does not tell them apart), ``$title``
 and ``TITLE``. The functions of a namespace are the members of one type,
-:data:`FUNCTIONS`, that every file with one adds to.
+:data:`~...type_engine.languages.php.names.FUNCTIONS`, that every file with one adds to.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from ...type_engine.facts import (
     TRef,
     TypeDecl,
 )
+from ...type_engine.languages.php.names import FUNCTIONS, MIXIN
 from .definitions import Unit
 from .php_body import BodyReader
 from .php_doc import Doc, read_doc
@@ -35,8 +36,6 @@ from .php_expr import Function, named, returned, text, variable
 from .php_names import Names
 from .symbols import SymbolIds
 
-#: The type that holds the functions of a namespace.
-FUNCTIONS = "<functions>"
 _KINDS = {
     "class_declaration": "class",
     "interface_declaration": "interface",
@@ -210,7 +209,7 @@ class DefinitionReader(BodyReader):
                 self._member(item, held)
         held.members += _documented(doc)
         bases = [_with_args(b, doc.bases) for b in (*traits, *parents, *interfaces)]
-        held.decl = decl._replace(bases=tuple(dict.fromkeys((*bases, *filter(None, doc.mixins)))))
+        held.decl = decl._replace(bases=tuple(dict.fromkeys(bases)))
         self.file.types.append(held.closed())
         names.tparams, names.aliases, names.parent = outer
 
@@ -376,6 +375,7 @@ def _with_args(base: TRef, documented: list[TRef]) -> TRef:
 def _documented(doc: Doc) -> list[Member]:
     """The members a docblock says the class has."""
     made = [Member(f"${name}", "property", ret=t, mods=("doc",)) for name, t in doc.properties.items()]
+    made += [Member(MIXIN, "mixin", ret=t) for t in doc.mixins if t is not None]
     for method in doc.methods:
         params = tuple(Param(name, t) for name, t in method.params)
         mods = ("doc", "static") if method.static else ("doc",)

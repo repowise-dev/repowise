@@ -14,10 +14,10 @@ from ...facts import REST, Expr, TRef
 from ...frontend import Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
+from .names import FUNCTIONS, MIXIN
 from .values import (
     BOTH,
     EMPTY,
-    FUNCTIONS,
     MISSING,
     full_name,
     is_array,
@@ -43,6 +43,8 @@ class Found(NamedTuple):
     #: The member whose types say more, where a docblock redeclares it.
     typed: MemberInfo | None = None
     typed_fixed: Mapping[Any, Type] = {}
+    #: The type a docblock mixes in that has it: what its ``static`` is, not the receiver.
+    lent: Type = None
 
 
 class Program:
@@ -151,7 +153,7 @@ class Program:
 
     def ancestors(self, t: Type) -> Ancestors | None:
         """*t* and its ancestors in the order PHP looks through them: traits, then the
-        parent with all of its own, then interfaces and what a docblock mixes in."""
+        parent with all of its own, then interfaces."""
         info = self.index.info(t)
         if info is None or t is None:
             return None
@@ -159,7 +161,7 @@ class Program:
         fixed = self.fixed(info, t)
         gap: int | None = None
         unknown = False
-        for base in self.index.bases(info):
+        for base in self._bases(info):
             if base is None or base[0] not in ("c", "x"):
                 gap, unknown = len(found) if gap is None else gap, True
                 continue
@@ -176,6 +178,23 @@ class Program:
         if gap is not None:
             gap = min(gap, len(chain))
         return Ancestors(chain, gap is not None, unknown, gap)
+
+    def _bases(self, info: TypeInfo) -> tuple[Type, ...]:
+        """What *info* derives from. The type parameters a docblock gives it are its own
+        to pass on, and the index knows only those in its key."""
+        written = self.index.bases(info)
+        params = {p[2]: p for p in self.index.parameters(info) if p is not None}
+        if not params:
+            return written
+
+        def compute() -> tuple[Type, ...]:
+            return tuple(
+                self.index.resolve(base, Place(path, line, info.space, info, params))
+                for path, line, decl in info.fragments
+                for base in decl.bases
+            )
+
+        return self.index.answer(("passed", info.key), compute, written)
 
     def fixed(self, info: TypeInfo, t: Type) -> Mapping[Any, Type]:
         """What *t*, an instance of *info*, fixes its type parameters to. One it leaves
@@ -295,9 +314,24 @@ class Program:
         info = self.index.info(t)
         if info is not None and info.kind == "trait":
             return self._agreed(info, name)
+        lent = self._lent(t, name)
+        if lent is not None:
+            return lent
         if unseen:
             return ("x", f"{full_name(t[1])}::{name}", ())
         return MISSING
+
+    def _lent(self, t: Type, name: str) -> Found | None:
+        """The member *name* of a type that a docblock mixes into *t* or an ancestor."""
+        for above in self.index.ancestors(t).chain:
+            for mixin in self.index.own(above.info, MIXIN) if above.info is not None else ():
+                source = self.index.written_return(mixin)
+                fixed = self.fixed(above.info, above.type) if above.info is not None else {}
+                source = received(substitute(source, fixed), t)
+                found = self.find(source, name) if source is not None else None
+                if isinstance(found, Found):
+                    return found if found.lent is not None else found._replace(lent=source)
+        return None
 
     def _aliased(self, member: MemberInfo) -> Found | Type:
         assert member.decl.value is not None
@@ -327,7 +361,7 @@ class Program:
         fixed = found.typed_fixed if t is not None else found.fixed
         if t is None:
             t = self.held(found.member)
-        return received(substitute(t, fixed), receiver)
+        return received(substitute(t, fixed), found.lent or receiver)
 
     def held(self, member: MemberInfo) -> Type:
         """What *member* holds or returns, as its own class sees it."""
