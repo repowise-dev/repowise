@@ -225,3 +225,24 @@ async def test_delete_git_commits(async_session) -> None:
     await delete_git_commits(async_session, repo.id)
     await async_session.commit()
     assert await count_git_commits(async_session, repo.id) == 0
+
+
+async def test_an_upsert_meets_only_the_stored_rows_of_its_own_commits(async_session) -> None:
+    repo = await insert_repo(async_session)
+    other = await insert_repo(async_session, name="other", local_path="/other")
+    for target in (repo, other):
+        await upsert_git_commits_bulk(
+            async_session, target.id, [_row("aaa", risk=1.0, ts=1), _row("bbb", risk=1.0, ts=2)]
+        )
+
+    await upsert_git_commits_bulk(
+        async_session, repo.id, [_row("bbb", risk=9.0, ts=2), _row("ccc", risk=3.0, ts=3)]
+    )
+    await async_session.commit()
+
+    async def risks(repo_id: str) -> dict[str, float]:
+        commits = await get_git_commits(async_session, repo_id)
+        return {c.sha: c.change_risk_score for c in commits}
+
+    assert await risks(repo.id) == {"aaa": 1.0, "bbb": 9.0, "ccc": 3.0}
+    assert await risks(other.id) == {"aaa": 1.0, "bbb": 1.0}

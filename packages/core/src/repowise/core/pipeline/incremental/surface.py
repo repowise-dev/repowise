@@ -93,6 +93,8 @@ class PatchPlan:
     ``declarations`` are the keys of the declarations a type engine reads that
     the edit changed (:func:`~repowise.core.ingestion.type_engine.stored_reads.changed_keys`):
     they reach the files whose typed calls rest on one, whatever those spell.
+    ``widest_name`` is, for an edit that reaches too far, the name most of the
+    reached files spell; the reason never holds it, as it is the user's code.
     """
 
     eligible: bool
@@ -110,6 +112,7 @@ class PatchPlan:
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
+    widest_name: str | None = None
 
 
 def is_inert(parsed: Any) -> bool:

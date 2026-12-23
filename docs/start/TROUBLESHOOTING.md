@@ -86,7 +86,8 @@ patched in place for body-only edits in Java, Python, JavaScript, TypeScript,
 Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift. Changed imports, exports or
 signatures, added, removed or renamed files, and other languages take the
 full rebuild. `state.json` records under `graph_update` which path ran and
-why. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
+why, how many files were edited and indexed, and, for an edit that reaches too
+many files, the name most of them share. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
