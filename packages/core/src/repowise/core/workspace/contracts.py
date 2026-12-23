@@ -389,6 +389,13 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
+#: Node routers, whose route is a call that takes the handler (``app.get('/x', h)``).
+_NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
+#: Frameworks routed by such a call. The symbol around the call registers the
+#: route and is never its handler.
+_REGISTERED_BY_CALL = _NODE_ROUTERS | {"go"}
+
+
 _CALLABLE_KINDS = frozenset({"method", "function"})
 
 
@@ -421,6 +428,28 @@ def _operation_handler(
     return found[0] if len(found) == 1 else None
 
 
+def _named_handler(
+    index: RepoIndex,
+    handler: str,
+    file_path: str,
+    meta: dict[str, Any],
+    importers: dict[str, set[str]],
+) -> IndexedSymbol | None:
+    """The symbol a provider's *handler* names, else None."""
+    if meta.get(EXTRACTION_LAYER_KEY) == "openapi":
+        return _operation_handler(index, handler, meta, importers)
+    if meta.get("framework") in _NODE_ROUTERS:
+        # Only a function of the file itself: a name taken from another module
+        # may be anyone's in the repo, and a method is never called by its bare name.
+        found = [
+            s
+            for s in index.symbols_for_file(file_path)
+            if s.name == handler and s.kind == "function"
+        ]
+        return found[0] if len(found) == 1 else None
+    return index.symbol_named(handler)
+
+
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
@@ -433,6 +462,9 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     A provider whose ``meta`` names a ``handler`` binds to that symbol first: an
     ASP.NET minimal API declares the route in ``Program.cs`` and defines the
     handler elsewhere, so the line lookup would bind it to the registration site.
+    A route in :data:`_REGISTERED_BY_CALL` has no line lookup at all: when its
+    handler is not found it stays unbound, and ``meta["registered_in"]`` names
+    the symbol that registers it.
 
     Mutates *contracts* in place and returns the one counter the artifact
     cannot recover on its own: ``identity_unindexed_<role>``, contracts whose
@@ -449,18 +481,17 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = (
-                _operation_handler(index, handler, meta, importers)
-                if meta.get(EXTRACTION_LAYER_KEY) == "openapi"
-                else index.symbol_named(handler)
-            )
+            symbol = _named_handler(index, handler, contract.file_path, meta, importers)
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:
             declares = contract.role == "provider" and contract.contract_type in _DECLARED_ABOVE
             lookup = index.declared_symbol_at if declares else index.symbol_at
-            symbol = lookup(contract.file_path, contract.line)
-            if symbol is not None:
+            if declares and meta.get("framework") in _REGISTERED_BY_CALL:
+                registrar = index.symbol_at(contract.file_path, contract.line)
+                if registrar is not None:
+                    contract.meta["registered_in"] = registrar.symbol_id
+            elif (symbol := lookup(contract.file_path, contract.line)) is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
