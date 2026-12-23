@@ -125,9 +125,6 @@ def _argument_fit(
     """
     if argument.startswith("->"):
         return _lambda_fit(parameter, argument, repo_types)
-    if argument == "Class" and parameter.rstrip("?") == "Class":
-        # ``Class<?>`` erases to ``Class?``; a class literal fits it exactly.
-        return 0
     levels = _JAVA_LITERAL_LEVELS.get(argument)
     if levels is None:
         return _reference_fit(parameter, argument, repo_types, type_parameters)
