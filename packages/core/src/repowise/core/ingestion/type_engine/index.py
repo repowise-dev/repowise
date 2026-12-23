@@ -322,6 +322,11 @@ class Index:
         self.log.ask(("member", info.key, name))
         return info.members.get(name, ())
 
+    def names(self, info: TypeInfo) -> Iterable[str]:
+        """The names of all members that *info* itself declares."""
+        self.log.ask(("names", info.key))
+        return info.members.keys()
+
     def declaring(self, name: str) -> Sequence[TypeInfo]:
         """The types of the repo that declare a member *name* themselves."""
         self.log.ask(("declaring", name))
