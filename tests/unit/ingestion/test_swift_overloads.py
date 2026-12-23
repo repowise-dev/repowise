@@ -114,6 +114,12 @@ def test_a_local_function_is_a_private_symbol_of_its_function() -> None:
     }
 
 
+def test_a_member_after_a_body_the_grammar_left_open_is_not_local() -> None:
+    parsed = _parse("class C {\n  func a() {\n    if x {\n  }\n  func b() {}\n}\n")
+    b = next(s for s in parsed.symbols if s.name == "b")
+    assert (b.id, b.kind) == ("F.swift::C::b", "method")
+
+
 def test_a_variable_inside_a_body_is_no_symbol() -> None:
     assert _ids(
         "class C {\n let kept = 1\n init() { let a = 1 }\n"
@@ -245,3 +251,25 @@ def test_what_a_function_admits(signature: str, listed, trailing, fits: bool) ->
     declared = swift.parameters(signature)
     assert declared is not None
     assert swift.admits(declared, swift.Labels(listed, trailing)) is fits
+
+
+def test_a_new_default_or_attribute_is_not_seen_by_callers() -> None:
+    was = "f(a: Int = 1, done: @escaping (Int) -> Void) -> Int"
+    assert swift.seen_by_callers(was) == swift.seen_by_callers(
+        "f(a: Int = g(2), done: @escaping @Sendable (Int) -> Void) -> Int"
+    )
+    assert swift.seen_by_callers(was) != swift.seen_by_callers(was.replace("Int = 1", "Int"))
+    assert swift.seen_by_callers(was) != swift.seen_by_callers(was[:-3] + "Bool")
+
+
+def test_a_closure_kept_in_a_property_is_no_callee(tmp_path: Path) -> None:
+    source = "class C {\n var done: ((Int) -> Void)?\n func run() { done?(1) }\n}\n"
+    assert _calls(tmp_path, {"F.swift": source}) == set()
+
+
+def test_the_arms_of_a_condition_are_one_function(tmp_path: Path) -> None:
+    source = (
+        "class C {\n#if DEBUG\n func lock() { a() }\n#else\n func lock() {}\n#endif\n"
+        " func use() { lock() }\n func a() {}\n}\n"
+    )
+    assert ("C::use", "C::lock#0~2") in _calls(tmp_path, {"F.swift": source})

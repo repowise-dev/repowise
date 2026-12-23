@@ -56,8 +56,11 @@ class SwiftCallsMixin:
         None when no member has them, and when several do: those differ in types alone.
         """
         callee = self._symbols_by_id.get(resolved.callee_id)
-        if callee is None or call.argument_labels is None or callee.kind not in _FUNCTION_KINDS:
+        if callee is None or call.argument_labels is None:
             return resolved
+        if callee.kind not in _FUNCTION_KINDS:
+            # A property holds a closure of another place: the call runs that, not the property.
+            return resolved if callee.kind in _TYPE_KINDS else None
         found = [m for m in self._swift_members(callee.id) if self._swift_admits(m, call)]
         if not found and callee.parent_name:
             path = self._symbol_paths_by_id[callee.id]
@@ -75,7 +78,13 @@ class SwiftCallsMixin:
             found = [m for m in found if self._swift_is_requirement(m)] or found
         if len(found) > 1:
             found = [m for m in found if m != caller_id]
-        return found[0] if len(found) == 1 else None
+        if len({(self._symbol_paths_by_id[m], self._swift_written(m)) for m in found}) == 1:
+            return found[-1]  # the arms of an ``#if``: the last one asks for nothing special
+        return None
+
+    def _swift_written(self, member: str) -> tuple[str | None, str | None]:
+        symbol = self._symbols_by_id[member]
+        return symbol.parent_name, symbol.signature
 
     def _swift_is_requirement(self, member: str) -> bool:
         symbol = self._symbols_by_id[member]
@@ -99,8 +108,8 @@ class SwiftCallsMixin:
     def _swift_takers(self, file_path: str, owner: str, call: CallSite) -> list[str]:
         """The members *owner* declares under the call's name that take its labels.
 
-        Those of *file_path* alone when there are any: a namesake type of another file
-        is a different one.
+        Those of *file_path* alone when there is any beside the caller: a namesake type of
+        another file is a different one.
         """
         if call.argument_labels is None:
             return []
@@ -115,7 +124,8 @@ class SwiftCallsMixin:
                 own += taking
             elif taking and self._in_reach_of_build(file_path, path):
                 elsewhere += taking
-        return list(dict.fromkeys(own or elsewhere))
+        beside = any(m != call.caller_symbol_id for m in own)
+        return list(dict.fromkeys(own if beside else own + elsewhere))
 
     def _swift_type_around(self, file_path: str, caller_id: str) -> str | None:
         """The name of the type whose body, or extension's, holds the caller."""

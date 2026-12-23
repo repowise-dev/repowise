@@ -640,6 +640,7 @@ def _symbol_kind(
         and node_type not in _MODULE_ANCHORED_NODE_TYPES
         and not (language == "perl" and is_perl_package_sub(def_node))
         and not (language == "tcl" and node_type == "procedure")
+        and not (language == "swift" and swift.is_displaced(def_node))
         and _has_callable_ancestor(def_node, config.symbol_node_types, container_ids)
     ):
         return None

@@ -25,6 +25,8 @@ _UNNAMED_BODIES = {
     "deinit_declaration": "deinit",
     "subscript_declaration": "subscript",
 }
+_TYPES = frozenset({"class_declaration", "protocol_declaration"})
+_NAMED_BODIES = frozenset({"function_declaration", "property_declaration", *_UNNAMED_BODIES})
 
 
 def parameter_list(declaration: Node) -> str:
@@ -53,28 +55,41 @@ def lexical_owner(node: Node) -> str | None:
     None for a member of a type, for a top-level function, and for one inside a
     local type, which is no symbol itself.
     """
+    if is_displaced(node):
+        return None
     names: list[str] = []
-    body = False
     ancestor = node.parent
     while ancestor is not None:
-        if ancestor.type in ("class_declaration", "protocol_declaration"):
-            if not body or in_body(ancestor):
+        if ancestor.type in _TYPES:
+            if not names or in_body(ancestor):
                 return None
-            name = ancestor.child_by_field_name("name")
-            if name is not None:
-                names.append(name.text.decode("utf-8", errors="replace"))
+            names.append(_declared_name(ancestor))
             break
-        if ancestor.type == "function_declaration" or ancestor.type in _UNNAMED_BODIES:
-            body = True
-            name = ancestor.child_by_field_name("name")
-            unnamed = _UNNAMED_BODIES.get(ancestor.type)
-            names.append(unnamed or (name.text.decode("utf-8", errors="replace") if name else ""))
-        elif ancestor.type == "property_declaration" and not in_body(ancestor):
-            name = ancestor.child_by_field_name("name")
-            body = True
-            names.append(name.text.decode("utf-8", errors="replace") if name else "")
+        if ancestor.type in _NAMED_BODIES and not (
+            ancestor.type == "property_declaration" and in_body(ancestor)
+        ):
+            names.append(_UNNAMED_BODIES.get(ancestor.type) or _declared_name(ancestor))
         ancestor = ancestor.parent
-    return "::".join(reversed(names)) if body and all(names) else None
+    return "::".join(reversed(names)) if names and all(names) else None
+
+
+def is_displaced(node: Node) -> bool:
+    """Whether *node* is a member the tree holds inside the member before it.
+
+    The grammar loses a closing brace now and then. A member then starts no further
+    right than the function around it.
+    """
+    ancestor = node.parent
+    while ancestor is not None and ancestor.type not in _TYPES:
+        if ancestor.type in CALLABLE_NODES or ancestor.type in _UNNAMED_BODIES:
+            return 0 < node.start_point[1] <= ancestor.start_point[1]
+        ancestor = ancestor.parent
+    return False
+
+
+def _declared_name(declaration: Node) -> str:
+    name = declaration.child_by_field_name("name")
+    return name.text.decode("utf-8", errors="replace") if name is not None else ""
 
 
 def in_body(node: Node) -> bool:
@@ -206,6 +221,15 @@ def _after_type(text: str) -> str:
     return ""
 
 
+def seen_by_callers(signature: str) -> str:
+    """*signature* without what no caller sees: attributes and the text of defaults."""
+    listed = parameters(signature)
+    if listed is None:
+        return signature
+    opened = signature.index("(")
+    return f"{signature[:opened]}{[tuple(p) for p in listed]}{signature[_closing(signature, opened) + 1 :]}"
+
+
 def spelled_parameters(signature: str) -> list[str]:
     """``["_:Int", "of:[String]"]``: what an id holds of each parameter, its label first."""
     return [
@@ -315,15 +339,15 @@ def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:
 
     By word, so a namesake elsewhere counts too: a function handed on as a value draws no edge.
     """
-    lines: list[str] | None = None
+    starts: list[int] | None = None
     found = set()
     for symbol in symbols:
         if symbol.kind != "function" or symbol.parent_name is None:
             continue
-        if lines is None:
-            lines = src.split("\n")
+        if starts is None:
+            starts = [0, *(m.end() for m in re.finditer("\n", src)), len(src)]
         word = re.compile(rf"(?<![\w.]){re.escape(symbol.name)}(?!\w)")
-        around = lines[: symbol.start_line - 1] + lines[symbol.end_line :]
-        if any(word.search(line) for line in around):
+        end = starts[min(symbol.end_line, len(starts) - 1)]
+        if word.search(src, 0, starts[symbol.start_line - 1]) or word.search(src, end):
             found.add(local_ref_key(symbol.parent_name, symbol.name))
     return frozenset(found)
