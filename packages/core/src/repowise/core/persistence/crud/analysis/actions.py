@@ -707,7 +707,8 @@ async def write_read_snapshots(
     # kind that failed may have left an older row, which the commit drops.
     if written:
         # ``fix_first`` writes its counts row beside it.
-        await mark_current(session, frozenset({kind for kind, _ in writers} | {COUNTS_KIND}))
+        kinds = frozenset({kind for kind, _ in writers} | {COUNTS_KIND})
+        await mark_current(session, repo_id, kinds)
     # The run's component snapshot and its events read the same final stores.
     try:
         from repowise.core.events.store import record_snapshot

@@ -39,8 +39,8 @@ DEEP = json.dumps({"deepest_block": {"start": 20, "end": 30}, "ccn": 44, "max_ne
 NOW = ANCHOR + timedelta(days=1)
 
 
-async def _seed(session) -> str:
-    repo = await insert_repo(session)
+async def _seed(session, **repo_fields) -> str:
+    repo = await insert_repo(session, **repo_fields)
     rid = repo.id
     add = session.add_all
 
