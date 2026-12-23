@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import normalize_contract_id
@@ -145,6 +146,7 @@ def run_matching(
     contracts: list[Contract],
     routes: Iterable[GatewayRoute] = (),
     repo_paths: Mapping[str, Path] | None = None,
+    service_of: Callable[[Contract], str | None] = attrgetter("service"),
 ) -> MatchState:
     """Match providers to consumers across repos; the state holds links and service links.
 
@@ -153,8 +155,10 @@ def run_matching(
     ``meta`` (see :func:`annotate_consumer_targets`). Each gateway route in
     *routes* adds its gateway-to-service edge to the service links. *repo_paths*
     is where :func:`.http.without_copies` reads files; without it no file is a copy.
+    *service_of* gives the service it compares them in.
     """
     state = MatchState.build(contracts, repo_paths)
+    state.service_of = service_of
     _exact_pass(state)
     for rules in MATCHERS.values():
         for run in rules.passes:
@@ -164,10 +168,12 @@ def run_matching(
 
 
 def match_contracts(
-    contracts: list[Contract], repo_paths: Mapping[str, Path] | None = None
+    contracts: list[Contract],
+    repo_paths: Mapping[str, Path] | None = None,
+    service_of: Callable[[Contract], str | None] = attrgetter("service"),
 ) -> list[ContractLink]:
     """The route-level links :func:`run_matching` makes."""
-    return run_matching(contracts, repo_paths=repo_paths).links
+    return run_matching(contracts, repo_paths=repo_paths, service_of=service_of).links
 
 
 __all__ = [

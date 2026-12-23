@@ -10,6 +10,7 @@ index does not store them.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,7 @@ def _http_links(
     """``(calling file, route file)`` pairs between containers, and the route files."""
     from repowise.core.workspace.extractors import (
         HttpExtractor,
+        ServiceBoundary,
         assign_service,
         detect_service_boundaries,
     )
@@ -137,19 +139,20 @@ def _http_links(
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))
         return [], set()
-    boundaries = detect_service_boundaries(root) if run.repo_path else []
+    # One service per container, so a call between containers counts as a link.
+    scoped = [replace(c, service=owner.get(c.file_path)) for c in contracts]
 
-    def service(path: str) -> str | None:
-        """The container, or the service inside it: the same split the stored links use."""
-        return max(owner.get(path), assign_service(path, boundaries), key=lambda s: len(s or ""))
+    @cache
+    def boundaries() -> list[ServiceBoundary]:
+        return detect_service_boundaries(root)
 
-    # Containers are services too, so a call between two of them counts as a link.
-    scoped = [replace(c, service=service(c.file_path)) for c in contracts]
-    matched = match_contracts(scoped, {c.repo: root for c in scoped})
-    links = {
-        (link.consumer_file, link.provider_file)
-        for link in matched
-        if owner.get(link.consumer_file) != owner.get(link.provider_file)
-    }
+    matched = match_contracts(
+        scoped,
+        {c.repo: root for c in scoped} if run.repo_path else {},
+        # A container may hold several services. Which files are copies is read
+        # inside the detected ones, as for the stored links.
+        service_of=lambda c: assign_service(c.file_path, boundaries()),
+    )
+    links = {(link.consumer_file, link.provider_file) for link in matched}
     routes = {c.file_path for c in contracts if c.role == "provider" and c.contract_type == "http"}
     return sorted(links), routes

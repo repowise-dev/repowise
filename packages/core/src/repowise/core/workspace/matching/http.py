@@ -614,8 +614,10 @@ def without_copies(
         return servers
     files: dict[tuple[str, str], set[str]] = defaultdict(set)
     for p in servers:
-        if p.service is not None and p.origin == ContractOrigin.ROUTE_REGISTRATION:
-            files[(p.repo, p.service)].add(p.file_path)
+        if p.origin != ContractOrigin.ROUTE_REGISTRATION:
+            continue
+        if (service := state.service_of(p)) is not None:
+            files[(p.repo, service)].add(p.file_path)
     copies: set[tuple[str, str]] = set()
     for (repo, _service), paths in files.items():
         root = state.repo_paths.get(repo)

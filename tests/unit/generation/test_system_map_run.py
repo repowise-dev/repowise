@@ -83,29 +83,37 @@ def test_a_repository_of_shipped_code_draws_every_part():
     assert {"cli", "core", "api"} <= paths
 
 
-@pytest.mark.parametrize("marker", [None, "Dockerfile"], ids=["copies", "two services"])
-def test_a_loopback_call_links_as_in_the_stored_contracts(tmp_path, marker):
+@pytest.mark.parametrize(
+    ("folder", "marker", "linked"),
+    [("api", None, False), ("api", "Dockerfile", True), ("api/srv", None, True)],
+    ids=["copies", "two services", "no detected service"],
+)
+def test_a_loopback_call_links_as_in_the_stored_contracts(tmp_path, folder, marker, linked):
     """Copies of one route file get no arrow, equal files of two services both do."""
     route = "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/hook')\ndef hook(): ...\n"
     files = {
         **_SHIPPED,
         "cli/tool/main.py": "import requests\nrequests.get('http://localhost:8000/hook')\n",
-        "api/agent/app.py": route,
-        "api/agent-sdk/app.py": route,
+        f"{folder}/agent/app.py": route,
+        f"{folder}/agent-sdk/app.py": route,
     }
+    if folder != "api":  # Sources this deep make no service of ``api``.
+        del files["api/app.py"]
     on_disk = {**files, **{f"{d}/pyproject.toml": "" for d in ("cli", "core", "api")}}
     if marker:
-        on_disk |= {f"api/{d}/{marker}": "FROM python\n" for d in ("agent", "agent-sdk")}
+        on_disk |= {f"{folder}/{d}/{marker}": "FROM python\n" for d in ("agent", "agent-sdk")}
     for path, text in on_disk.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
 
     asyncio.run(run_repo_contract_extraction(tmp_path))
     stored = json.loads(repo_contracts_path(tmp_path).read_text(encoding="utf-8"))
-    linked = {link["provider_file"] for link in stored["contract_links"]}
-    run = _run(files, _SHIPPED_EDGES, ["cli/tool/main.py"])
+    stored_files = {link["provider_file"] for link in stored["contract_links"]}
+    edges = [e for e in _SHIPPED_EDGES if e[0] in files]
+    run = _run(files, edges, ["cli/tool/main.py"])
     run.repo_path = str(tmp_path)
     drawn = {e.target for e in build_run_system_map(run).edges if e.source == "n_cli"}
 
-    assert linked == ({"api/agent/app.py", "api/agent-sdk/app.py"} if marker else set())
-    assert drawn == {"n_core"} | ({"n_api_agent", "n_api_agent_sdk"} if marker else set())
+    copies = {f"{folder}/agent/app.py", f"{folder}/agent-sdk/app.py"}
+    assert stored_files == (copies if linked else set())
+    assert bool(drawn - {"n_core"}) is linked, drawn

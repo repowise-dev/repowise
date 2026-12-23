@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import (
@@ -15,7 +16,7 @@ from repowise.core.workspace.contracts import (
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
 #: ``meta`` key on a consumer two or more repos could serve, none of them
@@ -51,6 +52,8 @@ class MatchState:
     service_links: list[ContractLink] = field(default_factory=list)
     #: Each repo's checkout, for a rule that has to read a file.
     repo_paths: Mapping[str, Path] = field(default_factory=dict)
+    #: The detected service of a contract, for a caller whose ``service`` is a wider unit.
+    service_of: Callable[[Contract], str | None] = attrgetter("service")
 
     @classmethod
     def build(
