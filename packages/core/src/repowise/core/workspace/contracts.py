@@ -41,9 +41,10 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from repowise.core.workspace.code_api import CodeSurface
-    from repowise.core.workspace.extractors.http.file_reads import RouteReads
+    from repowise.core.workspace.extractors.http.file_reads import CallReads, RouteReads
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.matching.common import MatchState
+    from repowise.core.workspace.network_probe import ProbeHits
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
     from repowise.core.workspace.service_names import ServiceNameMap
 
@@ -984,8 +985,11 @@ class _RepoExtraction:
     routes_only: bool = False
     # Every file an index of the repo just walked, with its bytes: read instead of a walk.
     held: Mapping[str, bytes | None] | None = None
-    # Each file's HTTP routes from the last read of this one repo, reused while they stand.
+    # Each file's HTTP routes and calls from the last read of this one repo,
+    # reused while they stand.
     route_reads: RouteReads | None = None
+    call_reads: CallReads | None = None
+    probe_hits: ProbeHits | None = None
 
 
 def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list[Any]:
@@ -1021,18 +1025,22 @@ def _extractor_kwargs(
     extractor: Any,
     repo_index: RepoIndex | None,
     stats: dict[str, int],
-    message_types: Any,
-    route_reads: RouteReads | None = None,
+    extraction: _RepoExtraction,
 ) -> dict[str, Any]:
     """Extra keyword arguments an extractor's ``extract`` takes."""
     from .extractors import HttpExtractor, MassTransitExtractor, OpenApiExtractor, TopicExtractor
 
     if isinstance(extractor, HttpExtractor):
-        return {"repo_index": repo_index, "stats": stats, "route_reads": route_reads}
+        return {
+            "repo_index": repo_index,
+            "stats": stats,
+            "route_reads": extraction.route_reads,
+            "call_reads": extraction.call_reads,
+        }
     if isinstance(extractor, (OpenApiExtractor, TopicExtractor)):
         return {"stats": stats}
     if isinstance(extractor, MassTransitExtractor):
-        return {"message_types": message_types, "stats": stats}
+        return {"message_types": extraction.message_types, "stats": stats}
     return {}
 
 
@@ -1145,9 +1153,7 @@ async def _extract_one_repo(
     stats["walks"] = 1
 
     for extractor in extractors:
-        kwargs = _extractor_kwargs(
-            extractor, repo_index, stats, extraction.message_types, extraction.route_reads
-        )
+        kwargs = _extractor_kwargs(extractor, repo_index, stats, extraction)
         found = await asyncio.to_thread(
             lambda e=extractor, kw=kwargs: e.extract(repo_path, alias, exclude, files, **kw)
         )
@@ -1186,7 +1192,11 @@ async def _extract_one_repo(
     if not extraction.routes_only:
         stats.update(
             await asyncio.to_thread(
-                _probe_misses, files, read, extraction.contract_config.detect_topics
+                _probe_misses,
+                files,
+                read,
+                extraction.contract_config.detect_topics,
+                extraction.probe_hits,
             )
         )
 
@@ -1202,7 +1212,10 @@ async def _extract_one_repo(
 
 
 def _probe_misses(
-    files: list[Any], contracts: list[Contract], detect_topics: bool
+    files: list[Any],
+    contracts: list[Contract],
+    detect_topics: bool,
+    hits: ProbeHits | None = None,
 ) -> dict[str, int]:
     """The network probe's counts: HTTP calls, then messaging SDK calls, no dialect read."""
     from .network_probe import (
@@ -1213,12 +1226,16 @@ def _probe_misses(
     )
 
     consumer_files = {c.file_path for c in contracts if c.role == "consumer"}
-    out = {UNRECOGNISED_CALL_FILES_STAT: count_unrecognised_call_files(files, consumer_files)}
+    out = {
+        UNRECOGNISED_CALL_FILES_STAT: count_unrecognised_call_files(
+            files, consumer_files, hits=hits
+        )
+    }
     if detect_topics:
         # A publish is a provider, so any topic contract excuses a messaging file.
         topic_files = {c.file_path for c in contracts if c.contract_type == "topic"}
         out[UNRECOGNISED_MESSAGE_FILES_STAT] = count_unrecognised_call_files(
-            files, topic_files, MESSAGE_PROBE_ROWS
+            files, topic_files, MESSAGE_PROBE_ROWS, hits
         )
     return out
 

@@ -563,8 +563,9 @@ async def read_routes(
     return await asyncio.to_thread(routes_from_contracts, contracts, index, read_file)
 
 
-def _reads_for_contracts(repo_path: Path) -> RouteReads | None:
-    """Where this read leaves each file's routes, when the repo's contracts will read them next."""
+def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
+    """Where this read leaves each file's routes, when the repo's contracts will read them next.
+    With *reuse*, a file whose routes still stand is not read here either."""
     from repowise.core.settings.writers import current
 
     from .extractors.http.file_reads import RouteReads
@@ -573,7 +574,7 @@ def _reads_for_contracts(repo_path: Path) -> RouteReads | None:
         wanted = bool(current(repo_path, "contracts.in_repo").value)
     except Exception:
         return None  # a broken config is reported by the command that owns it
-    return RouteReads(repo_path / ".repowise", reuse=False) if wanted else None
+    return RouteReads(repo_path / ".repowise", reuse=reuse) if wanted else None
 
 
 async def refresh_route_table(
@@ -619,7 +620,7 @@ async def refresh_route_table(
                 return None
         index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
         await index._load(repo_id)
-        reads = _reads_for_contracts(repo_path)
+        reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
         routes = await read_routes(repo_path, index, held, services, reads)
         if reads is not None:
             await asyncio.to_thread(reads.save)

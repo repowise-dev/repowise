@@ -26,13 +26,16 @@ Adding a client library or a language is one entry in :data:`PROBE_ROWS` or
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
+from pathlib import Path
 
 from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
 from repowise.core.code_origin import CodeOrigin, path_origin
+from repowise.core.file_facts import FileFacts, fact_fingerprint
 from repowise.core.workspace.extractors import langs
 from repowise.core.workspace.extractors.base import SourceFile
 
@@ -273,6 +276,7 @@ def count_unrecognised_call_files(
     files: Sequence[SourceFile],
     consumer_files: Collection[str],
     rows: tuple[ProbeRow, ...] = PROBE_ROWS,
+    hits: ProbeHits | None = None,
 ) -> int:
     """Files in *files* with a token of *rows* and no contract read from them.
 
@@ -281,7 +285,7 @@ def count_unrecognised_call_files(
     *consumer_files* are the paths that excuse a file: a consumer contract's
     for :data:`PROBE_ROWS`, any topic contract's for :data:`MESSAGE_PROBE_ROWS`.
     One regex search per remaining file of a probed language; only a hit pays
-    for the comment mask that confirms it.
+    for the comment mask that confirms it. *hits* keeps each file's answer.
     """
     table = _by_extension(rows)
     count = 0
@@ -290,11 +294,53 @@ def count_unrecognised_call_files(
         if entry is None or rel_path in consumer_files or outside_runtime(rel_path):
             continue
         pattern, hash_comments = entry
-        if not pattern.search(content):
-            continue
-        masked = mask_comments_and_strings(
-            content, strings=False, hash_comments=hash_comments, **mask_dialect(rel_path)
-        )
-        if pattern.search(masked):
+        look = partial(_has_token, pattern, hash_comments, rel_path, content)
+        if look() if hits is None else hits.of(rows, rel_path, content, look):
             count += 1
     return count
+
+
+def _has_token(pattern: re.Pattern[str], hash_comments: bool, rel_path: str, content: str) -> bool:
+    if not pattern.search(content):
+        return False
+    masked = mask_comments_and_strings(
+        content, strings=False, hash_comments=hash_comments, **mask_dialect(rel_path)
+    )
+    return pattern.search(masked) is not None
+
+
+PROBE_HITS_FILENAME = "probe_hits.pkl"
+
+
+class ProbeHits(FileFacts[bool]):
+    """Whether each file has a token of a probe, kept in a repository's ``.repowise``."""
+
+    def __init__(self, cache_dir: Path) -> None:
+        super().__init__(
+            cache_dir if cache_dir.is_dir() else None,
+            PROBE_HITS_FILENAME,
+            fact_fingerprint(
+                "workspace/network_probe.py",
+                "workspace/extractors/langs.py",
+                "ingestion/languages",
+                "analysis/security/masking.py",
+                "file_facts.py",
+            ),
+        )
+
+    def of(
+        self,
+        rows: tuple[ProbeRow, ...],
+        rel_path: str,
+        content: str,
+        look: Callable[[], bool],
+    ) -> bool:
+        digest = hashlib.sha1(content.encode("utf-8", "surrogatepass"), usedforsecurity=False)
+        return self.fact((_tag(rows), rel_path, digest.digest()), look)
+
+
+@cache
+def _tag(rows: tuple[ProbeRow, ...]) -> bytes:
+    """Which probe, by its tokens (a set's repr would change with the hash seed)."""
+    tokens = "\n".join(token for row in rows for token in row.tokens)
+    return hashlib.sha1(tokens.encode(), usedforsecurity=False).digest()[:4]
