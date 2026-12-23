@@ -667,13 +667,13 @@ Uses PostgreSQL's pgvector extension. Stores embeddings directly in the `wiki_pa
 
 ```sql
 -- Upsert
-UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE id = 'page_id';
+UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE repository_id = 'repo_id' AND id = 'page_id';
 
 -- Search (cosine distance operator <=>)
 SELECT id, title, content, page_type, target_path,
        1 - (embedding <=> CAST('[0.11,-0.43,...]' AS vector)) AS score
 FROM wiki_pages
-WHERE embedding IS NOT NULL
+WHERE repository_id = 'repo_id' AND embedding IS NOT NULL
 ORDER BY embedding <=> CAST('[0.11,-0.43,...]' AS vector)
 LIMIT 10;
 ```
@@ -693,10 +693,16 @@ Vector search is powerful but slow (needs embeddings, API calls). Full-text sear
 ```sql
 CREATE VIRTUAL TABLE page_fts USING fts5(
     page_id UNINDEXED,    -- stored but not searchable
-    title,                 -- searchable
-    content                -- searchable
+    title, content, summary, target_path, vocabulary, digest,  -- searchable
+    repository_id UNINDEXED -- keeps two repositories' pages apart
 );
 ```
+
+A page id repeats across repositories (every repository has a `README.md`), so
+writes, deletes and id listings go through a `FullTextSearch` bound to one
+repository and raise without one. An unbound search reads the whole store, and
+each hit carries its `repository_id`. An index on an older column set is
+rebuilt from `wiki_pages` the first time `init_db` opens the store.
 
 **Query construction:**
 

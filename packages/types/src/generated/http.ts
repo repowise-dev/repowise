@@ -5563,6 +5563,7 @@ export interface SearchResultResponse {
   score: number;
   snippet: string;
   search_type: string;
+  repository_id?: string | null;
 }
 
 export interface SecurityFindingResponse {

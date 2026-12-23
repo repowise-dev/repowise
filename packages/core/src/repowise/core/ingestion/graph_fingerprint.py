@@ -42,6 +42,7 @@ GRAPH_SOURCES = (
     "pipeline/incremental",
     "pipeline/phases/ingestion.py",
     "analysis/doc_drift",
+    "analysis/git_cli.py",
     "analysis/public_api.py",
     "analysis/published_packages.py",
     "analysis/security_scan.py",

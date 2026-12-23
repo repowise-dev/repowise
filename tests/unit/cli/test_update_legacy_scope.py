@@ -196,15 +196,17 @@ async def test_full_text_probe_scopes_to_repo_and_live_pages(tmp_path, monkeypat
                 a.id, page_id="file_page:gone.py", target_path="gone.py", freshness_status="tombstone"
             ),
         )
-    await fts.index("file_page:b.py", "b.py", "repo b content", target_path="b.py")
-    await fts.index("file_page:gone.py", "gone.py", "tombstoned content", target_path="gone.py")
+    await fts.for_repository(b.id).index("file_page:b.py", "b.py", "repo b content", target_path="b.py")
+    await fts.for_repository(a.id).index(
+        "file_page:gone.py", "gone.py", "tombstoned content", target_path="gone.py"
+    )
     assert await persistence._has_full_text_rows(repo_a) is False
 
     async with get_session(create_session_factory(engine)) as session:
         await upsert_page(
             session, **make_page_kwargs(a.id, page_id="file_page:a.py", target_path="a.py")
         )
-    await fts.index("file_page:a.py", "a.py", "repo a content", target_path="a.py")
+    await fts.for_repository(a.id).index("file_page:a.py", "a.py", "repo a content", target_path="a.py")
     await engine.dispose()
 
     assert await persistence._has_full_text_rows(repo_a) is True

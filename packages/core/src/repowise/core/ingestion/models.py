@@ -460,7 +460,7 @@ class CallSite:
     namespace: str | None = None
     edge_type: CallSiteEdgeType = "calls"  # see ``CallSiteEdgeType``
     supplied_props: set[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
-    # The grammar's bare-call pattern also matched this member call (Java
+    # The grammar's any-object pattern also matched this member call (C#, Java
     # ``obj.m()``, Ruby ``obj.m(x)``). Its bare-name reading is asked only
     # when no receiver strategy answers, never beside one. With no receiver
     # it means ``on_unnamed_object`` instead.
@@ -484,9 +484,10 @@ class CallSite:
 
     @property
     def on_unnamed_object(self) -> bool:
-        """A Java call on an object no pattern names (``a.b.m()``, ``arr[0].m()``).
+        """A Java or C# call on an object no pattern names (``arr[0].m()``, ``base.M()``).
 
-        Only repo-wide uniqueness binds it. A call with a receiver never is one.
+        Only repo-wide uniqueness binds a Java one, and only the object's type a
+        C# one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 
@@ -923,8 +924,9 @@ class ParsedFile:
     symbols: list[Symbol]
     imports: list[Import]
     exports: list[str]  # names exported by this file
-    # Go's package clause affects the names callers use after importing a
-    # directory, but it is not a Symbol. Store it for incremental surface checks.
+    # What the header names the file to others, which is not a Symbol: Go's
+    # package clause, a JVM file's package and a Kotlin file's class. Store it
+    # for incremental surface checks.
     module_name: str | None = None
     # ``{exported name: local name}`` where a TS/JS module publishes a symbol
     # it declares under a different name (``export { stringType as string }``).

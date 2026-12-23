@@ -34,10 +34,12 @@ async def _rewrite(session, kwargs: dict, times: int, *, start: int = 0) -> None
         await session.commit()
 
 
-async def _count(session, page_id: str | None = None) -> int:
+async def _count(session, page_id: str | None = None, repo_id: str | None = None) -> int:
     query = select(func.count()).select_from(PageVersion)
     if page_id is not None:
         query = query.where(PageVersion.page_id == page_id)
+    if repo_id is not None:
+        query = query.where(PageVersion.repository_id == repo_id)
     return (await session.execute(query)).scalar_one()
 
 
@@ -72,14 +74,19 @@ async def test_a_write_never_trims_another_repositorys_history(async_session, tm
     second = await insert_repo(async_session, name="b", local_path=str(tmp_path / "b"))
     a = make_page_kwargs(first.id, page_id="file_page:shared.py")
     await _rewrite(async_session, a, 5)
-    # The same global page id, written by the other repository whose cap is 1.
-    await _rewrite(async_session, dict(a, repository_id=second.id), 2, start=5)
-    assert await _count(async_session, a["page_id"]) == 6
+    # The same page id in the other repository, whose cap is 1.
+    b = dict(a, repository_id=second.id)
+    await _rewrite(async_session, b, 4, start=5)
+    assert await _count(async_session, a["page_id"], first.id) == 4
+    assert await _count(async_session, a["page_id"], second.id) == 1
 
-    # The owner's cap still holds for snapshots another repository's writes take.
+    # Each repository's cap holds for its own writes only.
     _write_keep(tmp_path / "a", 3)
-    await _rewrite(async_session, dict(a, repository_id=second.id), 2, start=7)
-    assert await _count(async_session, a["page_id"]) == 3
+    await _rewrite(async_session, b, 2, start=9)
+    assert await _count(async_session, a["page_id"], first.id) == 4
+    await _rewrite(async_session, a, 1, start=11)
+    assert await _count(async_session, a["page_id"], first.id) == 3
+    assert await _count(async_session, a["page_id"], second.id) == 1
 
 
 async def test_a_loaded_snapshot_leaves_the_session_when_trimmed(async_session):

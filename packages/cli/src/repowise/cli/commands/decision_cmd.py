@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,9 +17,12 @@ from rich.table import Table
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.decision_batch import (
     ID_REMEDY,
+    _decision_stores,
     _emit_batch,
     _emit_single,
+    _expand_ref,
     _open_store,
+    _print_note,
     _require_ids,
     _resolve_decision_id,
     _review_batch,
@@ -132,11 +135,15 @@ def _describe_signature(acceptance) -> dict | None:
     }
 
 
-def _load_policy(repo_path: Path):
-    """The resolved policy, through the same loader ``decision config`` uses."""
+def _load_policies(repo_path: Path) -> list:
+    """The resolved policy of every checkout a decision write goes to.
+
+    A worktree's copy of the settings must not let an agent do what the base
+    checkout's forbid.
+    """
     from repowise.cli.commands.decision_config_cmd import _load
 
-    return _load(repo_path).policy
+    return [_load(store).policy for store in _decision_stores(repo_path)]
 
 
 @click.group("decision")
@@ -316,7 +323,8 @@ def decision_add(
             agent, agent_session,
         )
 
-    repo_path = _resolve_decision_repo(path, fmt)
+    checkout = _resolve_decision_repo(path, fmt, needs_store=False)
+    repo_path = _checkout_with_index(checkout, fmt)
     ensure_repowise_dir(repo_path)
 
     status = "proposed" if non_interactive else "active"
@@ -345,7 +353,8 @@ def decision_add(
             f"[dim]repowise decision confirm {stored.id[:8]} --scope <path>[/dim]"
         )
 
-    warnings = _collect_add_warnings(repo_path, fields, stored.kind)
+    # The files of the checkout it was run in: the base may not have them yet.
+    warnings = [*stored.missed, *_collect_add_warnings(checkout, stored.fields, stored.kind)]
     if stored.vector_write_deferred:
         warnings.append(
             "Search indexing was deferred by a running update. "
@@ -604,6 +613,10 @@ class _Persisted(NamedTuple):
     blockers: tuple[str, ...] = ()
     agent: str = ""
     vector_write_deferred: bool = False
+    #: The answers with the kept stored ones filled in.
+    fields: _DecisionFields | None = None
+    #: One line per index that did not take the record.
+    missed: tuple[str, ...] = ()
 
 
 #: Restatable fields, and the column each list field is stored in.
@@ -646,6 +659,36 @@ def _merged_commits(rec, given: list[str]) -> list[str] | None:
 
 
 async def _persist_decision(
+    repo_path: Path,
+    fields: _DecisionFields,
+    status: str,
+    evidence_commits: list[str],
+    signer: _Signer,
+) -> _Persisted:
+    """Write the record to each index it belongs in; one that fails is only reported."""
+    done: list[tuple[Path, _Persisted]] = []
+    failed: list[click.ClickException] = []
+    for store in _decision_stores(repo_path):
+        try:
+            # A copy: what one index already stores must not fill in the other's.
+            stored = await _persist_in_store(
+                store, replace(fields), status, evidence_commits, signer
+            )
+            done.append((store, stored))
+        except click.ClickException as exc:
+            failed.append(exc)
+    if not done:
+        raise failed[-1]
+    where, stored = done[-1]
+    return stored._replace(
+        vector_write_deferred=any(row.vector_write_deferred for _, row in done),
+        missed=tuple(
+            f"Recorded only in the index at {where}. {exc.format_message()}" for exc in failed
+        ),
+    )
+
+
+async def _persist_in_store(
     repo_path: Path,
     fields: _DecisionFields,
     status: str,
@@ -703,7 +746,8 @@ async def _persist_decision(
             existed = existing is not None or rec.title != fields.title
             blockers = tuple(record_blockers(rec))
             stored = _Persisted(
-                rec.id, rec.title, rec.status, rec.kind, existed, kept, blockers, signer.agent
+                rec.id, rec.title, rec.status, rec.kind, existed, kept, blockers, signer.agent,
+                fields=fields,
             )
 
         # After the session commits, so a network embed never holds the write
@@ -1319,8 +1363,8 @@ def decision_confirm(
     repo_path = _resolve_decision_repo(path, fmt)
 
     signer = _signer(agent, agent_session, accepter=accepter)
-    policy = _load_policy(repo_path)
-    granted = policy.agent_grants if agent else False
+    policies = _load_policies(repo_path)
+    granted = bool(agent) and all(policy.agent_grants for policy in policies)
 
     async def _accept(session, rec) -> dict | None:
         from repowise.cli.commands.decision_batch import _refuse_if_governing
@@ -1378,7 +1422,9 @@ def decision_confirm(
         for result in results
         for blocker in result.get("blockers", [])
     ]
-    remedy = _accept_remedy_for_blockers(blockers, approval=policy.require_approval)
+    remedy = _accept_remedy_for_blockers(
+        blockers, approval=any(policy.require_approval for policy in policies)
+    )
     if len(ids) > 1 or preview or fmt == "json":
         _emit_batch(results, "accepted", "accept", preview, fmt, remedy)
         return
@@ -1388,6 +1434,7 @@ def decision_confirm(
             f"[green]Decision {first['id'][:8]} recorded[/green] [dim](governs once its "
             f"commit lands on {first['waits_for']})[/dim]"
         )
+        _print_note(first)
         return
     _emit_single(first, ids[0], "accept", fmt, "(governing)", remedy)
 
@@ -1532,6 +1579,8 @@ def decision_deprecate(
     repo_path = _resolve_decision_repo(path, fmt)
     signer = _signer(agent, agent_session)
     _refuse_agent_force(force, signer)
+    if superseded_by:
+        superseded_by = run_async(_expand_ref(repo_path, superseded_by))
 
     async def _deprecate(session, rec) -> None:
         successor = await _resolve_decision_id(session, superseded_by) if superseded_by else None
