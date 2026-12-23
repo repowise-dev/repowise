@@ -82,7 +82,7 @@ describe("system view", () => {
 
   it("says what a part provides by kind, and nothing when the graph does not", () => {
     const { parts } = buildSystemView(graph([{ ...node("a"), provides: { data: 1, http: 27 } }, { ...node("b"), provider_count: 18 }], []));
-    expect(parts.map((p) => providesWords(p, SYSTEM_PAGE_COPY))).toEqual(["1 table, 27 routes", ""]);
+    expect(parts.map((p) => providesWords(p, SYSTEM_PAGE_COPY))).toEqual(["27 routes, 1 table", ""]);
   });
 
   it("counts distinct routes, and says when the stored list was cut", () => {

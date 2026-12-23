@@ -14,9 +14,13 @@ function edgeWords(edge: SystemEdge, copy: SystemPageCopy): string {
   return copy.count(edge, n, Boolean(refs) && edge.weight > REFS_KEPT);
 }
 
+/** Calls before messages and data; a type this list does not know goes last. */
+const TYPE_ORDER = ["data", "topic", "socket", "grpc", "http"];
+
 /** What a part provides: "7 routes, 3 tables". */
 export function providesWords(part: SystemPart, copy: SystemPageCopy): string {
   return Object.entries(part.provides)
+    .sort(([a], [b]) => TYPE_ORDER.indexOf(b) - TYPE_ORDER.indexOf(a))
     .map(([type, n]) => copy.provided(type, n))
     .join(", ");
 }
