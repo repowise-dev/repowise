@@ -1575,6 +1575,14 @@ class TestAnalysisConfigChange:
         run()
         routes.assert_not_awaited()
 
+        # A failure after a good run does not hide behind that run's stamp.
+        with patch(
+            "repowise.core.workspace.contracts.run_contract_extraction",
+            AsyncMock(side_effect=RuntimeError),
+        ):
+            run()
+        assert analysis_config_changed(ws_config, tmp_path)
+
     @pytest.mark.parametrize(
         "constant",
         [
