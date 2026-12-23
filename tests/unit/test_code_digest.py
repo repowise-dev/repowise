@@ -23,6 +23,7 @@ _NOT_GRAPH_SOURCES = {
     "cancellation.py",
     "code_digest.py",
     "extras.py",
+    "file_facts.py",
     "forges/remote.py",
     "git_refs.py",
     "git_repo.py",
