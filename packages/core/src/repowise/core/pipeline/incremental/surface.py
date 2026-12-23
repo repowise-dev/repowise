@@ -62,7 +62,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
 
 
 @dataclass(frozen=True)
@@ -90,6 +90,9 @@ class PatchPlan:
     them is judged afresh (:func:`~.affected.files_calling_roots`).
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
+    ``retyped`` are the Go types an edit declared, dropped or embedded
+    differently, with the types they embed: a chain through one spells only its
+    fields, which the saved field records name.
     """
 
     eligible: bool
@@ -107,6 +110,7 @@ class PatchPlan:
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     widest_name: str | None = None
+    retyped: frozenset[str] = frozenset()
 
 
 def is_inert(parsed: Any) -> bool:
@@ -490,5 +494,6 @@ def plan_patch(
         site_names=keys.site_names,
         cross_names=keys.cross_names,
         import_names=keys.import_names,
+        retyped=keys.retyped,
         roots_changed=roots_changed,
     )
