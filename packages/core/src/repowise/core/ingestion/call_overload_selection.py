@@ -27,7 +27,6 @@ from .symbol_identity import (
     non_const_twin_ids,
     pair_overloads,
     split_symbol_id,
-    symbol_id_discriminator,
 )
 from .type_names import bare_type_name
 
@@ -657,12 +656,11 @@ class OverloadSelectionMixin:
                 self._variant_siblings[sym_id] = ids
 
         # Indexed under the member that keeps the plain id, else under one that
-        # no reordering of the file changes. ``_owned_member`` picks for a call.
+        # no reordering of the file changes. The type engine picks for a call.
         for base, group in owned.items():
             first = min(sym.id for sym in variants.get(base) or group)
             first = base if base in plain else first
             representatives.update((sym.id, first) for sym in group)
-            self._owned_members[first] = tuple(sym.id for sym in group)
 
         return representatives
 
@@ -826,21 +824,6 @@ class OverloadSelectionMixin:
             or not _could_recurse(caller, call.argument_count)
         )
 
-    def _owned_member(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
-        """Move an edge on a Rust name of several owners onto the one the call names.
-
-        ``Mode::Auto(1)`` names its enum. A call that names none runs the member
-        with the plain id, else it is left open: no edge.
-        """
-        members = self._owned_members.get(resolved.callee_id)
-        if members is None:
-            return resolved
-        named = (call.receiver_name or "").partition("<")[0].rstrip(":").rpartition("::")[2]
-        for member in members:
-            if symbol_id_discriminator(member) == f"in({named})":
-                return replace(resolved, callee_id=member)
-        return resolved if symbol_id_discriminator(resolved.callee_id) is None else None
-
     def _narrow_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Move an edge on an overload set onto the member its arguments call.
 
@@ -849,9 +832,6 @@ class OverloadSelectionMixin:
         recursion only when the arguments pick it and the site reads as a call
         to itself; a fallback onto it is no edge.
         """
-        owned = self._owned_member(resolved, call)
-        if owned is None or owned is not resolved:
-            return owned
         partial = self._partial_constructor(resolved.callee_id, call)
         if partial is not None:
             return replace(resolved, callee_id=partial)

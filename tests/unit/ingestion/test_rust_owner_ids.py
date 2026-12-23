@@ -191,12 +191,16 @@ def test_a_trait_method_dispatches_to_an_owned_implementation(tmp_path: Path) ->
     }
 
 
-def test_a_call_that_names_no_impl_is_left_open(tmp_path: Path) -> None:
-    text = _ERROR + _SECOND + "pub fn run(e: std::io::Error) -> Error { Error::from(e) }\n"
-    graph = _graph({"lib.rs": text}, tmp_path)
-    assert not any(
-        d.get("edge_type") == "calls" for *_, d in graph.out_edges("lib.rs::run", data=True)
-    )
+@pytest.mark.parametrize("error", ["io", "fmt"])
+def test_a_call_reaches_the_impl_that_takes_its_argument(error: str, tmp_path: Path) -> None:
+    text = f"{_ERROR}{_SECOND}pub fn run(e: std::{error}::Error) -> Error {{ Error::from(e) }}\n"
+    graph = _graph({"src/lib.rs": text}, tmp_path)
+    called = [
+        v
+        for _, v, d in graph.out_edges("src/lib.rs::run", data=True)
+        if d.get("edge_type") == "calls"
+    ]
+    assert called == [f"src/lib.rs::Error::from#impl(From<std_{error}_Error>)"]
 
 
 _KINDS = (
@@ -210,7 +214,7 @@ _KINDS = (
     [
         ("pub fn run() { Mode::Auto(1); }", ["Auto#in(Mode)"]),
         ("pub fn run() { Color::Auto(1); }", ["Auto#in(Color)"]),
-        ("use crate::kinds::Mode::*;\npub fn run() { Auto(1); }", []),
+        ("use crate::kinds::Mode::*;\npub fn run() { Auto(1); }", ["Auto#in(Mode)"]),
         ("pub fn run() { Color::Begin(1); }", ["Begin#in(Color)"]),
         ("pub fn run() { Begin(1); }", ["Begin"]),
     ],
