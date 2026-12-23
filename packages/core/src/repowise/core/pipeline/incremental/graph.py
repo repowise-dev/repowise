@@ -733,6 +733,10 @@ def _new_update_graph_builder(
     builder.console_scripts = traverser.console_script_names
     builder.traversal_stats = traverser.stats
     builder.traversed_file_paths = {file_info.path for file_info in file_infos}
+    # What ``PipelineResult.walk_excludes`` is to a full index.
+    builder.walk_excludes = (
+        None if include_submodules or include_nested_repos else list(exclude_patterns or ())
+    )
     return builder
 
 
