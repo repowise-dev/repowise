@@ -1,0 +1,62 @@
+"""Syntax tree to type-engine facts, one lowering per language.
+
+The only code that sees a tree on the engine's behalf. A language not in
+:data:`LOWERERS` costs nothing and stores no facts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import structlog
+from tree_sitter import Parser
+
+from ...models import Symbol
+from ...type_engine.facts import FileFacts, Header, pack
+from ...type_engine.limits import make_room
+from ..grammars import _get_language
+from .csharp import lower_csharp
+from .symbols import SymbolIds
+
+log = structlog.get_logger(__name__)
+
+_STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
+
+LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FileFacts]] = {"csharp": lower_csharp}
+
+
+def flow_facts(
+    language: str,
+    path: str,
+    root: Any,
+    source: bytes,
+    symbols: Iterable[Symbol],
+    dropped: Iterable[Symbol],
+) -> bytes | None:
+    """The packed facts of one file, None where its language has no lowering.
+
+    A file that cannot be lowered keeps its parse and loses only its facts.
+    """
+    lower = LOWERERS.get(language)
+    if lower is None:
+        return None
+    make_room()
+    try:
+        return pack(lower(root, source, SymbolIds(symbols, dropped)))
+    except Exception as exc:
+        log.warning("flow_facts_failed", path=path, error=repr(exc))
+        return None
+
+
+@lru_cache
+def library_header(language: str, suffix: str) -> Header:
+    """The declarations of the bundled library signatures, empty without a grammar."""
+    grammar = _get_language(language)
+    if grammar is None:
+        return Header()
+    source = (_STUBS / f"{language}.{suffix}").read_bytes()
+    root = Parser(grammar).parse(source).root_node
+    return LOWERERS[language](root, source, SymbolIds((), ())).header

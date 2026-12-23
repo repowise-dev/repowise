@@ -221,6 +221,8 @@ namespaces = true
 "repowise.core.inventory" = ["_data/eol.json"]
 # .NET reference-assembly type names, written by scripts/gen_dotnet_type_catalog.py.
 "repowise.core.ingestion.resolvers.dotnet" = ["_data/types.json.gz"]
+# Declarations of common library types, read by the type engine.
+"repowise.core.ingestion.type_engine" = ["stubs/*"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)

@@ -113,10 +113,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -134,10 +131,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -155,10 +149,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -176,10 +167,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -197,10 +185,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -218,10 +203,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -239,10 +221,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -260,10 +239,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -281,10 +257,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -302,10 +275,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -323,10 +293,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -344,10 +311,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -365,10 +329,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -386,10 +347,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -407,10 +365,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -428,10 +383,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -449,10 +401,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -470,14 +419,8 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          null,
-          "int constant"
-        ],
-        "argument_names": [
-          "x",
-          null
-        ],
+        "argument_types": null,
+        "argument_names": null,
         "is_construction": false
       }
     ],
@@ -1557,9 +1500,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "u"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -1595,9 +1536,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "p"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {

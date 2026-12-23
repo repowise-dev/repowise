@@ -8,20 +8,20 @@
       "cpu_seconds": 5.5
     },
     "FluentValidation": {
-      "correct": 487,
-      "wrong": 11,
+      "correct": 571,
+      "wrong": 18,
       "expected": 572,
-      "cpu_seconds": 3.3
+      "cpu_seconds": 3.4
     },
     "Stateless": {
-      "correct": 401,
-      "wrong": 16,
+      "correct": 589,
+      "wrong": 14,
       "expected": 595,
-      "cpu_seconds": 2.9
+      "cpu_seconds": 2.5
     },
     "click": {
-      "correct": 2013,
-      "wrong": 11,
+      "correct": 2068,
+      "wrong": 7,
       "expected": 2246,
       "cpu_seconds": 1.5
     },
@@ -32,8 +32,8 @@
       "cpu_seconds": 1.2
     },
     "eShopOnWeb": {
-      "correct": 165,
-      "wrong": 6,
+      "correct": 174,
+      "wrong": 0,
       "expected": 185,
       "cpu_seconds": 1.8
     },
@@ -62,10 +62,10 @@
       "cpu_seconds": 1.3
     },
     "gson": {
-      "correct": 1674,
-      "wrong": 59,
+      "correct": 1677,
+      "wrong": 56,
       "expected": 1760,
-      "cpu_seconds": 5.6
+      "cpu_seconds": 4.0
     },
     "hono": {
       "correct": 581,
@@ -74,16 +74,16 @@
       "cpu_seconds": 4.0
     },
     "httpx": {
-      "correct": 1511,
+      "correct": 1535,
       "wrong": 0,
       "expected": 1752,
       "cpu_seconds": 1.0
     },
     "javapoet": {
-      "correct": 649,
-      "wrong": 32,
+      "correct": 656,
+      "wrong": 27,
       "expected": 698,
-      "cpu_seconds": 2.1
+      "cpu_seconds": 1.5
     },
     "jq": {
       "correct": 1955,
@@ -128,10 +128,10 @@
       "cpu_seconds": 2.8
     },
     "werkzeug": {
-      "correct": 1694,
-      "wrong": 4,
+      "correct": 2178,
+      "wrong": 2,
       "expected": 2590,
-      "cpu_seconds": 1.5
+      "cpu_seconds": 1.7
     }
   }
 }
