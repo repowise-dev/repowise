@@ -128,7 +128,7 @@ class KGTourStepSummary:
 @dataclass(frozen=True)
 class EditorFileData:
     repo_name: str
-    indexed_at: str  # date only: "2026-03-28"
+    indexed_at: str  # date only: "2026-03-28"; for the API, never rendered into the file
     architecture_summary: str  # lead sentence of the repo_overview page
     key_modules: list[KeyModule] = field(default_factory=list)
     entry_points: list[str] = field(default_factory=list)

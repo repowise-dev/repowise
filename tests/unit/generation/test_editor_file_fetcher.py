@@ -1026,16 +1026,17 @@ async def test_a_pinned_decision_is_listed_by_name(session, repo, tmp_path):
     assert [d.title for d in data.decisions] == ["Keep sqlite"]
 
 
-async def test_a_new_indexed_commit_leaves_the_file_alone(session, tmp_path):
-    """Indexing another commit on the same day must not touch the tracked file."""
+async def test_a_later_sync_of_another_commit_leaves_the_file_alone(session, tmp_path):
+    """Indexing another commit on another day must not touch the tracked file."""
     from repowise.core.generation.editor_files.claude_md import ClaudeMdGenerator
 
     gen = ClaudeMdGenerator()
     rendered = []
-    for sha in ("a" * 40, "b" * 40):
+    for day, sha in ((18, "a" * 40), (19, "b" * 40)):
         repo = await upsert_repository(
             session, name="r", local_path=str(tmp_path), url="", head_commit=sha
         )
+        repo.updated_at = datetime(2026, 10, day, tzinfo=UTC)
         await session.commit()
         rendered.append(gen.render(await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()))
 

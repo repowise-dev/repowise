@@ -107,7 +107,6 @@ def test_a_complete_index_has_no_scope_line(gen):
     )
     result = gen.render(data)
     assert "Scope:" not in result
-    assert "Last indexed: 2026-03-28.\n" in result
 
 
 _KEYLESS_SCOPE = {

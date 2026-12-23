@@ -18,8 +18,6 @@
 {% set checks = '- **Before an edit:** `get_risk(targets=["<file>"])`, plus `get_why(query="why ...", targets=["<file>"])` before changing a pattern. **Before finishing:** `get_change_risk(revspec="<base>..HEAD")` once for the whole range, then `get_health(targets=["<each file you touched>"])`.' %}
 ## Codebase Intelligence for {{ data.repo_name }} (Repowise)
 
-Last indexed: {{ data.indexed_at }}.
-
 {{ data.steer(client) }}
 {% if lean %}
 {% if context %}

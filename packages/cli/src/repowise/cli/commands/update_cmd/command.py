@@ -253,12 +253,12 @@ def _finish_outcome(
 def _refresh_editor_stamp(
     repo_path: Any, agents_md: bool | None, degraded: list[str] | None = None
 ) -> None:
-    """Re-stamp managed editor files (CLAUDE.md / AGENTS.md), best-effort.
+    """Refresh managed editor files (CLAUDE.md / AGENTS.md), best-effort.
 
     Runs on every update outcome — including the "already up to date" and
-    "no changed files" fast paths, matching the workspace flow — so the
-    "Last indexed" stamp always reflects the latest successful sync check
-    instead of freezing at the last content-changing run.
+    "no changed files" fast paths, matching the workspace flow — so the block
+    always reflects the latest successful sync check instead of freezing at the
+    last content-changing run.
     """
     try:
         from repowise.cli.editor_integrations.defaults import get_default_project_file_overrides

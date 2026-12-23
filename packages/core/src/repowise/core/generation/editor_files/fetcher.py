@@ -117,10 +117,10 @@ class EditorFileDataFetcher:
 
         kg_layers, kg_tour = await self._get_kg_data()
 
-        # No commit here: the file is tracked in git, so a SHA would change it on
-        # every indexed commit and conflict between branches. The MCP ``_meta``
-        # envelope reports the indexed commit instead.
-        # The date is the index's sync time, never the render time.
+        # The index's sync time, never the render time. The API reports it; the
+        # files name neither date nor commit: they are often tracked in git, where
+        # either would change them on every sync and conflict between branches.
+        # The MCP ``_meta`` envelope reports freshness instead.
         synced_at = crud.index_synced_at(repo)
         from repowise.core.analysis.decisions.policy_store import layer_mode
 
