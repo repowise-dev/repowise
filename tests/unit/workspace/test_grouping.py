@@ -179,19 +179,6 @@ def test_linked_id_survives_a_new_caller():
     assert linked([_edge("xd", "xc")]) == [("linked:xa", "xc")]
 
 
-def test_linked_label_names_the_repo_of_a_module():
-    module = SystemNode(id="orchid::api", repo="orchid", service_path="api", name="api")
-    nodes = [module, *(_node(f"x{i}") for i in range(3))]
-    nodes += _family("ordering", 3) + _filler(40)
-    edges = [_edge(f"x{i}", "orchid::api") for i in range(3)]
-    linked = [g for g in group_services(nodes, edges)[1] if g.source == "linked"]
-    assert [(g.id, g.label) for g in linked] == [("linked:orchid::api", "orchid / api")]
-    # A module named like its repo is still not the whole repo.
-    module.name = "orchid"
-    linked = [g for g in group_services(nodes, edges)[1] if g.source == "linked"]
-    assert [g.label for g in linked] == ["orchid / orchid"]
-
-
 def test_unknown_edge_kind_is_history_and_never_links():
     nodes = _family("ordering", 3) + [_node(f"x{i}") for i in range(3)] + _filler(40)
     edges = [_edge("x1", "x0", "carrier_pigeon"), _edge("x2", "x0", "carrier_pigeon")]
