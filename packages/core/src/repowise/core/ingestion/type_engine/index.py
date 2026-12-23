@@ -150,20 +150,19 @@ class Index:
 
     def add_file(self, path: str, header: Header, home: str) -> list[MemberInfo]:
         """Every member the file declares, those with a body in source order."""
-        held: list[TypeInfo] = []
-        lines: list[int] = []
+        #: By position in the header, where an alias has a place too.
+        held: dict[int, tuple[TypeInfo, int]] = {}
         added: list[MemberInfo] = []
-        for decl in header.types:
+        for position, decl in enumerate(header.types):
             if decl.kind == "alias":
                 self._aliases.setdefault((path, decl.name), set()).add(decl)
                 continue
-            outer = held[decl.outer] if decl.outer is not None else None
-            lines.append(lines[decl.outer] if decl.outer is not None else decl.line)
+            outer, line = held[decl.outer] if decl.outer is not None else (None, decl.line)
             info = self._declare(decl, outer, home)
-            held.append(info)
-            info.fragments.append(Fragment(path, lines[-1], decl))
+            held[position] = (info, line)
+            info.fragments.append(Fragment(path, line, decl))
             info.mods |= frozenset(decl.mods)
-            place = self._inside(info, path, lines[-1])
+            place = self._inside(info, path, line)
             if decl.bounds:
                 self._bounded[info.key] = (*self._bounded.get(info.key, ()), (decl.bounds, place))
             for member in decl.members:

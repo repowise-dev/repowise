@@ -228,3 +228,14 @@ def test_equal_declarations_load_as_one_object_and_keep_their_types() -> None:
 def test_the_names_the_repo_can_call_include_those_outside_any_type() -> None:
     index = _index(_type("Order", _run("Order")), members=(Member("tool", "function"),))
     assert index.own_names() == {"Order", "Run", "tool"}
+
+
+def test_an_alias_keeps_its_place_among_the_types_of_a_file() -> None:
+    index = _index(
+        TypeDecl("Short", "alias", bases=(_named("Outer"),)),
+        TypeDecl("Outer", "class", line=3),
+        TypeDecl("Inner", "class", outer=1, line=4),
+    )
+    inner = _info(index, "Inner")
+    assert inner.outer is _info(index, "Outer")
+    assert inner.fragments[0].line == 3
