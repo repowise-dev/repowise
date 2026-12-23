@@ -16,6 +16,8 @@ gains a discriminator:
   generic method its type-parameter count, ``Run#1(Func`1)`1`` beside
   ``Run#1(Func`1)``, and an explicit interface implementation its interface,
   ``GetEnumerator#0()@IEnumerable``. Only the member with the trait takes it.
+  Java members equal there, two classes of one name, keep the package that is
+  written: ``at#1(java_sql_Date)`` beside ``at#1(Date)``.
   A Kotlin extension's receiver leads its types, as it leads the JVM
   signature it compiles to: ``Byte.toHexString()`` is
   ``Util.kt::toHexString#0(Byte)``, beside ``toHexString#0(Int)``.
@@ -30,6 +32,13 @@ gains a discriminator:
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
   mean any variant. A Rust item in a macro block carries the block's name,
   ``lib.rs::f#cfg(cfg_rt!)``.
+- ``#impl(<trait>)`` on a Rust method that several impls of one type declare:
+  ``Error::from#impl(From<Io>)`` beside ``Error::from#impl(From<Utf8Error>)``.
+  One trait of several types adds the type: ``get#impl(Store_for_Repo<Mem>)``.
+  An inherent method keeps the plain id. ``#in(<enum>)`` on a Rust enum variant
+  another definition of the file shares its name with, ``Signal#in(Request)``;
+  the other keeps the plain id unless it is a variant too. Build variants of
+  one such member add their predicate, ``from#impl(From<Io>,cfg(unix))``.
 - `` `<digits> `` on a type segment: the CLR generic arity that tells a C#
   ``IFoo<T>`` from a same-file ``IFoo``, ``IFoo.cs::IFoo`1``. Its members
   carry the suffix in ``parent_name`` and so in their own ids.
@@ -66,6 +75,8 @@ _PAYLOAD = re.compile(
     r"\d+(?:\([^()]*\))?(?:<.*>)?(?:~\d+)?(?:`\d+)?(?:@\w+(?:`\d+)?)?|[A-Za-z_]\w*\(.*\)"
 )
 _COUNT = re.compile(r"\d+")
+# A payload that names the owner of a Rust member, with its build variant's predicate.
+_RUST_OWNER = re.compile(r"(?P<owner>(?:impl|in)\(.*?)(?:,(?P<cfg>cfg\(.*\)))?\)")
 _GENERIC_ARITY = re.compile(r"`\d+$")
 
 #: The name of the synthetic per-file symbol that top-level calls hang off.
@@ -96,10 +107,30 @@ def symbol_id_discriminator(symbol_id: str) -> str | None:
 
 
 def symbol_id_arity(symbol_id: str) -> str | None:
-    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``."""
+    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``.
+
+    A Rust owner is no arity: ``from#impl(From<Io>)`` gives None.
+    """
     payload = symbol_id_discriminator(symbol_id)
     count = _COUNT.match(payload) if payload else None
-    return count.group() if count else payload
+    if payload is None or count is not None:
+        return count.group() if count else None
+    owned = _RUST_OWNER.fullmatch(payload)
+    return owned["cfg"] if owned else payload
+
+
+def build_variant_set(symbol_id: str) -> str | None:
+    """What the build variants of one symbol share, or None for an id that is no variant.
+
+    ``f#cfg(unix)`` -> ``f``, ``from#impl(From<Io>,cfg(unix))`` -> ``from#impl(From<Io>)``.
+    """
+    base, payload = split_symbol_id(symbol_id)
+    if payload is None or _COUNT.match(payload):
+        return None
+    owned = _RUST_OWNER.fullmatch(payload)
+    if owned is None:
+        return base
+    return f"{base}#{owned['owner']})" if owned["cfg"] else None
 
 
 def overload_signature(symbol_id: str) -> str | None:
@@ -227,6 +258,24 @@ def erased_type(parameter: str) -> str:
     return "_".join(re.split(r"\.|::", w)[-1] for w in words) + marks
 
 
+_INNERMOST_TYPE_ARGUMENTS = re.compile(r"<[^<>]*>")
+
+
+_QUALIFIER_DOT = re.compile(r"(?<=\w)\s*\.\s*(?=\w)")
+
+
+def java_erased_type(parameter: str, *, qualified: bool = False) -> str:
+    """``Collection<? extends T> xs`` -> ``Collection``, ``List<String[]> xs`` -> ``List``.
+
+    Java overloads never differ in type arguments alone, so no mark inside
+    them counts. *qualified* keeps a written package, ``java_sql_Date``.
+    """
+    text, nested = _ANNOTATION.sub(" ", parameter), 1
+    while nested:
+        text, nested = _INNERMOST_TYPE_ARGUMENTS.subn("", text)
+    return erased_type(_QUALIFIER_DOT.sub("_", text) if qualified else text)
+
+
 # A Kotlin annotation's name, ``@StringRes`` or ``@param:Json``; its arguments
 # are skipped by bracket depth, since they may nest parentheses.
 _KOTLIN_ANNOTATION = re.compile(r"@[\w.:]+\s*")
@@ -322,9 +371,13 @@ def kotlin_erased_type(parameter: str) -> str:
     return erased + ("[]" if "vararg" in head.split() else "")
 
 
+# Languages whose parameters erase by rules of their own.
+_ERASED_TYPE = {"java": java_erased_type, "kotlin": kotlin_erased_type}
+
+
 def erased_parameter_types(symbol: Symbol) -> list[str]:
     """``["String", "int[]"]``: each parameter's erased type, as an id spells it."""
-    erase = kotlin_erased_type if symbol.language == "kotlin" else erased_type
+    erase = _ERASED_TYPE.get(symbol.language, erased_type)
     return [erase(p) for p in signature_parameters(symbol.signature or "") or []]
 
 
@@ -380,6 +433,95 @@ def _rust_cfg_predicate(symbol: Symbol) -> str | None:
     if len(conditions) > 1:
         return f"cfg(all({','.join(conditions)}))"
     return f"cfg({conditions[0]})" if conditions else None
+
+
+_RUST_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_RUST_LIFETIME = re.compile(r"'\w+\b(?!')\s*,?")
+_RUST_GLOBAL_PATH = re.compile(r"(?<![\w>\s])\s*::|^\s*::")
+_TRAILING_COMMA = re.compile(r",(?=[>)\]])")
+_PUNCTUATION_SPACE = re.compile(r"\s*([^\w\s])\s*")
+
+
+def _rust_trait_tag(written: str) -> str:
+    """``From<&'a io::Error>`` -> ``From<&io_Error>``: a trait as an id spells it.
+
+    Lifetimes and comments go, and ``Fn(A) -> B`` reads ``Fn(A)=B``. Paths stay,
+    since ``From<io::Error>`` and ``From<fmt::Error>`` often meet in one type.
+    The result holds no space, ``.``, ``/``, ``#`` or ``::``, which id
+    consumers split on.
+    """
+    text = _RUST_LIFETIME.sub("", _RUST_COMMENT.sub(" ", written).replace("r#", ""))
+    text = _RUST_GLOBAL_PATH.sub("", text).replace("->", "=")
+    text = _PUNCTUATION_SPACE.sub(r"\1", text.strip()).replace("<>", "")
+    text = _TRAILING_COMMA.sub("", text)
+    return re.sub(r"\s+|::|[./#]", "_", text)
+
+
+def _rust_enum_of(variant: Symbol, symbols: list[Symbol]) -> str | None:
+    """The enum whose body holds *variant*."""
+    holders = [
+        s for s in symbols if s.kind == "enum" and s.start_line <= variant.start_line <= s.end_line
+    ]
+    return max(holders, key=lambda s: s.start_line).name if holders else None
+
+
+def rust_impl_member_id(symbol: Symbol, implementing: str) -> str:
+    """The id of a trait method written for the type *implementing*, with both named in
+    full. :func:`settle_rust_owners` cuts it to what the file needs."""
+    trait = _rust_trait_tag(symbol.explicit_interface or "")
+    return f"{symbol.id}#impl({trait}_for_{_rust_trait_tag(implementing)})"
+
+
+def _rust_owners(members: list[Symbol], symbols: list[Symbol]) -> dict[int, str]:
+    """The trait impl or the enum that declares each of *members*, by index.
+
+    The implementing type is named only where one trait has several here.
+    """
+    traits = {}
+    for i, s in enumerate(members):
+        payload = split_symbol_id(s.id)[1]
+        if payload is not None:
+            trait = _rust_trait_tag(s.explicit_interface or "")
+            traits[i] = (trait, payload.removeprefix(f"impl({trait}_for_").removesuffix(")"))
+    types_of = Counter(trait for trait, _ in set(traits.values()))
+    owners = {
+        i: f"impl({trait}_for_{type_}" if types_of[trait] > 1 else f"impl({trait}"
+        for i, (trait, type_) in traits.items()
+    }
+    for i, symbol in enumerate(members):
+        if symbol.kind == "variable" and (enum := _rust_enum_of(symbol, symbols)):
+            owners[i] = f"in({enum}"
+    return owners
+
+
+def settle_rust_owners(symbols: list[Symbol]) -> None:
+    """Tell apart members of one name by the trait or the enum that declares each, in place.
+
+    A trait method comes with the id :func:`rust_impl_member_id` gives it.
+    """
+    groups: dict[str, list[Symbol]] = defaultdict(list)
+    for symbol in symbols:
+        groups[split_symbol_id(symbol.id)[0]].append(symbol)
+    for base, members in groups.items():
+        owners = _rust_owners(members, symbols) if len(members) > 1 else {}
+        for symbol in members:
+            symbol.id = base
+        _tag_rust_owners(members, owners)
+
+
+def _tag_rust_owners(members: list[Symbol], owners: Mapping[int, str]) -> None:
+    owned: dict[str, list[Symbol]] = defaultdict(list)
+    for i, owner in owners.items():
+        owned[owner].append(members[i])
+    left = [s for i, s in enumerate(members) if i not in owners]
+    # An impl block is no definition of its type: it shares the type's id by design.
+    if len(owned) + any(s.kind != "impl" for s in left) < 2:
+        return
+    for owner, group in owned.items():
+        predicates = {_rust_cfg_predicate(symbol) for symbol in group}
+        for symbol in group:
+            predicate = _rust_cfg_predicate(symbol) if len(predicates) > 1 else None
+            symbol.id = f"{symbol.id}#{owner}{',' + predicate if predicate else ''})"
 
 
 # Which discriminator tells colliding members apart, per language. A build
@@ -572,7 +714,8 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
     """Append parameter types to every count two members share, when they differ.
 
     A C# pair the erased types still join (``Func<T, bool>`` and ``Func<T,
-    Ctx<T>, bool>``) is told apart by each type's generic arity instead.
+    Ctx<T>, bool>``) is told apart by each type's generic arity instead, a
+    Java pair (``Date`` and ``java.sql.Date``) by the package one writes.
     """
     typed: dict[str, dict[int, str]] = defaultdict(dict)
     for index, (symbol, key) in enumerate(keyed):
@@ -580,8 +723,11 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
             typed[key][index] = f"{key}{_parameter_types(symbol)}"
     out = list(keyed)
     for count, by_index in typed.items():
-        if keyed[next(iter(by_index))][0].language == "csharp":
+        language = keyed[next(iter(by_index))][0].language
+        if language == "csharp":
             by_index = _split_by_generic_arity(keyed, count, by_index)
+        elif language == "java":
+            by_index = _split_by_written_package(keyed, count, by_index)
         if len(set(by_index.values())) > 1:
             for index, key in by_index.items():
                 out[index] = (keyed[index][0], key)
@@ -707,6 +853,22 @@ def _template_suffixes(members: list[Symbol], by_constness: bool) -> dict[int, s
             seen[equal[i]] -= 1
     suffixes = {i: (heads[i] if split else "") + ordinals.get(i, "") for i in range(len(members))}
     return {i: suffix for i, suffix in suffixes.items() if suffix}
+
+
+def _split_by_written_package(
+    keyed: list[tuple[Symbol, str | None]], count: str, by_index: dict[int, str]
+) -> dict[int, str]:
+    """*by_index* with each key two Java members share respelled with the packages they write."""
+    seen = Counter(by_index.values())
+
+    def respelled(symbol: Symbol) -> str:
+        parameters = signature_parameters(symbol.signature or "") or []
+        return f"{count}({','.join(java_erased_type(p, qualified=True) for p in parameters)})"
+
+    return {
+        index: respelled(keyed[index][0]) if seen[key] > 1 else key
+        for index, key in by_index.items()
+    }
 
 
 def _split_by_generic_arity(
@@ -851,6 +1013,7 @@ def _reparent_members(symbols: list[Symbol], owner: Symbol, segment: str) -> Non
 __all__ = [
     "MODULE_SYMBOL_NAME",
     "base_symbol_id",
+    "build_variant_set",
     "clr_parameter_type",
     "disambiguate_colliding_ids",
     "file_of_symbol",
@@ -858,6 +1021,7 @@ __all__ = [
     "id_holders",
     "id_segment_name",
     "is_type_forward_declaration",
+    "java_erased_type",
     "kotlin_erased_type",
     "local_symbol_id",
     "make_symbol_id",
@@ -868,6 +1032,8 @@ __all__ = [
     "overload_signature",
     "pair_overloads",
     "parameter_type_arity",
+    "rust_impl_member_id",
+    "settle_rust_owners",
     "split_python_property_mutators",
     "split_symbol_id",
     "symbol_discriminator",

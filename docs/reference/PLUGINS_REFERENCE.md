@@ -905,6 +905,9 @@ deliveries are writes.
 A route that takes an object's own id and no repo (a page, job, symbol or
 dead-code finding) asks twice: first with an empty tuple, then, once the object
 is loaded, with the repo that owns it. A `False` to the second is a 404.
+A route whose JSON body names the repo asks the same way, and a `False` to the
+second is a 403. The job list and search, called without `repo_id`, ask about
+each repo and return only what the allowed ones hold.
 
 An authorizer whose `can_access_repo` accepts an `action` keyword (or
 `**kwargs`) is asked on every call, for every principal, including routes that

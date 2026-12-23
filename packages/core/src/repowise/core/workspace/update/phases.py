@@ -264,10 +264,11 @@ async def _analysis_and_extraction_phases(
 ) -> tuple[CrossRepoOverlay, ContractStore, bool]:
     """Run cross-repo analysis and contract extraction together.
 
-    Returns ``(overlay, store, extraction_ok)``; a failed phase yields an
-    empty result.
+    Returns ``(overlay, store, extraction_ok)``. A failed analysis yields an
+    empty overlay; a failed extraction yields *previous_store*, so the system
+    graph keeps the contracts still on disk.
     """
-    from ..contracts import ContractStore, run_contract_extraction
+    from ..contracts import run_contract_extraction
     from ..cross_repo import CrossRepoOverlay, run_cross_repo_analysis
 
     # Phases 1 and 2 are independent: they read disjoint inputs (git history and
@@ -318,7 +319,7 @@ async def _analysis_and_extraction_phases(
     else:
         overlay = overlay_result
 
-    store = ContractStore()
+    store = previous_store
     extraction_ok = not isinstance(store_result, Exception)
     if isinstance(store_result, Exception):
         _log.warning("Contract extraction failed", exc_info=store_result)
