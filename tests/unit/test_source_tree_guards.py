@@ -534,7 +534,8 @@ class TestCarriedFiles:
         sealed = set()
         for _path, tree in _modules():
             uses_seal = any(
-                isinstance(node, ast.ImportFrom) and node.module == "repowise.core.cache_seal"
+                isinstance(node, ast.ImportFrom)
+                and node.module in {"repowise.core.cache_seal", "repowise.core.file_facts"}
                 for node in ast.walk(tree)
             )
             if uses_seal:
