@@ -41,6 +41,7 @@ from collections import defaultdict
 import structlog
 
 from .heritage_resolver import heritage_ancestors
+from .lang_helpers import swift
 from .lang_helpers.python import is_local
 from .languages.go_interface_satisfaction import GO_METHOD_SET_HINT
 from .symbol_identity import id_segment_name, symbol_id_arity
@@ -185,6 +186,15 @@ def _same_overload(base: str, impl: str) -> bool:
     return base_arity is None or impl_arity is None or base_arity == impl_arity
 
 
+def _same_labels(base: dict, impl: dict) -> bool:
+    """Whether two Swift methods of one name share their argument labels, which are part of it."""
+    if impl.get("language") != "swift":
+        return True
+    listed = [swift.parameters(node.get("signature") or "") for node in (base, impl)]
+    first, second = ([p.label for p in one] if one is not None else None for one in listed)
+    return first is None or second is None or first == second
+
+
 def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
     """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*."""
     node = graph.nodes[impl]
@@ -192,6 +202,7 @@ def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
         impl != base
         and not _is_constructor(node["name"], ancestor, node.get("language"))
         and _same_overload(base, impl)
+        and _same_labels(graph.nodes[base], node)
         and _answers_for(graph, impl, ancestor)
     )
 

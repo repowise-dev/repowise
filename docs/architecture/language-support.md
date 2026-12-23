@@ -494,7 +494,7 @@ Swift asks two questions before these tiers, in `call_swift.py`. A bare or `self
 call goes to a function declared in a body around the caller, then to a member of
 the type around it, in whatever file an extension declares that. The argument
 labels of the call, trailing closures included, pick the overload. A call that only
-the types of its arguments could settle gets no edge.
+argument types or a `where` clause could settle gets no edge.
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
 language, and gating it per-language would drop crate-name receivers in mixed

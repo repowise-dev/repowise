@@ -620,6 +620,12 @@ class CallResolver(
         self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
         self._swift_locals: dict[str, tuple[dict[str, list[Symbol]], dict[str, Symbol]]] = {}
+        self._swift_types: dict[str, list[Symbol]] | None = None
+        self._swift_by_name: dict[tuple[str | None, str], tuple[tuple[str, str], ...]] = {}
+        # {(file, type or None, name, labels): the functions such a call may run}
+        self._swift_taking: dict[tuple[Any, ...], list[str]] = {}
+        # What the last call may run where its labels leave several.
+        self._swift_tied: tuple[str, ...] = ()
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
 
@@ -1355,6 +1361,9 @@ class CallResolver(
         if settled is not None:
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
+        if self._swift_tied:
+            tied, self._swift_tied = self._swift_tied, ()
+            return None, Undecided("overload", tied)
         return None, Undecided("unresolved")
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
@@ -3006,6 +3015,7 @@ class CallResolver(
             found.append((path, (head, str(arity)), arity))
         self._declared_types[name] = found
         return found
+
 
 def _index_bare_name(
     sym: Symbol, index_id: str, file_syms: dict[str, str], top_level: dict[str, str]

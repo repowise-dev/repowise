@@ -204,9 +204,39 @@ def test_overloads_that_differ_in_types_alone_are_left_open(tmp_path: Path) -> N
     assert _calls(tmp_path, {"F.swift": source}) == set()
 
 
-def test_an_overload_hands_on_to_its_only_namesake(tmp_path: Path) -> None:
-    source = "class C {\n func put(_ a: Int) {}\n func put(_ a: String) { put(a.count) }\n}\n"
-    assert _calls(tmp_path, {"F.swift": source}) == {("C::put#1(_:String)", "C::put#1(_:Int)")}
+def test_an_overload_may_call_itself(tmp_path: Path) -> None:
+    source = "class C {\n func put(_ a: Node) { put(a.next) }\n func put(_ a: String) {}\n}\n"
+    assert _calls(tmp_path, {"F.swift": source}) == set()
+
+
+def test_an_overload_of_another_file_counts(tmp_path: Path) -> None:
+    files = {
+        "F.swift": "struct S {\n func send(_ a: String) {}\n func go() { send(1) }\n}\n",
+        "G.swift": "extension S {\n func send(_ a: Int) {}\n}\n",
+    }
+    assert _calls(tmp_path, files) == set()
+
+
+def test_an_extension_is_of_one_of_several_types_of_its_name(tmp_path: Path) -> None:
+    files = {
+        "C.swift": "protocol Cache {\n func delete(_ key: String) -> Later\n}\n",
+        "App.swift": "struct App {\n struct Cache {}\n}\n",
+        "F.swift": "extension Cache {\n func delete(_ key: String) async { self.delete(key).get() }\n}\n",
+    }
+    assert ("Cache::delete", "C.swift::Cache::delete") in _calls(tmp_path, files)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "func use<T: P>(_ x: T) {}\nfunc use<T: Q>(_ x: T) {}\nfunc go() { use(1) }\n",
+        "struct B<E> {}\nextension B where E == Int {\n func f() {}\n func go() { f() }\n}\n"
+        "extension B where E == String {\n func f() {}\n}\n",
+        "class C {\n#if DEBUG\n func f() {}\n#else\n func f() {}\n#endif\n func go() { f() }\n}\n",
+    ],
+)
+def test_overloads_equal_in_signature_are_left_open(tmp_path: Path, source: str) -> None:
+    assert _calls(tmp_path, {"F.swift": source}) == set()
 
 
 def test_a_requirement_is_called_before_its_default(tmp_path: Path) -> None:
@@ -267,9 +297,72 @@ def test_a_closure_kept_in_a_property_is_no_callee(tmp_path: Path) -> None:
     assert _calls(tmp_path, {"F.swift": source}) == set()
 
 
-def test_the_arms_of_a_condition_are_one_function(tmp_path: Path) -> None:
+def test_a_closure_that_may_be_missing_is_not_the_function_of_its_name(tmp_path: Path) -> None:
+    source = "class C {\n var f: ((Int) -> Void)?\n func f(_ x: Int) { f?(x)\n self.f?(x) }\n}\n"
+    assert _calls(tmp_path, {"F.swift": source}) == set()
+
+
+def test_an_autoclosure_takes_no_trailing_closure(tmp_path: Path) -> None:
     source = (
-        "class C {\n#if DEBUG\n func lock() { a() }\n#else\n func lock() {}\n#endif\n"
-        " func use() { lock() }\n func a() {}\n}\n"
+        'func check(_ a: Int, _ note: @autoclosure () -> String = "") {}\n'
+        'func check(_ a: Int, _ note: @autoclosure () -> String = "", _ then: (Int) -> Void = { _ in }) {}\n'
+        "func go() { check(1) { _ in } }\n"
     )
-    assert ("C::use", "C::lock#0~2") in _calls(tmp_path, {"F.swift": source})
+    assert _calls(tmp_path, {"F.swift": source}) == {("go", "check#3")}
+
+
+def test_a_type_inside_another_is_named_in_its_scope_alone(tmp_path: Path) -> None:
+    source = (
+        "class Monitor {\n class Outcome {}\n func own() { Outcome() }\n}\n"
+        "class Child: Monitor {\n func inherited() { Outcome() }\n}\n"
+        "func outside() { Outcome()\n Outcome<Int> { 1 } }\n"
+    )
+    assert _calls(tmp_path, {"F.swift": source}) == {
+        ("Monitor::own", "Monitor::Outcome"),
+        ("Child::inherited", "Monitor::Outcome"),
+    }
+
+
+def test_a_local_function_is_called_by_its_bare_name_where_it_stands(tmp_path: Path) -> None:
+    source = (
+        "class C {\n init() {\n  func set() {}\n  set()\n }\n func set() {}\n"
+        " func use() { set() }\n func own() {\n  func set() {}\n  self.set()\n }\n}\n"
+    )
+    assert _calls(tmp_path, {"F.swift": source}) == {
+        ("C", "C::init::set"),
+        ("C::use", "C::set"),
+        ("C::own", "C::set"),
+    }
+
+
+def test_an_implicit_member_is_static(tmp_path: Path) -> None:
+    source = "class C {\n func load(_ i: Int) {}\n}\nfunc go() { take(.load(1)) }\nfunc take(_ s: S) {}\n"
+    assert _calls(tmp_path, {"F.swift": source}) == {("go", "take")}
+
+
+def test_a_subtype_answers_with_the_same_labels_alone(tmp_path: Path) -> None:
+    (tmp_path / "F.swift").write_text(
+        "protocol P {\n func put(_ a: Int)\n}\n"
+        "class C: P {\n func put(_ a: Int) {}\n func put(pretty: Int) {}\n}\n"
+    )
+    builder = GraphBuilder(repo_path=tmp_path)
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(_PARSER.parse_file(info, Path(info.abs_path).read_bytes()))
+    edges = builder.build().edges(data=True)
+    assert [b for _, b, d in edges if d.get("edge_type") == "dispatches_to"] == [
+        "F.swift::C::put#1(_:Int)"
+    ]
+
+
+def test_a_large_overload_set_is_read_once_for_a_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    size = 40
+    asked = []
+    admits = swift.admits
+    monkeypatch.setattr(swift, "admits", lambda d, c: asked.append(1) or admits(d, c))
+    functions = "".join(f" func f(a{i}: Int) {{}}\n" for i in range(size))
+    calls = "".join(f"  f(a{i}: 1)\n" for i in range(size))
+    source = f"struct S {{\n{functions} func go() {{\n{calls} }}\n}}\n"
+    assert len(_calls(tmp_path, {"F.swift": source})) == size
+    assert len(asked) <= 2 * size * size
