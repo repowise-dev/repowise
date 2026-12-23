@@ -58,10 +58,6 @@ GO_CONTAINER_FIELD = "<container>"
 #: what types it. No symbol id spells it.
 GO_PACKAGE_VARIABLES = "<package>"
 
-#: The pseudo-class a file's recorded names are held under again, each with the
-#: imports its type goes through.
-IMPORTED_TYPES = "<imports>"
-
 
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
@@ -69,7 +65,6 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
     A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`.
-    The imports all of these go through are recorded under :data:`IMPORTED_TYPES`.
     """
     from repowise.core.ingestion.call_receiver_typing import (
         class_field_types,
@@ -85,20 +80,7 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
     if parsed.file_info.language == "go" and (variables := package_variable_types(text)):
         out[GO_PACKAGE_VARIABLES] = variables
-    if imported := _imported_types(out, parsed.imports):
-        out[IMPORTED_TYPES] = imported
     return out
-
-
-def _imported_types(recorded: FieldTypes, imports: list[Any]) -> dict[str, str | None]:
-    """``{recorded name: the imports the type written for it goes through}``."""
-    from .written_imports import imports_spelled
-
-    found: dict[str, set[str]] = {}
-    for declared in recorded.values():
-        for name, written in declared.items():
-            found.setdefault(name, set()).update(imports_spelled(written, imports))
-    return {name: " ".join(sorted(paths)) for name, paths in found.items() if paths}
 
 
 def cpp_facts(parsed: Any, source: bytes | None) -> Any:

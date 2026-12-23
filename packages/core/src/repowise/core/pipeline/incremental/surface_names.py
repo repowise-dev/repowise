@@ -24,7 +24,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 
-from .written_imports import imports_spelled, written_texts
+from .written_imports import switched_bindings
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
@@ -51,6 +51,7 @@ class SurfaceKeys:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
 
 
 def _words(*values: Any) -> Iterator[str]:
@@ -71,12 +72,6 @@ def _name_facts(parsed: Any) -> set[tuple]:
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
     facts.update(("registrar", name) for name in parsed.registrars)
     facts.update(("heritage", rel.child_name, rel.parent_name) for rel in parsed.heritage)
-    # The imports a declaration's text goes through are part of what it says.
-    facts.update(
-        ("symbol", name, parent, parsed.file_info.language, imports)
-        for name, parent, text in written_texts(parsed)
-        if (imports := imports_spelled(text, parsed.imports))
-    )
     facts.update(("module", parsed.module_name) for _ in (0,) if parsed.module_name)
     for imp in parsed.imports:
         facts.add(
@@ -221,10 +216,13 @@ def surface_keys(
     importers_of: set[str] = set()
     module_imports_changed: set[str] = set()
     import_names: dict[str, frozenset[str]] = {}
+    switched: dict[str, tuple[tuple, tuple]] = {}
     for path, (before, after) in surface_edits.items():
         edit_names, via_importers, module_import_changed, imported = _edit_names(before, after)
         if imported:
             import_names[path] = frozenset(imported)
+        if before is not None and after is not None and any(bindings := switched_bindings(before, after)):
+            switched[path] = bindings
         if (after or before).file_info.language in _INCLUDE_LANGUAGES:
             by_site = _site_bound_names(before, after) & edit_names
             site_names |= by_site
@@ -251,6 +249,7 @@ def surface_keys(
         site_names=frozenset(site_names - names - include_names),
         cross_names=frozenset(cross_names - names),
         import_names=tuple(sorted(import_names.items())),
+        switched=tuple(switched.items()),
     )
 
 
