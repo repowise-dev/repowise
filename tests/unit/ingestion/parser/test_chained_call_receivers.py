@@ -69,6 +69,7 @@ def test_chained_call_carries_structural_inner_call(
     [
         ("new Foo()", "Foo"),
         ("new Foo<String>()", "Foo"),
+        ("((Foo) x)", "Foo"),
         ("this.field", "field"),
         ("a.b", "a.b"),
         ("this.a.b", "this.a.b"),
