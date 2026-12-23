@@ -232,15 +232,15 @@ class TraversalStats:
             *(
                 (s.path, s.reason)
                 for s in sorted(
-                    (
-                        *self.skipped_source_files,
-                        *self.unknown_language_files,
-                        *self.unparsed_doc_files,
-                    ),
+                    (*self.skipped_source_files, *self.unknown_language_files),
                     key=lambda s: s.path,
                 )
             ),
             *((path, "generated") for path in sorted(self.generated_files)),
+            *(
+                (s.path, s.reason)
+                for s in sorted(self.unparsed_doc_files, key=lambda s: s.path)
+            ),
         ]
 
 

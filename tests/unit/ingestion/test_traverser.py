@@ -2092,6 +2092,11 @@ class TestUnknownLanguageFileRecording:
         assert traverser.stats.unparsed_doc_files_truncated is True
         assert [s.path for s in traverser.stats.unknown_language_files] == ["notes.xml"]
         assert ("notes.xml", "unknown_language") in traverser.stats.unindexed_source_files()
+        # Real skipped files come before unparsed docs so docs cannot spend the scan budget first.
+        unread = traverser.stats.unindexed_source_files()
+        assert unread.index(("notes.xml", "unknown_language")) < unread.index(
+            ("doc0.rst", "unparsed_doc")
+        )
 
     def test_generated_rst_is_not_double_recorded_as_unparsed_doc(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
