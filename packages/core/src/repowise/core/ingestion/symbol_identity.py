@@ -32,6 +32,7 @@ gains a discriminator:
   ``lib.rs::f#cfg(cfg_rt!)``.
 - ``#impl(<trait>)`` on a Rust method that several impls of one type declare:
   ``Error::from#impl(From<Io>)`` beside ``Error::from#impl(From<Utf8Error>)``.
+  One trait of several types adds the type: ``get#impl(Store_for_Repo<Mem>)``.
   An inherent method keeps the plain id. ``#in(<enum>)`` on a Rust enum variant
   another definition of the file shares its name with, ``Signal#in(Request)``;
   the other keeps the plain id unless it is a variant too. Build variants of
