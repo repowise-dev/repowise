@@ -123,12 +123,13 @@ def _changed_fact_names(
 
 
 def _fields_of(resolutions: dict[str, tuple], types: Collection[str]) -> set[str]:
-    """Every field the saved records give a type of one of these names."""
+    """Every field the saved records give a Go type of one of these names."""
     if not types:
         return set()
     return {
         name
-        for entry in resolutions.values()
+        for path, entry in resolutions.items()
+        if path.endswith(".go")
         for type_id, declared in (entry[2] or {}).items()
         if type_id.rpartition("::")[2] in types
         for name in declared
@@ -215,6 +216,44 @@ def _imported_names_seen(
         if _importers(seed, owners, [path]):
             names |= set(touched)
     return names
+
+
+def _names_typed_through(
+    seed: dict[str, Any],
+    owners: dict[str, str],
+    parsed_files: dict[str, Any],
+    resolutions: dict[str, tuple],
+    import_names: Iterable[tuple[str, Collection[str]]],
+) -> set[str]:
+    """What other files declare through a name an edited file's imports touched.
+
+    ``pkg/__init__.py`` takes ``Item`` from elsewhere: a file with ``from pkg
+    import Item`` and ``pt: Item`` is unedited, and so is the one calling
+    ``holder.pt.run()``, which spells only ``pt``. A name one file imports from
+    the next is followed all the way.
+    """
+    from .surface_names import _with_inherited_members
+    from .written_imports import declared_through
+
+    names: set[str] = set()
+    followed: dict[str, set[str]] = {}
+    pending = [(path, set(touched)) for path, touched in import_names]
+    while pending:
+        path, touched = pending.pop()
+        touched -= followed.setdefault(path, set())
+        if not touched:
+            continue
+        followed[path] |= touched
+        for importer in _importers(seed, owners, [path]):
+            parsed = parsed_files[importer]
+            bindings = [b for imp in parsed.imports for b in imp.bindings]
+            local = {b.local_name for b in bindings if b.exported_name in touched}
+            if any(b.local_name == "*" for b in bindings):
+                local |= touched
+            recorded = (resolutions.get(importer) or (None, None, None))[2] or {}
+            names |= declared_through(local, touched, parsed, recorded)
+            pending.append((importer, local))
+    return _with_inherited_members(names, parsed_files.values()) if names else names
 
 
 def _resolve_unchanged_imports(path: str, parsed: Any, ctx: Any) -> list[tuple[str, ...]]:
@@ -578,6 +617,8 @@ def expand_scope(
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
     carried |= _fields_of(resolutions, plan.retyped)
+    touched = [*plan.import_names, *((p, _passed_on_names(parsed_files, resolutions, targets_of, [p])) for p in passing)]
+    carried |= _names_typed_through(seed, owners, parsed_files, resolutions, touched)
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
