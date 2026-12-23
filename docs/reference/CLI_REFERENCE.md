@@ -231,6 +231,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 
 - It refreshes the graph, git metadata, health, dead code and, when the graph changes shape, the knowledge graph.
 - A failed best-effort step (git metadata, decisions, dead code, ...) still exits 0. It is listed in the completion panel and the JSON `done` event's `degraded` array, and the next update retries it.
+- In a workspace, a repo that fails to update does not stop the others. It is named with the reason, the run exits `2`, and the JSON `done` event has `ok: false` and `outcome: "members_failed"`.
 - After a single repo, `update` runs [`repowise sources sync`](#repowise-sources-sync) for its configured plugin sources. A failing source prints one line and the update still exits 0.
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
