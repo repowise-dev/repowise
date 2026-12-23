@@ -97,9 +97,7 @@ async def _list(root: Path) -> dict[str, Any]:
     async with repo_index_session(root) as opened:
         if opened is not None:
             session, repo_id = opened
-            found = await load_repo_components(
-                session, repo_id, root
-            )
+            found = await load_repo_components(session, repo_id, root)
             return {"indexed": True, "catalog": found.catalog, "resolved": found.resolved}
     files = _tracked(root)
     catalog = read_catalog(root)
@@ -180,9 +178,7 @@ async def _ownership(root: Path) -> dict[str, Any]:
     async with repo_index_session(root) as opened:
         if opened is not None:
             session, repo_id = opened
-            found = await load_repo_components(
-                session, repo_id, root
-            )
+            found = await load_repo_components(session, repo_id, root)
             files = found.resolved.files
             rollups = await component_rollups(
                 session, repo_id, {n: p for n, p in files.items() if p}, found.test_files

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 # The boundary-kind detail convention shared with the cross-function N+1 pass.
 LOCK_IO_KIND = "blocking_io_under_lock"
 
+
 def _may_serve_requests(path: str, origins: Mapping[str, str] | None) -> bool:
     """Whether code at *path* can sit on a path that serves requests.
 

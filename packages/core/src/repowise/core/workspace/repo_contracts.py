@@ -148,9 +148,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
                 service_links=len(prior.service_links),
             )
 
-    store, indexed = await _extract(
-        repo_path, alias, contract_config, head, excludes, services
-    )
+    store, indexed = await _extract(repo_path, alias, contract_config, head, excludes, services)
     store.repo_provenance = {
         alias: {
             "head": head or "",
