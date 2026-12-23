@@ -7,12 +7,17 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 
 =================================  ======================================================
 ``("type", simple name)``          a type of that name, wherever it could be declared
-``("scope", path)``                that file's namespaces, usings or imports
+``("scope", path)``                that file's namespaces, usings, aliases or imports
 ``("ns", name)``                   whether that namespace exists
+``("project", home)``              the projects that project references
+``("export", path, name)``         what that file declares as *name* outside any type
+``("alias", path, name)``          what an alias of the file stands for, an answer
 ``("bases", type key)``            the type's written bases, and the answer made of them
 ``("bounds", owner)``              the bounds of its type parameters
 ``("member", type key, name)``     the members of that name the type itself declares
 ``("sig", member id)``             a member's resolved signature, an answer
+``("param", member id, position)`` one parameter's type, an answer
+``("written", member id)``         its written return type, an answer
 ``("supers", type)``               a type with its ancestors, an answer
 ``("members", type, name)``        the members of a type and its ancestors, an answer
 ``("ext", name)``                  the extension members of that name

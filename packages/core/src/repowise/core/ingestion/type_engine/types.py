@@ -9,8 +9,14 @@
 ``("u", members)``                      a union: flat, sorted, at most :data:`MAX_UNION`
 ``("a", elem)``                         an array
 ``("t", elems, names)``                 a tuple; a name is None where the element has none
-``("f", params, ret, receiver, decl)``  a function value. *receiver*: its first parameter
+``("f", params, ret, receiver, decl)``  a function value, *params* None where they are
+                                        not known. *receiver*: its first parameter
                                         is one. *decl*: the function it came from, or None
+``("y", type)``                         the class object of *type*, a value like any other
+``("b", id, receiver, gives)``          a declared function, read through *receiver*.
+                                        *gives*: what a decorator made it return, or None
+``("s", key, receiver)``                *receiver* as the classes above *key* see it
+``("l", type, values)``                 one of the *values* of *type* that are written out
 ``("m", path)``                         a module
 ``("n",)``                              null
 ``("x", name, args)``                   a type outside the repo, by its full name if known
@@ -41,6 +47,10 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
     "a": ((1, False),),
     "t": ((1, True),),
     "f": ((1, True), (2, False)),
+    "y": ((1, False),),
+    "b": ((2, False), (3, False)),
+    "s": ((2, False),),
+    "l": ((1, False),),
 }
 
 
@@ -50,7 +60,7 @@ def parts(t: Type) -> Iterator[Type]:
         return
     for index, many in _PARTS.get(t[0], ()):
         if many:
-            yield from t[index]
+            yield from t[index] or ()
         else:
             yield t[index]
 
@@ -76,7 +86,10 @@ def bounded(t: Type) -> Type:
 def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
     new = list(t)
     for index, many in _PARTS.get(t[0], ()):
-        new[index] = tuple(map(change, t[index])) if many else change(t[index])
+        if not many:
+            new[index] = change(t[index])
+        elif t[index] is not None:
+            new[index] = tuple(map(change, t[index]))
     made = tuple(new)
     if made == t:
         return t

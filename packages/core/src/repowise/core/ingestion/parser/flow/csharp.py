@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from ...type_engine.facts import Body, Expr, FileFacts, Header, Member, Param, TypeDecl
+from ...type_engine.facts import Body, Expr, FlowFacts, Header, Member, Param, TypeDecl
 from .csharp_body import BodyReader, SyntaxReader, initial_value
 from .symbols import SymbolIds
 
@@ -26,7 +26,7 @@ _NAMESPACES = ("namespace_declaration", "file_scoped_namespace_declaration")
 _CONTAINERS = ("declaration_list", "ERROR")
 
 
-def lower_csharp(root: Any, source: bytes, ids: SymbolIds) -> FileFacts:
+def lower_csharp(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
     file = _File(source, ids)
     file.declarations(root.children, "", None)
     return file.facts()
@@ -49,7 +49,7 @@ class _File(SyntaxReader):
         self._bodies: list[Body] = []
         self._statements: list[Any] = []
 
-    def facts(self) -> FileFacts:
+    def facts(self) -> FlowFacts:
         script: tuple[Member, ...] = ()
         if self._statements:
             body = self._body(lambda reader: ("block", tuple(map(reader.read, self._statements))))
@@ -58,7 +58,7 @@ class _File(SyntaxReader):
         types = tuple(t.decl._replace(members=tuple(t.members)) for t in self._types)
         # Last, for a nested type names the one around it by its place.
         types += tuple(self._aliases)
-        return FileFacts(Header(types, script), tuple(self._bodies))
+        return FlowFacts(Header(types, script), tuple(self._bodies))
 
     def _forget_shared_ids(self) -> None:
         """Takes the symbol off types of different scopes that share one, and gives
