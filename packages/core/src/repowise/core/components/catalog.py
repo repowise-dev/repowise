@@ -96,7 +96,7 @@ class Component:
     criticality: str | None = None
     tags: tuple[str, ...] = ()
     capability: str | None = None
-    #: "declared", or how a derived one was found: "service", "build-unit",
+    #: "declared", or how a derived one was found: "build-unit",
     #: "module", "directory", or "repo" for one component covering a repo
     #: nothing else divides.
     source: str = "declared"
@@ -171,7 +171,7 @@ def read_catalog(repo_root: Path | str) -> Catalog:
 
 #: How components are derived with no catalog. Bump it when derivation changes
 #: (``components.resolve``), so kept change evidence is resolved again.
-DERIVATION = "build-units-1"
+DERIVATION = "build-units-2"
 
 
 def catalog_digest(repo_root: Path | str) -> str:

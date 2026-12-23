@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,6 @@ from repowise.core.components.resolve import (
     derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
-    derive_from_services,
     repo_wide_when_flat,
     resolve_components,
 )
@@ -44,46 +43,22 @@ class RepoComponents:
     test_files: set[str] = field(default_factory=set)
 
 
-def services_from_system_graph(
-    graph: dict[str, Any] | None, alias: str | None
-) -> list[tuple[str, str]]:
-    """``(name, service_path)`` for *alias*'s service nodes in a system-graph dict."""
-    if not graph or not alias:
-        return []
-    return [
-        (str(n.get("name") or n["service_path"]), str(n["service_path"]))
-        for n in graph.get("nodes", [])
-        if isinstance(n, dict) and n.get("repo") == alias and n.get("service_path")
-    ]
-
-
-def workspace_services(repo_root: Path) -> list[tuple[str, str]]:
-    """Services of *repo_root* from the enclosing workspace's system graph, if any."""
-    from repowise.core.workspace.config import WorkspaceConfig, find_workspace_root
-    from repowise.core.workspace.system_graph import load_system_graph
-
-    ws_root = find_workspace_root(repo_root)
-    if ws_root is None:
-        return []
-    try:
-        config = WorkspaceConfig.load(ws_root)
-    except Exception:
-        return []
-    root = repo_root.resolve()
-    alias = next((r.alias for r in config.repos if (ws_root / r.path).resolve() == root), None)
-    graph = load_system_graph(ws_root)
-    return services_from_system_graph(graph.to_dict() if graph else None, alias)
-
-
 async def load_repo_components(
     session: Any,
     repository_id: str,
     repo_root: Path | str,
     *,
-    services: Iterable[tuple[str, str]] = (),
     is_excluded: Callable[[str], bool] | None = None,
+    in_workspace: bool = False,
 ) -> RepoComponents:
-    """Declared and derived components for one indexed repository."""
+    """Declared and derived components for one indexed repository.
+
+    A member of a workspace is found from its checkout; *in_workspace* says so
+    for a caller that knows it without one.
+    """
+    from repowise.core.workspace.config import find_workspace_root
+
+    root = Path(repo_root).resolve()
     catalog = read_catalog(repo_root)
     rows = (
         await session.execute(
@@ -95,10 +70,9 @@ async def load_repo_components(
     rows = [r for r in rows if not (is_excluded and is_excluded(r[0]))]
     files = [r[0] for r in rows]
 
-    repo_name = Path(repo_root).resolve().name
-    derived = derive_from_services(services) or await _build_unit_components(
-        session, repository_id, files, repo_name
-    )
+    repo_name = root.name
+    member = in_workspace or find_workspace_root(root) is not None
+    derived = await _build_unit_components(session, repository_id, files, repo_name, member)
     if not derived:
         modules = (
             await session.execute(
@@ -121,15 +95,19 @@ async def load_repo_components(
 
 
 async def _build_unit_components(
-    session: Any, repository_id: str, files: list[str], repo_name: str
+    session: Any, repository_id: str, files: list[str], repo_name: str, short_names: bool
 ) -> list[Component]:
-    """Components for the repo's stored build units (:func:`derive_from_build_units`)."""
-    from repowise.core.persistence.crud.build_units import load_build_units
+    """Components for the repo's stored build units (:func:`derive_from_build_units`).
 
-    index = await load_build_units(session, repository_id)
-    return derive_from_build_units(
-        ((u.name, u.root) for u in index.units.values()), files, repo_name
-    )
+    With *short_names* a unit goes by the last part of its package name, close to
+    the folder its service is named by: a Go module's name is its whole path.
+    """
+    from repowise.core.build_units.services import short_package_name
+    from repowise.core.persistence.crud.build_units import load_build_unit_rows
+
+    units = await load_build_unit_rows(session, repository_id)
+    named = [(short_package_name(u.name) if short_names else u.name, u.root) for u in units]
+    return derive_from_build_units(named, files, repo_name)
 
 
 _GIT_COLUMNS = (
