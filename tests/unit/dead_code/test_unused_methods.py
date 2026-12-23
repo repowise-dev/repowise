@@ -160,6 +160,11 @@ def test_a_unity_project_is_not_judged(tmp_path: Path) -> None:
     assert not _methods(tmp_path, files)
 
 
+def test_a_static_get_is_no_attached_property(tmp_path: Path) -> None:
+    source = "public class Box {\n  static object Property;\n  public static void Get() { }\n}\n"
+    assert set(_methods(tmp_path, {"Box.cs": source})) == {"Get"}
+
+
 def test_a_script_of_a_unity_package_is_not_judged(tmp_path: Path) -> None:
     script = "using UnityEngine;\npublic class Spin : MonoBehaviour {\n  void Update() { }\n}\n"
     plain = "public class Box {\n  public void Lost() { }\n}\n"

@@ -9,7 +9,7 @@ only for the names still in question.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
@@ -211,13 +211,14 @@ class _Code:
         self._declared = declared
         self._calls = calls or {}
         self._spans = [(m.start(), m.end(), m["comment"] is not None) for m in _COMMENT_OR_STRING.finditer(blob)]
+        self._newlines = [m.start() for m in re.finditer(rb"\n", blob)]
 
     def unexplained(self, name: bytes, spots: list[int]) -> list[Mention]:
         code: list[tuple[int, int]] = []
         out: list[Mention] = []
         for at in spots:
             span = self._span(at)
-            line = self._blob.count(b"\n", 0, at) + 1
+            line = bisect_left(self._newlines, at) + 1
             if span is None:
                 code.append((at, line))
             elif not span[2] and self._string_names(name, at, span):

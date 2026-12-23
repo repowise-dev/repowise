@@ -237,6 +237,8 @@ class UnusedMethodPass:
         if name[:3] not in ("Get", "Set") or "static" not in (data.get("modifiers") or ()):
             return False
         name = name[3:].encode()
+        if not name:
+            return False
         field = re.compile(rb"\b" + name + rb'Property\b|RegisterAttached\w*\(\s*"' + name + rb'"')
         return field.search(self.ctx._source_map[data["file_path"]]) is not None
 

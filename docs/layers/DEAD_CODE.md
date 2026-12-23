@@ -346,6 +346,9 @@ A method is left out when something Repowise cannot see may run it:
 - a documentation page that embeds a region of its file (`snippet: name`)
 - a Unity project or package, where the engine and the scenes call methods by name
 
+A file outside the index is searched in its first 4 MB. A name written only after
+that is not seen.
+
 A method whose type is handed to a library, or a public one that the docs show
 being called, is held at `0.30`, below the default floor. C# methods are never
 `safe_to_delete`.

@@ -242,7 +242,7 @@ _MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
 )
 
 #: What the coverage line says of a language whose methods the method pass judges.
-_JUDGED_METHODS: dict[str, str] = {"csharp": "C# methods outside Unity projects"}
+_JUDGED_METHODS: dict[str, str] = {"csharp": "C# methods (private ones too, no Unity code)"}
 
 #: The languages a coverage line names: code that is imported, not run (a shell
 #: script is entered by whatever runs it) nor entered by a runtime the graph
