@@ -33,7 +33,9 @@ def lock_schema(connection: Connection) -> None:
     empty database at once (a server and a worker starting together) both see
     it missing and the second fails on ``pg_type_typname_nsp_index``. Holding
     this lock makes the second wait, then find the tables the first committed.
-    SQLite needs nothing: its writer lock already serializes DDL.
+    On SQLite this does nothing, and each DDL statement there commits on its
+    own: a step that reads the schema and then changes it must take the write
+    lock itself, or accept that another opener was first.
     """
     if connection.dialect.name == "postgresql":
         connection.execute(

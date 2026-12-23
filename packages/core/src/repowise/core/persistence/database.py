@@ -16,14 +16,14 @@ import hashlib
 import os
 import sqlite3
 import warnings
-from collections.abc import AsyncGenerator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
 import structlog
 from sqlalchemy import String, event, inspect, literal
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -563,6 +563,20 @@ _DATA_STEPS_ON_CREATE: dict[str, Callable[[object], object]] = {
 }
 
 
+def _create_missing_tables(connection: Any) -> None:
+    """``create_all``, looking again when another opener created a table first.
+
+    On SQLite nothing holds the schema between its look and its CREATE. Each
+    failure means one more table exists, so this ends.
+    """
+    while True:
+        try:
+            return Base.metadata.create_all(connection)
+        except OperationalError as exc:
+            if connection.dialect.name != "sqlite" or "already exists" not in str(exc.orig):
+                raise
+
+
 def _table_names(connection: object) -> set[str]:
     return set(inspect(connection).get_table_names())
 
@@ -591,25 +605,62 @@ def _run_data_step(step: Callable[[object], object], connection: object) -> None
 #: Tables a SQLite store rebuilds when a column the model now allows NULL in is
 #: still NOT NULL on disk: SQLite cannot relax a constraint in place, and the
 #: additive reconciler below never does. Leaf tables only, since nothing may
-#: reference a table that is copied, dropped and renamed. Each holds derived
-#: rows, so an interrupted rebuild costs a recompute, never source data.
-#: ``health_snapshots`` is history rather than derived, but small, and an
-#: interrupted rebuild leaves its rows in the staging table.
+#: reference a table that is copied, dropped and renamed.
 _SQLITE_REBUILD_FOR_NULLABLE: frozenset[str] = frozenset(
     {"health_file_metrics", "health_snapshots"}
 )
 
 
+@contextmanager
+def _sqlite_write(connection: Any) -> Iterator[None]:
+    """Run several statements as one write, or a savepoint of the transaction already open.
+
+    The driver opens a transaction for the first INSERT or UPDATE and never for
+    DDL. An open one therefore holds the write lock already.
+    """
+    nested = connection.connection.driver_connection.in_transaction
+    begin, commit, rollback = (
+        ("SAVEPOINT step", "RELEASE step", "ROLLBACK TO step")
+        if nested
+        else ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+    )
+    connection.exec_driver_sql(begin)
+    try:
+        yield
+    except BaseException:
+        connection.exec_driver_sql(rollback)
+        raise
+    connection.exec_driver_sql(commit)
+
+
+def _columns_to_relax(connection: object, table: Any) -> list[Any]:
+    """The columns a rebuild of *table* copies; empty when no nullable one is NOT NULL."""
+    live = {c["name"]: c for c in inspect(connection).get_columns(table.name)}  # type: ignore[attr-defined]
+    columns = [c for c in table.columns if c.name in live]
+    if any(c.nullable and not live[c.name]["nullable"] for c in columns):
+        return columns
+    return []
+
+
 def _relax_not_null(connection: object, table: object) -> None:
     """Rebuild *table* from the model if a now-nullable column is NOT NULL.
+
+    The write lock is taken only when a rebuild is due, so a current store
+    opens without a write. The columns are read again under it: another opener
+    may have rebuilt the table while this one waited.
+    """
+    if _columns_to_relax(connection, table):
+        with _sqlite_write(connection):
+            if columns := _columns_to_relax(connection, table):
+                _rebuild_table(connection, table, columns)
+
+
+def _rebuild_table(connection: object, table: object, columns: list[Any]) -> None:
+    """Give *table* the model's shape, keeping its rows.
 
     SQLite's documented procedure: create the new shape under a staging name,
     copy the shared columns, drop the old table, rename, recreate indexes.
     """
-    live = {c["name"]: c for c in inspect(connection).get_columns(table.name)}  # type: ignore[attr-defined]
-    columns = [c for c in table.columns if c.name in live]  # type: ignore[attr-defined]
-    if not any(c.nullable and not live[c.name]["nullable"] for c in columns):
-        return
     name = table.name  # type: ignore[attr-defined]
     staging = f"_rebuild_{name}"
     dialect = connection.dialect  # type: ignore[attr-defined]
@@ -736,7 +787,9 @@ def _reconcile_schema(connection: object) -> None:
     **Not atomic on SQLite, deliberately convergent instead.** ``init_db``
     opens a transactional block, but pysqlite does not begin a transaction for
     DDL, so every ``ALTER TABLE`` and ``CREATE INDEX`` here autocommits as it
-    runs. A statement that fails therefore cannot be rolled back, and aborting
+    runs. Another opener can therefore add the same column or index between the
+    look and the statement, which counts as done. A table rebuild is one
+    transaction of its own. A statement that fails therefore cannot be rolled back, and aborting
     the loop would strand every table ordered after the victim in
     ``Base.metadata`` on that call and on every later one: a permanently
     half-migrated store. So a failed statement is recorded and the walk
@@ -773,6 +826,8 @@ def _reconcile_schema(connection: object) -> None:
         except Exception as exc:  # re-raised below, once the walk is done
             if not continue_past_failure:
                 raise
+            if "duplicate column name" in str(exc):
+                return  # another opener added it first
             log.warning(
                 "schema_reconcile_statement_failed",
                 statement=what,
@@ -809,7 +864,7 @@ def _reconcile_schema(connection: object) -> None:
                 continue
             _run(
                 f"{table.name}:{index.name}",
-                lambda index=index: CreateIndex(index),
+                lambda index=index: CreateIndex(index, if_not_exists=True),
             )
 
     if failures:
@@ -946,7 +1001,7 @@ async def init_db(engine: AsyncEngine) -> None:
                 return
         await hold_schema_lock(conn)
         before = await conn.run_sync(_table_names)
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_create_missing_tables)
         # Raises when the walk is incomplete, so a partial reconcile is never stamped.
         await conn.run_sync(_reconcile_schema)
         await conn.run_sync(_fill_created_tables, before)
