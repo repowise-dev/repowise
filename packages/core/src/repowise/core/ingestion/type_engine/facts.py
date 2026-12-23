@@ -176,10 +176,21 @@ def _type_of(row: tuple[Any, ...]) -> TypeDecl:
     )
 
 
-def unpack_header(packed: bytes) -> Header:
+def _once(value: Any, known: dict[Any, Any]) -> Any:
+    """The one held value that is equal to *value* in type and all its parts."""
+    if not isinstance(value, tuple):
+        return known.setdefault((type(value), value), value)
+    # Its parts are held by now, so their ids stand for them.
+    value = tuple([_once(v, known) for v in value])
+    return known.setdefault(tuple(map(id, value)), value)
+
+
+def unpack_header(packed: bytes, known: dict[Any, Any] | None = None) -> Header:
+    """The file's header. Those read with one *known* share what they have in common."""
     # The parse cache's seal is checked before these bytes are read.
     raw = zlib.decompress(_split(packed)[0])
-    types, members = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
+    rows = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
+    types, members = rows if known is None else _once(rows, known)
     return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
 
 
