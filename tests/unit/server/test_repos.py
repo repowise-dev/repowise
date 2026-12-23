@@ -218,7 +218,7 @@ async def test_failed_repo_delete_preserves_search_index(client, app, session, t
         await client.delete(f"/api/repos/{repo_id}")
 
     assert (await client.get(f"/api/repos/{repo_id}")).status_code == 200
-    assert (await crud.get_page(session, page_id)) is not None
+    assert (await crud.get_page(session, repo_id, page_id)) is not None
     after = (
         [hit.page_id for hit in await fts.search("transaction")],
         await vector_store.list_page_ids(),

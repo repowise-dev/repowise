@@ -34,7 +34,6 @@ from repowise.core.persistence.decision_graph import get_governing_decisions
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitFunctionBlame,
-    Page,
     WikiSymbol,
 )
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
@@ -51,6 +50,7 @@ from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.schemas.files import PinDocResponse
 from repowise.server.schemas.git import file_attribution_fields
 from repowise.server.services.document_symbols import DOCUMENT_SYMBOL_LIMIT, load_document_symbols
+from repowise.server.services.page_lookup import find_page
 
 router = APIRouter(
     prefix="/api/repos",
@@ -314,7 +314,7 @@ async def pin_file_doc(
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
     page_id = f"file_page:{file_path}"
-    page = await crud.get_page(session, page_id)
+    page = await find_page(session, page_id)
     if page is not None and page.repository_id != repo_id:
         # ``Page.id`` is ``"{page_type}:{target_path}"`` and therefore global, so
         # two repositories holding the same path share one id. The doc tab
@@ -353,7 +353,7 @@ async def pin_file_doc(
         # so the old doc is revived as stale: selection picks it up and
         # regenerates it.
         page.freshness_status = "stale"
-    page = await crud.set_page_pinned(session, page_id, True)
+    page = await crud.set_page_pinned(session, repo_id, page_id, True)
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found")
     await session.commit()
@@ -416,14 +416,7 @@ async def file_detail(
         raise HTTPException(status_code=404, detail=f"File not indexed: {file_path}")
 
     # --- Wiki page ref ----------------------------------------------------
-    # A primary-key get, not a three-column filter: ``Page.id`` *is*
-    # ``"{page_type}:{target_path}"`` (see the model docstring), so the row this
-    # predicate described was always reachable by key. The repo check stays
-    # because one database can hold several repositories while the page id is
-    # unique across the table.
-    page_row = await session.get(Page, f"file_page:{file_path}")
-    if page_row is not None and page_row.repository_id != repo_id:
-        page_row = None
+    page_row = await crud.get_page(session, repo_id, f"file_page:{file_path}")
     wiki_page = (
         {
             "id": page_row.id,

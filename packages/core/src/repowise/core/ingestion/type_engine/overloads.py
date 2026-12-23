@@ -447,7 +447,10 @@ class Overloads:
     # -- Which is better ---------------------------------------------------
 
     def _better(self, a: Candidate, b: Candidate, args: Sequence[Argument]) -> bool:
-        """Whether *a* is a better match than *b*."""
+        """Whether *a* is a better match than *b*. Where one of them wants something that
+        was not read, nobody can say."""
+        if any(map(is_open, (*a.wanted, *b.wanted))):
+            return False
         won = False
         for i, arg in enumerate(args):
             way = self._better_argument(a, b, i, arg.value)

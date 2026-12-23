@@ -201,7 +201,7 @@ async def test_graph_expansion_drops_excluded_neighbours_before_the_cap(monkeypa
     async def fake_graph(_session, _repo_id, _spec=None):
         return graph
 
-    async def fake_pages(_session, neighbours):
+    async def fake_pages(_session, _repo_id, neighbours):
         rows = [(p, f"summary of {p}", "file_page") for p in sorted(neighbours)]
         # Excluded files rank first: without the filter they fill the cap of 3.
         return rows, {p: (1.0 if p.startswith("archive/") else 0.1) for p in neighbours}

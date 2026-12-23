@@ -20,15 +20,16 @@ async def _persist_dead_code(result: Any, session: Any, repo_id: str) -> None:
     """Dead-code findings, or the record that the pass raised.
 
     Written even when empty: a run that found nothing must clear the old open
-    rows, not leave them standing as current findings. A pass that raised
-    leaves the last run's rows standing; the stamp says they are not this
-    run's, so no surface serves them as a clean answer.
+    rows, not leave them standing as current findings. Rows a person has acted
+    on are kept, as on an update. A pass that raised leaves the last run's rows
+    standing; the stamp says they are not this run's, so no surface serves them
+    as a clean answer.
     """
-    from repowise.core.persistence.crud import save_dead_code_findings
+    from repowise.core.persistence.crud import replace_dead_code_findings
     from repowise.core.persistence.crud.repository import stamp_analysis_failed
 
     if result.dead_code_report is not None:
-        await save_dead_code_findings(session, repo_id, result.dead_code_report.findings or [])
+        await replace_dead_code_findings(session, repo_id, result.dead_code_report.findings or [])
     elif getattr(result, "dead_code_failed", False):
         await stamp_analysis_failed(session, repo_id, "dead_code")
 

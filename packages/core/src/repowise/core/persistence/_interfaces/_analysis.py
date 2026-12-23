@@ -68,7 +68,7 @@ class AnalysisIndexStore(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    async def save_dead_code_findings(
+    async def replace_dead_code_findings(
         self, repository_id: str, findings: list[dict]
     ) -> None: ...
 
