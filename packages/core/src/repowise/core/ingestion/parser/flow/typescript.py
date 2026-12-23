@@ -323,10 +323,14 @@ class _File:
         return Member(name, "name", mods=mods, symbol_id=symbol, value=self._value_of(name, var))
 
     def _value_of(self, name: str, var: Var) -> Expr:
-        if var.declared is not None:
-            return ("annotated", self.cut(self.module, var.declared))
         given = [(self.module, n) for n in var.held if n != var.captured]
         given += self.assigned_names.get(name, ())
+        if var.declared is not None:
+            shown = ("annotated", self.cut(self.module, var.declared))
+            literal = given[0][0].defs[given[0][1]] if len(given) == 1 else None
+            while literal is not None and literal[0] in ("declared", "cast"):
+                literal = literal[2]
+            return (*shown, literal) if literal is not None and literal[0] == "object" else shown
         arms = [self.cut(unit, ("use", (n,))) for unit, n in given]
         form = "merged" if name in self.namespaces else "first" if len(arms) > 1 else "any"
         return (form, tuple(dict.fromkeys(arms)))

@@ -839,8 +839,9 @@ def _call_names(
     # other languages still drop it, until each one's builtin list is checked
     # against its member calls.
     # Rust's builtins are all macros, so only ``name!`` can mean one.
-    on_value = (
-        receiver_nodes or "call.object" in capture_dict or "call.receiver_call" in capture_dict
+    on_value = receiver_nodes or (
+        language in _KEEPS_UNNAMED
+        and ("call.object" in capture_dict or "call.receiver_call" in capture_dict)
     )
     if "call.object" in capture_dict and language not in _KEEPS_UNNAMED:
         return None  # the tiers would take it for a bare call

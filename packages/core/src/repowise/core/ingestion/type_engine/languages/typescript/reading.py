@@ -17,6 +17,7 @@ from .values import (
     BOOLEAN,
     GLOBALS,
     IS,
+    MISSING,
     NUMBER,
     PRIMITIVES,
     STRING,
@@ -98,6 +99,10 @@ class TypeScriptReader(WrittenTypes):
 
     def _called(self, expr: Any, name: Any, env: Frame) -> Answer:
         """What a call on *expr* runs, which the file reads by *name*."""
+        if expr is not None and expr[0] == "attr":
+            own = self._runs(self._of_literal(self._literal(expr[1], env), expr[2]))
+            if own:
+                return Answer(own)
         t: Any = self.read(expr, env)
         run = [arm for arm in arms(t) if arm != NULL]
         each = [self._runs(arm) for arm in run]
@@ -114,6 +119,31 @@ class TypeScriptReader(WrittenTypes):
             return Answer(unknown="receiver", candidates=targets)
         names = {_outside_names(arm) for arm in run}
         return Answer(outside=next(iter(names))) if len(names) == 1 else OUTSIDE
+
+    def _literal(self, expr: Any, env: Frame) -> Type:
+        """The object literal that *expr* names, which the type written for it hides."""
+        expr = self._followed(expr, env)
+        while expr is not None and expr[0] in ("declared", "cast", "nonnull"):
+            expr = self._followed(expr[-1], env)
+        if expr is None:
+            return None
+        if expr[0] == "object":
+            return self.read(expr, env)
+        if expr[0] in ("global", "import"):
+            return self._program.literal_of(self._path, expr)
+        if expr[0] != "attr":
+            return None
+        around: Any = self._literal(expr[1], env)
+        if around is None:  # ``space.name``, of a module
+            return self._program.literal_of(self._path, expr)
+        held: Any = self._of_literal(around, expr[2])
+        info = self.index.info(held) if held is not None else None
+        written_out = info.kind == "object" if info is not None else held is not None and held[0] == "r"
+        return held if written_out else None
+
+    def _of_literal(self, literal: Type, name: str) -> Type:
+        found = self._ops.member(literal, name) if literal is not None else None
+        return None if found == MISSING else found
 
     def _followed(self, expr: Any, env: Frame) -> Any:
         for _ in range(8):

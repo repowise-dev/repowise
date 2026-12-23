@@ -7,7 +7,7 @@ and each is asked for on its own.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from ...definitions import NEVER, join
 from ...facts import Expr
@@ -19,6 +19,8 @@ from .values import A_MODULE, GLOBALS, MISSING, THIS, builtin, merged, promise
 
 if TYPE_CHECKING:
     from .operations import Operations
+
+T = TypeVar("T")
 
 _FUNCTIONS = ("function", "signature")
 #: The kinds of a type that is a value too.
@@ -61,9 +63,50 @@ class Program:
             return under or [m for m in found if "export" in m.decl.mods]
         return [m for m in found if m.decl.kind != "export"]
 
-    def _stars(self, path: str) -> list[MemberInfo]:
-        """The modules whose values *path* exports with its own."""
-        return [m for m in self.index.exported(path, "*") if "type" not in m.decl.mods]
+    def _stars(self, path: str, *, types: bool = False) -> tuple[tuple[str, str, Any], ...]:
+        """``(file, module as written, where it leads)`` of each module whose exports *path*
+        shows with its own, itself or through another. Each is there once: modules may
+        export each other."""
+
+        def compute() -> tuple[tuple[str, str, Any], ...]:
+            found, seen, pending = [], {path}, [path]
+            while pending:
+                at = pending.pop()
+                inner = []
+                for star in self.index.exported(at, "*"):
+                    if "type" in star.decl.mods and not types:
+                        continue
+                    module = star.decl.value[1]  # type: ignore[index]
+                    self.index.log.ask(("import", at, module))
+                    source: Any = self.modules.target(at, module)
+                    if source is not None and source[0] == "m":
+                        if source[1] in seen:
+                            continue
+                        seen.add(source[1])
+                        inner.append(source[1])
+                    found.append((at, module, source))
+                pending += reversed(inner)
+            return tuple(found)
+
+        return self.index.answer(("stars", path, types), compute, ())
+
+    def _through_stars(
+        self, path: str, name: str, look: Callable[[str], Type], *, types: bool = False
+    ) -> Type:
+        """What *look* finds as *name* in a module that *path* shows the exports of. One
+        that nobody read may have the name as well."""
+        outside: list[Any] = []
+        for _, _, source in self._stars(path, types=types):
+            if source is None or source[0] == "x":
+                outside.append(source)
+            elif (found := look(source[1])) != MISSING:
+                return found
+            elif from_library(source[1]):
+                outside.append(("x", source[1][1:]))
+        if not outside:
+            return MISSING
+        only = outside[0] if len(outside) == 1 else None
+        return ("x", f"{only[1]}.{name}", ()) if only is not None else None
 
     def _value(self, path: str, held: Sequence[MemberInfo]) -> Type:
         function = next((m for m in held if m.decl.kind in _FUNCTIONS), None)
@@ -107,21 +150,23 @@ class Program:
         return None if self.index.runs_own(name) else ("x", name, ())
 
     def exported_value(self, path: str, name: str) -> Type:
-        def compute() -> Type:
-            held = self._held(path, name, exported=True)
+        def shown(at: str) -> Type:
+            held = self._held(at, name, exported=True)
             if held:
-                return self._value(path, held)
-            info = self.declared(path, name)
+                return self._value(at, held)
+            info = self.declared(at, name)
             if info is not None and "export" in info.mods and info.kind in _CLASSES:
                 return ("y", ("c", info.key, ()))
-            if name != "export=" and (whole := self._held(path, "export=", exported=True)):
-                value = self._value(path, whole)
+            if name != "export=" and (whole := self._held(at, "export=", exported=True)):
+                value = self._value(at, whole)
                 return value if name == "default" else self.operations.attribute(value, name)
-            for star in self._stars(path) if name != "default" else ():
-                found = self.imported_value(path, star.decl.value[1], name)
-                if found != MISSING:
-                    return found
             return MISSING
+
+        def compute() -> Type:
+            found = shown(path)
+            if found != MISSING or name == "default":
+                return found
+            return self._through_stars(path, name, shown)
 
         return self.index.answer(("exported", path, name), compute, None)
 
@@ -154,36 +199,70 @@ class Program:
         found = self.exported_value(path, name)
         return None if found == MISSING else found
 
-    def holder(self, path: str, name: str, *, exported: bool = False, hops: int = 0) -> str | None:
-        """The symbol of the constant *name* holds a value by, followed through imports."""
-        for member in self._held(path, name, exported=exported):
+    def holder_of(self, path: str, expr: Any) -> str | None:
+        """The symbol of the constant *expr* names, followed through imports."""
+
+        def symbol(member: MemberInfo) -> str | None:
             if member.decl.kind in _FUNCTIONS:
                 member = self.run(member)
-            if member.decl.symbol_id is not None:
-                return member.decl.symbol_id
-            if member.decl.kind == "export" and member.decl.value is not None:
-                return self.holder_of(path, _first(member.decl.value), hops + 1)
-        if exported and name != "default":
-            for star in self._stars(path):
-                if (found := self.holder_of(path, ("import", star.decl.value[1], name), hops + 1)) is not None:
-                    return found
-        return None
+            return member.decl.symbol_id
 
-    def holder_of(self, path: str, expr: Any, hops: int = 0) -> str | None:
-        """:meth:`holder` of what *expr* names."""
+        return self._named(path, expr, symbol, self.modules.foreign)
+
+    def literal_of(self, path: str, expr: Any) -> Type:
+        """The object literal the constant *expr* names was made with. The type written
+        for the constant does not say which functions the literal holds."""
+
+        def literal(member: MemberInfo) -> Type:
+            held = _made_with(member.decl.value)
+            return self.literal(member.place.path, held[1]) if held is not None else None
+
+        return self._named(path, expr, literal, lambda *_: None)
+
+    def _named(
+        self,
+        path: str,
+        expr: Any,
+        told: Callable[[MemberInfo], T | None],
+        foreign: Callable[[str, str, str], T | None],
+        hops: int = 0,
+    ) -> T | None:
+        """What *told* says of the first declaration *expr* names that it knows, and
+        *foreign* of an import that leads to no module."""
         if expr is None or hops > _MAX_HOPS:
             return None
         if expr[0] == "attr" and expr[1] is not None and expr[1][0] == "import" and expr[1][2] is None:
             expr = ("import", expr[1][1], expr[2])
+        exported = expr[0] == "import"
         if expr[0] == "global":
-            return self.holder(path, expr[1], hops=hops)
-        if expr[0] == "import" and expr[2] is not None:
+            name = expr[1]
+        elif exported and expr[2] is not None:
             self.index.log.ask(("import", path, expr[1]))
-            source = self.modules.target(path, expr[1])
+            source, name = self.modules.target(path, expr[1]), expr[2]
             if source is None:
-                return self.modules.foreign(path, expr[1], expr[2])
-            if source[0] == "m":
-                return self.holder(source[1], expr[2], exported=True, hops=hops)
+                return foreign(path, expr[1], name)
+            if source[0] != "m":
+                return None
+            path = source[1]
+        else:
+            return None
+        held = self._held(path, name, exported=exported)
+        for member in held:
+            if (found := told(member)) is not None:
+                return found
+            if member.decl.kind == "export" and member.decl.value is not None:
+                return self._named(path, _first(member.decl.value), told, foreign, hops + 1)
+        if held or not exported or name == "default":
+            return None
+        for around, module, source in self._stars(path):
+            if source is None:
+                found = foreign(around, module, name)
+            elif source[0] == "m" and self._held(source[1], name, exported=True):
+                found = self._named(around, ("import", module, name), told, foreign, hops + 1)
+            else:
+                continue
+            if found is not None:
+                return found
         return None
 
     # -- Types by name -----------------------------------------------------
@@ -213,21 +292,24 @@ class Program:
         return self.of(info, args) if info is not None else ("x", name, args)
 
     def exported_type(self, path: str, name: str, args: tuple[Type, ...]) -> Type:
-        def compute() -> Type:
-            for member in self.index.exported(path, name):
+        def shown(at: str) -> Type:
+            for member in self.index.exported(at, name):
                 if member.decl.kind == "export" and member.decl.value is not None:
-                    return self._renamed(path, _first(member.decl.value))
-            info = self.declared(path, name)
+                    return self._renamed(at, _first(member.decl.value))
+            info = self.declared(at, name)
             if info is not None and "export" in info.mods:
                 return self.of(info, ())
-            if (whole := self.index.exported(path, "export=")) and whole[0].decl.value is not None:
-                held = self._renamed(path, _first(whole[0].decl.value))
-                if name in ("default", "export="):
-                    return held
-            for star in self.index.exported(path, "*"):
-                found = self.imported_type(path, star.decl.value[1], name)
-                if found != MISSING:
-                    return found
+            whole = self.index.exported(at, "export=") if name in ("default", "export=") else ()
+            if whole and whole[0].decl.value is not None:
+                return self._renamed(at, _first(whole[0].decl.value))
+            return MISSING
+
+        def compute() -> Type:
+            found = shown(path)
+            if found == MISSING:
+                found = self._through_stars(path, name, shown, types=True)
+            if found != MISSING:
+                return found
             value = self.exported_value(path, name)
             if value == MISSING:
                 return MISSING
@@ -479,6 +561,16 @@ def _first(held: Any) -> Expr:
     if held[0] == "slice":
         return ("slice", held[1], _first(held[2]))
     return held[1][0] if held[0] in ("any", "first", "merged") else None
+
+
+def _made_with(held: Any) -> Any:
+    """``("object", place)`` where a header says a name was given that literal."""
+    if held is not None and held[0] == "annotated":
+        return held[2] if len(held) > 2 else None
+    value = _first(held) if held is not None else None
+    while value is not None and value[0] == "cast":
+        value = value[2]
+    return value if value is not None and value[0] == "object" else None
 
 
 def _merges(held: Any) -> bool:

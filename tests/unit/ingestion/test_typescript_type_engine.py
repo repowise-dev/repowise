@@ -517,3 +517,56 @@ const exec = wrap(() => 1);
 function later() { «inside»exec(); }
 """)
     assert found == {"top": "exec", "inside": "exec"}
+
+
+def test_the_type_written_for_an_object_does_not_hide_its_functions(many) -> None:
+    found = many("""
+=== shape.ts
+export interface Shape { area(): Point; stop?(): void }
+export class Point { x() {} }
+export const square: Shape = { area() { return new Point(); } };
+export const table = { row: { cell() {} } } as Record<string, any>;
+export let swapped: Shape = { area() { return new Point(); } };
+export function swap(other: Shape) { swapped = other; }
+export const made: Shape = make({ area() { return new Point(); } });
+export default square;
+=== use.ts
+import whole, { made, square, swapped, table } from './shape';
+import * as all from './shape';
+square.«named»area().«result»x();
+whole.«default»area();
+all.square.«space»area();
+table.row.«nested»cell();
+square.«absent»stop();
+swapped.«swapped»area();
+made.«made»area();
+function f() { square!.«inside»area(); }
+""")
+    literal = {"named", "default", "space", "inside"}
+    assert {found[name] for name in literal} == {"square.area"}
+    assert (found["result"], found["nested"]) == ("Point.x", "row.cell")
+    assert not {"square.area", "swapped.area", "made.area"} & {
+        found[name] for name in ("absent", "swapped", "made")
+    }
+
+
+def test_modules_that_export_each_other_are_each_looked_through_once(many) -> None:
+    ring = [f"m{i}" for i in range(12)]
+    files = "".join(
+        f"=== {name}.ts\n" + "".join(f"export * from './{o}';\n" for o in ring if o != name)
+        for name in ring
+    )
+    found = many(files + """=== last.ts
+export function run() {}
+export * from './m0';
+=== m12.ts
+export * from './m3';
+export * from './last';
+export * from 'a-package';
+=== use.ts
+import { absent, run } from './m12';
+import { nothing } from './m0';
+«found»run(); «package»absent(); «nothing»nothing();
+""")
+    assert found["found"] == "run"
+    assert "run" not in (found["package"], found["nothing"])
