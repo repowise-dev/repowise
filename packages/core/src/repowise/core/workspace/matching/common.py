@@ -58,6 +58,8 @@ class MatchState:
     service_links: list[ContractLink] = field(default_factory=list)
     #: Each repo's own part of ``provider_index``.
     own_index: dict[str, dict[str, list[Contract]]] = field(default_factory=dict)
+    #: The index keys an id reaches, read once: a gRPC or wildcard id scans them all.
+    keys_of: dict[str, list[str]] = field(default_factory=dict)
     #: What each repo's own protos call a gRPC service (:func:`declared_grpc_names`).
     grpc_names: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
@@ -97,11 +99,10 @@ class MatchState:
         ``HandleFunc("/cart")``), so the caller's own repo is also read alone.
         """
         own_id = self.match_id(consumer)
-        found = [
-            p
-            for k in find_matching_keys(own_id, self.provider_index)
-            for p in self.provider_index[k]
-        ]
+        keys = self.keys_of.get(own_id)
+        if keys is None:
+            keys = self.keys_of[own_id] = find_matching_keys(own_id, self.provider_index)
+        found = [p for k in keys for p in self.provider_index[k]]
         if any(p.repo == consumer.repo for p in found):
             return found
         own = self.own_index.get(consumer.repo, {})

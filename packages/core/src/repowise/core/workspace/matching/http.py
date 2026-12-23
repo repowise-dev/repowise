@@ -608,9 +608,7 @@ def gateway_pass(state: MatchState) -> None:
         if upstream is None or split is None:
             continue
         if reaches_own_origin(consumer) and any(
-            internal(p, consumer)
-            for k in find_matching_keys(consumer.contract_id, state.provider_index)
-            for p in state.provider_index[k]
+            internal(p, consumer) for p in state.providers_of(consumer)
         ):
             state.mark_served(consumer)
             continue
