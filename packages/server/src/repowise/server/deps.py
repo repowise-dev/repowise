@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Query, Request, Security
 from fastapi.dependencies.models import Dependant
 from fastapi.security import APIKeyHeader, SecurityScopes
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
@@ -442,6 +443,40 @@ async def may_reach_object_repo(
     if named is not None and named not in identifiers:
         return False
     return authorize_repo(principal, identifiers, request_action(request))
+
+
+async def enforce_body_repo_scope(request: Request, body_repo_id: str | None) -> None:
+    """403 unless the caller may do this request's action in the repo its JSON
+    body names. A body that names none is a server-wide call, which
+    ``verify_api_key`` decided, unless the query named a repo."""
+    if repo_checked_principal(request) is None:
+        return
+    if body_repo_id:
+        factory = resolve_session_factory(request.app.state, body_repo_id)
+        async with get_session(factory) as session:
+            if await may_reach_object_repo(request, session, body_repo_id):
+                return
+    elif scoped_repo_id(request) is None:
+        return
+    raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
+
+
+async def reachable_repo_ids(request: Request) -> list[str] | None:
+    """Ids of the served repos the caller may do this request's action in, for a
+    listing that names no repo; None for an unrestricted caller."""
+    from repowise.core.persistence.models import Repository
+
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return None
+    state = request.app.state
+    async with get_session(state.session_factory) as session:
+        ids = dict.fromkeys(await session.scalars(select(Repository.id)))
+    ids.update(dict.fromkeys(getattr(state, "workspace_sessions", None) or {}))
+    action = request_action(request)
+    return [
+        i for i in ids if authorize_repo(principal, await _repo_identifiers(request, i), action)
+    ]
 
 
 async def verify_api_key(

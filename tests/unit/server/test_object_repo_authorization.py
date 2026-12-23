@@ -1,4 +1,5 @@
-"""A route that loads an object by its own id authorizes the repository that owns it."""
+"""A route authorizes the repository it really uses: the owner of an object loaded
+by its own id, each repository of a listing, or the one its body names."""
 
 from __future__ import annotations
 
@@ -6,16 +7,23 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 from repowise.core.persistence import crud
+from repowise.core.persistence.database import init_db
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GenerationJob,
     Repository,
     WikiSymbol,
 )
+from repowise.core.persistence.vector_store import InMemoryVectorStore
+from repowise.core.providers.embedding.base import MockEmbedder
 from repowise.server import auth
 from repowise.server.auth import Action, Principal
+from repowise.server.routers import mcp, platform, providers
 
 PAGE_A = "file_page:a.py"
 PAGE_B = "file_page:b.py"
@@ -371,3 +379,182 @@ async def test_dead_code_route_authorizes_the_findings_repository(
         assert (await session.get(DeadCodeFinding, findings["beta"])).status == "open"
     served = await client.patch(f"/api/dead-code/{findings['alpha']}", json=body)
     assert served.status_code == 200
+
+
+# -- listings that name no repository ------------------------------------------
+
+
+async def test_job_list_keeps_to_reachable_repositories(
+    client, session_factory, repos, grant
+) -> None:
+    own = await _add(
+        session_factory, GenerationJob(repository_id=repos["alpha"], status="completed")
+    )
+    for _ in range(3):  # newer than alpha's job, so a limit applied first would hide it
+        await _add(session_factory, GenerationJob(repository_id=repos["beta"], status="completed"))
+
+    assert len((await client.get("/api/jobs")).json()) == 4  # an unrestricted caller
+    grant({repos["alpha"]: BOTH})
+    listed = await client.get("/api/jobs", params={"limit": 1})
+    assert [j["id"] for j in listed.json()] == [own]
+    grant({})
+    assert (await client.get("/api/jobs")).json() == []
+
+
+async def test_job_list_reads_a_reachable_workspace_member(client, app, repos, grant) -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    await init_db(engine)
+    member = async_sessionmaker(engine, expire_on_commit=False)
+    gamma = await _add(member, Repository(name="gamma", url="", local_path="/g"))
+    job = await _add(member, GenerationJob(repository_id=gamma, status="completed"))
+    app.state.workspace_sessions = {gamma: member}
+
+    grant({"gamma": BOTH})  # by its stored name, which only its own database holds
+    assert [j["id"] for j in (await client.get("/api/jobs")).json()] == [job]
+    grant({repos["alpha"]: BOTH})
+    assert (await client.get("/api/jobs")).json() == []
+    await engine.dispose()
+
+
+@pytest.mark.parametrize("search_type", ["fulltext", "semantic"])
+async def test_search_keeps_to_reachable_repositories(
+    client, app, session_factory, repos, grant, search_type
+) -> None:
+    async with session_factory() as session:
+        for name in ("beta1", "beta2"):
+            await crud.upsert_page(
+                session,
+                page_id=f"file_page:{name}.py",
+                repository_id=repos["beta"],
+                page_type="file_page",
+                title="routing",
+                content="routing routing",
+                target_path=f"{name}.py",
+                source_hash=name,
+                model_name="m",
+                provider_name="p",
+            )
+        await session.commit()
+    await app.state.fts.index(PAGE_A, "a.py", "some long text about the parser and also routing")
+    for name in ("beta1", "beta2"):
+        await app.state.fts.index(f"file_page:{name}.py", "routing", "routing routing")
+    if search_type == "semantic":
+        # Each repository answers from its own store, as with ``repo_id``.
+        embedder = MockEmbedder()
+        app.state.workspace_vector_stores = {}
+        for rid, page_ids in (
+            (repos["alpha"], [PAGE_A]),
+            (repos["beta"], ["file_page:beta1.py", "file_page:beta2.py"]),
+        ):
+            store = InMemoryVectorStore(embedder)
+            for page_id in page_ids:
+                meta = {"title": page_id, "page_type": "file_page", "target_path": page_id}
+                await store.embed_and_upsert(page_id, "routing", meta)
+                await app.state.vector_store.embed_and_upsert(page_id, "routing", meta)
+            app.state.workspace_vector_stores[rid] = store
+
+    async def found(limit: int) -> list[str]:
+        params = {"query": "routing", "search_type": search_type, "limit": limit}
+        response = await client.get("/api/search", params=params)
+        assert response.status_code == 200
+        return [r["page_id"] for r in response.json()]
+
+    assert len(await found(10)) == 3  # an unrestricted caller
+    grant({repos["alpha"]: BOTH})
+    assert await found(1) == [PAGE_A]
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    assert len(await found(10)) == 3
+    assert len(await found(2)) == 2
+    grant({})
+    assert await found(10) == []
+
+
+@pytest.mark.parametrize(
+    ("broken", "error"),
+    [
+        (["beta"], OperationalError("q", {}, Exception("malformed"))),
+        (["alpha", "beta"], OperationalError("q", {}, Exception("malformed"))),
+        (["beta"], RuntimeError("not a store error")),
+    ],
+    ids=["one store broken", "every store broken", "another error"],
+)
+async def test_search_skips_a_broken_store_but_not_every_error(
+    client, app, repos, grant, monkeypatch, broken, error
+) -> None:
+    await app.state.fts.index(PAGE_A, "a.py", "some long text about routing")
+    real = app.state.fts.search
+    bad = {repos[name] for name in broken}
+
+    async def search(query, limit=10, repository_id=None):
+        if repository_id in bad:
+            raise error
+        return await real(query, limit=limit, repository_id=repository_id)
+
+    monkeypatch.setattr(app.state.fts, "search", search)
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    request = client.get("/api/search", params={"query": "routing", "search_type": "fulltext"})
+    if len(bad) == 1 and isinstance(error, OperationalError):
+        assert [r["page_id"] for r in (await request).json()] == [PAGE_A]
+    else:
+        with pytest.raises(type(error)):
+            await request
+
+
+# -- a repository named only in the request body -------------------------------
+
+
+@pytest.fixture
+def body_routes(app, monkeypatch):
+    """Call a route whose body names the repository; yields the writes it made."""
+    app.include_router(mcp.router)
+    app.include_router(platform.router)
+    writes: list[str] = []
+    monkeypatch.setattr(mcp, "set_tool_override", lambda path, tools: writes.append(path))
+    monkeypatch.setattr(
+        platform,
+        "_run_publish",
+        lambda path: writes.append(path) or {"outcome": "published", "message": ""},
+    )
+    monkeypatch.setattr(
+        providers, "set_active_provider", lambda *a, repo_path, **kw: writes.append(repo_path)
+    )
+    monkeypatch.setattr(
+        providers, "set_api_key", lambda *a, repo_path=None: writes.append(repo_path)
+    )
+    return writes
+
+
+BODY_ROUTES = {
+    "mcp_tools": ("PATCH", "/api/mcp/tools", {"tools": None}),
+    "publish": ("POST", "/api/platform/publish", {}),
+    "active": ("PATCH", "/api/providers/active", {"provider": "mock"}),
+    "key": ("POST", "/api/providers/openai/key", {"api_key": "k"}),
+}
+
+
+@pytest.mark.parametrize("route", BODY_ROUTES)
+async def test_repository_named_in_the_body_is_authorized(
+    client, repos, grant, body_routes, route
+) -> None:
+    method, url, body = BODY_ROUTES[route]
+
+    async def send(repo: str) -> int:
+        return (await client.request(method, url, json={**body, "repo_id": repo})).status_code
+
+    grant({repos["alpha"]: BOTH, repos["beta"]: frozenset({Action.READ})})
+    assert await send(repos["beta"]) == 403
+    assert await send("no-such-repo") == 403
+    assert body_routes == []
+    assert await send(repos["alpha"]) in (200, 204)
+    assert len(body_routes) == 1
+    auth.set_authorizer(None)  # AnyCaller is unrestricted under the built-in authorizer
+    assert await send(repos["beta"]) in (200, 204)
+
+
+@pytest.mark.parametrize("route", ["active", "key"])
+async def test_server_wide_provider_write_still_asks_about_no_repository(
+    client, repos, grant, body_routes, route
+) -> None:
+    method, url, body = BODY_ROUTES[route]
+    grant({repos["alpha"]: BOTH})
+    assert (await client.request(method, url, json=body)).status_code in (200, 204)
