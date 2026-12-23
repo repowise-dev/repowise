@@ -66,6 +66,7 @@ async def _prune_stale_file_rows(
     """
     from sqlalchemy import delete, or_, select
 
+    from repowise.core.persistence.crud.analysis.index_presence import untriaged
     from repowise.core.persistence.models import (
         DeadCodeFinding,
         GitFunctionBlame,
@@ -141,13 +142,13 @@ async def _prune_stale_file_rows(
     await _delete_stale_by_paths(
         SecurityFinding, SecurityFinding.file_path, current_graph_file_paths
     )
-    # Open findings only: what a person recorded waits for the file to return,
-    # and so does its coverage (``crud.analysis.index_presence`` hides both).
+    # What a person recorded waits for the file to return, and so does its
+    # coverage (``crud.analysis.index_presence`` hides both).
     await _delete_stale_by_paths(
         DeadCodeFinding,
         DeadCodeFinding.file_path,
         current_graph_file_paths,
-        DeadCodeFinding.status == "open",
+        untriaged(DeadCodeFinding),
     )
     health_file_paths = (
         current_health_file_paths
@@ -159,7 +160,7 @@ async def _prune_stale_file_rows(
         HealthFinding,
         HealthFinding.file_path,
         current_graph_file_paths,
-        HealthFinding.status == "open",
+        untriaged(HealthFinding),
     )
     await _delete_stale_by_paths(
         GitFunctionBlame, GitFunctionBlame.file_path, current_graph_file_paths
@@ -349,6 +350,7 @@ async def prune_deleted_file_rows(
     # it has not, measured cold after the CLI modules are up).
     from repowise.core.analysis.dead_code.analyzer import _is_synthetic_node
     from repowise.core.persistence.crud.analysis.function_facts import delete_file_rows
+    from repowise.core.persistence.crud.analysis.index_presence import untriaged
     from repowise.core.persistence.models import (
         DeadCodeFinding,
         DocDriftFinding,
@@ -441,13 +443,13 @@ async def prune_deleted_file_rows(
     await _prune_table(GraphMetric, GraphMetric.node_id, "graph_metrics")
     await _prune_table(WikiSymbol, WikiSymbol.file_path, "wiki_symbols")
     await _prune_table(SecurityFinding, SecurityFinding.file_path, "security_findings")
-    # Open findings only, and no coverage, as in ``_prune_stale_file_rows``. The
+    # Untriaged findings only, and no coverage, as in ``_prune_stale_file_rows``. The
     # filter is on the read too: kept rows must not count towards the floor guard.
     await _prune_table(
         DeadCodeFinding,
         DeadCodeFinding.file_path,
         "dead_code_findings",
-        DeadCodeFinding.status == "open",
+        untriaged(DeadCodeFinding),
     )
     # Plans are resolved, not deleted, so a held id keeps answering. A scoped
     # run never names a deleted file (or a renamed file's old path) again, so
@@ -468,7 +470,7 @@ async def prune_deleted_file_rows(
     await _prune_table(DocDriftReference, DocDriftReference.document_path, "doc_drift_references")
     await _prune_table(HealthFileMetric, HealthFileMetric.file_path, "health_file_metrics")
     await _prune_table(
-        HealthFinding, HealthFinding.file_path, "health_findings", HealthFinding.status == "open"
+        HealthFinding, HealthFinding.file_path, "health_findings", untriaged(HealthFinding)
     )
     # git_metadata is keyed off the git indexer on a full run, but an
     # incremental run only indexes the changed files, so the same liveness

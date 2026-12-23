@@ -762,7 +762,9 @@ async def test_ambiguous_overview_is_refused_not_guessed(client: AsyncClient, ap
                 provider_name="mock",
             )
     resp = await client.get("/api/pages/layer_page:layer:analysis")
-    assert resp.status_code == 404
+    assert resp.status_code == 409
+    candidates = resp.json()["detail"]["candidates"]
+    assert {c["repository_id"] for c in candidates} == {repo_a["id"], repo_b["id"]}
 
 
 @pytest.mark.asyncio

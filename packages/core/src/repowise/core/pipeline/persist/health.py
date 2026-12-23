@@ -226,6 +226,7 @@ async def persist_skipped_generated_placeholders(
         return []
     from sqlalchemy import delete, select
 
+    from repowise.core.persistence.crud.analysis.index_presence import untriaged
     from repowise.core.persistence.models import HealthFileMetric, HealthFinding
 
     metric_paths = [m.file_path for m in gen_metrics]
@@ -264,7 +265,7 @@ async def persist_skipped_generated_placeholders(
         delete(HealthFinding).where(
             HealthFinding.repository_id == repo_id,
             HealthFinding.file_path.in_(metric_paths),
-            HealthFinding.status == "open",
+            untriaged(HealthFinding),
         )
     )
     await session.flush()

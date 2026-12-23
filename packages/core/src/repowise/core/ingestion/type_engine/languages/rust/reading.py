@@ -24,6 +24,9 @@ from .written import OPEN
 
 T = TypeVar("T")
 
+#: Runs a known declaration that the graph has no node for.
+_NO_SYMBOL = Answer(unknown="no_symbol", closed=True)
+
 UNIT: Type = ("t", (), ())
 BOOL: Type = ("x", "bool", ())
 STR: Type = ("x", "str", ())
@@ -924,7 +927,7 @@ class RustReader:
             if info is None or info.library:
                 self._answers[site] = OUTSIDE
             else:
-                self._answers[site] = Answer((info.symbol_id,) if info.symbol_id else ())
+                self._answers[site] = Answer((info.symbol_id,)) if info.symbol_id else _NO_SYMBOL
             return
         members = [p.member for p in callee.picks]
         if all(m.library for m in members):
@@ -934,9 +937,9 @@ class RustReader:
         named = tuple(s for s in symbols if s is not None)
         impls = {m.owner.key if m.owner is not None else None for m in members}
         if len(impls) > 1 and len(symbols) > 1 and not self._same_impl(members):
-            self._answers[site] = Answer(unknown="overload", candidates=named)
+            self._answers[site] = Answer(unknown="overload", candidates=named, closed=True)
         else:
-            self._answers[site] = Answer(named) if named else Answer(unknown="no_symbol")
+            self._answers[site] = Answer(named) if named else _NO_SYMBOL
 
     def _same_impl(self, members: list[MemberInfo]) -> bool:
         """Whether *members* are of one impl, written once per build setting."""
@@ -1002,7 +1005,7 @@ class RustReader:
         member = self._index.member(found[1]) if found and found[0] == "macro" else None
         if member is not None:
             symbol = member.decl.symbol_id
-            self._answers[site] = Answer((symbol,)) if symbol else Answer(unknown="no_symbol")
+            self._answers[site] = Answer((symbol,)) if symbol else _NO_SYMBOL
             self._each(args, env)
             return None
         name = names[-1] if names else ""

@@ -32,9 +32,17 @@ def on_indexed_file(model: Any) -> Any:
     return _file_node(model, GraphNode.node_id == model.file_path)
 
 
+def untriaged(model: Any) -> Any:
+    """Findings of *model* (health or dead code) no person triaged.
+
+    The only ones a new run or a prune may delete: the rest wait for their file.
+    """
+    return model.status == "open"
+
+
 def finding_in_index(model: Any) -> Any:
     """Findings of *model* (health or dead code) a list over several statuses may show."""
-    present = [model.status == "open", on_indexed_file(model)]
+    present = [untriaged(model), on_indexed_file(model)]
     if model is DeadCodeFinding:
         # A zombie package's path is a folder: it is there while a file under it is.
         folder = model.file_path + literal("/")
@@ -43,4 +51,4 @@ def finding_in_index(model: Any) -> Any:
     return or_(*present)
 
 
-__all__ = ["finding_in_index", "on_indexed_file"]
+__all__ = ["finding_in_index", "on_indexed_file", "untriaged"]

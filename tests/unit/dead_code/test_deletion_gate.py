@@ -19,6 +19,7 @@ from repowise.core.analysis.dead_code.deletion_gate import (
     effective_safe_to_delete,
 )
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+from repowise.core.ingestion.open_calls import OpenCall, OpenCalls, stamp_open_calls
 from tests.unit.dead_code._helpers import _build_graph
 
 
@@ -180,14 +181,63 @@ def test_unrecorded_edges_stay_out_of_the_share():
     assert _says(finding, "67% of python call edges")
 
 
-def test_calls_left_undecided_count_as_guesses():
-    graph = _graph(origins=("import_scoped",) * 4)
-    next(d for _, d in graph.nodes(data=True) if d.get("language") == "python")[
-        "undecided_calls"
-    ] = 6
-    finding = _gate(_finding(), graph)
+def _with_open_call(caller: str, name: str = "lonely", candidates: tuple[str, ...] = ()):
+    """The finding, gated on a graph where *caller* has one open call of *name*."""
+    graph = _graph()
+    graph.add_node(
+        "lib/util.py::lonely", node_type="symbol", name="lonely", language="python", start_line=1
+    )
+    graph.add_edge("lib/util.py", "lib/util.py::lonely", edge_type="defines")
+    graph.add_node("app.py", node_type="file", language="python")
+    row = OpenCall(name, caller, 7, "unresolved", candidates, closed=bool(candidates))
+    for path in ("lib/util.py", "app.py"):
+        stamp_open_calls(graph, path, [row] if caller.startswith(path) else [])
+    finding = _finding()
+    apply_deletion_gate([finding], graph, None, OpenCalls(graph))
+    return finding
+
+
+def test_an_open_call_of_the_name_withholds_it():
+    finding = _with_open_call("app.py::main")
     assert not finding.safe_to_delete
-    assert _says(finding, "60% of python call edges")
+    assert _says(finding, "'lonely' at app.py:7")
+
+
+@pytest.mark.parametrize(
+    ("caller", "name", "candidates"),
+    [
+        ("app.py::main", "other", ()),
+        # The call runs one of those named, whatever it is called.
+        ("app.py::main", "lonely", ("lib/other.py::lonely",)),
+        ("lib/util.py::lonely", "lonely", ()),
+    ],
+    ids=["another name", "closed on others", "its own body"],
+)
+def test_an_open_call_that_cannot_run_it_withholds_nothing(caller, name, candidates):
+    assert _with_open_call(caller, name, candidates).safe_to_delete
+
+
+@pytest.mark.parametrize("path", ["lib/util.py", "app.py"], ids=["its own file", "another file"])
+def test_calls_nobody_read_withhold_what_their_file_declares(path):
+    graph = _graph()
+    symbol = "lib/util.py::lonely"
+    graph.add_node(symbol, node_type="symbol", name="lonely", language="python", start_line=1)
+    graph.add_edge("lib/util.py", symbol, edge_type="defines")
+    graph.add_node("app.py", node_type="file", language="python")
+    for file in ("lib/util.py", "app.py"):
+        stamp_open_calls(graph, file, [])
+    graph.nodes[path]["has_error"] = True
+    finding = _finding()
+    apply_deletion_gate([finding], graph, None, OpenCalls(graph))
+    assert finding.safe_to_delete == (path == "app.py")
+    assert _says(finding, "could not all be read") == (path != "app.py")
+
+
+def test_open_calls_stay_out_of_the_share():
+    graph = _graph(origins=("import_scoped",) * 4)
+    rows = [OpenCall(f"n{i}", "lib/util.py::lonely", i, "unresolved") for i in range(6)]
+    stamp_open_calls(graph, "lib/util.py", rows)
+    assert _gate(_finding(), graph).safe_to_delete
 
 
 @pytest.mark.parametrize("language", [None, ""])

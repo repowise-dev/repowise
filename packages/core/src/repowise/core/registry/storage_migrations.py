@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import Column, MetaData, String, Table, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 
+from repowise.core.persistence.sql import begin_immediate, file_is_read_only
 from repowise.core.registry.plugins import PluginRecord, note_registration
 
 if TYPE_CHECKING:
@@ -58,17 +59,11 @@ class StorageMigration:
 
 def _write_refused(exc: DBAPIError) -> str | None:
     """Why the store could not take the write, matched by error code; None otherwise."""
-    orig = exc.orig
-    code = getattr(orig, "sqlite_errorcode", None)
-    if code is not None:
-        primary = code & 0xFF
-        if primary == sqlite3.SQLITE_READONLY:
-            return "the store is read-only"
-        if primary == sqlite3.SQLITE_BUSY:
-            return "another writer holds the store"
-        return None
-    if getattr(orig, "sqlstate", None) == "25006":  # PostgreSQL read-only transaction
+    # 25006 is PostgreSQL's read-only transaction.
+    if file_is_read_only(exc) or getattr(exc.orig, "sqlstate", None) == "25006":
         return "the store is read-only"
+    if getattr(exc.orig, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+        return "another writer holds the store"
     return None
 
 
@@ -192,7 +187,7 @@ class StorageMigrationRegistry:
         key = (migration.namespace, migration.revision)
         async with conn.begin():
             if dialect == "sqlite":
-                await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                await conn.run_sync(begin_immediate)
             elif dialect == "postgresql":
                 await conn.execute(
                     text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_LOCK_KEY}

@@ -24,6 +24,7 @@ from ..models import (
     CallSite,
     ParsedFile,
 )
+from ..open_calls import OpenCallLog, stamp_open_calls
 from ..resolution_containment import Failure, resolve_contained
 from ..resolved_call import ResolvedCall
 from ..symbol_identity import file_of_symbol, make_symbol_id, module_symbol_id
@@ -762,6 +763,7 @@ class ResolveMixin:
             progress.on_phase_start("graph.calls", len(files_with_calls))
         for path, parsed in files_with_calls:
             external: list[ExternalCallSite] = []
+            undecided = OpenCallLog()
             resolved = resolve_contained(
                 self.resolve_failures,
                 "calls",
@@ -770,18 +772,15 @@ class ResolveMixin:
                 path,
                 parsed.calls,
                 external,
+                undecided,
             )
             if resolved is None:
                 # The file's package calls are missing, so the stored set is incomplete.
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
-            for caller, callees in resolver.refused_callees.items():
-                if caller in self._graph:
-                    self._graph.nodes[caller]["refused_callees"] = sorted(callees)
-            for caller, count in resolver.undecided_calls.items():
-                if caller in self._graph:
-                    self._graph.nodes[caller]["undecided_calls"] = count
+            if resolved is not None:
+                stamp_open_calls(self._graph, path, undecided.rows())
             # While the resolver's per-file caches still hold this file.
             self._add_external_refs(resolver, (path,), external_sites)
             for rc in _from_use_source(self._graph, resolved or ()):
@@ -846,7 +845,9 @@ class ResolveMixin:
                 progress.on_item_done("graph.calls")
 
         called = {path for path, _ in files_with_calls}
-        uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
+        uncalled = [path for path, _ in self._scoped_items(scope) if path not in called]
+        for path in uncalled:
+            stamp_open_calls(self._graph, path, ())
         self._add_external_refs(resolver, uncalled, external_sites)
         for path, _ in self._scoped_items(scope):
             if (row := resolver.engine_reads(path)) is not None:

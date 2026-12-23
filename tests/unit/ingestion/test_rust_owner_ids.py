@@ -28,6 +28,7 @@ from repowise.core.ingestion.symbol_identity import (
 from repowise.server.mcp_server._enclosing import display_name
 from repowise.server.mcp_server._symbol_lookup import bare_name, symbol_id_variants
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
+from tests.unit._open_calls import open_calls
 from tests.unit.ingestion.test_rust_cfg_variants import _ids, _parse
 
 _ERROR = """pub enum Error { Io, Text }
@@ -211,6 +212,14 @@ def test_a_call_reaches_the_impl_that_takes_its_argument(error: str, tmp_path: P
         if d.get("edge_type") == "calls"
     ]
     assert called == [f"src/lib.rs::Error::from#impl(From<std_{error}_Error>)"]
+
+
+def test_a_call_whose_argument_is_not_known_is_left_open(tmp_path: Path) -> None:
+    text = f"{_ERROR}{_SECOND}pub fn run() -> Error {{ Error::from(unknown!()) }}\n"
+    graph = _graph({"src/lib.rs": text}, tmp_path)
+    (call,) = [c for c in open_calls(graph) if c.name == "from"]
+    assert (call.reason, call.closed) == ("overload", True)
+    assert len(call.candidates) == 2
 
 
 _FAN = """pub struct Fan;
