@@ -491,6 +491,26 @@ def test_init_and_update_hand_the_collected_units_to_the_tech_stack(tmp_path, mo
     assert {i.name: i.version for i in items}["Java"] == "11"
 
 
+def test_dynamic_hint_failure_warning_reads_as_one_sentence(tmp_path, monkeypatch):
+    builder = SimpleNamespace(
+        build_units=_collect(tmp_path, {"pom.xml": _BOOT_POM, **_APP}),
+        add_framework_edges=lambda names: 0,
+        add_dynamic_edges=lambda edges: None,
+        dotnet_index=None,
+    )
+    monkeypatch.setattr(tech_stack, "load_maven_reactor", None)
+    from repowise.core.ingestion import dynamic_hints
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(dynamic_hints.HintRegistry, "extract_all", boom)
+    logs: list[str] = []
+    _add_synthetic_edges(tmp_path, builder, [], {}, logs.append, None)
+    assert any("Dynamic edges will be missing" in line for line in logs)
+    assert not builder.synthetic_edges_complete
+
+
 def test_gradle_java_level_spellings(tmp_path):
     from repowise.core.ingestion.external_systems.gradle import DeclaredJvmVersions
 
