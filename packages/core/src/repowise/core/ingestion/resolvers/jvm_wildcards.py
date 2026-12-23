@@ -57,9 +57,12 @@ def wildcard_files(
 
 
 def _kotlin_facade(path: str) -> str | None:
-    """``UtilKt``, the class Java calls the top-level functions of ``Util.kt`` through."""
+    """``UtilKt``, the class Java calls the functions of ``Util.kt`` and ``util.kt`` through.
+
+    Ceiling: a file that renames its class with ``@file:JvmName`` is not known by that name.
+    """
     stem, dot, extension = path.rpartition("/")[2].rpartition(".")
-    return f"{stem}Kt" if dot and extension == "kt" else None
+    return f"{stem[:1].upper()}{stem[1:]}Kt" if dot and extension == "kt" else None
 
 
 def _written_names(path: str, ctx: ResolverContext) -> frozenset[str] | None:

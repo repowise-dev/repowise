@@ -93,14 +93,15 @@ def test_a_kotlin_operator_is_used_without_its_name(
     assert _linked(tmp_path, files, "app/Main.kt") == {"com/shop/Ops.kt"}
 
 
-def test_java_reaches_kotlin_functions_through_the_file_class(tmp_path: Path) -> None:
+@pytest.mark.parametrize("path", ["com/shop/Format.kt", "com/shop/format.kt"])
+def test_java_reaches_kotlin_functions_through_the_file_class(tmp_path: Path, path: str) -> None:
     files = {
-        "com/shop/Format.kt": "package com.shop\nfun pretty() = 1\n",
+        path: "package com.shop\nfun pretty() = 1\n",
         "app/Main.java": (
             "package app;\nimport com.shop.*;\nclass Main { int x = FormatKt.pretty(); }\n"
         ),
     }
-    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Format.kt"}
+    assert _linked(tmp_path, files, "app/Main.java") == {path}
 
 
 def test_a_package_word_in_a_comment_does_not_name_the_package(tmp_path: Path) -> None:
