@@ -993,7 +993,8 @@ class TsconfigResolver:
     def _parse_json_lenient(config_path: Path) -> dict[str, Any] | None:
         """Parse JSON with comment and trailing-comma tolerance (common in tsconfig)."""
         try:
-            text = config_path.read_text(encoding="utf-8", errors="ignore")
+            # ``tsc`` skips a BOM; ``json.loads`` refuses it.
+            text = config_path.read_text(encoding="utf-8-sig", errors="ignore")
             try:
                 data = json.loads(text)
             except json.JSONDecodeError:
