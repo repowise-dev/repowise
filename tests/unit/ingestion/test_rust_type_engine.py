@@ -792,7 +792,7 @@ fn f(b: Box<A>, r: &A) { b./*wrapper*/name(); (*b)./*held*/name(); (*r)./*same*/
 """)
     assert found == {
         "inner": "Named::name@1",
-        "wrapper": "impl#Named for Box<T>::name@4",
+        "wrapper": "Box::name@4",
         "held": "A::name@3",
         "same": "A::name@3",
     }

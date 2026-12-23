@@ -389,7 +389,10 @@ class Traits:
         if base[0] in ("v", "p"):
             return ("p", base, trait, name)
         ways = self._having(base, key) if key is not None else self._impls(base).held
+        known: Type = None
         for impl in ways:
+            if known is not None and impl.is_blanket:
+                break
             info = self._index.info(impl.trait)
             if info is None or not any(p is not None and p[2] == name for p in info.params):
                 continue
@@ -397,9 +400,11 @@ class Traits:
             if fixed is None or not self.match(impl.trait, trait, impl.info.key, fixed):
                 continue
             found = self.settled(substitute(self._given(impl.info, name), fixed))
-            if found is not None:
-                return found
-        return None
+            if found is None or (known is not None and known != found):
+                # What several impls say differently, or one says unread, is left open.
+                return None
+            known = found
+        return known
 
     def _associated(self, trait: Type, key: str | None, name: str) -> Type:
         info = self._index.info(trait)
@@ -542,12 +547,13 @@ class Traits:
         which nothing was found."""
         if t is None or is_variable(t) or t[0] == "p" or not self._impls(t).closed:
             return False
-        if t[0] == "v" and not self.declared_bounds(t):
+        bounds = self.declared_bounds(t) if t[0] == "v" else ()
+        if t[0] == "v" and not bounds:
             # A bound that nothing is known of is not among them.
             return False
         if any(self._bounds_hold(i, t) is None for i, _ in self._declaring(t, name) if i.is_blanket):
             return False
-        return not any(self._is_given_here(trait, name) for trait in (t, *self._traits_of(t)))
+        return not any(self._is_given_here(trait, name) for trait in (t, *bounds, *self._traits_of(t)))
 
     def _is_given_here(self, trait: Type, name: str) -> bool:
         """Whether an impl of the repo gives a trait from outside its *name*."""
