@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from ...engine import TypeEngine
 from ...facts import Header, TRef
@@ -29,6 +29,8 @@ class Rust:
     def __init__(self, crates: Crates) -> None:
         self._crates = crates
         self._held: _Program | None = None
+        #: What the bodies of the file read last asked by name, see :meth:`RustReader._once`.
+        self._asked: tuple[str, dict[Any, Any]] = ("", {})
 
     def _program(self, index: Index) -> _Program:
         if self._held is None or self._held.index is not index:
@@ -39,7 +41,9 @@ class Rust:
 
     def reader(self, index: Index, member: MemberInfo) -> RustReader:
         program = self._program(index)
-        return RustReader(index, program.modules, program.traits, member)
+        if self._asked[0] != member.place.path:
+            self._asked = (member.place.path, {})
+        return RustReader(index, program.modules, program.traits, member, self._asked[1])
 
     def type_named(self, ref: TRef, at: Place, index: Index) -> Type:
         return self._program(index).written.named(ref, at)

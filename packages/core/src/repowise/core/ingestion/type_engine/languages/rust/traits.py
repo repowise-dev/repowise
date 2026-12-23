@@ -632,6 +632,8 @@ class Traits:
 
     def in_scope(self, picks: tuple[Pick, ...], scope: Scope) -> tuple[Pick, ...]:
         """Those of *picks* whose trait has a name in *scope*, all where none has."""
+        if len(picks) < 2:
+            return picks
 
         def visible(pick: Pick) -> bool:
             info = self._index.info(pick.trait)

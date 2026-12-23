@@ -7,10 +7,10 @@ after the others, which often say what a closure is given.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import islice
-from typing import Any
+from typing import Any, TypeVar
 
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr
@@ -18,9 +18,11 @@ from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
 from ...types import NULL, Type, substitute
 from .inference import Inference
-from .modules import PRIMITIVES, TYPES, VALUES, Item, Modules
+from .modules import PRIMITIVES, TYPES, VALUES, Item, Modules, Scope
 from .traits import NUMBER, Pick, Traits, is_variable
 from .written import OPEN
+
+T = TypeVar("T")
 
 UNIT: Type = ("t", (), ())
 BOOL: Type = ("x", "bool", ())
@@ -105,11 +107,19 @@ class _Callee:
 
 
 class RustReader:
-    def __init__(self, index: Index, modules: Modules, traits: Traits, member: MemberInfo) -> None:
+    def __init__(
+        self,
+        index: Index,
+        modules: Modules,
+        traits: Traits,
+        member: MemberInfo,
+        asked: dict[Any, Any],
+    ) -> None:
         self._index = index
         self._modules = modules
         self._traits = traits
         self._member = member
+        self._asked = asked
         self._infer = Inference(traits)
         self._answers: dict[int, Answer] = {}
         #: Those that wait for the type a trait is meant of.
@@ -173,6 +183,17 @@ class RustReader:
         t = self._read(expr, env, wanted)
         self._infer.coerce(t, wanted)
         return t
+
+    def _once(self, question: Any, find: Callable[[], T]) -> T:
+        """What *find* gives, kept for the file: its bodies ask most names several times.
+        Only for what rests on nothing but the *question* and the index."""
+        if question not in self._asked:
+            self._asked[question] = find()
+        found: T = self._asked[question]
+        return found
+
+    def _methods(self, on: Type, name: str, scope: Scope) -> tuple[tuple[Pick, ...], bool]:
+        return self._once((on, name, scope), lambda: self._traits.methods(on, name, scope))
 
     def _each(self, exprs: Iterable[Expr], env: _Env) -> None:
         for expr in exprs:
@@ -516,7 +537,8 @@ class RustReader:
     # -- Names -------------------------------------------------------------
 
     def _value_item(self, names: tuple[str, ...], env: _Env) -> Item:
-        return self._modules.path(names, self._modules.scope_of(env.at), VALUES)
+        scope = self._modules.scope_of(env.at)
+        return self._once((names, scope), lambda: self._modules.path(names, scope, VALUES))
 
     def _type_at(self, path: Any, env: _Env) -> Type:
         """The type *path* writes."""
@@ -748,10 +770,10 @@ class RustReader:
         _, value, name, targs, site = callee
         on = self._infer.known(self._read(value, env))
         scope = self._modules.scope_of(env.at)
-        picks, outside = self._traits.methods(on, name, scope)
+        picks, outside = self._methods(on, name, scope)
         if picks and value[:2] == ("unary", "*") and self._form(value[2], env) is None:
             # ``*x`` is what ``x`` refers to, or what a smart pointer holds.
-            held, _ = self._traits.methods(self._behind(on), name, scope)
+            held, _ = self._methods(self._behind(on), name, scope)
             picks, outside = (picks, outside) if held == picks else ((), False)
         if len({_owner_form(p) for p in picks} | {VALUE}) > 1:
             picks = _of_form(picks, self._form(value, env))
