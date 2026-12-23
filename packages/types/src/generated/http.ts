@@ -6105,6 +6105,19 @@ export interface SuspectsResponse {
   note: string;
 }
 
+export interface SymbolDocument {
+  file_path: string;
+  line: number;
+  section: string;
+  matched_token: string;
+}
+
+export interface SymbolDocumentsResponse {
+  documents: SymbolDocument[];
+  truncated: boolean;
+  unavailable: "checkout_missing" | null;
+}
+
 /**
  * Transparent breakdown of the composite importance score so the UI can
  * explain *why* a symbol ranks where it does. All fields are normalized to

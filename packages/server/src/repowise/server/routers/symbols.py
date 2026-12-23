@@ -22,6 +22,8 @@ from repowise.core.persistence.models import (
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.schemas import Paginated, SymbolImportanceComponents, SymbolResponse
+from repowise.server.schemas.symbols import SymbolDocumentsResponse
+from repowise.server.services.document_symbols import load_symbol_documents
 from repowise.server.services.symbol_ranking import (
     compute_components,
     rank_symbols,
@@ -350,6 +352,33 @@ async def search_symbols(
     )
 
 
+async def _require_symbol(session: AsyncSession, repo_id: str, symbol_id: str) -> WikiSymbol:
+    result = await session.execute(
+        select(WikiSymbol).where(
+            WikiSymbol.repository_id == repo_id,
+            WikiSymbol.symbol_id == symbol_id,
+        )
+    )
+    sym = result.scalar_one_or_none()
+    if sym is None:
+        raise HTTPException(status_code=404, detail=f"Symbol not found: {symbol_id}")
+    return sym
+
+
+@router.get("/documents")
+async def symbol_documents(
+    repo_id: str,
+    symbol_id: str,
+    session: AsyncSession = Depends(get_db_session),
+) -> SymbolDocumentsResponse:
+    """Indexed Markdown documents that explicitly refer to this symbol."""
+    repo = await crud.get_repository(session, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    sym = await _require_symbol(session, repo_id, symbol_id)
+    return await load_symbol_documents(session, repo.local_path, sym)
+
+
 @router.get("/detail")
 async def symbol_detail(
     repo_id: str = Query(..., description="Repository ID"),
@@ -361,15 +390,7 @@ async def symbol_detail(
     Symbol row + function blame + callers/callees + graph metrics +
     governing decisions + parent-file context.
     """
-    result = await session.execute(
-        select(WikiSymbol).where(
-            WikiSymbol.repository_id == repo_id,
-            WikiSymbol.symbol_id == symbol_id,
-        )
-    )
-    sym = result.scalar_one_or_none()
-    if sym is None:
-        raise HTTPException(status_code=404, detail=f"Symbol not found: {symbol_id}")
+    sym = await _require_symbol(session, repo_id, symbol_id)
 
     symbol = SymbolResponse.from_orm(sym)
     pagerank_map, churn_map = await _file_signals(session, repo_id, {sym.file_path})
