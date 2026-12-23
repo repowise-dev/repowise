@@ -1,0 +1,341 @@
+"""Rust calls answered from types: each case writes the calls it asks about as
+``/*n*/name(...)`` and says which declaration each one runs."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.call_resolver import CallResolver
+
+_MARK = re.compile(r"/\*(\w+)\*/")
+
+Files = dict[str, str]
+Asked = Callable[[Files | str], dict[str, str]]
+
+
+@pytest.fixture
+def asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Asked:
+    """What each marked call runs, as ``Type::name@line`` with the file in front where it
+    is not the caller's. Read from a whole build, which knows the crates."""
+    made: list[CallResolver] = []
+    init = CallResolver.__init__
+
+    def keep(self: CallResolver, *args: object, **named: object) -> None:
+        init(self, *args, **named)  # type: ignore[arg-type]
+        made.append(self)
+
+    monkeypatch.setattr(CallResolver, "__init__", keep)
+
+    def ask(files: Files | str) -> dict[str, str]:
+        files = {"src/lib.rs": files} if isinstance(files, str) else dict(files)
+        files.setdefault("Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\n')
+        for path, text in files.items():
+            target = tmp_path / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8", newline="\n")
+        builder, parser, lines = GraphBuilder(tmp_path), ASTParser(), {}
+        for info in FileTraverser(tmp_path).traverse():
+            parsed = parser.parse_file(info, Path(info.abs_path).read_bytes())
+            lines |= {s.id: s.start_line for s in parsed.symbols}
+            builder.add_file(parsed)
+        builder.build()
+        engine = made[-1]._rust_engine()
+        found: dict[str, str] = {}
+        for path, text in files.items():
+            for mark in _MARK.finditer(text):
+                answer = engine.answers(path)[len(text[: mark.end()].encode())]
+                symbols = [f"{s.removeprefix(f'{path}::')}@{lines[s]}" for s in answer.symbols]
+                unknown = f"?{answer.unknown}" if answer.unknown else "outside"
+                found[mark[1]] = " ".join(symbols) or unknown
+        return found
+
+    return ask
+
+
+def test_a_chain_is_followed_through_what_each_call_returns(asked: Asked) -> None:
+    found = asked("""pub struct Job;
+pub struct Line { pub first: Job }
+impl Job {
+    pub fn new() -> Self { Job }
+    pub fn on(&mut self) -> &mut Self { self }
+    pub fn try_run(&self) -> Result<Line, String> { todo!() }
+    pub fn maybe(&self) -> Option<Line> { None }
+}
+impl Line { pub fn show(&self) {} }
+pub struct Decoy;
+impl Decoy { pub fn show(&self) {} pub fn on(&self) {} }
+fn a() -> Result<(), String> {
+    Job::/*new*/new()./*on*/on()./*again*/on()./*run*/try_run()?./*show*/show();
+    if let Some(line) = Job::new().maybe() { line./*some*/show(); line.first./*field*/on(); }
+    Ok(())
+}
+""")
+    assert found == {
+        "new": "Job::new@4",
+        "on": "Job::on@5",
+        "again": "Job::on@5",
+        "run": "Job::try_run@6",
+        "show": "Line::show@9",
+        "some": "Line::show@9",
+        "field": "Job::on@5",
+    }
+
+
+def test_a_variable_gets_its_type_from_later_code(asked: Asked) -> None:
+    found = asked("""use std::collections::HashMap;
+#[derive(Default)]
+pub struct Item;
+impl Item { pub fn go(&self) {} pub fn load(n: u8) -> std::io::Result<Item> { Ok(Item) } }
+fn a(raw: Vec<u8>) {
+    let mut held = Vec::new();
+    held.push(Item);
+    for item in &held { item./*pushed*/go(); }
+    let mut by = HashMap::new();
+    by.insert("a", Item);
+    if let Some(item) = by.get("a") { item./*value*/go(); }
+    let read: std::io::Result<Vec<_>> = raw.iter().map(|n| Item::load(*n)).collect();
+    for item in read.unwrap() { item./*collected*/go(); }
+    held.iter().filter(|i| { i./*closure*/go(); true }).map(|i| i).for_each(|i| i./*last*/go());
+    let made: Item = Default::default();
+    made./*made*/go();
+}
+""")
+    assert set(found.values()) == {"Item::go@4"}
+
+
+def test_defaults_of_type_parameters_fill_a_written_type_only(asked: Asked) -> None:
+    found = asked("""pub struct Text;
+impl Text { pub fn join(&self) {} }
+pub struct Num;
+impl Num { pub fn join(&self) {} }
+pub struct Bind<V = Text> { value: V }
+impl<V> Bind<V> { fn of(value: V) -> Bind<V> { Bind { value } } }
+fn a(b: &Bind, c: &Bind<Num>) {
+    b.value./*default*/join();
+    c.value./*given*/join();
+    let d = Bind::of(Num);
+    d.value./*inferred*/join();
+}
+""")
+    assert found == {"default": "Text::join@2", "given": "Num::join@4", "inferred": "Num::join@4"}
+
+
+def test_an_impl_written_on_an_alias_is_one_of_the_type(asked: Asked) -> None:
+    found = asked("""use std::sync::Arc;
+pub struct Rec;
+impl Rec { fn shown(&self) {} }
+pub struct Alias<T> { target: T }
+type RecAlias = Alias<Arc<Rec>>;
+impl RecAlias { fn shown(&self) {} }
+fn a(x: &Alias<Arc<Rec>>, y: &Alias<u8>) {
+    x./*alias*/shown();
+    x.target./*target*/shown();
+    y./*other*/shown();
+}
+""")
+    assert found == {
+        "alias": "RecAlias::shown@6",
+        "target": "Rec::shown@3",
+        "other": "outside",
+    }
+
+
+def test_an_impl_for_a_library_type_takes_only_what_it_is_written_for(asked: Asked) -> None:
+    found = asked("""use std::io;
+pub enum Code { A }
+impl From<Code> for i32 { fn from(c: Code) -> Self { 1 } }
+impl From<Code> for io::Error { fn from(c: Code) -> Self { todo!() } }
+fn a(code: Code, flag: bool, other: std::fmt::Error) {
+    i32::/*number*/from(code);
+    i32::/*library*/from(flag);
+    io::Error::/*error*/from(Code::A);
+    io::Error::/*outside*/from(other);
+}
+""")
+    assert found["number"].startswith("i32::from")
+    assert found["error"].startswith("Error::from")
+    assert (found["library"], found["outside"]) == ("outside", "outside")
+
+
+def test_the_argument_picks_among_impls_of_one_trait(asked: Asked) -> None:
+    found = asked("""pub struct A; pub struct B; pub struct Both;
+impl From<A> for Both { fn from(a: A) -> Self { Both } }
+impl From<B> for Both { fn from(b: B) -> Self { Both } }
+fn a(unread: impl Sized) {
+    Both::/*a*/from(A);
+    Both::/*b*/from(B);
+    Both::/*neither*/from(missing());
+}
+""")
+    assert found == {
+        "a": "Both::from#impl(From<A>)@2",
+        "b": "Both::from#impl(From<B>)@3",
+        "neither": "?overload",
+    }
+
+
+def test_traits_give_methods_to_what_has_them(asked: Asked) -> None:
+    found = asked("""pub trait Shape { fn area(&self) -> u8; fn twice(&self) -> u8 { self./*own*/area() } }
+pub struct Sq;
+impl Shape for Sq { fn area(&self) -> u8 { 1 } }
+pub trait Source { type Out; fn next_one(&self) -> Self::Out; }
+impl Source for Sq { type Out = Line; fn next_one(&self) -> Line { Line } }
+pub struct Line;
+impl Line { fn show(&self) {} }
+fn a<T: Shape>(t: T, d: &dyn Shape, s: Sq) {
+    t./*bound*/area();
+    d./*object*/area();
+    s./*impl*/area();
+    s./*given*/twice();
+    s.next_one()./*assoc*/show();
+    Shape::/*path*/area(&s);
+}
+fn b<S: Source<Out = Line>>(s: S) { s.next_one()./*fixed*/show(); }
+""")
+    assert found == {
+        "own": "Shape::area@1",
+        "bound": "Shape::area@1",
+        "object": "Shape::area@1",
+        "impl": "Sq::area@3",
+        "given": "Shape::twice@1",
+        "assoc": "Line::show@7",
+        "path": "Sq::area@3",
+        "fixed": "Line::show@7",
+    }
+
+
+def test_a_pointer_is_followed_and_its_own_methods_come_first(asked: Asked) -> None:
+    found = asked("""use std::ops::Deref; use std::rc::Rc; use std::sync::{Arc, Mutex};
+pub struct In; impl In { fn go(&self) {} fn len(&self) {} }
+pub struct Out { held: In } impl Out { fn len(&self) {} }
+impl Deref for Out { type Target = In; fn deref(&self) -> &In { &self.held } }
+fn a(o: Out, r: Rc<In>, b: Box<Out>, m: Arc<Mutex<In>>) {
+    o./*deref*/go(); o./*own*/len(); r./*rc*/go(); b./*both*/go();
+    m.lock().unwrap()./*guard*/go();
+}
+""")
+    assert found == {
+        "deref": "In::go@2",
+        "own": "Out::len@3",
+        "rc": "In::go@2",
+        "both": "In::go@2",
+        "guard": "In::go@2",
+    }
+
+
+def test_what_is_not_known_is_never_guessed(asked: Asked) -> None:
+    found = asked("""use other::Thing;
+pub struct Only; impl Only { pub fn unique_name(&self) {} }
+fn a(t: Thing) {
+    t./*foreign*/unique_name();
+    t.next()./*after*/unique_name();
+    missing()./*unread*/unique_name();
+    let unique_name = |n: u8| n;
+    /*local*/unique_name(1);
+}
+""")
+    assert not any("Only" in answer for answer in found.values()), found
+
+
+def test_names_follow_modules_and_uses(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": """pub mod shapes; mod app;
+pub use shapes::Sq as Square;
+pub fn helper() {}
+""",
+            "src/shapes.rs": """pub struct Sq; impl Sq { pub fn new() -> Self { Sq } pub fn go(&self) {} }
+pub fn helper() {}
+""",
+            "src/app.rs": """use crate::Square; use super::shapes::*;
+fn a() { let s = Square::/*new*/new(); s./*go*/go(); /*glob*/helper(); crate::/*root*/helper();
+  { fn helper() {} /*inner*/helper(); } }
+""",
+        }
+    )
+    assert found["new"] == "src/shapes.rs::Sq::new@1"
+    assert found["go"] == "src/shapes.rs::Sq::go@1"
+    assert found["glob"] == "src/shapes.rs::helper@2"
+    assert found["root"] == "src/lib.rs::helper@3"
+    assert "helper@1" not in found["inner"] and "helper@2" not in found["inner"]
+
+
+# Builder chains and facade crates: the cases of #7869.
+
+_BUILDERS = """pub struct ExternalThing;
+pub struct SearcherBuilder;
+impl SearcherBuilder {
+    pub fn new() -> SearcherBuilder { SearcherBuilder }
+    pub fn line_number(&mut self, yes: bool) -> RET { self }
+    pub fn max_matches(&mut self, limit: usize) -> RET { self }
+    pub fn unknown(&mut self) -> Missing { todo!() }
+    pub fn build(&self) -> u32 { 0 }
+}
+"""
+_DECOY = """pub struct OtherBuilder;
+impl OtherBuilder {
+    pub fn line_number(&mut self, yes: bool) -> &mut Self { self }
+    pub fn build(&self) -> u32 { 1 }
+}
+"""
+
+
+@pytest.mark.parametrize("returned", ["&mut Self", "&mut SearcherBuilder", "SearcherBuilder"])
+def test_a_builder_chain_stays_on_its_builder(asked: Asked, returned: str) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "pub mod search; pub mod decoy; pub mod app;\n",
+            "src/search.rs": _BUILDERS.replace("RET", returned),
+            "src/decoy.rs": _DECOY,
+            "src/app.rs": """use crate::search::SearcherBuilder;
+pub fn chain() -> u32 {
+    SearcherBuilder::new().unknown()./*lost*/max_matches(3)./*end*/build();
+    SearcherBuilder::/*new*/new()
+        ./*line*/line_number(true)
+        ./*max*/max_matches(3)
+        ./*build*/build()
+}
+""",
+        }
+    )
+    assert found.pop("lost").startswith("?") and found.pop("end").startswith("?")
+    assert found == {
+        "new": "src/search.rs::SearcherBuilder::new@4",
+        "line": "src/search.rs::SearcherBuilder::line_number@5",
+        "max": "src/search.rs::SearcherBuilder::max_matches@6",
+        "build": "src/search.rs::SearcherBuilder::build@8",
+    }
+
+
+@pytest.mark.parametrize(
+    ("facade", "path", "seen"),
+    [
+        ("pub extern crate grep_cli as cli;", "cli", True),
+        ("pub extern crate grep_cli;", "grep_cli", True),
+        ("pub extern crate grep_cli as cli;", "missing", False),
+    ],
+)
+def test_a_facade_crate_hands_on_what_it_makes_public(
+    asked: Asked, facade: str, path: str, seen: bool
+) -> None:
+    files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n'}
+    for name, package in (("grep", "grep"), ("cli", "grep-cli"), ("app", "app")):
+        files[f"crates/{name}/Cargo.toml"] = f'[package]\nname = "{package}"\nversion = "0.1.0"\n'
+    files["crates/grep/src/lib.rs"] = f"{facade}\n"
+    files["crates/cli/src/lib.rs"] = """pub struct Reader;
+impl Reader { pub fn new() -> Reader { Reader } pub fn errors(&mut self) -> &mut Reader { self } }
+"""
+    files["crates/app/src/main.rs"] = (
+        f"fn run() {{ grep::{path}::Reader::/*new*/new()./*chained*/errors(); }}\n"
+    )
+    found = asked(files)
+    if seen:
+        assert found["new"] == "crates/cli/src/lib.rs::Reader::new@2"
+        assert found["chained"] == "crates/cli/src/lib.rs::Reader::errors@2"
+    else:
+        assert not any("Reader" in answer for answer in found.values()), found
