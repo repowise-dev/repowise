@@ -315,12 +315,19 @@ class Kotlin:
         """A type of a package goes where a type nobody read or an open one of the
         library is wanted, never where one of the repo is."""
         if p[0] == "x":
-            return SAME if a[1] == p[1] else UNDECIDED
+            if a[1] == p[1]:
+                return SAME
+            # Two packages can have a type of one name, but neither derives from the other.
+            (one, _, name), (two, _, other) = a[1].rpartition("."), p[1].rpartition(".")
+            return None if name == other and one and two else UNDECIDED
         if p[0] == "f":
             return FREE
         info = relations.index.info(p)
         if info is None:
             return UNDECIDED
+        if a in p[2]:
+            # Nothing is a list of itself.
+            return None
         return FREE if info.library and p[1] not in FINAL else None
 
     @staticmethod

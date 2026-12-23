@@ -55,6 +55,11 @@ class Target(NamedTuple):
         return self.hit.member
 
     @property
+    def params(self) -> Sequence[Param]:
+        """What the arguments go to, which is not the receiver."""
+        return self.hit.member.decl.params[1 if self.extends else 0 :]
+
+    @property
     def symbol(self) -> str | None:
         return self.hit.member.decl.symbol_id
 
@@ -109,12 +114,18 @@ class Chooser:
 
     # -- Does it take the arguments ----------------------------------------
 
-    def _fit(self, target: Target, args: Sequence[Given], targs: tuple[Type, ...]) -> Fit | None:
-        member, own = target.member, target.owner
-        params = member.decl.params[1:] if target.extends else member.decl.params
+    def placed(self, target: Target, args: Sequence[Given]) -> list[int] | None:
+        """The parameter of *target* each argument goes to, None where they do not fit."""
+        member = target.member
+        params = target.params
         placed = place(params, args)
         if placed is None and not _REPEATS.isdisjoint(member.decl.mods):
             placed = place(self._defaulted(member, params), args)
+        return placed
+
+    def _fit(self, target: Target, args: Sequence[Given], targs: tuple[Type, ...]) -> Fit | None:
+        member, own, params = target.member, target.owner, target.params
+        placed = self.placed(target, args)
         if placed is None:
             return None
         declared: Sequence[Type] = self._index.signature(member).params

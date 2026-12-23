@@ -18,8 +18,8 @@ from ...types import Type, erase, is_open, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env
 from .choosing import Chooser, Fit, Given, Target
-from .known import ARRAY, LIST
-from .names import Level, applied, companions, nested
+from .known import LIST
+from .names import Level, applied, companions, is_neighbour, nested
 
 if TYPE_CHECKING:
     from .frontend import Kotlin
@@ -28,12 +28,19 @@ if TYPE_CHECKING:
 _OPEN = frozenset({"lambda", "ref"})
 
 
+class Held(NamedTuple):
+    """A value a call may run: its type, and the property that holds it."""
+
+    type: Type
+    symbol: str | None = None
+
+
 class Scoped(NamedTuple):
     """What a called name means in one scope."""
 
     targets: Sequence[Target] = ()
-    #: The types of a property of the name, whose ``invoke`` the call runs.
-    values: Sequence[Type] = ()
+    #: What properties of the name hold, whose ``invoke`` the call runs.
+    values: Sequence[Held] = ()
     #: An interface a lambda is made into (``Runnable { }``).
     sam: TypeInfo | None = None
     #: The full name of something outside the repo that the file imports.
@@ -183,15 +190,17 @@ class Caller(Evaluator):
         if found and isinstance(local, Group):
             yield self._extending(local.hits, t, env)
         elif found and _extends(self.type_of(local)):
-            yield Scoped(values=(self.type_of(local),))
+            yield Scoped(values=(Held(self.type_of(local)),))
         values = [r for r in env.at.receivers if r is not None and r[0] != "o"]
         for r in env.at.receivers:
             if r is not None and r[0] == "o":
                 yield self._extending(self.statics(r, name)[0], t, env)
         for r in values:
             hits = self.index.members(r, name).hits
-            held = [self.held(h) for h in hits if h.member.is_value]
-            yield self._extending(hits, t, env)._replace(values=[*filter(_extends, held)])
+            held = [self._value_of(h) for h in hits if h.member.is_value]
+            yield self._extending(hits, t, env)._replace(
+                values=[v for v in held if _extends(v.type)]
+            )
         for level in self.kt.names.levels(name, env.at, self.index):
             scoped = self._extending([Hit(m, {}, 0) for m in level.members], t, env)
             yield scoped._replace(outside=level.outside)
@@ -213,8 +222,11 @@ class Caller(Evaluator):
             if member.is_function:
                 targets.append(Target(hit))
             elif member.is_value and not targets:
-                values.append(self.held(hit))
+                values.append(self._value_of(hit))
         return Scoped(targets, values)
+
+    def _value_of(self, hit: Hit) -> Held:
+        return Held(self.held(hit), hit.member.decl.symbol_id)
 
     def _extending(self, hits: Iterable[Hit], receiver: Type, env: Env) -> Scoped:
         return Scoped(
@@ -239,8 +251,7 @@ class Caller(Evaluator):
             info = target
         self.index.log.ask(info.asked)
         if info.kind in ("object", "companion"):
-            hits = self.index.members(self.index.instance(info), "invoke").hits
-            yield self._scoped(hits, env)
+            yield self._invoking(self.index.instance(info), env)
             return
         if info.kind == "interface":
             yield Scoped(sam=info)
@@ -250,8 +261,11 @@ class Caller(Evaluator):
                 [Target(Hit(m, {}, 0), made=info) for m in made if self.is_visible(m, env.at)]
             )
         for companion in companions(info):
-            hits = self.index.members(self.index.instance(companion), "invoke").hits
-            yield self._scoped(hits, env)
+            yield self._invoking(self.index.instance(companion), env)
+
+    def _invoking(self, t: Type, env: Env) -> Scoped:
+        """The members of *t* that a call of a value of it runs."""
+        return _operators(self._scoped(self.index.members(t, "invoke").hits, env))
 
     def _implied(self, info: TypeInfo) -> MemberInfo:
         """The constructor of a class that nobody read one of."""
@@ -292,6 +306,8 @@ class Caller(Evaluator):
         did, and what it gives. *strict*: something nobody read may have the name too, so
         a lone function that does not take them is not what is meant."""
         misfits: dict[str | None, Target] = {}
+        #: Those of them that at least take this many arguments, by these names.
+        near: list[Target] = []
         #: Whether a value of the name has a type nobody could say.
         unread = False
         for scope in scopes:
@@ -301,16 +317,15 @@ class Caller(Evaluator):
                 if fits:
                     best = self.chooser.best(fits, args, self.path)
                     return True, self._settled(best, site, args, env, wanted)
-                misfits.update(
-                    (t.symbol, t)
-                    for t in scope.targets
-                    if not t.member.library and not t.extends
-                )
-            for t in scope.values:
-                if t is None:
+                for t in scope.targets:
+                    if not t.member.library and not t.extends:
+                        misfits[t.symbol] = t
+                        near += [t] * (self.chooser.placed(t, args) is not None)
+            for value in scope.values:
+                if value.type is None:
                     unread = True
                     continue
-                done, given = self.invoked(t, site, args, env, wanted)
+                done, given = self.invoked(value.type, site, args, env, wanted, value.symbol)
                 if done:
                     return True, given
             if scope.sam is not None and (made := self._sam(scope.sam, site, args)) is not None:
@@ -326,10 +341,10 @@ class Caller(Evaluator):
             return False, None
         self.settle(args)
         symbols = tuple(s for s in misfits if s is not None)
-        if len(misfits) == 1 and symbols:
+        if len(misfits) == 1 and symbols and near:
             # Nothing else has the name, so an argument was read wrong.
             self.answer(site, Answer(symbols))
-            (only,) = misfits.values()
+            only = near[0]
             if only.made is not None:
                 return True, applied(only.made, (), self.index)
             return True, erase(self.returned(only.member), only.member.id)
@@ -337,9 +352,16 @@ class Caller(Evaluator):
         return True, None
 
     def invoked(
-        self, t: Type, site: int | None, args: list[Given], env: Env, wanted: Type = None
+        self,
+        t: Type,
+        site: int | None,
+        args: list[Given],
+        env: Env,
+        wanted: Type = None,
+        symbol: str | None = None,
     ) -> tuple[bool, Type]:
-        """A call of a value of the type *t*, which runs its ``invoke``."""
+        """A call of a value of the type *t*, which runs its ``invoke``. That of a
+        function is no declaration, so the call reaches the property *symbol* holding it."""
         if t is None:
             self.settle(args)
             self.answer(site, Answer(unknown="value"))
@@ -349,18 +371,16 @@ class Caller(Evaluator):
             for i, arg in enumerate(args):
                 if arg.open is not None:
                     self.open_type(arg.open, params[i] if i < len(params) else None)
-            self.answer(site, OUTSIDE)
+            self.answer(site, Answer((symbol,)) if symbol is not None else OUTSIDE)
             return True, t[2]
         if t[0] == "x":
             self.settle(args)
             self.answer(site, OUTSIDE)
             return True, None
-        if not self._has_invoke(t, env):
+        scopes = [_operators(scope) for scope in self.on(t, "invoke", env)]
+        if not any(scope.targets for scope in scopes):
             return False, None
-        return self.run(self.on(t, "invoke", env), site, args, (), env, wanted)
-
-    def _has_invoke(self, t: Type, env: Env) -> bool:
-        return any(scope.targets for scope in self.on(t, "invoke", env))
+        return self.run(scopes, site, args, (), env, wanted)
 
     def _sam(self, info: TypeInfo, site: int | None, args: list[Given]) -> Type:
         """``Runnable { }``: the interface stands for what a lambda is made into."""
@@ -485,10 +505,7 @@ class Caller(Evaluator):
         info = self.index.types.get(t[1])
         if info is None or info.kind != "enum":
             return None
-        one: Type = ("c", *t[1:])
-        return {"entries": ("c", LIST, (one,)), "values": ("c", ARRAY, (one,))}.get(
-            name, one if name == "valueOf" else None
-        )
+        return ("c", LIST, (("c", *t[1:]),)) if name == "entries" else None
 
     def _extension_value(self, hits: Iterable[Hit], receiver: Type) -> Type:
         """The type of the extension property among *hits* that is written for *receiver*."""
@@ -532,6 +549,23 @@ class Caller(Evaluator):
             return self.run(self.on(t, name, env), None, given, (), env)[1]
         finally:
             self._recording = recording
+
+
+#: What marks a function that an operator may run. An override does not repeat it.
+_OPERATOR = frozenset({"operator", "override"})
+
+
+def _operators(scope: Scoped) -> Scoped:
+    """Without the functions that are no operators. Any Java function may be one."""
+    return scope._replace(
+        targets=[
+            t
+            for t in scope.targets
+            if t.member.library
+            or not _OPERATOR.isdisjoint(t.member.decl.mods)
+            or (t.member.owner is not None and is_neighbour(t.member.owner))
+        ]
+    )
 
 
 def _extends(t: Type) -> bool:

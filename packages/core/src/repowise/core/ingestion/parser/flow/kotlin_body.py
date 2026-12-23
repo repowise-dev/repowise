@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-from ...models import CallReceiver, CallSite
+from ...models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite
 from ...type_engine.facts import REST, UNREAD, Bound, Expr, Param, TRef, plain
 from ...type_engine.limits import MAX_NESTING
 
@@ -743,7 +743,7 @@ def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:
     while node.type == "unary_expression" and named(node):
         node = named(node)[-1]
     if node.type in _STRINGS:
-        return "String", None
+        return STRING_LITERAL_RECEIVER, None
     if node.type == "call_expression":
         callee = named(node)[0]
         at = callee.children[-1] if callee.type == "navigation_expression" else callee

@@ -15,6 +15,9 @@ from typing import Any
 from ...models import CallSite
 from ...type_engine.facts import Body, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
 from .kotlin_body import (
+    BOOLEAN,
+    INT,
+    STRING,
     UNIT,
     KotlinBody,
     child,
@@ -175,6 +178,8 @@ class KotlinFile:
         statements: list[Any] = []
         if body is not None:
             self._declarations(body, held, statements)
+        if kind == "enum" or (kind == "class" and "data" in mods):
+            self._generated(node, held)
         self._initializer(node, held, written, statements)
         if reader is not None and given is None:
             around.parts.append((name, -1, ("local", name, None, tuple(held.parts)), None))
@@ -208,6 +213,28 @@ class KotlinFile:
                         mods=_modifiers(part),
                     )
                 )
+
+    def _generated(self, node: Any, held: _Open) -> None:
+        """The functions the compiler writes for a ``data`` or an ``enum class``."""
+        own: TRef = ("self",)
+        made: list[tuple[str, tuple[Param, ...], TRef]]
+        if held.decl.kind == "enum":
+            name = Param("value", STRING)
+            made = [("values", (), ("n", "kotlin.Array", (own,), None)), ("valueOf", (name,), own)]
+        else:
+            params = held.members[0].params
+            copied = tuple(p._replace(default=("null",)) for p in params)
+            made = [("copy", copied, own)]
+            made += [(f"component{i + 1}", (), p.type) for i, p in enumerate(params)]
+            made += [("toString", (), STRING), ("hashCode", (), INT)]
+            made.append(("equals", (Param("other", library_type("Any")),), BOOLEAN))
+        written = {member.name for member in held.members}
+        mods = ("static",) if held.decl.kind == "enum" else ("operator",)
+        held.members += [
+            Member(name, "function", given, ret=ret, mods=mods, symbol_id=self.ids.at(node, name))
+            for name, given, ret in made
+            if name not in written
+        ]
 
     def _initializer(self, node: Any, held: _Open, written: Any, statements: list[Any]) -> None:
         """The bases, and the member that runs what stands outside every other one."""

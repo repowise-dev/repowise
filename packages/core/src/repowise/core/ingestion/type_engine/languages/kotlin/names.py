@@ -20,8 +20,12 @@ from .known import DEFAULT_SPACES, library_key
 #: not at all. The last argument: it is an ``expect`` declaration.
 Rank = Callable[[str, str, bool], int | None]
 
-#: A script is compiled on its own: nothing but its imports is in its scope.
+#: A script is compiled on its own: nothing but its imports is in its scope. That of a
+#: build sees its build logic too.
 _SCRIPT = ".kts"
+_BUILD_SCRIPT = ".gradle.kts"
+#: The highest rank of what stands in the source set of the file itself.
+_OWN_SET = 1
 
 
 class Level(NamedTuple):
@@ -133,7 +137,10 @@ class Names:
             outside = next((f for f in imports if not self.named(f, path, index)), None)
             yield _level(held, outside=outside, explicit=True)
         declared = self.declared(name, index)
-        if near := self._seen(declared.get(space, ()), path, index, imported=False):
+        near = self._seen(declared.get(space, ()), path, index, imported=False)
+        if not space:
+            near = [it for it in near if self._is_beside(path, it)]
+        if near:
             yield _level(near)
         stars = [m.decl.value[1] for m in index.exported(path, "*") if m.decl.value]
         held = []
@@ -159,12 +166,22 @@ class Names:
                 mods = it.mods if isinstance(it, TypeInfo) else it.decl.mods
                 if "private" in mods or other.endswith(_SCRIPT):
                     continue
-                if path.endswith(_SCRIPT) and not imported:
+                if path.endswith(_SCRIPT) and not (imported or path.endswith(_BUILD_SCRIPT)):
                     continue
                 if self.rank(path, it) is None:
                     continue
             seen.append(it)
         return self.nearest(seen, path)
+
+    def _is_beside(self, path: str, it: MemberInfo | TypeInfo) -> bool:
+        """Whether the file *path* and *it*, both without a package, are one program: the
+        folder says so where no build does."""
+        other = path_of(it)
+        if it.library or path.endswith(_BUILD_SCRIPT):
+            return True
+        rank = self.rank(path, it)
+        beside = other.rpartition("/")[0] == path.rpartition("/")[0]
+        return beside or (rank is not None and rank <= _OWN_SET)
 
     def expected(self, member: MemberInfo, index: Index) -> list[MemberInfo]:
         """The ``expect`` declarations of the function *member*."""

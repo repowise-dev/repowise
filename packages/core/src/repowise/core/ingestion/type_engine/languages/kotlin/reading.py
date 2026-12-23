@@ -19,7 +19,7 @@ from ...relate import FREE
 from ...types import NULL, Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env
-from .calling import Caller, Scoped
+from .calling import Caller, Held, Scoped
 from .choosing import Given, common
 from .known import (
     ARRAY,
@@ -648,19 +648,33 @@ class KotlinReader(Caller):
             if done:
                 return t
         unread = any(r is None or r[0] == "x" for r in env.at.receivers)
+        made = next((r for r in env.at.receivers if r is None or r[0] != "o"), None)
         scopes = self.free(name, env)
+        if made is not None and made[0] == "x" and name == self.member.name:
+            scopes = self._but_itself(scopes)
         done, t = self.run(scopes, site, args, given, env, wanted, strict=unread)
         if not done:
             self.settle(args)
-            made = next((r for r in env.at.receivers if r is None or r[0] != "o"), None)
             t = self._unwritten(made, name, site, len(args))
+            if t is None and name[:1].isupper():
+                # The constructor of a class nobody read.
+                t = self.kt.names.type(name, given, env.at, self.index)
         elif name in _CHECKS and written:
             self._hold(written[0][2], True, env)
         return t
 
+    def _but_itself(self, scopes: Iterable[Scoped]) -> Iterable[Scoped]:
+        """``fun show() { dialog.apply { show() } }`` hardly means itself."""
+        for scope in scopes:
+            yield scope._replace(
+                targets=[
+                    t for t in scope.targets if t.extends or t.member.id != self.member.id
+                ]
+            )
+
     def _after_value(self, scopes: Iterable[Scoped], *call: Any) -> tuple[bool, Type]:
         """A call where a value nobody could type has the name."""
-        return self.run([*scopes, Scoped(values=(None,))], *call)
+        return self.run([*scopes, Scoped(values=(Held(None),))], *call)
 
     def _local(self, group: Group, env: Env) -> Iterable[Any]:
         yield self._scoped(group.hits, env)
@@ -701,15 +715,7 @@ class KotlinReader(Caller):
         scopes = [self._scoped(hits, env)]
         for info in types:
             scopes += self.constructed(info, env)
-        done, made = self.run(scopes, site, args, targs, env, wanted)
-        if done:
-            return True, made
-        of_enum = self._of_enum(t, name)
-        if of_enum is None:
-            return False, None
-        self.settle(args)
-        self.answer(site, OUTSIDE)
-        return True, of_enum
+        return self.run(scopes, site, args, targs, env, wanted)
 
     def _call_in_package(
         self,
@@ -772,16 +778,12 @@ class KotlinReader(Caller):
         return self._unwritten(t, name, site, len(args))
 
     def _unwritten(self, t: Type, name: str, site: int | None, count: int) -> Type:
-        """A call on a *t* of a function no declaration in sight has: one every value has,
-        one a ``data class`` is given, one of something unread."""
+        """A call on a *t* of a function no declaration in sight has: one every value has
+        or one of something unread."""
         universal = self.kt.universal(name, count)
         if t is None:
             self.answer(site, Answer(unknown="receiver"))
             return universal
-        info = self.index.info(t)
-        if info is not None and "data" in info.mods and (universal or name == "copy"):
-            self._answer_symbols(site, (info.symbol_id,))
-            return universal or t
         chain = self.index.ancestors(t)
         outside = universal or (not chain.unknown and (chain.unseen or t[0] in ("f", "n")))
         self.answer(site, OUTSIDE if outside else Answer(unknown="member"))
