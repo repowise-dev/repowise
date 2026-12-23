@@ -87,12 +87,8 @@ def _resolve_single(
     ctx: ResolverContext,
     *,
     system_form: bool,
-    angled: bool = False,
 ) -> str | None:
-    """Resolve a single include path; returns the resolved repo file or None.
-
-    An *angled* one is not looked for in the importer's own directory.
-    """
+    """Resolve a single include path; returns the resolved repo file or None."""
     repo_root = ctx.repo_path.resolve() if ctx.repo_path else None
     importer_rel, importer_dir = _normalise_importer(importer_path, ctx)
 
@@ -140,7 +136,8 @@ def _resolve_single(
 
     # 4. Importer-directory relative
     candidate_rel = posixpath.normpath(posixpath.join(importer_dir, module_path))
-    if candidate_rel in ctx.path_set and not angled:
+    # An adapter named after the header it wraps (``adapters/ae.h`` with ``<ae.h>``) is not it.
+    if candidate_rel in ctx.path_set and candidate_rel != importer_rel:
         return candidate_rel
 
     # 6. Stem fallback (5 was system-include filter above)
@@ -198,7 +195,6 @@ def _stem_fallback(
     if "/" in written:
         return _nearest_suffix_match(written, importer_dir, ctx)
     name = written
-    # An adapter named after the header it wraps (``adapters/ae.h`` with ``<ae.h>``) is not it.
     candidates = [c for c in ctx.stem_map.get(Path(name).stem) or () if c != importer_rel]
     for candidate in candidates:
         if posixpath.basename(candidate).lower() == name:
@@ -217,7 +213,6 @@ def resolve_cpp_import(module_path: str, importer_path: str, ctx: ResolverContex
     # a quoted include, which the importer-relative join catches. The
     # stdlib filter is conservative — bare names like ``vector`` resolve
     # to None which is what we want.
-    angled = module_path.startswith("<")
     module_path = module_path.strip("<>")
     # Heuristic: if the raw text never collides with a repo file in
     # ``ctx.path_set`` AND it matches a stdlib name, treat as system.
@@ -231,6 +226,4 @@ def resolve_cpp_import(module_path: str, importer_path: str, ctx: ResolverContex
         # repos don't ship ``./vector`` next to a C++ TU.
         if is_stdlib_include(module_path):
             system_form = True
-    return _resolve_single(
-        module_path, importer_path, ctx, system_form=system_form, angled=angled
-    )
+    return _resolve_single(module_path, importer_path, ctx, system_form=system_form)
