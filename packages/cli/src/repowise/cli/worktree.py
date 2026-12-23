@@ -132,7 +132,9 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         # helper carries the pages with their versions, parents and FTS rows.
         from repowise.core.persistence.crud import repo_level_page_rekey_statements
 
-        has_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_fts'").fetchone()
+        has_fts = conn.execute(
+            "SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'"
+        ).fetchone()
         for sql, params in repo_level_page_rekey_statements(
             repo_id, old_name, dest_repo.name, has_page_fts=has_fts is not None
         ):

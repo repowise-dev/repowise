@@ -12,7 +12,13 @@ import pytest
 from sqlalchemy import text
 
 from repowise.core.persistence import database, search
-from repowise.core.persistence.database import create_engine, init_db
+from repowise.core.persistence.crud.page_rekey import rekey_repo_level_pages
+from repowise.core.persistence.database import (
+    create_engine,
+    create_session_factory,
+    get_session,
+    init_db,
+)
 from repowise.core.persistence.search import PAGE_FTS_COLUMNS, FullTextSearch
 from tests.shared_pages import add_page, key_pages_by_repository
 
@@ -189,3 +195,34 @@ async def test_an_interrupted_rebuild_keeps_the_old_index_and_runs_again(store, 
     async with store.connect() as conn:
         assert await search._page_fts_columns(conn) == list(PAGE_FTS_COLUMNS)
     assert len(await _rows(store)) == 2
+
+
+@pytest.mark.parametrize("old_shape", [False, True])
+async def test_renaming_a_repository_moves_only_its_own_overview(store, old_shape):
+    for repo_id in _BODY:
+        await add_page(
+            store,
+            repo_id,
+            "same",
+            id="repo_overview:same",
+            page_type="repo_overview",
+            content=_BODY[repo_id],
+        )
+        await FullTextSearch(store, repository_id=repo_id).index(
+            "repo_overview:same", "Overview", _BODY[repo_id], summary="", target_path="same"
+        )
+    if old_shape:
+        await _downgrade(store)
+
+    async with get_session(create_session_factory(store)) as session:
+        await rekey_repo_level_pages(session, repository_id="a", old_name="same", new_name="new")
+    await init_db(store)
+
+    assert await FullTextSearch(store, repository_id="a").list_indexed_ids() == {
+        _README,
+        "repo_overview:new",
+    }
+    assert await FullTextSearch(store, repository_id="b").list_indexed_ids() == {
+        _README,
+        "repo_overview:same",
+    }
