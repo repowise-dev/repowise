@@ -19,6 +19,7 @@ import pytest
 
 from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
+from repowise.core.pipeline.incremental.graph import _graph_update_decision
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 from tests.unit._graph_parity import graph_of as _graph
 from tests.unit._graph_parity import snapshot
@@ -677,6 +678,24 @@ def test_too_large_a_reach_is_refused() -> None:
     assert _scope_refusal({f"f{i}.py" for i in range(20)}, files) is None
     assert "reaches 21 of 100" in _scope_refusal({f"f{i}.py" for i in range(21)}, files)
     assert _scope_refusal({f"f{i}.py" for i in range(8)}, dict(list(files.items())[:10])) is None
+
+
+def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
+    files = {f"app/m{i}.py": f"def go{i}(raw):\n    return clean(raw)\n" for i in range(30)}
+    # `slug` is an added name and an added file's stem: once a file, not twice.
+    files |= {f"app/n{i}.py": f"def other{i}(raw):\n    return slug(raw)\n" for i in range(20)}
+    files |= {"pkg/util.py": "def ping():\n    return 1\n"}
+    tree, seed = _index(tmp_path, files)
+    _edit(pkg__util_DOT_py="def clean(raw):\n    return raw\n\ndef slug(raw):\n    return raw\n")(tree)
+
+    (tree / "pkg" / "slug.py").write_text("def slug(raw):\n    return raw\n")
+
+    plan = _patch(tree, seed).patch_plan
+    decision = _graph_update_decision(enabled=True, seed_edges=seed, patch_plan=plan)
+
+    assert plan.reason.startswith("the edit reaches ")
+    assert "clean" not in decision["reason"]
+    assert decision["widest_name"] == "clean"
 
 
 def test_a_planner_failure_falls_back_to_the_full_build(
