@@ -104,6 +104,7 @@ class _Facts:
     providers: int
     consumers: int
     connected: set[str]
+    called: set[str]  # the part of ``connected`` a runtime edge reaches
     walked_repos: list[str]
     node_repos: set[str]
 
@@ -156,6 +157,23 @@ def _build_edges_only(facts: _Facts) -> EvidenceReason | None:
     )
 
 
+def _services_without_runtime_edge(facts: _Facts) -> EvidenceReason | None:
+    if not facts.runtime_edges:
+        return None  # no runtime edge at all: _build_edges_only owns that case
+    unread = [s for s in facts.services if s in facts.connected - facts.called]
+    if not unread:
+        return None
+    return EvidenceReason(
+        code="services_without_runtime_edge",
+        state=EVIDENCE_PARTIAL,
+        message=(
+            f"{len(unread)} of {len(facts.services)} services are linked only by a package "
+            f"or project reference: {_named(unread)}"
+        ),
+        subjects=unread,
+    )
+
+
 def _isolated_services(facts: _Facts) -> EvidenceReason | None:
     if not facts.connected:
         return None  # nothing is connected: the edge rules above own that case
@@ -193,6 +211,7 @@ _RULES: tuple[Callable[[_Facts], EvidenceReason | None], ...] = (
     _too_few_services,
     _no_cross_service_edges,
     _build_edges_only,
+    _services_without_runtime_edge,
     _isolated_services,
     _repos_without_contracts,
 )
@@ -203,6 +222,7 @@ def _facts(graph: SystemGraph) -> _Facts:
     known = set(services)
     runtime = build = 0
     connected: set[str] = set()
+    called: set[str] = set()
     for edge in graph.edges:
         if not edge.structural or edge.source not in known or edge.target not in known:
             continue
@@ -210,6 +230,7 @@ def _facts(graph: SystemGraph) -> _Facts:
             build += 1
         else:
             runtime += 1
+            called.update((edge.source, edge.target))
         connected.update((edge.source, edge.target))
     diagnostics = graph.diagnostics
     return _Facts(
@@ -219,6 +240,7 @@ def _facts(graph: SystemGraph) -> _Facts:
         providers=diagnostics.total_providers,
         consumers=diagnostics.total_consumers,
         connected=connected,
+        called=called,
         walked_repos=sorted(graph.repo_provenance),
         node_repos={n.repo for n in graph.nodes},
     )

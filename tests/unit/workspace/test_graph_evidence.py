@@ -68,6 +68,15 @@ def test_build_references_only_are_partial():
     assert evidence.runtime_edges == 0
 
 
+def test_a_service_reached_only_by_a_package_reference_is_partial():
+    """Its calls were never seen, though another pair of services has one."""
+    graph = _graph(["web", "api", "lib"], [_edge("web", "api"), _edge("web", "lib", "package")])
+    evidence = graph_evidence(graph)
+    assert not evidence.scored
+    assert _codes(evidence) == ["services_without_runtime_edge"]
+    assert evidence.reasons[0].subjects == ["lib"]
+
+
 def test_an_isolated_service_and_a_repo_without_contracts_are_partial():
     graph = _graph(
         ["web", "api", "batch"], [_edge("web", "api")], walked=["web", "api", "batch", "infra"]
@@ -100,6 +109,7 @@ def test_every_rule_reports_a_closed_state():
         worst,
         _graph(["a", "b"], []),
         _graph(["a", "b"], [_edge("a", "b", "package")]),
+        _graph(["a", "b", "c"], [_edge("a", "b"), _edge("a", "c", "package")]),
         _graph(["a", "b", "c"], [_edge("a", "b")], walked=["a", "b", "c", "d"]),
     ]
     seen = {r.code: r.state for g in graphs for r in graph_evidence(g).reasons}
