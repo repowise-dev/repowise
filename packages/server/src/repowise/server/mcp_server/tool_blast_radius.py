@@ -347,6 +347,9 @@ async def _resolve_symbol_targets(
             "consumer_count": len(links),
             "consumers_truncated": max(0, len(links) - len(consumers)),
         }
+        # It registers these routes; what handles them has no symbol.
+        if not any(c.get("symbol_id") for c in contracts):
+            block["relation"] = "registers"
         if any("tests" in row for row in consumers):
             block["tests_summary"] = (
                 f"tests to run: {tests_total} across {len(consumers)} consumer(s), "

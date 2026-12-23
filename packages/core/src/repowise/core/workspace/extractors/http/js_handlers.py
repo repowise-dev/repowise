@@ -1,0 +1,65 @@
+"""The handler a Node router call takes: ``app.get('/x', auth, handler)``.
+
+The last argument answers the request, after any middleware. It names a function
+(``listUsers``, ``users.list``) or is one written there, which has no symbol of
+its own, so its lines are what a reader joins calls on.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, NamedTuple
+
+from ..base import line_at
+from ..strings import match_paren, split_top_level
+
+if TYPE_CHECKING:
+    from ..base import ScanContext
+
+_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
+_FUNCTION_RE = re.compile(r"(?:async\b\s*)?(?:function\b|[\w$]+\s*=>)")
+_TYPE_ARGUMENTS = r"(?:<[^()]*>\s*)?"
+_PARAMETERS_RE = re.compile(rf"(?:async\b\s*)?{_TYPE_ARGUMENTS}\(")
+_ARROW_RE = re.compile(r"\s*(?::[^;]*?)?=>")
+_WRAPPER_RE = re.compile(rf"[\w$.]+\s*{_TYPE_ARGUMENTS}\(\s*")
+
+
+class WrittenHandler(NamedTuple):
+    """What a route call says of its handler: the *name*, or the first and last of its *lines*."""
+
+    name: str | None = None
+    lines: tuple[int, int] | None = None
+
+
+def _is_function(code: str) -> bool:
+    """Whether *code* opens with a function: ``(req, res) => ...``, ``async function (...) {...}``,
+    or either one in a wrapper (``asyncHandler(async (req, res) => {...})``)."""
+    while _FUNCTION_RE.match(code) is None:
+        params = _PARAMETERS_RE.match(code)
+        if params is not None:
+            close = match_paren(code, params.end() - 1)
+            return close > 0 and _ARROW_RE.match(code, close + 1) is not None
+        wrapper = _WRAPPER_RE.match(code)
+        if wrapper is None:
+            return False
+        code = code[wrapper.end() :]
+    return True
+
+
+def written_handler(ctx: ScanContext, paren: int) -> WrittenHandler:
+    """The handler of the route call opening at *paren*; empty for any other last argument."""
+    # Read with comments and strings blanked, so neither splits or ends the call.
+    code = ctx._mask(strings=True) or ctx.content
+    close = match_paren(code, paren)
+    if close < 0:
+        return WrittenHandler()
+    inner = code[paren + 1 : close].rstrip().removesuffix(",").rstrip()
+    last = split_top_level(inner, ",")[-1]
+    end = paren + 1 + len(inner)
+    start = end - len(last.lstrip())
+    last = last.strip()
+    if _NAME_RE.fullmatch(last):
+        return WrittenHandler(name=last)
+    if not _is_function(last):
+        return WrittenHandler()
+    return WrittenHandler(lines=(line_at(ctx.content, start), line_at(ctx.content, end - 1)))

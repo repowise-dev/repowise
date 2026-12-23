@@ -118,6 +118,24 @@ def test_handler_and_client_function_targets_count_only_their_own_route(repo: Pa
     )
 
 
+def test_a_function_that_registers_routes_says_so(repo: Path) -> None:
+    """Two functions of the file register the same two routes, and neither handles them."""
+    store_path = repo / ".repowise" / "contracts.json"
+    data = json.loads(store_path.read_text(encoding="utf-8"))
+    targets = [f"{ROUTES_FILE}::{name}" for name in ("setup", "setup_v2")]
+    providers = [c for c in data["contracts"] if c["role"] == "provider"]
+    data["contracts"] = [c for c in data["contracts"] if c["role"] != "provider"] + [
+        {**c, "meta": {**c["meta"], "registered_in": target}}
+        for c in providers
+        for target in targets
+    ]
+    store_path.write_text(json.dumps(data), encoding="utf-8")
+    cards = _card(repo, *targets, ROUTES_FILE)
+    line = f"2 routes called from 2 places in this repo: {CLIENT_FILE}:2,7"
+    assert [cards[t]["in_repo_contracts"] for t in targets] == [f"registers {line}"] * 2
+    assert cards[ROUTES_FILE]["in_repo_contracts"] == line
+
+
 def test_client_file_names_the_routes_it_calls_and_their_handlers(repo: Path) -> None:
     card = _card(repo, CLIENT_FILE)[CLIENT_FILE]
     assert card["in_repo_contracts"] == (
