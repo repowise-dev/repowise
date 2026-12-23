@@ -2942,6 +2942,14 @@
     "batchPromptAction": "为这 {count} 项复制提示词"
   },
   "symbols": {
+    "documents": {
+      "title": "引用此符号的文档",
+      "line": "第 {line} 行",
+      "empty": "在已索引的 Markdown 文档中未找到引用。",
+      "unavailable": "无法访问仓库的本地工作区。",
+      "error": "无法加载文档引用。",
+      "truncated": "按字母顺序显示前 {count} 个文档。"
+    },
     "clearFileFilter": "清除文件筛选",
     "fileOnly": "仅显示该文件中的符号"
   },

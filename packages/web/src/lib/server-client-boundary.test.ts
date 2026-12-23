@@ -30,6 +30,11 @@ function resolveAlias(spec: string): string | null {
  * `app/` imports from a client module must therefore be a component.
  */
 describe("server/client module boundary", () => {
+  it("keeps SymbolPage href callbacks on the client with SymbolDetailBody", () => {
+    const page = path.join(SRC, "../../ui/src/symbols/symbol-page.tsx");
+    expect(isClient(readFileSync(page, "utf8"))).toBe(true);
+  });
+
   it("server files under app/ import only components from client modules", () => {
     const offenders: string[] = [];
     for (const file of walk(path.join(SRC, "app"))) {

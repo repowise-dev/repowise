@@ -7,6 +7,7 @@ import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { SymbolPage } from "@repowise-dev/ui/symbols";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import type { SymbolDetailResponse } from "@repowise-dev/types/symbols";
+import { SymbolDocuments } from "./symbol-documents";
 
 interface Props {
   params: Promise<{ id: string; symbolId: string }>;
@@ -43,6 +44,7 @@ export default async function SymbolEntityPage({ params }: Props) {
           { label: detail.symbol.name },
         ]}
       />
+      <SymbolDocuments repoId={id} symbolId={detail.symbol.symbol_id} />
     </PageFrame>
   );
 }

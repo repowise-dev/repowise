@@ -3129,6 +3129,14 @@
     "batchPromptAction": "Copy prompt for these {count}"
   },
   "symbols": {
+    "documents": {
+      "title": "Documents referring to this symbol",
+      "line": "Line {line}",
+      "empty": "No references found in indexed Markdown documents.",
+      "unavailable": "The repository checkout is unavailable.",
+      "error": "Couldn’t load document references.",
+      "truncated": "Showing the first {count} documents in alphabetical order."
+    },
     "clearFileFilter": "Clear file filter",
     "fileOnly": "showing symbols in this file only"
   },
