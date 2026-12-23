@@ -43,24 +43,24 @@ public protocol ExpressibleByArrayLiteral { associatedtype ArrayLiteralElement; 
 public protocol ExpressibleByDictionaryLiteral { associatedtype Key; associatedtype Value; init(dictionaryLiteral elements: (Key, Value)...) }
 
 public struct AnyHashable: Hashable { public init<H: Hashable>(_ base: H); public var base: Any; public var description: String }
-public struct Hasher { public init(); public mutating func combine<H: Hashable>(_ value: H); public mutating func combine(bytes: UnsafeRawBufferPointer); public func finalize() -> Int }
+public struct Hasher { public init(); public mutating func combine<H: Hashable>(_ value: H) {}; public mutating func combine(bytes: UnsafeRawBufferPointer) {}; public func finalize() -> Int {} }
 public struct ObjectIdentifier: Hashable, Comparable { public init(_ x: AnyObject); public init(_ x: Any.Type); public var hashValue: Int }
 public struct Mirror { public init(reflecting subject: Any); public var children: [(label: String?, value: Any)]; public var subjectType: Any.Type }
 public struct Never: Error {}
 
 public struct Bool: Hashable, CustomStringConvertible, ExpressibleByBooleanLiteral, Codable, LosslessStringConvertible {
   public init(); public init(_ value: Bool); public init?(_ description: String)
-  public mutating func toggle()
-  public static func random() -> Bool
+  public mutating func toggle() {}
+  public static func random() -> Bool {}
 }
 
 public enum Optional<Wrapped>: ExpressibleByNilLiteral {
   case none
   case some(Wrapped)
   public init(_ some: Wrapped)
-  public func map<U>(_ transform: (Wrapped) throws -> U) -> U?
-  public func flatMap<U>(_ transform: (Wrapped) throws -> U?) -> U?
-  public mutating func take() -> Wrapped?
+  public func map<U>(_ transform: (Wrapped) throws -> U) -> U? {}
+  public func flatMap<U>(_ transform: (Wrapped) throws -> U?) -> U? {}
+  public mutating func take() -> Wrapped? {}
   public var unsafelyUnwrapped: Wrapped { get }
 }
 
@@ -68,11 +68,11 @@ public enum Result<Success, Failure> {
   case success(Success)
   case failure(Failure)
   public init(catching body: () throws -> Success)
-  public func map<NewSuccess>(_ transform: (Success) -> NewSuccess) -> Result<NewSuccess, Failure>
-  public func mapError<NewFailure>(_ transform: (Failure) -> NewFailure) -> Result<Success, NewFailure>
-  public func flatMap<NewSuccess>(_ transform: (Success) -> Result<NewSuccess, Failure>) -> Result<NewSuccess, Failure>
-  public func flatMapError<NewFailure>(_ transform: (Failure) -> Result<Success, NewFailure>) -> Result<Success, NewFailure>
-  public func get() throws -> Success
+  public func map<NewSuccess>(_ transform: (Success) -> NewSuccess) -> Result<NewSuccess, Failure> {}
+  public func mapError<NewFailure>(_ transform: (Failure) -> NewFailure) -> Result<Success, NewFailure> {}
+  public func flatMap<NewSuccess>(_ transform: (Success) -> Result<NewSuccess, Failure>) -> Result<NewSuccess, Failure> {}
+  public func flatMapError<NewFailure>(_ transform: (Failure) -> Result<Success, NewFailure>) -> Result<Success, NewFailure> {}
+  public func get() throws -> Success {}
 }
 
 // -- Numbers ---------------------------------------------------------------------------
@@ -164,42 +164,42 @@ public protocol Sequence<Element> {
   func withContiguousStorageIfAvailable<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R?
 }
 extension Sequence {
-  public func map<T>(_ transform: (Element) throws -> T) -> [T]
-  public func flatMap<S: Sequence>(_ transform: (Element) throws -> S) -> [S.Element]
-  public func flatMap<R>(_ transform: (Element) throws -> R?) -> [R]
-  public func compactMap<R>(_ transform: (Element) throws -> R?) -> [R]
-  public func filter(_ isIncluded: (Element) throws -> Bool) -> [Element]
-  public func forEach(_ body: (Element) throws -> Void)
-  public func reduce<R>(_ initialResult: R, _ nextPartialResult: (R, Element) throws -> R) -> R
-  public func reduce<R>(into initialResult: R, _ updateAccumulatingResult: (inout R, Element) throws -> ()) -> R
-  public func first(where predicate: (Element) throws -> Bool) -> Element?
-  public func contains(where predicate: (Element) throws -> Bool) -> Bool
-  public func contains(_ element: Element) -> Bool
-  public func allSatisfy(_ predicate: (Element) throws -> Bool) -> Bool
-  public func count(where predicate: (Element) throws -> Bool) -> Int
-  public func enumerated() -> EnumeratedSequence<Self>
-  public func reversed() -> [Element]
-  public func sorted() -> [Element]
-  public func sorted(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> [Element]
-  public func shuffled() -> [Element]
-  public func min() -> Element?
-  public func max() -> Element?
-  public func min(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> Element?
-  public func max(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> Element?
-  public func joined() -> [Element.Element]
-  public func joined(separator: String = "") -> String
-  public func elementsEqual<S: Sequence>(_ other: S) -> Bool
-  public func elementsEqual<S: Sequence>(_ other: S, by areEquivalent: (Element, S.Element) throws -> Bool) -> Bool
-  public func starts<S: Sequence>(with possiblePrefix: S) -> Bool
-  public func lexicographicallyPrecedes<S: Sequence>(_ other: S) -> Bool
-  public func dropFirst(_ k: Int = 1) -> [Element]
-  public func dropLast(_ k: Int = 1) -> [Element]
-  public func prefix(_ maxLength: Int) -> [Element]
-  public func suffix(_ maxLength: Int) -> [Element]
-  public func prefix(while predicate: (Element) throws -> Bool) -> [Element]
-  public func drop(while predicate: (Element) throws -> Bool) -> [Element]
-  public func split(separator: Element, maxSplits: Int = 1, omittingEmptySubsequences: Bool = true) -> [[Element]]
-  public func split(maxSplits: Int = 1, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) -> [[Element]]
+  public func map<T>(_ transform: (Element) throws -> T) -> [T] {}
+  public func flatMap<S: Sequence>(_ transform: (Element) throws -> S) -> [S.Element] {}
+  public func flatMap<R>(_ transform: (Element) throws -> R?) -> [R] {}
+  public func compactMap<R>(_ transform: (Element) throws -> R?) -> [R] {}
+  public func filter(_ isIncluded: (Element) throws -> Bool) -> [Element] {}
+  public func forEach(_ body: (Element) throws -> Void) {}
+  public func reduce<R>(_ initialResult: R, _ nextPartialResult: (R, Element) throws -> R) -> R {}
+  public func reduce<R>(into initialResult: R, _ updateAccumulatingResult: (inout R, Element) throws -> ()) -> R {}
+  public func first(where predicate: (Element) throws -> Bool) -> Element? {}
+  public func contains(where predicate: (Element) throws -> Bool) -> Bool {}
+  public func contains(_ element: Element) -> Bool {}
+  public func allSatisfy(_ predicate: (Element) throws -> Bool) -> Bool {}
+  public func count(where predicate: (Element) throws -> Bool) -> Int {}
+  public func enumerated() -> EnumeratedSequence<Self> {}
+  public func reversed() -> [Element] {}
+  public func sorted() -> [Element] {}
+  public func sorted(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> [Element] {}
+  public func shuffled() -> [Element] {}
+  public func min() -> Element? {}
+  public func max() -> Element? {}
+  public func min(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> Element? {}
+  public func max(by areInIncreasingOrder: (Element, Element) throws -> Bool) -> Element? {}
+  public func joined() -> [Element.Element] {}
+  public func joined(separator: String = "") -> String {}
+  public func elementsEqual<S: Sequence>(_ other: S) -> Bool {}
+  public func elementsEqual<S: Sequence>(_ other: S, by areEquivalent: (Element, S.Element) throws -> Bool) -> Bool {}
+  public func starts<S: Sequence>(with possiblePrefix: S) -> Bool {}
+  public func lexicographicallyPrecedes<S: Sequence>(_ other: S) -> Bool {}
+  public func dropFirst(_ k: Int = 1) -> [Element] {}
+  public func dropLast(_ k: Int = 1) -> [Element] {}
+  public func prefix(_ maxLength: Int) -> [Element] {}
+  public func suffix(_ maxLength: Int) -> [Element] {}
+  public func prefix(while predicate: (Element) throws -> Bool) -> [Element] {}
+  public func drop(while predicate: (Element) throws -> Bool) -> [Element] {}
+  public func split(separator: Element, maxSplits: Int = 1, omittingEmptySubsequences: Bool = true) -> [[Element]] {}
+  public func split(maxSplits: Int = 1, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) -> [[Element]] {}
   public var lazy: LazySequence<Self> { get }
 }
 
@@ -222,29 +222,30 @@ public protocol Collection<Element>: Sequence {
 }
 extension Collection {
   public var first: Element? { get }
-  public func firstIndex(of element: Element) -> Index?
-  public func firstIndex(where predicate: (Element) throws -> Bool) -> Index?
-  public func index(of element: Element) -> Index?
-  public func index(where predicate: (Element) throws -> Bool) -> Index?
-  public func dropFirst(_ k: Int = 1) -> SubSequence
-  public func dropLast(_ k: Int = 1) -> SubSequence
-  public func prefix(_ maxLength: Int) -> SubSequence
-  public func suffix(_ maxLength: Int) -> SubSequence
-  public func prefix(while predicate: (Element) throws -> Bool) -> SubSequence
-  public func drop(while predicate: (Element) throws -> Bool) -> SubSequence
-  public func prefix(upTo end: Index) -> SubSequence
-  public func prefix(through position: Index) -> SubSequence
-  public func suffix(from start: Index) -> SubSequence
-  public func split(separator: Element, maxSplits: Int = 1, omittingEmptySubsequences: Bool = true) -> [SubSequence]
-  public func split(maxSplits: Int = 1, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) -> [SubSequence]
-  public func randomElement() -> Element?
-  public mutating func popFirst() -> Element?
-  public mutating func removeFirst() -> Element
-  public mutating func removeFirst(_ k: Int)
+  public func firstIndex(of element: Element) -> Index? {}
+  public func firstIndex(where predicate: (Element) throws -> Bool) -> Index? {}
+  public func index(of element: Element) -> Index? {}
+  public func index(where predicate: (Element) throws -> Bool) -> Index? {}
+  public func dropFirst(_ k: Int = 1) -> SubSequence {}
+  public func dropLast(_ k: Int = 1) -> SubSequence {}
+  public func prefix(_ maxLength: Int) -> SubSequence {}
+  public func suffix(_ maxLength: Int) -> SubSequence {}
+  public func prefix(while predicate: (Element) throws -> Bool) -> SubSequence {}
+  public func drop(while predicate: (Element) throws -> Bool) -> SubSequence {}
+  public func prefix(upTo end: Index) -> SubSequence {}
+  public func prefix(through position: Index) -> SubSequence {}
+  public func suffix(from start: Index) -> SubSequence {}
+  public func split(separator: Element, maxSplits: Int = 1, omittingEmptySubsequences: Bool = true) -> [SubSequence] {}
+  public func split(maxSplits: Int = 1, omittingEmptySubsequences: Bool = true, whereSeparator isSeparator: (Element) throws -> Bool) -> [SubSequence] {}
+  public func randomElement() -> Element? {}
+  public mutating func popFirst() -> Element? {}
+  public mutating func removeFirst() -> Element {}
+  public mutating func removeFirst(_ k: Int) {}
   public subscript(bounds: ClosedRange<Index>) -> SubSequence { get }
   public subscript(bounds: PartialRangeFrom<Index>) -> SubSequence { get }
   public subscript(bounds: PartialRangeUpTo<Index>) -> SubSequence { get }
   public subscript(bounds: PartialRangeThrough<Index>) -> SubSequence { get }
+  public subscript(x: UnboundedRange) -> SubSequence { get }
 }
 public protocol BidirectionalCollection<Element>: Collection {
   func index(before i: Index) -> Index
@@ -252,23 +253,23 @@ public protocol BidirectionalCollection<Element>: Collection {
 }
 extension BidirectionalCollection {
   public var last: Element? { get }
-  public func last(where predicate: (Element) throws -> Bool) -> Element?
-  public func lastIndex(of element: Element) -> Index?
-  public func lastIndex(where predicate: (Element) throws -> Bool) -> Index?
-  public func reversed() -> ReversedCollection<Self>
-  public mutating func popLast() -> Element?
-  public mutating func removeLast() -> Element
-  public mutating func removeLast(_ k: Int)
+  public func last(where predicate: (Element) throws -> Bool) -> Element? {}
+  public func lastIndex(of element: Element) -> Index? {}
+  public func lastIndex(where predicate: (Element) throws -> Bool) -> Index? {}
+  public func reversed() -> ReversedCollection<Self> {}
+  public mutating func popLast() -> Element? {}
+  public mutating func removeLast() -> Element {}
+  public mutating func removeLast(_ k: Int) {}
 }
 public protocol RandomAccessCollection<Element>: BidirectionalCollection {}
 public protocol MutableCollection<Element>: Collection { mutating func swapAt(_ i: Index, _ j: Index) }
 extension MutableCollection {
-  public mutating func sort()
-  public mutating func sort(by areInIncreasingOrder: (Element, Element) throws -> Bool)
-  public mutating func reverse()
-  public mutating func shuffle()
-  public mutating func partition(by belongsInSecondPartition: (Element) throws -> Bool) -> Index
-  public mutating func withContiguousMutableStorageIfAvailable<R>(_ body: (inout UnsafeMutableBufferPointer<Element>) throws -> R) -> R?
+  public mutating func sort() {}
+  public mutating func sort(by areInIncreasingOrder: (Element, Element) throws -> Bool) {}
+  public mutating func reverse() {}
+  public mutating func shuffle() {}
+  public mutating func partition(by belongsInSecondPartition: (Element) throws -> Bool) -> Index {}
+  public mutating func withContiguousMutableStorageIfAvailable<R>(_ body: (inout UnsafeMutableBufferPointer<Element>) throws -> R) -> R? {}
 }
 public protocol RangeReplaceableCollection<Element>: Collection {
   init()
@@ -297,17 +298,17 @@ public struct LazySequence<Base: Sequence>: Collection {
   public typealias Element = Base.Element
   public typealias Index = Base.Index
   public typealias SubSequence = LazySequence<Base.SubSequence>
-  public func map<U>(_ transform: @escaping (Element) -> U) -> LazySequence<[U]>
-  public func filter(_ isIncluded: @escaping (Element) -> Bool) -> LazySequence<Base>
-  public func compactMap<U>(_ transform: @escaping (Element) -> U?) -> LazySequence<[U]>
-  public func flatMap<S: Sequence>(_ transform: @escaping (Element) -> S) -> LazySequence<[S.Element]>
-  public func reversed() -> LazySequence<[Element]>
+  public func map<U>(_ transform: @escaping (Element) -> U) -> LazySequence<[U]> {}
+  public func filter(_ isIncluded: @escaping (Element) -> Bool) -> LazySequence<Base> {}
+  public func compactMap<U>(_ transform: @escaping (Element) -> U?) -> LazySequence<[U]> {}
+  public func flatMap<S: Sequence>(_ transform: @escaping (Element) -> S) -> LazySequence<[S.Element]> {}
+  public func reversed() -> LazySequence<[Element]> {}
 }
 public struct ReversedCollection<Base: BidirectionalCollection>: BidirectionalCollection {
   public typealias Element = Base.Element
   public typealias SubSequence = ReversedCollection<Base.SubSequence>
   public struct Index: Comparable { public var base: Base.Index; public init(_ base: Base.Index) }
-  public func reversed() -> Base
+  public func reversed() -> Base {}
 }
 public struct Zip2Sequence<Sequence1: Sequence, Sequence2: Sequence>: Sequence { public typealias Element = (Sequence1.Element, Sequence2.Element); public typealias Iterator = AnyIterator<Element> }
 public struct Repeated<Element>: RandomAccessCollection { public typealias Index = Int; public typealias SubSequence = ArraySlice<Element>; public let repeatedValue: Element }
@@ -325,10 +326,10 @@ public struct Array<Element>: RandomAccessCollection, MutableCollection, RangeRe
   public init(repeating repeatedValue: Element, count: Int)
   public init(unsafeUninitializedCapacity: Int, initializingWith initializer: (inout UnsafeMutableBufferPointer<Element>, inout Int) throws -> Void)
   public var capacity: Int { get }
-  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R
-  public mutating func withUnsafeMutableBufferPointer<R>(_ body: (inout UnsafeMutableBufferPointer<Element>) throws -> R) -> R
-  public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) -> R
-  public mutating func withUnsafeMutableBytes<R>(_ body: (UnsafeMutableRawBufferPointer) throws -> R) -> R
+  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R {}
+  public mutating func withUnsafeMutableBufferPointer<R>(_ body: (inout UnsafeMutableBufferPointer<Element>) throws -> R) -> R {}
+  public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) -> R {}
+  public mutating func withUnsafeMutableBytes<R>(_ body: (UnsafeMutableRawBufferPointer) throws -> R) -> R {}
 }
 public struct ArraySlice<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral {
   public typealias Index = Int
@@ -336,7 +337,7 @@ public struct ArraySlice<Element>: RandomAccessCollection, MutableCollection, Ra
   public typealias SubSequence = ArraySlice<Element>
   public typealias Iterator = IndexingIterator<ArraySlice<Element>>
   public typealias ArrayLiteralElement = Element
-  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R
+  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R {}
 }
 public struct ContiguousArray<Element>: RandomAccessCollection, MutableCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral {
   public typealias Index = Int
@@ -344,8 +345,8 @@ public struct ContiguousArray<Element>: RandomAccessCollection, MutableCollectio
   public typealias SubSequence = ArraySlice<Element>
   public typealias Iterator = IndexingIterator<ContiguousArray<Element>>
   public typealias ArrayLiteralElement = Element
-  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R
-  public mutating func withUnsafeMutableBufferPointer<R>(_ body: (inout UnsafeMutableBufferPointer<Element>) throws -> R) -> R
+  public func withUnsafeBufferPointer<R>(_ body: (UnsafeBufferPointer<Element>) throws -> R) -> R {}
+  public mutating func withUnsafeMutableBufferPointer<R>(_ body: (inout UnsafeMutableBufferPointer<Element>) throws -> R) -> R {}
 }
 public struct Slice<Base: Collection>: Collection {
   public typealias Element = Base.Element
@@ -387,24 +388,24 @@ public struct Set<Element>: Collection, Hashable, ExpressibleByArrayLiteral {
   public init<S: Sequence>(_ sequence: S)
   public init(minimumCapacity: Int)
   public var capacity: Int { get }
-  public mutating func reserveCapacity(_ minimumCapacity: Int)
-  public func contains(_ member: Element) -> Bool
-  public func filter(_ isIncluded: (Element) throws -> Bool) -> Set<Element>
-  public mutating func insert(_ newMember: Element) -> (inserted: Bool, memberAfterInsert: Element)
-  public mutating func update(with newMember: Element) -> Element?
-  public mutating func remove(_ member: Element) -> Element?
-  public mutating func remove(at position: Index) -> Element
-  public mutating func removeAll(keepingCapacity keepCapacity: Bool = false)
-  public func union<S: Sequence>(_ other: S) -> Set<Element>
-  public func intersection<S: Sequence>(_ other: S) -> Set<Element>
-  public func subtracting<S: Sequence>(_ other: S) -> Set<Element>
-  public func symmetricDifference<S: Sequence>(_ other: S) -> Set<Element>
-  public mutating func formUnion<S: Sequence>(_ other: S)
-  public mutating func formIntersection<S: Sequence>(_ other: S)
-  public mutating func subtract<S: Sequence>(_ other: S)
-  public func isSubset<S: Sequence>(of possibleSuperset: S) -> Bool
-  public func isSuperset<S: Sequence>(of possibleSubset: S) -> Bool
-  public func isDisjoint<S: Sequence>(with other: S) -> Bool
+  public mutating func reserveCapacity(_ minimumCapacity: Int) {}
+  public func contains(_ member: Element) -> Bool {}
+  public func filter(_ isIncluded: (Element) throws -> Bool) -> Set<Element> {}
+  public mutating func insert(_ newMember: Element) -> (inserted: Bool, memberAfterInsert: Element) {}
+  public mutating func update(with newMember: Element) -> Element? {}
+  public mutating func remove(_ member: Element) -> Element? {}
+  public mutating func remove(at position: Index) -> Element {}
+  public mutating func removeAll(keepingCapacity keepCapacity: Bool = false) {}
+  public func union<S: Sequence>(_ other: S) -> Set<Element> {}
+  public func intersection<S: Sequence>(_ other: S) -> Set<Element> {}
+  public func subtracting<S: Sequence>(_ other: S) -> Set<Element> {}
+  public func symmetricDifference<S: Sequence>(_ other: S) -> Set<Element> {}
+  public mutating func formUnion<S: Sequence>(_ other: S) {}
+  public mutating func formIntersection<S: Sequence>(_ other: S) {}
+  public mutating func subtract<S: Sequence>(_ other: S) {}
+  public func isSubset<S: Sequence>(of possibleSuperset: S) -> Bool {}
+  public func isSuperset<S: Sequence>(of possibleSubset: S) -> Bool {}
+  public func isDisjoint<S: Sequence>(with other: S) -> Bool {}
 }
 public struct Dictionary<Key, Value>: Collection, ExpressibleByDictionaryLiteral {
   public typealias Element = (key: Key, value: Value)
@@ -423,19 +424,19 @@ public struct Dictionary<Key, Value>: Collection, ExpressibleByDictionaryLiteral
   public var values: [Value] { get }
   public subscript(key: Key) -> Value? { get }
   public subscript(key: Key, default defaultValue: @autoclosure () -> Value) -> Value { get }
-  public func index(forKey key: Key) -> Index?
-  public func filter(_ isIncluded: (Element) throws -> Bool) -> [Key: Value]
-  public func mapValues<T>(_ transform: (Value) throws -> T) -> [Key: T]
-  public func compactMapValues<T>(_ transform: (Value) throws -> T?) -> [Key: T]
-  public mutating func updateValue(_ value: Value, forKey key: Key) -> Value?
-  public mutating func removeValue(forKey key: Key) -> Value?
-  public mutating func remove(at index: Index) -> Element
-  public mutating func removeAll(keepingCapacity keepCapacity: Bool = false)
-  public mutating func reserveCapacity(_ minimumCapacity: Int)
-  public mutating func merge(_ other: [Key: Value], uniquingKeysWith combine: (Value, Value) throws -> Value)
-  public mutating func merge<S: Sequence>(_ other: S, uniquingKeysWith combine: (Value, Value) throws -> Value)
-  public func merging(_ other: [Key: Value], uniquingKeysWith combine: (Value, Value) throws -> Value) -> [Key: Value]
-  public func merging<S: Sequence>(_ other: S, uniquingKeysWith combine: (Value, Value) throws -> Value) -> [Key: Value]
+  public func index(forKey key: Key) -> Index? {}
+  public func filter(_ isIncluded: (Element) throws -> Bool) -> [Key: Value] {}
+  public func mapValues<T>(_ transform: (Value) throws -> T) -> [Key: T] {}
+  public func compactMapValues<T>(_ transform: (Value) throws -> T?) -> [Key: T] {}
+  public mutating func updateValue(_ value: Value, forKey key: Key) -> Value? {}
+  public mutating func removeValue(forKey key: Key) -> Value? {}
+  public mutating func remove(at index: Index) -> Element {}
+  public mutating func removeAll(keepingCapacity keepCapacity: Bool = false) {}
+  public mutating func reserveCapacity(_ minimumCapacity: Int) {}
+  public mutating func merge(_ other: [Key: Value], uniquingKeysWith combine: (Value, Value) throws -> Value) {}
+  public mutating func merge<S: Sequence>(_ other: S, uniquingKeysWith combine: (Value, Value) throws -> Value) {}
+  public func merging(_ other: [Key: Value], uniquingKeysWith combine: (Value, Value) throws -> Value) -> [Key: Value] {}
+  public func merging<S: Sequence>(_ other: S, uniquingKeysWith combine: (Value, Value) throws -> Value) -> [Key: Value] {}
 }
 
 public protocol RangeExpression<Bound> { associatedtype Bound: Comparable; func contains(_ element: Bound) -> Bool; func relative<C: Collection>(to collection: C) -> Range<Bound> }
@@ -449,9 +450,9 @@ public struct Range<Bound>: RandomAccessCollection, RangeExpression {
   public init(uncheckedBounds bounds: (lower: Bound, upper: Bound))
   public init(_ other: ClosedRange<Bound>)
   public init(_ other: Range<Bound>)
-  public func contains(_ element: Bound) -> Bool
-  public func overlaps(_ other: Range<Bound>) -> Bool
-  public func clamped(to limits: Range<Bound>) -> Range<Bound>
+  public func contains(_ element: Bound) -> Bool {}
+  public func overlaps(_ other: Range<Bound>) -> Bool {}
+  public func clamped(to limits: Range<Bound>) -> Range<Bound> {}
 }
 public struct ClosedRange<Bound>: RandomAccessCollection, RangeExpression {
   public typealias Element = Bound
@@ -461,9 +462,9 @@ public struct ClosedRange<Bound>: RandomAccessCollection, RangeExpression {
   public let lowerBound: Bound
   public let upperBound: Bound
   public init(uncheckedBounds bounds: (lower: Bound, upper: Bound))
-  public func contains(_ element: Bound) -> Bool
-  public func overlaps(_ other: ClosedRange<Bound>) -> Bool
-  public func clamped(to limits: ClosedRange<Bound>) -> ClosedRange<Bound>
+  public func contains(_ element: Bound) -> Bool {}
+  public func overlaps(_ other: ClosedRange<Bound>) -> Bool {}
+  public func clamped(to limits: ClosedRange<Bound>) -> ClosedRange<Bound> {}
 }
 public struct PartialRangeFrom<Bound>: RangeExpression, Sequence { public typealias Element = Bound; public typealias Iterator = AnyIterator<Bound>; public let lowerBound: Bound }
 public struct PartialRangeUpTo<Bound>: RangeExpression { public let upperBound: Bound }
@@ -496,31 +497,31 @@ public protocol StringProtocol: BidirectionalCollection, Hashable, Comparable, C
   func uppercased() -> String
 }
 extension StringProtocol {
-  public func hasPrefix<P: StringProtocol>(_ prefix: P) -> Bool
-  public func hasSuffix<S: StringProtocol>(_ suffix: S) -> Bool
-  public func contains<T: StringProtocol>(_ other: T) -> Bool
-  public func range<T: StringProtocol>(of aString: T, options mask: String.CompareOptions = [], range searchRange: Range<String.Index>? = nil, locale: Locale? = nil) -> Range<String.Index>?
-  public func replacingOccurrences<T: StringProtocol, R: StringProtocol>(of target: T, with replacement: R, options: String.CompareOptions = [], range searchRange: Range<String.Index>? = nil) -> String
-  public func replacingCharacters<T: StringProtocol>(in range: Range<String.Index>, with replacement: T) -> String
-  public func trimmingCharacters(in set: CharacterSet) -> String
-  public func components<T: StringProtocol>(separatedBy separator: T) -> [String]
-  public func components(separatedBy separator: CharacterSet) -> [String]
-  public func addingPercentEncoding(withAllowedCharacters allowedCharacters: CharacterSet) -> String?
+  public func hasPrefix<P: StringProtocol>(_ prefix: P) -> Bool {}
+  public func hasSuffix<S: StringProtocol>(_ suffix: S) -> Bool {}
+  public func contains<T: StringProtocol>(_ other: T) -> Bool {}
+  public func range<T: StringProtocol>(of aString: T, options mask: String.CompareOptions = [], range searchRange: Range<String.Index>? = nil, locale: Locale? = nil) -> Range<String.Index>? {}
+  public func replacingOccurrences<T: StringProtocol, R: StringProtocol>(of target: T, with replacement: R, options: String.CompareOptions = [], range searchRange: Range<String.Index>? = nil) -> String {}
+  public func replacingCharacters<T: StringProtocol>(in range: Range<String.Index>, with replacement: T) -> String {}
+  public func trimmingCharacters(in set: CharacterSet) -> String {}
+  public func components<T: StringProtocol>(separatedBy separator: T) -> [String] {}
+  public func components(separatedBy separator: CharacterSet) -> [String] {}
+  public func addingPercentEncoding(withAllowedCharacters allowedCharacters: CharacterSet) -> String? {}
   public var removingPercentEncoding: String? { get }
   public var capitalized: String { get }
-  public func padding<T: StringProtocol>(toLength newLength: Int, withPad padString: T, startingAt padIndex: Int) -> String
-  public func data(using encoding: String.Encoding, allowLossyConversion: Bool = false) -> Data?
-  public func compare<T: StringProtocol>(_ aString: T, options mask: String.CompareOptions = [], range: Range<String.Index>? = nil, locale: Locale? = nil) -> ComparisonResult
-  public func caseInsensitiveCompare<T: StringProtocol>(_ aString: T) -> ComparisonResult
-  public func write(toFile path: String, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws
-  public func write(to url: URL, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws
-  public func enumerateLines(invoking body: @escaping (String, inout Bool) -> Void)
+  public func padding<T: StringProtocol>(toLength newLength: Int, withPad padString: T, startingAt padIndex: Int) -> String {}
+  public func data(using encoding: String.Encoding, allowLossyConversion: Bool = false) -> Data? {}
+  public func compare<T: StringProtocol>(_ aString: T, options mask: String.CompareOptions = [], range: Range<String.Index>? = nil, locale: Locale? = nil) -> ComparisonResult {}
+  public func caseInsensitiveCompare<T: StringProtocol>(_ aString: T) -> ComparisonResult {}
+  public func write(toFile path: String, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws {}
+  public func write(to url: URL, atomically useAuxiliaryFile: Bool, encoding enc: String.Encoding) throws {}
+  public func enumerateLines(invoking body: @escaping (String, inout Bool) -> Void) {}
 }
 public struct String: StringProtocol, RangeReplaceableCollection, LosslessStringConvertible, Codable {
   public typealias Element = Character
   public typealias SubSequence = Substring
   public typealias Iterator = IndexingIterator<String>
-  public struct Index: Comparable { public func utf16Offset<S: StringProtocol>(in s: S) -> Int; public init(utf16Offset offset: Int, in s: String); public func samePosition(in other: String.UTF8View) -> String.Index? }
+  public struct Index: Comparable { public func utf16Offset<S: StringProtocol>(in s: S) -> Int {}; public init(utf16Offset offset: Int, in s: String); public func samePosition(in other: String.UTF8View) -> String.Index? {} }
   public struct UTF8View: BidirectionalCollection { public typealias Element = UInt8; public typealias Index = String.Index; public typealias SubSequence = Substring.UTF8View; public typealias Iterator = IndexingIterator<String.UTF8View> }
   public struct UTF16View: BidirectionalCollection { public typealias Element = UInt16; public typealias Index = String.Index; public typealias SubSequence = Slice<String.UTF16View>; public typealias Iterator = IndexingIterator<String.UTF16View> }
   public struct UnicodeScalarView: BidirectionalCollection, RangeReplaceableCollection { public typealias Element = Unicode.Scalar; public typealias Index = String.Index; public typealias SubSequence = Slice<String.UnicodeScalarView>; public typealias Iterator = IndexingIterator<String.UnicodeScalarView> }
@@ -547,12 +548,12 @@ public struct String: StringProtocol, RangeReplaceableCollection, LosslessString
   public init(contentsOfFile path: String, encoding enc: String.Encoding = .utf8) throws
   public init(unsafeUninitializedCapacity capacity: Int, initializingUTF8With initializer: (UnsafeMutableBufferPointer<UInt8>) throws -> Int)
   public init(localized: String)
-  public mutating func append(_ other: String)
-  public mutating func append(_ c: Character)
-  public mutating func append(contentsOf newElements: String)
-  public mutating func append(contentsOf newElements: Substring)
-  public mutating func withUTF8<R>(_ body: (UnsafeBufferPointer<UInt8>) throws -> R) -> R
-  public func withCString<R>(_ body: (UnsafePointer<CChar>) throws -> R) -> R
+  public mutating func append(_ other: String) {}
+  public mutating func append(_ c: Character) {}
+  public mutating func append(contentsOf newElements: String) {}
+  public mutating func append(contentsOf newElements: Substring) {}
+  public mutating func withUTF8<R>(_ body: (UnsafeBufferPointer<UInt8>) throws -> R) -> R {}
+  public func withCString<R>(_ body: (UnsafePointer<CChar>) throws -> R) -> R {}
 }
 public struct Substring: StringProtocol, RangeReplaceableCollection {
   public typealias Element = Character
@@ -584,33 +585,33 @@ public struct Character: Hashable, Comparable, CustomStringConvertible, Lossless
   public var isWholeNumber: Bool { get }
   public var hexDigitValue: Int? { get }
   public var wholeNumberValue: Int? { get }
-  public func lowercased() -> String
-  public func uppercased() -> String
+  public func lowercased() -> String {}
+  public func uppercased() -> String {}
 }
 public typealias CChar = Int8
 public typealias CInt = Int32
 
 // -- Memory ----------------------------------------------------------------------------
 
-public struct UnsafePointer<Pointee>: Hashable, Strideable { public typealias Stride = Int; public var pointee: Pointee { get }; public init(_ other: UnsafeMutablePointer<Pointee>); public subscript(i: Int) -> Pointee { get }; public func withMemoryRebound<T, R>(to type: T.Type, capacity count: Int, _ body: (UnsafePointer<T>) throws -> R) -> R; public func successor() -> UnsafePointer<Pointee>; public func predecessor() -> UnsafePointer<Pointee> }
+public struct UnsafePointer<Pointee>: Hashable, Strideable { public typealias Stride = Int; public var pointee: Pointee { get }; public init(_ other: UnsafeMutablePointer<Pointee>); public subscript(i: Int) -> Pointee { get }; public func withMemoryRebound<T, R>(to type: T.Type, capacity count: Int, _ body: (UnsafePointer<T>) throws -> R) -> R {}; public func successor() -> UnsafePointer<Pointee> {}; public func predecessor() -> UnsafePointer<Pointee> {} }
 public struct UnsafeMutablePointer<Pointee>: Hashable, Strideable {
   public var pointee: Pointee { get }
   public init(mutating other: UnsafePointer<Pointee>)
-  public static func allocate(capacity count: Int) -> UnsafeMutablePointer<Pointee>
-  public func deallocate()
-  public func initialize(to value: Pointee)
-  public func initialize(repeating repeatedValue: Pointee, count: Int)
-  public func initialize(from source: UnsafePointer<Pointee>, count: Int)
-  public func moveInitialize(from source: UnsafeMutablePointer<Pointee>, count: Int)
-  public func update(from source: UnsafePointer<Pointee>, count: Int)
-  public func deinitialize(count: Int) -> UnsafeMutableRawPointer
-  public func move() -> Pointee
-  public func successor() -> UnsafeMutablePointer<Pointee>
-  public func predecessor() -> UnsafeMutablePointer<Pointee>
+  public static func allocate(capacity count: Int) -> UnsafeMutablePointer<Pointee> {}
+  public func deallocate() {}
+  public func initialize(to value: Pointee) {}
+  public func initialize(repeating repeatedValue: Pointee, count: Int) {}
+  public func initialize(from source: UnsafePointer<Pointee>, count: Int) {}
+  public func moveInitialize(from source: UnsafeMutablePointer<Pointee>, count: Int) {}
+  public func update(from source: UnsafePointer<Pointee>, count: Int) {}
+  public func deinitialize(count: Int) -> UnsafeMutableRawPointer {}
+  public func move() -> Pointee {}
+  public func successor() -> UnsafeMutablePointer<Pointee> {}
+  public func predecessor() -> UnsafeMutablePointer<Pointee> {}
   public subscript(i: Int) -> Pointee { get }
 }
-public struct UnsafeRawPointer: Hashable, Strideable { public init<T>(_ other: UnsafePointer<T>); public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T; public func loadUnaligned<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T; public func assumingMemoryBound<T>(to: T.Type) -> UnsafePointer<T>; public func bindMemory<T>(to type: T.Type, capacity count: Int) -> UnsafePointer<T> }
-public struct UnsafeMutableRawPointer: Hashable, Strideable { public init<T>(_ other: UnsafeMutablePointer<T>); public static func allocate(byteCount: Int, alignment: Int) -> UnsafeMutableRawPointer; public func deallocate(); public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T; public func storeBytes<T>(of value: T, toByteOffset offset: Int = 0, as type: T.Type); public func copyMemory(from source: UnsafeRawPointer, byteCount: Int); public func assumingMemoryBound<T>(to: T.Type) -> UnsafeMutablePointer<T>; public func bindMemory<T>(to type: T.Type, capacity count: Int) -> UnsafeMutablePointer<T> }
+public struct UnsafeRawPointer: Hashable, Strideable { public init<T>(_ other: UnsafePointer<T>); public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T {}; public func loadUnaligned<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T {}; public func assumingMemoryBound<T>(to: T.Type) -> UnsafePointer<T> {}; public func bindMemory<T>(to type: T.Type, capacity count: Int) -> UnsafePointer<T> {} }
+public struct UnsafeMutableRawPointer: Hashable, Strideable { public init<T>(_ other: UnsafeMutablePointer<T>); public static func allocate(byteCount: Int, alignment: Int) -> UnsafeMutableRawPointer {}; public func deallocate() {}; public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T {}; public func storeBytes<T>(of value: T, toByteOffset offset: Int = 0, as type: T.Type) {}; public func copyMemory(from source: UnsafeRawPointer, byteCount: Int) {}; public func assumingMemoryBound<T>(to: T.Type) -> UnsafeMutablePointer<T> {}; public func bindMemory<T>(to type: T.Type, capacity count: Int) -> UnsafeMutablePointer<T> {} }
 public struct UnsafeBufferPointer<Element>: RandomAccessCollection {
   public typealias Index = Int
   public typealias Indices = Range<Int>
@@ -620,7 +621,7 @@ public struct UnsafeBufferPointer<Element>: RandomAccessCollection {
   public init(_ other: UnsafeMutableBufferPointer<Element>)
   public init(rebasing slice: Slice<UnsafeBufferPointer<Element>>)
   public var baseAddress: UnsafePointer<Element>? { get }
-  public func extracting(_ bounds: Range<Int>) -> UnsafeBufferPointer<Element>
+  public func extracting(_ bounds: Range<Int>) -> UnsafeBufferPointer<Element> {}
 }
 public struct UnsafeMutableBufferPointer<Element>: RandomAccessCollection, MutableCollection {
   public typealias Index = Int
@@ -630,31 +631,37 @@ public struct UnsafeMutableBufferPointer<Element>: RandomAccessCollection, Mutab
   public init(start: UnsafeMutablePointer<Element>?, count: Int)
   public init(mutating other: UnsafeBufferPointer<Element>)
   public init(rebasing slice: Slice<UnsafeMutableBufferPointer<Element>>)
-  public static func allocate(capacity count: Int) -> UnsafeMutableBufferPointer<Element>
+  public static func allocate(capacity count: Int) -> UnsafeMutableBufferPointer<Element> {}
   public var baseAddress: UnsafeMutablePointer<Element>? { get }
-  public func deallocate()
-  public func initialize(repeating repeatedValue: Element)
-  public func initialize<S: Sequence>(from source: S) -> (S.Iterator, Int)
-  public func initialize<C: Collection>(fromContentsOf source: C) -> Int
-  public func initializeElement(at index: Int, to value: Element)
-  public func moveInitialize(fromContentsOf source: UnsafeMutableBufferPointer<Element>) -> Int
-  public func moveElement(from index: Int) -> Element
-  public func deinitializeElement(at index: Int)
-  public func deinitialize() -> UnsafeMutableRawBufferPointer
-  public func extracting(_ bounds: Range<Int>) -> UnsafeMutableBufferPointer<Element>
+  public func deallocate() {}
+  public func initialize(repeating repeatedValue: Element) {}
+  public func initialize<S: Sequence>(from source: S) -> (S.Iterator, Int) {}
+  public func initialize<C: Collection>(fromContentsOf source: C) -> Int {}
+  public func initializeElement(at index: Int, to value: Element) {}
+  public func moveInitialize(fromContentsOf source: UnsafeMutableBufferPointer<Element>) -> Int {}
+  public func moveElement(from index: Int) -> Element {}
+  public func deinitializeElement(at index: Int) {}
+  public func deinitialize() -> UnsafeMutableRawBufferPointer {}
+  public func extracting(_ bounds: Range<Int>) -> UnsafeMutableBufferPointer<Element> {}
 }
-public struct UnsafeRawBufferPointer: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias SubSequence = Slice<UnsafeRawBufferPointer>; public typealias Iterator = IndexingIterator<UnsafeRawBufferPointer>; public var baseAddress: UnsafeRawPointer? { get }; public init<T>(_ buffer: UnsafeBufferPointer<T>); public func bindMemory<T>(to type: T.Type) -> UnsafeBufferPointer<T>; public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T }
-public struct UnsafeMutableRawBufferPointer: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias SubSequence = Slice<UnsafeMutableRawBufferPointer>; public typealias Iterator = IndexingIterator<UnsafeMutableRawBufferPointer>; public var baseAddress: UnsafeMutableRawPointer? { get }; public func bindMemory<T>(to type: T.Type) -> UnsafeMutableBufferPointer<T>; public func copyBytes<C: Collection>(from source: C) }
-public struct Unmanaged<Instance> { public static func passUnretained(_ value: Instance) -> Unmanaged<Instance>; public static func passRetained(_ value: Instance) -> Unmanaged<Instance>; public func toOpaque() -> UnsafeMutableRawPointer; public func takeUnretainedValue() -> Instance; public func takeRetainedValue() -> Instance; public func release() }
-open class ManagedBuffer<Header, Element> { public final class func create(minimumCapacity: Int, makingHeaderWith factory: (ManagedBuffer<Header, Element>) throws -> Header) -> ManagedBuffer<Header, Element>; public var header: Header { get }; public var capacity: Int { get }; public func withUnsafeMutablePointers<R>(_ body: (UnsafeMutablePointer<Header>, UnsafeMutablePointer<Element>) throws -> R) -> R; public func withUnsafeMutablePointerToElements<R>(_ body: (UnsafeMutablePointer<Element>) throws -> R) -> R; public func withUnsafeMutablePointerToHeader<R>(_ body: (UnsafeMutablePointer<Header>) throws -> R) -> R }
-public enum MemoryLayout<T> { public static var size: Int { get }; public static var stride: Int { get }; public static var alignment: Int { get }; public static func size(ofValue value: T) -> Int; public static func stride(ofValue value: T) -> Int }
+public struct UnsafeRawBufferPointer: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias SubSequence = Slice<UnsafeRawBufferPointer>; public typealias Iterator = IndexingIterator<UnsafeRawBufferPointer>; public var baseAddress: UnsafeRawPointer? { get }; public init<T>(_ buffer: UnsafeBufferPointer<T>); public func bindMemory<T>(to type: T.Type) -> UnsafeBufferPointer<T> {}; public func load<T>(fromByteOffset offset: Int = 0, as type: T.Type) -> T {} }
+public struct UnsafeMutableRawBufferPointer: RandomAccessCollection { public typealias Element = UInt8; public typealias Index = Int; public typealias SubSequence = Slice<UnsafeMutableRawBufferPointer>; public typealias Iterator = IndexingIterator<UnsafeMutableRawBufferPointer>; public var baseAddress: UnsafeMutableRawPointer? { get }; public func bindMemory<T>(to type: T.Type) -> UnsafeMutableBufferPointer<T> {}; public func copyBytes<C: Collection>(from source: C) {} }
+public struct Unmanaged<Instance> { public static func passUnretained(_ value: Instance) -> Unmanaged<Instance> {}; public static func passRetained(_ value: Instance) -> Unmanaged<Instance> {}; public func toOpaque() -> UnsafeMutableRawPointer {}; public func takeUnretainedValue() -> Instance {}; public func takeRetainedValue() -> Instance {}; public func release() {} }
+open class ManagedBuffer<Header, Element> { public final class func create(minimumCapacity: Int, makingHeaderWith factory: (ManagedBuffer<Header, Element>) throws -> Header) -> ManagedBuffer<Header, Element> {}; public var header: Header { get }; public var capacity: Int { get }; public func withUnsafeMutablePointers<R>(_ body: (UnsafeMutablePointer<Header>, UnsafeMutablePointer<Element>) throws -> R) -> R {}; public func withUnsafeMutablePointerToElements<R>(_ body: (UnsafeMutablePointer<Element>) throws -> R) -> R {}; public func withUnsafeMutablePointerToHeader<R>(_ body: (UnsafeMutablePointer<Header>) throws -> R) -> R {} }
+public enum MemoryLayout<T> {
+  public static var size: Int { get }
+  public static var stride: Int { get }
+  public static var alignment: Int { get }
+  public static func size(ofValue value: T) -> Int {}
+  public static func stride(ofValue value: T) -> Int {}
+}
 
 // -- Coding ----------------------------------------------------------------------------
 
 public protocol Encoder { var codingPath: [any CodingKey] { get }; var userInfo: [CodingUserInfoKey: Any] { get }; func container<Key: CodingKey>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key>; func unkeyedContainer() -> any UnkeyedEncodingContainer; func singleValueContainer() -> any SingleValueEncodingContainer }
 public protocol Decoder { var codingPath: [any CodingKey] { get }; var userInfo: [CodingUserInfoKey: Any] { get }; func container<Key: CodingKey>(keyedBy type: Key.Type) throws -> KeyedDecodingContainer<Key>; func unkeyedContainer() throws -> any UnkeyedDecodingContainer; func singleValueContainer() throws -> any SingleValueDecodingContainer }
-public struct KeyedEncodingContainer<Key: CodingKey> { public var codingPath: [any CodingKey] { get }; public mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws; public mutating func encodeIfPresent<T: Encodable>(_ value: T?, forKey key: Key) throws; public mutating func encodeNil(forKey key: Key) throws; public mutating func superEncoder() -> any Encoder; public mutating func superEncoder(forKey key: Key) -> any Encoder }
-public struct KeyedDecodingContainer<Key: CodingKey> { public var allKeys: [Key] { get }; public func contains(_ key: Key) -> Bool; public func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T; public func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T?; public func decodeNil(forKey key: Key) throws -> Bool; public func superDecoder() throws -> any Decoder }
+public struct KeyedEncodingContainer<Key: CodingKey> { public var codingPath: [any CodingKey] { get }; public mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws {}; public mutating func encodeIfPresent<T: Encodable>(_ value: T?, forKey key: Key) throws {}; public mutating func encodeNil(forKey key: Key) throws {}; public mutating func superEncoder() -> any Encoder {}; public mutating func superEncoder(forKey key: Key) -> any Encoder {} }
+public struct KeyedDecodingContainer<Key: CodingKey> { public var allKeys: [Key] { get }; public func contains(_ key: Key) -> Bool {}; public func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T {}; public func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {}; public func decodeNil(forKey key: Key) throws -> Bool {}; public func superDecoder() throws -> any Decoder {} }
 public protocol UnkeyedEncodingContainer { var count: Int { get }; mutating func encode<T: Encodable>(_ value: T) throws; mutating func encodeNil() throws; mutating func superEncoder() -> any Encoder }
 public protocol UnkeyedDecodingContainer { var isAtEnd: Bool { get }; var count: Int? { get }; var currentIndex: Int { get }; mutating func decode<T: Decodable>(_ type: T.Type) throws -> T; mutating func decodeNil() throws -> Bool }
 public protocol SingleValueEncodingContainer { mutating func encode<T: Encodable>(_ value: T) throws; mutating func encodeNil() throws }
@@ -664,74 +671,74 @@ public protocol SingleValueDecodingContainer { func decode<T: Decodable>(_ type:
 
 public struct Task<Success, Failure> {
   public init(name: String? = nil, priority: TaskPriority? = nil, operation: @escaping () async throws -> Success)
-  public static func detached(priority: TaskPriority? = nil, operation: @escaping () async throws -> Success) -> Task<Success, any Error>
-  public static func sleep(nanoseconds duration: UInt64) async throws
-  public static func yield() async
-  public static func checkCancellation() throws
+  public static func detached(priority: TaskPriority? = nil, operation: @escaping () async throws -> Success) -> Task<Success, any Error> {}
+  public static func sleep(nanoseconds duration: UInt64) async throws {}
+  public static func yield() async {}
+  public static func checkCancellation() throws {}
   public static var isCancelled: Bool { get }
   public var isCancelled: Bool { get }
   public var value: Success { get }
   public var result: Result<Success, any Error> { get }
-  public func cancel()
+  public func cancel() {}
 }
 public protocol AsyncIteratorProtocol<Element> { associatedtype Element; mutating func next() async throws -> Element? }
 public protocol AsyncSequence<Element> { associatedtype Element; associatedtype AsyncIterator: AsyncIteratorProtocol; func makeAsyncIterator() -> AsyncIterator }
 extension AsyncSequence {
-  public func map<T>(_ transform: @escaping (Element) async throws -> T) -> AsyncStream<T>
-  public func filter(_ isIncluded: @escaping (Element) async -> Bool) -> AsyncStream<Element>
-  public func compactMap<T>(_ transform: @escaping (Element) async throws -> T?) -> AsyncStream<T>
-  public func reduce<R>(_ initialResult: R, _ nextPartialResult: (R, Element) async throws -> R) async throws -> R
-  public func first(where predicate: (Element) async throws -> Bool) async throws -> Element?
+  public func map<T>(_ transform: @escaping (Element) async throws -> T) -> AsyncStream<T> {}
+  public func filter(_ isIncluded: @escaping (Element) async -> Bool) -> AsyncStream<Element> {}
+  public func compactMap<T>(_ transform: @escaping (Element) async throws -> T?) -> AsyncStream<T> {}
+  public func reduce<R>(_ initialResult: R, _ nextPartialResult: (R, Element) async throws -> R) async throws -> R {}
+  public func first(where predicate: (Element) async throws -> Bool) async throws -> Element? {}
 }
 public struct AsyncStream<Element>: AsyncSequence {
-  public struct Continuation { public func yield(_ value: Element); public func finish(); public func finish(throwing error: (any Error)?) }
+  public struct Continuation { public func yield(_ value: Element) {}; public func finish() {}; public func finish(throwing error: (any Error)?) {} }
   public init(_ elementType: Element.Type = Element.self, bufferingPolicy limit: Any = 0, _ build: (AsyncStream<Element>.Continuation) -> Void)
-  public static func makeStream(of elementType: Element.Type = Element.self) -> (stream: AsyncStream<Element>, continuation: AsyncStream<Element>.Continuation)
+  public static func makeStream(of elementType: Element.Type = Element.self) -> (stream: AsyncStream<Element>, continuation: AsyncStream<Element>.Continuation) {}
 }
 public struct AsyncThrowingStream<Element, Failure>: AsyncSequence {
-  public struct Continuation { public func yield(_ value: Element); public func finish(); public func finish(throwing error: (any Error)?) }
+  public struct Continuation { public func yield(_ value: Element) {}; public func finish() {}; public func finish(throwing error: (any Error)?) {} }
   public init(_ elementType: Element.Type = Element.self, bufferingPolicy limit: Any = 0, _ build: (AsyncThrowingStream<Element, Failure>.Continuation) -> Void)
 }
-public struct TaskGroup<ChildTaskResult>: AsyncSequence { public typealias Element = ChildTaskResult; public mutating func addTask(priority: TaskPriority? = nil, operation: @escaping () async throws -> ChildTaskResult); public mutating func next() async throws -> ChildTaskResult?; public mutating func waitForAll() async throws; public func cancelAll() }
-public struct CheckedContinuation<T, E> { public func resume(returning value: T); public func resume(throwing error: any Error); public func resume(with result: Result<T, any Error>); public func resume() }
+public struct TaskGroup<ChildTaskResult>: AsyncSequence { public typealias Element = ChildTaskResult; public mutating func addTask(priority: TaskPriority? = nil, operation: @escaping () async throws -> ChildTaskResult) {}; public mutating func next() async throws -> ChildTaskResult? {}; public mutating func waitForAll() async throws {}; public func cancelAll() {} }
+public struct CheckedContinuation<T, E> { public func resume(returning value: T) {}; public func resume(throwing error: any Error) {}; public func resume(with result: Result<T, any Error>) {}; public func resume() {} }
 
 // -- Functions -------------------------------------------------------------------------
 
-public func min<T: Comparable>(_ x: T, _ y: T) -> T
-public func min<T: Comparable>(_ x: T, _ y: T, _ z: T, _ rest: T...) -> T
-public func max<T: Comparable>(_ x: T, _ y: T) -> T
-public func max<T: Comparable>(_ x: T, _ y: T, _ z: T, _ rest: T...) -> T
-public func abs<T: SignedNumeric>(_ x: T) -> T
-public func numericCast<T: BinaryInteger, U: BinaryInteger>(_ x: T) -> U
-public func swap<T>(_ a: inout T, _ b: inout T)
-public func zip<A: Sequence, B: Sequence>(_ sequence1: A, _ sequence2: B) -> Zip2Sequence<A, B>
-public func stride<T: Strideable>(from start: T, to end: T, by stride: Int) -> StrideTo<T>
-public func stride<T: Strideable>(from start: T, through end: T, by stride: Int) -> StrideTo<T>
-public func repeatElement<T>(_ element: T, count n: Int) -> Repeated<T>
-public func sequence<T>(first: T, next: @escaping (T) -> T?) -> AnySequence<T>
-public func sequence<T, State>(state: State, next: @escaping (inout State) -> T?) -> AnySequence<T>
-public func print(_ items: Any..., separator: String = " ", terminator: String = "\n")
-public func print<Target: TextOutputStream>(_ items: Any..., separator: String = " ", terminator: String = "\n", to output: inout Target)
-public func debugPrint(_ items: Any..., separator: String = " ", terminator: String = "\n")
-public func dump<T>(_ value: T) -> T
-public func readLine(strippingNewline: Bool = true) -> String?
-public func assert(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0)
-public func assertionFailure(_ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0)
-public func precondition(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0)
-public func preconditionFailure(_ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) -> Never
-public func fatalError(_ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) -> Never
-public func withUnsafePointer<T, R>(to value: T, _ body: (UnsafePointer<T>) throws -> R) -> R
-public func withUnsafeMutablePointer<T, R>(to value: inout T, _ body: (UnsafeMutablePointer<T>) throws -> R) -> R
-public func withUnsafeBytes<T, R>(of value: T, _ body: (UnsafeRawBufferPointer) throws -> R) -> R
-public func withUnsafeMutableBytes<T, R>(of value: inout T, _ body: (UnsafeMutableRawBufferPointer) throws -> R) -> R
-public func withExtendedLifetime<T, R>(_ x: T, _ body: () throws -> R) -> R
-public func withExtendedLifetime<T, R>(_ x: T, _ body: (T) throws -> R) -> R
-public func withoutActuallyEscaping<C, R>(_ closure: C, do body: (C) throws -> R) -> R
-public func unsafeBitCast<T, U>(_ x: T, to type: U.Type) -> U
-public func unsafeDowncast<T>(_ x: AnyObject, to type: T.Type) -> T
-public func isKnownUniquelyReferenced<T>(_ object: inout T) -> Bool
-public func withTaskGroup<C, R>(of childTaskResultType: C.Type, returning returnType: R.Type = R.self, body: (inout TaskGroup<C>) async -> R) async -> R
-public func withThrowingTaskGroup<C, R>(of childTaskResultType: C.Type, returning returnType: R.Type = R.self, body: (inout TaskGroup<C>) async throws -> R) async throws -> R
-public func withCheckedContinuation<T>(function: String = "", _ body: (CheckedContinuation<T, Never>) -> Void) async -> T
-public func withCheckedThrowingContinuation<T>(function: String = "", _ body: (CheckedContinuation<T, any Error>) -> Void) async throws -> T
-public func withTaskCancellationHandler<T>(operation: () async throws -> T, onCancel handler: () -> Void) async throws -> T
+public func min<T: Comparable>(_ x: T, _ y: T) -> T {}
+public func min<T: Comparable>(_ x: T, _ y: T, _ z: T, _ rest: T...) -> T {}
+public func max<T: Comparable>(_ x: T, _ y: T) -> T {}
+public func max<T: Comparable>(_ x: T, _ y: T, _ z: T, _ rest: T...) -> T {}
+public func abs<T: SignedNumeric>(_ x: T) -> T {}
+public func numericCast<T: BinaryInteger, U: BinaryInteger>(_ x: T) -> U {}
+public func swap<T>(_ a: inout T, _ b: inout T) {}
+public func zip<A: Sequence, B: Sequence>(_ sequence1: A, _ sequence2: B) -> Zip2Sequence<A, B> {}
+public func stride<T: Strideable>(from start: T, to end: T, by stride: Int) -> StrideTo<T> {}
+public func stride<T: Strideable>(from start: T, through end: T, by stride: Int) -> StrideTo<T> {}
+public func repeatElement<T>(_ element: T, count n: Int) -> Repeated<T> {}
+public func sequence<T>(first: T, next: @escaping (T) -> T?) -> AnySequence<T> {}
+public func sequence<T, State>(state: State, next: @escaping (inout State) -> T?) -> AnySequence<T> {}
+public func print(_ items: Any..., separator: String = " ", terminator: String = "\n") {}
+public func print<Target: TextOutputStream>(_ items: Any..., separator: String = " ", terminator: String = "\n", to output: inout Target) {}
+public func debugPrint(_ items: Any..., separator: String = " ", terminator: String = "\n") {}
+public func dump<T>(_ value: T) -> T {}
+public func readLine(strippingNewline: Bool = true) -> String? {}
+public func assert(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) {}
+public func assertionFailure(_ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) {}
+public func precondition(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) {}
+public func preconditionFailure(_ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) -> Never {}
+public func fatalError(_ message: @autoclosure () -> String = "", file: StaticString = "", line: UInt = 0) -> Never {}
+public func withUnsafePointer<T, R>(to value: T, _ body: (UnsafePointer<T>) throws -> R) -> R {}
+public func withUnsafeMutablePointer<T, R>(to value: inout T, _ body: (UnsafeMutablePointer<T>) throws -> R) -> R {}
+public func withUnsafeBytes<T, R>(of value: T, _ body: (UnsafeRawBufferPointer) throws -> R) -> R {}
+public func withUnsafeMutableBytes<T, R>(of value: inout T, _ body: (UnsafeMutableRawBufferPointer) throws -> R) -> R {}
+public func withExtendedLifetime<T, R>(_ x: T, _ body: () throws -> R) -> R {}
+public func withExtendedLifetime<T, R>(_ x: T, _ body: (T) throws -> R) -> R {}
+public func withoutActuallyEscaping<C, R>(_ closure: C, do body: (C) throws -> R) -> R {}
+public func unsafeBitCast<T, U>(_ x: T, to type: U.Type) -> U {}
+public func unsafeDowncast<T>(_ x: AnyObject, to type: T.Type) -> T {}
+public func isKnownUniquelyReferenced<T>(_ object: inout T) -> Bool {}
+public func withTaskGroup<C, R>(of childTaskResultType: C.Type, returning returnType: R.Type = R.self, body: (inout TaskGroup<C>) async -> R) async -> R {}
+public func withThrowingTaskGroup<C, R>(of childTaskResultType: C.Type, returning returnType: R.Type = R.self, body: (inout TaskGroup<C>) async throws -> R) async throws -> R {}
+public func withCheckedContinuation<T>(function: String = "", _ body: (CheckedContinuation<T, Never>) -> Void) async -> T {}
+public func withCheckedThrowingContinuation<T>(function: String = "", _ body: (CheckedContinuation<T, any Error>) -> Void) async throws -> T {}
+public func withTaskCancellationHandler<T>(operation: () async throws -> T, onCancel handler: () -> Void) async throws -> T {}

@@ -253,6 +253,11 @@ class SwiftFile:
                 break
         if node.type == "subscript_declaration":
             symbol = self.ids.at(node, SUBSCRIPT)
+            # ``subscript(at: Int)`` is called ``x[1]``: only two names make a label.
+            params = tuple(
+                q if _has_two_names(p) else q._replace(name="_")
+                for q, (p, _) in zip(params, parameters_of(node), strict=True)
+            )
             return Member(SUBSCRIPT, SUBSCRIPT, params, names, bounds, returned, mods, None, symbol, line)
         at = child(node, "simple_identifier")
         if node.type == "protocol_function_declaration":
@@ -463,6 +468,10 @@ def _parameter(node: Any, default: Any) -> Param:
     elif "inout" in modifiers:
         mode = INOUT
     return Param(simple(names[0]) if names else "_", ref, mode, ("null",) if default else None)
+
+
+def _has_two_names(parameter: Any) -> bool:
+    return sum(c.type == "simple_identifier" for c in parameter.children) > 1
 
 
 def _memberwise(members: list[Member]) -> Member:
