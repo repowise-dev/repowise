@@ -89,12 +89,18 @@ class Caller(Walker):
         given = tuple(self.program.reduced(substitute(p, hit.bindings)) for p in params)
         return ("f", given, self.held(hit), False, None)
 
-    def has_static(self, t: Type, name: str) -> bool | None:
-        """Whether ``.name`` can stand for a *t*, None where nobody can tell."""
+    def has_static(self, t: Type, name: str, *, called: bool) -> bool | None:
+        """Whether ``.name``, or a call of it, can stand for a *t*, None where nobody can
+        tell."""
         if t is None or t[0] not in ("c", "v", "p", "i"):
             return None if t is None or t[0] == "x" else False
-        if self.index.members(t, name).hits or name == INIT:
+        if name == INIT:
             return True
+        hits = self.index.members(t, name).hits
+        if any(called or h.member.is_value for h in hits):
+            return True
+        if any(h.member.decl.kind == "case" for h in hits):
+            return False
         chain = self.index.ancestors(t)
         library = any(info is not None and info.library for _, info, _ in chain.chain)
         return None if chain.unseen or library else False
@@ -233,9 +239,9 @@ class Caller(Walker):
         env: Env,
         wanted: Type = None,
         *,
-        by_member: bool = False,
+        on: Type = None,
     ) -> Type:
-        """Answers a call of *name* with the first of *levels* that takes *args*."""
+        """Answers a call of *name*, on an *on* if it has a receiver, with the first of *levels* that takes *args*."""
         misfits: list[Hit] = []
         unread = False
         for level in levels:
@@ -257,7 +263,7 @@ class Caller(Walker):
             self.settle(args)
             self.answer(site, OUTSIDE)
             return None
-        return self._misfit(name, misfits, site, args, by_member)
+        return self._misfit(name, misfits, site, args, on)
 
     def _best(self, fits: list[Fit], args: list[Given]) -> list[Fit]:
         return self.chooser.best(fits, args, waits=self.waits)
@@ -285,24 +291,29 @@ class Caller(Walker):
         return False, None
 
     def _misfit(
-        self, name: str, misfits: list[Hit], site: int | None, args: list[Given], by_member: bool
+        self, name: str, misfits: list[Hit], site: int | None, args: list[Given], on: Type
     ) -> Type:
         """Answers a call that no function of the *name* takes."""
         self.settle(args)
         own = [h for h in misfits if not h.member.library]
         near = [h for h in own if self.chooser.placed(h.member, args) is not None]
         symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
-        if len(symbols) == 1 and symbols[0] is not None:
+        outside = on is not None and (on[0] == "x" or self._is_library(on))
+        if len(symbols) == 1 and symbols[0] is not None and not outside:
             # Nothing else has the labels, so an argument was read wrong.
             self.answer(site, Answer(symbols))
             return self.held(near[0])
-        if not self.index.runs_own(name) or (misfits and not own):
+        if outside or not self.index.runs_own(name) or (misfits and not own):
             self.answer(site, OUTSIDE)
             return None
         between = tuple(s for h in own if (s := h.member.decl.symbol_id) is not None)
-        reason = "overload" if between else "member" if by_member else "name"
+        reason = "overload" if between else "member" if on is not None else "name"
         self.answer(site, Answer(unknown=reason, candidates=tuple(dict.fromkeys(between))))
         return None
+
+    def _is_library(self, t: Type) -> bool:
+        info = self.index.info(t)
+        return info is not None and info.library
 
     def settle(self, args: Sequence[Given], wanted: Sequence[Type] = ()) -> None:
         """Read the arguments left open, now that what each goes to is known."""

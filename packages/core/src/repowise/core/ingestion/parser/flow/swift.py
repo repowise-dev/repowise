@@ -68,8 +68,8 @@ def lower_swift(root: Any, _source: bytes, ids: SymbolIds) -> FlowFacts:
 
 def _modifiers(node: Any) -> tuple[str, ...]:
     held = child(node, "modifiers")
-    words = text(held).split() if held is not None else []
-    made = [w.partition("(")[0] for w in words if w[:1].isalpha()]
+    parts = held.children if held is not None else ()
+    made = [text(p).partition("(")[0].strip() for p in parts if p.type != "attribute" and p.is_named]
     if "class" in made:
         made.append("static")
     if child(node, "async") is not None:

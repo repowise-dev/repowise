@@ -8,16 +8,15 @@ each is ``("p", type, None, name)`` until :meth:`Program.reduced` says what that
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ....parser.flow.swift import EQUAL
-from ...facts import TRef
 from ...frontend import Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import Relations
 from ...types import Type, parameters_in, parts, rebuilt, substitute
-from .known import ERROR, is_optional, library_key
+from .known import is_optional
 from .names import Names
 
 if TYPE_CHECKING:
@@ -144,7 +143,7 @@ class Program:
         if around is None:
             return None
         if around[0] == "x":
-            return ("x", f"{around[1]}.{name}", targs)
+            return self.inside(around, name, targs) or ("x", f"{around[1]}.{name}", targs)
         return self.inside(around, name, targs)
 
     def simple(self, name: str, targs: tuple[Type, ...], at: Place) -> Type:
@@ -170,7 +169,8 @@ class Program:
         t = self.itself(owner)
         target = self.index.info(self.extended(owner)) if owner.kind == "impl" else owner
         if target is None:
-            return False, None
+            held = self.inside(t, name, targs)
+            return held is not None, held
         if target.name == name and target.kind != "protocol":
             return True, self.applied(target, targs) if targs else t
         own = self._nested(target, name)
@@ -181,8 +181,11 @@ class Program:
 
     def _nested(self, info: TypeInfo, name: str) -> TypeInfo | None:
         """The type *name* that *info* or an extension of it declares."""
+        return self._held_by((info, *self.extensions(info)), name)
+
+    def _held_by(self, held: Iterable[TypeInfo], name: str) -> TypeInfo | None:
         self.index.log.ask(("type", name))
-        for around in (info, *self.extensions(info)):
+        for around in held:
             for arity in range(4) if around.nested else ():
                 if (found := around.nested.get((name, arity))) is not None:
                     return found
@@ -192,6 +195,9 @@ class Program:
         """The type ``t.name``: one *t* or what it derives from declares, or an associated
         type."""
         info = self.index.info(t)
+        if t is not None and t[0] == "x":
+            found = self._held_by(self._of_outside(t[1]), name)
+            return self.expanded(found, targs, None) if found is not None else None
         found = self._nested(info, name) if info is not None and own else None
         if found is not None:
             return self.expanded(found, targs, t)
@@ -338,8 +344,6 @@ class Program:
                 continue
             is_protocol = self._is_protocol(t)
             if t[1] in seen:
-                continue
-            if is_protocol and (chain and not level and False):
                 continue
             seen.add(t[1])
             info = self.index.info(t)
@@ -555,8 +559,3 @@ class Program:
         return True
 
 
-def library_type(name: str) -> TRef:
-    return ("n", name, (), None)
-
-
-__all__ = ["ERROR", "Program", "is_part", "library_key"]

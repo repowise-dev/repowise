@@ -11,7 +11,7 @@ from ...evaluate import OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr, member_of
 from ...index import MemberInfo
 from ...types import NULL, Type
-from ...values import Deferred, Group, Namespace, TypeName, Value
+from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env, _Function
 from .calling import Caller, Level
 from .choosing import Given
@@ -22,9 +22,12 @@ from .known import (
     DICTIONARY,
     DOUBLE,
     ERROR,
+    FROM,
     INT,
     RANGE,
     STRING,
+    THROUGH,
+    UP_TO,
     VOID,
     is_optional,
     literal,
@@ -34,6 +37,8 @@ from .known import (
 from .relations import common, starts_with_dot
 
 _NUMBERS = {"Int": INT, "Double": DOUBLE}
+#: The ranges without a start.
+_OPEN = {"..<": UP_TO, "...": THROUGH}
 
 
 class SwiftReader(Caller):
@@ -255,9 +260,9 @@ class SwiftReader(Caller):
 
     def _read_op(self, expr: Any, env: Any, wanted: Type) -> Value:
         _, op, left, right = expr
-        if left is None or right is None:
+        if op in _OPEN and (left is None or right is None):
             t = self.plain(self.read(left if left is not None else right, env))
-            return ("c", RANGE, (t,))
+            return ("c", _OPEN[op] if right is not None else FROM, (t,))
         a = self.type_of(self.read(left, env))
         b = self.given(right, env, self.program.reduced(a))
         held = common(self.relations, self.program, [a, b])
@@ -365,14 +370,12 @@ class SwiftReader(Caller):
         if isinstance(receiver, TypeName):
             inner = self.program.inside(t, name, ()) if name[:1].isupper() else None
             levels.append(Level(type=inner))
-            if is_optional(wanted) and callable(getattr(self, "_none", None)):
-                return None
         elif t[0] == "t":
             levels.append(Level(values=(self._element(t, name),)))
         elif is_optional(t):
             # A function of the value itself, where the grammar lost its ``?``.
             levels.append(self._level(self.members(stripped(t), name)))
-        return self.run(levels, name, site, args, env, wanted, by_member=True)
+        return self.run(levels, name, site, args, env, wanted, on=t)
 
     def _of_module(self, name: str, env: Any) -> list[Level]:
         *_, free, made = [Level(), *self.levels(name, Env(env.at, env.function))][-3:]
@@ -408,6 +411,11 @@ class SwiftReader(Caller):
 
     def _read_localfn(self, expr: Any, env: Any, _wanted: Type) -> Value:
         made = self._locals.get(id(expr)) or self._declare_local(expr, env)
+        held = env.names.get(made.name)
+        if isinstance(held, Group):
+            # Of two equal ones, where a lost brace joined their blocks, the last above is meant.
+            alike = [h for h in held.hits if h.member.decl.params != made.decl.params]
+            env.names[made.name] = Group(made.name, (*alike, Hit(made, {}, 0)))
         self.enter(made, expr[2], env)
         return None
 

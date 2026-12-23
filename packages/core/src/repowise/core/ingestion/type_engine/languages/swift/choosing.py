@@ -195,8 +195,14 @@ class Chooser:
             return None
         written = stripped(asked)
         result = self._index.function_type(substitute(written, bound)) if written else None
-        if result is None or result[2] is None or not any(mentions(result[2], o) for o in owners):
+        if result is None or result[2] is None:
             return SAME
+        if not any(mentions(result[2], owner) for owner in owners):
+            if result[2] != VOID or expr[0] != "lambda" or expr[3]:
+                return SAME
+            # One expression goes for no value too, but for its value first.
+            gives = self._reader.trial(arg.open, function)
+            return SAME if gives is None or gives == VOID else 3
         gives = self._reader.trial(arg.open, function)
         self._unify(result[2], gives, owners, bound)
         return SAME
@@ -226,10 +232,10 @@ class Chooser:
             return FREE
         if not starts_with_dot(expr):
             return FREE
-        root = expr
+        root, called = expr, False
         while root[0] != "dot":
-            root = root[1]
-        found = self._reader.has_static(to, root[1])
+            root, called = root[1], root[0] == "call"
+        found = self._reader.has_static(to, root[1], called=called)
         return FREE if found is None else SAME if found else None
 
     def _keeps_bounds(self, member: MemberInfo, fixed: Any, bound: Bindings) -> bool:
@@ -295,6 +301,9 @@ class Chooser:
         one, two = a.member.decl, b.member.decl
         if bool(one.tparams) != bool(two.tparams):
             return not one.tparams
+        general = [self._is_of_protocol(f.member) for f in (a, b)]
+        if general[0] != general[1]:
+            return general[1]
         if a.spread != b.spread:
             return not a.spread
         if a.unfilled != b.unfilled:
@@ -305,6 +314,9 @@ class Chooser:
         if limits[0] != limits[1]:
             return limits[0] > limits[1]
         return a.hit.depth < b.hit.depth
+
+    def _is_of_protocol(self, member: MemberInfo) -> bool:
+        return member.owner is not None and self._program.protocol_of(member.owner.key) is not None
 
     @staticmethod
     def _constraints(member: MemberInfo) -> int:

@@ -31,6 +31,9 @@ SET = library_key("Set", 1)
 DICTIONARY = library_key("Dictionary", 2)
 RANGE = library_key("Range", 1)
 CLOSED_RANGE = library_key("ClosedRange", 1)
+FROM = library_key("PartialRangeFrom", 1)
+UP_TO = library_key("PartialRangeUpTo", 1)
+THROUGH = library_key("PartialRangeThrough", 1)
 
 #: The types whose values go where those of a wider element are wanted.
 COVARIANT = frozenset({ARRAY, SET, DICTIONARY, OPTIONAL})

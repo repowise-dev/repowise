@@ -526,6 +526,7 @@ public struct String: StringProtocol, RangeReplaceableCollection, LosslessString
   public struct UnicodeScalarView: BidirectionalCollection, RangeReplaceableCollection { public typealias Element = Unicode.Scalar; public typealias Index = String.Index; public typealias SubSequence = Slice<String.UnicodeScalarView>; public typealias Iterator = IndexingIterator<String.UnicodeScalarView> }
   public init()
   public init(_ c: Character)
+  public init(_ c: Unicode.Scalar)
   public init(_ s: Substring)
   public init(_ s: String.UnicodeScalarView)
   public init<S: Sequence>(_ characters: S)

@@ -77,4 +77,4 @@ class _Modules:
             return _IMPORTED
         if not self._in_reach(importer, candidate):
             return None
-        return _NEAR if own is None or other is None else _FAR
+        return _NEAR if other is None else _FAR

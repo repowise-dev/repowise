@@ -60,6 +60,8 @@ TYPE_NODES = frozenset(
 )
 _STRINGS = ("line_string_literal", "multi_line_string_literal", "raw_string_literal")
 _WAITING = frozenset({"try_expression", "await_expression", "consume_expression", "unsafe_expression"})
+#: The nodes that may hold statements beside their own where the grammar lost a brace.
+_HOLDING = frozenset({"lambda_literal", "switch_statement", "if_statement", "for_statement"})
 #: The statements that give no value, so that a body of one of them returns none.
 _NO_VALUE = frozenset(
     {
@@ -264,7 +266,8 @@ class SwiftBody:
         self._depth += 1
         try:
             reader: Callable[[Any], Expr] | None = getattr(self, f"_{node.type}", None)
-            return reader(node) if reader is not None else self._all(named(node))
+            broken = node.type in _HOLDING and child(node, "ERROR") is not None
+            return reader(node) if reader is not None and not broken else self._all(named(node))
         finally:
             self._depth -= 1
 
@@ -612,7 +615,9 @@ class SwiftBody:
     def _open_end_range_expression(self, node: Any) -> Expr:
         return ("op", "...", self._all(named(node)[:1]), None)
 
-    _open_start_range_expression = _open_end_range_expression
+    def _open_start_range_expression(self, node: Any) -> Expr:
+        op = "..<" if node.children[0].type == "..<" else "..."
+        return ("op", op, None, self._all(named(node)[:1]))
 
     def _ternary_expression(self, node: Any) -> Expr:
         held = [self.read(c) for c in named(node)]
