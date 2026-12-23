@@ -262,6 +262,9 @@ class FileScope:
         found = self.lookup(path, scope, expression=True)
         return found if isinstance(found, Found) else None
 
+    def is_repo_namespace(self, full_name: str) -> bool:
+        return full_name in self._repo.prefixes
+
     def is_catalogued(self, full_name: str) -> bool:
         return self._catalog.split(full_name) is not None
 

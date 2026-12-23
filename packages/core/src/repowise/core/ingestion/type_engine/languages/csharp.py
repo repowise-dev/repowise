@@ -302,8 +302,20 @@ class CSharp:
                     index,
                 )
             if info is not None:
+                if owner is None and self._gives_way(info, at, index):
+                    return Namespace(f"{space}.{name}" if space else name)
                 return TypeName(("c", info.key, self._outer_args(info, at) + targs))
         return None
+
+    def _gives_way(self, info: TypeInfo, at: Place, index: Index) -> bool:
+        """Whether a namespace has the full name of the type *info* and the project at
+        *at* does not see the type. One project never sees both, so the namespace is meant."""
+        full = f"{info.space}.{info.name}" if info.space else info.name
+        index.log.ask(("ns", full))
+        if not self._scope_of(at.path).is_repo_namespace(full):
+            return False
+        home = self._home_of(at.path)
+        return info.home != home and info.home not in self._projects_of(home, index)
 
     def _projects_of(self, home: str, index: Index) -> Iterable[str]:
         """The projects the one at *home* references."""

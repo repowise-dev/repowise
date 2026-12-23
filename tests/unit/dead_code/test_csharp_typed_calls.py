@@ -202,3 +202,30 @@ def test_a_call_of_an_unknown_receiver_counts_when_the_repo_has_the_name(tmp_pat
     graph = _analyzed(tmp_path, files).graph
     counts = {n: c for n, c in graph.nodes(data="undecided_calls") if c}
     assert counts == {"Job.cs::Job::Go": 1}
+
+
+def test_a_type_of_an_unseen_project_does_not_hide_a_namespace(tmp_path: Path) -> None:
+    project = '<Project Sdk="Microsoft.NET.Sdk">{}</Project>'
+    reference = '<ItemGroup><ProjectReference Include="../ftp/ftp.csproj"/></ItemGroup>'
+    texts = "namespace Store.Texts;\ninternal static class Disk { public static void Title() { } }\n"
+    use = "namespace Store;\nclass {0} {{\n  void Go() {{ Texts.{1}(); }}\n}}\n"
+    files = {
+        "ftp/ftp.csproj": project.format(""),
+        "ftp/Texts.cs": "namespace Store;\npublic static class Texts { public static void Name() { } }\n",
+        "ftp/Ftp.cs": use.format("Ftp", "Name"),
+        "disk/disk.csproj": project.format(""),
+        "disk/Texts.cs": texts,
+        "disk/Disk.cs": use.format("Disk", "Disk.Title"),
+        "app/app.csproj": project.format(reference),
+        "app/App.cs": use.format("App", "Name"),
+    }
+    calls = {
+        (source, target)
+        for source, target, kind in _analyzed(tmp_path, files).graph.edges(data="edge_type")
+        if kind == "calls"
+    }
+    assert calls == {
+        ("ftp/Ftp.cs::Ftp::Go", "ftp/Texts.cs::Texts::Name"),
+        ("disk/Disk.cs::Disk::Go", "disk/Texts.cs::Disk::Title"),
+        ("app/App.cs::App::Go", "ftp/Texts.cs::Texts::Name"),
+    }
