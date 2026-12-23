@@ -11,11 +11,11 @@ The database URL is resolved from (in order):
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 from logging.config import fileConfig
 
 from alembic import context
+from alembic.util import CommandError
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -30,6 +30,11 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+_RECOVERY_DOCS = (
+    "https://github.com/repowise-dev/repowise/blob/main/docs/reference/CONFIG.md"
+    "#alembic-migrations-optional"
+)
 
 
 def _get_url() -> str:
@@ -62,98 +67,44 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def _postgres_tables(connection: Connection) -> list[str]:
-    """Find visible initial tables and reject a misdirected search path."""
-    # An unqualified version table can resolve to a different schema than the
-    # tables that 0001 would create. Check before Alembic creates its own table.
-    rows = connection.execute(
-        text("""
-            SELECT n.nspname, c.relname, current_schema()
-            FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE pg_catalog.pg_table_is_visible(c.oid)
-              AND c.relname IN ('alembic_version', 'repositories', 'wiki_pages',
-                                'generation_jobs', 'wiki_page_versions', 'graph_nodes',
-                                'graph_edges', 'webhook_events', 'wiki_symbols')
-            ORDER BY c.relname
-        """)
-    ).all()
-    for schema, table, target in rows:
-        if schema != target:
-            raise RuntimeError(
-                f"Found {schema}.{table} outside the target schema {target}. "
-                "Check DATABASE_URL and search_path before migrating RepoWise."
-            )
-    tables = [table for _, table, _ in rows if table != "alembic_version"]
-    if not tables:
-        # A misconfigured job may see an entirely empty schema while the
-        # application uses another one. Do not initialize a second repository.
-        other = connection.scalar(
-            text("""
-                SELECT n.nspname
-                FROM pg_catalog.pg_class c
-                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE c.relname IN ('repositories', 'wiki_pages')
-                  AND c.relkind IN ('r', 'p') AND c.relpersistence <> 't'
-                GROUP BY n.nspname HAVING count(*) = 2
-                LIMIT 1
-            """)
-        )
-        if other:
-            raise RuntimeError(
-                f"Found RepoWise tables in schema {other} outside the empty target. "
-                "Check DATABASE_URL and search_path before migrating."
-            )
-        return []
-    return tables
-
-
-def _check_postgres_baseline(connection: Connection) -> None:
-    """Guard online upgrades without interfering with inspection or explicit stamp."""
+def _refuse_unversioned_tables(connection: Connection) -> None:
+    """Stop an upgrade that would replay 0001 over tables created at startup."""
     migration = context.get_context()
-    # Alembic passes a sequence for stamp and no destination for current.
-    destination = migration.opts.get("destination_rev")
-    if not isinstance(destination, str) or destination == "base":
+    # ``stamp`` passes a sequence here and ``current`` passes nothing.
+    if not isinstance(migration.opts.get("destination_rev"), str):
         return
-
-    tables = _postgres_tables(connection)
-    if not tables or migration.get_current_heads():
-        return
-
-    from repowise.core.persistence.postgres_baseline import REVISION, verify_baseline
-
-    # Both upgrade and downgrade carry a string destination. Fail closed for
-    # other callbacks and for destinations that do not include our baseline.
-    if getattr(migration.opts.get("fn"), "__name__", "") != "upgrade" or not any(
-        rev.revision == REVISION for rev in context.script.iterate_revisions(destination, "base")
-    ):
-        raise RuntimeError(
-            f"Cannot adopt legacy tables for this operation. Expected upgrade to {REVISION} or later."
+    # Unqualified names resolve through search_path, as they do in the migrations.
+    schemas = {
+        table: schema
+        for table, schema in connection.execute(
+            text(
+                "SELECT c.relname, n.nspname FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.oid IN (to_regclass('wiki_pages'), to_regclass('alembic_version'))"
+            )
         )
-    try:
-        verify_baseline(connection)
-        if migration.get_current_heads():
-            raise RuntimeError("Alembic history changed during verification. Retry the upgrade.")
-    except RuntimeError as exc:
-        raise RuntimeError(
-            f"Found legacy RepoWise tables ({', '.join(tables)}) without Alembic "
-            f"history. Refusing to replay 0001. {exc} Check DATABASE_URL and search_path. "
-            "Verify the schema and data against a specific revision before stamping. "
-            "See https://github.com/repowise-dev/repowise/issues/3066."
-        ) from exc
-    # Use this transaction and connection so a failed later upgrade also
-    # rolls back the stamp. Never record the moving head as the baseline.
-    migration.stamp(context.script, REVISION)
-    if migration.get_current_heads() != (REVISION,):
-        raise RuntimeError("Could not verify the PostgreSQL baseline after stamping.")
-    logging.getLogger("alembic.runtime.migration").info("Verified PostgreSQL baseline %s", REVISION)
+    }
+    tables_in, history_in = schemas.get("wiki_pages"), schemas.get("alembic_version")
+    if tables_in is None or (history_in == tables_in and migration.get_current_heads()):
+        return
+    elsewhere = (
+        f" (alembic_version is in schema {history_in}, check search_path)"
+        if history_in not in (None, tables_in)
+        else ""
+    )
+    raise CommandError(
+        f"Found repowise tables in schema {tables_in} without alembic history{elsewhere}. "
+        "Nothing was changed. Repowise creates and updates its tables at startup, so a "
+        "database kept that way needs no migration job. To run migrations on it anyway, "
+        f"see {_RECOVERY_DOCS}"
+    )
 
 
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         if connection.dialect.name == "postgresql":
-            _check_postgres_baseline(connection)
+            _refuse_unversioned_tables(connection)
         context.run_migrations()
 
 
