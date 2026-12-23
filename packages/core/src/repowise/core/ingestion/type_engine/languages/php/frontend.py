@@ -22,8 +22,9 @@ class Php:
     #: No class is the base of every other, and no answer names this one.
     root: Type = ("c", "", ())
 
-    def __init__(self, given: Magic) -> None:
+    def __init__(self, given: Magic, unread: frozenset[str] = frozenset()) -> None:
         self._magic = given
+        self._unread = unread
         self._asked: Program | None = None
 
     def _program(self, index: Index) -> Program:
@@ -39,7 +40,7 @@ class Php:
                     return None
                 return None if t in (NEVER, MISSING) else t
 
-            program = self._asked = Program(index, evaluate)
+            program = self._asked = Program(index, evaluate, self._unread)
         return self._asked
 
     def reader(self, index: Index, member: MemberInfo) -> PhpReader:
@@ -71,11 +72,16 @@ class Php:
         return self._program(index).inherited_parameter(member, position)
 
 
-def php_engine(library: Mapping[str, Header], files: Mapping[str, bytes]) -> TypeEngine:
-    """The engine of the PHP files of a repo. A class has one full name in all of them."""
+def php_engine(
+    library: Mapping[str, Header],
+    files: Mapping[str, bytes],
+    unread: frozenset[str] = frozenset(),
+) -> TypeEngine:
+    """The engine of the PHP files of a repo. A class has one full name in all of them.
+    *unread* are the names declared in files without facts: nothing is known of those."""
     stubs = [(f"{LIBRARY}{name}", header) for name, header in library.items()]
 
     def home(path: str) -> str:
         return LIBRARY if path.startswith(LIBRARY) else ""
 
-    return TypeEngine(Php(magic), Header(), files.items(), home, stubs)  # type: ignore[arg-type]
+    return TypeEngine(Php(magic, unread), Header(), files.items(), home, stubs)  # type: ignore[arg-type]

@@ -325,18 +325,6 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
     return path if _DOTTED_PATH.fullmatch(path) else None
 
 
-def _normalize_php_receiver(text: str) -> str:
-    """Spell PHP's receiver the way the resolver's strategies expect.
-
-    `self::` and `static::` are the same dispatch as `$this`, and the self/this
-    strategy tests `in ("self", "this")` — so without this the whole implicit-
-    receiver population misses. `parent::` needs the heritage walk and is left
-    to miss rather than guessed at.
-    """
-    name = text.lstrip("$")
-    return "this" if name in ("self", "static") else name
-
-
 def _objc_call_target(
     site_node: Node, target_node: Node, target_name: str, has_receiver: bool, src: str
 ) -> str | None:
@@ -743,11 +731,11 @@ def _call_names(
         )
         if target_name is None:
             return None
-    # A Perl, PHP or Python method named like a builtin (``$self->open()``,
+    # A Perl or Python method named like a builtin (``$self->open()``,
     # ``loader.all()``) is the receiver's own: only a receiver-less call can
     # mean the builtin. Ceiling: other languages still drop it, until each
     # one's builtin list is checked against its member calls.
-    if target_name in call_builtins and not (language in ("perl", "php", "python") and receiver_nodes):
+    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function
@@ -765,6 +753,4 @@ def _call_names(
         )
         if receiver_name is None:
             return None
-    if receiver_name and language == "php":
-        receiver_name = _normalize_php_receiver(receiver_name)
     return target_name, receiver_name

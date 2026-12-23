@@ -50,15 +50,23 @@ class Found(NamedTuple):
 class Program:
     """The questions of PHP's front end, each put to the :class:`Index`."""
 
-    def __init__(self, index: Index, evaluate: Callable[[MemberInfo, Expr], Type]) -> None:
+    def __init__(
+        self,
+        index: Index,
+        evaluate: Callable[[MemberInfo, Expr], Type],
+        unread: frozenset[str] = frozenset(),
+    ) -> None:
         self.index = index
+        #: What files of the repo declare that could not be read, by simple name.
+        self._unread = unread
         #: The value of an expression in the header, read where the member stands.
         self.evaluate = evaluate
 
     # -- Names -------------------------------------------------------------
 
     def _named(self, full: str) -> Any:
-        """The one class of that full name, None for none, :data:`MISSING` for several."""
+        """The one class of that full name, None for none, :data:`MISSING` for several or
+        one that could not be read."""
         space, _, name = full.rpartition("\\")
         library = None
         for info in self.index.declared(name, 0):
@@ -67,7 +75,7 @@ class Program:
             if not info.library:
                 return info if len(info.fragments) == 1 else MISSING
             library = info
-        return library
+        return MISSING if library is None and name in self._unread else library
 
     def named(self, full: str, args: tuple[Type, ...]) -> Type:
         info = self._named(full)
@@ -93,6 +101,8 @@ class Program:
                     return None
                 if held:
                     return ("b", held[0].id, None, None)
+            if name in self._unread:
+                return None
         return ("x", f"{full}()", ())
 
     def _holders(self, space: str) -> list[TypeInfo]:
@@ -128,6 +138,8 @@ class Program:
             case "fn":
                 params = tuple(resolve(p, at) for p in ref[1]) if ref[1] is not None else None
                 return ("f", params, resolve(ref[2], at), False, None)
+            case "if":
+                return join([resolve(ref[2], at), resolve(ref[3], at)])
             case "doc":
                 return _documented(resolve(ref[1], at), resolve(ref[2], at))
         return None
@@ -361,6 +373,14 @@ class Program:
         fixed = found.typed_fixed if t is not None else found.fixed
         if t is None:
             t = self.held(found.member)
+        return received(substitute(t, fixed), found.lent or receiver)
+
+    def chosen(self, found: Found, ref: TRef, receiver: Type) -> Type:
+        """:meth:`result` where a call has settled the return type to be *ref*."""
+        member, fixed = found.member, found.fixed
+        if found.typed is not None:
+            member, fixed = found.typed, found.typed_fixed
+        t = self.index.resolve(ref, member.place)
         return received(substitute(t, fixed), found.lent or receiver)
 
     def held(self, member: MemberInfo) -> Type:

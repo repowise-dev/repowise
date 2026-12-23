@@ -12,7 +12,7 @@ from typing import Any
 
 from ...definitions import NEVER, Definitions, Frame, arms, join, kept
 from ...evaluate import OUTSIDE, Answer, LimitError
-from ...facts import REST, Body
+from ...facts import REST, Body, TRef
 from ...index import MemberInfo
 from ...types import NULL, Type, bounded, mentions, parameters_in, substitute
 from .program import Found, Program, received
@@ -280,8 +280,12 @@ class PhpReader(Definitions):
         found = self._bound(target)
         if found is None:
             return None
-        t = self._program.result(found, target[2])
         member = found.typed or found.member
+        chosen = _chosen(member, given)
+        if chosen is None:
+            t = self._program.result(found, target[2])
+        else:
+            t = self._program.chosen(found, chosen, target[2])
         if t is None or not mentions(t, member.id):
             return t
         fixed = self._fixed_by(member, found.typed_fixed if found.typed else found.fixed, given, env, member.id)
@@ -455,6 +459,28 @@ def _element(t: Type) -> Type:
 
 def _is_member(t: Any) -> bool:
     return t[0] in ("b", "y") or (t[0] == "x" and "::" in t[1])
+
+
+def _chosen(member: MemberInfo, given: Any) -> TRef:
+    """The arm of ``($x is null ? A : B)`` that a call with *given* returns, None where
+    the return type is not of that form or the call leaves it open."""
+    written = member.decl.ret
+    if written is not None and written[0] == "doc":
+        written = written[2]
+    if written is None or written[0] != "if":
+        return None
+    _, name, null, other = written
+    params = member.decl.params
+    place = next((i for i, p in enumerate(params) if p.name == name), None)
+    if place is None or any(label == "..." for label, _ in given):
+        return None
+    passed = [v for at, (label, v) in enumerate(given) if _position(params, at, label) == place]
+    value = passed[0] if passed else params[place].default
+    if value is None:
+        return None
+    if value[0] == "null":
+        return null
+    return other if value[0] in ("lit", "arr", "new", "classof") else None
 
 
 def _position(params: Sequence[Any], at: int, label: str | None) -> int | None:

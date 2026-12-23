@@ -62,6 +62,14 @@ def read_doc(comment: str | None, names: Names) -> Doc:
         return _NONE
     ends = [m.start() for m in tags[1:]] + [len(text)]
     held = [(m["tag"], m["tool"], text[m.end() : end]) for m, end in zip(tags, ends, strict=True)]
+    try:
+        return _said(held, names)
+    except (IndexError, KeyError, RecursionError, TypeError, ValueError):
+        # Prose nobody foresaw costs its own types, never the class it stands on.
+        return _NONE
+
+
+def _said(held: list[tuple[str, str | None, str]], names: Names) -> Doc:
     made = Doc()
     # What a tag names may be written behind its first use, and a tool's tag says more.
     for tag, _tool, body in held:
@@ -310,18 +318,23 @@ class _Types:
     def _condition(self) -> TRef:
         """``(T is X ? A : B)``, which may be either, or a type in parentheses."""
         start = self.at
+        name = self.value[1:]
         if self.kind == "var" and self.value != "$this":
             self.at += 1
         t = self.read() if self.at == start else None
         if not self.word("is"):
             return t
-        self.word("not")
-        self.read()
+        negated = self.word("not")
+        wanted = self.read()
         if not self.sign("?"):
             return UNREAD
         yes = self._condition()
         self.sign(":")
-        return ("union", (yes, self._condition()))
+        no = self._condition()
+        if wanted == ("null",) and self.at != start and t is None:
+            # What a call passes settles it.
+            return ("if", name, no, yes) if negated else ("if", name, yes, no)
+        return ("union", (yes, no))
 
     def _arguments(self) -> tuple[TRef, ...]:
         self.sign("<")

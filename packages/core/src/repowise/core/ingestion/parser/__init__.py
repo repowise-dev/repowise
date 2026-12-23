@@ -80,7 +80,6 @@ from .calls import (
     _fold_receiverless_twins,
     _is_bare,
     _jsx_supplied_props,
-    _normalize_php_receiver,
     _objc_call_target,
     _receiver_text,
 )

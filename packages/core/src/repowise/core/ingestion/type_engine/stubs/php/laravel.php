@@ -93,13 +93,13 @@ namespace Illuminate\Support {
         public function last($callback = null, $default = null) {}
         /** @return TValue|null */
         public function get($key, $default = null) {}
-        /** @return TValue|null */
-        public function pop($count = 1) {}
-        /** @return TValue|null */
-        public function shift($count = 1) {}
+        /** @return ($count is null ? TValue|null : static) */
+        public function pop($count = null) {}
+        /** @return ($count is null ? TValue|null : static) */
+        public function shift($count = null) {}
         /** @return TValue|null */
         public function pull($key, $default = null) {}
-        /** @return TValue|null */
+        /** @return ($number is null ? TValue : static) */
         public function random($number = null) {}
         /** @return TValue */
         public function sole($key = null, $operator = null, $value = null) {}
