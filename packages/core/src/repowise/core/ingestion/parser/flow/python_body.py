@@ -178,26 +178,31 @@ class BodyReader(ExpressionReader):
         written = node.children_by_field_name("subject")
         subject = subjects[0] if len(subjects) == 1 else ("tuple", tuple(subjects))
         value = ref((self.unit.define(subject),))
+        path = path_of(written[0]) if len(written) == 1 else None
         before, ends, open_ended = self.state, [], True
         for case in named(node.child_by_field_name("body")):
             if case.type != "case_clause":
                 continue
             self.scope.state = before.copy()
-            patterns = [c for c in named(case) if c.type == "case_pattern"]
-            held = self.pattern(patterns[0], value) if len(patterns) == 1 else None
-            if len(patterns) > 1:  # ``case a, b:``
-                self._parts(patterns, value)
-            path = path_of(written[0]) if len(written) == 1 else None
-            if held is not None and path is not None:
-                self.state.bind(path, (self.unit.define(held),))
-            guard = case.child_by_field_name("guard")
-            if guard is not None:
-                self.read(named(guard)[0])
-                self.scope.state = self.assume(named(guard)[0], True)
-            elif patterns and not named(patterns[0]):
+            if self._enter_case(case, path, value):
                 open_ended = False
             ends.append(self._arm(self.state, case.child_by_field_name("consequence")))
         self.scope.state = self.unit.join([*ends, before] if open_ended or not ends else ends)
+
+    def _enter_case(self, case: Any, path: str | None, value: Expr) -> bool:
+        """Bind what one case says of the subject; whether the case takes everything."""
+        patterns = [c for c in named(case) if c.type == "case_pattern"]
+        held = self.pattern(patterns[0], value) if len(patterns) == 1 else None
+        if len(patterns) > 1:  # ``case a, b:``
+            self._parts(patterns, value)
+        if held is not None and path is not None:
+            self.state.bind(path, (self.unit.define(held),))
+        guard = case.child_by_field_name("guard")
+        if guard is None:
+            return bool(patterns) and not named(patterns[0])
+        self.read(named(guard)[0])
+        self.scope.state = self.assume(named(guard)[0], True)
+        return False
 
     def pattern(self, node: Any, value: Expr) -> Expr:
         """Bind the names of a pattern matched on *value*, and what *value* is then."""

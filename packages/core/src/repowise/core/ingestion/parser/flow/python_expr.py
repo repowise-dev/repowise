@@ -88,20 +88,27 @@ class ExpressionReader:
                 return scope.tparams[name]
             # The names of a class are seen from its own body alone.
             if scope.kind != "class" or (scope is self.scope and self._sees_class(name)):
-                if name in scope.shared and name in scope.held:
-                    return ref((self._captured(scope, name),))
-                if in_place and name in scope.state.names:
-                    if scope is self.scope and self._runs_later(name):
-                        return ref((self._late(name),))
-                    return ref(scope.state.names[name])
-                where = scope.elsewhere.get(name)
-                if where == "global":
-                    break
-                if where is None and scope.kind == "function" and name in scope.held:
-                    return ref(scope.held[name] if in_place else (self._captured(scope, name),))
+                found = self._name_in(scope, name, in_place)
+                if found is not None:
+                    return found
             in_place = in_place and scope.kind == "class"
             scope = scope.up
         return ("global", name)
+
+    def _name_in(self, scope: Scope, name: str, in_place: bool) -> Expr | None:
+        """What *name* is by *scope* alone, None where the scope around it decides."""
+        if name in scope.shared and name in scope.held:
+            return ref((self._captured(scope, name),))
+        if in_place and name in scope.state.names:
+            if scope is self.scope and self._runs_later(name):
+                return ref((self._late(name),))
+            return ref(scope.state.names[name])
+        where = scope.elsewhere.get(name)
+        if where == "global":
+            return ("global", name)
+        if where is None and scope.kind == "function" and name in scope.held:
+            return ref(scope.held[name] if in_place else (self._captured(scope, name),))
+        return None
 
     def _sees_class(self, name: str) -> bool:
         """Whether *name* is not hidden from a comprehension or lambda in a class body."""

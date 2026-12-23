@@ -7,7 +7,7 @@ from typing import Any
 
 from ...definitions import NEVER, arms, join
 from ...facts import Param
-from ...index import MemberInfo
+from ...index import MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit
 from .program import Program, is_method, of_class, self_type
@@ -437,14 +437,18 @@ class Operations:
             else:
                 self.unify(wanted, arg.type, solved)
         for arg, wanted in later:
-            if wanted is not None and wanted[0] == "u":
-                wanted = next((m for m in wanted[1] if m[0] == "f"), None)
-            if wanted is None or wanted[0] != "f" or arg.gives is None:
-                self.unify(wanted, arg.type, solved)
-                continue
-            inputs = [substitute(p, solved) for p in wanted[1] or ()]
-            self.unify(wanted[2], arg.gives(inputs), solved)
+            self._solve_lambda(arg, wanted, solved)
         return solved
+
+    def _solve_lambda(self, arg: Argument, wanted: Type, solved: dict[Any, Type]) -> None:
+        """Fix type variables by what a lambda gives, its inputs being known by now."""
+        if wanted is not None and wanted[0] == "u":
+            wanted = next((m for m in wanted[1] if m[0] == "f"), None)
+        if wanted is None or wanted[0] != "f" or arg.gives is None:
+            self.unify(wanted, arg.type, solved)
+            return
+        inputs = [substitute(p, solved) for p in wanted[1] or ()]
+        self.unify(wanted[2], arg.gives(inputs), solved)
 
     def _construct(self, t: Type, args: Arguments) -> Type:
         """What calling a class gives."""
@@ -454,6 +458,10 @@ class Operations:
         info = self.program.index.info(t)
         if info is None or t is None or t[2] or not self.program.params(info):
             return t
+        return self._construct_generic(t, info, args)
+
+    def _construct_generic(self, t: Type, info: TypeInfo, args: Arguments) -> Type:
+        """The class *t* with the type arguments its constructor call fixes."""
         own: Type = ("c", info.key, self.program.params(info))
         for name in ("__init__", "__new__"):
             found = self.look(own, name)
@@ -556,6 +564,10 @@ class Operations:
             return True if wanted[2] != "Self" else self.assignable(given, self.bound(wanted))
         if given == NULL or wanted == NULL:
             return False
+        return self._to_form(given, wanted)
+
+    def _to_form(self, given: Any, wanted: Any) -> bool | None:
+        """The same for two single types, by the form of what is wanted."""
         if wanted[0] == "l":
             fits = self.assignable(given, wanted[1])
             return None if fits else fits
@@ -570,12 +582,15 @@ class Operations:
                 return True
             return None if given[0] == "c" and self.look(given, "__call__") else False
         if wanted[0] == "t":
-            if given[0] != "t":
-                return None if self.program.as_ancestor(given, _TUPLE) else False
-            if len(given[1]) != len(wanted[1]):
-                return False
-            return _all(self.assignable(g, w) for g, w in zip(given[1], wanted[1], strict=True))
+            return self._to_tuple(given, wanted)
         return self._to_class(given, wanted)
+
+    def _to_tuple(self, given: Any, wanted: Any) -> bool | None:
+        if given[0] != "t":
+            return None if self.program.as_ancestor(given, _TUPLE) else False
+        if len(given[1]) != len(wanted[1]):
+            return False
+        return _all(self.assignable(g, w) for g, w in zip(given[1], wanted[1], strict=True))
 
     def _to_class(self, given: Any, wanted: Any) -> bool | None:
         whole = as_class(given)
@@ -726,9 +741,7 @@ def placement(params: Sequence[Param], args: Sequence[Argument]) -> list[int | N
     """Which parameter each argument goes to, None for one that is a ``*`` or ``**``; None
     for the whole where the arguments do not fit."""
     named = {p.name: i for i, p in enumerate(params) if p.mode in (None, "key")}
-    spread = next((i for i, p in enumerate(params) if p.mode == "*"), None)
-    rest = next((i for i, p in enumerate(params) if p.mode == "**"), None)
-    in_order = [i for i, p in enumerate(params) if p.mode in (None, "/")]
+    spread, rest = _collector(params, "*"), _collector(params, "**")
     placed: list[int | None] = []
     filled: set[int] = set()
     loose = False
@@ -738,7 +751,7 @@ def placement(params: Sequence[Param], args: Sequence[Argument]) -> list[int | N
             placed.append(None)
             continue
         if arg.label is None:
-            at = next((i for i in in_order if i not in filled), spread) if not loose else spread
+            at = spread if loose else _next_free(params, filled, spread)
             if at is None and not loose:
                 return None
         else:
@@ -748,8 +761,23 @@ def placement(params: Sequence[Param], args: Sequence[Argument]) -> list[int | N
         if at is not None and at not in (spread, rest):
             filled.add(at)
         placed.append(at)
-    if not loose:
-        for i, param in enumerate(params):
-            if i not in filled and param.default is None and param.mode not in ("*", "**"):
-                return None
-    return placed
+    return placed if loose or _all_filled(params, filled) else None
+
+
+def _collector(params: Sequence[Param], mode: str) -> int | None:
+    """Where the ``*`` or ``**`` parameter stands."""
+    return next((i for i, p in enumerate(params) if p.mode == mode), None)
+
+
+def _next_free(params: Sequence[Param], filled: set[int], spread: int | None) -> int | None:
+    """Where the next argument without a name goes."""
+    free = (i for i, p in enumerate(params) if p.mode in (None, "/") and i not in filled)
+    return next(free, spread)
+
+
+def _all_filled(params: Sequence[Param], filled: set[int]) -> bool:
+    """Whether every parameter that must be given is."""
+    return all(
+        i in filled or param.default is not None or param.mode in ("*", "**")
+        for i, param in enumerate(params)
+    )
