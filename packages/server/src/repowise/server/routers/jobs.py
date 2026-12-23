@@ -18,6 +18,7 @@ from repowise.server.deps import (
     _header_scheme,
     auth_is_open,
     may_reach_object_repo,
+    reachable_repo_ids,
     resolve_session_factory,
     verify_api_key,
 )
@@ -115,11 +116,14 @@ async def list_jobs(
     offset: int = Query(0, ge=0),
 ) -> list[JobResponse]:
     """List generation jobs, optionally filtered by repository or status."""
+    reachable = None if repo_id else await reachable_repo_ids(request)
 
     async def _query_jobs(factory) -> list[GenerationJob]:
         q = select(GenerationJob)
         if repo_id:
             q = q.where(GenerationJob.repository_id == repo_id)
+        if reachable is not None:
+            q = q.where(GenerationJob.repository_id.in_(reachable))
         if status:
             q = q.where(GenerationJob.status == status)
         q = q.order_by(GenerationJob.created_at.desc()).limit(limit + offset)
