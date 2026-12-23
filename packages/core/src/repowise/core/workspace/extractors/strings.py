@@ -89,6 +89,16 @@ _QUOTES = "'\"`"
 SCAN_LIMIT = 50_000
 
 
+# A run inside a string that cannot end it.
+_STRING_RUN = re.compile(r"[^\\'\"`$]+")
+
+
+@lru_cache(maxsize=16)
+def _code_run(sep: str | None) -> re.Pattern[str]:
+    """A run outside strings that opens and closes nothing and holds no *sep*."""
+    return re.compile(rf"[^'\"`()\[\]{{}}{re.escape(sep or '')}]+")
+
+
 def _scan(
     text: str,
     start: int,
@@ -115,7 +125,11 @@ def _scan(
     quote: str | None = None
     seps: list[int] = []
     i = start
+    code_run = _code_run(sep)
     while i < end:
+        if run := (code_run if quote is None else _STRING_RUN).match(text, i, end):
+            i = run.end()
+            continue
         ch = text[i]
         if quote is not None:
             if ch == "\\":

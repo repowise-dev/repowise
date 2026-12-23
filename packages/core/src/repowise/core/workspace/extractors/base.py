@@ -307,6 +307,28 @@ def _decoded(raw: bytes) -> str:
     return content
 
 
+def held_source_files(
+    root: Path,
+    held: Mapping[str, bytes | None],
+    extensions: frozenset[str],
+    exclude: Callable[[str], bool] | None = None,
+) -> Iterator[tuple[str, str, str]]:
+    """:func:`iter_source_files` over the files another walk of *root* already found.
+
+    *held* is ``{path: bytes}``; a file held without its bytes is read here.
+    """
+    for path, raw in held.items():
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix not in extensions or (exclude is not None and exclude(path)):
+            continue
+        if raw is None:
+            try:
+                raw = (root / path).read_bytes()
+            except OSError:
+                continue
+        yield path, suffix, _decoded(raw)
+
+
 def read_source_files(
     infos: Iterable[Any],
     extensions: frozenset[str],
