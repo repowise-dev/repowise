@@ -82,7 +82,6 @@ from .calls import (
     _fold_receiverless_twins,
     _is_bare,
     _jsx_supplied_props,
-    _normalize_php_receiver,
     _objc_call_target,
     _receiver_text,
 )
@@ -309,6 +308,8 @@ class ASTParser:
         local_refs, registrars = (
             _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
         )
+        flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
+        calls.extend(lowered_calls)
         calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)
         _warn_symbol_bloat(file_info, symbols)
 
@@ -332,7 +333,7 @@ class ASTParser:
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
             schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
             grammar_tag=grammar_tag,
-            flow=flow_facts(lang, file_info.path, root, source, symbols, dropped),
+            flow=flow,
         )
 
 
