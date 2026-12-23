@@ -136,7 +136,7 @@ class Body(NamedTuple):
     sites: tuple[tuple[int, int], ...] = ()
 
 
-class FileFacts(NamedTuple):
+class FlowFacts(NamedTuple):
     header: Header
     bodies: tuple[Body, ...] = ()
 
@@ -158,7 +158,7 @@ def _shared(value: tuple[Any, ...], held: dict[Any, tuple[Any, ...]]) -> tuple[A
     return held.setdefault(key, made)
 
 
-def pack(facts: FileFacts) -> bytes:
+def pack(facts: FlowFacts) -> bytes:
     """*facts* as bytes, the header readable without the bodies."""
     header = zlib.compress(pickle.dumps(_shared(facts.header, {}), 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)

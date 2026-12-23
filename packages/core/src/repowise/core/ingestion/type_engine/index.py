@@ -49,10 +49,13 @@ class TypeInfo:
     members: dict[str, list[MemberInfo]] = field(default_factory=dict)
     nested: dict[tuple[str, int], TypeInfo] = field(default_factory=dict)
     mods: frozenset[str] = frozenset()
+    library: bool = field(init=False)
+    #: The read of its declaration, see :mod:`.reads`.
+    asked: tuple[str, str] = field(init=False)
 
-    @property
-    def library(self) -> bool:
-        return self.home.startswith(LIBRARY)
+    def __post_init__(self) -> None:
+        self.library = self.home.startswith(LIBRARY)
+        self.asked = ("type", self.name)
 
     @property
     def symbol_id(self) -> str | None:
@@ -244,11 +247,11 @@ class Index:
 
     def alias(self, path: str, name: str) -> Value:
         """What the alias *name* of one file stands for, None where it has several."""
+        self.log.ask(("scope", path))
         held = self._aliases.get((path, name), ())
         if len(held) != 1:
             return None
         (decl,) = held
-        self.log.ask(("scope", path))
         target = decl.target
         if target is None:
             return None
@@ -271,7 +274,7 @@ class Index:
         info = self.types.get(t[1]) if t is not None and t[0] in ("c", "o") else None
         if info is not None:
             # Its kind, modifiers, parameters and variance are in its declaration.
-            self.log.ask(("type", info.name))
+            self.log.ask(info.asked)
         return info
 
     def own(self, info: TypeInfo, name: str) -> Sequence[MemberInfo]:
@@ -323,6 +326,7 @@ class Index:
 
     def bases(self, info: TypeInfo) -> tuple[Type, ...]:
         def compute() -> tuple[Type, ...]:
+            self.log.ask(info.asked)
             read: list[Type] = []
             for path, line, decl in info.fragments:
                 # A base is written outside the type, where its parameters are known.

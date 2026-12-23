@@ -15,7 +15,7 @@ an outer declaration imports.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -85,6 +85,21 @@ class NamespaceName(NamedTuple):
     name: str
 
 
+class _Offer(NamedTuple):
+    """What the usings of one declaration offer for a name."""
+
+    #: The repo's types of the name in an imported namespace.
+    imported: list[RepoType]
+    #: Whether the framework surely has one too.
+    clash: bool
+    #: The namespaces outside the repo that have the name, and how sure that is.
+    holding: Sequence[tuple[str, str]]
+    #: Whether a type imported by ``using static`` has a nested one.
+    nested: bool
+    #: Whether an imported namespace is one nobody read.
+    unknown: bool
+
+
 class AliasName(NamedTuple):
     """An alias of the file or the project, and what its target's plain name finds."""
 
@@ -148,7 +163,7 @@ class FileScope:
         self._external_prefixes = with_enclosing(self._external)
         self._levels: dict[int, tuple[tuple[tuple[str, ...], Usings], ...]] = {}
         #: What the usings of each declaration (by id, all held above) offer for a name.
-        self._offered: dict[tuple[int, str], tuple[list[RepoType], dict[str, str | None]]] = {}
+        self._offered: dict[tuple[int, str], _Offer] = {}
 
     # -- Public lookups ----------------------------------------------------
 
@@ -320,26 +335,35 @@ class FileScope:
         head = parts[0]
         offered = self._offered.get((id(usings), head))
         if offered is None:
-            offered = self._offered[id(usings), head] = (
-                [t for t in declared if _imports(usings, t)],
-                {ns: self._catalog.holds(ns, head, self._frames) for ns in usings.namespaces},
-            )
-        imported, held = offered
-        if imported:
-            # C# refuses a name that two imported namespaces declare. A repo type in the
-            # framework's own namespace (a polyfill) goes before the framework's.
-            own = {t.namespace for t in imported}
-            clash = any(how == "certain" and ns not in own for ns, how in held.items())
-            return (None if clash else _only(imported)), True
-        holding = [ns for ns, how in held.items() if how is not None]
-        nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
-        unknown = any(map(self._is_unknown, usings.namespaces))
+            offered = self._offered[id(usings), head] = self._offer(usings, head, declared)
+        if offered.imported:
+            return (None if offered.clash else _only(offered.imported)), True
+        holding, nested, unknown = offered.holding, offered.nested, offered.unknown
         if len(holding) != 1 or nested:
             # An unknown package may hold a bare name; a namespace is never one's.
             return None, bool(holding) or nested or (unknown and len(parts) == 1)
-        if unknown and held[holding[0]] == "possible":
+        ((namespace, how),) = holding
+        if unknown and how == "possible":
             return None, True
-        return self._nested(holding[0], head, "namespace", parts), True
+        return self._nested(namespace, head, "namespace", parts), True
+
+    def _offer(self, usings: Usings, head: str, declared: tuple[RepoType, ...]) -> _Offer:
+        imported = [t for t in declared if _imports(usings, t)]
+        held = [
+            (ns, self._catalog.holds(ns, head, self._frames))
+            for ns in dict.fromkeys(usings.namespaces)
+        ]
+        holding = [(ns, how) for ns, how in held if how is not None]
+        # C# refuses a name that two imported namespaces declare. A repo type in the
+        # framework's own namespace (a polyfill) goes before the framework's.
+        own = {t.namespace for t in imported}
+        return _Offer(
+            imported,
+            any(how == "certain" and ns not in own for ns, how in holding),
+            holding,
+            any(self._catalog.nested_in(t, head) for t in usings.statics),
+            any(map(self._is_unknown, usings.namespaces)),
+        )
 
     def _is_held(self, usings: Usings, name: str) -> bool:
         """Whether a namespace or type *usings* import is known to have the type *name*."""

@@ -533,7 +533,11 @@ def _place(params: tuple[Param, ...], args: Sequence[Argument]) -> list[int] | N
     """The parameter each argument goes to, None when the count or a name does not fit."""
     last = len(params) - 1
     rest = bool(params) and params[last].mode == REST
-    names: Mapping[str, int] = {p.name: i for i, p in enumerate(params)}
+    names: Mapping[str, int] = {}
+    if any(arg.label is not None for arg in args):
+        names = {p.name: i for i, p in enumerate(params)}
+    elif len(args) > len(params) and not rest:
+        return None
     placed: list[int] = []
     for i, arg in enumerate(args):
         if arg.label is not None:
