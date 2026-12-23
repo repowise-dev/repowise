@@ -787,14 +787,14 @@ def _reconcile_schema(connection: object) -> None:
     **Not atomic on SQLite, deliberately convergent instead.** ``init_db``
     opens a transactional block, but pysqlite does not begin a transaction for
     DDL, so every ``ALTER TABLE`` and ``CREATE INDEX`` here autocommits as it
-    runs. A statement that fails therefore cannot be rolled back, and aborting
+    runs. Another opener can therefore add the same column or index between the
+    look and the statement, which counts as done. A table rebuild is one
+    transaction of its own. A statement that fails therefore cannot be rolled back, and aborting
     the loop would strand every table ordered after the victim in
     ``Base.metadata`` on that call and on every later one: a permanently
     half-migrated store. So a failed statement is recorded and the walk
-    continues, and the first failure is re-raised once the walk is done.
-    Another opener can add the same column or index between the look and the
-    statement, which counts as done. A table rebuild is one transaction of its
-    own. Two properties follow from walking on, both wanted:
+    continues, and the first failure is re-raised once the walk is done. Two
+    properties follow, both wanted:
 
       * calling again makes progress, because the tables after the victim are
         reached on the first call rather than never;
