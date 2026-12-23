@@ -9,7 +9,6 @@ from ...engine import TypeEngine
 from ...facts import Header, TRef
 from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
-from ...reads import ReadLog
 from ...types import Type
 from .modules import Crates, Modules
 from .reading import RustReader
@@ -57,5 +56,4 @@ class Rust:
 
 def rust_engine(library: Header, files: Iterable[tuple[str, bytes]], crates: Crates) -> TypeEngine:
     """The engine of the Rust files of a repo. *library* holds the bundled signatures."""
-    # Updates store what each answer rests on, so this engine keeps the log.
-    return TypeEngine(Rust(crates), library, files, lambda path: path, reads=ReadLog())  # type: ignore[arg-type]
+    return TypeEngine(Rust(crates), library, files, lambda path: path)  # type: ignore[arg-type]
