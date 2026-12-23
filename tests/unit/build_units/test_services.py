@@ -9,7 +9,12 @@ import pytest
 
 from repowise.core.build_units import BuildUnit
 from repowise.core.build_units.collect import collect_build_units
-from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_from_units
+from repowise.core.build_units.services import (
+    NO_SERVICES,
+    RepoServices,
+    services_from_units,
+    services_of_index,
+)
 from repowise.core.ingestion.resolvers.context import ResolverContext
 
 
@@ -21,11 +26,7 @@ def _services(root: Path, files: dict[str, str]) -> RepoServices:
     index = collect_build_units(
         ResolverContext(path_set=set(files), stem_map={}, graph=nx.DiGraph(), repo_path=root)
     )
-    owned: dict[str, list[str]] = {}
-    for path, unit_ids in index.file_owners.items():
-        for unit_id in unit_ids:
-            owned.setdefault(unit_id, []).append(path)
-    return services_from_units(index.units.values(), owned, files)
+    return services_of_index(index, files)
 
 
 def test_each_package_below_the_root_is_a_service(tmp_path):

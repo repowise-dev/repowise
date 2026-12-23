@@ -22,8 +22,8 @@ from dataclasses import dataclass, replace
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_repo_services
 from repowise.server.services.c4_builder.architecture import build_architecture_view
-from repowise.server.services.c4_builder.containers import declared_manifests
 from repowise.server.services.c4_builder.models import ArchitectureView
 
 from .calls import cached_projected_calls
@@ -67,7 +67,7 @@ def assemble_zoom_map(
     health: dict[str, tuple[float, int]] | None = None,
     modules: dict[str, ModuleInfo] | None = None,
     call_edges: list[tuple[str, str, str]] | None = None,
-    manifests: Iterable[str] = (),
+    services: RepoServices = NO_SERVICES,
     checkout: str | None = None,
 ) -> ZoomMap:
     """Pure assembly: ``ArchitectureView`` -> ``ZoomMap``. No DB.
@@ -89,10 +89,9 @@ def assemble_zoom_map(
 
     External systems and technologies need nothing beyond the view (its
     ``external_systems``, its ``external:*`` import edges and its file paths),
-    so a view without them yields empty lists. ``manifests`` are the manifest
-    paths dependencies were declared in, which mark container roots beside the
-    manifests among the view's files. ``checkout`` is the repository on disk,
-    read only to name a container after its manifest.
+    so a view without them yields empty lists. ``services`` are the
+    repository's, from its build units, and each is a container. ``checkout`` is
+    the repository on disk, read only to name a container after its manifest.
     """
     health = health or {}
     # The view is loaded file-only, but the curated node_type can be
@@ -170,7 +169,7 @@ def assemble_zoom_map(
     nodes = rollup_health(root_id, nodes)
     nodes = score_tree(root_id, nodes, signals)
     relations = aggregate_relations(nodes, edges)
-    nodes, boundary = _annotate_boundaries(view, root_id, nodes, edges, manifests, checkout)
+    nodes, boundary = _annotate_boundaries(view, root_id, nodes, edges, services, checkout)
 
     # Honest count of files actually placed in the tree (a file the view knows
     # about but that curation assigned to no layer is not in the tree, so
@@ -212,7 +211,7 @@ def _annotate_boundaries(
     root_id: str,
     nodes: dict[str, ZoomNode],
     edges: list[tuple[str, str, str]],
-    manifests: Iterable[str],
+    services: RepoServices,
     checkout: str | None,
 ) -> tuple[dict[str, ZoomNode], _Boundaries]:
     """Fill technologies and container ids on the nodes; build externals and containers."""
@@ -221,8 +220,7 @@ def _annotate_boundaries(
     externals, ext_relations = build_externals(nodes, imports)
     file_techs = file_technologies(nodes, imports)
     containers, owner = build_containers(
-        manifests,
-        # Every indexed file, so a manifest no layer claims still marks its root.
+        services,
         (
             n.id
             for n in view.nodes
@@ -369,7 +367,7 @@ async def build_zoom_map(
         health=health,
         modules=modules,
         call_edges=call_edges,
-        manifests=await declared_manifests(session, repo_id),
+        services=await load_repo_services(session, repo_id),
         checkout=repo.local_path if repo else None,
     )
 

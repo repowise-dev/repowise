@@ -41,7 +41,7 @@ from repowise.core.persistence.models import GitMetadata
 from repowise.core.support_paths import is_support_path
 from repowise.core.test_paths import is_test_related_path
 
-from .components import detect_components, detect_components_for_all
+from .components import detect_components
 from .containers import container_id, detect_containers
 from .models import (
     C4L1,
@@ -221,10 +221,9 @@ async def build_l2(
 ) -> C4L2:
     """Container view; ``include_co_changes`` overlays co-change relations."""
     repo = await load_repo(session, repo_id)
-    containers = await _detect_containers(session, repo_id, repo)
+    containers, file_to_container = await _detect_containers(session, repo_id, repo)
     externals, _ = await _external_views(session, repo_id)
 
-    file_to_container = await _file_to_container_map(session, repo_id, containers)
     file_to_external = await external_node_to_system_id(session, repo_id)
 
     containers = await _annotate_container_signals(
@@ -254,10 +253,10 @@ async def container_dependencies(
     Files matching *exclude_spec* map to no box, so their edges never land.
     """
     repo = await load_repo(session, repo_id)
-    containers = await _detect_containers(session, repo_id, repo)
+    containers, owner = await _detect_containers(session, repo_id, repo)
     file_to_container = {
         path: box
-        for path, box in (await _file_to_container_map(session, repo_id, containers)).items()
+        for path, box in owner.items()
         if not is_excluded(path, exclude_spec)
     }
     relations = await aggregate_relations(session, repo_id, file_to_box=file_to_container)
@@ -267,27 +266,20 @@ async def container_dependencies(
 async def build_l3(session: AsyncSession, repo_id: str, container_id_value: str) -> C4L3 | None:
     """Return L3 view for one container, or ``None`` if it doesn't exist."""
     repo = await load_repo(session, repo_id)
-    containers = await _detect_containers(session, repo_id, repo)
+    containers, file_to_container = await _detect_containers(session, repo_id, repo)
     container = next((c for c in containers if c.id == container_id_value), None)
     if container is None:
         return None
 
-    # Files owned by sibling containers must not be re-bucketed as this
-    # container's components (matters for a root/catch-all container).
-    sibling_roots = [c.path for c in containers if c.id != container.id and c.path]
-    components, in_container_index = await detect_components(
-        session,
-        repo_id,
-        container.path,
-        sibling_roots=sibling_roots,
-    )
+    components, in_container_index = (
+        await detect_components(session, repo_id, [container], file_to_container)
+    )[container.id]
 
     # Annotate the focused container with its hotspot / dead-code counts so the
     # header card matches what L2 shows.
-    full_file_to_container = await _file_to_container_map(session, repo_id, containers)
     container = (
         await _annotate_container_signals(
-            session, repo_id, [container], full_file_to_container
+            session, repo_id, [container], file_to_container
         )
     )[0]
 
@@ -296,7 +288,7 @@ async def build_l3(session: AsyncSession, repo_id: str, container_id_value: str)
     # all-container map so a root ("") container, which matches every path,
     # cannot claim this container's files; component mappings go on last.
     file_to_box: dict[str, str] = {
-        path: cid for path, cid in full_file_to_container.items() if cid != container.id
+        path: cid for path, cid in file_to_container.items() if cid != container.id
     }
     file_to_box.update(in_container_index)
 
@@ -342,12 +334,11 @@ async def build_model(
     """
     repo = await load_repo(session, repo_id)
     system = _system_for(repo, repo_id)
-    containers = await _detect_containers(session, repo_id, repo)
+    containers, file_to_container = await _detect_containers(session, repo_id, repo)
     externals_all, _ = await _external_views(session, repo_id)
 
     people, actor_relations = await _actors_for(session, repo_id, system)
 
-    file_to_container = await _file_to_container_map(session, repo_id, containers)
     file_to_external = await external_node_to_system_id(session, repo_id)
     containers = await _annotate_container_signals(
         session, repo_id, containers, file_to_container
@@ -366,7 +357,7 @@ async def build_model(
     component_relations: list[Relation] = []
     file_to_component: dict[str, str] = {}
     if include_components:
-        detected = await detect_components_for_all(session, repo_id, containers)
+        detected = await detect_components(session, repo_id, containers, file_to_container)
         for cid, (components, file_index) in detected.items():
             components_by_container[cid] = components
             file_to_component.update(file_index)
@@ -486,7 +477,7 @@ async def _tour_steps(session: AsyncSession, repo_id: str) -> list[TourStep]:
 
 async def _detect_containers(
     session: AsyncSession, repo_id: str, repo: Repository | None
-) -> list[Container]:
+) -> tuple[list[Container], dict[str, str]]:
     return await detect_containers(
         session,
         repo_id,
@@ -539,36 +530,3 @@ async def _annotate_container_signals(
         hot, dead = counts.get(c.id, (0, 0))
         annotated.append(replace(c, hotspot_count=hot, dead_count=dead))
     return annotated
-
-
-async def _file_to_container_map(
-    session: AsyncSession,
-    repo_id: str,
-    containers: list[Container],
-) -> dict[str, str]:
-    """Map every file path to its owning container id, longest-prefix wins."""
-    from repowise.core.persistence import GraphNode
-
-    result = await session.execute(
-        select(GraphNode.node_id).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_type == "file",
-            # External / unresolved-import targets are not source files.
-            ~GraphNode.node_id.like("external:%"),
-        )
-    )
-    paths = [row[0] for row in result.all()]
-    sorted_containers = sorted(containers, key=lambda c: len(c.path), reverse=True)
-    out: dict[str, str] = {}
-    bucket: dict[str, list[str]] = defaultdict(list)
-    for path in paths:
-        for c in sorted_containers:
-            if not c.path:
-                bucket[c.id].append(path)
-                out[path] = c.id
-                break
-            if path == c.path or path.startswith(c.path + "/"):
-                bucket[c.id].append(path)
-                out[path] = c.id
-                break
-    return out

@@ -96,18 +96,13 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
 def services_of(repo: Path, paths: set[str]) -> Any:
     """The services an index of *repo* would store, from the build units of its files."""
     import networkx as nx
+
     from repowise.core.build_units.collect import collect_build_units
-    from repowise.core.build_units.services import services_from_units
+    from repowise.core.build_units.services import services_of_index
     from repowise.core.ingestion.resolvers.context import ResolverContext
 
-    units = collect_build_units(
-        ResolverContext(path_set=paths, stem_map={}, graph=nx.DiGraph(), repo_path=repo)
-    )
-    owned: dict[str, list[str]] = defaultdict(list)
-    for path, unit_ids in units.file_owners.items():
-        for unit_id in unit_ids:
-            owned[unit_id].append(path)
-    return services_from_units(units.units.values(), owned, paths)
+    ctx = ResolverContext(path_set=paths, stem_map={}, graph=nx.DiGraph(), repo_path=repo)
+    return services_of_index(collect_build_units(ctx), paths)
 
 
 def draw_links(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) -> list[Any]:
