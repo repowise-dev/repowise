@@ -137,8 +137,9 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
 
     empty = report.get("empty_matchers") or []
     if empty:
-        named = ", ".join(sorted({f"'{one['matcher']}'" for one in empty})[:3])
-        more = f" and {len(empty) - 3} more" if len(empty) > 3 else ""
+        names = sorted({one["matcher"] for one in empty})
+        named = ", ".join(f"'{name}'" for name in names[:3])
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
         summary += f" Rule names that match no service in the system graph: {named}{more}."
     elif report.get("matchers_not_checked"):
         summary += f" Rule names were not checked: {report['matchers_not_checked']}."

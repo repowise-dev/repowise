@@ -309,3 +309,11 @@ def test_a_capped_cycle_count_reads_at_least_to_an_agent():
     arch = architecture_payload(metrics)
     assert (arch["cycle_count"], arch["cycle_count_capped"]) == (30, True)
     assert "at least 30 dependency cycle(s)" in arch["summary"]
+
+
+def test_the_summary_counts_a_name_that_matches_nothing_once():
+    from repowise.server.mcp_server.tool_conformance import conformance_payload
+
+    repeated = [{"where": f"Rule {n}", "matcher": "frontand"} for n in range(4)]
+    summary = conformance_payload({"rules_evaluated": 4, "empty_matchers": repeated})["summary"]
+    assert summary.endswith("Rule names that match no service in the system graph: 'frontand'.")
