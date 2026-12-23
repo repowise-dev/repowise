@@ -32,6 +32,7 @@ import pathspec
 import structlog
 from pathspec.patterns.gitwildmatch import GitWildMatchPattern, GitWildMatchPatternError
 
+from ..author_identity import clean_git_text
 from ..code_origin import CONTENT_TEST_SUFFIXES, declares_test, is_generated_header
 from ..dotnet_test_projects import DotnetTestProjects, read_dotnet_test_projects
 from ..entry_candidacy import (
@@ -153,6 +154,8 @@ class TraversalStats:
     skipped_repowise_output: int = 0
     skipped_submodule: int = 0
     skipped_nested_repo: int = 0
+    skipped_undecodable_name: int = 0
+    """Files and directories whose name is not valid UTF-8, which no page or database row can hold."""
     lang_counts: dict[str, int] = field(default_factory=dict)
     nested_repo_paths: list[str] = field(default_factory=list)
     """Repo-relative paths of the nested git repos behind ``skipped_nested_repo``.
@@ -774,7 +777,7 @@ class FileTraverser:
 
             # Prune ignored directories in-place (affects os.walk recursion)
             kept = []
-            for d in dirnames:
+            for d in self._decodable(dirpath, dirnames):
                 child = rel_dir / d
                 skipped = self._should_skip_dir(d, child, dir_ignore)
                 self._dir_skipped[child.as_posix()] = skipped
@@ -782,9 +785,23 @@ class FileTraverser:
                     kept.append(d)
             dirnames[:] = sorted(kept)
 
-            for filename in sorted(filenames):
+            for filename in sorted(self._decodable(dirpath, filenames)):
                 self.stats.total_paths_walked += 1
                 yield dirpath_obj / filename
+
+    def _decodable(self, dirpath: str, names: list[str]) -> list[str]:
+        """*names* without those that are not valid UTF-8, each counted and logged."""
+        kept = []
+        for name in names:
+            readable = clean_git_text(name)
+            if readable == name:
+                kept.append(name)
+                continue
+            self.stats.skipped_undecodable_name += 1
+            log.warning(
+                "Skipping a name that is not valid UTF-8", directory=dirpath, name=readable
+            )
+        return kept
 
     def _get_dir_ignore(self, dirpath: Path) -> _DirIgnore:
         """Return the per-directory ignore specs, loading and caching on first access.
@@ -1316,8 +1333,9 @@ class FileTraverser:
         """True if *rel_dir* (or any ancestor) would be pruned by ``_walk``.
 
         Reuses :meth:`_should_skip_dir` level by level, including each level's
-        nested ignore spec, so monorepo package detection has exactly the same
-        boundary semantics as file traversal.
+        nested ignore spec, and drops a name that is not valid UTF-8, so
+        monorepo package detection has exactly the same boundary semantics as
+        file traversal.
         """
         if not rel_dir.parts:
             return False
@@ -1325,8 +1343,12 @@ class FileTraverser:
         skipped = self._dir_skipped.get(key)
         if skipped is None:
             parent = rel_dir.parent
-            skipped = self.dir_chain_skipped(parent) or self._should_skip_dir(
-                rel_dir.name, rel_dir, self._get_dir_ignore(self.repo_root / parent)
+            skipped = (
+                self.dir_chain_skipped(parent)
+                or clean_git_text(rel_dir.name) != rel_dir.name
+                or self._should_skip_dir(
+                    rel_dir.name, rel_dir, self._get_dir_ignore(self.repo_root / parent)
+                )
             )
             self._dir_skipped[key] = skipped
         return skipped
