@@ -60,28 +60,49 @@ def _known_image(image: str) -> str:
     return "/".join(p for p in image.replace(_UNKNOWN, "").rstrip(":@").split("/") if p)
 
 
+def _main_container(spec: dict[str, Any]) -> dict[str, Any]:
+    """The first container of the pod *spec* starts, ``{}`` without one."""
+    pod = _dict(_dict(spec.get("template")).get("spec"))
+    return next(map(_dict, _list(pod.get("containers"))), {})
+
+
+def _settings(container: dict[str, Any]) -> Iterator[tuple[str, str]]:
+    """The ``env`` entries with a value written in the manifest."""
+    for entry in map(_dict, _list(container.get("env"))):
+        if isinstance(value := entry.get("value"), str):
+            yield str(entry.get("name")), value
+
+
+def _names(doc: dict[str, Any], container: dict[str, Any]) -> tuple[str, str]:
+    """The workload's name and image, either ``""`` when a template fills it in.
+
+    A container's name (``main``) says nothing without an image.
+    """
+    image = _known_image(str(container.get("image") or ""))
+    name = _known(str(_dict(doc.get("metadata")).get("name") or ""))
+    if image and not name:
+        name = _known(str(container.get("name") or "")) or known_image_name(image)
+    return name, image
+
+
 def _workload(doc: dict[str, Any]) -> Workload | None:
     spec = _dict(doc.get("spec"))
-    schedule = spec.get("schedule") if doc["kind"] == "CronJob" else None
+    schedule = ""
     if doc["kind"] == "CronJob":
+        schedule = str(spec.get("schedule") or "")
         spec = _dict(_dict(spec.get("jobTemplate")).get("spec"))
-    containers = _list(_dict(_dict(spec.get("template")).get("spec")).get("containers"))
-    if not containers or not isinstance(containers[0], dict):
+    main = _main_container(spec)
+    name, image = _names(doc, main)
+    if not main:
         return None
-    main = containers[0]
-    env = [e for e in _list(main.get("env")) if isinstance(e, dict)]
-    ports = [p.get("containerPort") for p in _list(main.get("ports")) if isinstance(p, dict)]
-    names = (str(n or "") for n in (_dict(doc.get("metadata")).get("name"), main.get("name")))
     return Workload(
-        name=next((n for n in (_known(n) for n in names) if n), ""),
-        image=_known_image(str(main.get("image") or "")),
+        name=name,
+        image=image,
         command=" ".join(map(str, _list(main.get("command")) + _list(main.get("args")))),
-        schedule=str(schedule or ""),
+        schedule=schedule,
         once=doc["kind"] == "Job",
-        ports=port_numbers(ports),
-        hosts=config_hosts(
-            (str(e.get("name")), e["value"]) for e in env if isinstance(e.get("value"), str)
-        ),
+        ports=port_numbers(p.get("containerPort") for p in map(_dict, _list(main.get("ports")))),
+        hosts=config_hosts(_settings(main)),
     )
 
 
@@ -91,10 +112,9 @@ def read(file: SourceFile) -> Iterable[Workload]:
     for doc in _docs(file.text):
         items = _list(doc.get("items")) if _dict(doc).get("kind") == "List" else [doc]
         for item in items:
-            if isinstance(item, dict) and str(item.get("kind")) in _KINDS:
-                workload = _workload(item)
-                if workload is not None and workload.name:
-                    yield workload
+            workload = _workload(item) if str(_dict(item).get("kind")) in _KINDS else None
+            if workload is not None:
+                yield workload
 
 
 SOURCE = ServiceNameSource(

@@ -123,6 +123,7 @@ The same reading says which programs the workspace runs, what code each is built
 - An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. A name that fits two folders is not placed.
 - Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are. A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own.
 - Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
+- A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
 - A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
 - A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
 
