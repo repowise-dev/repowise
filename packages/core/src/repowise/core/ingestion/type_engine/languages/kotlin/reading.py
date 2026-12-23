@@ -771,7 +771,11 @@ class KotlinReader(Caller):
             return self._call_on_unknown(name, site, args, targs, env, wanted)
         if t[0] == "f" and name == "invoke":
             return self.invoked(t, site, args, env, wanted)[1]
-        done, made = self.run(self.on(t, name, env), site, args, targs, env, wanted)
+        scopes = self.on(t, name, env)
+        if self.kt.universal(name, len(args)) is not None:
+            # A member of every value, which no extension comes before.
+            scopes = [next(iter(scopes))]
+        done, made = self.run(scopes, site, args, targs, env, wanted)
         if done:
             return made
         self.settle(args)

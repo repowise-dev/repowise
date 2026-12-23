@@ -746,6 +746,9 @@ def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:
         return STRING_LITERAL_RECEIVER, None
     if node.type == "call_expression":
         callee = named(node)[0]
+        while callee.type == "call_expression":
+            # ``f(a) { }``
+            callee = named(callee)[0]
         at = callee.children[-1] if callee.type == "navigation_expression" else callee
         if at.type == "identifier":
             return None, CallReceiver(text(at), None, None)

@@ -1280,25 +1280,26 @@ class TestKotlinOverloads:
             ('b.mark("x")', "mark#1(String?)"),
             ("b.mark(true)", "mark#1(Boolean)"),
             ("b.mark(maybe)", "mark#1(String?)"),
-            # Nothing decides, so the set's first member answers as before.
-            ("b.write(b = bytes)", "write#1(ByteString)"),
-            ("b.put(1, 2)", "put#2(Long,Int)"),
-            ("b.put(n, n)", "put#2(Long,Int)"),
-            # A named argument, a trailing lambda or a spread leaves positions unread.
+            # A name, a trailing lambda and a spread place their arguments too.
+            ("b.write(b = bytes)", "write#1(ByteArray)"),
             ("b.scan(bytes = text)", "scan#1(ByteString)"),
-            ("b.each(bytes) { }", "each#2(ByteString,Function0)"),
-            ("b.fill(bytes, *nums)", "fill#2(ByteString,Int[])"),
-            # A smart cast may have narrowed an Any argument, so its declared type decides nothing.
-            ("b.see(any)", "see#1(String)"),
+            ("b.each(bytes) { }", "each#2(ByteArray,Function0)"),
+            ("b.fill(bytes, *nums)", "fill#2(ByteArray,Int[])"),
+            ("b.see(any)", "see#1(Any)"),
+            ("if (any is String) b.see(any)", "see#1(String)"),
+            # kotlinc takes neither of the two.
+            ("b.put(1, 2)", None),
+            ("b.put(n, n)", None),
         ],
     )
     def test_a_typed_argument_picks_the_overload_of_exactly_its_type(
-        self, tmp_path: Path, call: str, member: str
+        self, tmp_path: Path, call: str, member: str | None
     ) -> None:
         """Kotlin converts no argument, so the member whose parameter is the argument's type is it."""
         text = f"{self._BUF}  {call}\n}}\n"
         edges = _edges(tmp_path, {"app/B.kt": ("kotlin", text)})
-        assert edges == {("app/B.kt::use", f"app/B.kt::Buf::{member}")}
+        found = {("app/B.kt::use", f"app/B.kt::Buf::{member}")} if member else set()
+        assert edges == found
 
     def test_a_trailing_comma_closes_no_parameter(self) -> None:
         """Compose style, ``modifier: Modifier = Modifier,`` before ``)``."""

@@ -304,10 +304,11 @@ class TestKotlin:
         assert _callees(tmp_path, files, "kotlin", "TopicCard") == set()
 
     def test_a_parameter_it_cannot_invoke_does_not(self, tmp_path: Path, files) -> None:
-        # kotlinc resolves `onTopicClick("x")` past `onTopicClick: Int`.
-        assert _callees(tmp_path, files, "kotlin", "plain") == {
-            "util.kt::TopicsViewModel::onTopicClick"
-        }
+        # kotlinc resolves `onTopicClick("x")` past `onTopicClick: Int`, to a function in
+        # scope and never to a member of a class it is not in.
+        assert _callees(tmp_path, files, "kotlin", "plain") == set()
+        files["util.kt"] += "fun onTopicClick(id: String) {}\n"
+        assert _callees(tmp_path, files, "kotlin", "plain") == {"util.kt::onTopicClick"}
 
     def test_a_member_call_is_never_the_parameter(self, tmp_path: Path, files) -> None:
         assert "util.kt::TopicsViewModel::onTopicClick" in _callees(
