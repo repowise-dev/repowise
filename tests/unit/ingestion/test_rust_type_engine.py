@@ -442,3 +442,55 @@ def test_a_module_only_a_macro_declares_stands_in_its_directory(asked: Asked) ->
     )
     assert found["root"] == found["above"] == "tests/ui/utils.rs::check@1"
     assert "alone" not in found["apart"]
+
+
+def test_an_impl_for_a_reference_is_kept_apart_from_the_one_for_its_type(asked: Asked) -> None:
+    found = asked("""pub struct Bar;
+pub trait Widget { fn render(self, at: u8); fn size(self) -> u8; fn twice(self) -> u8; }
+impl Widget for Bar { fn render(self, at: u8) {} fn size(self) -> u8 { 0 } fn twice(self) -> u8 { 0 } }
+impl Widget for &Bar {
+    fn render(self, at: u8) { self./*within*/size(); }
+    fn size(self) -> u8 { Self::/*own_type*/twice(self) }
+    fn twice(self) -> u8 { 1 }
+}
+pub struct Page { bar: Bar }
+impl Page {
+    fn bar(&self) -> &Bar { &self.bar }
+    fn draw(&self, lent: &Bar, own: Bar) {
+        lent./*lent*/render(1);
+        own./*own*/render(1);
+        (&own)./*taken*/render(1);
+        self.bar()./*given*/render(1);
+        Widget::/*path*/render(&own, 1);
+        let kept = &own;
+        kept./*kept*/render(1);
+        Bar./*built*/render(1);
+        <&Bar>::/*named*/render(lent, 1);
+        <&Bar as Widget>::/*full*/render(lent, 1);
+    }
+}
+""")
+    assert {k: v.rsplit("@", 1)[1] for k, v in found.items()} == {
+        "within": "6",
+        "own_type": "7",
+        "lent": "5",
+        "own": "3",
+        "taken": "5",
+        "given": "5",
+        "path": "5",
+        "kept": "5",
+        "built": "3",
+        "named": "5",
+        "full": "5",
+    }
+
+
+def test_a_closed_range_is_not_a_half_open_one(asked: Asked) -> None:
+    found = asked("""use std::ops::{Range, RangeInclusive};
+pub trait Par { fn par(self); }
+impl Par for Range<u32> { fn par(self) {} }
+impl Par for RangeInclusive<u32> { fn par(self) {} }
+fn run(n: u32) { (1..n)./*open*/par(); (1..=n)./*closed*/par(); }
+""")
+    assert found["open"].endswith("@3")
+    assert found["closed"].endswith("@4")

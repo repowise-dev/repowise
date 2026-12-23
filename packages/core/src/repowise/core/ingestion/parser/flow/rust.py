@@ -36,6 +36,17 @@ from .symbols import SymbolIds
 _STRUCTS = {"struct_item": "struct", "union_item": "struct"}
 
 
+def _with(mods: tuple[str, ...], borrowed: str | None) -> tuple[str, ...]:
+    """*mods* and how the type is *borrowed*, see :meth:`Syntax.borrowed`."""
+    return (*mods, borrowed) if borrowed is not None else mods
+
+
+def _self_mode(node: Any) -> str | None:
+    """How ``self``, ``&self`` and ``&mut self`` take it."""
+    kinds = {c.type for c in node.children}
+    return None if "&" not in kinds else "&mut" if "mutable_specifier" in kinds else "&"
+
+
 def lower_rust(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
     file = _File(ids)
     file.items(BodyReader(source, file.block), named(root), file.root)
@@ -253,17 +264,20 @@ class _File:
         for child in named(field("parameters")):
             pattern = child.child_by_field_name("pattern")
             if child.type == "self_parameter" or (pattern is not None and pattern.type == "self"):
-                written = reader.type(child.child_by_field_name("type"))
-                params.append(Param("self", written or ("n", "Self", (), None)))
+                typed = child.child_by_field_name("type")
+                mode = _self_mode(child) if typed is None else reader.borrowed(typed)
+                params.append(Param("self", reader.type(typed) or ("n", "Self", (), None), mode))
                 patterns.append(("bind", "self", None))
                 mods = (*mods, "self")
             elif child.type == "parameter":
-                params.append(Param("_", reader.type(child.child_by_field_name("type"))))
+                typed = child.child_by_field_name("type")
+                params.append(Param("_", reader.type(typed), reader.borrowed(typed)))
                 patterns.append(reader.pattern(pattern))
         made, reader._hidden = reader._hidden, hidden
         names += tuple(f"impl#{i}" for i in range(len(made)))
         bounds += tuple(Bound(f"impl#{i}", t) for i, held in enumerate(made) for t in held)
         returned: TRef = reader.type(field("return_type")) if field("return_type") else UNIT
+        mods = _with(mods, reader.borrowed(field("return_type")))
         modifiers = next((c for c in node.children if c.type == "function_modifiers"), None)
         if modifiers is not None and any(c.type == "async" for c in modifiers.children):
             returned, mods = future(returned), (*mods, "async")
@@ -327,7 +341,9 @@ class _File:
             members = self._variants(reader, body)
         else:
             fields = self._fields(reader, body)
-            members = tuple(Member(p.name, "field", ret=p.type) for p in fields)
+            members = tuple(
+                Member(p.name, "field", ret=p.type, mods=_with((), p.mode)) for p in fields
+            )
             mods = (*mods, _shape(body))
         made = TypeDecl(
             name,
@@ -352,11 +368,14 @@ class _File:
             return ()
         if body.type == "ordered_field_declaration_list":
             types = [c for c in named(body) if c.type != "visibility_modifier"]
-            return tuple(Param(str(i), reader.type(t)) for i, t in enumerate(types))
+            return tuple(
+                Param(str(i), reader.type(t), reader.borrowed(t)) for i, t in enumerate(types)
+            )
         return tuple(
             Param(
                 reader.text(c.child_by_field_name("name")),
                 reader.type(c.child_by_field_name("type")),
+                reader.borrowed(c.child_by_field_name("type")),
             )
             for c in named(body)
             if c.type == "field_declaration"
@@ -409,7 +428,8 @@ class _File:
         if any(c.type == "!" for c in node.children):
             return
         names, bounds = reader.generics(node)
-        target = reader.type(node.child_by_field_name("type"))
+        written = node.child_by_field_name("type")
+        target = reader.type(written)
         trait = node.child_by_field_name("trait")
         head = str(target[1]) if target is not None and target[0] == "n" else "*"
         members, _ = self._members(reader, node.child_by_field_name("body"), module)
@@ -422,6 +442,7 @@ class _File:
                 bases=(reader.type(trait),) if trait is not None else (),
                 outer=module.number,
                 members=members,
+                mods=_with((), reader.borrowed(written)),
                 line=reader.line(node),
                 target=target,
             )

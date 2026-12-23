@@ -9,7 +9,7 @@ Beside the shared :data:`~...type_engine.facts.TRef` forms::
     ("infer",)  ("never",)         ``_`` and ``!``
 
 A path is a tuple of ``(name, args)``. It starts with ``::`` where the crate is meant,
-or with ``("<>", (TRef, TRef or None))`` for a qualified type.
+or with ``("<>", (TRef, TRef or None, borrowed))`` for a qualified type.
 """
 
 from __future__ import annotations
@@ -90,20 +90,29 @@ class SyntaxReader:
                 break
         return tuple(reversed(segments))
 
-    def _qualified(self, node: Any) -> tuple[TRef, TRef]:
+    def _qualified(self, node: Any) -> tuple[TRef, TRef, str | None]:
+        """The type and the trait of ``<Type as Trait>``, and how the type is borrowed."""
         inside = next(iter(named(node)), None)
         if inside is None or inside.type != "qualified_type":
-            return self.type(inside), None
+            return self.type(inside), None, self.borrowed(inside)
         field = inside.child_by_field_name
-        return self.type(field("type")), self.type(field("alias"))
+        written = field("type")
+        return self.type(written), self.type(field("alias")), self.borrowed(written)
 
     def _path_type(self, path: Path) -> TRef:
         read: TRef = None
         for name, given in path:
-            read = ("as", *given) if name == "<>" else ("n", name, given or (), read)
+            read = ("as", *given[:2]) if name == "<>" else ("n", name, given or (), read)
         return read if read is not None else UNREAD
 
     # -- Types ---------------------------------------------------------------
+
+    def borrowed(self, node: Any) -> str | None:
+        """``&`` or ``&mut`` for a type written as a reference, which :meth:`type` leaves
+        out. Told where a type and a reference to it may each have an impl."""
+        if node is None or node.type != "reference_type":
+            return None
+        return "&mut" if any(c.type == "mutable_specifier" for c in node.children) else "&"
 
     def type(self, node: Any) -> TRef:
         """The type *node* writes, None where nothing is written."""

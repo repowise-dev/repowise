@@ -161,7 +161,10 @@ class BodyReader(SyntaxReader):
 
     def _call_expression(self, node: Any) -> Expr:
         callee = self._callee(node.child_by_field_name("function"))
-        given = tuple(map(self._handed, named(node.child_by_field_name("arguments"))))
+        inside = named(node.child_by_field_name("arguments"))
+        given = tuple(map(self._handed, inside))
+        if given and callee is not None and callee[0] == "path":
+            given = (self._referred(inside[0], given[0]), *given[1:])
         return ("call", callee, given)
 
     def _struct_expression(self, node: Any) -> Expr:
@@ -207,7 +210,15 @@ class BodyReader(SyntaxReader):
 
     def _parenthesized_expression(self, node: Any) -> Expr:
         inside = named(node)
-        return self.read(inside[0]) if inside else None
+        return self._referred(inside[0], self.read(inside[0])) if inside else None
+
+    def _referred(self, node: Any, read: Expr) -> Expr:
+        """What was *read* of *node*, marked where that is ``&value``. Only a receiver, the
+        first argument of a path and a ``let`` ask for it."""
+        if node is None or node.type != "reference_expression" or read is None:
+            return read
+        mutable = any(c.type == "mutable_specifier" for c in node.children)
+        return ("unary", "&mut" if mutable else "&", read)
 
     def _reference_expression(self, node: Any) -> Expr:
         return self._handed(node.child_by_field_name("value"))
@@ -309,7 +320,8 @@ class BodyReader(SyntaxReader):
     def _let_declaration(self, node: Any) -> Expr:
         field = node.child_by_field_name
         # The names are bound after the value and the ``else`` are read.
-        value, other = self.read(field("value")), self.read(field("alternative"))
+        value = self._referred(field("value"), self.read(field("value")))
+        other = self.read(field("alternative"))
         return ("let", self.pattern(field("pattern")), self.type(field("type")), value, other)
 
     def _let_condition(self, node: Any) -> Expr:

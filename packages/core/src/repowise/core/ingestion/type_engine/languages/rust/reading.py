@@ -49,6 +49,8 @@ class _Env:
     at: Place
     outer: _Env | None = None
     names: dict[str, Type] = field(default_factory=dict)
+    #: Of each name whether it holds a reference, see :meth:`RustReader._form`.
+    forms: dict[str, str | None] = field(default_factory=dict)
 
     def inner(self) -> _Env:
         return _Env(self.at, self)
@@ -61,6 +63,20 @@ class _Env:
             env = env.outer
         return False, None
 
+    def form(self, name: str) -> str | None:
+        env: _Env | None = self
+        while env is not None:
+            if name in env.names:
+                return env.forms.get(name)
+            env = env.outer
+        return VALUE
+
+
+#: The form of what is no reference. The others are ``&`` and ``&mut``.
+VALUE = ""
+#: Where a method is looked for next, by the form of what it is called on.
+_NEXT_FORMS = {VALUE: (VALUE, "&", "&mut"), "&": ("&", VALUE, "&mut"), "&mut": ("&mut", VALUE, "&")}
+
 
 @dataclass(slots=True)
 class _Callee:
@@ -72,6 +88,8 @@ class _Callee:
     picks: tuple[Pick, ...] = ()
     #: What ``Self`` is of a call that names only the trait.
     implementor: Type = None
+    #: Whether that is a reference, see :meth:`RustReader._form`.
+    form: str | None = None
 
 
 class RustReader:
@@ -84,6 +102,8 @@ class RustReader:
         self._answers: dict[int, Answer] = {}
         #: Those that wait for the type a trait is meant of.
         self._open: list[tuple[int, _Callee]] = []
+        #: The function each call runs and the field each access reads, by ``id()``.
+        self._ran: dict[int, MemberInfo] = {}
         self._returns: list[Type] = []
         #: What the loops around give, None for one whose ``break`` holds no value.
         self._loops: list[list[Type]] = []
@@ -107,6 +127,12 @@ class RustReader:
         params, ret = self._index.signature(self._member)
         for pattern, t in zip(patterns, params, strict=True):
             self._bind(pattern, t, env)
+        for pattern, param in zip(patterns, self._member.decl.params, strict=False):
+            if pattern is not None and pattern[0] == "bind":
+                env.forms[pattern[1]] = param.mode or VALUE
+        around = self._member.owner
+        if env.forms.get("self") == VALUE and around is not None:
+            env.forms["self"] = _form_of(around.mods)
         if "async" in self._member.decl.mods and ret is not None:
             ret = ret[2][0]
         self._returns.append(ret)
@@ -185,7 +211,12 @@ class RustReader:
 
     def _read_range(self, expr: Any, env: _Env, _wanted: Type) -> Type:
         ends = [t for t in (self._read(e, env) for e in expr[1:3]) if t is not None]
-        return self._std("Range", ends[0] if ends else ("x", "usize", ()))
+        _, first, last, inclusive = expr
+        if first is None and last is None:
+            return self._std("RangeFull")
+        kind = "RangeTo" if first is None else "RangeFrom" if last is None else "Range"
+        kind = "RangeInclusive" if inclusive and first is not None else kind
+        return self._std(kind, ends[0] if ends else ("x", "usize", ()))
 
     def _read_unary(self, expr: Any, env: _Env, wanted: Type) -> Type:
         # What ``*x`` gives is looked for behind ``x`` anyway.
@@ -263,6 +294,8 @@ class RustReader:
         t = self._check(value, env, written)
         self._read(other, env)
         self._bind(pattern, written if written is not None else t, env)
+        if pattern is not None and pattern[0] == "bind":
+            env.forms[pattern[1]] = self._form(value, env)
         return t if t == NULL else None
 
     def _read_assign(self, expr: Any, env: _Env, _wanted: Type) -> Type:
@@ -458,7 +491,7 @@ class RustReader:
         """The type *path* writes."""
         ref: Any = None
         for name, given in path:
-            ref = ("as", *given) if name == "<>" else ("n", name, (*(given or ()), OPEN), ref)
+            ref = ("as", *given[:2]) if name == "<>" else ("n", name, (*(given or ()), OPEN), ref)
         return self._index.resolve(ref, env.at)
 
     def _read_name(self, expr: Any, env: _Env, wanted: Type) -> Type:
@@ -547,9 +580,11 @@ class RustReader:
         name = path[-1][0]
         base = self._type_at(path[:-1], env)
         if path[-2][0] == "<>" and len(path) == 2 and path[-2][1][1] is not None:
-            return self._of_trait(
-                self._index.resolve(path[-2][1][1], env.at), base, name, targs, env
-            )
+            trait = self._index.resolve(path[-2][1][1], env.at)
+            found = self._of_trait(trait, base, name, targs, env)
+            if isinstance(found, _Callee):
+                found.form = self._written_form(path[-2])
+            return found
         info = self._index.info(base)
         if info is not None and info.kind == "enum":
             held = [m for m in self._index.own(info, name) if m.decl.kind == "variant"]
@@ -566,6 +601,7 @@ class RustReader:
             return self._traits.settled(
                 substitute(self._index.written_return(pick.member), pick.bindings)
             )
+        picks = _of_form(picks, self._written_form(path[-2]))
         return self._called(
             self._traits.in_scope(picks, self._modules.scope_of(env.at)), targs, env
         )
@@ -630,6 +666,8 @@ class RustReader:
         else:
             found = self._infer.function(self._infer.known(self._read(callee, env)))
         if isinstance(found, _Callee):
+            if found.picks:
+                self._ran[id(callee)] = found.picks[0].member
             return self._run(found, args, env, wanted, site)
         if site is not None:
             self._answers[site] = self._unresolved(callee, env)
@@ -662,9 +700,12 @@ class RustReader:
             self._answers[site] = OUTSIDE if ended else Answer(unknown="receiver")
             self._each(args, env)
             return None
+        if len(picks) > 1:
+            picks = _of_form(picks, self._form(value, env))
         picks = self._traits.in_scope(picks, self._modules.scope_of(env.at))
         found = self._called(picks, targs, env)
         found.params = found.params[1:]
+        self._ran[id(callee)] = picks[0].member
         return self._run(found, args, env, wanted, site)
 
     def _run(self, callee: _Callee, args: Any, env: _Env, wanted: Type, site: int | None) -> Type:
@@ -681,6 +722,8 @@ class RustReader:
                 read[at] = self._check(arg, env, params[at])
         for at in later:
             read[at] = self._check(args[at], env, params[at])
+        if callee.implementor is not None and callee.form is None and args:
+            callee.form = self._form(args[0], env)
         if len(callee.picks) > 1 and callee.ret is None:
             callee = self._chosen(callee, read, env, wanted)
         self._decide(site, callee)
@@ -726,6 +769,40 @@ class RustReader:
             return True
         return self._traits.match(param, t, "", {})
 
+    # -- Forms -------------------------------------------------------------
+
+    def _form(self, expr: Any, env: _Env) -> str | None:
+        """Whether *expr*, read already, is a reference: :data:`VALUE`, ``&`` or ``&mut``.
+        Types leave it out. None where it is not known."""
+        if expr is None:
+            return None
+        match expr[0]:
+            case "unary":
+                return expr[1] if expr[1] in _NEXT_FORMS else VALUE
+            case "name":
+                return env.form(expr[1])
+            case "call" | "member":
+                member = self._ran.get(id(expr[1] if expr[0] == "call" else expr))
+                return self._given(member) if member is not None else None
+            case "struct" | "path" | "array" | "tuple" | "range" | "number":
+                return VALUE
+        return None
+
+    def _written_form(self, segment: Any) -> str:
+        """That of the type a segment of a path names."""
+        name, given = segment
+        if name == "<>":
+            return given[2] or VALUE
+        around = self._member.owner
+        return _form_of(around.mods) if name == "Self" and around is not None else VALUE
+
+    def _given(self, member: MemberInfo) -> str | None:
+        """Whether *member* gives a reference. What a type parameter stands for may be one."""
+        form = _form_of(member.decl.mods)
+        ret = self._index.written_return(member) if member.decl.kind != "variant" else UNIT
+        open_ = ret is None or (ret[0] in ("v", "p") and ret[-1] != "Self")
+        return None if open_ and form == VALUE else form
+
     # -- Answers -----------------------------------------------------------
 
     def _decide(self, site: int | None, callee: _Callee) -> None:
@@ -745,7 +822,7 @@ class RustReader:
             for p in self._traits.items(on, pick.member.name)
             if p.trait is not None and pick.trait is not None and p.trait[:2] == pick.trait[:2]
         )
-        return replace(callee, picks=found or callee.picks)
+        return replace(callee, picks=_of_form(found, callee.form) or callee.picks)
 
     def _answer(self, site: int, callee: _Callee) -> None:
         if not callee.picks:
@@ -770,7 +847,7 @@ class RustReader:
     def _same_impl(self, members: list[MemberInfo]) -> bool:
         """Whether *members* are of one impl, written once per build setting."""
         written = {
-            (self._index.target(m.owner), self._traits.trait_of(m.owner))
+            (self._index.target(m.owner), self._traits.trait_of(m.owner), _form_of(m.owner.mods))
             for m in members
             if m.owner is not None and m.owner.kind == "impl"
         }
@@ -819,6 +896,7 @@ class RustReader:
             info = self._index.info(t)
             held = self._index.own(info, name) if info is not None else ()
             if info is not None and held and held[0].decl.kind == "field":
+                self._ran[id(expr)] = held[0]
                 fixed = self._index.bindings(info, t)
                 return self._put(self._index.written_return(held[0]), fixed)
         return None
@@ -855,3 +933,18 @@ class RustReader:
             kind, given = _MACROS[name]
             return self._std(kind, *given)
         return None
+
+
+def _form_of(mods: Iterable[str]) -> str:
+    """The form of a type written with *mods*."""
+    return next((m for m in ("&mut", "&") if m in mods), VALUE)
+
+
+def _of_form(picks: tuple[Pick, ...], form: str | None) -> tuple[Pick, ...]:
+    """Those of *picks* a call on a value of this *form* finds first, where a type and a
+    reference to it each have an impl. All where the *form* is not known."""
+    owners = [_form_of(p.member.owner.mods if p.member.owner else ()) for p in picks]
+    if form is None or len(set(owners)) < 2:
+        return picks
+    first = next(f for f in _NEXT_FORMS[form] if f in owners)
+    return tuple(p for p, owner in zip(picks, owners, strict=True) if owner == first)
