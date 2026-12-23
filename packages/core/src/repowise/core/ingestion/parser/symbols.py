@@ -31,6 +31,7 @@ from ..extractors.synthetic_symbols.csharp_extension_blocks import (
 )
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
+from ..lang_helpers import swift
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
 from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
@@ -440,9 +441,9 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         if language in _TS_JS_LANGUAGES
         else None
     )
-    function_owner = lexical_owner(def_node) if language == "python" else None
-    nested_function = (
-        function_owner is not None and node_type == "function_definition" and not is_member(def_node)
+    function_owner = _function_owner(def_node, language)
+    nested_function = function_owner is not None and (
+        language == "swift" or (node_type == "function_definition" and not is_member(def_node))
     )
     spanned = _kind_and_end_line(
         def_node, name, export_type, object_owner is not None or function_owner is not None, file
@@ -525,6 +526,15 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         ),
     )
     return symbol, def_node
+
+
+def _function_owner(def_node: Node, language: str) -> str | None:
+    """The scopes around a definition that sits inside a function, where those are symbols."""
+    if language == "python":
+        return lexical_owner(def_node)
+    if language == "swift" and def_node.type == "function_declaration":
+        return swift.lexical_owner(def_node)
+    return None
 
 
 def _kind_and_end_line(
@@ -621,6 +631,9 @@ def _symbol_kind(
     # ``sub``, which is package-global wherever it is declared, and a Tcl
     # ``proc``, which defines a real command when the proc around it runs.
     if language == "tcl" and node_type == "procedure" and is_tcl_switch_arm(def_node):
+        return None
+    # A Swift ``let`` in an initializer, accessor or closure is a local: none of those is a symbol.
+    if language == "swift" and node_type == "property_declaration" and swift.in_body(def_node):
         return None
     if (
         not keep_nested

@@ -11,6 +11,7 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers import swift
 from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
@@ -593,6 +594,7 @@ def _call_from_match(
         argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
+        argument_labels=swift.call_labels(arg_nodes[0].parent) if language == "swift" and arg_nodes else None,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
         # Ceiling: schedulers matched by name, the task followed within its
@@ -719,6 +721,7 @@ _OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
     "java": _java_object_is_unnamed,
     "csharp": _csharp_call_has_object,
     "rust": _rust_call_has_object,
+    "swift": swift.is_implicit_member,
 }
 
 

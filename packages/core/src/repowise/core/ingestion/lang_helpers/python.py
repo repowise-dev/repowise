@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 #: The modifier of a class declared in a function body, and of its members.
 LOCAL = "local"
+#: Where a function inside another is a symbol of kind ``function`` with a parent.
+_LOCAL_FUNCTION_LANGUAGES = frozenset({"python", "swift"})
 
 
 def lexical_owner(node: Node) -> str | None:
@@ -63,7 +65,7 @@ def is_local_definition(symbol: Symbol) -> bool:
 
 def is_local(symbol: Mapping[str, Any]) -> bool:
     """:func:`is_local_definition` for a symbol's attributes, as a graph node holds them."""
-    return symbol.get("language") == "python" and (
+    return symbol.get("language") in _LOCAL_FUNCTION_LANGUAGES and (
         LOCAL in (symbol.get("modifiers") or ())
         or (symbol.get("kind") == "function" and symbol.get("parent_name") is not None)
     )

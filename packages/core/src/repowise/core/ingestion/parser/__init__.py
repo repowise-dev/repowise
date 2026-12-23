@@ -50,6 +50,7 @@ from ..extractors.imports.rust import (
 from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
+from ..lang_helpers import swift
 from ..lang_helpers.jvm_header import jvm_module_name
 from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
 from ..lang_helpers.python import is_local_definition
@@ -308,6 +309,8 @@ class ASTParser:
         local_refs, registrars = (
             _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
         )
+        if lang == "swift":
+            local_refs = swift.local_refs(symbols, src)
         flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
         calls.extend(lowered_calls)
         calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)

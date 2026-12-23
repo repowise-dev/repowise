@@ -94,6 +94,7 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
+from .call_swift import SwiftCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -392,6 +393,7 @@ class CallResolver(
     CppConstructionMixin,
     JavaClassScopeMixin,
     ExternalCallsMixin,
+    SwiftCallsMixin,
 ):
     """Resolve raw CallSites to symbol-level edges.
 
@@ -617,6 +619,7 @@ class CallResolver(
         # reads the whole caller body. Cleared per file, like the chain memo.
         self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
+        self._swift_locals: dict[str, tuple[dict[str, list[Symbol]], dict[str, Symbol]]] = {}
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
 
@@ -1342,7 +1345,10 @@ class CallResolver(
     ) -> tuple[ResolvedCall | None, Undecided | None]:
         """The one callee the tiers bind *call* to, carried through to its body, and why
         that is not certain, if it is not."""
-        found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        if self._language_of(file_path) == "swift":
+            found = self._swift_call(file_path, call)
+        else:
+            found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
         if found:
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
@@ -1367,7 +1373,9 @@ class CallResolver(
         )
         if not member_paired:
             resolved = self._redirect_to_definition(resolved)
-        if resolved:
+        if resolved and callee is not None and callee.language == "swift":
+            resolved = self._swift_overload(resolved, call)
+        elif resolved:
             resolved = self._narrow_overload(resolved, call)
         return self._redirect_to_definition(resolved) if resolved else None
 
