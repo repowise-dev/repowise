@@ -24,7 +24,6 @@ import structlog
 
 from ...code_origin import code_origin
 from ...ingestion.languages.text_loads import PAGE_SUFFIXES
-from ...ingestion.meta_annotations import MetaAnnotations
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
@@ -81,6 +80,7 @@ from .go_name_uses import drop_go_package_uses
 from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
 from .load_time_calls import mark_load_time_calls
+from .meta_annotations import MetaAnnotations
 from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
 from .name_occurrences import (

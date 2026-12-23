@@ -13,8 +13,8 @@ from pathlib import Path
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.analyzer import _is_framework_registered
+from repowise.core.analysis.dead_code.meta_annotations import MetaAnnotations
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
-from repowise.core.ingestion.meta_annotations import MetaAnnotations
 
 _UI = "ui/src/main/kotlin/org/sample/ui"
 

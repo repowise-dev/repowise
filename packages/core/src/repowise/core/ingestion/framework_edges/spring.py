@@ -516,10 +516,9 @@ def _ends(
     bean_path: str,
     bean: spring_beans.Declaration,
 ) -> tuple[Any, Any] | None:
-    source = _symbol(parsed_files[path], point.cls, "class", point.line)
     # A constructor's parameter binds from the constructor, so a call of it reaches the bean method.
-    if point.constructor is not None and source is not None:
-        source = _symbol(parsed_files[path], point.cls, "method", point.constructor)
+    kind = "method" if point.constructor else "class"
+    source = _symbol(parsed_files[path], point.cls, kind, point.line)
     target = _symbol(parsed_files[bean_path], bean.method, "method", bean.line)
     return None if source is None or target is None else (source, target)
 

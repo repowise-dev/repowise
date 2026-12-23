@@ -44,9 +44,7 @@ _SCANNER_SOURCES = (
     _INGESTION_DIR / "spring_beans.py",
     _INGESTION_DIR / "extractors" / "helpers.py",
     _INGESTION_DIR / "extractors" / "synthetic_symbols" / "lombok.py",
-    _INGESTION_DIR / "type_names.py",
     _INGESTION_DIR / "languages" / "python_strings.py",
-    _INGESTION_DIR / "languages" / "receiver_types.py",
     _INGESTION_DIR / "source_text.py",
     _INGESTION_DIR.parent / "pyparse.py",
 )

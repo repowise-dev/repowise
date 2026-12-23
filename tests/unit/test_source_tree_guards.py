@@ -786,7 +786,6 @@ _SCOPE = (
     # Holds the shared symbol-ID splitter both resolvers used to keep a copy
     # of; in scope so moving it did not move it out of reach.
     _INGESTION / "models.py",
-    _INGESTION / "spring_beans.py",
 )
 
 
