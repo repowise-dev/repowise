@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 
 from tree_sitter import Node
@@ -567,10 +568,14 @@ def _call_from_match(
         caller = _find_enclosing_symbol(
             line, [span for span in symbol_ranges if span[:2] not in defining]
         )
+    has_object = _OBJECT_TESTS.get(language)
+    # A Rust chain whose inner call has no name to give (``f()().m()``) has an object too.
+    chained = receiver_call is not None if language == "rust" else bool(receiver_call_nodes)
     on_unnamed_object = (
-        receiver_name is None
-        and receiver_call is None
-        and _object_is_unnamed(language, site_node, target_nodes[0], bool(receiver_call_nodes))
+        has_object is not None
+        and receiver_name is None
+        and not chained
+        and has_object(site_node)
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
@@ -660,13 +665,6 @@ def _call_arguments(
     return _overload_arguments(language, arg_nodes), count
 
 
-def _object_is_unnamed(language: str, site: Node, target: Node, chained: bool) -> bool:
-    """Is a call without a receiver called on something it has no text for?"""
-    if language == "java":
-        return not chained and _java_object_is_unnamed(site)
-    return language == "rust" and _rust_object_is_unnamed(target)
-
-
 def _java_object_is_unnamed(site_node: Node) -> bool:
     """Does this Java call have an object, other than a qualified ``this``?
 
@@ -683,6 +681,42 @@ def _java_object_is_unnamed(site_node: Node) -> bool:
         return False
     field = obj.child_by_field_name("field") if obj.type == "field_access" else None
     return field is None or field.type != "this"
+
+
+def _csharp_call_has_object(site_node: Node) -> bool:
+    """Is this C# call written on an object (``x.M()``, ``x?.M()``), whatever it is?
+
+    As for Java, asked only of a match with no receiver.
+    """
+    function = site_node.child_by_field_name("function")
+    return function is not None and function.type in (
+        "member_access_expression",
+        "conditional_access_expression",
+    )
+
+
+def _rust_call_has_object(site_node: Node) -> bool:
+    """Is this Rust call written on something (``a()?.m()``), whatever it is?
+
+    As for Java, asked only of a match with no receiver. In macro tokens the ``.`` or
+    ``::`` before the name says there is an object.
+    """
+    if site_node.type == "identifier":
+        before = site_node.prev_sibling
+        return before is not None and before.type in (".", "::")
+    function = site_node.child_by_field_name("function")
+    if function is not None and function.type == "generic_function":
+        function = function.child_by_field_name("function")
+    return function is not None and function.type == "field_expression"
+
+
+#: Whether a call is written on an object, by the languages whose query also matches
+#: a call on one it gives no receiver for.
+_OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
+    "java": _java_object_is_unnamed,
+    "csharp": _csharp_call_has_object,
+    "rust": _rust_call_has_object,
+}
 
 
 # Words before a name a macro declares, or a type it spells, in its tokens.
@@ -719,19 +753,6 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
     if before is None or before.type not in (".", "::"):
         return target_name, None
     return target_name, _rust_token_receiver(before)
-
-
-def _rust_object_is_unnamed(target: Node) -> bool:
-    """Is *target* called on something its call has no text for (``a()?.m()``)?
-
-    Asked only of a call with no receiver. In macro tokens the ``.`` or ``::``
-    before the name says there is an object.
-    """
-    parent = target.parent
-    if parent is not None and parent.type == "token_tree":
-        before = target.prev_sibling
-        return before is not None and before.type in (".", "::")
-    return parent is not None and parent.type == "field_expression"
 
 
 def _rust_tokens_run(node: Node) -> bool:

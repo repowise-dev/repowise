@@ -819,6 +819,8 @@ pub struct A;
 imp!(A);
 #[derive(Clone, Builder)]
 pub struct C;
+pub struct D;
+impl D { methods!{ made } }
 #[derive(Clone, Debug)]
 pub struct Plain;
 #[derive(Debug, thiserror::Error)]
@@ -826,7 +828,8 @@ pub struct Fail;
 pub trait Rep { fn rep(&self) {} }
 impl<T: std::error::Error> Rep for T {}
 impl Visit for A { fn visit(&self) {} }
-fn f<V: Visit>(a: A, p: Plain, e: Fail, o: other::Error, v: V) {
+fn f<V: Visit>(a: A, d: D, p: Plain, e: Fail, o: other::Error, v: V) {
+    d./*inside*/made();
     a./*macro*/gen(); C::/*derived*/builder(); p./*nothing*/missing();
     e./*blanket*/rep(); o./*foreign*/rep(); p./*lacks*/rep();
     v./*bound*/visit(); Visit::/*trait*/visit(&a); v./*unseen*/leave();

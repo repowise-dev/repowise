@@ -515,7 +515,11 @@ class _File:
         target = reader.type(written)
         trait = node.child_by_field_name("trait")
         head = str(target[1]) if target is not None and target[0] == "n" else "*"
-        members, _ = self._members(reader, node.child_by_field_name("body"), module)
+        body = node.child_by_field_name("body")
+        members, _ = self._members(reader, body, module)
+        mods = _with((), reader.borrowed(written))
+        if body is not None and any(c.type in ("macro_invocation", "ERROR") for c in named(body)):
+            mods = (*mods, EXTENDED)
         self._types.append(
             TypeDecl(
                 module.unique(f"impl {head}"),
@@ -525,7 +529,7 @@ class _File:
                 bases=(reader.type(trait),) if trait is not None else (),
                 outer=module.number,
                 members=members,
-                mods=_with((), reader.borrowed(written)),
+                mods=mods,
                 line=reader.line(node),
                 target=target,
             )
