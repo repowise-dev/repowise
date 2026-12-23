@@ -7,15 +7,15 @@ from ...types import NULL, Type
 from .program import Found, Program
 from .values import full_name
 
-_ELOQUENT = "~|Illuminate\\Database\\Eloquent"
-_MODEL = f"{_ELOQUENT}.Model"
-_RELATION = f"{_ELOQUENT}\\Relations.Relation"
+_ELOQUENT = "~|illuminate\\database\\eloquent"
+_MODEL = f"{_ELOQUENT}.model"
+_RELATION = f"{_ELOQUENT}\\relations.relation"
 #: Relations to one model at most. Any other gives a collection of them.
 _TO_ONE = frozenset(
-    f"{_ELOQUENT}\\Relations.{name}"
-    for name in ("HasOne", "BelongsTo", "MorphOne", "MorphTo", "HasOneThrough")
+    f"{_ELOQUENT}\\relations.{name}"
+    for name in ("hasone", "belongsto", "morphone", "morphto", "hasonethrough")
 )
-_HAS_FACTORY = "Illuminate\\Database\\Eloquent\\Factories\\HasFactory"
+_HAS_FACTORY = "illuminate\\database\\eloquent\\factories\\hasfactory"
 
 
 def magic(program: Program, t: Type, name: str) -> Type | None:
@@ -39,7 +39,7 @@ def _related(program: Program, t: Type, name: str) -> Type | None:
         return None
     if relation[1] in _TO_ONE:
         return join([above[2][0], NULL])
-    return ("c", f"{_ELOQUENT}.Collection", (None, above[2][0]))
+    return ("c", f"{_ELOQUENT}.collection", (None, above[2][0]))
 
 
 def _factory(program: Program, t: Type) -> Type:
@@ -52,6 +52,6 @@ def _factory(program: Program, t: Type) -> Type:
     if used[2]:
         return used[2][0]  # type: ignore[no-any-return]
     model = full_name(t[1])
-    below = model.partition("Models\\")[2] or model.rpartition("\\")[2]
-    made = program.named(f"Database\\Factories\\{below}Factory", ())
+    below = model.partition("models\\")[2] or model.rpartition("\\")[2]
+    made = program.named(f"database\\factories\\{below}factory", ())
     return made if made is not None and made[0] == "c" else None

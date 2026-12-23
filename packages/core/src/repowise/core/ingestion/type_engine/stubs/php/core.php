@@ -209,14 +209,14 @@ function array_reduce($array, $callback, $initial = null) {}
  * @param T[] $array
  * @param callable(T, T): int $callback
  */
-function usort(&$array, $callback) {}
+function usort($array, $callback) {}
 
 /**
  * @template T
  * @param T[] $array
  * @param callable(T, T): int $callback
  */
-function uasort(&$array, $callback) {}
+function uasort($array, $callback) {}
 
 /**
  * @template T
@@ -260,42 +260,42 @@ function current($array) {}
  * @param T[] $array
  * @return T
  */
-function reset(&$array) {}
+function reset($array) {}
 
 /**
  * @template T
  * @param T[] $array
  * @return T
  */
-function end(&$array) {}
+function end($array) {}
 
 /**
  * @template T
  * @param T[] $array
  * @return T
  */
-function next(&$array) {}
+function next($array) {}
 
 /**
  * @template T
  * @param T[] $array
  * @return T
  */
-function prev(&$array) {}
+function prev($array) {}
 
 /**
  * @template T
  * @param T[] $array
  * @return T
  */
-function array_pop(&$array) {}
+function array_pop($array) {}
 
 /**
  * @template T
  * @param T[] $array
  * @return T
  */
-function array_shift(&$array) {}
+function array_shift($array) {}
 
 /**
  * @template T
@@ -337,7 +337,7 @@ function array_slice($array, $offset, $length = null, $preserve = false) {}
  * @param T[] $array
  * @return T[]
  */
-function array_splice(&$array, $offset, $length = null, $replacement = []) {}
+function array_splice($array, $offset, $length = null, $replacement = []) {}
 
 /**
  * @template T

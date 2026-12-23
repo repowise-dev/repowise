@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, ClassVar
 
@@ -56,6 +56,8 @@ class BodyReader(ExpressionReader):
         super().__init__(names, unit, function)
         #: What each loop binds, by where it starts.
         self._bound: dict[int, frozenset[str]] = {}
+        #: The last definition an element of a loop is given at its head, by its place.
+        self._elements: dict[int, int] = {}
 
     def closure_body(self, node: Any) -> None:
         self.block(node)
@@ -124,7 +126,7 @@ class BodyReader(ExpressionReader):
                 break
             test = arm.child_by_field_name("condition")
             self.read(test)
-            yes, no = self.assume(test, True), self.assume(test, False)
+            yes, no = self.assumed(test)
             yes.live = no.live = self.state.live
             ends.append(self._arm(yes, arm.child_by_field_name("body")))
             self.function.state = no
@@ -133,7 +135,9 @@ class BodyReader(ExpressionReader):
         self.function.state = self.unit.join(ends)
 
     def _do_switch_statement(self, node: Any) -> None:
-        self.read(node.child_by_field_name("condition"))
+        subject = node.child_by_field_name("condition")
+        self.read(subject)
+        by_truth = text(subject).strip("() ").lower() == "true"
         before, end = self.state, State(live=False)
         self._enter_loop()
         with_default = False
@@ -142,6 +146,8 @@ class BodyReader(ExpressionReader):
             self.function.state = before.copy()
             if value is not None:
                 self.read(value)
+                if by_truth:
+                    self.function.state, before = self.assumed(value)
             with_default = with_default or case.type == "default_statement"
             # The case above may run on into this one.
             self.function.state = self.unit.join([self.state, end]) if end.live else self.state
@@ -171,21 +177,11 @@ class BodyReader(ExpressionReader):
         pending = [node]
         while pending:
             at = pending.pop()
-            kind = at.type
-            if kind in _FUNCTIONS or kind in _CLASSES:
+            if at.type in _FUNCTIONS or at.type in _CLASSES:
                 continue
-            if kind in _ASSIGNMENTS:
-                found.update(_paths(operands(at)[0]))
-            elif kind == "foreach_statement":
-                body = at.child_by_field_name("body")
-                for target in [c for c in named(at) if c != body][1:]:
-                    found.update(_paths(target))
-            elif kind == "catch_clause" and at.child_by_field_name("name") is not None:
-                found.update(_paths(at.child_by_field_name("name")))
-            elif kind in ("unset_statement", "global_declaration"):
-                for target in named(at):
-                    found.update(_paths(target))
-            if kind in _LOOPS and at is not node:
+            for target in _targets(at):
+                found.update(_paths(target))
+            if at.type in _LOOPS and at is not node:
                 found |= self._bound_in(at)
             elif at.named_child_count:
                 pending += at.named_children
@@ -221,8 +217,7 @@ class BodyReader(ExpressionReader):
         after = head
         if test is not None:
             self.read(test)
-            after = self.assume(test, False)
-            self.function.state = self.assume(test, True)
+            self.function.state, after = self.assumed(test)
         if bound is not None:
             bound()
         end = self._arm(self.state, body)
@@ -247,8 +242,9 @@ class BodyReader(ExpressionReader):
         breaks = self.function.breaks.pop()
         test = node.child_by_field_name("condition")
         self.read(test)
-        self._close(before, heads, self.assume(test, True))
-        self.function.state = self.unit.join([self.assume(test, False), *breaks])
+        again, after = self.assumed(test)
+        self._close(before, heads, again)
+        self.function.state = self.unit.join([after, *breaks])
 
     def _do_for_statement(self, node: Any) -> None:
         field = node.child_by_field_name
@@ -268,9 +264,20 @@ class BodyReader(ExpressionReader):
                 key, value = named(target)
                 self.assign(key, ("keyof", source))
             self.assign(value, ("each", source))
+            self._elements[target.start_byte] = len(self.unit.defs) - 1
             self._each_declared(said, value)
 
         self._loop(node, None, body, None, bound)
+        self._written_through(over, target)
+
+    def _written_through(self, over: Any, target: Any) -> None:
+        """``foreach ($all as &$one)``: what the loop assigns *$one* is in *$all*."""
+        value = named(target)[-1] if target.type == "pair" else target
+        name = variable(named(value)[0]) if value.type == "by_ref" else None
+        first = self._elements.pop(target.start_byte)
+        written = [n for n in self.function.held.get(name or "", ()) if n > first]
+        if written:
+            self.assign_quietly(over, ("put", self.read(over), None, ref(written)))
 
     def _each_declared(self, said: Mapping[str, Any], target: Any) -> None:
         """``/** @var Foo $x */`` in front of the loop that binds ``$x``."""
@@ -323,7 +330,7 @@ class BodyReader(ExpressionReader):
         live = self.state.live
         if call.type == "function_call_expression":
             if name == "assert" and given:
-                self.function.state = self.assume(given[0], True)
+                self.function.state, _ = self.assumed(given[0])
         elif len(given) > 1 and name in _ASSERTIONS:
             of, subject = (given[i] for i in _ASSERTIONS[name])
             self.function.state = self.narrowed(subject, self.read(of), True)
@@ -391,6 +398,19 @@ class BodyReader(ExpressionReader):
             if self.state.names.get(path) != after.names[path]:
                 del after.names[path]
         return after
+
+
+def _targets(node: Any) -> Sequence[Any]:
+    """What *node* itself gives a value or takes it from."""
+    if node.type in _ASSIGNMENTS:
+        return operands(node)[:1]
+    if node.type == "foreach_statement":
+        body = node.child_by_field_name("body")
+        return [c for c in named(node) if c != body][1:]
+    if node.type == "catch_clause":
+        caught = node.child_by_field_name("name")
+        return () if caught is None else (caught,)
+    return named(node) if node.type in ("unset_statement", "global_declaration") else ()
 
 
 def _paths(target: Any) -> Iterator[str]:

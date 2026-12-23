@@ -38,6 +38,9 @@ _USED = _TEMPLATES | frozenset(
 #: Whether a comment has any of them, before it is taken apart.
 _SAYS = re.compile(rf"@(?:(?:phpstan|psalm|phan)-)?(?:{'|'.join(sorted(_USED))})\b")
 _MAX_TOKENS = 400
+#: A named type of more parts than this is not followed: each may name the one before it
+#: several times.
+_MAX_PARTS = 400
 
 
 class Method(NamedTuple):
@@ -118,7 +121,17 @@ def _alias(body: str, names: Names) -> None:
     found = re.match(r"\s*(\w+)\s*=?\s*(.*)", body, re.DOTALL)
     if found is not None and found[1] not in names.aliases:
         names.aliases[found[1]] = UNREAD
-        names.aliases[found[1]] = _Types(found[2], names).read()
+        made = _Types(found[2], names).read()
+        names.aliases[found[1]] = made if _is_small(made) else UNREAD
+
+
+def _is_small(ref: TRef) -> bool:
+    pending: list[Any] = [ref]
+    for _ in range(_MAX_PARTS):
+        if not pending:
+            return True
+        pending += [part for part in pending.pop() or () if isinstance(part, tuple)]
+    return False
 
 
 def _param(made: Doc, body: str, names: Names) -> None:
@@ -280,7 +293,7 @@ class _Types:
         arms = [self._both()]
         while self.sign("|"):
             arms.append(self._both())
-        return arms[0] if len(arms) == 1 else ("union", tuple(arms))
+        return arms[0] if len(arms) == 1 else ("said", tuple(arms))
 
     def _both(self) -> TRef:
         arms = [self._suffixed()]

@@ -7,7 +7,7 @@ reader below is written for has no known type.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from ...definitions import NEVER, Definitions, Frame, arms, join, kept
@@ -15,13 +15,15 @@ from ...evaluate import OUTSIDE, Answer, LimitError
 from ...facts import REST, Body, TRef
 from ...index import MemberInfo
 from ...types import NULL, Type, bounded, mentions, parameters_in, substitute
-from .program import Found, Program, received
+from .names import BY_REF
+from .program import Found, Program
 from .unify import unify
 from .values import (
     BOTH,
     EMPTY,
     MISSING,
     is_array,
+    is_both,
     is_object,
     is_scalar,
     is_static,
@@ -54,9 +56,30 @@ class PhpReader(Definitions):
     # -- Sites -------------------------------------------------------------
 
     def walk(self, body: Body) -> dict[int, Answer]:
-        defs, sites = body.root  # type: ignore[misc]
+        defs, sites, *handed = body.root  # type: ignore[misc]
         env = Frame(self.member.place, defs)
+        if handed:
+            self._hand_over(handed[0], env)
         return {site: self._site(expr, env) for site, expr in enumerate(sites)}
+
+    def _hand_over(self, handed: Any, env: Frame) -> None:
+        """A variable given to a function that takes it by reference may hold anything the
+        function assigns. Ceiling: before that call as well as behind it."""
+        written: dict[int, Type] = {}
+        for target, at, label, numbers in handed:
+            names = target[1] if target[0] == "func" else target[2:]
+            if not any(self._program.is_by_ref(_simple(name)) for name in names):
+                continue
+            for arm in arms(self.value(target, env)):
+                member = self.index.member(arm[1]) if arm is not None and arm[0] == "b" else None
+                place = _position(member.decl.params, at, label) if member is not None else None
+                if member is None or place is None or member.decl.params[place].mode != BY_REF:
+                    continue
+                given = self.index.parameter(member, place)
+                for number in numbers:
+                    written[number] = join([self._definition(number, env), given])
+        if written:
+            env.known = [dict(written)]
 
     def _site(self, expr: Any, env: Frame) -> Answer:
         try:
@@ -64,7 +87,7 @@ class PhpReader(Definitions):
         except (LimitError, RecursionError):
             return Answer(unknown="limit")
         if t is None or t in (NEVER, NULL):
-            return Answer(unknown="receiver")
+            return Answer(unknown="receiver", candidates=self._declared_twice(expr, t))
         if t == MISSING:
             return Answer(unknown="member")
         targets: dict[str, None] = {}
@@ -76,7 +99,35 @@ class PhpReader(Definitions):
                 targets[symbol] = None
         if len(targets) > _MAX_TARGETS:
             return Answer(unknown="dynamic")
-        return Answer(tuple(targets)) if targets else OUTSIDE
+        if targets:
+            return Answer(tuple(targets))
+        return Answer(unknown="member") if self._maybe_ours(expr, env) else OUTSIDE
+
+    def _declared_twice(self, expr: Any, t: Type) -> tuple[str, ...]:
+        """What a name that several files declare may mean."""
+        if t is not None or expr is None:
+            return ()
+        of = expr[1] if expr[0] == "method" else expr
+        found: Iterable[str | None] = ()
+        if expr[0] == "func":
+            found = [one.decl.symbol_id for one in self._program.functions(expr[1]) or ()]
+        elif of is not None and of[0] == "class" and of[1] is not None and of[1][0] == "n":
+            declared = self._program.named_all(of[1][1])
+            if of is expr:
+                found = [info.symbol_id for info in declared]
+            else:
+                hits = [self._program.find(("c", info.key, ()), expr[2]) for info in declared]
+                found = [hit.member.decl.symbol_id for hit in hits if isinstance(hit, Found)]
+        listed = tuple(dict.fromkeys(symbol for symbol in found if symbol))
+        return listed if len(listed) > 1 else ()
+
+    def _maybe_ours(self, expr: Any, env: Frame) -> bool:
+        """Whether a call that runs code outside the repo by its declared type may run
+        the repo's: a class below the receiver's has the member, or a ``__call``."""
+        if expr is None or expr[0] != "method" or expr[1][0] == "parent":
+            return False
+        held, exact = self.value(expr[1], env), _is_exact(expr)
+        return any(self._program.reaches(one, expr[2], exact) for one in self._on(held) or ())
 
     def _symbol(self, t: Any) -> str | None:
         """The symbol a call of *t* runs, "" for one outside the repo, None for none."""
@@ -93,9 +144,10 @@ class PhpReader(Definitions):
 
     # -- Values ------------------------------------------------------------
 
-    def _read_lit(self, expr: Any, _env: Frame, _wanted: Type = None) -> Type:
+    def _read_lit(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         if len(expr) > 2 and expr[1] == "string" and "\\" in expr[2]:
-            named = self._program.named(expr[2].replace("\\\\", "\\").lstrip("\\"), ())
+            full = expr[2].replace("\\\\", "\\").lstrip("\\").lower()
+            named = self._program.named(full, (), env.at)
             if named is not None and named[0] == "c":
                 return ("y", named)
         return scalar(expr[1])
@@ -204,30 +256,18 @@ class PhpReader(Definitions):
         on = self._on(held)
         if on is None:
             return None
-        read: list[tuple[Type, Type]] = []
+        read: list[Type] = []
         for one in on:
             t = self._one(one, name, receiver or one)
             if t is None:
                 return None
             if t != MISSING:
-                read.append((one, t))
-        return join([t for one, t in read if not self._covered(one, read)]) if read else MISSING
-
-    def _covered(self, t: Type, read: list[tuple[Type, Type]]) -> bool:
-        """Whether *t* is a subclass of another class in the union: the wider one is what
-        the code knows, and the member it declares the one the call names."""
-        return any(
-            wide is not None
-            and wide[0] == "c"
-            and t is not None
-            and t[1] != wide[1]
-            and self._program.subclass(t, wide) is True
-            for wide, _ in read
-        )
+                read.append(t)
+        return join(read) if read else MISSING
 
     def _one(self, t: Type, name: str, receiver: Type) -> Type:
         if t is not None and t[0] == "f":
-            t = ("x", "Closure", ())
+            t = ("x", "closure", ())
         found = self._program.find(t, name)
         if not isinstance(found, Found):
             magic = self._magic(self._program, t, name) if t is not None else None
@@ -255,8 +295,8 @@ class PhpReader(Definitions):
         held, receiver = self._owner(expr[1], env)
         return self._member(held, expr[2], receiver)
 
-    def _read_func(self, expr: Any, _env: Frame, _wanted: Type = None) -> Type:
-        return self._program.function(expr[1])
+    def _read_func(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
+        return self._program.function(expr[1], env.at)
 
     # -- Calls -------------------------------------------------------------
 
@@ -265,9 +305,10 @@ class PhpReader(Definitions):
         target = self.value(expr[1], env)
         if target is None or target == MISSING:
             return None
-        return join([self._returned(arm, expr[2], env) for arm in arms(target)])
+        exact = _is_exact(expr[1])
+        return join([self._returned(arm, expr[2], env, exact) for arm in arms(target)])
 
-    def _returned(self, target: Type, given: Any, env: Frame) -> Type:
+    def _returned(self, target: Type, given: Any, env: Frame, exact: bool = False) -> Type:
         if target is None:
             return None
         if target[0] == "f":
@@ -283,14 +324,18 @@ class PhpReader(Definitions):
         member = found.typed or found.member
         chosen = _chosen(member, given)
         if chosen is None:
-            t = self._program.result(found, target[2])
+            t = self._program.result(found, target[2], exact)
         else:
             t = self._program.chosen(found, chosen, target[2])
-        if t is None or not mentions(t, member.id):
-            return t
-        fixed = self._fixed_by(
-            member, found.typed_fixed if found.typed else found.fixed, given, env, member.id
+        return t if t is None or not mentions(t, member.id) else self._settled(t, found, given, env)
+
+    def _settled(self, t: Any, found: Found, given: Any, env: Frame) -> Type:
+        """*t*, returned by *found*, with the function's own type parameters as the
+        arguments *given* fix them."""
+        member, held = (
+            (found.typed, found.typed_fixed) if found.typed else (found.member, found.fixed)
         )
+        fixed = self._fixed_by(member, held, given, env, member.id)
         # Without the argument it comes from, one arm of a union (``app()``) is not meant.
         left = NEVER if t[0] == "u" else None
         return substitute(
@@ -354,7 +399,8 @@ class PhpReader(Definitions):
             position = _position(member.decl.params, at, given[at][0])
             if position is None:
                 return None
-            wanted = substitute(self.index.parameter(member, position), found.fixed)
+            written = self.index.parameter(member, position)
+            wanted = self._program.received(written, found.fixed, arm[2])
             wanted = next((a for a in arms(wanted) if a is not None and a[0] == "f"), None)
             if wanted is None or wanted[1] is None or i >= len(wanted[1]):
                 return None
@@ -362,7 +408,7 @@ class PhpReader(Definitions):
             if t is not None and mentions(t, member.id):
                 fixed = self._fixed_by(member, found.fixed, given, env, member.id, at)
                 t = substitute(t, {p: fixed.get(p) for p in parameters_in(t) if p[1] == member.id})
-            read.append(received(t, arm[2]))
+            read.append(t)
         return join(read)
 
     @kept
@@ -393,7 +439,7 @@ class PhpReader(Definitions):
 
     def _read_yielded(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         t = join([self.value(one, env) for one in expr[1]])
-        return ("c", "~|Generator", (None, _element(t), None, None))
+        return ("c", "~|generator", (None, _element(t), None, None))
 
     def _read_item(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         key = (
@@ -447,17 +493,81 @@ class PhpReader(Definitions):
 
     # -- Tests -------------------------------------------------------------
 
+    def _read_kept(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
+        """What a test or an assignment said of a property, or of a call without arguments,
+        behind a call of *target* on the same object."""
+        _, before, target, name = expr
+        t = self.value(before, env)
+        called = self.value(target, env)
+        if called == MISSING or not any(self._program.writes(a, name) for a in arms(called)):
+            return t
+        return join([t, self._declared_as(before, env)])
+
+    def _declared_as(self, expr: Any, env: Frame) -> Type:
+        """What *expr* is without what tests and assignments say of it."""
+        if expr is not None and expr[0] == "use":
+            return join([self._declared_as(env.defs[number], env) for number in expr[1]])
+        if expr is not None and expr[0] in ("narrow", "assigned", "kept"):
+            return self._declared_as(expr[1], env)
+        return self.value(expr, env)
+
     def narrowed(self, held: Type, test: Any, truth: bool, env: Frame) -> Type:
         """What *held* is behind ``instanceof`` with the class expression *test*."""
         named = arms(self.value(test, env))
-        classes = [arm[1] if arm is not None and arm[0] == "y" else None for arm in named]
-        wanted = None if None in classes else classes
-        found = self.tested(held, wanted, truth)
-        one = truth and wanted and len(wanted) == 1 and is_object(held) and held != wanted[0]
-        if one and wanted and found == wanted[0] and self.subclass(found, held) is False:
-            # Neither class is the other, so the object is both.
-            return ("x", BOTH, (found, held))
-        return found
+        wanted = [arm[1] for arm in named if arm is not None and arm[0] == "y" and arm[1]]
+        if len(wanted) < len(named) or (held is None and not truth):
+            return held
+        if not truth:
+            return join([self._without(arm, wanted) for arm in arms(held)])
+        fits: list[Type] = []
+        both: list[Type] = []
+        for arm in filter(is_object, arms(held)):
+            if any(self.subclass(arm, one) for one in wanted):
+                fits.append(arm)
+                continue
+            for one in wanted:
+                if self._replaces(one, arm):
+                    fits.append(one)
+                else:
+                    both.append(self._both(one, arm))
+        return join(fits or both or wanted)
+
+    def _replaces(self, one: Type, held: Any) -> bool:
+        """Whether an object *held* that is a *one* is no more than that."""
+        below = self.subclass(one, held)
+        return bool(below) or (below is None and held[0] == "x" and not is_both(held))
+
+    def _without(self, t: Any, tested: Sequence[Type]) -> Type:
+        """*t*, which is none of the classes *tested*."""
+        if is_both(t):
+            left = tuple(one for one in t[2] if self._without(one, tested) != NEVER)
+            return ("x", BOTH, left) if len(left) > 1 else left[0] if left else NEVER
+        gone = any(self.subclass(t, one) for one in tested)
+        return NEVER if gone else t  # type: ignore[no-any-return]
+
+    def _both(self, one: Any, other: Any) -> Type:
+        """An object that is *one* and *other*, a class in front of an interface."""
+        held = [*one[2]] if is_both(one) else [one]
+        held += [t for t in (other[2] if is_both(other) else [other]) if t not in held]
+        return bounded(("x", BOTH, tuple(sorted(held, key=self._is_interface))))
+
+    def _is_interface(self, t: Type) -> bool:
+        info = self.index.info(self._program.seen(t))
+        return info is not None and info.kind == "interface"
+
+
+def _is_exact(called: Any) -> bool:
+    """Whether *called* is a method of the very class that is written before it
+    (``Foo::bar()``, ``parent::bar()``), not of one below."""
+    if called is None or called[0] != "method" or called[1] is None:
+        return False
+    of = called[1]
+    return bool(of[0] == "parent" or (of[0] == "class" and of[1] != ("static",)))
+
+
+def _simple(name: str) -> str:
+    """The last part of the name of a function or method."""
+    return name.rpartition("\\")[2].removesuffix("()")
 
 
 def _element(t: Type) -> Type:
@@ -487,7 +597,7 @@ def _chosen(member: MemberInfo, given: Any) -> TRef:
         return None
     if value[0] == "null":
         return null
-    return other if value[0] in ("lit", "arr", "new", "classof") else None
+    return other if value[0] in ("lit", "shape", "list", "new", "classof", "closure") else None
 
 
 def _position(params: Sequence[Any], at: int, label: str | None) -> int | None:

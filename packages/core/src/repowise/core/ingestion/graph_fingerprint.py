@@ -24,6 +24,7 @@ GRAPH_SOURCES = (
     "ingestion/type_engine/stubs/csharp.cs",
     "ingestion/type_engine/stubs/php/core.php",
     "ingestion/type_engine/stubs/php/laravel.php",
+    "ingestion/type_engine/stubs/php/laravel_helpers.php",
     "ingestion/type_engine/stubs/php/symfony.php",
     "ingestion/type_engine/stubs/php/testing.php",
     "ingestion/type_engine/stubs/python/abc.pyi",

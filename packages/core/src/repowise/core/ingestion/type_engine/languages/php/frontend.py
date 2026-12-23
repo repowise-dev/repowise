@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ...definitions import NEVER, Frame
@@ -15,16 +15,19 @@ from ...types import Type
 from .magic import magic
 from .program import Program
 from .reading import Magic, PhpReader
-from .values import MISSING
+from .values import MISSING, full_name
 
 
 class Php:
     #: No class is the base of every other, and no answer names this one.
     root: Type = ("c", "", ())
 
-    def __init__(self, given: Magic, unread: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self, given: Magic, unread: frozenset[str], shipped: Callable[[str], bool]
+    ) -> None:
         self._magic = given
         self._unread = unread
+        self._shipped = shipped
         self._asked: Program | None = None
 
     def _program(self, index: Index) -> Program:
@@ -40,7 +43,7 @@ class Php:
                     return None
                 return None if t in (NEVER, MISSING) else t
 
-            program = self._asked = Program(index, evaluate, self._unread)
+            program = self._asked = Program(index, evaluate, self._unread, self._shipped)
         return self._asked
 
     def reader(self, index: Index, member: MemberInfo) -> PhpReader:
@@ -53,8 +56,12 @@ class Php:
     def called(self, name: str) -> str:
         return name.removesuffix("()").lower()
 
+    def spelled(self, info: TypeInfo) -> str:
+        return full_name(info.key)
+
     def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
-        return self._program(index).named(ref[1], tuple(index.resolve(a, at) for a in ref[2]))
+        args = tuple(index.resolve(a, at) for a in ref[2])
+        return self._program(index).named(ref[1], args, at)
 
     def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
         return self._program(index).type_of(ref, at)
@@ -76,12 +83,15 @@ def php_engine(
     library: Mapping[str, Header],
     files: Mapping[str, bytes],
     unread: frozenset[str] = frozenset(),
+    shipped: Callable[[str], bool] = lambda _path: True,
 ) -> TypeEngine:
-    """The engine of the PHP files of a repo. A class has one full name in all of them.
-    *unread* are the names declared in files without facts: nothing is known of those."""
+    """The engine of the PHP files of a repo. Two of them may declare the same full name,
+    so each file is a home of its own. *unread* are the names, in lower case, declared in
+    files without facts: nothing is known of those. *shipped* tells production code."""
     stubs = [(f"{LIBRARY}{name}", header) for name, header in library.items()]
 
     def home(path: str) -> str:
-        return LIBRARY if path.startswith(LIBRARY) else ""
+        return LIBRARY if path.startswith(LIBRARY) else path
 
-    return TypeEngine(Php(magic, unread), Header(), files.items(), home, stubs)  # type: ignore[arg-type]
+    lang = Php(magic, unread, shipped)
+    return TypeEngine(lang, Header(), files.items(), home, stubs)  # type: ignore[arg-type]

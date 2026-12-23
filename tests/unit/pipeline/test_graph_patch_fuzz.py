@@ -36,12 +36,11 @@ _UNREAD = {
     "c": {"return_type", "initialiser"},
     "cpp": {"initialiser"},
     "kotlin": {"initialiser"},
-    "php": {"return_type", "field_type", "initialiser"},
 }
 
 #: Languages whose engine reads what a function without a written return gives back
 #: from its body, for every file that calls it.
-_TYPED_FROM_BODIES = {"python": {"body"}}
+_TYPED_FROM_BODIES = {"php": {"body"}, "python": {"body"}}
 
 
 @pytest.fixture(autouse=True)

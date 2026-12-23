@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from ...language_data import get_builtin_calls
@@ -36,9 +37,14 @@ _TRUTHS = frozenset(
 _CASTS = {"int": "int", "integer": "int", "string": "string", "bool": "bool", "float": "float"}
 #: Pieces of a string that are only text.
 _PLAIN = frozenset({"string_content", "escape_sequence"})
+#: What a class writes for its own object.
+_OWN = frozenset({"$this", "self", "static", "parent"})
 _CLASS_TEXT = re.compile(r"\\{0,2}(?:[A-Z]\w*\\{1,2})+[A-Z]\w*")
 #: Functions whose calls are no edges and are not looked up.
 _BUILTINS = get_builtin_calls("php")
+_LOGICAL = frozenset({"&&", "and", "||", "or"})
+#: Operators that say something of their operands, or run only one of them.
+_TESTING = _LOGICAL | {"instanceof", "??"}
 #: After this many calls in a row, what they give is a definition of its own.
 _LINKS = 24
 #: Array literals with more entries are read as a plain list of one element type.
@@ -146,6 +152,93 @@ class Function:
         self.continues: list[list[State]] = []
 
 
+class PhpUnit(Unit):
+    """The body of one PHP function."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._narrowings: dict[Expr, int] = {}
+        self._told: set[int] = set()
+        #: Variables handed to a call: ``(name, target, position, label, numbers)``.
+        self.handed: list[tuple[str, Expr, int, str | None, tuple[int, ...]]] = []
+        #: The variables a member is read of.
+        self.owners: set[str] = set()
+        #: The properties of its own object the function assigns, ``*`` for any.
+        self.writes: set[str] = set()
+        #: The methods it calls on its own object.
+        self.runs: set[str] = set()
+
+    def narrow(self, value: Expr, wanted: Expr, truth: bool) -> int:
+        """The definition of *value* behind a test, one for all tests that say the same."""
+        made = ("narrow", value, wanted, truth)
+        number = self._narrowings.get(made)
+        if number is None:
+            number = self._narrowings[made] = self.define(made)
+            self._told.add(number)
+        return number
+
+    def join(self, states: Iterable[State]) -> State:
+        """The state where *states* meet. What a test told apart is one again there."""
+        every = list(states)
+        first = len(self.defs)
+        met = super().join(every)
+        if not self._narrowings:
+            return met
+        for name, ids in list(met.names.items()):
+            if len(ids) == 1 and ids[0] >= first:
+                made = self.defs[ids[0]]
+                assert made is not None
+                whole = self._whole(made[1])
+                if len(whole) < len(made[1]) // 2:
+                    met.names[name] = whole
+                continue
+            if self._told.isdisjoint(ids):
+                continue
+            if "." not in name and any(s.live and name not in s.names for s in every):
+                ids = (*ids, *self._untested(ids))
+            if len(ids) > 1:
+                met.names[name] = self._whole(ids)
+        return met
+
+    def _untested(self, ids: tuple[int, ...]) -> list[int]:
+        """What the tested of *ids* are without a test, where no assignment stands behind
+        them: ``$this``, or a variable from elsewhere."""
+        found = []
+        for number in ids:
+            value: Expr = ("use", (number,))
+            while value is not None and value[0] == "use" and len(value[1]) == 1:
+                made = self.defs[value[1][0]]
+                if made is None or made[0] != "narrow":
+                    break
+                value = made[1]
+            else:
+                found.append(self.define(value))
+        return found
+
+    def _whole(self, ids: tuple[int, ...]) -> tuple[int, ...]:
+        """*ids* without a definition that only says more of what others of them hold."""
+        held = set(ids)
+        pending = sorted(held)
+        while pending:
+            number = pending.pop()
+            made = self.defs[number]
+            if number not in held or made is None or made[0] != "narrow":
+                continue
+            _, value, wanted, truth = made
+            if value is not None and value[0] == "use":
+                base = set(value[1])
+            else:
+                base = {i for i in held if self.defs[i] == value}
+            other = self._narrowings.get(("narrow", value, wanted, not truth))
+            if other in held:
+                base = base or {self.define(value)}
+                held = held - {number, other} | base
+                pending = sorted({*pending, *base})
+            elif base and base <= held:
+                held.discard(number)
+        return tuple(sorted(held))
+
+
 class ExpressionReader:
     """Reads expressions where they stand, in the state there."""
 
@@ -155,7 +248,7 @@ class ExpressionReader:
     def __init_subclass__(cls) -> None:
         cls._readers = readers(cls, "_read_")
 
-    def __init__(self, names: Names, unit: Unit, function: Function) -> None:
+    def __init__(self, names: Names, unit: PhpUnit, function: Function) -> None:
         self.names = names
         self.unit = unit
         self.function = function
@@ -216,15 +309,43 @@ class ExpressionReader:
             self.assign(named(target)[0], value)
         else:
             self.read(target)
+            if kind == "dynamic_variable_name":
+                self.forget_variables()
+
+    def forget_variables(self) -> None:
+        """Any variable may have been assigned."""
+        unknown = (self.unit.define(None),)
+        names = self.state.names
+        self.function.state.names = {
+            n: names[n] if n == "$this" else unknown for n in names if "." not in n
+        }
 
     def _assign_property(self, target: Any, value: Expr) -> None:
         held = self._declared(target)
         path = path_of(target)
         if path is None:
             return
+        self._assign_twins(target, path, value)
         self.bind(path, ("assigned", held, value))
         owner, name = member(target)
         self.assigned_property(owner, f"${text(name).lstrip('$')}", self.unit.define(value))
+
+    def _assign_twins(self, target: Any, path: str, value: Expr) -> None:
+        """Another variable that holds the same object sees its property assigned."""
+        root, _, end = path.partition(".")
+        ids = self.state.names.get(root)
+        if not ids or end not in self.ends:
+            return
+        for name in [n for n in self.state.names if n.endswith(f".{end}")]:
+            twin = name.partition(".")[0]
+            if twin != root and self._origin(self.state.names.get(twin, ())) == self._origin(ids):
+                self.state.bind(name, (self.unit.define(value),))
+
+    def _origin(self, ids: tuple[int, ...]) -> tuple[int, ...]:
+        """The definitions that *ids* only hand on."""
+        while len(ids) == 1 and (made := self.unit.defs[ids[0]]) and made[0] == "use":
+            ids = made[1]
+        return ids
 
     def _declared(self, target: Any) -> Expr:
         """The property *target* as its class declares it."""
@@ -232,6 +353,7 @@ class ExpressionReader:
         if target.type == "scoped_property_access_expression":
             return ("prop", self.scope(owner), f"${text(name).lstrip('$')}")
         held = self.read(owner)
+        self._owns(owner)
         return ("prop", held, f"${text(name)}") if name.type == "name" else self.read(name)
 
     def _assign_element(self, target: Any, value: Expr) -> None:
@@ -305,6 +427,7 @@ class ExpressionReader:
             return _LEAVES[kind]
         unit = self.unit
         if unit.depth >= MAX_NESTING:
+            self._too_deep(node)
             return None
         unit.depth += 1
         reader = self._readers.get(kind)
@@ -319,6 +442,19 @@ class ExpressionReader:
                 made = _STRING
         unit.depth -= 1
         return made
+
+    def _too_deep(self, node: Any) -> None:
+        """Keep the calls in *node*, which is not read, as calls of nobody knows what."""
+        pending = [node]
+        while pending:
+            at = pending.pop()
+            pending += at.named_children
+            if at.type in _METHODS or at.type == "scoped_call_expression":
+                owner, name = member(at)
+                if name.type == "name":
+                    self.site(at, name, None, owner)
+            elif at.type == "function_call_expression" and at.children[0].type in _CLASS_NAMES:
+                self.site(at, at.children[0], None)
 
     def site(self, call: Any, name: Any, target: Expr, owner: Any = None) -> None:
         """Keep the *call* written with *name*, of a member of *owner*, and what it runs."""
@@ -426,9 +562,14 @@ class ExpressionReader:
         if callee.type in ("name", "qualified_name", "relative_name"):
             target: Expr = ("func", self.names.functions(text(callee)))
             self.site(node, callee, target)
+            if text(callee).lower().lstrip("\\") == "get_called_class":
+                return ("classof", ("class", self.names.type("static")))
         else:
             target = self.read(callee)
-        return self._called(target, written)
+        made = self._called(target, written)
+        if text(callee).lower().lstrip("\\") == "extract" and b"EXTR_SKIP" not in written.text:
+            self.forget_variables()
+        return made
 
     def _read_member_call_expression(self, node: Any) -> Expr:
         links = []
@@ -438,6 +579,7 @@ class ExpressionReader:
             owner, name = member(call)
             links.append((call, name))
         made = self.read(owner)
+        self._owns(owner)
         # From the first call of the chain on, so that a long one nests nothing here.
         for i, (call, name) in enumerate(reversed(links), 1):
             if i % _LINKS == 0:
@@ -462,7 +604,39 @@ class ExpressionReader:
             self.site(node, name, target, node.children[0])
         else:
             self.read(name)
-        return self._called(target, node.children[-1])
+        made = self._called(target, node.children[-1])
+        self._run(node, name, target)
+        return made
+
+    def _owns(self, node: Any) -> None:
+        """A member of *node* is read: keep the variable that is or holds it."""
+        while node.type == "subscript_expression":
+            node = named(node)[0]
+        if node.type == "variable_name":
+            self.unit.owners.add(text(node))
+
+    def _run(self, node: Any, name: Any, target: Expr) -> None:
+        """A method ran, which may have written what is known of its object."""
+        owner = node.children[0]
+        own = (
+            text(owner).lower() in _OWN if owner.type in ("variable_name", *_CLASS_NAMES) else False
+        )
+        if own and target is not None:
+            self.unit.runs.add(target[2])
+        if not self.ends:
+            return
+        root = "$this" if own else path_of(owner)
+        roots = (f"{root}.", "self::.") if own else (f"{root}.",)
+        this = f"{root}.{text(name)}()"
+        for path in [n for n in self.state.names if n.startswith(roots)]:
+            if path.startswith(this):
+                continue
+            part = path.partition(".")[2] if own else path[len(roots[0]) :]
+            part = part.partition(".")[0]
+            if not part.startswith("$") and not part.endswith("()"):
+                part = f"${part}"
+            kept = ("kept", ref(self.state.names[path]), target, part)
+            self.state.names[path] = (self.unit.define(kept),)
 
     def _read_object_creation_expression(self, node: Any) -> Expr:
         inner = named(node)
@@ -501,11 +675,19 @@ class ExpressionReader:
                 closures.append((len(read), value))
                 read.append((label, None))
             else:
+                if value.type == "variable_name" and target and target[0] in ("func", "method"):
+                    self._hand(value, target, len(read), label)
                 read.append((label, self.read(value)))
         plain = tuple(read)
         for at, value in closures:
             read[at] = (read[at][0], self.closure(value, (target, plain, at)))
         return tuple(read)
+
+    def _hand(self, node: Any, target: Expr, at: int, label: str | None) -> None:
+        name = text(node)
+        ids = self.state.names.get(name)
+        if ids and name != "$this" and name not in self.function.shared:
+            self.unit.handed.append((name, target, at, label, ids))
 
     # -- Closures ----------------------------------------------------------
 
@@ -525,6 +707,8 @@ class ExpressionReader:
         else:
             self._captured(node, outer, inner)
         self.function = inner
+        if given_to is not None and _rebinds(given_to[0]):
+            self.bind("$this", None)
         doc = read_doc(self.comment(node), self.names)
         params: list[TRef] = []
         for i, param in enumerate(named(node.child_by_field_name("parameters") or node)):
@@ -610,7 +794,27 @@ class ExpressionReader:
         path = path_of(left)
         return self._held(path) if path is not None and path in self.state.names else value
 
-    _read_reference_assignment_expression = _read_assignment_expression
+    def _read_reference_assignment_expression(self, node: Any) -> Expr:
+        """``$a = &$b``: two names of one variable, which either may assign from here on."""
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        value = self.read(right)
+        if left.type == right.type == "variable_name":
+            unknown = self.unit.define(None)
+            for name in (variable(left), variable(right)):
+                if name is not None:
+                    self.function.shared.setdefault(name, unknown)
+            return value
+        self.assign(left, value)
+        path = path_of(right)
+        while right.type in ("subscript_expression", *_MEMBERS):
+            right = named(right)[0]
+        root = variable(right) if right.type == "variable_name" else None
+        if root is not None and root != "$this":
+            self.bind(root, None)
+        elif path is not None:
+            self.state.forget_paths(path)
+            self.state.names.pop(path, None)
+        return value
 
     def _read_augmented_assignment_expression(self, node: Any) -> Expr:
         left, op, right = operands(node)
@@ -627,7 +831,18 @@ class ExpressionReader:
         return made
 
     def _read_binary_expression(self, node: Any) -> Expr:
+        # ``a . b . c ...`` nests to the left as deep as it is long.
+        rest: list[tuple[str, Any]] = []
         left, op, right = operands(node)
+        while op not in _TESTING and left.type == "binary_expression":
+            rest.append((op, right))
+            left, op, right = operands(left)
+        made = self._operation(left, op, right)
+        for op, right in reversed(rest):
+            made = _result(op, made, self.read(right))
+        return made
+
+    def _operation(self, left: Any, op: str, right: Any) -> Expr:
         if op == "instanceof":
             self.read(left)
             self.scope(right)
@@ -638,34 +853,33 @@ class ExpressionReader:
             second = self.read(right)
             self.function.state = self.unit.join([before, self.state])
             return ("coalesce", first, second)
-        if op in ("&&", "and", "||", "or"):
+        if op in _LOGICAL:
             before = self.state.copy()
-            self.function.state = self.assume(left, op in ("&&", "and"))
+            yes, no = self.assumed(left)
+            self.function.state = yes if op in ("&&", "and") else no
             self.read(right)
             self.function.state = self._with_new(before, self.state)
             return ("lit", "bool")
-        second = self.read(right)
-        if op in _TRUTHS:
-            return ("lit", "bool")
-        return ("sum", first, second) if op == "+" else ("lit", "string" if op == "." else "int")
+        return _result(op, first, self.read(right))
 
     def _with_new(self, before: State, after: State) -> State:
         """*before*, where what was read since may have bound more."""
         for name, ids in after.names.items():
-            known = before.names.get(name)
-            if known is None and "." not in name:
-                before.names[name] = ids
-            elif known is not None and "." not in name and known != ids:
-                new = tuple(i for i in ids if not self._narrows(i, known))
+            known = before.names.get(name, ())
+            if "." in name or known == ids:
+                continue
+            new = {i for i in ids if not self._narrows(i, known)}
+            if known or new:
                 before.names[name] = tuple(sorted({*known, *new}))
         return before
 
     def _narrows(self, number: int, known: tuple[int, ...]) -> bool:
-        """Whether definition *number* only says more of what *known* holds."""
+        """Whether definition *number* only says more of what *known* holds, or, with
+        nothing known, of a variable that nothing here assigns."""
         while (made := self.unit.defs[number]) is not None and made[0] == "narrow":
             inner = made[1]
             if inner is None or inner[0] != "use":
-                return False
+                return not known
             if set(inner[1]) <= set(known):
                 return True
             if len(inner[1]) != 1:
@@ -696,8 +910,7 @@ class ExpressionReader:
         test = node.child_by_field_name("condition")
         body, other = node.child_by_field_name("body"), node.child_by_field_name("alternative")
         value = self.read(test)
-        otherwise = self.assume(test, False)
-        self.function.state = self.assume(test, True)
+        self.function.state, otherwise = self.assumed(test)
         first = self.read(body) if body is not None else value
         yes = self.state
         self.function.state = otherwise
@@ -718,8 +931,8 @@ class ExpressionReader:
             for test in named(tests) if tests is not None else ():
                 self.read(test)
                 if by_truth:
-                    taken.append(self.assume(test, True))
-                    self.function.state = self.assume(test, False)
+                    yes, self.function.state = self.assumed(test)
+                    taken.append(yes)
             after = self.state
             self.function.state = self.unit.join(taken) if taken else before.copy()
             values.append(self.read(arm.child_by_field_name("return_expression")))
@@ -754,50 +967,58 @@ class ExpressionReader:
 
     # -- Tests -------------------------------------------------------------
 
-    def assume(self, test: Any, truth: bool) -> State:
-        """The state behind *test*, which was read here and came out as *truth*."""
+    def assumed(self, test: Any) -> tuple[State, State]:
+        """The states behind *test*, which was read here: where it came out true and where
+        it came out false. Both at once, so that a nested test is read once."""
         while test.type == "parenthesized_expression" and named(test):
             test = named(test)[0]
         if test.type == "unary_op_expression" and test.children[0].type == "!":
-            return self.assume(named(test)[-1], not truth)
+            yes, no = self.assumed(named(test)[-1])
+            return no, yes
         if test.type == "binary_expression":
-            return self._assume_binary(test, truth)
+            return self._assumed_binary(test)
         if test.type == "function_call_expression":
-            return self._assume_call(test, truth)
+            return self._assumed_call(test)
         if test.type == "assignment_expression":
-            return self.assume(test.child_by_field_name("left"), truth)
-        return self.state.copy()
+            return self.assumed(test.child_by_field_name("left"))
+        return self.state.copy(), self.state.copy()
 
-    def _assume_binary(self, test: Any, truth: bool) -> State:
+    def _assumed_binary(self, test: Any) -> tuple[State, State]:
         left, op, right = operands(test)
-        if op in ("&&", "and", "||", "or"):
-            both = (op in ("&&", "and")) == truth
-            held = self.state
-            first = self.assume(left, truth)
-            self.function.state = first if both else self.assume(left, not truth)
-            second = self.assume(right, truth)
+        if op in _LOGICAL:
+            held, both = self.state, op in ("&&", "and")
+            yes, no = self.assumed(left)
+            self.function.state = yes if both else no
+            then, otherwise = self.assumed(right)
             self.function.state = held
-            return second if both else self.unit.join([first, second])
+            if both:
+                return then, self.unit.join([no, otherwise])
+            return self.unit.join([yes, then]), otherwise
         if op == "instanceof":
             subject = named(left)[-1] if left.type == "unary_op_expression" else left
-            if left.type == "unary_op_expression" and left.children[0].type == "!":
-                truth = not truth  # ``!$x instanceof A`` as this grammar may read it
-            return self.narrowed(subject, self.scope(right), truth)
+            yes, no = self._told_apart(subject, self.scope(right))
+            # ``!$x instanceof A`` as this grammar may read it
+            swapped = left.type == "unary_op_expression" and left.children[0].type == "!"
+            return (no, yes) if swapped else (yes, no)
         if op in ("===", "==", "!==", "!="):
-            same = (op in ("===", "==")) == truth
             for one, other in ((left, right), (right, left)):
                 subject = _class_asked(one)
-                if subject is not None and same and other.type.startswith("class_constant"):
-                    return self.narrowed(subject, self.read(other), True)
-        return self.state.copy()
+                if subject is not None and other.type.startswith("class_constant"):
+                    same = self.narrowed(subject, self.read(other), True)
+                    apart = self.state.copy()
+                    return (same, apart) if op in ("===", "==") else (apart, same)
+        return self.state.copy(), self.state.copy()
 
-    def _assume_call(self, test: Any, truth: bool) -> State:
+    def _assumed_call(self, test: Any) -> tuple[State, State]:
         name = text(test.children[0]).lower().lstrip("\\")
         if name in ("is_a", "is_subclass_of"):
             given = [named(a)[-1] for a in named(test.children[-1]) if named(a)]
             if len(given) >= 2:
-                return self.narrowed(given[0], self.read(given[1]), truth)
-        return self.state.copy()
+                return self._told_apart(given[0], self.read(given[1]))
+        return self.state.copy(), self.state.copy()
+
+    def _told_apart(self, subject: Any, wanted: Expr) -> tuple[State, State]:
+        return self.narrowed(subject, wanted, True), self.narrowed(subject, wanted, False)
 
     def narrowed(self, subject: Any, wanted: Expr, truth: bool) -> State:
         after = self.state.copy()
@@ -812,7 +1033,7 @@ class ExpressionReader:
             return after
         value = self._held(path) if path in self.state.names else self.read(subject)
         # What is known below the name stays: it is the same object.
-        number = self.unit.define(("narrow", value, wanted, truth))
+        number = self.unit.narrow(value, wanted, truth)
         if "." in path:
             self.ends.add(path.rpartition(".")[2])
         after.names[path] = (number,)
@@ -830,6 +1051,21 @@ def _class_asked(node: Any) -> Any:
         given = [named(a)[-1] for a in named(node.child_by_field_name("arguments")) if named(a)]
         return given[0] if len(given) == 1 else None
     return None
+
+
+def _result(op: str, first: Expr, second: Expr) -> Expr:
+    """What the operator *op*, which reads both its sides, gives."""
+    if op in _TRUTHS:
+        return _BOOL
+    return ("sum", first, second) if op == "+" else _STRING if op == "." else _INT
+
+
+def _rebinds(target: Expr) -> bool:
+    """Whether *target* runs a closure it is given with another ``$this``: a macro, or
+    ``Closure::bind``."""
+    if target is None or target[0] != "method" or target[1] is None or target[1][0] != "class":
+        return False
+    return target[2] == "macro()" or (target[2] == "bind()" and target[1][1] == ("fn", None, None))
 
 
 def returned(function: Function) -> Expr:

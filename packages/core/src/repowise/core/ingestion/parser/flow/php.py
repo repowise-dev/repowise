@@ -4,8 +4,8 @@ Every body is read once in source order by :mod:`.php_body`. What another file c
 of this one is in the header: written types and PHPDoc types with full names, and an
 expression of its own (``Unit.slice``) for a property or function that writes neither.
 
-Members have the names ``save()`` (lower case, PHP does not tell them apart), ``$title``
-and ``TITLE``. The functions of a namespace are the members of one type,
+Classes and functions have lower case names, PHP does not tell them apart: ``app\\user``
+and its members ``save()``, ``$title`` and ``TITLE``. The functions of a namespace are the members of one type,
 :data:`~...type_engine.languages.php.names.FUNCTIONS`, that every file with one adds to.
 """
 
@@ -29,11 +29,10 @@ from ...type_engine.facts import (
     TRef,
     TypeDecl,
 )
-from ...type_engine.languages.php.names import FUNCTIONS, MIXIN
-from .definitions import Unit
+from ...type_engine.languages.php.names import BY_REF, FUNCTIONS, GIVEN, MIXIN, WRITES
 from .php_body import BodyReader
 from .php_doc import Doc, read_doc
-from .php_expr import Function, named, returned, text, variable
+from .php_expr import Function, PhpUnit, named, returned, text, variable
 from .php_names import Names
 from .symbols import SymbolIds
 
@@ -45,7 +44,7 @@ _KINDS = {
     "anonymous_class": "class",
 }
 #: Written types that say too little to leave out what the body hands back.
-_VAGUE: frozenset[TRef] = frozenset({None, UNREAD, ("arr", None), ("n", "Generator", (), None)})
+_VAGUE: frozenset[TRef] = frozenset({None, UNREAD, ("arr", None), ("n", "generator", (), None)})
 
 
 def lower_php(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
@@ -64,13 +63,40 @@ class _Class:
         self.decl = decl
         self.members: list[Member] = []
         #: Per property, the values its methods give it, each with its unit.
-        self.assigned: dict[str, list[tuple[Unit, int]]] = {}
+        self.assigned: dict[str, list[tuple[PhpUnit, int]]] = {}
         #: Properties without a value of their own: null until one is given.
         self.bare: set[str] = set()
+        #: Per method, the properties it writes and the methods of its object it calls.
+        self.effects: dict[str, tuple[set[str], set[str]]] = {}
 
     def closed(self) -> TypeDecl:
-        members = tuple(self._closed(member) for member in self.members)
-        return self.decl._replace(members=members)
+        members = [self._closed(member) for member in self.members]
+        own = {member.name for member in self.members}
+        # A property that a class below assigns: its declaration stands elsewhere.
+        members += [
+            Member(f"{GIVEN}{name}", GIVEN, value=_either(given))
+            for name, given in self.assigned.items()
+            if name not in own
+        ]
+        effects = self._effects(own)
+        if effects:
+            members.append(Member(WRITES, WRITES, value=effects))
+        return self.decl._replace(members=tuple(members))
+
+    def _effects(self, own: set[str]) -> tuple[Any, ...]:
+        """``(method, properties, methods)`` of each method that may write its object,
+        without the calls of a method here that writes nothing."""
+        idle = own - self.effects.keys()
+        while True:
+            still = {m for m, (writes, runs) in self.effects.items() if not writes and runs <= idle}
+            if still <= idle:
+                break
+            idle |= still
+        return tuple(
+            (name, tuple(sorted(writes)), tuple(sorted(runs - idle)))
+            for name, (writes, runs) in sorted(self.effects.items())
+            if name not in idle
+        )
 
     def _closed(self, member: Member) -> Member:
         """A property without a type holds what the class itself gives it, where no other
@@ -80,11 +106,9 @@ class _Class:
             return member
         if "private" not in member.mods and "protected" not in member.mods:
             return member
-        values = [
-            ("null",) if member.name in self.bare else member.value,
-            *(unit.slice(("use", (number,))) for unit, number in given),
-        ]
-        return member._replace(value=("either", tuple(dict.fromkeys(values))))
+        return member._replace(
+            value=_either(given, ("null",) if member.name in self.bare else member.value)
+        )
 
 
 class _File:
@@ -100,15 +124,17 @@ class _File:
         self.calls: dict[int, CallSite] = {}
 
     def read(self, root: Any) -> None:
-        unit = Unit()
+        unit = PhpUnit()
         FileReader(self, unit).block(root)
         self.main = Member("<main>", "function", body=self.keep(unit))
 
-    def keep(self, unit: Unit) -> int:
+    def keep(self, unit: PhpUnit) -> int:
         starts = sorted(unit.sites)  # type: ignore[type-var]  # none is a decorator
         sites = tuple((start, unit.sites[start][0]) for start in starts)
         root = (tuple(unit.defs), tuple(unit.sites[start][1] for start in starts))
-        self.bodies.append(Body(root, sites))
+        # A variable that no member is read of decides no call.
+        handed = tuple(h[1:] for h in unit.handed if h[0] in unit.owners)
+        self.bodies.append(Body((*root, handed) if handed else root, sites))
         return len(self.bodies) - 1
 
     def symbol(self, node: Any, name: str) -> str | None:
@@ -126,7 +152,7 @@ class _File:
 class DefinitionReader(BodyReader):
     """Reads the classes and functions a body declares, each function on its own."""
 
-    def __init__(self, file: _File, unit: Unit, owner: _Class | None = None) -> None:
+    def __init__(self, file: _File, unit: PhpUnit, owner: _Class | None = None) -> None:
         super().__init__(file.names, unit, Function())
         self.file = file
         self.owner = owner
@@ -178,6 +204,7 @@ class DefinitionReader(BodyReader):
 
     def assigned_property(self, owner: Any, name: str, number: int) -> None:
         if self.owner is not None and text(owner).lower() in ("$this", "self", "static"):
+            self.unit.writes.add(name)
             self.owner.assigned.setdefault(name, []).append((self.unit, number))
 
     # -- Classes -----------------------------------------------------------
@@ -194,10 +221,13 @@ class DefinitionReader(BodyReader):
         if kind != "interface" and parents:
             names.parent = parents[0]
         interfaces = [self.type(c) for c in clauses.get("class_interface_clause", ())]
+        if kind == "enum":
+            backed = "primitive_type" in clauses
+            interfaces.append(("n", "backedenum" if backed else "unitenum", (), None))
         traits: list[TRef] = []
         anonymous = node.type == "anonymous_class"
         decl = TypeDecl(
-            name,
+            name.lower(),
             kind,
             "" if anonymous else names.space,
             bounds=tuple(Bound(n, t) for n, t in doc.tparams.items()),
@@ -222,18 +252,24 @@ class DefinitionReader(BodyReader):
         doc = read_doc(self.comment(node), self.names)
         used = [self.type(c) for c in named(node) if c.type != "use_list"]
         rules = next((c for c in named(node) if c.type == "use_list"), None)
+        #: The trait each name that several have is taken from.
+        taken: dict[str, TRef] = {}
         for rule in named(rules) if rules is not None else ():
             inner = [c for c in named(rule) if c.type != "visibility_modifier"]
             owner, method = None, inner[0]
             if method.type == "class_constant_access_expression":
                 owner, method = self.type(named(method)[0]), named(method)[1]
+            called = f"{text(method).lower()}()"
+            if rule.type == "use_instead_of_clause":
+                taken[called] = owner
+            owner = owner or taken.get(called)
             if rule.type == "use_as_clause" and len(inner) < 2:
                 continue  # another visibility
             name = inner[1] if rule.type == "use_as_clause" else method
             source: Expr = (
                 "alias",
                 (owner,) if owner else tuple(used),
-                f"{text(method).lower()}()",
+                called,
             )
             held.members.append(Member(f"{text(name).lower()}()", "alias", value=source))
         return [_with_args(t, doc.bases) for t in used]
@@ -263,7 +299,7 @@ class DefinitionReader(BodyReader):
         """A property or constant with the value it is declared with."""
         made: Expr = None
         if value is not None and (ret is None or ret == ("arr", None)):
-            unit = Unit()
+            unit = PhpUnit()
             made = unit.slice(DefinitionReader(self.file, unit, self.owner).read(value))
         return Member(name, kind, ret=ret, value=made, mods=mods, line=line)
 
@@ -279,12 +315,16 @@ class DefinitionReader(BodyReader):
                 if value is None:
                     held.bare.add(name)
                 held.members.append(self._valued(name, "property", ret, value, mods, line))
-            elif one.type == "property_hook_list":
-                for hook in named(one):
-                    unit, name = Unit(), f"<hook {len(self.file.bodies)}>"
-                    params, _ = self._read_body(hook, name, held, unit, Doc())
-                    body = self.file.keep(unit)
-                    held.members.append(Member(name, "function", params, body=body))
+        self._hooks(node, held)
+
+    def _hooks(self, node: Any, held: _Class) -> None:
+        """The bodies behind reading and writing the property *node* declares."""
+        for hooks in named(node):
+            for hook in named(hooks) if hooks.type == "property_hook_list" else ():
+                unit, name = PhpUnit(), f"<hook {len(self.file.bodies)}>"
+                params, _ = self._read_body(hook, name, held, unit, Doc())
+                body = self.file.keep(unit)
+                held.members.append(Member(name, "function", params, body=body))
 
     def _own_doc(self, node: Any) -> Doc:
         return read_doc(self.comment(node), self.names)
@@ -297,7 +337,7 @@ class DefinitionReader(BodyReader):
         if held is None:
             names.tparams = frozenset()
         doc = self._own_doc(node)
-        unit = Unit()
+        unit = PhpUnit()
         params, function = self._read_body(node, f"{name.lower()}()", held, unit, doc)
         ret = self.written_type(node.child_by_field_name("return_type"), doc.ret)
         mods = (*_mods(node), "generator") if function.yields else _mods(node)
@@ -306,8 +346,10 @@ class DefinitionReader(BodyReader):
             mods = (*mods, "abstract")
         elif function.yields:
             value = unit.slice(("yielded", tuple(dict.fromkeys(function.yields))))
-        elif ret in _VAGUE:
+        elif ret in _VAGUE or (function.returns and _names_class(function.returns[-1], ret)):
             value = unit.slice(returned(function))
+        if held is not None and (unit.writes or unit.runs):
+            held.effects[f"{name.lower()}()"] = unit.writes, unit.runs
         names.tparams = outer
         return Member(
             f"{name.lower()}()",
@@ -324,7 +366,7 @@ class DefinitionReader(BodyReader):
         )
 
     def _read_body(
-        self, node: Any, called: str, held: _Class | None, unit: Unit, doc: Doc
+        self, node: Any, called: str, held: _Class | None, unit: PhpUnit, doc: Doc
     ) -> tuple[tuple[Param, ...], Function]:
         reader = DefinitionReader(self.file, unit, held)
         reader._attributes(node)
@@ -332,29 +374,39 @@ class DefinitionReader(BodyReader):
         written = node.child_by_field_name("parameters")
         for i, param in enumerate(named(written) if written is not None else ()):
             reader._attributes(param)
-            name = variable(param.child_by_field_name("name")) or ""
-            rest = REST if param.type == "variadic_parameter" else None
-            default = param.child_by_field_name("default_value")
-            value = reader.read(default) if default is not None else None
-            t = self.param_type(param, doc.params.get(name[1:]))
-            if t is not None and value == ("null",):
-                t = ("union", (t, ("null",)))
-            params.append(Param(name[1:], t, rest, value))
+            made = self._parameter(param, reader, doc)
+            params.append(made)
             if param.type == "property_promotion_parameter" and held is not None:
-                own = self._own_doc(param).var.get("")
-                kept = self.written_type(param.child_by_field_name("type"), own) if own else t
-                held.members.append(
-                    Member(
-                        name, "property", ret=kept, mods=_mods(param), line=param.start_point[0] + 1
-                    )
-                )
-            reader.bind(name, ("param", called, i))
+                self._promoted(param, made, held)
+            reader.bind(f"${made.name}", ("param", called, i))
         body = node.child_by_field_name("body")
         if body is not None and body.type == "compound_statement":
             reader.block(body)
         elif body is not None:
             reader.read(body)
         return tuple(params), reader.function
+
+    def _parameter(self, node: Any, reader: DefinitionReader, doc: Doc) -> Param:
+        name = (variable(node.child_by_field_name("name")) or "")[1:]
+        rest = REST if node.type == "variadic_parameter" else None
+        if rest is None and any(c.type == "reference_modifier" for c in node.children):
+            rest = BY_REF
+        default = node.child_by_field_name("default_value")
+        value = reader.read(default) if default is not None else None
+        t = self.param_type(node, doc.params.get(name))
+        if t is not None and value == ("null",):
+            t = ("union", (t, ("null",)))
+        return Param(name, t, rest, value)
+
+    def _promoted(self, node: Any, param: Param, held: _Class) -> None:
+        """The property a constructor's parameter declares too."""
+        own = self._own_doc(node).var.get("")
+        t = self.written_type(node.child_by_field_name("type"), own) if own else param.type
+        line = node.start_point[0] + 1
+        held.members.append(
+            Member(f"${param.name}", "property", ret=t, mods=_mods(node), line=line)
+        )
+        self._hooks(node, held)
 
 
 class FileReader(DefinitionReader):
@@ -369,6 +421,24 @@ class FileReader(DefinitionReader):
         for kind in ("class", "function"):
             clauses = php_use_clauses(node, self.file.source, kind)
             self.names.use(clauses, functions=kind == "function")
+
+
+def _either(given: list[tuple[PhpUnit, int]], *before: Expr) -> Expr:
+    """Any of the values *given*, or what stood there *before*."""
+    values = [*before, *(unit.slice(("use", (number,))) for unit, number in given)]
+    return ("either", tuple(dict.fromkeys(values)))
+
+
+def _names_class(value: Expr, ret: TRef) -> bool:
+    """Whether *value* is a call given the name of a class, which may say what the type
+    arguments of *ret* are, where it is written without any."""
+    if ret is None or ret[0] != "n" or ret[2]:
+        return False
+    while value is not None and value[0] in ("call", "method"):
+        if value[0] == "call" and any(v is not None and v[0] == "classof" for _, v in value[2]):
+            return True
+        value = value[1]
+    return False
 
 
 def _mods(node: Any) -> tuple[str, ...]:

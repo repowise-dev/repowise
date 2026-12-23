@@ -6,21 +6,24 @@ expression in the header of its file, evaluated once, on the first question.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import cached_property
 from typing import Any, NamedTuple
 
 from ...definitions import NEVER, arms, join
 from ...facts import REST, Expr, TRef
 from ...frontend import Place
-from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
+from ...index import Ancestor, Ancestors, Hit, Index, MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
-from .names import FUNCTIONS, MIXIN
+from .names import BY_REF, FUNCTIONS, GIVEN, MIXIN, WRITES
 from .values import (
     BOTH,
     EMPTY,
     MISSING,
     full_name,
     is_array,
+    is_both,
+    is_class,
     is_object,
     is_scalar,
     is_static,
@@ -31,7 +34,7 @@ from .values import (
 
 #: More classes using a trait than this, and what its ``$this`` is stays unknown.
 _MAX_USERS = 24
-_TRAVERSABLE = "~|Traversable"
+_TRAVERSABLE = "~|traversable"
 
 
 class Found(NamedTuple):
@@ -55,8 +58,11 @@ class Program:
         index: Index,
         evaluate: Callable[[MemberInfo, Expr], Type],
         unread: frozenset[str] = frozenset(),
+        shipped: Callable[[str], bool] = lambda _path: True,
     ) -> None:
         self.index = index
+        #: Whether the file of that path is production code.
+        self._shipped = shipped
         #: What files of the repo declare that could not be read, by simple name.
         self._unread = unread
         #: The value of an expression in the header, read where the member stands.
@@ -64,24 +70,40 @@ class Program:
 
     # -- Names -------------------------------------------------------------
 
-    def _named(self, full: str) -> Any:
-        """The one class of that full name, None for none, :data:`MISSING` for several or
-        one that could not be read."""
+    def named_all(self, full: str) -> list[TypeInfo]:
+        """Every class of that full name, the bundled one only where the repo has none."""
         space, _, name = full.rpartition("\\")
-        library = None
-        for info in self.index.declared(name, 0):
-            if info.space != space or info.kind == "functions":
-                continue
-            if not info.library:
-                return info if len(info.fragments) == 1 else MISSING
-            library = info
-        return MISSING if library is None and name in self._unread else library
+        found = [
+            info
+            for info in self.index.declared(name, 0)
+            if info.space == space and info.kind != "functions"
+        ]
+        return [info for info in found if not info.library] or found
 
-    def named(self, full: str, args: tuple[Type, ...]) -> Type:
-        info = self._named(full)
-        if info is None:
+    def _meant(
+        self, space: str, declared: list[Any], home: Callable[[Any], str], at: Place | None
+    ) -> Any:
+        """The one of those *declared* in *space* that code at *at* means: that of its own
+        file, else the only one that is production code. A test may load a stand-in."""
+        shipped = [one for one in declared if self._shipped(home(one))]
+        in_test = at is not None and not self._shipped(at.path)
+        if len(declared) > 1:
+            own = [one for one in declared if at is not None and home(one) == at.path]
+            declared = own or (declared if in_test else shipped)
+        elif not space and at is not None and not in_test:
+            # What a test declares may stand in for a class or function of PHP itself.
+            declared = shipped
+        return declared[0] if len(declared) == 1 else None
+
+    def named(self, full: str, args: tuple[Type, ...], at: Place | None = None) -> Type:
+        """The class of that full name as code at *at* means it, None for several or one
+        that could not be read."""
+        declared = self.named_all(full)
+        unread = full.rpartition("\\")[2] in self._unread
+        if not declared and not unread:
             return ("x", full, args)
-        if info == MISSING:
+        info = self._meant(full.rpartition("\\")[0], declared, lambda one: one.home, at)
+        if info is None or (info.library and unread):
             return None
         if not args:
             return ("c", info.key, ())
@@ -90,24 +112,52 @@ class Program:
         lacking = (None,) * (count - len(args))
         return ("c", info.key, (*lacking, *args)[:count])
 
-    def function(self, names: Iterable[str]) -> Type:
-        """What a call of a function by one of *names* runs, the first there is."""
-        full = ""
+    def functions(self, names: Iterable[str]) -> list[MemberInfo] | None:
+        """Every function by the first of *names* there is one of, None for one that could
+        not be read."""
         for full in names:
             space, _, name = full.rpartition("\\")
-            for info in self._holders(space):
-                held = self.index.own(info, f"{name.lower()}()")
-                if len(held) > 1 and not info.library:
-                    return None
-                if held:
-                    return ("b", held[0].id, None, None)
+            held = self._functions.get(space, {}).get(name, ())
+            own = [one for one in held if not one.library] or list(held)
+            if own:
+                return own
             if name in self._unread:
                 return None
-        return ("x", f"{full}()", ())
+        return []
 
-    def _holders(self, space: str) -> list[TypeInfo]:
-        found = [i for i in self.index.declared(FUNCTIONS, 0) if i.space == space]
-        return sorted(found, key=lambda info: info.library)
+    @cached_property
+    def _functions(self) -> Mapping[str, Mapping[str, list[MemberInfo]]]:
+        """The functions of each namespace, by name."""
+        found: dict[str, dict[str, list[MemberInfo]]] = {}
+        for info in self.index.declared(FUNCTIONS, 0):
+            held = found.setdefault(info.space, {})
+            for name, members in info.members.items():
+                # The arms of an ``if`` that declare it are one function.
+                held.setdefault(name.removesuffix("()"), []).append(members[0])
+        return found
+
+    def function(self, names: Sequence[str], at: Place) -> Type:
+        """What a call at *at* of a function by one of *names* runs."""
+        held = self.functions(names)
+        if held is None:
+            return None
+        if not held:
+            return ("x", f"{names[-1]}()", ())
+        member = self._meant(held[0].place.space, held, lambda one: one.place.path, at)
+        return ("b", member.id, None, None) if member is not None else None
+
+    def is_by_ref(self, name: str) -> bool:
+        """Whether some function *name* takes a variable of the caller itself."""
+        return name in self._by_ref
+
+    @cached_property
+    def _by_ref(self) -> frozenset[str]:
+        return frozenset(
+            name.removesuffix("()")
+            for info in self.index.types.values()
+            for name, held in info.members.items()
+            if any(param.mode == BY_REF for one in held for param in one.decl.params)
+        )
 
     def type_of(self, ref: TRef, at: Place) -> Type:
         """The type *ref* writes, for the forms only PHP has."""
@@ -123,13 +173,15 @@ class Program:
             case "static":
                 return static_of(at.owner.key) if at.owner is not None else None
             case "own":
-                return ("c", f"|{ref[1]}", ())
+                return ("c", f"{at.path}|{ref[1]}", ())
             case "tparam":
                 if ref[1] in at.params:
                     return at.params[ref[1]]
                 return ("v", at.owner.key, ref[1]) if at.owner is not None else None
             case "union":
                 return self._united([resolve(arm, at) for arm in ref[1]])
+            case "said":
+                return self._said(self._united([resolve(arm, at) for arm in ref[1]]))
             case "both":
                 found = [resolve(arm, at) for arm in ref[1]]
                 return ("x", BOTH, tuple(t for t in found if t is not None)) if any(found) else None
@@ -141,8 +193,48 @@ class Program:
             case "if":
                 return join([resolve(ref[2], at), resolve(ref[3], at)])
             case "doc":
-                return _documented(resolve(ref[1], at), resolve(ref[2], at))
+                return self._documented(resolve(ref[1], at), resolve(ref[2], at))
         return None
+
+    def _said(self, t: Type) -> Type:
+        """The union *t* of a docblock. One that names a class and its own interface means
+        an object that is both, of which the interface says what may be called."""
+        for wide in arms(t):
+            info = self.index.info(wide)
+            if info is None or info.kind != "interface":
+                continue
+            below = [a for a in arms(t) if a != wide and is_class(a) and self.subclass(a, wide)]
+            if below:
+                rest = [a for a in arms(t) if a != wide and a not in below]
+                return join([("x", BOTH, (wide, *below)), *rest])
+        return t
+
+    def _documented(self, native: Type, doc: Type) -> Type:
+        """What the code writes, as far as the docblock says more of it. A docblock that
+        contradicts the code is out of date."""
+        if doc is None or native is None:
+            return native if doc is None else doc
+        written = arms(native)
+        objects = [a for a in written if is_object(a)]
+        if not objects and not all(a == NULL or is_scalar(a) for a in written):
+            return doc  # an array, or anything that can be looped over
+        kept = [
+            a for a in arms(doc) if not is_object(a) or any(self._refines(a, n) for n in objects)
+        ]
+        if objects and not any(is_object(a) for a in kept):
+            return native
+        return join(kept) if kept else native
+
+    def _refines(self, doc: Any, native: Any) -> bool:
+        if native[0] == "f" or doc[0] == "f":
+            return bool(native[0] == doc[0])
+        below = self.subclass(doc, native)
+        if below is None:
+            # The name of no class there is, where the code names one, is a mistake.
+            return doc[0] != "x" or is_both(doc) or not is_class(native)
+        info = self.index.info(doc)
+        # A test double is declared as the class it stands for, and is both.
+        return below or (info is not None and info.library and info.kind == "interface")
 
     def _united(self, types: list[Type]) -> Type:
         """The union *types* write. ``Collection|User[]`` is one collection of users, as
@@ -171,29 +263,23 @@ class Program:
             return None
         found: dict[str, Ancestor] = {info.key: Ancestor(t, info, 0)}
         fixed = self.fixed(info, t)
-        gap: int | None = None
+        gaps: list[int] = []
         unknown = False
         for base in self._bases(info):
+            if base is not None and base[1] == info.key:
+                unknown = True
+                continue
             if base is None or base[0] not in ("c", "x"):
-                gap, unknown = len(found) if gap is None else gap, True
+                gaps.append(len(found))
+                unknown = True
                 continue
             above = self.index.ancestors(substitute(base, fixed))
-            if above.gap is not None and gap is None:
-                gap = len(found) + above.gap
+            if above.gap is not None:
+                gaps.append(len(found) + above.gap)
             unknown = unknown or above.unknown
-            for one in above.chain:
-                key = one.type[1] if one.type is not None else ""
-                held = found.get(key)
-                if held is None or (
-                    one.type is not None
-                    and held.type is not None
-                    and one.type[2]
-                    and not held.type[2]
-                ):
-                    found[key] = one._replace(depth=one.depth + 1 if held is None else held.depth)
+            _add(found, above.chain)
         chain = tuple(found.values())
-        if gap is not None:
-            gap = min(gap, len(chain))
+        gap = min(gaps[0], len(chain)) if gaps else None
         return Ancestors(chain, gap is not None, unknown, gap)
 
     def _bases(self, info: TypeInfo) -> tuple[Type, ...]:
@@ -249,15 +335,17 @@ class Program:
         t, of = self.seen(t), self.seen(of)
         if t is None or of is None:
             return None
-        if t[0] == "x" and t[1] == BOTH:
+        if is_both(t):
             held = [self.subclass(one, of) for one in t[2]]
             return True if True in held else None if None in held else False
         if is_scalar(t) or is_array(t) or t == NULL or is_scalar(of):
             return False
         if t[0] == "f":
-            return of[1] == "Closure"
-        if t[0] not in ("c", "x") or of[0] not in ("c", "x"):
-            return None
+            return of[0] == "f" or of[1] == "closure"
+        return self._derives(t, of) if t[0] in ("c", "x") and of[0] in ("c", "x") else None
+
+    def _derives(self, t: Any, of: Any) -> bool | None:
+        """:meth:`subclass` of two classes."""
         if t[1] == of[1]:
             return True
         if t[0] == "x":
@@ -293,7 +381,7 @@ class Program:
         held = self.seen(t)
         if held is None:
             return None
-        if held[0] == "x" and held[1] == BOTH:
+        if is_both(held):
             each = [self.find(one, name) for one in held[2]]
             hit = next((one for one in each if isinstance(one, Found)), None)
             return hit or next((one for one in each if one != MISSING), MISSING)
@@ -306,42 +394,52 @@ class Program:
 
     def _find(self, t: Any, name: str) -> Found | Type:
         hits, unseen, sure = self.index.members(t, name)
+        declared = self._declared(t, hits, sure)
+        info = self.index.info(t)
+        if info is not None and info.kind == "trait" and _is_open(declared):
+            # The classes that use it have it, or are to.
+            users = self._agreed(info, name)
+            return users if isinstance(users, Found) or declared == MISSING else declared
+        if declared != MISSING:
+            return declared
+        lent = self._lent(t, name)
+        if lent is not None:
+            return lent
+        if self.index.ancestors(t).unknown:
+            return None
+        if unseen:
+            return ("x", f"{full_name(t[1])}::{name}", ())
+        return MISSING
+
+    def _declared(self, t: Any, hits: tuple[Hit, ...], sure: int) -> Found | Type:
+        """The first of *hits* that a class of *t* has, with the types of the docblock that
+        declares it again further down. None where code nobody read may have it first."""
         documented: Found | None = None
+        asked: Found | None = None
         for place, hit in enumerate(hits):
             decl, owner = hit.member.decl, hit.member.owner
             assert owner is not None
-            seen = next(a.type for a in self.index.ancestors(t).chain if a.info is owner)
-            found = Found(hit.member, self.fixed(owner, seen))
+            found = self._found(t, hit.member, owner)
             if decl.kind == "alias":
                 aliased = self._aliased(hit.member)
                 if isinstance(aliased, Found):
                     return aliased
-                continue
-            if "doc" in decl.mods:
+            elif "doc" in decl.mods:
                 documented = documented or found
-                continue
-            if (
-                place >= sure
-                and owner.kind == "interface"
-                and not owner.library
-                and t[1] != owner.key
-            ):
-                # A parent nobody read implements it.
-                break
-            if documented is not None:
+            elif _is_asked_for(hit.member):
+                # It asks for the member, which a parent may have.
+                asked = asked or found
+            elif place >= sure and _is_own_interface(owner) and t[1] != owner.key:
+                return documented
+            elif documented is not None:
                 return found._replace(typed=documented.member, typed_fixed=documented.fixed)
-            return found
-        if documented is not None:
-            return documented
-        info = self.index.info(t)
-        if info is not None and info.kind == "trait":
-            return self._agreed(info, name)
-        lent = self._lent(t, name)
-        if lent is not None:
-            return lent
-        if unseen:
-            return ("x", f"{full_name(t[1])}::{name}", ())
-        return MISSING
+            else:
+                return found
+        return documented or asked or MISSING
+
+    def _found(self, t: Type, member: MemberInfo, owner: TypeInfo) -> Found:
+        seen = next(a.type for a in self.index.ancestors(t).chain if a.info is owner)
+        return Found(member, self.fixed(owner, seen))
 
     def _lent(self, t: Type, name: str) -> Found | None:
         """The member *name* of a type that a docblock mixes into *t* or an ancestor."""
@@ -349,11 +447,25 @@ class Program:
             for mixin in self.index.own(above.info, MIXIN) if above.info is not None else ():
                 source = self.index.written_return(mixin)
                 fixed = self.fixed(above.info, above.type) if above.info is not None else {}
-                source = received(substitute(source, fixed), t)
+                source = self.received(source, fixed, t)
                 found = self.find(source, name) if source is not None else None
                 if isinstance(found, Found):
                     return found if found.lent is not None else found._replace(lent=source)
         return None
+
+    def reaches(self, t: Type, name: str, exact: bool) -> bool:
+        """Whether *t*, which has *name* from outside the repo, may still run the repo's:
+        a ``__call`` stands in for it, which runs a macro too, or a subclass declares it.
+        *exact* is a class written by name."""
+        held = self.seen(t)
+        if held is None or held[0] not in ("c", "x"):
+            return False
+        if is_both(held):
+            return any(self.reaches(one, name, exact) for one in held[2])
+        magic = self.find(held, "__callstatic()" if exact else "__call()")
+        if isinstance(magic, Found) and not isinstance(self.find(held, name), Found):
+            return True
+        return not exact and self.index.declared_below(held, full_name(held[1]), name)
 
     def _aliased(self, member: MemberInfo) -> Found | Type:
         assert member.decl.value is not None
@@ -371,19 +483,19 @@ class Program:
         found = {}
         for user in users or ():
             one = self.find(user, name)
-            if not isinstance(one, Found):
-                return one if one is not None and one[0] == "x" else None
-            found[one.member.id] = one
+            if one is None or one == MISSING:
+                return None
+            found[one.member.id if isinstance(one, Found) else ""] = one
         return next(iter(found.values())) if len(found) == 1 else None
 
-    def result(self, found: Found, receiver: Type) -> Type:
+    def result(self, found: Found, receiver: Type, exact: bool = False) -> Type:
         """What *found* holds or returns, read on *receiver*. Type parameters of its own
-        are still open."""
-        t = self.held(found.typed) if found.typed is not None else None
+        are still open. *exact* leaves out what classes below make of it."""
+        t = self.held(found.typed, exact) if found.typed is not None else None
         fixed = found.typed_fixed if t is not None else found.fixed
         if t is None:
-            t = self.held(found.member)
-        return received(substitute(t, fixed), found.lent or receiver)
+            t = self.held(found.member, exact)
+        return self.received(t, fixed, found.lent or receiver)
 
     def chosen(self, found: Found, ref: TRef, receiver: Type) -> Type:
         """:meth:`result` where a call has settled the return type to be *ref*."""
@@ -391,23 +503,115 @@ class Program:
         if found.typed is not None:
             member, fixed = found.typed, found.typed_fixed
         t = self.index.resolve(ref, member.place)
-        return received(substitute(t, fixed), found.lent or receiver)
+        return self.received(t, fixed, found.lent or receiver)
 
-    def held(self, member: MemberInfo) -> Type:
+    def received(self, t: Type, fixed: Mapping[Any, Type], receiver: Type) -> Type:
+        """*t* with its type parameters *fixed*, where ``static`` is the class it was called
+        on. A ``static`` among *fixed* that is no class of the receiver's is the caller's."""
+        if t is None or receiver is None:
+            return substitute(t, fixed)
+
+        def its_own(p: Any) -> bool:
+            info = self.index.types.get(p[1])
+            return info is not None and self.subclass(receiver, self.index.instance(info)) is True
+
+        inner = {
+            p: s for p, v in fixed.items() if (s := [q for q in parameters_in(v) if is_static(q)])
+        }
+        given = {
+            p: substitute(fixed[p], {q: receiver for q in statics if its_own(q)})
+            for p, statics in inner.items()
+        }
+        own = {p: receiver for p in parameters_in(t) if is_static(p)}
+        return substitute(t, {**fixed, **given, **own})
+
+    def held(self, member: MemberInfo, exact: bool = False) -> Type:
         """What *member* holds or returns, as its own class sees it."""
 
         def compute() -> Type:
             decl = member.decl
             t = self.index.written_return(member)
-            if not vague(t) or decl.kind == "const":
+            if decl.kind == "const":
                 return t if t is not None else self.evaluate(member, decl.value)
-            inherited = self._inherited(member)
-            if inherited is not None and not vague(above := self.result(inherited, None)):
+            if not vague(t):
+                return self._filled(t, member)
+            if not vague(above := self._promised(member)):
                 return above
             worked_out = self.evaluate(member, decl.value)
-            return t if worked_out in (None, NEVER, EMPTY) else worked_out
+            if worked_out in (None, NEVER, EMPTY):
+                return t
+            return join([worked_out, *(() if exact else self._held_below(member))])
 
-        return self.index.answer(("held", member.id), compute, None)
+        return self.index.answer(("held", member.id, exact), compute, None)
+
+    def _promised(self, member: MemberInfo) -> Type:
+        """The type written for *member*, or for what it overrides."""
+
+        def compute() -> Type:
+            t = self.index.written_return(member)
+            above = self._inherited(member) if vague(t) else None
+            return t if above is None else substitute(self._promised(above.member), above.fixed)
+
+        return self.index.answer(("promised", member.id), compute, None)
+
+    def _filled(self, t: Any, member: MemberInfo) -> Type:
+        """*t*, which *member* writes without type arguments, with those that its body gives
+        (``: BelongsTo { return $this->belongsTo(User::class); }``)."""
+        if member.decl.value is None or t[0] != "c" or any(t[2]):
+            return t
+        info = self.index.info(t)
+        if info is None or not self.index.parameters(info):
+            return t
+        made = self.evaluate(member, member.decl.value)
+        return made if made is not None and made[:2] == t[:2] else t
+
+    def _held_below(self, member: MemberInfo) -> list[Type]:
+        """What the classes below give *member*, for which nobody writes a type."""
+        owner, mods = member.owner, member.decl.mods
+        if owner is None or owner.kind == "functions" or owner.library or "final" in mods:
+            return []
+        if "private" in mods and owner.kind != "trait":
+            return []
+        held: list[Type] = []
+        for below in self.index.below(self.index.instance(owner), full_name(owner.key)):
+            info = self.index.info(below)
+            if info is None:
+                continue
+            held += [self.held(one, True) for one in self.index.own(info, member.name)]
+            for one in self.index.own(info, f"{GIVEN}{member.name}"):
+                held.append(self.evaluate(one, one.decl.value))
+        return held
+
+    def writes(self, t: Any, name: str) -> bool:
+        """Whether the function *t* may write the property *name* of its own object, or,
+        for the call of a method, any that it reads."""
+        if t is None:
+            return True
+        member = self.index.member(t[1]) if t[0] == "b" else None
+        written = self._written(member) if member is not None else frozenset()
+        return bool(written) if name.endswith("()") else name in written
+
+    def _written(self, member: MemberInfo) -> frozenset[str]:
+        """The properties of its object that *member* writes, or a method it calls does."""
+        owner = member.owner
+        if owner is None:
+            return frozenset()
+
+        def compute() -> frozenset[str]:
+            found: set[str] = set()
+            for listed in self.index.own(owner, WRITES):
+                effects: Any = listed.decl.value
+                for name, writes, runs in effects:
+                    if name != member.name:
+                        continue
+                    found.update(writes)
+                    for run in runs:
+                        called = self.find(self.index.instance(owner), run)
+                        if isinstance(called, Found):
+                            found |= self._written(called.member)
+            return frozenset(found)
+
+        return self.index.answer(("written_by", member.id), compute, frozenset())
 
     def _inherited(self, member: MemberInfo) -> Found | None:
         """The declaration *member* overrides."""
@@ -451,6 +655,8 @@ class Program:
                 read.extend(arm[1])
             elif arm[0] == "c":
                 read.append(self._iterated(arm))
+            elif is_both(arm):
+                read.append(next((t for t in map(self.element, arm[2]) if t is not None), None))
             elif not is_scalar(arm) and arm != NULL and not listed:
                 return None
         return join(read)
@@ -469,20 +675,32 @@ class Program:
         return None
 
 
-def received(t: Type, receiver: Type) -> Type:
-    """*t* where ``static`` is the class it was called on."""
-    if t is None or receiver is None:
-        return t
-    return substitute(t, {p: receiver for p in parameters_in(t) if is_static(p)})
+def _add(found: dict[str, Ancestor], chain: Iterable[Ancestor]) -> None:
+    """Puts what a base brings behind *found*. Of one named twice the one with type
+    arguments counts."""
+    for one in chain:
+        key = one.type[1] if one.type is not None else ""
+        held = found.get(key)
+        if held is None:
+            found[key] = one._replace(depth=one.depth + 1)
+        elif _has_arguments(one) and not _has_arguments(held):
+            found[key] = one._replace(depth=held.depth)
 
 
-def _documented(native: Type, doc: Type) -> Type:
-    """The docblock says more than the code can, unless the code names a class and the
-    docblock none."""
-    if doc is None:
-        return native
-    if native is None:
-        return doc
-    if any(is_object(a) for a in arms(native)) and not any(is_object(a) for a in arms(doc)):
-        return native
-    return doc
+def _has_arguments(one: Ancestor) -> bool:
+    return one.type is not None and bool(one.type[2])
+
+
+def _is_asked_for(member: MemberInfo) -> bool:
+    """Whether a trait only demands *member* of the classes that use it."""
+    owner = member.owner
+    return owner is not None and owner.kind == "trait" and "abstract" in member.decl.mods
+
+
+def _is_own_interface(info: TypeInfo) -> bool:
+    return info.kind == "interface" and not info.library
+
+
+def _is_open(found: Found | Type) -> bool:
+    """Whether *found* is no member, or one without a body."""
+    return found == MISSING or (isinstance(found, Found) and "abstract" in found.member.decl.mods)

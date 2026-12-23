@@ -60,6 +60,20 @@ namespace Illuminate\Foundation {
     class Application extends \Illuminate\Container\Container implements \Illuminate\Contracts\Foundation\Application {}
 }
 
+namespace Illuminate\Support\Facades {
+    // Hands every call on to what the container holds under its name.
+    abstract class Facade {
+        public static function getFacadeRoot() {}
+        public static function clearResolvedInstance($name = null) {}
+        public static function shouldReceive() {}
+        public static function expects() {}
+        public static function partialMock() {}
+        public static function spy() {}
+        public static function swap($instance) {}
+        public static function __callStatic($method, $args) {}
+    }
+}
+
 namespace Illuminate\Support {
     /**
      * @property \Illuminate\Contracts\Foundation\Application $app
@@ -79,6 +93,8 @@ namespace Illuminate\Support {
      * @implements \ArrayAccess<TKey, TValue>
      */
     class Collection implements \ArrayAccess, \IteratorAggregate {
+        public function __call($method, $parameters) {}
+        public static function __callStatic($method, $parameters) {}
         /** @param iterable<TValue> $items */
         public function __construct($items = []) {}
         /** @return TValue[] */
@@ -258,9 +274,17 @@ namespace Illuminate\Support {
         public function toBase() {}
         /** @return static */
         public function tap($callback) {}
-        /** @return static */
+        /**
+         * @template R
+         * @param (callable(static, mixed): R)|null $callback
+         * @return static|R
+         */
         public function when($value = null, $callback = null, $default = null) {}
-        /** @return static */
+        /**
+         * @template R
+         * @param (callable(static, mixed): R)|null $callback
+         * @return static|R
+         */
         public function unless($value = null, $callback = null, $default = null) {}
     }
 
@@ -293,6 +317,8 @@ namespace Illuminate\Database\Eloquent {
      * @template TModel
      */
     class Builder {
+        public function __call($method, $parameters) {}
+        public static function __callStatic($method, $parameters) {}
         /** @return TModel|null */
         public function first($columns = ['*']) {}
         /** @return TModel */
@@ -435,9 +461,17 @@ namespace Illuminate\Database\Eloquent {
         public function offset($value) {}
         /** @return static */
         public function lockForUpdate() {}
-        /** @return static */
+        /**
+         * @template R
+         * @param (callable(static, mixed): R)|null $callback
+         * @return static|R
+         */
         public function when($value = null, $callback = null, $default = null) {}
-        /** @return static */
+        /**
+         * @template R
+         * @param (callable(static, mixed): R)|null $callback
+         * @return static|R
+         */
         public function unless($value = null, $callback = null, $default = null) {}
         /** @return static */
         public function tap($callback) {}
@@ -690,6 +724,7 @@ namespace Illuminate\Contracts\Pagination {
     interface Paginator extends \Traversable {
         /** @return TValue[] */
         public function items();
+        public function __call($method, $parameters);
     }
     /**
      * @template TKey
@@ -700,44 +735,4 @@ namespace Illuminate\Contracts\Pagination {
         /** @return \Illuminate\Support\Collection<TKey, TValue> */
         public function getCollection();
     }
-}
-
-namespace {
-    /**
-     * @template T
-     * @param class-string<T>|string $abstract
-     * @return ($abstract is class-string<T> ? T : \Illuminate\Foundation\Application)
-     */
-    function app($abstract = null, array $parameters = []) {}
-    /**
-     * @template T
-     * @param class-string<T>|string $name
-     * @return T
-     */
-    function resolve($name, array $parameters = []) {}
-    /**
-     * @template T
-     * @param iterable<T> $value
-     * @return \Illuminate\Support\Collection<int, T>
-     */
-    function collect($value = []) {}
-    /**
-     * @template T
-     * @param T $value
-     * @param (callable(T): mixed)|null $callback
-     * @return T
-     */
-    function tap($value, $callback = null) {}
-    /**
-     * @template T
-     * @param T $value
-     * @return T
-     */
-    function with($value, $callback = null) {}
-    /**
-     * @template T
-     * @param callable(): T $callback
-     * @return T
-     */
-    function once($callback) {}
 }
