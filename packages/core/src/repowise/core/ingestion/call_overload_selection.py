@@ -656,10 +656,13 @@ class OverloadSelectionMixin:
                 self._variant_siblings[sym_id] = ids
 
         # Indexed under the member that keeps the plain id, else under one that
-        # no reordering of the file changes. The type engine picks for a call.
+        # no reordering of the file changes. Build variants of the name outside any
+        # owner are its plain member, under theirs. The type engine picks for a call.
         for base, group in owned.items():
-            first = min(sym.id for sym in variants.get(base) or group)
-            first = base if base in plain else first
+            if base in variants:
+                first = variants[base][0].id
+            else:
+                first = base if base in plain else min(sym.id for sym in group)
             representatives.update((sym.id, first) for sym in group)
 
         return representatives

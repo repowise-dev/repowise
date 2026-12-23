@@ -441,18 +441,24 @@ def _rust_enum_of(variant: Symbol, symbols: list[Symbol]) -> str | None:
     return max(holders, key=lambda s: s.start_line).name if holders else None
 
 
-def _rust_owners(
-    members: list[Symbol], symbols: list[Symbol], implementing: Mapping[int, str]
-) -> dict[int, str]:
+def rust_impl_member_id(symbol: Symbol, implementing: str) -> str:
+    """The id of a trait method written for the type *implementing*, with both named in
+    full. :func:`settle_rust_owners` cuts it to what the file needs."""
+    trait = _rust_trait_tag(symbol.explicit_interface or "")
+    return f"{symbol.id}#impl({trait}_for_{_rust_trait_tag(implementing)})"
+
+
+def _rust_owners(members: list[Symbol], symbols: list[Symbol]) -> dict[int, str]:
     """The trait impl or the enum that declares each of *members*, by index.
 
     The implementing type is named only where one trait has several here.
     """
-    traits = {
-        i: (_rust_trait_tag(s.explicit_interface), _rust_trait_tag(implementing.get(id(s), "")))
-        for i, s in enumerate(members)
-        if s.kind in _CALLABLE_KINDS and s.explicit_interface
-    }
+    traits = {}
+    for i, s in enumerate(members):
+        payload = split_symbol_id(s.id)[1]
+        if payload is not None:
+            trait = _rust_trait_tag(s.explicit_interface or "")
+            traits[i] = (trait, payload.removeprefix(f"impl({trait}_for_").removesuffix(")"))
     types_of = Counter(trait for trait, _ in set(traits.values()))
     owners = {
         i: f"impl({trait}_for_{type_}" if types_of[trait] > 1 else f"impl({trait}"
@@ -464,17 +470,19 @@ def _rust_owners(
     return owners
 
 
-def split_rust_owners(symbols: list[Symbol], implementing: Mapping[int, str]) -> None:
-    """Tell apart members of one id by the trait or the enum that declares each, in place.
+def settle_rust_owners(symbols: list[Symbol]) -> None:
+    """Tell apart members of one name by the trait or the enum that declares each, in place.
 
-    *implementing*: the type a trait method is written for, by ``id()`` of its symbol.
+    A trait method comes with the id :func:`rust_impl_member_id` gives it.
     """
     groups: dict[str, list[Symbol]] = defaultdict(list)
     for symbol in symbols:
-        groups[symbol.id].append(symbol)
-    for members in groups.values():
-        if len(members) > 1:
-            _tag_rust_owners(members, _rust_owners(members, symbols, implementing))
+        groups[split_symbol_id(symbol.id)[0]].append(symbol)
+    for base, members in groups.items():
+        owners = _rust_owners(members, symbols) if len(members) > 1 else {}
+        for symbol in members:
+            symbol.id = base
+        _tag_rust_owners(members, owners)
 
 
 def _tag_rust_owners(members: list[Symbol], owners: Mapping[int, str]) -> None:
@@ -979,8 +987,9 @@ __all__ = [
     "overload_signature",
     "pair_overloads",
     "parameter_type_arity",
+    "rust_impl_member_id",
+    "settle_rust_owners",
     "split_python_property_mutators",
-    "split_rust_owners",
     "split_symbol_id",
     "symbol_discriminator",
     "symbol_id_arity",

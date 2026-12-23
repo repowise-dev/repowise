@@ -73,8 +73,9 @@ from ..parser_helpers import (
 from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
+    rust_impl_member_id,
+    settle_rust_owners,
     split_python_property_mutators,
-    split_rust_owners,
     split_type_value_twins,
     symbol_discriminator,
 )
@@ -289,7 +290,6 @@ def _extract_symbols(
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
     # Rust: the type each trait method is written for, by ``id()`` of its symbol.
-    implementing: dict[int, str] = {}
     for capture_dict in matches:
         built = _symbol_from_match(capture_dict, file)
         if built is None:
@@ -307,7 +307,7 @@ def _extract_symbols(
                 assigned_owners[len(symbols) - 1] = owner
 
         if language == "rust" and (written := _rust_implementing_type(def_node)):
-            implementing[id(symbol)] = written
+            symbol.id = rust_impl_member_id(symbol, written)
 
         if language == "python" and def_node.type == "assignment":
             for alias_symbol in _python_assignment_alias_symbols(
@@ -332,9 +332,6 @@ def _extract_symbols(
 
     if language == "swift":
         symbols = _drop_swift_extensions_of_local_types(symbols)
-
-    if language == "rust":
-        split_rust_owners(symbols, implementing)
 
     # A .m file routinely declares its private methods in a class
     # extension and defines them below in the @implementation, which
@@ -832,6 +829,9 @@ def _finalize_symbols(
         split_python_property_mutators(symbols)
     if lang in _TS_JS_LANGUAGES:
         split_type_value_twins(symbols)
+    if lang == "rust":
+        # Here and not at extraction: a macro block may hold one of the impls.
+        settle_rust_owners(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]
