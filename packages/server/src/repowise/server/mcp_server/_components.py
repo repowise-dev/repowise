@@ -21,7 +21,7 @@ from repowise.core.components.store import (
     load_repo_components,
 )
 from repowise.server.mcp_server._budget import OmissionCollector
-from repowise.server.mcp_server._helpers import is_excluded
+from repowise.server.mcp_server._helpers import _is_workspace_mode, is_excluded
 from repowise.server.mcp_server._index_state import index_state_key
 
 COMPONENT_PREFIX = "component:"
@@ -84,6 +84,7 @@ async def _load(
         repository.id,
         repo_root,
         is_excluded=(lambda p: is_excluded(p, exclude_spec)) if exclude_spec else None,
+        in_workspace=_is_workspace_mode(),
     )
     if len(_CACHE) >= _CACHE_LIMIT:
         _CACHE.clear()

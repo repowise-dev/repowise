@@ -132,14 +132,14 @@ def services_from_units(
             paths.add(root)
         for unit in _secondary(at_root, owned_files) if len(at_root) > 1 else ():
             paths.add(unit.manifest)
-            names[unit.manifest] = _short_name(unit.name)
+            names[unit.manifest] = short_package_name(unit.name)
     folders = {root for root in by_root if root}
     paths.update(d for d in dockerfile_folders(files) if not _inside(d, folders))
     shown = Counter(names.get(p) or posixpath.basename(p) for p in paths)
     return RepoServices(tuple(paths), {p: n if shown[n] == 1 else p for p, n in names.items()})
 
 
-def _short_name(package: str) -> str:
+def short_package_name(package: str) -> str:
     """The last part of a package's name, without a Go module's ``/v2``."""
     parts = package.split("/")
     if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]):
@@ -248,4 +248,5 @@ __all__ = [
     "load_repo_services",
     "services_from_units",
     "shared_root_units",
+    "short_package_name",
 ]
