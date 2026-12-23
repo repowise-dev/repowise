@@ -16,6 +16,7 @@ from repowise.core.workspace.repo_contracts import (
     repo_contracts_path,
     run_repo_contract_extraction,
 )
+from tests.unit.workspace._repo_index import store_units
 
 EXPRESS = "const app = require('express')();\napp.get('/api/hook', run);\napp.listen(4000);\n"
 NEXT = "export async function GET() { return Response.json({}) }\n"
@@ -64,6 +65,7 @@ def test_the_file_that_serves_a_local_call_keeps_its_link(
     for path, text in files.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_text(text, encoding="utf-8")
+    asyncio.run(store_units(repo))
     asyncio.run(run_repo_contract_extraction(repo))
     stored = json.loads(repo_contracts_path(repo).read_text(encoding="utf-8"))
     assert server in {link["provider_file"] for link in stored["contract_links"]}
