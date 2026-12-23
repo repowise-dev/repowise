@@ -466,7 +466,9 @@ meaning is easy to get wrong:
 - `imports`: file A imports from file B
 - `defines` / `has_method`: file A defines symbol B; class A has method B
 - `calls`: symbol A calls symbol B. Carries a confidence and a
-  `ResolutionOrigin` naming how it was resolved
+  `ResolutionOrigin` naming how it was resolved. A class body that calls its own
+  class's method starts at the file's module symbol, since that class and method
+  already hold a `has_method` edge and the graph has one edge per pair
 - `extends` / `implements` / `method_implements`: heritage, implementor →
   interface
 - `dispatches_to`: base method → an implementation that *could* answer for it.
