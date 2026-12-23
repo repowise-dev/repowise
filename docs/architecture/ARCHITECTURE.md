@@ -491,17 +491,17 @@ meaning is easy to get wrong:
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
 which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 41 values in
+with a `ResolutionOrigin`, a closed vocabulary of 36 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
 span runs from `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 41 are **receiver-typing** origins: they resolve a call on a
-variable by reading the variable's declaration (a local, a parameter, an
-enclosing class's field, or a type a framework decorator imposed), then resolving
-the method on that type. Registered for Java, Python, Go, Kotlin and Swift.
+Eight of the 36 are **receiver-typing** origins: they resolve a call on a
+variable by reading the variable's declaration (a local, a parameter, or
+an enclosing class's field), then resolving the method on that type. Registered for
+Java, Go, Kotlin and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its

@@ -23,7 +23,7 @@ few optional extras, and never switches a layer on.
 
 **1. Graph: what is connected to what.** Every file, symbol, import and call, parsed
 to an AST in 31 languages (45 on the support ladder). Each call edge says how it was
-resolved (one of 41 resolution origins) across 18 edge types, with communities,
+resolved (one of 36 resolution origins) across 18 edge types, with communities,
 centrality, cycles and execution flows on top. Dead code, inferred test links and
 cross-repo contracts are built on it. Read [GRAPH.md](GRAPH.md),
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md), [DEAD_CODE.md](DEAD_CODE.md).
