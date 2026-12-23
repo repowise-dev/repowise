@@ -40,6 +40,11 @@ class AssignedReader(BodyReader):
     ) -> Expr:
         raise NotImplementedError
 
+    def exported_name(self) -> Any:
+        """The name *X* of ``module.exports = X`` above: what is put on the exports after
+        it is put on *X*."""
+        raise NotImplementedError
+
     def class_members(self, node: Any, place: str) -> None:
         """The properties of the object *node*, as members of the class at *place*."""
         raise NotImplementedError
@@ -71,8 +76,10 @@ class AssignedReader(BodyReader):
         place = self._prototype(holder)
         if place is not None:
             return self.assigned_function(node, name, place, ("this", place, False))
-        if text(holder) in ("exports", "module.exports"):
+        whole = self.exported_name() if text(holder) == "module.exports" else None
+        if whole is None and self.is_exports(holder):
             return self.assigned_function(node, name, "", None)
+        holder = whole or holder
         var = self._own(holder)
         if var is None:
             return None
@@ -81,6 +88,15 @@ class AssignedReader(BodyReader):
             return self.assigned_function(node, name, held[1], ("this", held[1], True), ("static",))
         owner, this = self.object_of(text(holder), var)
         return self.assigned_function(node, name, owner, this)
+
+    def is_exports(self, node: Any) -> bool:
+        """Whether *node* is the object a CommonJS module exports, or ``const api =
+        module.exports``."""
+        written = text(node)
+        if written in ("exports", "module.exports"):
+            return self.variable(written.partition(".")[0]) is None
+        var = self._own(node)
+        return bool(var is not None and var.held and self.unit.defs[var.held[0]] == ("global", "exports"))
 
     def _own(self, node: Any) -> Var | None:
         """The variable of the module that *node* names, unless it is an import."""

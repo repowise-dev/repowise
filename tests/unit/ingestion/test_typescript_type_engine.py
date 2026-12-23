@@ -591,6 +591,72 @@ function f(given: any) {
     assert found["local"] == "?receiver"
 
 
+def test_a_class_inherits_from_one_that_a_module_requires(many) -> None:
+    found = many("""
+=== base.js
+class Base { run() {} }
+module.exports = Base;
+=== all.js
+const Base = require("./base");
+module.exports = { Base, inner: class extends Base { go() { this.«inner»run(); } } };
+=== kid.js
+const Base = require("./base");
+class Kid extends Base { go() { this.«whole»run(); super.«above»run(); } }
+module.exports = class extends Base { go() { this.«unnamed»run(); } };
+=== other.js
+const { Base } = require("./all");
+class Other extends Base { go() { this.«part»run(); } }
+""")
+    assert found == dict.fromkeys(("inner", "whole", "above", "unnamed", "part"), "Base.run")
+
+
+def test_what_a_commonjs_module_puts_on_its_exports(many) -> None:
+    found = many("""
+=== own.js
+exports.one = function () { exports.«own»two(); };
+exports.two = () => { module.exports.«whole»one(); };
+=== alias.js
+const Topics = module.exports;
+Topics.get = async function () { Topics.«aliased»all(); };
+Topics.all = () => {};
+Topics.own = require("./own");
+=== old.js
+function Old() {}
+Old.prototype.go = function () {};
+module.exports = Old;
+module.exports.util = function () {};
+=== local.js
+function f(exports, module) { exports.«given»one(); module.exports.«given2»one(); }
+=== use.js
+const topics = require("./alias"), Old = require("./old"), { util } = require("./old");
+topics.«used»get(); topics.own.«through»two();
+«picked»util(); Old.«added»util(); new Old().«made»go();
+""")
+    assert found == {
+        "own": "two", "whole": "one", "aliased": "Topics.all", "used": "Topics.get", "through": "two",
+        "picked": "util", "added": "util", "made": "Old.go", "given": "?receiver", "given2": "?receiver",
+    }  # fmt: skip
+
+
+def test_functions_inside_a_function_call_each_other(one) -> None:
+    found = one("""
+export function useStore() {
+  function first() { list.forEach((x) => { log(() => x); }); «later»second(); }
+  function second() { list.map((x) => x); }
+  const third = () => { list.map((x) => x); };
+  «one»first();
+  return { first, second, third };
+}
+const { first, third } = useStore();
+«two»first();
+«three»third();
+""")
+    assert found == {
+        "later": "useStore.second", "one": "useStore.first",
+        "two": "useStore.first", "three": "useStore.third",
+    }  # fmt: skip
+
+
 def test_modules_that_export_each_other_are_each_looked_through_once(many) -> None:
     ring = [f"m{i}" for i in range(12)]
     files = "".join(

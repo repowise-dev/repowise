@@ -96,6 +96,8 @@ class _File:
         #: What the module exports under another name than its own, or as a value.
         self.exports: dict[str, list[Expr]] = {}
         self.exported: set[str] = set()
+        #: The name *X* of ``module.exports = X``, once that is read.
+        self.whole: Any = None
         self.stars: dict[str, bool] = {}
         #: What ``export type`` shows: no value of these names leaves the module.
         self.only_types: set[str] = set()
@@ -423,14 +425,27 @@ class DefinitionReader(AssignedReader):
             self.file.asked.add(name)
         return made
 
+    def named_as_type(self, name: str) -> None:
+        """A variable that holds a class: ``const Base = require('./base')``."""
+        var = self.file.block.names.get(name)
+        held = self.module_value(var) if var is not None else None
+        if var is not None and (held is None or held[0] != "class"):
+            self.file.asked.add(name)
+
+    def module_value(self, var: Var) -> Expr:
+        """What the variable *var* of the module was given first."""
+        return self.file.module.defs[var.held[0]] if var.held else None
+
+    def exported_name(self) -> Any:
+        return self.file.whole
+
     def assigned_global(self, name: str, number: int) -> None:
         self.file.assigned_names.setdefault(name, []).append((self.unit, number))
 
     # -- Functions ---------------------------------------------------------
 
-    def hoist_function(self, node: Any) -> None:
+    def hoist_function(self, node: Any, number: int) -> None:
         name = text(node.child_by_field_name("name"))
-        number = self.bind(self.declare(name), None)  # it may name itself
         symbol = self.file.symbol(name, node, node.parent)
         self.unit.defs[number] = self._function(node, self._within(name), None, None, symbol=symbol)
 
@@ -471,9 +486,9 @@ class DefinitionReader(AssignedReader):
         mods = (*mods, *(m for m, sign in _MODIFIERS if any(c.type == sign for c in node.children)))
         line = node.start_point[0] + 1
         if name is None or not (owner or self.in_module()):
-            record = Record(None, mods, symbol, line)
-            self._read_function(node, record, wanted, this)
-            return ("function", len(self.unit.functions) - 1)
+            number = len(self.unit.functions)  # those inside it come after
+            self._read_function(node, Record(None, mods, symbol, line), wanted, this)
+            return ("function", number)
         id_, at = self.file.slot(owner, name)
         record = Record(id_, mods, symbol, line)
         if not self.in_module():  # a method of a class inside a function
@@ -875,15 +890,14 @@ class DefinitionReader(AssignedReader):
 
     def _assigned_export(self, target: Any, name: str, number: int) -> None:
         """``module.exports = x`` and ``exports.a = x``."""
-        head = text(target.child_by_field_name("object"))
-        if self.variable(head.partition(".")[0]) is not None:
-            return
-        if head == "module" and name == "exports":
+        if text(target) == "module.exports" and self.variable("module") is None:
             name = "export="
-        elif head not in ("exports", "module.exports"):
+        elif not self.is_exports(target.child_by_field_name("object")):
             return
         value = target.parent.child_by_field_name("right")
         shown = self._module_name(value) if value is not None else None
+        if name == "export=" and value is not None:
+            self.file.whole = value if shown is not None else None
         self.file.exports.setdefault(name, []).append(shown or _value(self.unit, number))
 
     def _module_name(self, node: Any) -> Expr:

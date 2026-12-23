@@ -74,8 +74,9 @@ class BodyReader(ExpressionReader):
                 functions.append(statement)
             else:
                 self.hoist(statement)
-        for function in functions:
-            self.hoist_function(function)
+        # Each may call one that is written after it.
+        for function, number in [(f, self.bind(self.declare(text(f.child_by_field_name("name"))), None)) for f in functions]:
+            self.hoist_function(function, number)
 
     def statement(self, node: Any) -> None:
         reader = getattr(self, f"_do_{node.type}", None)
@@ -96,7 +97,8 @@ class BodyReader(ExpressionReader):
         else:
             self.hoist_other(node)
 
-    def hoist_function(self, node: Any) -> None:
+    def hoist_function(self, node: Any, number: int) -> None:
+        """Read the function *node*, the definition *number* of its name."""
         raise NotImplementedError
 
     def hoist_class(self, node: Any) -> None:

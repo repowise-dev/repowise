@@ -229,8 +229,10 @@ class ExpressionReader(TypeReader):
         return value
 
     def attribute(self, node: Any) -> Expr:
-        held = self.read(node.child_by_field_name("object"))
         name = text(node.child_by_field_name("property"))
+        if text(node) == "module.exports" and self.variable("module") is None:
+            return ("global", "exports")
+        held = self.read(node.child_by_field_name("object"))
         if self.unit.dotted:
             path = self.path(node)
             if path is not None and path in self.state.names:

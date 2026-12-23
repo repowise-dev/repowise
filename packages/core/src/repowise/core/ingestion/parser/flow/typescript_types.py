@@ -65,7 +65,11 @@ class TypeReader:
             if name in block.types:
                 return block.types[name]
             block = block.up
+        self.named_as_type(name)
         return ("n", name, (), None)
+
+    def named_as_type(self, name: str) -> None:
+        """Hook: a type is written by *name*, which no block declares as one."""
 
     _type_identifier = _type_type_identifier
 

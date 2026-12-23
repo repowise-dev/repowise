@@ -138,6 +138,8 @@ class Program:
         found = self.own_value(path, name)
         if found != MISSING:
             return found
+        if name == "exports":
+            return ("m", path)
         # A file that imports and exports nothing shares its names with every other.
         shared = self.index.extensions(name, Place(""))
         scripts = {m.place.path for m in shared if not m.library} - {path}
