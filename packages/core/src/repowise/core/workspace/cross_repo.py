@@ -81,7 +81,9 @@ _MAX_FILES_PER_SESSION_SIDE: int = 20
 # A session touching more repos than this is a sweep (a template sync, a licence
 # header, a version bump) and says nothing about which files belong together.
 # Absolute, so a workspace this small or smaller has no sweeps; ordinary days
-# rarely reach it. A sweep spread over several days still counts.
+# rarely reach it. Known limit: a sweep longer than the time window is judged one
+# session at a time, so its smaller pieces are kept. Judging an author across days
+# would also drop people whose normal work spans many repos.
 _MAX_REPOS_PER_SESSION: int = 10
 # Evidence capture (#483): how many example matched commit pairs survive per
 # co-change pair, and how many distinct authors are recorded. Bounded so a
