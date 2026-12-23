@@ -323,9 +323,8 @@ class Caller(Evaluator):
                 fits = self.chooser.fitting(scope.targets, args, targs)
                 if fits:
                     best = self.chooser.best(fits, args, self.path)
-                    if farther := self._farther(best, scopes, args, targs):
-                        return True, self._open_between([*best, *farther], site, args)
-                    return True, self._settled(best, site, args, env, wanted)
+                    farther = self._farther(best, scopes, args, targs)
+                    return True, self._settled(best, site, args, env, wanted, farther)
                 own = [t for t in scope.targets if not (t.member.library or t.extends)]
                 misfits.update((t.symbol, t) for t in own)
                 near += self.chooser.countable(own, args)
@@ -470,8 +469,17 @@ class Caller(Evaluator):
                 self.open_type(arg.open, wanted[i] if i < len(wanted) else None)
 
     def _settled(
-        self, best: list[Fit], site: int | None, args: list[Given], env: Env, wanted: Type
+        self,
+        best: list[Fit],
+        site: int | None,
+        args: list[Given],
+        env: Env,
+        wanted: Type,
+        farther: Sequence[Fit] = (),
     ) -> Type:
+        """Answers the call with *best*. *farther*: others that may be meant as well."""
+        if farther:
+            return self._open_between([*best, *farther], site, args)
         symbols = {fit.target.symbol for fit in best}
         if len(best) > 1:
             self._answer_members(site, (fit.target.member for fit in best))
