@@ -32,15 +32,19 @@ async def test_patch_writes_config_yaml_and_keeps_other_keys(
     path = _config_path(repo)
     path.parent.mkdir(parents=True)
     path.write_text("provider: openai\n", encoding="utf-8")
+    async with session_factory() as s:
+        row = await crud.get_repository(s, repo["id"])
+        row.settings_json = json.dumps({"legacy": 1})
+        await s.commit()
 
     resp = await client.patch(
         f"/api/repos/{repo['id']}",
-        json={"settings": {"exclude_patterns": ["dist/"], "wiki_style": "caveman", "a": 1}},
+        json={"settings": {"exclude_patterns": ["dist/"], "wiki_style": "caveman"}},
     )
 
     assert resp.status_code == 200
     assert resp.json()["settings"] == {
-        "a": 1,
+        "legacy": 1,
         "exclude_patterns": ["dist/"],
         "wiki_style": "caveman",
     }
@@ -49,7 +53,20 @@ async def test_patch_writes_config_yaml_and_keeps_other_keys(
         "exclude_patterns": ["dist/"],
         "wiki_style": "caveman",
     }
-    assert await _row_settings(session_factory, repo["id"]) == {"a": 1}
+    assert await _row_settings(session_factory, repo["id"]) == {"legacy": 1}
+
+    rejected = await client.patch(
+        f"/api/repos/{repo['id']}",
+        json={"settings": {"exclude_patterns": ["other/"], "a": 1}},
+    )
+
+    assert rejected.status_code == 422
+    assert load_repo_config(repo["local_path"]) == {
+        "provider": "openai",
+        "exclude_patterns": ["dist/"],
+        "wiki_style": "caveman",
+    }
+    assert await _row_settings(session_factory, repo["id"]) == {"legacy": 1}
 
 
 @pytest.mark.asyncio
@@ -97,13 +114,25 @@ async def test_settings_without_file_keys_keep_legacy_row_values(
     repo = await create_test_repo(client)
     async with session_factory() as s:
         row = await crud.get_repository(s, repo["id"])
-        row.settings_json = json.dumps({"wiki_style": "tutorial"})
+        row.settings_json = json.dumps({"wiki_style": "tutorial", "legacy": 1})
         await s.commit()
 
-    resp = await client.patch(f"/api/repos/{repo['id']}", json={"settings": {"a": 1}})
+    resp = await client.patch(f"/api/repos/{repo['id']}", json={"settings": {}})
 
     assert resp.status_code == 200
-    assert await _row_settings(session_factory, repo["id"]) == {"a": 1, "wiki_style": "tutorial"}
+    assert await _row_settings(session_factory, repo["id"]) == {
+        "legacy": 1,
+        "wiki_style": "tutorial",
+    }
+    assert not _config_path(repo).exists()
+
+    rejected = await client.patch(f"/api/repos/{repo['id']}", json={"settings": {"a": 1}})
+
+    assert rejected.status_code == 422
+    assert await _row_settings(session_factory, repo["id"]) == {
+        "legacy": 1,
+        "wiki_style": "tutorial",
+    }
     assert not _config_path(repo).exists()
 
 

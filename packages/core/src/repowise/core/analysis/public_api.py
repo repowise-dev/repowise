@@ -13,7 +13,8 @@ Ceilings: a default export also counts under the name it is declared with, and
 ``export *`` passes ``default`` on. A name two files export is listed for both,
 and ``export { x } from`` takes the first. For a file in a cycle,
 ``export { x } from './m'`` takes the ``x`` that ``m`` declares or re-exports by
-name, before one that comes through an ``export *`` of ``m``. In a cycle, each name
+name, before one that comes through an ``export *`` of ``m``, and none where ``m``
+renames an import to ``x`` (``export { h as x }``). In a cycle, each name
 re-exported by name is looked up on its own, through every file on its way, so the
 time of a long cycle grows faster than its files. A cycle of files in a language
 other than JavaScript and TypeScript is walked once per path through it.
@@ -27,6 +28,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -76,7 +78,7 @@ def api_roots(
     return roots
 
 
-def _forwards(imp: Any, pf: Any) -> bool:
+def forwards(imp: Any, pf: Any) -> bool:
     """Whether *imp* publishes what it imports (a re-export), not just uses it."""
     if getattr(imp, "deferred", False):
         return False
@@ -84,6 +86,23 @@ def _forwards(imp: Any, pf: Any) -> bool:
         return True
     # A Python package's ``__init__`` imports are its published namespace.
     return pf.file_info.path.rsplit("/", 1)[-1] == "__init__.py"
+
+
+def import_reexports(imp: Any, pf: Any, parsed: Mapping[str, Any]) -> Iterator[_Export]:
+    """Each ``(public name, what it is in the file, the file)`` that *imp* of *pf* re-exports.
+
+    A star gives ``(None, "*", file)``; ``export * as ns`` gives ``(ns, None, file)``."""
+    if not forwards(imp, pf) or imp.resolved_file not in parsed:
+        return
+    if "*" in imp.imported_names:
+        # ``export * as ns`` publishes the module itself under ``ns``.
+        ns = next((b.exported_name for b in imp.bindings if b.local_name == "*"), None)
+        yield (ns, None, imp.resolved_file) if ns else (None, "*", imp.resolved_file)
+        return
+    for b in imp.bindings:
+        source = b.source_file or imp.resolved_file
+        if b.local_name != "*" and not b.is_module_alias:
+            yield b.local_name, b.exported_name or b.local_name, source
 
 
 def _declared(pf: Any) -> dict[str, Any]:
@@ -221,12 +240,13 @@ def _entry(name: str, sym: Any, path: str, alias_of: str) -> dict:
 
 
 class _Resolver:
-    def __init__(self, parsed: Mapping[str, Any]) -> None:
+    def __init__(self, parsed: Mapping[str, Any], *, values: bool = False) -> None:
         self._parsed = parsed
+        # With *values*, a type-only re-export (``export type``) binds nothing.
+        self._values = values
         self._memo: dict[str, _Published] = {}
         self._visiting: set[str] = set()
         self._paths = set(parsed)
-        self._module_index = build_python_module_index(self._paths)
         # Set when a cycle cut a walk short; such partial results are not memoized.
         self._cut = False
         self._exports_of: dict[str, list[_Export]] = {}
@@ -244,6 +264,11 @@ class _Resolver:
             for path in files
             if len(files) > 1 or forwards.has_edge(path, path)
         }
+
+    @cached_property
+    def _module_index(self) -> Any:
+        # Only a Python module's lazy exports read it.
+        return build_python_module_index(self._paths)
 
     def published(self, path: str) -> _Published:
         """Every public name *path* binds: its own declarations, then its re-exports.
@@ -295,12 +320,12 @@ class _Resolver:
         # though the existing eager-export reader does not publish a module
         # namespace row for it.  It must still win over a same-named lazy
         # fallback.  Imports inside a deferred function are excluded by
-        # ``_forwards`` above.
+        # ``forwards`` above.
         if pf.file_info.language == "python":
             published_names.update(
                 binding.local_name
                 for imp in pf.imports
-                if _forwards(imp, pf) and imp.resolved_file in self._parsed
+                if forwards(imp, pf) and imp.resolved_file in self._parsed
                 for binding in imp.bindings
                 if binding.local_name != "*"
             )
@@ -333,17 +358,8 @@ class _Resolver:
 
     def _reexports(self, pf: Any) -> Iterator[_Export]:
         for imp in pf.imports:
-            if not _forwards(imp, pf) or imp.resolved_file not in self._parsed:
-                continue
-            if "*" in imp.imported_names:
-                # ``export * as ns`` publishes the module itself under ``ns``.
-                ns = next((b.exported_name for b in imp.bindings if b.local_name == "*"), None)
-                yield (ns, None, imp.resolved_file) if ns else (None, "*", imp.resolved_file)
-                continue
-            for b in imp.bindings:
-                source = b.source_file or imp.resolved_file
-                if b.local_name != "*" and not b.is_module_alias:
-                    yield b.local_name, b.exported_name or b.local_name, source
+            if not (self._values and imp.type_only):
+                yield from import_reexports(imp, pf, self._parsed)
 
     def _exports(self, path: str) -> list[_Export]:
         if path not in self._exports_of:
@@ -378,10 +394,11 @@ class _Resolver:
 
     def _resolved_in_cycle(self, path: str, name: str) -> tuple[Any, str] | None:
         if (path, name) not in self._resolved:
-            self._resolved[path, name] = self._resolve(path, name)
+            self._resolved[path, name] = self.resolve(path, name)
         return self._resolved[path, name]
 
-    def _resolve(self, path: str, name: str) -> tuple[Any, str] | None:
+    def resolve(self, path: str, name: str) -> tuple[Any, str] | None:
+        """The symbol (None for a namespace) and its file that *name* of *path* binds, or None."""
         # ES ``ResolveExport``, but the first star that gives *name* wins, ``default`` included.
         seen: set[tuple[str, str]] = set()
         pending = [(path, name)]
@@ -393,7 +410,9 @@ class _Resolver:
             exports = self._exports(path)
             own = next((e for e in exports if e[0] == name), None)
             if own is None:
-                pending += [(e[2], name) for e in reversed(exports) if e[0] is None]
+                # ``export { y as name }`` of a binding not followed here hides the stars.
+                if self._parsed[path].export_aliases.get(name, name) == name:
+                    pending += [(e[2], name) for e in reversed(exports) if e[0] is None]
             elif isinstance(own[1], str):
                 pending.append((own[2], own[1]))
             else:

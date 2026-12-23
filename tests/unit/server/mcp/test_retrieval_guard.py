@@ -253,7 +253,7 @@ async def _index_sample_repo(root: Path):
         row = await upsert_repository(session, name="sample_repo", local_path=str(repo))
         await persist_pipeline_result(result, session, row.id)
         await session.commit()
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=row.id)
     await fts.ensure_index()
     await fts.index_pages(pages)
     # Document sections, as init indexes them after its session closes.

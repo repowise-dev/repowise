@@ -89,6 +89,16 @@ _QUOTES = "'\"`"
 SCAN_LIMIT = 50_000
 
 
+# A run inside a string that cannot end it.
+_STRING_RUN = re.compile(r"[^\\'\"`$]+")
+
+
+@lru_cache(maxsize=16)
+def _code_run(sep: str | None) -> re.Pattern[str]:
+    """A run outside strings that opens and closes nothing and holds no *sep*."""
+    return re.compile(rf"[^'\"`()\[\]{{}}{re.escape(sep or '')}]+")
+
+
 def _scan(
     text: str,
     start: int,
@@ -115,7 +125,11 @@ def _scan(
     quote: str | None = None
     seps: list[int] = []
     i = start
+    code_run = _code_run(sep)
     while i < end:
+        if run := (code_run if quote is None else _STRING_RUN).match(text, i, end):
+            i = run.end()
+            continue
         ch = text[i]
         if quote is not None:
             if ch == "\\":
@@ -744,6 +758,17 @@ _LITERAL_THEN_COMMENT_RE = re.compile(
 )
 
 
+# The start of a value that is one whole read of the environment, ``${process.env.NAME}``.
+ENV_HOLE = "${process.env."
+_ENV_READ_RE = re.compile(
+    r"""process\.env(?:\.(?P<dot>[A-Za-z_]\w*)|\[\s*(?P<q>['"])(?P<index>[A-Za-z_]\w*)(?P=q)\s*\])"""
+    r"""(?:\s*(?://[^\n]*|/\*(?:(?!\*/).)*\*/))*""",
+    re.DOTALL,
+)
+# An entry that holds only comments, such as the one after a trailing comma.
+_NO_ENTRY_RE = re.compile(r"(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*", re.DOTALL)
+
+
 def map_entry(entry: str) -> tuple[str, str, int] | None:
     """``(key, value source, value offset)`` of one ``key: value`` / ``key = value`` entry.
 
@@ -756,6 +781,13 @@ def map_entry(entry: str) -> tuple[str, str, int] | None:
     return m.group("id") or m.group("quoted"), m.group("value"), m.start("value")
 
 
+def _retire_env(seen: dict[str, str | None], name: str) -> None:
+    # A later entry at name, or with no key, sets again a key read from the environment at or below it.
+    for other, value in seen.items():
+        if (other == name or other.startswith(f"{name}.")) and value and value.startswith(ENV_HOLE):
+            seen[other] = None
+
+
 def _fold_members(
     content: str,
     brace: int,
@@ -763,6 +795,7 @@ def _fold_members(
     syntax: StringSyntax,
     seen: dict[str, str | None],
     close: int | None = None,
+    keep_env: bool = False,
 ) -> None:
     """Record each entry of the object literal opening at *brace* as ``prefix.key``.
 
@@ -775,20 +808,32 @@ def _fold_members(
         return
     _, seps = _scan(content, brace + 1, close, sep=",")
     for start, end in pairwise([brace, *seps, close]):
-        member = map_entry(content[start + 1 : end])
+        entry = content[start + 1 : end]
+        member = map_entry(entry)
         if member is None:
+            if not _NO_ENTRY_RE.fullmatch(entry):
+                # A spread, a shorthand, a method, a getter or a computed key may set any key here.
+                seen[f"{prefix}.*"] = None
+                if keep_env:
+                    _retire_env(seen, prefix)
             continue
         key, value, value_at = member
         name = f"{prefix}.{key}"
+        if keep_env:
+            _retire_env(seen, name)
         if value[0] in _QUOTES and "/" in value and len(value) <= _MEMBER_VALUE_MAX:
             value = _LITERAL_THEN_COMMENT_RE.sub(r"\g<lit>", value)
+        if keep_env and (env := _ENV_READ_RE.fullmatch(value)) is not None:
+            seen[name] = None if name in seen else f"{ENV_HOLE}{env.group('dot') or env.group('index')}}}"
+            continue
         if value[0] not in _MEMBER_VALUE_START or len(value) > _MEMBER_VALUE_MAX:
             seen[name] = None
             continue
         if value[0] == "{":
             if value.endswith("}"):
                 offset = start + 1 + value_at
-                _fold_members(content, offset, name, syntax, seen, offset + len(value) - 1)
+                shut = offset + len(value) - 1
+                _fold_members(content, offset, name, syntax, seen, shut, keep_env=keep_env)
             continue
         if syntax.assignment_strip is not None:
             value = syntax.assignment_strip.sub("", value).strip()
@@ -803,15 +848,21 @@ _MULTI_ASSIGN_RE = re.compile(
 )
 
 
-def object_members(content: str, brace: int, syntax: StringSyntax) -> dict[str, str]:
-    """``key -> value source`` for each string entry of the object literal opening at *brace*.
+def object_members(
+    content: str, brace: int, syntax: StringSyntax, *, keep_env: bool = False
+) -> dict[str, str | None]:
+    """``key -> value source`` for each entry of the object literal opening at *brace*.
 
     The rules of a ``members`` constant: a nested object's keys are dotted, and
-    an entry that is not a string expression is left out.
+    an entry that is not a string expression is ``None``. An entry with no key
+    of its own, such as a spread, is ``prefix.*``. With *keep_env*, an entry
+    that is one read of the environment (``process.env.NAME``) is
+    ``${process.env.NAME}``, unless an entry at it or at a parent, or an
+    entry with no key, follows it.
     """
     seen: dict[str, str | None] = {}
-    _fold_members(content, brace, "", syntax, seen)
-    return {name[1:]: value for name, value in seen.items() if value is not None}
+    _fold_members(content, brace, "", syntax, seen, keep_env=keep_env)
+    return {name[1:]: value for name, value in seen.items()}
 
 
 # How far above a use a JS local's declaration is looked for.
@@ -1463,6 +1514,7 @@ def syntax_for_suffix(suffix: str) -> StringSyntax | None:
 __all__ = [
     "APEX_SYNTAX",
     "CSHARP_SYNTAX",
+    "ENV_HOLE",
     "GO_SYNTAX",
     "JAVA_SYNTAX",
     "JS_SYNTAX",

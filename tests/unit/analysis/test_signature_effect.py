@@ -366,6 +366,38 @@ def test_go_result_types_still_count_once_names_are_dropped():
     assert send.effect == EFFECT_BREAKING
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("fn f(x: RangedI8<-10, 10>)", "fn f(x: RangedI8<-10, 5>)", "rust"),
+        ("function f(x: Range<-1, 1>)", "function f(x: Range<-1, 2>)", "typescript"),
+    ],
+)
+def test_a_generic_with_a_negative_first_argument_stays_one_parameter(before, after, lang):
+    # Only Go reads ``<-`` as the channel arrow.
+    effect = _effect(before, after, lang)
+    assert effect.effect == EFFECT_BREAKING
+    assert effect.reason.startswith("changed the type of `x`")
+
+
+def test_a_negative_comparison_in_a_default_still_parses():
+    # ``a<-1`` does not balance as a generic, so it reads as a comparison.
+    with_comparison = _effect("function f(x = a<-1, y)", "function f(x = a<-1, z)", "typescript")
+    plain = _effect("function f(x = a, y)", "function f(x = a, z)", "typescript")
+    assert with_comparison == plain
+    assert with_comparison.reason == "renamed `y` to `z`, which callers never name"
+
+
+def test_a_negative_comparison_leaves_an_earlier_negative_generic_whole():
+    # Only the ``<-`` that does not close is read again as a comparison.
+    before = "function f(x: Range<-1, 1>, y = a<-1)"
+    effect = _effect(before, "function f(x: Range<-1, 2>, y = a<-1)", "typescript")
+    assert effect.effect == EFFECT_BREAKING
+    assert effect.reason.startswith("changed the type of `x`")
+    renamed = _effect(before, "function f(x: Range<-1, 1>, z = a<-1)", "typescript")
+    assert renamed.reason == "renamed `y` to `z`, which callers never name"
+
+
 def test_go_parameter_renames_are_compatible():
     renamed = _effect("function F(a, b int)", "function F(x int, y int)", "go")
     assert renamed.effect == EFFECT_COMPATIBLE

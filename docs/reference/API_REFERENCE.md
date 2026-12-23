@@ -161,8 +161,16 @@ bearer. Without one, the UI's server uses `REPOWISE_API_KEY`.
 "Local" means a loopback peer address, not `REPOWISE_HOST`. An unknown peer is
 remote, and `Forwarded`/`X-Forwarded-For` headers are not trusted. A same-host
 reverse proxy makes every peer loopback, so that setup needs the key.
-`repowise serve --host 0.0.0.0` without a key prints a warning at startup and
-remote requests are refused as above.
+`repowise serve --host 0.0.0.0` without a key prints a warning at startup,
+remote requests are refused as above, and the web UI listens on 127.0.0.1
+only, since it passes every request on to the API from loopback.
+
+A keyless server answers only a `Host` (and `X-Forwarded-Host`, which the web
+UI sets) of `localhost` or an IP address, so open the UI at
+`localhost` or `127.0.0.1`. Any other name needs the key, `*.localhost` and
+`localhost.` included, and so does a request with no `Host`. The MCP HTTP
+transports apply the same rule without a key, and also refuse a browser
+`Origin` that is not on loopback.
 
 ### 2.3 Which endpoints enforce it
 
@@ -227,7 +235,9 @@ creation), `202` (the accepted responses below) and `204` (the provider-key
 writes).
 
 `409` usually means a job is already in progress for this repository. Every
-job-launching endpoint allows one active job per repo.
+job-launching endpoint allows one active job per repo. On the `/api/pages/`
+routes that take one page id it can also mean that several repositories hold
+that id ([section 5.3](#53-repo_id-as-a-query-parameter-and-synthetic-ids)).
 
 ### 3.2 Envelopes
 
@@ -245,6 +255,7 @@ endpoint returns the object. These shapes repeat:
 | `{event_id, status: "accepted"}` with `200` | All three webhooks | The stored event's id, not a job id |
 | `X-Repowise-Redirected-From: <requested id>` response header | `GET /api/pages/{page_id}` and `/api/pages/lookup` | A retired page id resolved to its successor. The header names the id that was asked for |
 | `{detail: {status: "retired", reason, superseded_by, archive_id, archive_url, page_id}}` with `410` | The same page readers, with an explicit `repo_id`, when an archived page has no redirect | The live page is gone. `archive_url` reads that retirement |
+| `{detail: {status: "ambiguous", page_id, candidates: [{repository_id, name}]}}` with `409` | Every `/api/pages/` route that takes one page id, reads and writes, when `repo_id` is left out | Several repositories the caller can reach hold this page id. Repeat the request with one candidate's `repository_id` as `repo_id` |
 
 Retired pages have their own readers:
 
@@ -365,15 +376,31 @@ Some operations take `repo_id` in the query string (`/api/pages`,
 mode it routes the request to the right repo. Without it, a page that exists in
 another repo reads as `404`.
 
+A page id is a type and a path, so it repeats across the repositories of one
+database. With `repo_id` (an id or a name), a page route answers with exactly
+that repository's page, or `404`. Without it, the route looks among the
+repositories the caller can reach: one holder is served, none is `404`, and
+several are `409` with the candidates. Clients should always send `repo_id`.
+
 `GET /api/repos` can return ids of the form `ws:<alias>` for workspace repos
 that are not indexed yet. Passing one to `GET /api/search` returns an empty
 list.
+
+Each `GET /api/search` result carries `repository_id`, the repository holding
+the page. Page ids repeat across repositories, so a search without `repo_id`
+can return one `page_id` twice. It is null when the store searched cannot tell.
 
 `POST /api/repos` on a path that is already registered updates that row, and
 an omitted `url` or `default_branch` keeps its stored value, as with `PATCH`. A
 new row fills omitted values from git (the remote url without credentials, and
 the default branch), else `""` and `"main"`. Each index replaces both with what
 git reports.
+
+The `settings` object of `POST /api/repos` and `PATCH /api/repos/{id}` accepts
+`exclude_patterns` and `wiki_style`, which are written to the repo's
+`.repowise/config.yaml`. The server-owned keys a `GET` returns
+(`analysis_ran_at`, `unindexed_submodules`, `tech_stack`) are ignored if sent,
+and any other key is a `422`.
 
 ### 5.4 Pagination
 

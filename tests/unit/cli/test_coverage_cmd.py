@@ -783,9 +783,9 @@ def _status_index(tmp_path) -> str:
         CoverageScope,
     )
     from repowise.core.persistence import create_session_factory, get_session
-    from repowise.core.persistence.crud import save_coverage_files
     from repowise.core.persistence.database import create_engine, init_db
     from repowise.core.persistence.models import HealthFileMetric, Repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     url = f"sqlite+aiosqlite:///{tmp_path / 'wiki.db'}"
 
@@ -823,7 +823,7 @@ def _status_index(tmp_path) -> str:
                 scope = CoverageScope(
                     report_formats=("lcov",), ignore=("src/calc/gen/", "!src/calc/gen/keep.py")
                 )
-                await save_coverage_files(
+                await save_indexed_coverage(
                     session,
                     "r1",
                     files,

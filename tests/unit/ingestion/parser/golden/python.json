@@ -1372,7 +1372,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1402,7 +1403,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1432,7 +1434,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1462,7 +1465,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1492,7 +1496,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1522,7 +1527,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1706,7 +1712,8 @@
         "receiver_call": {
           "target_name": "execute",
           "receiver_name": "session",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 1457,
         "scope_name": null,
@@ -1800,7 +1807,8 @@
         "receiver_call": {
           "target_name": "select",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 1838,
         "scope_name": null,
@@ -1858,7 +1866,8 @@
         "receiver_call": {
           "target_name": "open",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 2228,
         "scope_name": null,
@@ -2165,7 +2174,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -2195,7 +2205,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -2225,7 +2236,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,

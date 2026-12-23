@@ -86,3 +86,7 @@ def test_a_regex_literal_is_still_masked() -> None:
 )
 def test_a_python_raw_string_ends_where_python_ends_it(text: str, expected: str) -> None:
     assert mask_source(text, ".py", strings=True) == expected
+
+
+def test_a_regex_literal_keeps_an_escaped_line_end() -> None:
+    assert mask_source("r = /a\\\nb/;\n", ".js") == "r = /  \n  ;\n"

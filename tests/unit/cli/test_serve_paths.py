@@ -946,6 +946,7 @@ def test_serve_api_only_order_and_uvicorn_args(serve) -> None:
             ("host", "127.0.0.1"),
             ("log_level", "info"),
             ("port", 8001),
+            ("proxy_headers", False),
             ("workers", 2),
         ),
     ]
@@ -1001,7 +1002,9 @@ def test_serve_fresh_local_build_starts_it(serve, tmp_path) -> None:
         "terminate",
         "wait",
     ]
-    assert serve["events"][6] == ("start", "node", 7338, 3001, tmp_path / "web", "0.0.0.0")
+    # Keyless, so the UI stays on loopback while the API takes the wide bind.
+    assert serve["events"][3] == ("port", "127.0.0.1", 3000, "web UI")
+    assert serve["events"][6] == ("start", "node", 7338, 3001, tmp_path / "web", "127.0.0.1")
     assert serve["events"][-1] == ("wait", 5)
     assert serve["lock"]["ui_port"] == 3001
     assert serve["lock"]["url"] == "http://127.0.0.1:7338"

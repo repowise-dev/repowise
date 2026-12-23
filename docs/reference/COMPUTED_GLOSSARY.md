@@ -60,7 +60,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | File node | Graph node for a source file. | `{node_type: "file", language: "python", symbol_count: 8}` |
 | Symbol node | Graph node for an extracted symbol. | `{node_type: "symbol", kind: "function", name: "main"}` |
 | External node | Node for a third-party or unresolvable dependency. | `external:react` |
-| Module symbol | Symbol node that owns a file's top-level code. | `src/app.py::__module__` |
+| Module symbol | Symbol node that owns a file's top-level code. A class body that calls a method of its own class (a field initializer, a static block) also shows as this caller. | `src/app.py::__module__` |
 | File count | The "files" figure on `repowise status`, the dashboard, Stats and workspace views: one per file the index read, in any language. Import-target nodes are not counted. Health's "code files" is the code-language subset. | `6,363 files` |
 | Symbol count | The "symbols" figure on `repowise status`, the dashboard, workspace views and `get_overview`: one per distinct symbol id. An overload set counts once, and the module symbol is not counted. | `76,924 symbols` |
 | `defines` edge | File-to-symbol containment. | `src/app.py -> src/app.py::main` |

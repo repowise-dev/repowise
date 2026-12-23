@@ -20,7 +20,7 @@ from ...co_change import (
     canonical_pair,
     parse_partners,
 )
-from ..models import DOCUMENTATION_EDGE_TYPES, FILE_DEPENDENCY_EDGE_TYPES, is_dynamic_edge
+from ..models import FILE_DEPENDENCY_EDGE_TYPES, is_dynamic_edge
 from ..resolvers import ResolverContext
 from ..resolvers.go import read_go_module_path, read_go_modules
 from ..resolvers.typescript import detect_platform_files
@@ -255,13 +255,6 @@ class EdgesMixin:
         from ...analysis.doc_drift.resolver import RepoIndex
 
         graph = self._graph
-        graph.remove_edges_from(
-            [
-                (u, v)
-                for u, v, d in graph.edges(data=True)
-                if d.get("edge_type") in DOCUMENTATION_EDGE_TYPES
-            ]
-        )
         index = None
         for doc, parsed in self._parsed_files.items():
             if parsed.file_info.language != "markdown" or not is_own_prose(doc):

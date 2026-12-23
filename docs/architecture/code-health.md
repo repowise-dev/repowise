@@ -830,8 +830,19 @@ dir); `updated_at`.
 ### `health_snapshots` and `coverage_files`
 
 Snapshots keep the latest 50 per repo (`HEALTH_SNAPSHOT_RETENTION`,
-`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`;
+`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`, for the indexed files;
 its `covered_lines_json` lets `coverage_gap` name the exact uncovered surface.
+
+### Rows of a file outside the index
+
+A file can leave the index and return: a branch switch, a revert, an exclude pattern.
+Its open findings and metrics are deleted, and its triaged health and dead-code findings
+and its coverage row stay. Until the file has a file node again no list, count or
+coverage total includes them (`crud/analysis/index_presence.py` holds the condition).
+When it returns, a finding with the same identity folds into the triaged row.
+
+An update that sees a rename moves these rows to the new path, with the refactoring plans
+a person decided (`crud/analysis/file_renames.py`), the page note and the pin.
 
 ---
 

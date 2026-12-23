@@ -61,7 +61,6 @@ from .models import (
     CPP_EXPRESSION,
     CPP_NOT_VA_LIST,
     CPP_TEMPORARY,
-    CSHARP_INTEGER_CONSTANT,
     TS_JS_LANGUAGES,
 )
 from .type_names import kotlin_extension_receiver
@@ -153,14 +152,15 @@ def _append_legacy_captures(
 def _collect_error_nodes(root: Node) -> list[str]:
     """Return error descriptions for any ERROR nodes in the tree."""
     errors: list[str] = []
-
-    def _walk(node: Node) -> None:
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        # A childless ERROR node does not say that it has an error.
         if node.type == "ERROR":
             errors.append(f"Parse error at line {node.start_point[0] + 1}")
-        for child in node.children:
-            _walk(child)
-
-    _walk(root)
+        elif not node.has_error:
+            continue
+        pending.extend(reversed(node.children))
     return errors
 
 
@@ -444,7 +444,8 @@ def python_load_time_names(root: Node, src: str) -> frozenset[str]:
                 if kind in ("function_definition", "lambda")
                 else None
             )
-            stack.extend(c for c in node.children if body is None or c != body)
+            inner = node.named_children
+            stack += inner if body is None else [c for c in inner if c != body]
     return frozenset(names)
 
 
@@ -663,7 +664,14 @@ def _template_parameter_names(parameters: Node, src: str) -> list[str | None]:
             parameter = parameter.named_children[-1]
         name = parameter.child_by_field_name("name") or parameter.child_by_field_name("declarator")
         if name is None:
-            name = next((c for c in parameter.named_children if c.type in ("type_identifier", "identifier")), None)
+            name = next(
+                (
+                    c
+                    for c in parameter.named_children
+                    if c.type in ("type_identifier", "identifier")
+                ),
+                None,
+            )
         names.append(node_text(name, src).lstrip("*&. ") if name is not None else None)
     return names
 
@@ -708,19 +716,37 @@ def _explicit_interface(def_node: Node, language: str) -> str | None:
             if child.type == "explicit_interface_specifier" and child.named_children:
                 return child.named_children[0].text.decode("utf-8", "replace")
         return None
-    if language == "rust" and def_node.type == "function_item":
-        body = def_node.parent
-        impl = body.parent if body is not None and body.type == "declaration_list" else None
-        if impl is not None and impl.type == "impl_item":
-            trait = impl.child_by_field_name("trait")
-            if trait is not None:
-                return trait.text.decode("utf-8", "replace")
+    if language == "rust":
+        return _rust_impl_text(def_node, "trait")
     return None
+
+
+def _rust_implementing_type(def_node: Node) -> str | None:
+    """``Repo<Mem>`` for a ``fn`` written directly in ``impl Store for Repo<Mem>``."""
+    if _rust_impl_text(def_node, "trait") is None:
+        return None
+    return _rust_impl_text(def_node, "type")
+
+
+def _rust_impl_text(def_node: Node, field: str) -> str | None:
+    """The *field* of the ``impl`` block a Rust ``fn`` is written directly in, as written."""
+    body = def_node.parent if def_node.type == "function_item" else None
+    impl = body.parent if body is not None and body.type == "declaration_list" else None
+    if impl is None or impl.type != "impl_item":
+        return None
+    written = impl.child_by_field_name(field)
+    return written.text.decode("utf-8", "replace") if written is not None else None
 
 
 # Nodes between a C++ declaration's ``@symbol.def`` node and the template head over it.
 _CPP_TEMPLATE_HEAD_WRAPPERS = frozenset(
-    {"function_declarator", "pointer_declarator", "reference_declarator", "declaration", "field_declaration"}
+    {
+        "function_declarator",
+        "pointer_declarator",
+        "reference_declarator",
+        "declaration",
+        "field_declaration",
+    }
 )
 
 
@@ -828,9 +854,16 @@ _JAVA_LITERAL_TYPES = {
     "null_literal": "null",
 }
 _JAVA_INTEGER_LITERALS = frozenset(
-    {"decimal_integer_literal", "hex_integer_literal", "octal_integer_literal", "binary_integer_literal"}
+    {
+        "decimal_integer_literal",
+        "hex_integer_literal",
+        "octal_integer_literal",
+        "binary_integer_literal",
+    }
 )
-_JAVA_FLOATING_LITERALS = frozenset({"decimal_floating_point_literal", "hex_floating_point_literal"})
+_JAVA_FLOATING_LITERALS = frozenset(
+    {"decimal_floating_point_literal", "hex_floating_point_literal"}
+)
 
 
 # Apex literal nodes and the type each one has; ``null`` matches no exact type.
@@ -849,16 +882,12 @@ def _overload_arguments(language: str, arg_nodes: list[Node]) -> list[Node]:
     """
     if language == "kotlin":
         return _kotlin_positional_arguments(arg_nodes)
-    if language not in ("java", "apex", "csharp", "cpp") or not arg_nodes:
+    if language not in ("java", "apex", "cpp") or not arg_nodes:
         return []
     skip_types = frozenset({"(", ")", ",", "{", "}"})
-    arguments = [
+    return [
         c for c in arg_nodes[0].children if c.type not in skip_types and "comment" not in c.type
     ]
-    if language == "csharp":
-        # A named argument (``onRetry: f``) keeps its name: ``_csharp_argument_shape``.
-        return [a.named_children[-1] if a.named_children else a for a in arguments]
-    return arguments
 
 
 def _kotlin_positional_arguments(arg_nodes: list[Node]) -> list[Node]:
@@ -868,7 +897,11 @@ def _kotlin_positional_arguments(arg_nodes: list[Node]) -> list[Node]:
     position does not say, so such a call is not read.
     """
     arguments = arg_nodes[0] if arg_nodes else None
-    if arguments is None or arguments.type != "value_arguments" or _kotlin_trailing_lambda(arguments):
+    if (
+        arguments is None
+        or arguments.type != "value_arguments"
+        or _kotlin_trailing_lambda(arguments)
+    ):
         return []
     found = []
     for argument in arguments.named_children:
@@ -1055,118 +1088,69 @@ def _argument_literal_types(
 ) -> tuple[str | None, ...] | None:
     """The type of each literal argument, None where an argument is no literal.
 
-    None overall when no argument is a literal. C# reports a lambda's and a
-    construction's shape instead (``_csharp_argument_shape``), C++ marks for
-    the resolver too (``_cpp_argument_type``).
+    None overall when no argument is a literal. C++ reports marks for the
+    resolver too (``_cpp_argument_type``).
     """
     if language == "cpp":
         marks = tuple(_cpp_argument_type(argument, src) for argument in arguments)
         return marks if any(marks) else None
     literal_type = {
         "apex": _apex_literal_type,
-        "csharp": _csharp_labelled_shape,
         "kotlin": _kotlin_literal_type,
     }.get(language, _java_literal_type)
     types = tuple(literal_type(argument, src) for argument in arguments)
     return types if any(types) else None
 
 
-def _csharp_labelled_shape(node: Node, src: str) -> str | None:
-    """``_csharp_argument_shape``, after the parameter a named argument names (``onRetry:=>2``).
-
-    A named argument with no shape still carries its name (``onRetry:``).
-    """
-    shape = _csharp_argument_shape(node, src)
-    argument = node.parent
-    name = argument.child_by_field_name("name") if argument and argument.type == "argument" else None
-    return shape if name is None else f"{node_text(name, src)}:{shape or ''}"
+def _argument_name(node: Node, src: str, language: str | None = None) -> str | None:
+    if node.type == "identifier" and node.text not in _NOT_NAMES:
+        return node_text(node, src)
+    if language == "java":
+        return _java_argument_name(node, src)
+    return None
 
 
-def _csharp_argument_shape(node: Node, src: str) -> str | None:
-    """``=>2`` for a two-parameter lambda (``=>`` when unwritten), ``new Foo`` for a construction.
-
-    An ``async`` lambda is marked so (``async =>2``): it converts only to a
-    delegate returning a task.
-    """
-    shape = _csharp_unmarked_shape(node, src)
-    if shape and shape.startswith("=>") and any(
-        c.type == "modifier" and node_text(c, src) == "async" for c in node.children
-    ):
-        return f"async {shape}"
-    return shape
+def _java_argument_name(node: Node, src: str) -> str | None:
+    if node.type == "field_access":
+        owner = node.child_by_field_name("object")
+        field = node.child_by_field_name("field")
+        if owner is not None and node_text(owner, src) == "this" and field is not None:
+            return f"this.{node_text(field, src)}"
+    elif node.type == "method_invocation":
+        return _java_call_argument(node, src)
+    return None
 
 
-def _csharp_unmarked_shape(node: Node, src: str) -> str | None:
-    if node.type == "lambda_expression":
-        parameters = node.child_by_field_name("parameters")
-        if parameters is not None and parameters.type == "implicit_parameter":
-            return "=>1"
-        return f"=>{len(parameters.named_children)}" if parameters is not None else "=>"
-    if node.type == "anonymous_method_expression":
-        parameters = next((c for c in node.named_children if c.type == "parameter_list"), None)
-        return "=>" if parameters is None else f"=>{len(parameters.named_children)}"
-    if node.type == "object_creation_expression":
-        created = node.child_by_field_name("type")
-        if created is not None and created.type == "generic_name":
-            created = created.named_children[0] if created.named_children else None
-        if created is not None and created.type == "identifier":
-            return f"new {node_text(created, src)}"
-    return _csharp_literal_type(node, src)
+def _java_call_argument(node: Node, src: str) -> str | None:
+    target = node.child_by_field_name("name")
+    if target is None:
+        return None
+    owner = node.child_by_field_name("object")
+    args = node.child_by_field_name("arguments")
+    receiver = node_text(owner, src) if owner is not None else ""
+    count = _count_arguments(args) if args is not None else 0
+    return f"call:{receiver}:{node_text(target, src)}:{count}"
 
 
-# C# literal nodes whose type no target type changes.
-_CSHARP_LITERAL_TYPES = {
-    "string_literal": "string",
-    "verbatim_string_literal": "string",
-    "raw_string_literal": "string",
-    "interpolated_string_expression": "string",
-    "character_literal": "char",
-    "boolean_literal": "bool",
-}
-# Integer suffixes whose constant reaches exactly what a value of the type does.
-# An ``L`` constant is left untyped: when non-negative it also reaches ``ulong``.
-_CSHARP_INTEGER_SUFFIXES = {"": CSHARP_INTEGER_CONSTANT, "u": "uint", "ul": "ulong", "lu": "ulong"}
-
-
-def _csharp_literal_type(node: Node, src: str) -> str | None:
-    if node.type == "integer_literal":
-        suffix = node_text(node, src).lower().lstrip("0123456789abcdefx_")
-        return _CSHARP_INTEGER_SUFFIXES.get(suffix)
-    if node.type == "real_literal":
-        return {"f": "float", "m": "decimal"}.get(node_text(node, src)[-1:].lower(), "double")
-    return _CSHARP_LITERAL_TYPES.get(node.type)
-
-
-def _argument_names(arguments: list[Node], src: str) -> tuple[str | None, ...] | None:
-    """Each argument that is a bare name (a local, parameter or field), else None.
+def _argument_names(
+    arguments: list[Node], src: str, language: str | None = None
+) -> tuple[str | None, ...] | None:
+    """Each argument that is a bare name (a local, parameter or field) or ``this.field``, else None.
 
     None overall when no argument is one. The resolver reads their declared types.
     """
-    names = tuple(
-        node_text(a, src)
-        if (a.type == "identifier" and a.text not in _NOT_NAMES) or _is_member_of_name(a)
-        else None
-        for a in arguments
-    )
+    names = tuple(_argument_name(a, src, language) for a in arguments)
     return names if any(names) else None
 
 
-def _is_member_of_name(node: Node) -> bool:
-    """Is *node* a C# member access on a bare name (``strategy.GetKey``), a possible method group?"""
-    if node.type != "member_access_expression":
-        return False
-    owner, member = node.child_by_field_name("expression"), node.child_by_field_name("name")
-    return (
-        owner is not None
-        and owner.type == "identifier"
-        and owner.text not in _NOT_NAMES
-        and member is not None
-        and member.type == "identifier"
-    )
-
-
 # A unary operator on a literal, by operand type: ``-'a'`` promotes to int.
-_JAVA_SIGN_TYPES = {"char": "int", "int": "int", "long": "long", "float": "float", "double": "double"}
+_JAVA_SIGN_TYPES = {
+    "char": "int",
+    "int": "int",
+    "long": "long",
+    "float": "float",
+    "double": "double",
+}
 _JAVA_UNARY_TYPES: dict[str, dict[str, str]] = {
     "-": _JAVA_SIGN_TYPES,
     "+": _JAVA_SIGN_TYPES,

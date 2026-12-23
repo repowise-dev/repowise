@@ -32,6 +32,11 @@ export interface OverviewRepoMeta {
    *  only to resolve a repo avatar, so a null (no remote, or a host we do not
    *  recognise) simply falls back to initials. */
   remote_url?: string | null;
+  /** The checkout's HEAD, short. Absent where there is no checkout (hosted). */
+  live_head?: string | null;
+  /** Whether the index is behind the checkout's HEAD. `null` (or absent)
+   *  when the comparison could not run, so "current" and "unknown" differ. */
+  index_behind?: boolean | null;
 }
 
 export interface OverviewStatDeltas {
@@ -79,10 +84,15 @@ export interface OverviewHealthHistoryPoint {
   average_health: number;
   /** Null on a snapshot whose repo had no scored hotspot file. */
   hotspot_health: number | null;
+  /** The health analyzer version that wrote the point; null when not recorded,
+   *  absent from an older server. */
+  analyzer_version?: number | null;
 }
 
 export interface OverviewHealth {
   average_health: number | null;
+  /** The health analyzer version behind the headline scores; absent from an older server. */
+  analyzer_version?: number | null;
   /** Files health has no dialect for, left out of every figure. */
   unanalysed_file_count?: number;
   /** Scored files over all code files, 0-1; `null` with no code files. */

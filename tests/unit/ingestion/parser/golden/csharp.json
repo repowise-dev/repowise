@@ -110,13 +110,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -131,13 +128,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -152,13 +146,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -173,13 +164,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -194,13 +182,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -215,13 +200,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -236,13 +218,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -257,13 +236,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -278,13 +254,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -299,13 +272,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -320,13 +290,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -341,13 +308,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -362,13 +326,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -383,13 +344,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -404,13 +362,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -425,13 +380,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -446,13 +398,10 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "int constant",
-          "int constant"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -467,17 +416,11 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          null,
-          "int constant"
-        ],
-        "argument_names": [
-          "x",
-          null
-        ],
+        "argument_types": null,
+        "argument_names": null,
         "is_construction": false
       }
     ],
@@ -1382,7 +1325,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1412,7 +1356,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1442,7 +1387,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1472,7 +1418,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1502,7 +1449,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1530,7 +1478,7 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
         "argument_types": null,
@@ -1548,13 +1496,11 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "u"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -1568,7 +1514,7 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
         "argument_types": null,
@@ -1586,13 +1532,11 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "p"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -1606,7 +1550,7 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
         "argument_types": null,
@@ -1624,7 +1568,7 @@
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
-        "bare_name_fallback": false,
+        "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
         "argument_types": null,

@@ -340,7 +340,7 @@ def _keep_in_scope(
 
 @timed_stage("retrieve")
 async def _run_retrieval_pipeline(
-    question: str, ctx, *, scope: str | None, exclude_spec, repo_id
+    question: str, ctx, *, scope: str | None, exclude_spec, repo_id, identifiers=()
 ) -> _Retrieved:
     """Run every retrieval, ranking and enrichment stage, in order.
 
@@ -352,12 +352,14 @@ async def _run_retrieval_pipeline(
     documents = asyncio.create_task(
         find_documents(question, _repo_root(ctx), ctx, scope=scope, exclude_spec=exclude_spec)
     )
-    hits = await _hydrate_hits(await _hybrid_retrieve(question, ctx), ctx, scope=scope)
+    # Passed only when given, so a call without them retrieves as it always did.
+    named = {"identifiers": identifiers} if identifiers else {}
+    hits = await _hydrate_hits(await _hybrid_retrieve(question, ctx, **named), ctx, scope=scope)
     if scope and not hits:
         # The repository's best rows held nothing under the scope: search inside
         # it. Only then, so a scope the first pass already served keeps the
         # ranks (and grades) it had.
-        scoped = await _hybrid_retrieve(question, ctx, scope=scope)
+        scoped = await _hybrid_retrieve(question, ctx, scope=scope, **named)
         hits = await _hydrate_hits(scoped, ctx, scope=scope)
 
     # Drop excluded files right after hydration (which attaches target_path) so
@@ -380,7 +382,7 @@ async def _run_retrieval_pipeline(
         await _intersection_boost(question, hits, ctx)
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
-        await _apply_pagerank_bias(hits, ctx)
+        await _apply_pagerank_bias(hits, ctx, repo_id)
     # 1-hop walk rescues "right module, wrong file" near-misses.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
@@ -446,7 +448,7 @@ async def _run_retrieval_pipeline(
     # call trace answers the question: its entry file must keep the lead.
     if not traced:
         with contextlib.suppress(Exception):
-            hits = await _expand_via_parent_page(hits, question, ctx)
+            hits = await _expand_via_parent_page(hits, question, ctx, repo_id)
     # Demote noise (decisions on non-why, test/generated/vendored files the
     # question does not ask for, files in another language than the question's)
     # below real pages. Non-dropping; after anchoring, which never injects noise
@@ -1098,6 +1100,7 @@ async def get_answer(
     scope: str | None = None,
     repo: str | None = None,
     include: list[str] | None = None,
+    identifiers: tuple[str, ...] = (),
 ) -> dict:
     """Synthesised answer with citations and a calibrated trust signal.
 
@@ -1130,6 +1133,9 @@ async def get_answer(
         repo: usually omitted.
         include: optional ``["evidence"]`` expanded projection;
             ``["diagnostics"]`` adds ``retrieval_quality``.
+        identifiers: names the caller believes are involved, already cleaned
+            by :func:`clean_identifiers`; ranked as a retrieval leg of their
+            own, never added to the question.
     """
     if repo == "all":
         return _unsupported_repo_all("get_answer")
@@ -1163,7 +1169,7 @@ async def get_answer(
     if scoped.missing and scoped.scope is None:
         return _scope_miss_payload(ask, scoped)
     normalized_scope = scoped.scope
-    qhash = _hash_answer_identity(question, normalized_scope)
+    qhash = _hash_answer_identity(question, normalized_scope, identifiers)
     cache_disabled = _cache_disabled()
     if not cache_disabled:
         served = await _serve_cached_answer(
@@ -1185,7 +1191,12 @@ async def get_answer(
     # Its stages grep the same question words: one git grep per word.
     with line_read_memo():
         retrieved = await _run_retrieval_pipeline(
-            question, ctx, scope=normalized_scope, exclude_spec=exclude_spec, repo_id=ask.repo_id
+            question,
+            ctx,
+            scope=normalized_scope,
+            exclude_spec=exclude_spec,
+            repo_id=ask.repo_id,
+            identifiers=identifiers,
         )
     clock.mark("retrieve")
     hits = retrieved.hits
@@ -1359,6 +1370,7 @@ async def get_answer(
     scope: str | None = None,
     repo: str | None = None,
     include: list[str] | None = None,
+    identifiers: list[str] | None = None,
 ) -> dict:
     """Answer a how, where, or why question in one evidence-grounded call.
 
@@ -1371,10 +1383,12 @@ async def get_answer(
         scope: Repository-relative path prefix; several, comma-separated, search their union.
         repo: Usually omitted.
         include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
+        identifiers: Up to 12 names you believe are involved: functions, classes, config keys.
     """
     return await _projected_get_answer(
         question=question,
         scope=scope,
         repo=repo,
         include=include,
+        identifiers=identifiers,
     )

@@ -7,7 +7,8 @@ emitting EXTENDS/IMPLEMENTS, ``reads``, and ``calls`` edges respectively.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from functools import cache
 from typing import Any
 
@@ -17,10 +18,16 @@ from ...cancellation import check_cancelled
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
-from ..models import REGISTRATION_HINT, CallSite, ParsedFile
+from ..models import (
+    CONTAINMENT_EDGE_TYPES,
+    REGISTRATION_HINT,
+    UNPLACED,
+    CallSite,
+    ParsedFile,
+)
 from ..resolution_containment import Failure, resolve_contained
 from ..resolved_call import ResolvedCall
-from ..symbol_identity import make_symbol_id
+from ..symbol_identity import file_of_symbol, make_symbol_id, module_symbol_id
 
 log = structlog.get_logger(__name__)
 
@@ -71,12 +78,16 @@ class ResolveMixin:
         import_targets: dict[str, set[str]],
         progress: Any | None = None,
         scope: frozenset[str] | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         """Resolve heritage relations and add EXTENDS/IMPLEMENTS edges."""
         from ..heritage_resolver import HeritageResolver
 
         resolver = HeritageResolver(
-            self._parsed_files, import_targets, import_maps=self._shared_import_maps()
+            self._parsed_files,
+            import_targets,
+            import_maps=self._shared_import_maps(),
+            jvm_index=jvm_index,
         )
         total_resolved = 0
 
@@ -773,9 +784,15 @@ class ResolveMixin:
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
+            for caller, callees in resolver.refused_callees.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["refused_callees"] = sorted(callees)
+            for caller, count in resolver.undecided_calls.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["undecided_calls"] = count
             # While the resolver's per-file caches still hold this file.
             self._add_external_refs(resolver, (path,), external_sites)
-            for rc in resolved or ():
+            for rc in _from_use_source(self._graph, resolved or ()):
                 if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
                     continue
                 if not self._graph.has_edge(rc.caller_id, rc.callee_id):
@@ -839,6 +856,9 @@ class ResolveMixin:
         called = {path for path, _ in files_with_calls}
         uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
         self._add_external_refs(resolver, uncalled, external_sites)
+        for path, _ in self._scoped_items(scope):
+            if (row := resolver.engine_reads(path)) is not None:
+                self.engine_reads[path] = row
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -945,7 +965,7 @@ class ResolveMixin:
             found = early.pop(path, None)
             candidates, failures = found or self._reference_candidates(resolver, path, parsed)
             self.resolve_failures.extend(failures)
-            for rc in candidates:
+            for rc in _from_use_source(self._graph, candidates):
                 total += self._add_reference_edge(rc.caller_id, rc.callee_id, rc)
         log.info("Reference edges resolved", total=total)
 
@@ -1065,6 +1085,28 @@ class ResolveMixin:
         log.info("Registration edges resolved", total=total)
 
 
+def use_source(graph: Any, caller: str, callee: str) -> str:
+    """The node an edge for *caller* using *callee* starts at: *caller*, or the module
+    symbol of its file where the pair already holds a containment edge.
+
+    The graph has one edge per pair, so a class body that calls a method of its own
+    class (a field initialiser) would lose the call to ``has_method``. Class bodies run
+    outside every function, which is what the module symbol stands for.
+    """
+    held = graph.get_edge_data(caller, callee)
+    if held is None or held.get("edge_type") not in CONTAINMENT_EDGE_TYPES:
+        return caller
+    module = module_symbol_id(file_of_symbol(caller))
+    return module if module in graph else caller
+
+
+def _from_use_source(graph: Any, uses: Iterable[ResolvedCall]) -> Iterator[ResolvedCall]:
+    """Each use with its :func:`use_source` as the caller."""
+    for use in uses:
+        source = use_source(graph, use.caller_id, use.callee_id)
+        yield use if source == use.caller_id else replace(use, caller_id=source)
+
+
 def _decorator_sites(parsed: ParsedFile, registrar_names: set[str]) -> list[CallSite]:
     """One site per Python decorator that may name a registrar, called from the decorated symbol.
 
@@ -1091,6 +1133,7 @@ def _decorator_sites(parsed: ParsedFile, registrar_names: set[str]) -> list[Call
                         caller_symbol_id=sym.id,
                         line=sym.start_line,
                         argument_count=None,
+                        start_byte=UNPLACED,
                         edge_type="references",
                     )
                 )

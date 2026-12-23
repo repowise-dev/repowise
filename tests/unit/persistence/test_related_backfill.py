@@ -116,3 +116,24 @@ async def test_backfill_skips_tombstoned_pages(async_session):
     assert changed == 1
     assert await _related_of(async_session, "file_page:a.py") == []
     assert await _related_of(async_session, "file_page:gone.py") is None
+
+
+async def test_backfill_links_a_document_by_its_first_section(async_session):
+    """Whatever order the store returns the sections in."""
+    repo = await insert_repo(async_session)
+    await _insert_page(async_session, repo.id, "src/a.py")
+    for slug, line in (("usage", 9), ("install", 5), ("shop", 1)):
+        await upsert_page(
+            async_session,
+            **make_page_kwargs(
+                repo.id,
+                page_id=f"document_section:README.md#{slug}",
+                page_type="document_section",
+                target_path="README.md",
+                title=slug,
+                metadata={"start_line": line},
+            ),
+        )
+    await backfill_related_pages(async_session, repo.id, import_edges=[("README.md", "src/a.py")])
+    related = await _related_of(async_session, "file_page:src/a.py")
+    assert [r["target_page_id"] for r in related] == ["document_section:README.md#shop"]

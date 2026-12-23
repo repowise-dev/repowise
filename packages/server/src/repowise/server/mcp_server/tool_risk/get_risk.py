@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from repowise.core.analysis.risk_semantics import file_risk_scales
 from repowise.core.analysis.test_reachability import direct_importers
+from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.crud import get_graph_nodes_by_ids, get_test_file_paths
@@ -50,8 +51,10 @@ from repowise.server.mcp_server._why_pointer import attach_why_pointer
 from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
+    note_unnamed_default,
     one_repo_refusal,
     rekey_targets,
+    repo_arg,
     route_targets,
     settle_missing,
     single_repo,
@@ -229,7 +232,11 @@ async def _file_dependency_edges(
         node = node_meta.get(node_id)
         return node is not None and node.node_type == "file"
 
-    return [e for e in edges if is_file(e.source_node_id) and is_file(e.target_node_id)]
+    def is_dependent(node_id: str) -> bool:
+        # A scene or prefab is no file of the index, but it breaks with its script.
+        return is_file(node_id) or framework_asset_path(node_id) is not None
+
+    return [e for e in edges if is_dependent(e.source_node_id) and is_file(e.target_node_id)]
 
 
 async def _load_dependency_graph(session: Any, repo_id: str, roots: set[str]) -> _DependencyGraph:
@@ -570,7 +577,7 @@ async def get_risk(
     ``changed_files`` for PR mode: the response leads with ``directive``
     (may_break, missing_cochanges, missing_tests, tests_to_run); read it
     first. ``directive.reach`` is never a breakage probability. For a
-    commit or range use ``get_change_risk``.
+    commit or range use ``get_change_risk`` if listed.
 
     Args:
         targets: file paths; defaults to changed_files.
@@ -611,10 +618,11 @@ async def get_risk(
         alias = single_repo(routes)
         if alias is None:
             return {**one_repo_refusal("get_risk", routes), "_meta": _build_meta()}
+        note_unnamed_default(routes)
         local = {r.target: r.local for r in routes}
         routed = await get_risk(
             [local[t] for t in targets] if targets else None,
-            repo=alias,
+            repo=repo_arg(alias),
             changed_files=[local[t] for t in changed_files] if changed_files else None,
             include=include,
             since=since,

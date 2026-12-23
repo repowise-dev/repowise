@@ -108,15 +108,40 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         await _reindex_locked(repo_path, embedder_name, batch_size)
 
 
-async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> None:
+async def _load_reindex_rows(factory, repo_path) -> tuple[list, list]:
+    """This repository's live pages and its decisions; a shared store holds others'."""
     from sqlalchemy import select
+
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import DecisionRecord, Page
+
+    async with get_session(factory) as session:
+        repo = await get_repository_by_path(session, str(repo_path))
+        if repo is None:
+            return [], []
+        # A tombstone's file is gone or its page is no longer selected; update takes
+        # it out of both indexes, and doctor counts its vector as an orphan that
+        # ``--repair`` deletes. Embedding it here put every tombstone back, so a
+        # reindex followed by ``doctor --repair`` never converged.
+        pages = await session.scalars(
+            select(Page).where(
+                Page.repository_id == repo.id, Page.freshness_status != "tombstone"
+            )
+        )
+        decisions = await session.scalars(
+            select(DecisionRecord).where(DecisionRecord.repository_id == repo.id)
+        )
+        return list(pages), list(decisions)
+
+
+async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> None:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from repowise.cli.helpers import load_config_for_write
     from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.core.persistence.database import create_engine, init_db
     from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
-    from repowise.core.persistence.models import Page
 
     # The run ends by writing config.yaml: refuse a file that does not parse
     # now, not after vectors from the new embedder are in the table.
@@ -142,9 +167,7 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
     from repowise.core.persistence.vector_store import numpy_store
 
     if isinstance(vector_store, numpy_store.NumpyVectorStore):
-        # Every row is written again below. A store that cannot be read would
-        # fail each of those writes, and one holding another model's vectors
-        # would keep them beside the new ones, so either is replaced first.
+        vector_store.enable_reindex_replacement()
         try:
             await vector_store.open()
             other_model = await vector_store.holds_other_model()
@@ -154,11 +177,8 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
         else:
             if other_model:
                 console.print("[yellow]Replacing vectors written by another model.[/yellow]")
-                await vector_store.reset()
-            else:
-                # Segments no manifest names (a write killed before its
-                # commit): reclaimed before the writes below need the space.
-                await vector_store.reclaim()
+            # Reclaim abandoned segments while keeping the published view.
+            await vector_store.reclaim()
 
     # --- Open database ---
     db_url = get_db_url_for_repo(repo_path)
@@ -166,22 +186,7 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
     await init_db(engine)
     factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
-    # --- Load all live pages ---
-    # A tombstone's file is gone or its page is no longer selected; update takes
-    # it out of both indexes, and doctor counts its vector as an orphan that
-    # ``--repair`` deletes. Embedding it here put every tombstone back, so a
-    # reindex followed by ``doctor --repair`` never converged.
-    async with factory() as session:
-        result = await session.execute(select(Page).where(Page.freshness_status != "tombstone"))
-        pages = list(result.scalars().all())
-
-    # --- Load decision records ---
-    from repowise.core.persistence.models import DecisionRecord
-
-    async with factory() as session:
-        result = await session.execute(select(DecisionRecord))
-        decisions = list(result.scalars().all())
-
+    pages, decisions = await _load_reindex_rows(factory, repo_path)
     total = len(pages) + len(decisions)
     console.print(
         f"Found [bold]{len(pages)}[/bold] wiki pages and [bold]{len(decisions)}[/bold] decision records to index."
@@ -191,7 +196,9 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
 
     if total == 0:
         console.print("[yellow]Nothing to index. Run 'repowise init' first.[/yellow]")
+        await vector_store.close()
         await engine.dispose()
+        _reconcile_empty_store(repo_path, store_dir)
         # Nothing left to re-embed, so ``update`` must stop proposing it.
         clear_keyless_store_mark(store_dir)
         return
@@ -201,7 +208,11 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
     )
     await vector_store.close()
     await engine.dispose()
+    if not indexed:
+        _reconcile_empty_store(repo_path, store_dir)
     if provider_error is not None:
+        if indexed:
+            _record_embedder(Path(repo_path), embedder_name, clean=False)
         raise _circuit_error(provider_error)
     # Nothing failed, so the keyless marker has done its job; kept, it would
     # propose this re-embed on every ``update`` of a wiki whose pages all sit
@@ -501,7 +512,15 @@ def _warn_model_pin_change(old: str, used: str | None, pinned: str, embedder_nam
         )
 
 
-def _stamp_scope(repo_path, embedder_name: str, *, clean: bool) -> None:
+def _reconcile_empty_store(repo_path, store_dir) -> None:
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
+
+    manifest = read_vector_manifest(store_dir)
+    if not manifest or not manifest.get("rows"):
+        _stamp_scope(repo_path, None, clean=False)
+
+
+def _stamp_scope(repo_path, embedder_name: str | None, *, clean: bool) -> None:
     """Name the embedder in the index scope, and what it leaves of semantic search."""
     from repowise.cli.helpers import load_config, load_state, save_state
     from repowise.cli.providers import semantic_search_command
@@ -511,9 +530,10 @@ def _stamp_scope(repo_path, embedder_name: str, *, clean: bool) -> None:
     if "index_scope" not in state:
         return
     # The stored embedder outranks the config in the scope, so name it here.
-    updates: dict = {"provider": {"embedder": embedder_name}}
-    if embedder_name == "mock":
-        # Test vectors answer no query: say so, the way init does.
+    updates: dict = {}
+    if embedder_name is not None:
+        updates["provider"] = {"embedder": embedder_name}
+    if embedder_name is None or embedder_name == "mock":
         updates["search"] = {
             "semantic": "unavailable",
             "next_command": semantic_search_command(repo_path),

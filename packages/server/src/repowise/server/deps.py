@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Query, Request, Security
 from fastapi.dependencies.models import Dependant
 from fastapi.security import APIKeyHeader, SecurityScopes
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
@@ -156,7 +157,10 @@ def client_is_local(request: HTTPConnection) -> bool:
 
     Known limitation: behind a reverse proxy on the same host every peer is
     loopback, so those deployments still need ``REPOWISE_API_KEY``. Forwarded
-    headers are deliberately not trusted, since any client can send them.
+    headers are deliberately not trusted, since any client can send them:
+    ``repowise serve`` and the Docker image start uvicorn with proxy headers
+    off, so ``request.client`` is the socket peer. A server started another way
+    must do the same.
     """
     client = request.client
     if client is None or not client.host:
@@ -201,11 +205,39 @@ def ui_ports(request: HTTPConnection) -> set[int]:
     return ports
 
 
-def _hosts_are_loopback(headers: Headers) -> bool:
-    """``Host``, and ``X-Forwarded-Host`` when present, both name loopback."""
+def _not_rebindable(host: str) -> bool:
+    """True when a ``Host`` value is a loopback name or a literal address.
+
+    DNS rebinding needs a name the attacker's DNS answers, so an address
+    literal (``127.0.0.1``, ``[::1]``, the ``0.0.0.0`` a wildcard bind prints)
+    cannot be rebound; any other name can.
+    """
+    parts = urlsplit(f"http://{host}")
+    try:
+        parts.port  # noqa: B018 - a malformed port raises here
+    except ValueError:
+        return False
+    name = parts.hostname
+    if not name:
+        return False
+    if name in _LOOPBACK_NAMES:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _hosts_not_rebindable(headers: Headers) -> bool:
+    """``Host``, and ``X-Forwarded-Host`` when present, both pass ``_not_rebindable``.
+
+    The UI's proxy and its server-rendered pages put the browser's ``Host`` in
+    ``X-Forwarded-Host``, so a rebound name on the UI port is seen here too.
+    """
     forwarded = headers.get("x-forwarded-host")
-    return _loopback_port(f"http://{headers.get('host') or ''}") is not None and (
-        forwarded is None or _loopback_port(f"http://{forwarded}") is not None
+    return _not_rebindable(headers.get("host") or "") and (
+        forwarded is None or _not_rebindable(forwarded)
     )
 
 
@@ -213,22 +245,22 @@ def from_other_page(request: HTTPConnection) -> bool:
     """True when a browser sent this request for a page that is not this
     server's own UI on loopback.
 
-    A request with neither ``Origin`` nor ``Sec-Fetch-Site`` is not from a
-    browser (the CLI, the VS Code extension, scripts) and returns False. A page
-    cannot forge either header. ``Host`` and the ``X-Forwarded-Host`` the UI's
-    proxy sets must name loopback, which turns away a DNS-rebound name on the
-    API port and on the UI port. A same-origin GET carries no ``Origin``.
-
-    Ceiling: a browser without Fetch Metadata (pre-2020) sends no browser header
-    on a no-cors load or a same-origin GET, so DNS rebinding there reads as a
-    tool; every cross-origin fetch it makes still carries ``Origin``.
+    ``Host``, and the ``X-Forwarded-Host`` the UI sets, are checked first and
+    on every request: a DNS-rebound name is refused on the API port and on the
+    UI port whatever other headers came with it, since a browser sends no
+    Fetch Metadata to a plain-http origin and no ``Origin`` on a same-origin
+    GET. Local tools (the CLI, the VS Code extension, scripts) name loopback or
+    an address. After that, a request with neither ``Origin`` nor
+    ``Sec-Fetch-Site`` is a tool and returns False; a page cannot forge either.
     """
     headers = request.headers
+    if not _hosts_not_rebindable(headers):
+        return True
     origin = headers.get("origin")
     site = headers.get("sec-fetch-site")
     if origin is None and site is None:
         return False
-    if not _hosts_are_loopback(headers) or site not in (None, "same-origin", "none"):
+    if site not in (None, "same-origin", "none"):
         return True
     if origin is None:
         return False
@@ -309,6 +341,19 @@ async def repo_identifiers(session: AsyncSession, repo: Any) -> tuple[str, ...]:
     return (repo.id, repo.name)
 
 
+async def repositories_named(session: AsyncSession, repo_id: str) -> set[str]:
+    """The repositories a request's *repo_id* means, by the rule of
+    :func:`repo_identifiers`: the one with that id, else those with that name."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence import crud
+    from repowise.core.persistence.models import Repository
+
+    if await crud.get_repository(session, repo_id) is not None:
+        return {repo_id}
+    return set(await session.scalars(select(Repository.id).where(Repository.name == repo_id)))
+
+
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
     """:func:`repo_identifiers` of the repo stored as *repo_id*, or the id alone."""
     from repowise.core.persistence import crud
@@ -365,14 +410,73 @@ def request_principal(request: Request) -> Principal | None:
     return getattr(request.state, "principal", None)
 
 
+def repo_checked_principal(request: Request) -> Principal | None:
+    """The request's principal when repo checks run for it; None for an
+    unrestricted caller."""
+    principal = request_principal(request)
+    return principal if principal is not None and checks_repo_access(principal) else None
+
+
 def scoped_repo_id(request: Request) -> str | None:
     """The repo a repo-restricted principal was authorised for on this request;
-    None for unrestricted callers. Routes that load an object by its own id
-    check it belongs to this repo."""
-    principal = request_principal(request)
-    if principal is None or not checks_repo_access(principal):
+    None for unrestricted callers and for routes that name no repo."""
+    return _route_repo_id(request) if repo_checked_principal(request) is not None else None
+
+
+async def may_reach_object_repo(
+    request: Request, session: AsyncSession, repository_id: str
+) -> bool:
+    """Whether the caller may do this request's action in the repo that owns an
+    object the route loaded by the object's own id.
+
+    ``verify_api_key`` runs before that repo is known, so the handler asks here.
+    A ``repo_id`` the request names has to be the owner too.
+    """
+    from repowise.core.persistence import crud
+
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return True
+    repo = await crud.get_repository(session, repository_id)
+    identifiers = await repo_identifiers(session, repo) if repo is not None else (repository_id,)
+    named = _route_repo_id(request)
+    if named is not None and named not in identifiers:
+        return False
+    return authorize_repo(principal, identifiers, request_action(request))
+
+
+async def enforce_body_repo_scope(request: Request, body_repo_id: str | None) -> None:
+    """403 unless the caller may do this request's action in the repo its JSON
+    body names. A body that names none is a server-wide call, which
+    ``verify_api_key`` decided, unless the query named a repo."""
+    if repo_checked_principal(request) is None:
+        return
+    if body_repo_id:
+        factory = resolve_session_factory(request.app.state, body_repo_id)
+        async with get_session(factory) as session:
+            if await may_reach_object_repo(request, session, body_repo_id):
+                return
+    elif scoped_repo_id(request) is None:
+        return
+    raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
+
+
+async def reachable_repo_ids(request: Request) -> list[str] | None:
+    """Ids of the served repos the caller may do this request's action in, for a
+    listing that names no repo; None for an unrestricted caller."""
+    from repowise.core.persistence.models import Repository
+
+    principal = repo_checked_principal(request)
+    if principal is None:
         return None
-    return _route_repo_id(request)
+    state = request.app.state
+    async with get_session(state.session_factory) as session:
+        ids = dict.fromkeys(await session.scalars(select(Repository.id)))
+    ids.update(dict.fromkeys(getattr(state, "workspace_sessions", None) or {}))
+    action = request_action(request)
+    return [
+        i for i in ids if authorize_repo(principal, await _repo_identifiers(request, i), action)
+    ]
 
 
 async def verify_api_key(

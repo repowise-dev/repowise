@@ -33,7 +33,7 @@ new language needs one only when it hits the same kind of wall.
 - [The edge vocabulary](#the-edge-vocabulary)
 - [Multi-language files (the SFC pattern)](#multi-language-files-the-sfc-pattern)
 - [Extensions and import resolution](#extensions-and-import-resolution)
-- [Per-language mechanics](#per-language-mechanics) · [Elixir](#elixir) · [F#](#f) · [Objective-C](#objective-c) · [GDScript / Godot](#gdscript--godot) · [VB.NET](#vbnet) · [QML](#qml) · [Flutter widget trees](#flutter-widget-trees) · [Salesforce](#salesforce)
+- [Per-language mechanics](#per-language-mechanics) · [Elixir](#elixir) · [F#](#f) · [Objective-C](#objective-c) · [GDScript / Godot](#gdscript--godot) · [Unity](#unity) · [VB.NET](#vbnet) · [QML](#qml) · [Flutter widget trees](#flutter-widget-trees) · [Salesforce](#salesforce)
 - [Known gaps per language](#known-gaps-per-language)
 - [Optional language-specific passes](#optional-language-specific-passes)
 - [The three code-health dialect registries](#the-three-code-health-dialect-registries) · [test-quality markers per language](#test-quality-markers-per-language)
@@ -487,7 +487,7 @@ Registered today:
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
 | Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
-| C# / Python / Swift | — | — | typed receiver |
+| Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
@@ -508,26 +508,57 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `receiver_framework_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file` | The receiver or returned type names a class in this file, every chained field stays in this file, or the call names its class directly |
-| 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `receiver_framework_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
-| 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_framework_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python) the types of the receiver and the arguments say what the call runs |
+| 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
+| 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
-| 0.75 | `receiver_global`, `receiver_typed_global`, `receiver_field_global`, `receiver_framework_global`, `receiver_extension_global`, `return_type_global` | The `(class, method)` pair exists somewhere in the repo |
-| 0.50 | `global_unique`, `import_elsewhere` | The name is unique repo-wide, or (Python) imported only inside another function of the file. **A guess** |
+| 0.75 | `receiver_global`, `receiver_typed_global`, `receiver_field_global`, `receiver_extension_global`, `return_type_global` | The `(class, method)` pair exists somewhere in the repo |
+| 0.50 | `global_unique` | The name is unique repo-wide. **A guess** |
 
-The typed variants come in three parallel families of four, one per *scope*,
-because they are three different scans over three different scopes:
+The typed variants come in two parallel families of four, one per *scope*,
+because they are two different scans over two different scopes:
 
 - `receiver_typed_*`: the type was read from the **calling body** (a local or a
   parameter declaration)
 - `receiver_field_*`: the type was read from the **enclosing class's fields**
-- `receiver_framework_*`: the type came from a **framework decorator table**
 
 They deliberately share their untyped twin's confidence: the inferred type had to
 declare the method before an edge was emitted, so the evidence is no weaker. What
 differs is *how the receiver was named*, and that is precisely what an origin is
-for. Keeping the three families apart is what makes each one separately
+for. Keeping the two families apart is what makes each one separately
 auditable: an origin that cannot separate them cannot be measured.
+
+### The type engine
+
+A language with an engine is not resolved by the tiers. C# and Python have one. The
+parser lowers each file to compact facts while the tree is open
+(`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
+
+| Part | What it does |
+|---|---|
+| `facts.py` | The shapes a file is stored as: its header (types, members, imports) and its bodies |
+| `index.py` | The declared types of the repo, their bases, members and signatures, read on demand |
+| `overloads.py`, `relate.py` | Which member the arguments fit, by the language's conversions and tie-break rules |
+| `walk.py` | Types every expression of a body and answers each call in it |
+| `languages/csharp.py` | What only C# does: name lookup, `await`, `foreach`, tuples, target typing |
+| `stubs/csharp.cs` | Signatures of the framework types whose results repo code calls on |
+| `definitions.py` | Reads a body whose lowering already says which assignments reach each use of a name |
+| `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
+| `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
+
+A call the engine cannot settle has no edge, and never falls back to a name
+match. The members a refused overload was between are kept on the caller, so dead
+code does not report them as unused.
+
+Python has no overloads to choose between, but a name can hold one of several
+things. The call then gets an edge to each function it may run, up to four. A value
+nobody can type (an argument without an annotation, an attribute set from outside,
+a class with an unread base) gives no edge.
+
+A call on an object of an installed package counts as known to run nothing of the
+repo. It is left undecided instead where the repo itself may supply the member: code
+sets that attribute on an object that is not `self`, or a class of the repo that
+derives from the receiver's class declares it.
 
 ### Receiver typing
 
@@ -553,23 +584,17 @@ Pattern families today:
 | Kotlin | Kotlin | `name: Type`, `= Type(...)` |
 | Swift | Swift | `name: Type`, `= Type(...)` |
 | Dart | Dart | `Type name`, `Type? name`, `final name = Type(...)` |
-| Python | Python | annotations, `name = Type(...)`, target lists |
 
 Two further sets gate the harder half:
 
-- **`IMPLICIT_FIELD_LANGUAGES`** = `{csharp, dart, java, kotlin, swift}`. Only these
+- **`IMPLICIT_FIELD_LANGUAGES`** =
+  `{apex, cpp, csharp, dart, java, kotlin, pascal, swift}`. Only these
   look up an unbound receiver among the *enclosing class's fields*. Go is
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{kotlin, python, typescript, swift, csharp}`,
+- **`_INHERITED_LANGUAGES`** = `{java, kotlin, typescript, swift, apex, pascal}`,
   see below.
-
-A distinct table, `_FRAMEWORK_DECORATOR_TYPES`, records the type a framework
-decorator turns its target into (`@shared_task def add` makes `add` a `Task`, so
-`add.s()` is `Task::s`). It is a per-language tuple of `(pattern, type)` pairs,
-and its ceiling is stated in the source: an entry only holds for the framework as
-an application imports it, not as a vendored fork might redefine it.
 
 ### Inherited dispatch
 
@@ -580,9 +605,6 @@ Two directions, deliberately separate:
   below the two same-class origins because the walk compares no signature and
   reads no visibility, so it can reach a method the language would not actually
   dispatch to. Gated on `_INHERITED_LANGUAGES`.
-  Python's `super().m()` walks the caller's C3 MRO instead and also emits
-  `self_inherited`; a base the repository does not declare ends the walk
-  unresolved, since it may declare `m` itself.
 - **Forward**: `dispatches_to`, a base method → an implementation that can
   answer for it. Named for what it asserts rather than for a heritage relation:
   the pass matches by method name and compares no signature, so it is a
@@ -1021,6 +1043,35 @@ separate node-path forms, so the pair fails), and a bare call to a function name
 `export` or `onready` (`export()`), which the grammar still reserves at statement
 position for the GDScript 3 declaration forms. Error recovery keeps both to the
 enclosing statement.
+
+### Unity
+
+Unity attaches a script through the GUID in its `.meta` file, so no C# file ever
+names it. `framework_edges/unity.py` reads that link. It runs only when a `.cs`
+file sits under the `Assets/` or `Packages/` folder of a real Unity project, and
+draws a `framework` edge from each scene, prefab, `.asset`, `.controller`,
+`.playable` or `.preset` file to every script under those folders it uses. The edge names
+the class called like the file, which is the one Unity attaches, so other types in
+the file are still judged on their own. A script no asset and no code uses is
+reported as before: there is no exemption for `MonoBehaviour`.
+
+Assets are not indexed files. An asset node has the id
+`framework:unity:<repo path>` and the node type `asset`, so it gets no page, no
+health row, and no place in file counts, communities or centrality. Dead-code
+reachability, `get_risk` and `get_context` are the readers that use it.
+
+The scan looks for script pointers byte by byte and parses no YAML. A binary asset
+is read from the reference table in its header. Results are kept per git blob;
+`.meta` files are read on every run. A Git LFS pointer or an asset that cannot be
+read leaves the uses unknown: the unlinked scripts of that project that have a
+base class then drop to 0.3 confidence, below the default report.
+
+Editor entry points are gated on their Unity namespace in `dotnet_roots.py`:
+`[MenuItem]`, `[CustomEditor]`, `[CustomPropertyDrawer]`, `[InitializeOnLoad]`,
+`[InitializeOnLoadMethod]`, `[RuntimeInitializeOnLoadMethod]`,
+`[SettingsProvider]`, `[ScriptedImporter]`, `AssetPostprocessor` and the build
+callbacks. Methods named by a `UnityEvent` or an animation event, scripts loaded
+by reflection and types named in `.uxml` files are not linked.
 
 ### VB.NET
 

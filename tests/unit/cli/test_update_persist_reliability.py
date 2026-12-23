@@ -175,7 +175,9 @@ def test_failed_fts_cleanup_debt_retries_on_next_persist(tmp_path: Path, monkeyp
             if len(attempts) == 1:
                 raise RuntimeError("fts unavailable")
 
-    monkeypatch.setattr(persistence, "FullTextSearch", lambda _engine: _FailOnceFTS())
+    monkeypatch.setattr(
+        persistence, "FullTextSearch", lambda _engine, repository_id: _FailOnceFTS()
+    )
 
     async def _persist_once() -> None:
         await _persist_full_update_async(
@@ -403,7 +405,7 @@ async def _seed_pages(repo_path: Path, repo_name: str, page_ids: list[str]) -> N
                         updated_at=now,
                     )
                 )
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repo.id)
         await fts.ensure_index()
         for page_id in page_ids:
             await fts.index(page_id, page_id, f"body of {page_id}")
