@@ -111,6 +111,8 @@ class ExpressionReader:
         self.names = names
         self.unit = unit
         self.function = function
+        #: The last part of every dotted path bound so far: most reads are of none of them.
+        self.ends: set[str] = set()
 
     @property
     def state(self) -> State:
@@ -131,10 +133,20 @@ class ExpressionReader:
 
     def bind(self, path: str, value: Expr) -> int:
         number = self.unit.define(value)
-        if "." not in path:
-            self.function.held.setdefault(path, []).append(number)
+        self._note(path, number)
         self.state.bind(path, (number,))
         return number
+
+    def _note(self, path: str, number: int) -> None:
+        if "." in path:
+            self.ends.add(path.rpartition(".")[2])
+        else:
+            self.function.held.setdefault(path, []).append(number)
+
+    def _known(self, node: Any, end: str, otherwise: Expr) -> Expr:
+        """What is known here of the path *node*, which ends in *end*."""
+        path = path_of(node) if end in self.ends else None
+        return self._held(path) if path is not None and path in self.state.names else otherwise
 
     def assign(self, target: Any, value: Expr) -> None:
         """Give *target*, which may come apart, *value*."""
@@ -187,8 +199,7 @@ class ExpressionReader:
         path = path_of(target)
         if path is not None:
             number = self.unit.define(value)
-            if "." not in path:
-                self.function.held.setdefault(path, []).append(number)
+            self._note(path, number)
             self.state.names[path] = (number,)
             for known in [n for n in self.state.names if n.startswith(f"{path}.[")]:
                 del self.state.names[known]
@@ -289,9 +300,7 @@ class ExpressionReader:
         return ref(ids) if ids else None
 
     def _read_member_access_expression(self, node: Any) -> Expr:
-        held = self._declared(node)
-        path = path_of(node)
-        return self._held(path) if path is not None and path in self.state.names else held
+        return self._known(node, text(node.child_by_field_name("name")), self._declared(node))
 
     _read_nullsafe_member_access_expression = _read_member_access_expression
     _read_scoped_property_access_expression = _read_member_access_expression
@@ -317,9 +326,9 @@ class ExpressionReader:
         held = self.read(inner[0])
         if len(inner) < 2:
             return None
-        made = ("item", held, self._keyed(inner[1]))
-        path = path_of(node)
-        return self._held(path) if path is not None and path in self.state.names else made
+        key = self._keyed(inner[1])
+        end = f"[{key[2]}]" if key is not None and key[0] == "lit" and len(key) > 2 else ""
+        return self._known(node, end, ("item", held, key))
 
     def _read_array_creation_expression(self, node: Any) -> Expr:
         entries: list[tuple[Any, Expr]] = []
@@ -355,8 +364,7 @@ class ExpressionReader:
     def _read_member_call_expression(self, node: Any) -> Expr:
         owner = self.read(node.child_by_field_name("object"))
         made = self._method_call(node, owner)
-        path = path_of(node)
-        return self._held(path) if path is not None and path in self.state.names else made
+        return self._known(node, f"{text(node.child_by_field_name('name'))}()", made) if self.ends else made
 
     _read_nullsafe_member_call_expression = _read_member_call_expression
 
@@ -724,7 +732,10 @@ class ExpressionReader:
             return after
         value = self._held(path) if path in self.state.names else self.read(subject)
         # What is known below the name stays: it is the same object.
-        after.names[path] = (self.unit.define(("narrow", value, wanted, truth)),)
+        number = self.unit.define(("narrow", value, wanted, truth))
+        if "." in path:
+            self.ends.add(path.rpartition(".")[2])
+        after.names[path] = (number,)
         return after
 
 

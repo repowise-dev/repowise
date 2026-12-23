@@ -287,6 +287,8 @@ def _extract_symbols(
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
     for capture_dict in matches:
+        if "symbol.def" not in capture_dict:
+            continue
         built = _symbol_from_match(capture_dict, file)
         if built is None:
             continue

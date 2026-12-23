@@ -305,10 +305,11 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
     names: a call, subscript or optional hop inside it types nothing, and
     dropping the site keeps it off the bare-call tiers.
     """
-    sibling = node.next_named_sibling
-    if language == "java" and node.type != "super" and getattr(sibling, "type", None) == "super":
-        # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
-        return None
+    if language == "java" and node.type != "super":
+        sibling = node.next_named_sibling
+        if sibling is not None and sibling.type == "super":
+            # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
+            return None
     if language == "kotlin" and node.type in _KOTLIN_STRING_LITERALS:
         return STRING_LITERAL_RECEIVER
     if language == "kotlin" and node.type == "super_expression":
@@ -459,6 +460,8 @@ def _extract_calls(
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
     for capture_dict in matches:
+        if "call.site" not in capture_dict:
+            continue
         found = _call_from_match(
             capture_dict, config, file_info.language, src, call_builtins, symbol_ranges
         )

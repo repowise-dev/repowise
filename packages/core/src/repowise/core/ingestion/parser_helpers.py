@@ -132,10 +132,11 @@ def _append_cursor_captures(
 
     cursor = QueryCursor(query)  # type: ignore[call-arg]
     for match in cursor.matches(root_node):
-        if hasattr(match, "captures"):
+        if isinstance(match, tuple):
+            if len(match) == 2:
+                results.append(match[1])
+        elif hasattr(match, "captures"):
             results.append(match.captures)
-        elif isinstance(match, tuple) and len(match) == 2:
-            results.append(match[1])
 
 
 def _append_legacy_captures(
@@ -798,6 +799,12 @@ def _kotlin_receiver_fields(def_node: Node, params: list[Node], language: str, n
     return {"written_receiver": receiver[0], "extension_receiver": receiver[1]}
 
 
+# ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
+_LIST_SIGNS = frozenset({"(", ")", ",", "[", "]", "{", "}"})
+# The argument lists a Kotlin trailing lambda can stand behind.
+_LAMBDA_FOLLOWS = frozenset({"value_arguments", "parenthesized_expression"})
+
+
 def _count_arguments(arg_node: Node) -> int:
     """Count the number of arguments in an argument/argument_list node.
 
@@ -809,13 +816,10 @@ def _count_arguments(arg_node: Node) -> int:
     if arg_node.type == "annotated_lambda":
         # Kotlin ``foo { .. }``: the lambda is the only argument.
         return 1
-    # ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
-    skip_types = frozenset({"(", ")", ",", "[", "]", "{", "}"})
-    listed = sum(
-        1
-        for child in arg_node.children
-        if child.type not in skip_types and "comment" not in child.type
-    )
+    types = [child.type for child in arg_node.children]
+    listed = sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
+    if arg_node.type not in _LAMBDA_FOLLOWS:
+        return listed
     return listed + _kotlin_trailing_lambda(arg_node)
 
 
