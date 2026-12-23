@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from repowise.core.workspace.code_api import CodeSurface
+    from repowise.core.workspace.extractors.http.file_reads import RouteReads
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.matching.common import MatchState
@@ -941,6 +942,8 @@ class _RepoExtraction:
     routes_only: bool = False
     # Every file an index of the repo just walked, with its bytes: read instead of a walk.
     held: Mapping[str, bytes | None] | None = None
+    # Each file's HTTP routes from the last read of this one repo, reused while they stand.
+    route_reads: RouteReads | None = None
 
 
 def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list[Any]:
@@ -973,13 +976,17 @@ def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list
 
 
 def _extractor_kwargs(
-    extractor: Any, repo_index: RepoIndex | None, stats: dict[str, int], message_types: Any
+    extractor: Any,
+    repo_index: RepoIndex | None,
+    stats: dict[str, int],
+    message_types: Any,
+    route_reads: RouteReads | None = None,
 ) -> dict[str, Any]:
     """Extra keyword arguments an extractor's ``extract`` takes."""
     from .extractors import HttpExtractor, MassTransitExtractor, OpenApiExtractor, TopicExtractor
 
     if isinstance(extractor, HttpExtractor):
-        return {"repo_index": repo_index, "stats": stats}
+        return {"repo_index": repo_index, "stats": stats, "route_reads": route_reads}
     if isinstance(extractor, (OpenApiExtractor, TopicExtractor)):
         return {"stats": stats}
     if isinstance(extractor, MassTransitExtractor):
@@ -1103,7 +1110,9 @@ async def _extract_one_repo(
     stats["walks"] = 1
 
     for extractor in extractors:
-        kwargs = _extractor_kwargs(extractor, repo_index, stats, extraction.message_types)
+        kwargs = _extractor_kwargs(
+            extractor, repo_index, stats, extraction.message_types, extraction.route_reads
+        )
         found = await asyncio.to_thread(
             lambda e=extractor, kw=kwargs: e.extract(repo_path, alias, exclude, files, **kw)
         )

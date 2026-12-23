@@ -14,6 +14,7 @@ the one gate and comment check every contract type shares.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,6 +32,7 @@ from .drf import DrfDialect
 from .express import ExpressDialect
 from .fastapi import FastApiDialect
 from .fastify import FastifyDialect
+from .file_reads import RouteReads, World
 from .flask import FlaskDialect
 from .go import GoDialect
 from .go_clients import GoClientsDialect
@@ -130,6 +132,14 @@ _INDEX_BACKED_DIALECTS = frozenset({"fastapi"})
 _INDEX_BACKED_CONSUMER_DIALECTS = frozenset({"js-clients"})
 
 
+def _described_symbols(ctx: ScanContext) -> list[IndexedSymbol]:
+    """The index's symbols for *ctx*'s file, only when their spans can still
+    describe its text; otherwise the dialects are left in charge."""
+    from ..from_index import symbols_for_content
+
+    return symbols_for_content(ctx, ctx.content.count("\n") + 1)
+
+
 class HttpExtractor:
     """Extract HTTP route contracts from source files via registered dialects."""
 
@@ -149,6 +159,7 @@ class HttpExtractor:
         files: Sequence[SourceFile] | None = None,
         repo_index: RepoIndex | None = None,
         stats: dict[str, int] | None = None,
+        route_reads: RouteReads | None = None,
     ) -> list[Contract]:
         """Scan all source files in *repo_path* and return Contract instances.
 
@@ -169,25 +180,47 @@ class HttpExtractor:
         statically — real endpoint calls that were located but cannot be named.
         They are counted rather than dropped, so a recall figure built from
         these contracts states its own denominator.
+
+        *route_reads* holds each file's routes from an earlier read; a file
+        whose answers still stand is not read for routes again.
         """
         scanned = select_files(repo_path, self.source_extensions(), exclude, files)
         root = Path(repo_path)
+        world = World(root, repo_index) if route_reads is not None else None
+        route_maps: list[dict[str, str]] = []
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in scanned:
-            per_file += self._file_mounts(
-                ScanContext(repo_alias, rel_path, suffix, content, repo_root=root)
+            ctx = ScanContext(repo_alias, rel_path, suffix, content, repo_root=root)
+            collect = partial(self._file_mounts, self.provider_dialects)
+            found = (
+                collect(ctx)
+                if route_reads is None or world is None
+                else route_reads.mounts(ctx, world, collect)
             )
+            route_maps += found
+            per_file += found
+            per_file += self._file_mounts(self.consumer_dialects, ctx)
         mounts = merge_mount_maps(per_file)
+        if world is not None:
+            world.set_mounts(mounts, merge_mount_maps(route_maps))
 
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
             ctx = ScanContext(
                 repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=root
             )
-            contracts += self._file_contracts(ctx, stats)
+            from_parse, declared = (
+                self._file_routes(ctx)
+                if route_reads is None or world is None
+                else route_reads.routes(ctx, world, self._file_routes)
+            )
+            calls_from_parse, called = self._file_calls(ctx, stats)
+            contracts += [*from_parse, *calls_from_parse, *declared, *called]
         return contracts
 
-    def _file_mounts(self, ctx: ScanContext) -> list[dict[str, str]]:
+    def _file_mounts(
+        self, dialects: tuple[ContractDialect, ...], ctx: ScanContext
+    ) -> list[dict[str, str]]:
         """What *ctx*'s file adds to the repo-wide ``router-var -> mount-prefix`` map.
 
         Any dialect may expose ``collect_mounts(ctx)``: a router mount, where
@@ -196,7 +229,7 @@ class HttpExtractor:
         disagree on (see :func:`merge_mount_maps`).
         """
         out: list[dict[str, str]] = []
-        for dialect in self.provider_dialects + self.consumer_dialects:
+        for dialect in dialects:
             collect = getattr(dialect, "collect_mounts", None)
             if collect is None or ctx.suffix not in dialect.extensions:
                 continue
@@ -207,36 +240,18 @@ class HttpExtractor:
                     out.append(found)
         return out
 
-    def _file_contracts(self, ctx: ScanContext, stats: dict[str, int] | None) -> list[Contract]:
-        """One file's contracts: the index passes' first, then each dialect's."""
-        from ..from_index import CONSUMER_INDEX_SUFFIXES, symbols_for_content
-
-        # Python sits in both sets now, so one test covers the provider
-        # pass (which reads the declarations above a span) and the consumer
-        # pass (which reads the span itself).
-        indexed = ctx.suffix in CONSUMER_INDEX_SUFFIXES
-        # Only spans that can still describe this file's text supersede the
-        # regex; a missing or overrun entry leaves the dialect in charge.
-        symbols = symbols_for_content(ctx, ctx.content.count("\n") + 1) if indexed else []
-        from_parse, declared = self._file_routes(ctx, symbols)
-        calls_from_parse, called = self._file_calls(ctx, symbols, stats)
-        return [*from_parse, *calls_from_parse, *declared, *called]
-
-    def _file_routes(
-        self, ctx: ScanContext, symbols: Sequence[IndexedSymbol]
-    ) -> tuple[list[Contract], list[Contract]]:
+    def _file_routes(self, ctx: ScanContext) -> tuple[list[Contract], list[Contract]]:
         """One file's routes: ``(read from the index, read by the dialects)``."""
         from ..from_index import extract_http_providers
 
+        symbols = _described_symbols(ctx) if ctx.suffix in PYTHON else []
         # Run the index pass first: it only supersedes the text dialect for
         # a file it actually produced routes for. A file that yielded no
         # decorated symbols (a grammar the parser stumbled on, a route
         # shape the queries do not capture) must not silently delete the
         # routes the regex can still see in the file's text.
         from_parse = (
-            extract_http_providers(ctx, symbols, ctx.content.split("\n"))
-            if symbols and ctx.suffix in PYTHON
-            else []
+            extract_http_providers(ctx, symbols, ctx.content.split("\n")) if symbols else []
         )
         declared: list[Contract] = []
         for dialect in self.provider_dialects:
@@ -246,15 +261,19 @@ class HttpExtractor:
         return from_parse, declared
 
     def _file_calls(
-        self, ctx: ScanContext, symbols: Sequence[IndexedSymbol], stats: dict[str, int] | None
+        self, ctx: ScanContext, stats: dict[str, int] | None
     ) -> tuple[list[Contract], list[Contract]]:
         """One file's client calls: ``(read from the index, read by the dialects)``."""
+        from ..from_index import CONSUMER_INDEX_SUFFIXES
         from .index_clients import extract_consumers
 
+        if not self.consumer_dialects:
+            return [], []
+        symbols = _described_symbols(ctx) if ctx.suffix in CONSUMER_INDEX_SUFFIXES else []
         # Under the same per-file supersede rule: calls at the
         # sites of wrappers confirmed to reach an HTTP sink.
         from_parse: list[Contract] = []
-        if symbols and self.consumer_dialects:
+        if symbols:
             from_parse, unresolved = extract_consumers(ctx, symbols)
             if stats is not None and unresolved:
                 stats["http_consumer_unresolved"] = (
