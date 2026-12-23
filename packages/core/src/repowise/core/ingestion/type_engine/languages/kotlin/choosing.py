@@ -140,15 +140,9 @@ class Chooser:
             if len(targs) != len(holders):
                 return None
             bound = dict(zip(holders, targs, strict=True))
-        distance = SAME
-        if target.extends:
-            self._relate.unify(first, target.receiver, own, bound)
-            score = self._relate.converts(target.receiver, substitute(first, bound))
-            if first is None and target.receiver is not None and target.receiver[0] != "x":
-                return None
-            if score is None:
-                return None
-            distance = score
+        distance = self._distance(target, first, bound) if target.extends else SAME
+        if distance is None:
+            return None
         wanted = [declared[i] for i in placed]
         scores = self._scores(params, placed, args, wanted, bound, own)
         if scores is None or (holders and not self._keeps_bounds(target, holders, bound)):
@@ -163,6 +157,13 @@ class Chooser:
             len(params) - len(set(placed)),
             any(params[i].mode == REST for i in placed),
         )
+
+    def _distance(self, target: Target, first: Type, bound: Bindings) -> int | None:
+        """How far the receiver of the extension *target* is from *first*, the type it extends."""
+        self._relate.unify(first, target.receiver, target.owner, bound)
+        if first is None and target.receiver is not None and target.receiver[0] != "x":
+            return None
+        return self._relate.converts(target.receiver, substitute(first, bound))
 
     def _defaulted(self, member: MemberInfo, params: Sequence[Param]) -> list[Param]:
         """*params* with the defaults of the function *member* overrides or is the
@@ -188,30 +189,32 @@ class Chooser:
         own: str,
     ) -> list[int] | None:
         for i, arg in enumerate(args):
+            if arg.mode == SPREAD and params[placed[i]].mode != REST:
+                return None
             if arg.open is None and wanted[i] is not None:
-                if arg.mode == SPREAD and params[placed[i]].mode == REST:
+                if arg.mode == SPREAD:
                     self._relate.unify(wanted[i], self._lang.held_by(arg.type), own, bound)
                 else:
                     self._relate.unify(wanted[i], arg.type, own, bound)
         scores: list[int] = []
         for i, arg in enumerate(args):
-            to = substitute(wanted[i], bound)
-            if arg.open is not None:
-                score = SAME if self._takes_function(arg.open, to) else None
-            elif arg.mode == SPREAD and params[placed[i]].mode != REST:
-                return None
-            elif arg.mode == SPREAD or arg.type is None or to is None:
-                score = FREE
-            elif arg.literal and to in _LITERALS:
-                score = SAME if to == INT else 1
-            else:
-                score = self._relate.converts(arg.type, to)
+            score = self._score(arg, substitute(wanted[i], bound))
             if score is None and self._widened(wanted[i], arg.type, bound, own):
                 score = self._relate.converts(arg.type, substitute(wanted[i], bound))
             if score is None:
                 return None
             scores.append(score)
         return scores
+
+    def _score(self, arg: Given, to: Type) -> int | None:
+        """How well *arg* goes to a parameter of the type *to*, None where it does not."""
+        if arg.open is not None:
+            return SAME if self._takes_function(arg.open, to) else None
+        if arg.mode == SPREAD or arg.type is None or to is None:
+            return FREE
+        if arg.literal and to in _LITERALS:
+            return SAME if to == INT else 1
+        return self._relate.converts(arg.type, to)
 
     def _widened(self, wanted: Type, given: Type, bound: Bindings, own: str) -> bool:
         """Binds what *wanted* mentions to a type an earlier argument and *given* share."""
@@ -325,6 +328,10 @@ class Chooser:
             return -1
         if {p, q} <= _LITERALS and near != far:
             return 1 if near < far else -1
+        return self._between(p, q, near, far)
+
+    def _between(self, p: Type, q: Type, near: int, far: int) -> int:
+        """The same for two types that are known and differ, by which converts to which."""
         up, down = self._relate.converts(p, q), self._relate.converts(q, p)
         if up is not None and (down is None or q == ANY):
             return 1
@@ -380,7 +387,9 @@ def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
             at += params[at].mode != REST
         placed.append(to)
         filled.add(to)
-    for i, param in enumerate(params):
-        if i not in filled and param.default is None and param.mode != REST:
-            return None
-    return placed
+    left = (p for i, p in enumerate(params) if i not in filled)
+    return placed if all(map(_may_be_left_out, left)) else None
+
+
+def _may_be_left_out(param: Param) -> bool:
+    return param.default is not None or param.mode == REST

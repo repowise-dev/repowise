@@ -358,12 +358,18 @@ class Kotlin:
                 return None if not fits else depth if agrees(found[2:], p[2:]) else depth + 1
         if unknown:
             return FREE
-        wanted = relations.index.info(p)
-        if wanted is None or not unseen:
-            return None
-        # What an unread base of *a* derives from: a type of the library, never the repo's.
-        outside = any(found is not None and found[0] == "x" for found, _, _ in chain)
-        return FREE if outside and wanted.library and p[1] not in FINAL else None
+        return _by_unread_base(chain, p, relations) if unseen else None
+
+
+def _by_unread_base(
+    chain: Sequence[Ancestor], p: tuple[Any, ...], relations: Relations
+) -> int | None:
+    wanted = relations.index.info(p)
+    if wanted is None:
+        return None
+    # What an unread base derives from: a type of the library, never the repo's.
+    outside = any(found is not None and found[0] == "x" for found, _, _ in chain)
+    return FREE if outside and wanted.library and p[1] not in FINAL else None
 
 
 #: What an integer written out goes as.

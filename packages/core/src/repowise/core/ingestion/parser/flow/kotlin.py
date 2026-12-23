@@ -171,6 +171,13 @@ class KotlinFile:
             ),
             reader,
         )
+        self._inside(node, held, kind, mods)
+        if reader is not None and given is None:
+            around.parts.append((name, -1, ("local", name, None, tuple(held.parts)), None))
+        return held
+
+    def _inside(self, node: Any, held: _Open, kind: str, mods: tuple[str, ...]) -> None:
+        """What the type *node* declares, added to *held*."""
         primary = child(node, "primary_constructor")
         written = child(primary, "class_parameters") if primary is not None else None
         body = child(node, "class_body", "enum_class_body")
@@ -182,9 +189,6 @@ class KotlinFile:
         if kind == "enum" or (kind == "class" and "data" in mods):
             self._generated(node, held)
         self._initializer(node, held, written, statements)
-        if reader is not None and given is None:
-            around.parts.append((name, -1, ("local", name, None, tuple(held.parts)), None))
-        return held
 
     def _unread_type(self, keyword: Any, around: _Open) -> _Open:
         """The type whose *keyword* stands alone, as the grammar gave up inside it: what

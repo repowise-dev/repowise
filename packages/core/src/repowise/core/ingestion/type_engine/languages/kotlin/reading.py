@@ -462,10 +462,7 @@ class KotlinReader(Caller):
         env = value.env
         assert isinstance(env, Env)
         function = self.index.function_type(wanted)
-        inputs: tuple[Type, ...] = function[1] or () if function is not None else ()
-        extends = function is not None and function[3]
-        returns = function[2] if function is not None else None
-        receiver: Type = inputs[0] if extends and inputs else None
+        rest, returns, receiver = self._asked_of(function)
         if not block:
             _, body, written, extended = body
             returns = self.index.resolve(written, env.at) if written is not None else returns
@@ -474,15 +471,24 @@ class KotlinReader(Caller):
         inner = env.inner(frame)  # type: ignore[arg-type]
         if receiver is not None or (function is None and block):
             inner.at = replace(env.at, receivers=(receiver, *env.at.receivers))
-        rest = inputs[1:] if extends else inputs
         taken = self._bind_inputs(names, rest, function is not None, inner)
         asked = returns if returns != UNIT else None
         t = self.either([self.given(body, inner, asked), *frame.returned], asked)
-        gives = returns if returns is not None else t if t != NULL else None
-        front = (receiver,) if receiver is not None else ()
         # What the body gives says more than what is asked for.
-        gives = t if t not in (None, NULL) and returns != UNIT else gives
+        gives = returns if t in (None, NULL) or returns == UNIT else t
+        front = (receiver,) if receiver is not None else ()
         return ("f", (*front, *taken), gives, receiver is not None, None)
+
+    @staticmethod
+    def _asked_of(function: Any) -> tuple[tuple[Type, ...], Type, Type]:
+        """The inputs, the result and the receiver that the type *function* gives a lambda."""
+        if function is None:
+            return (), None, None
+        _, inputs, returns, extends, *_ = function
+        inputs = inputs or ()
+        if not extends:
+            return inputs, returns, None
+        return inputs[1:], returns, inputs[0] if inputs else None
 
     def _bind_inputs(
         self, names: Any, inputs: tuple[Type, ...], is_known: bool, env: Env
@@ -507,30 +513,35 @@ class KotlinReader(Caller):
     def _read_ref(self, expr: Any, env: Any, wanted: Type) -> Value:
         """``Foo::bar``, answered with the function it names."""
         _, held, name, site = expr
-        on = self.read(held, env) if held is not None else None
-        targets = []
-        #: Whether what it is called on is its first parameter.
-        unbound = isinstance(on, TypeName) and self.instance(on) != on.type
         if held is None:
-            scopes = self.free(name, env)
             found, local = env.find(name)
             if found and isinstance(local, Group):
-                targets = [(h, None) for h in local.hits]
-        else:
-            t = on.type if isinstance(on, TypeName) else self.type_of(on)
-            if t is None or t[0] == "x":
-                self.answer(site, OUTSIDE if t is not None else Answer(unknown="receiver"))
-                return None
-            for hit in self.index.members(t, name).hits:
-                if hit.member.is_value:
-                    self._answer_members(site, (hit.member,))
-                    return ("f", (t,) if unbound else (), self.held(hit), False, None)
-            scopes = self.on(t, name, env)
-        if not targets:
-            for scope in scopes:
-                if scope.targets:
-                    targets = [(t.hit, t.made) for t in scope.targets]
-                    break
+                return self._ref_to([(h, None) for h in local.hits], None, site, wanted)
+            return self._ref_to(self._first_targets(self.free(name, env)), None, site, wanted)
+        on = self.read(held, env)
+        t = on.type if isinstance(on, TypeName) else self.type_of(on)
+        if t is None or t[0] == "x":
+            self.answer(site, OUTSIDE if t is not None else Answer(unknown="receiver"))
+            return None
+        #: What it is called on where that is its first parameter.
+        first = t if isinstance(on, TypeName) and self.instance(on) != t else None
+        for hit in self.index.members(t, name).hits:
+            if hit.member.is_value:
+                self._answer_members(site, (hit.member,))
+                return ("f", (first,) if first is not None else (), self.held(hit), False, None)
+        return self._ref_to(self._first_targets(self.on(t, name, env)), first, site, wanted)
+
+    @staticmethod
+    def _first_targets(scopes: Iterable[Scoped]) -> list[Any]:
+        for scope in scopes:
+            if scope.targets:
+                return [(t.hit, t.made) for t in scope.targets]
+        return []
+
+    def _ref_to(self, targets: list[Any], first: Type, site: int, wanted: Type) -> Value:
+        """Answers a reference to one of *targets*, whose first parameter is *first* where
+        it names a type."""
+        unbound = first is not None
         if not targets:
             self.answer(site, Answer(unknown="name"))
             return None
@@ -543,7 +554,7 @@ class KotlinReader(Caller):
         if hit.member.decl.receiver is not None and not unbound:
             params = params[1:]
         elif unbound and hit.member.decl.receiver is None and made is None:
-            params.insert(0, on.type)  # type: ignore[union-attr]
+            params.insert(0, first)
         gives = self.index.instance(made) if made is not None else self.held(hit)
         return ("f", tuple(params), gives, False, None)
 
@@ -636,17 +647,7 @@ class KotlinReader(Caller):
         args = self.arguments_of(written, env)
         found, local = env.find(name)
         if found:
-            if isinstance(local, Group):
-                done, t = self.run(self._local(local, env), site, args, given, env, wanted)
-            elif isinstance(local, TypeName):
-                info = self.index.info(local.type)
-                scopes = self.constructed(info, env) if info is not None else ()
-                done, t = self.run(scopes, site, args, given, env, wanted)
-            elif (t := self.type_of(local)) is not None:
-                done, t = self.invoked(t, site, args, env, wanted)
-            else:
-                # A function of the name is more likely than a value of an unread type.
-                done, t = self._after_value(self.free(name, env), site, args, given, env, wanted)
+            done, t = self._call_local(name, local, site, args, given, env, wanted)
             if done:
                 return t
         unread = any(r is None or r[0] == "x" for r in env.at.receivers)
@@ -655,19 +656,48 @@ class KotlinReader(Caller):
         if made is not None and made[0] == "x" and name == self.member.name:
             scopes = self._but_itself(scopes)
         done, t = self.run(scopes, site, args, given, env, wanted, strict=unread)
-        if not done:
-            self.settle(args)
-            t = None
-            if made is None and None not in env.at.receivers:
-                self.answer(site, Answer(unknown="name"))
-            else:
-                t = self._unwritten(made, name, site, len(args))
-            if t is None and name[:1].isupper():
-                # The constructor of a class nobody read.
-                t = self.kt.names.type(name, given, env.at, self.index)
-        elif name in _CHECKS and written:
-            self._hold(written[0][2], True, env)
+        if done:
+            if name in _CHECKS and written:
+                self._hold(written[0][2], True, env)
+            return t
+        self.settle(args)
+        return self._unfound(name, site, len(args), given, made, env)
+
+    def _unfound(
+        self, name: str, site: int, count: int, given: tuple[Type, ...], made: Type, env: Env
+    ) -> Type:
+        """Answers a call of a *name* no scope has, *made* being the nearest receiver."""
+        t = None
+        if made is None and None not in env.at.receivers:
+            self.answer(site, Answer(unknown="name"))
+        else:
+            t = self._unwritten(made, name, site, count)
+        if t is None and name[:1].isupper():
+            # The constructor of a class nobody read.
+            t = self.kt.names.type(name, given, env.at, self.index)
         return t
+
+    def _call_local(
+        self,
+        name: str,
+        local: Value,
+        site: int,
+        args: list[Given],
+        given: tuple[Type, ...],
+        env: Env,
+        wanted: Type,
+    ) -> tuple[bool, Type]:
+        """Calls what the body itself binds to *name*."""
+        if isinstance(local, Group):
+            return self.run(self._local(local, env), site, args, given, env, wanted)
+        if isinstance(local, TypeName):
+            info = self.index.info(local.type)
+            scopes = self.constructed(info, env) if info is not None else ()
+            return self.run(scopes, site, args, given, env, wanted)
+        if (t := self.type_of(local)) is not None:
+            return self.invoked(t, site, args, env, wanted)
+        # A function of the name is more likely than a value of an unread type.
+        return self._after_value(self.free(name, env), site, args, given, env, wanted)
 
     def _but_itself(self, scopes: Iterable[Scoped]) -> Iterable[Scoped]:
         """``fun show() { dialog.apply { show() } }`` hardly means itself."""

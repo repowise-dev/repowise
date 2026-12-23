@@ -321,24 +321,42 @@ class Caller(Evaluator):
                     if not t.member.library and not t.extends:
                         misfits[t.symbol] = t
                         near += [t] * (self.chooser.placed(t, args) is not None)
-            for value in scope.values:
-                if value.type is None:
-                    unread = True
-                    continue
-                done, given = self.invoked(value.type, site, args, env, wanted, value.symbol)
-                if done:
-                    return True, given
-            if scope.sam is not None and (made := self._sam(scope.sam, site, args)) is not None:
-                return True, made
-            if scope.outside is not None:
-                self.answer(site, OUTSIDE)
-                self.settle(args)
-                is_type = scope.outside.rpartition(".")[2][:1].isupper()
-                return True, ("x", scope.outside, ()) if is_type else None
+            unread = unread or any(value.type is None for value in scope.values)
+            done, given = self._run_other(scope, site, args, env, wanted)
+            if done:
+                return True, given
         if unread:
             return self.invoked(None, site, args, env)
         if not misfits or strict:
             return False, None
+        return True, self._misfit(misfits, near, site, args)
+
+    def _run_other(
+        self, scope: Scoped, site: int | None, args: list[Given], env: Env, wanted: Type
+    ) -> tuple[bool, Type]:
+        """Answers the call with what *scope* holds besides functions."""
+        for value in scope.values:
+            if value.type is not None:
+                done, given = self.invoked(value.type, site, args, env, wanted, value.symbol)
+                if done:
+                    return True, given
+        if scope.sam is not None and (made := self._sam(scope.sam, site, args)) is not None:
+            return True, made
+        if scope.outside is None:
+            return False, None
+        self.answer(site, OUTSIDE)
+        self.settle(args)
+        is_type = scope.outside.rpartition(".")[2][:1].isupper()
+        return True, ("x", scope.outside, ()) if is_type else None
+
+    def _misfit(
+        self,
+        misfits: dict[str | None, Target],
+        near: list[Target],
+        site: int | None,
+        args: list[Given],
+    ) -> Type:
+        """Answers a call that no function of the name takes: *misfits*, by their symbols."""
         self.settle(args)
         symbols = tuple(s for s in misfits if s is not None)
         if len(misfits) == 1 and symbols and near:
@@ -346,10 +364,10 @@ class Caller(Evaluator):
             self.answer(site, Answer(symbols))
             only = near[0]
             if only.made is not None:
-                return True, applied(only.made, (), self.index)
-            return True, erase(self.returned(only.member), only.member.id)
+                return applied(only.made, (), self.index)
+            return erase(self.returned(only.member), only.member.id)
         self.answer(site, Answer(unknown="overload", candidates=symbols))
-        return True, None
+        return None
 
     def invoked(
         self,
@@ -469,24 +487,30 @@ class Caller(Evaluator):
                 if hit.member.is_value and hit.member.decl.receiver is None:
                     return self.held(hit)
         for level in self.kt.names.levels(name, env.at, self.index):
-            for member in level.members:
-                if member.is_value and member.decl.receiver is None:
-                    return self.returned(member)
-            if level.types:
-                return self._type_name(level.types)
-            for r in values:
-                t = self._extension_value([Hit(m, {}, 0) for m in level.members], r)
-                if t is not None:
-                    return t
-            if level.outside is not None:
-                is_type = name[:1].isupper()
-                return TypeName(("x", level.outside, ())) if is_type else None
+            found, value = self._at_level(level, name, values)
+            if found:
+                return value
         if self.kt.names.is_package(name, self.index):
             return Namespace(name)
         if name[:1].isupper():
             t = self.kt.names.type(name, (), env.at, self.index)
             return TypeName(t) if t is not None else None
         return None
+
+    def _at_level(self, level: Any, name: str, receivers: list[Type]) -> tuple[bool, Value]:
+        """Whether *level* has a value or type of the *name*, and what it is."""
+        for member in level.members:
+            if member.is_value and member.decl.receiver is None:
+                return True, self.returned(member)
+        if level.types:
+            return True, self._type_name(level.types)
+        for r in receivers:
+            t = self._extension_value([Hit(m, {}, 0) for m in level.members], r)
+            if t is not None:
+                return True, t
+        if level.outside is None:
+            return False, None
+        return True, TypeName(("x", level.outside, ())) if name[:1].isupper() else None
 
     def _type_name(self, types: Sequence[TypeInfo]) -> Value:
         if len(types) != 1:
