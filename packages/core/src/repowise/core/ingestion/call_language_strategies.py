@@ -292,13 +292,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     ),
     # A chained call keeps no bare-name fallback: ``.send()`` on a result the
     # return type does not type is not the repo's ``send``.
-    "kotlin": replace(
-        _JVM_STRATEGIES,
-        member=("_resolve_kotlin_labelled_this", *_JVM_STRATEGIES.member),
-        member_fallback=_TYPED_RECEIVER,
-        chain_bare_fallback=False,
-        inherited_typed_receiver=True,
-    ),
+    "kotlin": _LanguageCallStrategies(engine="_kotlin_engine"),
     "csharp": _LanguageCallStrategies(
         inherited_fields=True,
         engine="_csharp_engine",

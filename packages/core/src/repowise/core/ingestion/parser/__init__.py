@@ -291,7 +291,6 @@ class ASTParser:
             macro_facts=self._macro_facts_for(file_info, macro_facts),
         )
         symbols = _finalize_symbols(extracted, root, src, file_info)
-        _restore_kotlin_annotations(symbols, recovered_annotations)
         imports = _extract_imports(matches, config, file_info, src)
         imports.extend(_masked_imports(lang, original_source))
         calls = _extract_calls(matches, config, file_info, src, symbols)
@@ -309,6 +308,8 @@ class ASTParser:
             _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
         )
         flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
+        # The lowering finds a declaration at the line it has without them.
+        _restore_kotlin_annotations(symbols, recovered_annotations)
         calls.extend(lowered_calls)
         calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)
         _warn_symbol_bloat(file_info, symbols)
