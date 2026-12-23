@@ -475,7 +475,7 @@ class SourceSetGraph:
         if located is None or other is None or located[0] == other[0]:
             return 0
         named = self.projects.get(located[0], ())
-        return 1 if any(f"/{other[0]}".endswith(f"/{name}") for name in named) else 2
+        return 1 if any(_is_project(other[0], name, located[0]) for name in named) else 2
 
     def scope(self, importer: str, candidate: str) -> tuple[SourceSetModule, str, str] | None:
         """``(module, importer's set, candidate's set)`` when both sit in one multiplatform module."""
@@ -485,6 +485,13 @@ class SourceSetGraph:
             return None
         module = self.modules.get(located[0])
         return None if module is None else (module, located[1], other[1])
+
+
+def _is_project(module: str, name: str, importer: str) -> bool:
+    """Whether the directory *module* is the project *name* of the *importer*'s build,
+    whose root may lie below the repo's."""
+    root = f"/{module}".removesuffix(f"/{name}")
+    return root != f"/{module}" and f"/{importer}/".startswith(f"{root}/")
 
 
 def _locate_source_set(path: str) -> tuple[str, str] | None:

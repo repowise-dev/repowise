@@ -323,13 +323,8 @@ class Caller(Evaluator):
                 fits = self.chooser.fitting(scope.targets, args, targs)
                 if fits:
                     best = self.chooser.best(fits, args, self.path)
-                    if any(self.chooser.leans(fit, args) for fit in best):
-                        # A farther function may be the one, where it takes them too.
-                        far = [t for other in scopes for t in other.targets]
-                        if also := self.chooser.fitting(far, args, targs):
-                            self.settle(args)
-                            self._undecided_of(site, [*best, *also])
-                            return True, None
+                    if farther := self._farther(best, scopes, args, targs):
+                        return True, self._open_between([*best, *farther], site, args)
                     return True, self._settled(best, site, args, env, wanted)
                 own = [t for t in scope.targets if not (t.member.library or t.extends)]
                 misfits.update((t.symbol, t) for t in own)
@@ -347,9 +342,20 @@ class Caller(Evaluator):
             return True, self._misfit(misfits, [] if refused else near, site, args)
         return True, self._refused(list(dict.fromkeys(refused)), site, args, env, wanted)
 
-    def _undecided_of(self, site: int | None, fits: Iterable[Fit]) -> None:
+    def _farther(
+        self, best: list[Fit], scopes: Iterable[Scoped], args: list[Given], targs: tuple[Type, ...]
+    ) -> list[Fit]:
+        """The functions of *scopes* that may be meant instead of *best*, which take the
+        arguments only as far as anybody read them."""
+        if not any(self.chooser.leans(fit, args) for fit in best):
+            return []
+        return self.chooser.fitting([t for s in scopes for t in s.targets], args, targs)
+
+    def _open_between(self, fits: Iterable[Fit], site: int | None, args: list[Given]) -> Type:
+        self.settle(args)
         symbols = dict.fromkeys(f.target.symbol for f in fits if f.target.symbol is not None)
         self.answer(site, Answer(unknown="overload", candidates=tuple(symbols)))
+        return None
 
     def _is_called(self, value: Held) -> bool:
         return self.index.function_type(value.type) is not None
