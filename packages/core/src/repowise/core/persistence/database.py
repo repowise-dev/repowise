@@ -23,7 +23,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import String, event, inspect, literal
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -564,17 +564,16 @@ _DATA_STEPS_ON_CREATE: dict[str, Callable[[object], object]] = {
 
 
 def _create_missing_tables(connection: Any) -> None:
-    """``create_all``, looking again when another opener created a table first.
+    """``create_all``, under the write lock on SQLite when a table is missing.
 
-    On SQLite nothing holds the schema between its look and its CREATE. Each
-    failure means one more table exists, so this ends.
+    ``create_all`` looks before it creates, so without the lock another opener
+    can create the table in between.
     """
-    while True:
-        try:
-            return Base.metadata.create_all(connection)
-        except OperationalError as exc:
-            if connection.dialect.name != "sqlite" or "already exists" not in str(exc.orig):
-                raise
+    if connection.dialect.name != "sqlite":
+        Base.metadata.create_all(connection)
+    elif not Base.metadata.tables.keys() <= _table_names(connection):
+        with _sqlite_write(connection):
+            Base.metadata.create_all(connection)
 
 
 def _table_names(connection: object) -> set[str]:
@@ -617,6 +616,12 @@ def _sqlite_write(connection: Any) -> Iterator[None]:
 
     The driver opens a transaction for the first INSERT or UPDATE and never for
     DDL. An open one therefore holds the write lock already.
+
+    A step that adds to the schema looks again inside this, so it never runs a
+    statement that fails because another opener was first. Such a failure is
+    not harmless: Python 3.11 keeps the failed statement until its cursor is
+    collected, and collecting it while the connection waits for a lock freezes
+    the whole process until that wait times out.
     """
     nested = connection.connection.driver_connection.in_transaction
     begin, commit, rollback = (
@@ -631,6 +636,13 @@ def _sqlite_write(connection: Any) -> Iterator[None]:
         connection.exec_driver_sql(rollback)
         raise
     connection.exec_driver_sql(commit)
+
+
+def _add_sqlite_column(connection: Any, table: Any, column: Any, ddl: object) -> None:
+    """Run *ddl*, which adds *column*, unless another opener added it first."""
+    with _sqlite_write(connection):
+        if column.name not in {c["name"] for c in inspect(connection).get_columns(table.name)}:
+            connection.execute(ddl)
 
 
 def _columns_to_relax(connection: object, table: Any) -> list[Any]:
@@ -740,12 +752,14 @@ def _reconcile_columns(
         if column.name in db_cols:
             continue
         what = f"{table.name}.{column.name}"
-        run(
-            what,
-            lambda table=table, column=column: text(
-                f'ALTER TABLE "{table.name}" ADD COLUMN {_add_column_ddl(column, dialect)}'
-            ),
-        )
+
+        def add(column: Any = column) -> object:
+            ddl = text(f'ALTER TABLE "{table.name}" ADD COLUMN {_add_column_ddl(column, dialect)}')
+            if dialect.name != "sqlite":
+                return ddl
+            return _add_sqlite_column(connection, table, column, ddl)
+
+        run(what, add)
         data_step = _DATA_STEPS_ON_ADD.get(what)
         if data_step is not None and not any(name == what for name, _ in failures):
             run(f"{what}:data", lambda data_step=data_step: _run_data_step(data_step, connection))
@@ -786,15 +800,13 @@ def _reconcile_schema(connection: object) -> None:
 
     **Not atomic on SQLite, deliberately convergent instead.** ``init_db``
     opens a transactional block, but pysqlite does not begin a transaction for
-    DDL, so every ``ALTER TABLE`` and ``CREATE INDEX`` here autocommits as it
-    runs. Another opener can therefore add the same column or index between the
-    look and the statement, which counts as done. A table rebuild is one
-    transaction of its own. A statement that fails therefore cannot be rolled back, and aborting
-    the loop would strand every table ordered after the victim in
-    ``Base.metadata`` on that call and on every later one: a permanently
-    half-migrated store. So a failed statement is recorded and the walk
-    continues, and the first failure is re-raised once the walk is done. Two
-    properties follow, both wanted:
+    DDL, so each added column, index and table rebuild here commits on its own
+    (see :func:`_sqlite_write` for how two openers share the work). A step that
+    fails therefore leaves the earlier ones in place, and aborting the loop
+    would strand every table ordered after the victim in ``Base.metadata`` on
+    that call and on every later one: a permanently half-migrated store. So a
+    failed statement is recorded and the walk continues, and the first failure
+    is re-raised once the walk is done. Two properties follow, both wanted:
 
       * calling again makes progress, because the tables after the victim are
         reached on the first call rather than never;
@@ -826,8 +838,6 @@ def _reconcile_schema(connection: object) -> None:
         except Exception as exc:  # re-raised below, once the walk is done
             if not continue_past_failure:
                 raise
-            if "duplicate column name" in str(exc):
-                return  # another opener added it first
             log.warning(
                 "schema_reconcile_statement_failed",
                 statement=what,
