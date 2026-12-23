@@ -105,7 +105,7 @@ class Inference:
         ways = [
             (impl, fixed)
             for impl, fixed in self._traits.ways(t, bound[1])
-            if self._traits.match(impl.trait, bound, impl.info.key, dict(fixed))
+            if self._traits.match(self._traits.trait_of(impl.info), bound, impl.info.key, dict(fixed))
         ]
         ways = [way for way in ways if not way[0].is_blanket] or ways
         if len(ways) != 1:
@@ -120,7 +120,7 @@ class Inference:
             for param in impl.info.params:
                 for needed in self._traits.declared_bounds(param):
                     self.needs(fixed[param], substitute(needed, fixed))
-        self.unify(self._traits.settled(substitute(impl.trait, fixed)), bound)
+        self.unify(self._traits.settled(substitute(self._traits.trait_of(impl.info), fixed)), bound)
 
     # -- Learning ----------------------------------------------------------
 

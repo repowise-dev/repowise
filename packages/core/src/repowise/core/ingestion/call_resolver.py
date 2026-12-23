@@ -1129,6 +1129,17 @@ class CallResolver(
             resolved.origin,
         )
 
+    def _function_body(self, resolved: ResolvedCall) -> ResolvedCall | None:
+        """An engine's hit, led from a free function's declaration to its body.
+
+        The body may be in another language (Rust's ``extern "C"``). A method's
+        declaration is a trait's or an interface's own and stays the callee.
+        """
+        callee = self._symbols_by_id.get(resolved.callee_id)
+        if callee is None or not callee.is_declaration or callee.parent_name is not None:
+            return resolved
+        return self._redirect_to_definition(resolved)
+
     def _published(self, file_path: str, name: str, *, top_level: bool = False) -> str | None:
         """The symbol *file_path* publishes under *name*, or None.
 
@@ -1254,8 +1265,9 @@ class CallResolver(
 
             hits: tuple[ResolvedCall, ...]
             if engine is not None:
-                hits = engine.edges(file_path, call)
-                if not hits and engine.undecided(file_path, call):
+                found = engine.edges(file_path, call)
+                hits = tuple(filter(None, map(self._function_body, found)))
+                if not found and engine.undecided(file_path, call):
                     caller = call.caller_symbol_id or ""
                     self.undecided_calls[caller] += 1
                     if refused := engine.refused(file_path, call):
@@ -1276,23 +1288,24 @@ class CallResolver(
                 if site is not None:
                     external.append(site)
             for resolved in hits:
-                # Properties of the call syntax, not of whoever answered it.
-                carried = (call.edge_type, call.spawned, call.supplied_props)
-                if carried != (resolved.edge_type, resolved.spawned, resolved.supplied_props):
-                    resolved = replace(
-                        resolved,
-                        edge_type=call.edge_type,
-                        spawned=call.spawned,
-                        supplied_props=call.supplied_props,
-                    )
-                results.extend(
-                    resolved
-                    if variant == resolved.callee_id
-                    else replace(resolved, callee_id=variant)
-                    for variant in self._build_variants(resolved, call)
-                )
+                results.extend(self._built_edges(resolved, call))
 
         return results
+
+    def _built_edges(self, resolved: ResolvedCall, call: CallSite) -> Iterator[ResolvedCall]:
+        """*resolved* as written at *call*, once per build variant of its callee."""
+        # Properties of the call syntax, not of whoever answered it.
+        carried = (call.edge_type, call.spawned, call.supplied_props)
+        if carried != (resolved.edge_type, resolved.spawned, resolved.supplied_props):
+            resolved = replace(
+                resolved,
+                edge_type=call.edge_type,
+                spawned=call.spawned,
+                supplied_props=call.supplied_props,
+            )
+        for variant in self._build_variants(resolved, call):
+            same = variant == resolved.callee_id
+            yield resolved if same else replace(resolved, callee_id=variant)
 
     def _tiered_call(self, file_path: str, call: CallSite) -> ResolvedCall | None:
         """The one callee the tiers bind *call* to, carried through to its body."""
@@ -3085,7 +3098,8 @@ class CallResolver(
 
         The receiver is a crate name, the target is a symbol in that crate's lib.rs.
         """
-        crate_src = self._get_rust_crate_src().get(call.receiver_name)
+        index = self._get_cargo_index()
+        crate_src = index.lookup(call.receiver_name) if index and call.receiver_name else None
         if not crate_src:
             return None
         for root_file in ("lib.rs", "main.rs"):

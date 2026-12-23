@@ -43,11 +43,13 @@ class RustCrates:
     """What the import resolver found, asked by module instead of by import."""
 
     def __init__(
-        self, files: Mapping[str, ParsedFile], sources: Callable[[], Mapping[str, str]]
+        self,
+        files: Mapping[str, ParsedFile],
+        source_of: Callable[[str, str], str | None],
     ) -> None:
         self._files = files
-        #: The source directory of each crate of the repo, by the name code calls it.
-        self._sources = sources
+        #: The source directory of the crate a name means in a file.
+        self._source_of = source_of
 
     @cached_property
     def _children(self) -> dict[str, dict[str, str]]:
@@ -63,7 +65,8 @@ class RustCrates:
         }
 
     @cached_property
-    def _parents(self) -> dict[str, str]:
+    def _declared(self) -> dict[str, str]:
+        """The file that declares the module each file is."""
         found: dict[str, str] = {}
         # A file two roots declare belongs to the library: ``lib.rs`` sorts before ``main.rs``.
         for path, children in self._children.items():
@@ -76,30 +79,64 @@ class RustCrates:
     def _paths(self) -> frozenset[str]:
         return frozenset(self._children)
 
-    def child(self, path: str, name: str) -> str | None:
-        found = self._children.get(path, {}).get(name)
-        found = found or _probe_rust_path(_rust_module_dir(path), [name], self._paths)
+    @cached_property
+    def _targets(self) -> dict[str, list[str]]:
+        """The files that are each a crate of their own, by directory."""
+        found: dict[str, list[str]] = {}
+        for path in sorted(self._paths):
+            folder = PurePosixPath(path).parent
+            if folder.name in _TARGET_DIRS:
+                found.setdefault(folder.as_posix(), []).append(path)
+        return found
+
+    def child(self, path: str, inside: tuple[str, ...], name: str) -> str | None:
+        found = None
+        if inside:
+            for folder in self._folders(path):
+                found = found or _probe_rust_path("/".join((folder, *inside)), [name], self._paths)
+        found = found or self._children.get(path, {}).get(name)
+        if not inside:
+            found = found or _probe_rust_path(_rust_module_dir(path), [name], self._paths)
         return found if found != path else None
 
-    def parent(self, path: str) -> str | None:
-        return self._parents.get(path) or self._above(path)
+    @staticmethod
+    def _folders(path: str) -> tuple[str, ...]:
+        """Where the inline modules of *path* have their files, those of a crate root beside
+        it whatever its name."""
+        folder = PurePosixPath(path).parent
+        beside = (folder.as_posix(),) if folder.name in _TARGET_DIRS else ()
+        return (_rust_module_dir(path), *beside)
 
-    def _above(self, path: str) -> str | None:
-        """The module whose directory holds *path*, for one that only a macro declares
-        (``automod::dir!``)."""
+    def parents(self, path: str) -> Iterator[tuple[str, tuple[str, ...]]]:
+        declaring = self._declared.get(path)
+        above = tuple(self._above(path))
+        # The inline modules between the two, where the directories show them.
+        yield from (found for found in above if found[0] == declaring and found[1])
+        if declaring is not None:
+            yield declaring, ()
+        yield from above
+
+    def _above(self, path: str) -> Iterator[tuple[str, tuple[str, ...]]]:
+        """The modules whose directory holds *path*, for one that only a macro declares
+        (``automod::dir!``) or an inline module does (``mod utils { mod general; }``)."""
         file = PurePosixPath(path)
         if file.name in _CRATE_ROOTS:
-            return None
-        inside = file.parent.parent if file.name == "mod.rs" else file.parent
-        for above in _module_files_of_dir(inside.as_posix()):
-            # Each file beside a ``tests/main.rs`` is a crate of its own.
-            own = inside.name in _TARGET_DIRS and PurePosixPath(above).name in _CRATE_ROOTS
-            if above in self._paths and above != path and not own:
-                return above
-        return None
+            return
+        at = file.parent.parent if file.name == "mod.rs" else file.parent
+        inside: tuple[str, ...] = ()
+        while True:
+            files = _module_files_of_dir(at.as_posix())
+            for above in (*files, *(self._targets.get(at.as_posix(), ()) if inside else ())):
+                # Each file beside a ``tests/main.rs`` is a crate of its own.
+                own = at.name in _TARGET_DIRS and PurePosixPath(above).name in _CRATE_ROOTS
+                if above in self._paths and above != path and (inside or not own):
+                    yield above, inside
+            if at.parent == at:
+                return
+            at, inside = at.parent, (at.name, *inside)
 
-    def crate(self, name: str) -> str | None:
-        source = self._sources().get(name)
+    def crate(self, name: str, path: str) -> str | None:
+        source = self._source_of(name, path)
         return _crate_root_file(source, self._files) if source is not None else None
 
     def files(self, root: str) -> Iterator[str]:
@@ -123,5 +160,5 @@ class RustScopes:
                 for path, parsed in files.items()
                 if parsed.file_info.language == "rust" and parsed.flow is not None
             ),
-            RustCrates(files, self._get_rust_crate_src),  # type: ignore[attr-defined]
+            RustCrates(files, self._rust_crate_source),  # type: ignore[attr-defined]
         )

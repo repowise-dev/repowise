@@ -669,3 +669,187 @@ fuzz_target!(|data: &[u8]| -> Corpus { /*closure*/run(data).map_or(1, |_| 2) });
 fuzz_target!(|data: &[u8]| { let _ = /*block*/run(data); });
 """)
     assert found == {"closure": "run@1", "block": "run@1"}
+
+
+_AB = """pub struct A;
+impl A { pub fn g(&self) {} }
+pub struct B;
+impl B { pub fn g(&self) {} }
+"""
+
+
+def test_an_associated_type_that_names_another_keeps_the_methods(asked: Asked) -> None:
+    found = asked("""pub trait Service { type Response; type Error; type Future; fn call(&self); }
+pub struct S;
+impl S { pub fn mk() -> S { S } pub fn check(&self) {} }
+impl Service for S {
+    type Response = u8;
+    type Error = String;
+    type Future = Result<Self::Response, Self::Error>;
+    fn call(&self) { self./*own*/check(); }
+}
+fn f() { S::/*made*/mk()./*trait*/call(); }
+""")
+    assert found == {"own": "S::check@3", "made": "S::mk@3", "trait": "S::call@8"}
+
+
+def test_a_place_without_a_name_keeps_its_type(asked: Asked) -> None:
+    found = asked(_AB + """enum E { P(A, B) }
+fn f(pairs: Vec<(A, B)>, (_, p): (A, B), e: E, o: Option<(A, B)>) {
+    for (_, b) in &pairs { b./*loop*/g(); }
+    pairs.iter().for_each(|(_, b)| b./*closure*/g());
+    if let E::P(_, b) = e { b./*variant*/g(); }
+    if let Some((_, b)) = o { b./*nested*/g(); }
+    p./*param*/g();
+}
+""")
+    assert set(found.values()) == {"B::g@4"}
+
+
+def test_a_file_of_a_module_inside_an_inline_module(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "mod utils { pub mod general; }\nmod user;\npub fn top() {}\n",
+            "src/utils/general.rs": "pub fn f() { super::super::/*up*/top(); "
+            "crate::user::/*across*/u(); }\n",
+            "src/user.rs": "pub fn u() { crate::utils::general::/*down*/f(); }\n",
+            "tests/all.rs": "mod test { mod helpers; fn t() { helpers::/*test*/h(); } }\n",
+            "tests/test/helpers.rs": "pub fn h() {}\n",
+        }
+    )
+    assert found == {
+        "up": "src/lib.rs::top@3",
+        "across": "src/user.rs::u@1",
+        "down": "src/utils/general.rs::f@1",
+        "test": "tests/test/helpers.rs::h@1",
+    }
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_crate_under_the_name_its_user_gives_it(asked: Asked, shared: bool) -> None:
+    written = 'tui = { package = "my-tui", path = "../tui" }\n'
+    found = asked(
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["app", "tui"]\n'
+            + (f"[workspace.dependencies]\n{written}" if shared else ""),
+            "app/Cargo.toml": '[package]\nname = "app"\n[dependencies]\n'
+            + ("tui.workspace = true\n" if shared else written),
+            "app/src/main.rs": "fn main() { tui::Span::/*path*/raw(); }\n",
+            "tui/Cargo.toml": '[package]\nname = "my-tui"\n',
+            "tui/src/lib.rs": "pub struct Span;\nimpl Span { pub fn raw() {} }\n",
+        }
+    )
+    assert found == {"path": "tui/src/lib.rs::Span::raw@2"}
+
+
+def test_an_impl_of_an_unknown_trait_keeps_its_methods(asked: Asked) -> None:
+    found = asked("""use ratatui::prelude::*;
+pub struct W;
+impl Widget for W { fn render(&self) {} }
+fn f(w: W) { w./*method*/render(); W::/*path*/render(&w); w./*default*/other(); }
+""")
+    assert found == {"method": "W::render@3", "path": "W::render@3", "default": "?receiver"}
+
+
+def test_a_trait_of_the_library_is_asked_only_where_it_is_named(asked: Asked) -> None:
+    text = _AB + "fn f(x: Rc<RefCell<A>>) { x.borrow()./*shared*/g(); x.borrow_mut()./*mut*/g(); }\n"
+    found = asked("use std::rc::Rc;\nuse std::cell::RefCell;\n" + text)
+    assert set(found.values()) == {"A::g@4"}
+
+
+def test_an_operator_gives_what_the_fitting_impl_says(asked: Asked) -> None:
+    found = asked(_AB + """use std::ops::{Index, Mul, Neg};
+impl Mul<f64> for A { type Output = A; fn mul(self, o: f64) -> A { self } }
+impl Mul<B> for A { type Output = B; fn mul(self, o: B) -> B { o } }
+impl Mul<A> for f64 { type Output = B; fn mul(self, o: A) -> B { B } }
+impl Neg for A { type Output = B; fn neg(self) -> B { B } }
+impl Index<usize> for A { type Output = A; fn index(&self, i: usize) -> &A { self } }
+impl Index<&str> for A { type Output = B; fn index(&self, i: &str) -> &B { todo!() } }
+fn f(a: A, b: B, k: f64) {
+    (a * k)./*scaled*/g(); (a * 2.0)./*number*/g(); (a * b)./*product*/g(); (k * a)./*left*/g();
+    (-a)./*negated*/g(); a[0]./*at*/g(); a["x"]./*key*/g(); (a * unknown())./*open*/g();
+}
+""")
+    of_a, of_b = "A::g@2", "B::g@4"
+    assert found == {
+        "scaled": of_a,
+        "number": of_a,
+        "product": of_b,
+        "left": of_b,
+        "negated": of_b,
+        "at": of_a,
+        "key": of_b,
+        "open": "?receiver",
+    }
+
+
+def test_a_star_leads_behind_the_wrapper(asked: Asked) -> None:
+    found = asked("""pub trait Named { fn name(&self); }
+pub struct A;
+impl Named for A { fn name(&self) {} }
+impl<T: Named + ?Sized> Named for Box<T> { fn name(&self) { (**self)./*inner*/name(); } }
+fn f(b: Box<A>, r: &A) { b./*wrapper*/name(); (*b)./*held*/name(); (*r)./*same*/name(); }
+""")
+    assert found == {
+        "inner": "Named::name@1",
+        "wrapper": "impl#Named for Box<T>::name@4",
+        "held": "A::name@3",
+        "same": "A::name@3",
+    }
+
+
+def test_a_call_by_the_trait_runs_its_impl(asked: Asked) -> None:
+    found = asked("""pub trait T { fn go(&self); }
+pub struct A;
+impl A { pub fn go(&self) {} }
+impl T for A {
+    fn go(&self) {}
+}
+fn f(a: A) { a./*method*/go(); T::/*trait*/go(&a); <A as T>::/*qualified*/go(&a); }
+""")
+    assert found["method"].endswith("@3")
+    assert found["trait"].endswith("@5")
+    assert found["qualified"].endswith("@5")
+
+
+def test_what_the_source_does_not_show_stays_open(asked: Asked) -> None:
+    found = asked("""use visit::Visit;
+macro_rules! imp { ($t:ident) => { impl $t { pub fn gen(&self) {} } } }
+pub struct A;
+imp!(A);
+#[derive(Clone, Builder)]
+pub struct C;
+#[derive(Clone, Debug)]
+pub struct Plain;
+#[derive(Debug, thiserror::Error)]
+pub struct Fail;
+pub trait Rep { fn rep(&self) {} }
+impl<T: std::error::Error> Rep for T {}
+impl Visit for A { fn visit(&self) {} }
+fn f<V: Visit>(a: A, p: Plain, e: Fail, o: other::Error, v: V) {
+    a./*macro*/gen(); C::/*derived*/builder(); p./*nothing*/missing();
+    e./*blanket*/rep(); o./*foreign*/rep(); p./*lacks*/rep();
+    v./*bound*/visit(); Visit::/*trait*/visit(&a); v./*unseen*/leave();
+}
+""")
+    outside = {name for name, answer in found.items() if answer == "outside"}
+    assert outside == {"nothing", "lacks", "unseen"}
+
+
+def test_an_associated_type_is_not_named_by_itself(asked: Asked) -> None:
+    found = asked("""pub trait Conn { fn send(&self); }
+pub trait Pool { type Conn: Conn; fn get(&self) -> Self::Conn; }
+fn f<P: Pool>(p: P) { p.get()./*bound*/send(); }
+""")
+    assert found == {"bound": "Conn::send@1"}
+
+
+def test_a_boxed_function_and_a_later_value(asked: Asked) -> None:
+    found = asked(_AB + """fn f(make: Box<dyn Fn() -> A>, c: bool) {
+    make()./*boxed*/g();
+    let y;
+    if c { y = B; } else { y = B; }
+    y./*later*/g();
+}
+""")
+    assert found == {"boxed": "A::g@2", "later": "B::g@4"}

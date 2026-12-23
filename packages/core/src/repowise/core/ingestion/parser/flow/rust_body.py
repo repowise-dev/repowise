@@ -400,12 +400,12 @@ class BodyReader(SyntaxReader):
             case "or_pattern":
                 return ("or", tuple(map(self.pattern, named(node))))
             case "slice_pattern":
-                return ("slice", tuple(map(self.pattern, named(node))))
+                return ("slice", tuple(map(self.pattern, _places(node))))
             case "tuple_pattern":
-                return self._row(None, named(node))
+                return self._row(None, _places(node))
             case "tuple_struct_pattern":
                 written = node.child_by_field_name("type")
-                return self._row(self.path(written), [c for c in named(node) if c != written])
+                return self._row(self.path(written), [c for c in _places(node) if c != written])
             case "struct_pattern":
                 return self._field_patterns(node)
         return None
@@ -574,3 +574,9 @@ def _separated(tokens: list[Any]) -> Iterator[list[Any]]:
             before = kind
     if part:
         yield part
+
+
+def _places(pattern: Any) -> list[Any]:
+    """The parts of a *pattern* in order, ``_`` among them, which the grammar gives no name."""
+    parts = [c for c in pattern.children if c.is_named or c.type == "_"]
+    return [c for c in parts if c.type not in SKIPPED]

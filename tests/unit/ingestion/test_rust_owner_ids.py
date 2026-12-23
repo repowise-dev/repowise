@@ -369,3 +369,24 @@ def test_an_update_that_only_reorders_equals_a_full_build(
     for text in (head + second + first, head + first + second):
         _, wrong, _ = repo.update({**files, path: text})
         assert wrong == []
+
+
+@pytest.mark.parametrize("block", ['extern "C"', 'unsafe extern "C"'])
+def test_an_extern_function_leads_to_its_c_definition(tmp_path: Path, block: str) -> None:
+    files = {
+        "src/lib.rs": block + ' {\n    pub fn user_agent() -> *const u8;\n}\n'
+        "pub fn run() { unsafe { user_agent(); } }\n",
+        "export.c": 'const char *user_agent(void)\n{\n\treturn "x";\n}\n',
+    }
+    graph = _graph(files, tmp_path)
+    assert "export.c::user_agent" in graph.successors("src/lib.rs::run")
+
+
+def test_a_trait_method_stays_the_callee(tmp_path: Path) -> None:
+    files = {
+        "store.rs": "pub trait Store { fn put(&self); }\npub fn run(s: &dyn Store) { s.put(); }\n",
+        "other.rs": "use crate::store::run;\npub struct Store;\nimpl Store { pub fn put(&self) {} }\n",
+        "lib.rs": "mod store;\nmod other;\n",
+    }
+    callees = _graph(files, tmp_path).successors("store.rs::run")
+    assert [c for c in callees if c.endswith("put")] == ["store.rs::Store::put"]

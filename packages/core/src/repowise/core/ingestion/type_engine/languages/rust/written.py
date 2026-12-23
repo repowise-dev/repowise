@@ -8,30 +8,9 @@ from ...facts import TRef
 from ...frontend import Place
 from ...index import Index, TypeInfo
 from ...types import NULL, Type, substitute
-from .modules import TYPES, Item, Modules
+from .modules import PRIMITIVES, TYPES, Item, Modules
 from .traits import Traits
 
-PRIMITIVES = frozenset(
-    [
-        "str",
-        "bool",
-        "char",
-        "u8",
-        "u16",
-        "u32",
-        "u64",
-        "u128",
-        "usize",
-        "i8",
-        "i16",
-        "i32",
-        "i64",
-        "i128",
-        "isize",
-        "f32",
-        "f64",
-    ]
-)
 #: Among the arguments of a type: those left out are inferred, not the defaults.
 OPEN = ("open",)
 _NAMED = ("assoc", "open")
@@ -63,7 +42,7 @@ class Written:
         """The type a name or a path means."""
         _, name, args, before = ref
         if before is None:
-            if name in at.params:
+            if name in at.params and not self._is_associated(at.params[name]):
                 return at.params[name]
             if name == "Self":
                 return self._self(at.owner)
@@ -84,6 +63,13 @@ class Written:
         return self.of_item(
             self._modules.path(tuple(path), self._modules.scope_of(at), TYPES), args, at
         )
+
+    def _is_associated(self, param: Type) -> bool:
+        """Whether *param* is an associated type of a trait, which only ``Self::`` names."""
+        info = self._index.types.get(param[1]) if param is not None else None
+        if param is None or info is None or info.kind != "trait":
+            return False
+        return any(m.decl.kind == "assoc" for m in self._index.own(info, param[2]))
 
     def _associated(self, base: Type, name: str) -> Type:
         if base is not None and base[0] == "v" and base[2] == "Self":

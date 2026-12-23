@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
 from .call_receiver_typing import (
@@ -36,6 +36,9 @@ from .resolvers.perl import is_perl_pragma
 from .source_text import source_bytes
 from .symbol_identity import outer_scope
 from .type_names import bare_type_name, dotted_type_segments
+
+if TYPE_CHECKING:
+    from .resolvers.rust_workspace import CargoWorkspaceIndex
 
 
 class CallEngine(Protocol):
@@ -384,7 +387,8 @@ class LanguageStrategiesMixin:
 
         # Rust cross-crate resolution
         self._repo_path = repo_path
-        self._rust_crate_src: dict[str, str] | None = None  # lazy
+        self._cargo_index: CargoWorkspaceIndex | None = None
+        self._cargo_index_built = False
 
         # Go package-scoped resolution (lazy GoPackageIndex). ``_go_index``
         # holds the built index; ``_go_index_built`` distinguishes "not yet
@@ -432,33 +436,29 @@ class LanguageStrategiesMixin:
         self._build_roots: Any = None
         self._imported_roots: dict[str, frozenset[str | None]] = {}
 
-    def _get_rust_crate_src(self) -> dict[str, str]:
-        """Lazily build a mapping from normalised crate name to src/ dir."""
-        if self._rust_crate_src is not None:
-            return self._rust_crate_src
-        self._rust_crate_src = {}
-        if not self._repo_path:
-            return self._rust_crate_src
-        from .resolvers.rust_workspace import get_or_build_cargo_workspace_index
+    def _get_cargo_index(self) -> CargoWorkspaceIndex | None:
+        """The crates of the repo, None where it has none. Built on first use."""
+        if not self._cargo_index_built:
+            self._cargo_index_built = True
+            if self._repo_path:
+                from .resolvers.rust_workspace import get_or_build_cargo_workspace_index
 
-        class _Ctx:
-            def __init__(self, rp, pf):
-                self.repo_path = rp
-                self.parsed_files = pf
+                class _Ctx:
+                    repo_path = self._repo_path
+                    path_set = self._parsed_files
 
-        ctx = _Ctx(self._repo_path, self._parsed_files)
-        ws = get_or_build_cargo_workspace_index(ctx)
-        if ws:
-            for crate in ws.crates:
-                for import_name in crate.import_names:
-                    # First crate wins, as CargoWorkspaceIndex.lookup does.
-                    self._rust_crate_src.setdefault(import_name, crate.source_dir)
-        return self._rust_crate_src
+                self._cargo_index = get_or_build_cargo_workspace_index(_Ctx())
+        return self._cargo_index
+
+    def _rust_crate_source(self, name: str, path: str) -> str | None:
+        """The source directory of the crate the file *path* calls *name*."""
+        index = self._get_cargo_index()
+        return index.lookup(name, path) if index is not None else None
 
     def _get_go_index(self) -> Any:
         """Lazily build the GoPackageIndex (or None if unavailable).
 
-        Mirrors ``_get_rust_crate_src``: the resolver runs without a
+        Mirrors ``_get_cargo_index``: the resolver runs without a
         ``ResolverContext``, so it constructs a minimal stand-in and rebuilds
         the package index. The build is one walk over the ``.go`` files; the
         result is cached for the lifetime of the resolver.

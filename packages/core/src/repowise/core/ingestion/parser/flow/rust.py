@@ -31,7 +31,7 @@ from typing import Any
 
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
 from .rust_body import ITEMS, BodyReader
-from .rust_syntax import UNIT, future, named
+from .rust_syntax import SKIPPED, UNIT, future, named
 from .symbols import SymbolIds
 
 _STRUCTS = {"struct_item": "struct", "union_item": "struct"}
@@ -80,6 +80,42 @@ class _Module:
 
 #: The kind of the declaration that says which type a ``type X = ..`` is another name of.
 ALIAS = "type"
+
+
+#: Marks an ``impl`` that stands for whatever a macro or an attribute adds to its type.
+EXTENDED = "extended"
+#: What the compiler derives, all of which the bundled signatures give every type.
+_DERIVES = frozenset(
+    {"Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"}
+)
+#: Attributes that add nothing to a type.
+_PLAIN_ATTRIBUTES = frozenset(
+    {"allow", "cfg", "deny", "deprecated", "doc", "expect", "forbid", "must_use"}
+    | {"non_exhaustive", "repr", "warn"}
+)
+#: Macros that name types and add nothing to them.
+_PLAIN_MACROS = frozenset({"lazy_static", "thread_local"})
+
+
+def _identifiers(node: Any) -> list[str]:
+    """Every identifier in *node*, in order."""
+    found, pending = [], [node]
+    while pending:
+        at = pending.pop()
+        if at.type in ("identifier", "type_identifier"):
+            found.append(at.text.decode("utf-8", "replace"))
+        pending += reversed(at.children)
+    return found
+
+
+def _adds(attribute: Any) -> bool:
+    """Whether *attribute* may add something to the type it stands on."""
+    names = _identifiers(attribute)
+    if names[:1] == ["cfg_attr"]:
+        names = names[names.index("derive") :] if "derive" in names else ["cfg"]
+    if names[:1] == ["derive"]:
+        return any(name[:1].isupper() and name not in _DERIVES for name in names)
+    return not names or names[0] not in _PLAIN_ATTRIBUTES
 
 
 class _File:
@@ -139,11 +175,16 @@ class _File:
         those of a call: ``fuzz_target!(|data| run(data))``."""
         if node.type == "expression_statement":
             node = next(iter(named(node)), None)
+        if node is not None and node.type == "block":
+            # ``unsafe extern "C" { fn f(); }``, which the grammar reads as a stray block.
+            self.items(reader, named(node), module)
+            return
         if node is None or node.type != "macro_invocation":
             return
         declares = False
         trees = [c for c in node.children if c.type == "token_tree"]
-        if reader.text(node.child_by_field_name("macro")).endswith("cfg_if"):
+        called = reader.text(node.child_by_field_name("macro")).rpartition("::")[2]
+        if called == "cfg_if":
             trees = [c for tree in trees for c in tree.children if c.type == "token_tree"]
         for tree in trees:
             opened = tree.children[0]
@@ -155,7 +196,21 @@ class _File:
                     declares = True
                     self.items(reader, named(root), module)
         module.members.append(self._called_macro(reader, node, declares))
+        if not declares and called not in _PLAIN_MACROS:
+            written = dict.fromkeys(name for tree in trees for name in _identifiers(tree))
+            for name in written:
+                if name[:1].isupper():
+                    self._extended(name, reader.line(node), module)
         self._written_types(reader, [c for tree in trees for c in tree.children], module)
+
+    def _extended(self, name: str, line: int, module: _Module) -> None:
+        """Something at *line* may add to the type *name* what the source does not show."""
+        unique, target = module.unique(f"impl {name}"), ("n", name, (), None)
+        self._types.append(
+            TypeDecl(
+                unique, "impl", outer=module.number, mods=(EXTENDED,), line=line, target=target
+            )
+        )
 
     def _written_types(self, reader: BodyReader, tokens: list[Any], module: _Module) -> None:
         """The types a macro's arguments name in a form only the macro knows:
@@ -380,6 +435,12 @@ class _File:
             line=reader.line(node),
         )
         self._types.append(made)
+        before = node.prev_named_sibling
+        while before is not None and before.type in SKIPPED:
+            if before.type == "attribute_item" and _adds(before):
+                self._extended(name, reader.line(node), module)
+                break
+            before = before.prev_named_sibling
         module.members.append(
             Member(name, "type", value=(name, len(names)), mods=mods, symbol_id=symbol)
         )

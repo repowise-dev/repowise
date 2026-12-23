@@ -7,15 +7,19 @@ The arguments of a trait are its type parameters and then its associated types, 
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
-from ....parser.flow.rust import ALIAS
+from ....parser.flow.rust import ALIAS, EXTENDED
 from ...index import Index, MemberInfo, TypeInfo
 from ...types import Type, parts, rebuilt, substitute
-from .modules import TYPES, Modules, Scope
+from .modules import PRIMITIVES, TYPES, Modules, Scope
 
 Bindings = dict[Type, Type]
+
+#: A number written without its type, which any of those of numbers may be.
+NUMBER: Type = ("x", "{number}", ())
+_NUMBERS = PRIMITIVES - {"str", "bool", "char"}
 
 #: How deep one question about a trait may lead to others.
 _MAX_DEPTH = 12
@@ -31,12 +35,23 @@ _CLOSED = frozenset(
 class Impl(NamedTuple):
     info: TypeInfo
     target: Type
-    #: The trait with what the impl gives its associated types, None for an inherent one.
+    #: The trait without the associated types, see :meth:`Traits.trait_of`. None for an
+    #: inherent impl, and for a trait nothing is known of.
     trait: Type
+
+    @property
+    def is_inherent(self) -> bool:
+        return not any(f.decl.bases for f in self.info.fragments)
 
     @property
     def is_blanket(self) -> bool:
         return self.target is not None and self.target[0] == "v"
+
+
+class Impls(NamedTuple):
+    held: tuple[Impl, ...]
+    #: Whether these are all: no macro, attribute or unknown trait may add to the type.
+    closed: bool
 
 
 class Pick(NamedTuple):
@@ -77,8 +92,9 @@ class Traits:
 
     # -- Impls -------------------------------------------------------------
 
-    def trait_of(self, impl: TypeInfo) -> Type:
-        """The trait of *impl* with its associated types filled in."""
+    def _head(self, impl: TypeInfo) -> Type:
+        """The trait of *impl* as it is written. What it gives the associated types is left
+        out: that may name the impl's own type, which has to be looked up by this."""
 
         def compute() -> Type:
             written = self._index.bases(impl)
@@ -86,39 +102,62 @@ class Traits:
             info = self._index.info(trait)
             if trait is None or info is None:
                 return trait
-            given = list(trait[2])
-            for at, param in enumerate(info.params):
-                if given[at] is None and param is not None:
-                    held = [m for m in self._index.own(impl, param[2]) if m.decl.kind == "assoc"]
-                    given[at] = self._index.written_return(held[0]) if held else None
+            itself = (("v", info.key, "Self"),)
+            given = [
+                self._index.target(impl)
+                if held is None and p and self._index.bounds((*p[:2], f"={p[2]}")) == itself
+                else held
+                for held, p in zip(trait[2], info.params, strict=True)
+            ]
             return ("c", info.key, tuple(given))
+
+        return self._index.answer(("head", impl.key), compute, None)
+
+    def _given(self, impl: TypeInfo, name: str) -> Type:
+        """What *impl* gives the associated type *name*."""
+        held = [m for m in self._index.own(impl, name) if m.decl.kind == "assoc"]
+        return self._index.written_return(held[0]) if held else None
+
+    def trait_of(self, impl: TypeInfo) -> Type:
+        """The trait of *impl* with its associated types filled in."""
+
+        def compute() -> Type:
+            trait = self._head(impl)
+            info = self._index.info(trait)
+            if trait is None or info is None:
+                return trait
+            given = tuple(
+                held if held is not None or p is None else self._given(impl, p[2])
+                for held, p in zip(trait[2], info.params, strict=True)
+            )
+            return ("c", info.key, given)
 
         return self._index.answer(("trait_of", impl.key), compute, None)
 
-    def _impls(self, t: Type) -> tuple[Impl, ...]:
+    def _impls(self, t: Type) -> Impls:
         """The impls that may be of *t*, whatever its arguments: its own, then blankets."""
         assert t is not None
         kind = _kind(t)
 
-        def compute() -> tuple[Impl, ...]:
+        def compute() -> Impls:
             names = self._names(t)
             own: list[Impl] = []
             blanket: list[Impl] = []
+            closed = True
             for info in (i for name in (*names, "*") for i in self._index.impls(name)):
                 target = self._index.target(info)
                 if target is None:
                     continue
-                traited = any(f.decl.bases for f in info.fragments)
-                trait = self.trait_of(info) if traited else None
-                if traited and trait is None:
-                    continue
-                if target[0] == "v":
-                    blanket.append(Impl(info, target, trait))
+                impl = Impl(info, target, self._head(info))
+                if impl.is_blanket:
+                    blanket.append(impl)
                 elif target[: len(kind)] == kind:
-                    own.append(Impl(info, target, trait))
-            return (*own, *blanket)
+                    own.append(impl)
+                    known = impl.is_inherent or impl.trait is not None
+                    closed = closed and known and EXTENDED not in info.mods
+            return Impls((*own, *blanket), closed)
 
-        return self._index.answer(("impls_of", *kind), compute, ())
+        return self._index.answer(("impls_of", *kind), compute, Impls((), False))
 
     def _names(self, t: Type) -> list[str]:
         """The names an ``impl`` of *t* may be written on, those of its aliases too."""
@@ -140,7 +179,7 @@ class Traits:
 
         def compute() -> tuple[tuple[Impl, tuple[MemberInfo, ...]], ...]:
             found = []
-            for impl in self._impls(t):
+            for impl in self._impls(t).held:
                 held = self._named(impl.info, name)
                 if not held and (info := self._index.info(impl.trait)) is not None:
                     held = self._named(info, name)
@@ -157,7 +196,7 @@ class Traits:
         """The impls of *trait* that may be of *t*."""
 
         def compute() -> tuple[Impl, ...]:
-            return tuple(i for i in self._impls(t) if i.trait and i.trait[:2] == ("c", trait))
+            return tuple(i for i in self._impls(t).held if i.trait and i.trait[:2] == ("c", trait))
 
         return self._index.answer(("having", *_kind(t), trait), compute, ())
 
@@ -170,7 +209,9 @@ class Traits:
             return None
         return found
 
-    def _bounds_hold(self, impl: Impl, t: Type) -> bool:
+    def _bounds_hold(self, impl: Impl, t: Type) -> bool | None:
+        """Whether *t* has all that the blanket *impl* asks for. None: not known."""
+        holds: bool | None = True
         for bound in self._index.bounds(impl.target or ()):
             if bound[0] == "f":
                 if t is None or t[0] != "f":
@@ -180,8 +221,16 @@ class Traits:
             if info is None or (info.library and info.name not in _CLOSED):
                 continue
             if self.implements(t, bound[1]) is None:
-                return False
-        return True
+                if not self._may_have(t, info):
+                    return False
+                holds = None
+        return holds
+
+    def _may_have(self, t: Type, trait: TypeInfo) -> bool:
+        """Whether *t* may have the *trait* though no impl that was read says so."""
+        if t is None or not self._impls(t).closed:
+            return True
+        return trait.library and t[0] == "x" and t[1] not in PRIMITIVES
 
     def match(self, pattern: Type, t: Type, owner: str, found: Bindings) -> bool:
         """Whether *t* can be *pattern*, whose type parameters of *owner* go to *found*.
@@ -198,6 +247,8 @@ class Traits:
             return True
         if pattern[0] != t[0]:
             return False
+        if t == NUMBER:
+            return pattern[1] in _NUMBERS
         if pattern[0] in ("c", "x", "v") and pattern[1] != t[1]:
             return False
         if pattern[0] == "v":
@@ -278,8 +329,10 @@ class Traits:
             if info is not None and info.kind == "trait":
                 yield from self._above(t, t)
 
-    def implements(self, t: Type, key: str) -> Type:
-        """The trait *key* as *t* has it, None where it does not or nothing tells."""
+    def implements(self, t: Type, key: str, given: Type = None) -> Type:
+        """The trait *key* as *t* has it, None where it does not or nothing tells. *given*:
+        what the first type parameter of the trait has to take. What several impls say
+        differently is left open."""
         if t is None or is_variable(t) or not key:
             return None
         asked = (t, key)
@@ -291,12 +344,27 @@ class Traits:
             for trait in self._traits_of(t):
                 if trait is not None and trait[0] == "c" and trait[1] == key:
                     return trait
-            for impl, fixed in self.ways(t, key):
-                return self.settled(substitute(impl.trait, fixed))
-            return None
+            return self._by_impls(t, key, given)
         finally:
             self._depth -= 1
             self._asking.discard(asked)
+
+    def _by_impls(self, t: Type, key: str, given: Type) -> Type:
+        found: Type = None
+        for impl, fixed in self.ways(t, key):
+            if found is not None and (impl.is_blanket or not any(found[2])):
+                break
+            assert impl.trait is not None
+            if given is not None and not self.match(impl.trait[2][0], given, impl.info.key, fixed):
+                continue
+            trait = self.settled(substitute(self.trait_of(impl.info), fixed))
+            assert trait is not None
+            if found is None:
+                found = trait
+            else:
+                same = (a if a == b else None for a, b in zip(found[2], trait[2], strict=True))
+                found = ("c", key, tuple(same))
+        return found
 
     def ways(self, t: Type, key: str) -> Iterator[tuple[Impl, Bindings]]:
         """The impls that give *t* the trait *key*, with what their type parameters are."""
@@ -320,14 +388,17 @@ class Traits:
                 return found
         if base[0] in ("v", "p"):
             return ("p", base, trait, name)
-        if key is not None:
-            return self._associated(self.implements(base, key), key, name)
-        for impl in self._impls(base):
+        ways = self._having(base, key) if key is not None else self._impls(base).held
+        for impl in ways:
             info = self._index.info(impl.trait)
-            if info is not None and any(p is not None and p[2] == name for p in info.params):
-                found = self._associated(self.implements(base, info.key), info.key, name)
-                if found is not None:
-                    return found
+            if info is None or not any(p is not None and p[2] == name for p in info.params):
+                continue
+            fixed = self._fits(impl, base)
+            if fixed is None or not self.match(impl.trait, trait, impl.info.key, fixed):
+                continue
+            found = self.settled(substitute(self._given(impl.info, name), fixed))
+            if found is not None:
+                return found
         return None
 
     def _associated(self, trait: Type, key: str | None, name: str) -> Type:
@@ -410,11 +481,11 @@ class Traits:
             if fixed is None:
                 continue
             info = self._index.info(impl.trait)
-            trait = self.settled(substitute(impl.trait, fixed))
+            trait = self.settled(substitute(self.trait_of(impl.info), fixed))
             if info is not None:
                 fixed = {**fixed, **self._bindings(info, trait, t)}
             picks = [Pick(m, fixed, trait, t) for m in held]
-            into = inherent if impl.trait is None else blanket if impl.is_blanket else specific
+            into = inherent if impl.is_inherent else blanket if impl.is_blanket else specific
             into += picks
         return inherent, specific, blanket
 
@@ -422,19 +493,68 @@ class Traits:
         info = self._index.info(t)
         return info.library if info is not None else t is not None and t[0] in ("x", "a", "t")
 
-    def methods(self, t: Type, name: str) -> tuple[tuple[Pick, ...], bool]:
-        """What ``value.name()`` may run, and whether the type is known to its end: where
-        nothing is found, another trait then has it."""
+    def of_trait(self, t: Type, trait: Type, name: str) -> tuple[Pick, ...]:
+        """What the impls that give *t* the *trait* have as its *name*."""
+        if t is None or trait is None or is_variable(t):
+            return ()
+        _, specific, blanket = self._from_impls(t, name, method=False)
+        for picks in (specific, blanket):
+            found = [p for p in picks if p.trait is not None and p.trait[:2] == trait[:2]]
+            if found:
+                return tuple(p for p in found if self.match(p.trait, trait, "", {})) or tuple(found)
+        return ()
+
+    def methods(self, t: Type, name: str, scope: Scope) -> tuple[tuple[Pick, ...], bool]:
+        """What ``value.name()`` may run, and where nothing is found, whether it is certain
+        that nothing of the repo is."""
         last: Type = None
+        unnamed: tuple[Pick, ...] = ()
+        outside = True
         for last in self.steps(t):
             found = self.items(last, name, method=True)
-            if found:
+            if found and (self._is_known_by_traits(last) or self._is_named(found, scope)):
                 return found, True
-        if last is None or is_variable(last) or last[0] == "p":
-            return (), False
+            unnamed = unnamed or found
+            outside = outside and self.lacks(last, name)
+        if unnamed or last is None:
+            return unnamed, False
         # A pointer of a package nobody has read may lead to what it holds.
         held = last[2] if last[0] == "x" else ()
-        return (), not any(self.methods(arg, name)[0] for arg in held)
+        return (), outside and not any(self.methods(arg, name, scope)[0] for arg in held)
+
+    def _is_known_by_traits(self, t: Type) -> bool:
+        info = self._index.info(t)
+        return (t is not None and t[0] in ("v", "p")) or (info is not None and info.kind == "trait")
+
+    def _is_named(self, picks: tuple[Pick, ...], scope: Scope) -> bool:
+        """Whether one of *picks* is of no trait of the standard library that *scope* has to
+        name first: ``Borrow`` gives ``rc.borrow()`` only where it is brought in."""
+        for pick in picks:
+            info = self._index.info(pick.trait)
+            if info is None or not info.library or self._modules.in_prelude(info.name):
+                return True
+            if self._modules.named(scope, info.name, TYPES) == ("type", info.key):
+                return True
+        return False
+
+    def lacks(self, t: Type, name: str) -> bool:
+        """Whether it is certain that nothing of the repo is meant by *name* on *t*, for
+        which nothing was found."""
+        if t is None or is_variable(t) or t[0] == "p" or not self._impls(t).closed:
+            return False
+        if t[0] == "v" and not self.declared_bounds(t):
+            # A bound that nothing is known of is not among them.
+            return False
+        if any(self._bounds_hold(i, t) is None for i, _ in self._declaring(t, name) if i.is_blanket):
+            return False
+        return not any(self._is_given_here(trait, name) for trait in (t, *self._traits_of(t)))
+
+    def _is_given_here(self, trait: Type, name: str) -> bool:
+        """Whether an impl of the repo gives a trait from outside its *name*."""
+        if trait is None or trait[0] != "x":
+            return False
+        impls: Iterable[TypeInfo] = self._index.derived(trait[1].rpartition("::")[2])
+        return any(self._named(i, name) for i in impls if i.kind == "impl")
 
     def in_scope(self, picks: tuple[Pick, ...], scope: Scope) -> tuple[Pick, ...]:
         """Those of *picks* whose trait has a name in *scope*, all where none has."""

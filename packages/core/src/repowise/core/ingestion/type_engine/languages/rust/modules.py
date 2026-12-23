@@ -18,6 +18,8 @@ from ...index import Index, MemberInfo
 
 Scope = tuple[str, str | None]
 Item = tuple[Any, ...] | None
+#: The names of the inline modules around something in a file, the outermost first.
+Inside = tuple[str, ...]
 
 TYPES, VALUES, MACROS = "types", "values", "macros"
 #: What the members of each kind are called in, beside ``use``.
@@ -30,6 +32,10 @@ _SPACES = {
     "const": (VALUES,),
     "macro": (MACROS,),
 }
+PRIMITIVES = frozenset(
+    ["str", "bool", "char", "f32", "f64"]
+    + [sign + size for sign in "ui" for size in ("8", "16", "32", "64", "128", "size")]
+)
 _KEYWORDS = frozenset({"crate", "$crate", "self", "super", "::"})
 _STANDARD = frozenset({"std", "core", "alloc"})
 
@@ -37,14 +43,15 @@ _STANDARD = frozenset({"std", "core", "alloc"})
 class Crates(Protocol):
     """How files make up crates, as the build's import resolver decided."""
 
-    def child(self, path: str, name: str) -> str | None:
-        """The file of the module *name* that the file *path* declares."""
+    def child(self, path: str, inside: Inside, name: str) -> str | None:
+        """The file of the module *name* that the file *path* declares *inside* a module."""
 
-    def parent(self, path: str) -> str | None:
-        """The file that declares the module *path* is, None for the root of a crate."""
+    def parents(self, path: str) -> Iterable[tuple[str, Inside]]:
+        """Where the module *path* is may be declared, the likeliest first. Nothing for the
+        root of a crate."""
 
-    def crate(self, name: str) -> str | None:
-        """The root file of the crate of the repo that code calls *name*."""
+    def crate(self, name: str, path: str) -> str | None:
+        """The root file of the crate of the repo that the file *path* calls *name*."""
 
     def files(self, root: str) -> Iterable[str]:
         """Every file of the crate *root* is the root of."""
@@ -54,7 +61,7 @@ class Modules:
     def __init__(self, index: Index, crates: Crates) -> None:
         self._index = index
         self._crates = crates
-        self._parents: dict[str, str | None] = {}
+        self._parents: dict[str, Scope | None] = {}
 
     # -- Scopes ------------------------------------------------------------
 
@@ -89,14 +96,27 @@ class Modules:
         around = self._around(scope)
         if around is not None:
             return self._module(around)
-        path = self._declaring_file(scope[0])
-        return (path, None) if path is not None else None
-
-    def _declaring_file(self, path: str) -> str | None:
-        """The file that declares the module *path* is."""
+        path = scope[0]
         if path not in self._parents:
-            self._parents[path] = self._crates.parent(path) if path != LIBRARY else None
+            self._parents[path] = self._declaring(path) if path != LIBRARY else None
         return self._parents[path]
+
+    def _declaring(self, path: str) -> Scope | None:
+        """The module that declares the one *path* is."""
+        *_, folder, file = ("", *path.split("/"))
+        name = folder if file == "mod.rs" else file.removesuffix(".rs")
+        for above, inside in self._crates.parents(path):
+            if not inside:
+                return above, None
+            key = f"{above}|{'.'.join(inside)}"
+            around = self._index.types.get(key)
+            if around and any(m.decl.kind == "mod" for m in self._index.own(around, name)):
+                return above, key
+        return None
+
+    @staticmethod
+    def _inside(scope: Scope) -> Inside:
+        return tuple(scope[1].removeprefix(f"{scope[0]}|").split(".")) if scope[1] else ()
 
     def _root(self, path: str) -> Scope:
         """The root module of the crate *path* belongs to."""
@@ -161,13 +181,14 @@ class Modules:
             built = space == TYPES or not {"tuple", "unit"}.isdisjoint(decl.mods)
             return ("type", key) if built else None
         if decl.kind == "mod":
-            return self._file_module(scope[0], decl.name)
+            return self._file_module(scope, decl.name)
         return (decl.kind, member.id)
 
-    def _file_module(self, path: str, name: str) -> Item:
-        """The module *name* in a file of its own, under the module *path* is."""
+    def _file_module(self, scope: Scope, name: str) -> Item:
+        """The module *name* in a file of its own, under the module *scope*."""
+        path = scope[0]
         self._index.log.ask(("scope", path))
-        found = self._crates.child(path, name) if path != LIBRARY else None
+        found = self._crates.child(path, self._inside(scope), name) if path != LIBRARY else None
         return ("module", found, None) if found is not None else None
 
     def _used(self, scope: Scope, name: str, path: Any, space: str) -> Item:
@@ -209,10 +230,19 @@ class Modules:
                 if first is not None:
                     found.append((self._walk(first, path[1:], TYPES, path), public))
                 else:
-                    found.append((self._from_crate(path, TYPES), public))
-            return tuple(found)
+                    found.append((self._from_crate(path, TYPES, scope[0]), public))
+            # A name of a standard module that is not known to have it comes last.
+            opened = [(("module", LIBRARY, None), p) for item, p in found if self._is_unread(item)]
+            return (*(f for f in found if not self._is_unread(f[0])), *opened)
 
         return self._index.answer(("globs", *scope), compute, ())
+
+    @staticmethod
+    def _is_unread(item: Item) -> bool:
+        """Whether *item* is a standard module the bundled signatures leave out. They have
+        its names among those at the top."""
+        outside = item is not None and item[0] == "outside"
+        return outside and item is not None and item[1].partition("::")[0] in _STANDARD
 
     def _through_globs(self, scope: Scope, name: str, space: str) -> Item:
         return self._through(self._globs(scope), scope, name, space)
@@ -278,13 +308,13 @@ class Modules:
             above = self._parent(scope)
             found = ("module", *above) if above is not None else None
         elif first == "::":
-            return self._from_crate(rest, space)
+            return self._from_crate(rest, space, scope[0])
         else:
             found = self.named(scope, first, inside)
             if found is None and (rest or use):
-                found = self._crate(first)
+                found = self._crate(first, scope[0])
                 if found is None and (use or first in _STANDARD):
-                    return self._from_crate(path, space)
+                    return self._from_crate(path, space, scope[0])
             if found is None and not rest:
                 return self._prelude(first, space)
             if found is None:
@@ -293,17 +323,19 @@ class Modules:
                 return ("outside", "::".join(path))
         return self._walk(found, rest, space, path)
 
-    def _crate(self, name: str) -> Item:
+    def _crate(self, name: str, path: str) -> Item:
+        """The crate that the file *path* calls *name*."""
         self._index.log.ask(("crate", name))
-        root = self._crates.crate(name)
+        root = self._crates.crate(name, path)
         return ("module", root, None) if root is not None else None
 
-    def _from_crate(self, path: tuple[str, ...], space: str) -> Item:
+    def _from_crate(self, path: tuple[str, ...], space: str, at: str) -> Item:
+        """What the *path* that the file *at* writes names, its first part a crate."""
         if not path:
             return None
         if path[0] in _STANDARD:
             return self._standard(path[1:], space) or ("outside", "::".join(path))
-        root = self._crate(path[0])
+        root = self._crate(path[0], at)
         if root is None:
             return ("outside", "::".join(path))
         return self._walk(root, path[1:], space, path)
@@ -324,7 +356,7 @@ class Modules:
                         found = self._exported_macro(scope, name)
                     if found is None and inside == TYPES and scope[1] is None:
                         # A module that only a macro declares.
-                        found = self._file_module(scope[0], name)
+                        found = self._file_module(scope, name)
             elif found[0] == "type":
                 found = self._variant(found[1], name) if inside == space else None
             elif found[0] == "outside":
@@ -336,11 +368,11 @@ class Modules:
     def _prelude(self, name: str, space: str) -> Item:
         return (
             self._declared((LIBRARY, None), name, space, public=True)
-            if self._exports(name)
+            if self.in_prelude(name)
             else None
         )
 
-    def _exports(self, name: str) -> bool:
+    def in_prelude(self, name: str) -> bool:
         """Whether the standard library puts *name* in scope everywhere."""
         return any("pub" in m.decl.mods for m in self._index.exported(LIBRARY, name))
 
@@ -369,7 +401,7 @@ class Modules:
             root = path[0] if path[0] not in ("crate", "$crate") else None
             if root is None:
                 return self._exported_macro(self._root(scope[0]), name)
-            held = self._crate(root)
+            held = self._crate(root, scope[0])
             if held is None:
                 return self.path(path, scope, MACROS)
             return self._exported_macro(held[1:], name)  # type: ignore[arg-type]

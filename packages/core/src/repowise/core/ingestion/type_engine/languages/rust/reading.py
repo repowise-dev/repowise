@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from typing import Any
 
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
@@ -17,9 +18,9 @@ from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
 from ...types import NULL, Type, substitute
 from .inference import Inference
-from .modules import TYPES, VALUES, Item, Modules
-from .traits import Pick, Traits, is_variable
-from .written import OPEN, PRIMITIVES
+from .modules import PRIMITIVES, TYPES, VALUES, Item, Modules
+from .traits import NUMBER, Pick, Traits, is_variable
+from .written import OPEN
 
 UNIT: Type = ("t", (), ())
 BOOL: Type = ("x", "bool", ())
@@ -230,8 +231,22 @@ class RustReader:
         return self._std(kind, ends[0] if ends else ("x", "usize", ()))
 
     def _read_unary(self, expr: Any, env: _Env, wanted: Type) -> Type:
-        # What ``*x`` gives is looked for behind ``x`` anyway.
-        return self._read(expr[2], env, wanted if expr[1] != "*" else None)
+        _, op, value = expr
+        if op == "*":
+            t = self._read(value, env)
+            # What a reference points to is its type already.
+            return self._behind(self._infer.known(t)) if self._form(value, env) == VALUE else t
+        if op not in ("-", "!"):
+            return self._read(value, env, wanted)
+        t = self._infer.known(self._read(value, env, wanted))
+        if t is None or t[0] != "c":
+            return t
+        has = self._traits.implements(t, self._traits.std("Neg" if op == "-" else "Not"))
+        return self._traits.project(t, has, "Output") if has is not None else None
+
+    def _behind(self, t: Type) -> Type:
+        """What a smart pointer *t* holds, *t* itself where it is none."""
+        return next(islice(self._traits.steps(t), 1, None), t)
 
     def _read_operator(self, expr: Any, env: _Env, _wanted: Type) -> Type:
         op = expr[1]
@@ -239,14 +254,17 @@ class RustReader:
         right = self._read(expr[3], env, left if op in _TRUTH else None)
         if op in _TRUTH:
             return BOOL
-        if left is None or left[0] != "c":
+        right = self._infer.known(right)
+        simple = right is None or is_variable(right) or _is_primitive(right)
+        if simple and (left is None or is_variable(left) or _is_primitive(left)):
             return left if left is not None else right
         trait = self._traits.std(_OPERATORS.get(op, ""))
-        return self._traits.project(left, ("c", trait, ()), "Output") if trait else None
+        has = self._traits.implements(left, trait, _operand(expr[3], right))
+        return self._traits.project(left, has, "Output") if has is not None else None
 
     def _read_item(self, expr: Any, env: _Env, _wanted: Type) -> Type:
         held = self._infer.known(self._read(expr[1], env))
-        self._read(expr[2], env)
+        at = self._infer.known(self._read(expr[2], env))
         index = self._traits.std("Index")
         for t in self._traits.steps(held):
             if t is None or t == STR:
@@ -255,7 +273,7 @@ class RustReader:
                 return t if expr[3] else t[1]
             if expr[3] and self._is_std(t, "Vec", "String"):
                 continue
-            has = self._traits.implements(t, index)
+            has = self._traits.implements(t, index, _operand(expr[2], at))
             if has is not None:
                 return self._traits.project(t, has, "Output")
         return None
@@ -302,7 +320,8 @@ class RustReader:
     def _read_let(self, expr: Any, env: _Env, _wanted: Type) -> Type:
         _, pattern, ref, value, other = expr
         written = self._infer.filled(self._index.resolve(ref, env.at)) if ref else None
-        t = self._check(value, env, written)
+        # ``let x;`` holds what is assigned later.
+        t = self._check(value, env, written) if value is not None else self._infer.fresh()
         self._read(other, env)
         self._bind(pattern, written if written is not None else t, env)
         if pattern is not None and pattern[0] == "bind":
@@ -629,8 +648,12 @@ class RustReader:
     def _of_trait(self, trait: Type, on: Type, name: str, targs: Any, env: _Env) -> _Callee | Type:
         """An item a call names by its trait. The type it is meant of may come later."""
         info = self._index.info(trait)
-        held = self._index.own(info, name) if info is not None else ()
-        if info is None or trait is None or not held or not held[0].is_function:
+        if info is None:
+            # A trait from outside: what the repo implements it with.
+            known = self._traits.of_trait(self._infer.known(on), trait, name)
+            return self._called(known, targs, env) if known else None
+        held = self._index.own(info, name)
+        if trait is None or not held or not held[0].is_function:
             return None
         on = self._infer.filled(on)
         given = self._infer.filled(trait)
@@ -687,7 +710,10 @@ class RustReader:
         elif callee[0] == "path":
             found, site = self._callee(callee[1], env), callee[2]
         else:
-            found = self._infer.function(self._infer.known(self._read(callee, env)))
+            t = self._infer.known(self._read(callee, env))
+            # ``Box<dyn Fn()>`` is called as what it holds.
+            held = (s for s in self._traits.steps(t) if s is not None and s[0] == "f")
+            found = next(held, None) or self._infer.function(t)
         if isinstance(found, _Callee):
             if found.picks:
                 self._ran[id(callee)] = found.picks[0].member
@@ -708,7 +734,8 @@ class RustReader:
         if names[0] == "<>" or len(names) > 1:
             base = self._type_at(path[:-1], env)
             if base is not None:
-                return OUTSIDE
+                lacks = self._traits.lacks(base, names[-1])
+                return OUTSIDE if lacks else Answer(unknown="receiver")
             item = self._modules.path(names[:-1], self._modules.scope_of(env.at), TYPES)
             outside = item is not None and item[0] == "outside"
             return OUTSIDE if outside or names[0] in PRIMITIVES else Answer(unknown="no_type")
@@ -718,14 +745,19 @@ class RustReader:
     def _method_call(self, callee: Any, args: Any, env: _Env, wanted: Type) -> Type:
         _, value, name, targs, site = callee
         on = self._infer.known(self._read(value, env))
-        picks, ended = self._traits.methods(on, name)
+        scope = self._modules.scope_of(env.at)
+        picks, outside = self._traits.methods(on, name, scope)
+        if picks and value[:2] == ("unary", "*") and self._form(value[2], env) is None:
+            # ``*x`` is what ``x`` refers to, or what a smart pointer holds.
+            held, _ = self._traits.methods(self._behind(on), name, scope)
+            picks, outside = (picks, outside) if held == picks else ((), False)
         if len({_owner_form(p) for p in picks} | {VALUE}) > 1:
             picks = _of_form(picks, self._form(value, env))
         if not picks:
-            self._answers[site] = OUTSIDE if ended else Answer(unknown="receiver")
+            self._answers[site] = OUTSIDE if outside else Answer(unknown="receiver")
             self._each(args, env)
             return None
-        picks = self._traits.in_scope(picks, self._modules.scope_of(env.at))
+        picks = self._traits.in_scope(picks, scope)
         found = self._called(picks, targs, env)
         found.params = found.params[1:]
         self._ran[id(callee)] = picks[0].member
@@ -818,7 +850,9 @@ class RustReader:
             return None
         match expr[0]:
             case "unary":
-                return expr[1] if expr[1] in ("&", "&mut") else None if expr[1] == "*" else VALUE
+                if expr[1] == "*":
+                    return None if self._form(expr[2], env) in (None, VALUE) else VALUE
+                return expr[1] if expr[1] in ("&", "&mut") else VALUE
             case "name":
                 return env.form(expr[1])
             case "call" | "member":
@@ -857,11 +891,7 @@ class RustReader:
         """*callee* with the impl of the type its trait is meant of."""
         on = self._infer.known(callee.implementor)
         pick = callee.picks[0]
-        found = tuple(
-            p
-            for p in self._traits.items(on, pick.member.name)
-            if p.trait is not None and pick.trait is not None and p.trait[:2] == pick.trait[:2]
-        )
+        found = self._traits.of_trait(on, self._infer.full(pick.trait), pick.member.name)
         return replace(callee, picks=_of_form(found, callee.form) or callee.picks)
 
     def _answer(self, site: int, callee: _Callee) -> None:
@@ -978,6 +1008,15 @@ class RustReader:
             kind, given = _MACROS[name]
             return self._std(kind, *given)
         return None
+
+
+def _operand(expr: Any, t: Type) -> Type:
+    """What an operator is given by *expr*, which is read as a *t*."""
+    return NUMBER if t is None and expr is not None and expr[0] == "number" else t
+
+
+def _is_primitive(t: Type) -> bool:
+    return t is not None and t[0] == "x" and t[1] in PRIMITIVES
 
 
 def _form_of(mods: Iterable[str]) -> str:
