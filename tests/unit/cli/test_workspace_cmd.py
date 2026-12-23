@@ -662,6 +662,25 @@ class TestWorkspaceDiagnostics:
         assert "has no cross-repo graph yet" in result.output
         assert "Next: repowise update --workspace" in result.output
 
+    @pytest.mark.parametrize("fmt", ["table", "json"])
+    def test_diagnostics_unknown_repo_errors(self, runner, tmp_path, fmt):
+        self._setup(tmp_path)
+        result = runner.invoke(
+            cli,
+            ["workspace", "diagnostics", str(tmp_path), "--repo", "backnd", "--format", fmt],
+        )
+        assert result.exit_code == 1, result.output
+        assert "has the alias 'backnd'" in result.output
+        assert "backend, frontend" in result.output
+
+    def test_diagnostics_known_repo_with_no_findings_passes(self, runner, tmp_path):
+        self._setup(tmp_path)
+        result = runner.invoke(
+            cli, ["workspace", "diagnostics", str(tmp_path), "--repo", "frontend"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "no orphan providers" in result.output
+
     def test_diagnostics_help(self, runner):
         result = runner.invoke(cli, ["workspace", "diagnostics", "--help"])
         assert result.exit_code == 0
@@ -1697,3 +1716,45 @@ class TestWorkspaceImpactedTests:
         assert result.stdout.strip() == ""
         assert "No tests found" in result.stderr
         assert "contract map" in result.stderr
+
+    @pytest.mark.parametrize("fmt", ["table", "json", "list"])
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["backend:a.py", "backnd:b.py"],
+            ["backend:a.py", "--target-repo", "frontend", "--target-repo", "backnd"],
+        ],
+        ids=["changed-file", "target-repo"],
+    )
+    def test_unknown_alias_errors(self, runner, empty_workspace, args, fmt):
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "impacted-tests",
+                *args,
+                "--path",
+                str(empty_workspace),
+                "--format",
+                fmt,
+            ],
+        )
+        assert result.exit_code == 1, result.output
+        assert "has the alias 'backnd'" in result.output
+        assert "backend, frontend" in result.output
+
+    def test_known_target_repo_with_no_tests_passes(self, runner, empty_workspace):
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "impacted-tests",
+                "backend:a.py",
+                "--target-repo",
+                "frontend",
+                "--path",
+                str(empty_workspace),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "No tests found" in result.output

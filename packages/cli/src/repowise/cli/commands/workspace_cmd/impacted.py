@@ -11,7 +11,7 @@ from repowise.cli.helpers import console, resolve_repo_path, run_async
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
 from ._shared import _require_workspace
-from .group import workspace_group
+from .group import _require_alias, workspace_group
 
 _UNRESOLVED_REASONS = {
     "no_index": "consumer has no index",
@@ -151,7 +151,9 @@ def workspace_impacted_tests(
         parsed_changed.append({"repo": repo, "path": path})
 
     start = resolve_repo_path(workspace_path)
-    ws_root, _ = _require_workspace(start)
+    ws_root, ws_config = _require_workspace(start)
+    for alias in (*(item["repo"] for item in parsed_changed), *target_repos):
+        _require_alias(ws_config, alias)
 
     from repowise.core.workspace.test_impact import (
         MAX_TESTS_PER_TARGET,

@@ -1923,6 +1923,8 @@ repowise workspace diagnostics --repo api --format json
 | `--repo` | One repo alias. | all |
 | `--format` | `table` or `json` (`--json` deprecated alias). | `table` |
 
+An alias the workspace does not have exits 1.
+
 ### `repowise workspace check`
 
 Architecture lint: declared `conformance:` rules and dependency cycles over the system graph. Exits 1 on any finding (CI gate).
@@ -1968,6 +1970,8 @@ repowise workspace impacted-tests backend:app/routers/users.py --target-repo fro
 | `--min-confidence` | Min contract link confidence, 0.0-1.0. | `0.0` |
 | `--target-repo` | Consumer aliases. Repeatable. | all |
 | `--format` | `table`, `json`, or `list` (`repo:test-file` lines). `--json` deprecated alias. | `table` |
+
+An alias the workspace does not have, in a changed file or `--target-repo`, exits 1.
 
 Each consumer call site is measured, inferred, none or unresolved. See [Cross-repo test impact](../scale/WORKSPACES.md#cross-repo-test-impact).
 

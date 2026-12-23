@@ -17,7 +17,7 @@ from ._shared import (
     _require_system_graph,
     _require_workspace,
 )
-from .group import workspace_group
+from .group import _require_alias, workspace_group
 
 if TYPE_CHECKING:
     from repowise.core.workspace.diagnostics import (
@@ -49,6 +49,8 @@ def workspace_diagnostics(
     fmt = resolve_format(fmt, as_json)
     start = resolve_repo_path(path)
     ws_root, ws_config = _require_workspace(start)
+    if repo_alias is not None:
+        _require_alias(ws_config, repo_alias)
 
     graph = _require_system_graph(ws_root)
 
