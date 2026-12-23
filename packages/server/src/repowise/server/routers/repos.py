@@ -104,13 +104,18 @@ def _sent_metadata(body: RepoCreate) -> tuple[str | None, str | None]:
 
 
 async def _is_registered(request: Request, session: AsyncSession, local_path: str) -> bool:
-    """Whether the server already serves the checkout at *local_path*, however it is spelled."""
+    """Whether the checkout at *local_path*, however it is spelled, belongs to a
+    repository of this server or to a workspace member, indexed or not."""
 
-    def spelled(path: str) -> str:
+    def spelled(path: str | Path) -> str:
         return os.path.normcase(Path(path).resolve())
 
-    members = getattr(request.app.state, "workspace_path_to_repo_id", None) or {}
-    known = [*await session.scalars(select(Repository.local_path)), *members]
+    state = request.app.state
+    known = [path for path in await session.scalars(select(Repository.local_path)) if path]
+    ws_config = getattr(state, "workspace_config", None)
+    ws_root = getattr(state, "workspace_root", None)
+    if ws_config is not None and ws_root is not None:
+        known += [Path(ws_root) / entry.path for entry in ws_config.repos]
     return spelled(local_path) in {spelled(path) for path in known}
 
 

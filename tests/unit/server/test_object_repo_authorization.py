@@ -771,10 +771,24 @@ async def test_a_registered_path_is_recognized_in_another_spelling(
     assert (await client.post("/api/repos", json=body)).status_code == 403
 
 
+async def test_a_member_without_an_index_counts_as_registered(
+    client, session_factory, repos, grant, shared_routes, tmp_path
+) -> None:
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    (tmp_path / "gamma" / ".git").mkdir(parents=True)
+    for index in (False, True):
+        body = {"name": "mine", "local_path": str(tmp_path / "gamma"), "index": index}
+        assert (await client.post("/api/repos", json=body)).status_code == 403
+    assert not (tmp_path / "gamma" / ".repowise").exists()
+
+
 async def test_a_new_path_is_registered_without_access_to_the_others(
-    client, repos, grant, tmp_path
+    client, session_factory, repos, grant, tmp_path, monkeypatch
 ) -> None:
     grant({repos["alpha"]: BOTH})
     (tmp_path / "delta" / ".git").mkdir(parents=True)
+    # A stored row without a path must not stand for the working directory.
+    await _add(session_factory, Repository(name="remote", url="", local_path=""))
+    monkeypatch.chdir(tmp_path / "delta")
     body = {"name": "delta", "local_path": str(tmp_path / "delta"), "index": False}
     assert (await client.post("/api/repos", json=body)).status_code == 201
