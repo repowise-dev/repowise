@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_overload_selection import C_LINKAGE_LANGUAGES, is_cpp_header
+from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase, is_cpp_header
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -37,6 +37,7 @@ from .resolvers.jvm_gradle import (
     source_set_dir,
 )
 from .resolvers.perl import is_perl_pragma
+from .return_types import signature_parameter_range
 from .source_text import source_bytes
 from .symbol_identity import outer_scope
 from .type_engine.stored_reads import READS_KEPT
@@ -1127,7 +1128,26 @@ class LanguageStrategiesMixin:
             reach = self._cpp_include_closure(file_path)
             if sum(path in reach for path in defines) > 1:
                 return None
-        return hit
+        takes = self._symbol_paths_by_id.get(hit.callee_id) in defines or self._takes_count(
+            hit.callee_id, call.argument_count
+        )
+        return hit if takes else None
+
+    def _takes_count(self, callee_id: str, argument_count: int | None) -> bool:
+        """Can C++ *callee_id*, or a member of its overload set, take that many arguments?
+
+        A friend found by its arguments (``compare(a, b)``) has a namesake in
+        reach that cannot.
+        """
+        if argument_count is None:
+            return True
+        members = self._overload_members.get(self._overload_rep.get(callee_id, callee_id)) or [
+            (callee_id, signature_parameter_range(self._symbols_by_id[callee_id].signature or "", "cpp"))
+        ]
+        return any(
+            admitted is None or _overload_phase(admitted, argument_count) is not None
+            for _, admitted in members
+        )
 
     def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
         """Does a written ``#include`` lead *file_path* to a declaration of *name*?

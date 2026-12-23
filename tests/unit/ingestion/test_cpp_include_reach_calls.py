@@ -213,3 +213,31 @@ def test_a_template_construction_names_the_class(tmp_path: Path) -> None:
         },
     )
     assert _callees(graph, "run.cpp::run") == {"buf.h::Buf"}
+
+
+def test_an_angle_include_is_not_the_including_file_itself(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path,
+        {
+            "adapters/ae.h": "#include <ae.h>\nstatic void attach(int f) { aeCreate(f); }\n",
+            "src/ae.h": "void aeCreate(int f);\n",
+            "src/ae.c": '#include "ae.h"\nvoid aeCreate(int f) { (void)f; }\n',
+        },
+    )
+    assert _callees(graph, "adapters/ae.h::attach") == {"src/ae.c::aeCreate"}
+
+
+def test_a_function_that_cannot_take_the_arguments_is_not_the_answer(tmp_path: Path) -> None:
+    """``compare(a, b)`` finds the friend by its arguments' class."""
+    graph = _graph(
+        tmp_path,
+        {
+            "base.h": "inline int compare(const char *a, const char *b, int n) { return n; }\n",
+            "big.h": (
+                '#include "base.h"\nclass Big {\n'
+                "  friend int compare(const Big &a, const Big &b) { return 0; }\n};\n"
+            ),
+            "run.cpp": '#include "big.h"\nint run(Big &a, Big &b) { return compare(a, b); }\n',
+        },
+    )
+    assert "base.h::compare" not in _callees(graph, "run.cpp::run")
