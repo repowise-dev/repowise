@@ -45,6 +45,8 @@ class Modules:
         self._folders = _folders(files)
         self._library = library
         self._imports = imports
+        #: ``(path without its ending, path)`` of the files by their module's last name.
+        self._by_name: dict[str, list[tuple[str, str]]] | None = None
         self._tables: dict[str, dict[tuple[str, str | None], tuple[str | None, str | None]]] = {}
         #: Told which files are looked for.
         self.ask: Callable[[tuple[str, str]], None] = lambda _key: None
@@ -138,6 +140,25 @@ class Modules:
             if path in self._files:
                 return path
         return None
+
+    def ending(self, module: str, whole: bool = False) -> list[str]:
+        """The files that ``a.b`` may name: any ``.../a/b.py``. With *whole* only those
+        an import could name so, ``a`` being in no package itself."""
+        written = module.replace(".", "/")
+        for tail in (f"{written}.py", f"{written}/__init__.py"):
+            self.ask(("file", f"*/{tail}"))
+        if self._by_name is None:
+            self._by_name = {}
+            for path in self._files:
+                at = path.removesuffix(".py").removesuffix("/__init__")
+                self._by_name.setdefault(posixpath.basename(at), []).append((at, path))
+        found = []
+        for at, path in self._by_name.get(posixpath.basename(written), ()):
+            if f"/{at}".endswith(f"/{written}"):
+                around = at[: -len(written)]
+                if not (whole and around and self._file_of(around[:-1])):
+                    found.append(path)
+        return found
 
     def inside(self, path: str, name: str) -> Type:
         """The module *name* of the package *path* is."""

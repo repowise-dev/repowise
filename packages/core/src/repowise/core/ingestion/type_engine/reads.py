@@ -28,6 +28,8 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("ext", name)``                  the extension members of that name
 ``("import", path, module)``       where that import of the file leads
 ``("file", path)``                 whether the repo has that file, or a folder (``a/b/``)
+``("file", "*/" + tail)``          the files whose path ends so
+``("loader", member id)``          how a function loads by name what it gives, an answer
 =================================  ======================================================
 """
 

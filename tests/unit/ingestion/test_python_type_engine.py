@@ -1189,12 +1189,27 @@ if TYPE_CHECKING:
     Named = Seen
 else:
     Named = object
+Before = After = Alone = Real
+if TYPE_CHECKING:
+    Before = Seen
+else:
+    pass
+if not TYPE_CHECKING:
+    pass
+else:
+    After = Seen
+if TYPE_CHECKING:
+    Alone = Seen
+Before().«before»go()
+After().«after»go()
+Alone().«alone»go()
 Kind().«kind»go()
 Turned().«turned»go()
 def use(named: Named):
     named.«annotated»go()
 """) == {
         "inside": "helper", "kind": "Real.go", "turned": "Real.go", "annotated": "Seen.go",
+        "before": "Real.go", "after": "Real.go", "alone": "Real.go",
     }
 
 
@@ -1262,3 +1277,101 @@ short = lambda x: x
 def use():
     «1»short(1)
 """) == {"1": "short"}
+
+
+_LOADING = """from importlib import import_module
+from django.apps import apps
+from django.conf import settings
+from django.utils.module_loading import import_string
+def get_class(label, name, package="shop.apps"):
+    return get_classes(label, [name], package)[0]
+def the_loader():
+    return import_string(settings.LOADER)
+def get_classes(label, names, package="shop.apps"):
+    loader = the_loader()
+    return loader(label, names, package)
+def by_parts(module, name):
+    try:
+        found = import_module(module)
+    except ImportError:
+        return None
+    return getattr(found, name)
+def get_model(label, name):
+    return apps.get_model(label, name)
+def built(path):
+    return import_string(path)()
+def of_class(path):
+    return import_string(path).objects
+def remembered(label, name):
+    return KNOWN[label, name]
+"""
+_SHOP_APPS = {
+    "src/shop/__init__.py": "",
+    "src/shop/loading.py": _LOADING,
+    "src/shop/apps/__init__.py": "",
+    "src/shop/apps/cart/__init__.py": "",
+    "src/shop/apps/cart/tools.py": "class Cart:\n    def go(self): ...\nclass Line:\n    def go(self): ...\n"
+    "def make(): ...\nlate = make()\n",
+    "src/shop/apps/cart/models.py": "if not known():\n    class Basket:\n        def go(self): ...\n",
+    # The same names in another application, which the loader's own package comes before.
+    "tests/cart/__init__.py": "",
+    "tests/cart/tools.py": "class Cart:\n    def go(self): ...\n",
+}
+
+
+def test_a_class_loaded_by_its_name(tmp_path: Path) -> None:
+    files = _SHOP_APPS | {"src/shop/use.py": """
+from django.utils.module_loading import import_string
+from shop.loading import by_parts, get_class, get_classes, get_model
+Cart = get_class("cart.tools", "Cart")
+One, Two = get_classes("cart.tools", ["Cart", "Line"])
+class Own(Cart):
+    def more(self):
+        self.«inherited»go()
+def use():
+    «called»Cart()
+    Cart().«method»go()
+    Two().«listed»go()
+    get_model("cart", "Basket")().«model»go()
+    by_parts("shop.apps.cart.tools", "Line")().«parts»go()
+    import_string("shop.apps.cart.tools.Line")().«direct»go()
+"""}
+    assert _ask(tmp_path, files) == {
+        "inherited": "Cart.go", "called": "Cart", "method": "Cart.go", "listed": "Line.go",
+        "model": "Basket.go", "parts": "Line.go", "direct": "Line.go",
+    }
+
+
+def test_a_text_that_names_no_certain_class(tmp_path: Path) -> None:
+    files = _SHOP_APPS | {
+        "a/tasks.py": "class Job:\n    def go(self): ...\n",
+        "b/tasks.py": "class Job:\n    def go(self): ...\n",
+        "src/shop/use.py": """
+from django.utils.module_loading import import_string
+from shop.loading import built, by_parts, get_class, get_model, of_class, remembered
+def use(name):
+    get_class("cart.tools", "Missing")().«missing»go()
+    get_class("cart.tools", name)().«unwritten»go()
+    get_class("cart.tools", "make")().«function»go()
+    get_class("cart.tools", "late")().«value»go()
+    by_parts("tasks", "Job")().«two»go()
+    import_string("tools.Cart")().«part_of_a_path»go()
+    built("shop.apps.cart.tools.Cart")().«instance»go()
+    of_class("shop.apps.cart.tools.Cart")().«attribute»go()
+    remembered("shop.apps.cart.tools", "Cart")().«no_loader»go()
+""",
+    }
+    found = _ask(tmp_path, files)
+    assert set(found.values()) == {"?receiver"}, found
+
+
+def test_a_generator_is_the_one_argument_of_a_call(one) -> None:
+    assert one("""
+class Sink:
+    def take(self, items): ...
+def total(items): ...
+def cost(x): ...
+def go(sink: Sink, xs):
+    «plain»total(«inner»cost(x) for x in xs)
+    sink.«method»take(x for x in xs)
+""") == {"plain": "total", "inner": "cost", "method": "Sink.take"}

@@ -156,16 +156,15 @@ class BodyReader(ExpressionReader):
         return self.state
 
     def _do_if_statement(self, node: Any) -> None:
-        test, other = node.child_by_field_name("condition"), node.child_by_field_name("alternative")
-        typing = _typing_arm(test)
-        if typing is not None and other is not None and self.scope.kind != "class":
+        typing = _typing_arm(node.child_by_field_name("condition"))
+        if typing is not None and self.scope.kind != "class":
             self._checked_apart(node, typing)
         else:
             self._branches(node, [node, *node.children_by_field_name("alternative")])
 
     def _checked_apart(self, node: Any, typing: bool) -> None:
-        """``if TYPE_CHECKING:`` with an ``else``. A name both bind has two values: one for
-        whoever checks types, and one that runs."""
+        """``if TYPE_CHECKING:``, with an ``else`` or not. A name can have two values behind it: one
+        for whoever checks types, and one that runs."""
         before = self.state
         first = self._arm(before.copy(), node.child_by_field_name("consequence"))
         self.scope.state = before.copy()
@@ -174,10 +173,10 @@ class BodyReader(ExpressionReader):
         met = runs.copy()
         met.live = checked.live and runs.live
         for name, ids in checked.names.items():
-            old = before.names.get(name)
-            if ids == old:
+            if ids == before.names.get(name):
                 continue
-            if runs.names.get(name, old) != old:
+            # What it held before still runs where only the checker gives it another.
+            if name in runs.names:
                 ids = (self.unit.define(("checked", ref(ids), ref(runs.names[name]))),)
             met.bind(name, ids)
         self.scope.state = met
