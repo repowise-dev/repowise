@@ -92,6 +92,10 @@ class FrontEnd(Protocol):
     def visible(self, extension: MemberInfo, at: Place, index: Index) -> bool:
         """Whether *extension* is imported at *at*."""
 
+    def called(self, name: str) -> str:
+        """What the declared *name* and a call of it have in common, for a language that
+        keeps functions apart by name (``save()``) or ignores case."""
+
     # What a type declares
 
     def type_parameters(self, info: TypeInfo, index: Index) -> tuple[Type, ...]:
