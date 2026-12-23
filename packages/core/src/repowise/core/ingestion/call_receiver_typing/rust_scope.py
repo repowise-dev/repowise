@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator, Mapping
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from ..models import ParsedFile
+from ..models import Import, ParsedFile
 from ..parser.flow import library_header
 from ..resolvers.rust import _crate_root_file, _probe_rust_path, _rust_module_dir
 from ..type_engine.languages.rust.frontend import rust_engine
 
 if TYPE_CHECKING:
     from ..call_language_strategies import CallEngine
+
+
+_MOD_ITEM = re.compile(r"\bmod\s+(?:r#)?(\w+)\s*;$")
+_MACRO_CALL = re.compile(r"[\w:]+\s*!")
+
+
+def _declared_module(held: Import) -> str | None:
+    """The name of the module *held* declares, as a ``mod`` item or inside a macro
+    (``cfg_net! { mod tcp; }``). None for any other import."""
+    if held.is_module_declaration:
+        # ``module_path`` is the file where a ``#[path]`` names one.
+        item = _MOD_ITEM.search(held.raw_statement.strip())
+        return item.group(1) if item else held.module_path
+    return held.module_path if _MACRO_CALL.match(held.raw_statement) else None
 
 
 class RustCrates:
@@ -30,9 +45,9 @@ class RustCrates:
         """The files of the modules each file declares, by name."""
         return {
             path: {
-                held.module_path: held.resolved_file
+                name: held.resolved_file
                 for held in parsed.imports
-                if held.is_module_declaration and held.resolved_file in self._files
+                if (name := _declared_module(held)) and held.resolved_file in self._files
             }
             for path, parsed in sorted(self._files.items())
             if parsed.file_info.language == "rust"

@@ -120,11 +120,13 @@ class _File:
             self._inside = outer
 
     def _declaring_macro(self, reader: BodyReader, node: Any, module: _Module) -> None:
-        """The items in a macro's braces: ``cfg_if! { if #[cfg(unix)] { ... } }``."""
+        """A macro called among the items, and the items in its braces:
+        ``cfg_if! { if #[cfg(unix)] { ... } }``."""
         if node.type == "expression_statement":
             node = next(iter(named(node)), None)
         if node is None or node.type != "macro_invocation":
             return
+        module.members.append(self._called_macro(reader, node))
         trees = [c for c in node.children if c.type == "token_tree"]
         if reader.text(node.child_by_field_name("macro")).endswith("cfg_if"):
             trees = [c for tree in trees for c in tree.children if c.type == "token_tree"]
@@ -135,6 +137,11 @@ class _File:
             with reader.parsed(b"", opened.end_byte, tree.children[-1].start_byte, b"") as root:
                 if root is not None:
                     self.items(reader, named(root), module)
+
+    def _called_macro(self, reader: BodyReader, node: Any) -> Member:
+        """A macro called where an item stands, as a constant without a name."""
+        number = self._body(reader, lambda: ("fn", (), reader.called_macro(node)))
+        return Member("_", "const", line=reader.line(node), body=number)
 
     # -- Items -------------------------------------------------------------
 
@@ -387,6 +394,8 @@ class _File:
                     read.append(self._function_of(reader, node, "method"))
             elif node.type == "const_item":
                 read.append(self._constant(reader, node))
+            elif node.type == "macro_invocation":
+                read.append(self._called_macro(reader, node))
             elif node.type in ("associated_type", "type_item"):
                 names, _ = reader.generics(node)
                 target = reader.type(node.child_by_field_name("type"))

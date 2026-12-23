@@ -380,3 +380,49 @@ impl Reader { pub fn new() -> Reader { Reader } pub fn errors(&mut self) -> &mut
         assert found["chained"] == "crates/cli/src/lib.rs::Reader::errors@2"
     else:
         assert not any("Reader" in answer for answer in found.values()), found
+
+
+def test_a_macro_called_among_items_is_reached(asked: Asked) -> None:
+    found = asked("""macro_rules! number { ($n:ident) => { fn $n(&self) {} }; }
+macro_rules! all { ($($t:ident),*) => {}; }
+/*file*/all!(A, B);
+pub struct Reader;
+impl Reader { /*method*/number!(deserialize); }
+mod inner { /*inner*/all! { C } }
+""")
+    assert found == {"file": "all@2", "method": "number@1", "inner": "all@2"}
+
+
+def test_an_exported_macro_is_imported_from_its_crate(asked: Asked) -> None:
+    files = {"Cargo.toml": '[workspace]\nmembers = ["base", "app"]\n'}
+    for name in ("base", "app"):
+        files[f"{name}/Cargo.toml"] = f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
+    files["base/src/lib.rs"] = "mod macros;\n"
+    files["base/src/macros.rs"] = "#[macro_export]\nmacro_rules! __warn { () => {}; }\n"
+    files["app/src/main.rs"] = "use base::__warn as warn;\nfn main() { /*renamed*/warn!(); }\n"
+    assert asked(files) == {"renamed": "base/src/macros.rs::__warn@2"}
+
+
+def test_a_file_may_be_a_module_of_two_crates(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "mod lexical;\n",
+            "src/lexical/mod.rs": "pub mod rounding;\n",
+            "src/lexical/rounding.rs": "pub fn nth_bit(n: u64) -> u64 { n }\n",
+            "tests/lexical.rs": '#[path = "../src/lexical/mod.rs"]\nmod lexical;\n'
+            '#[path = "lexical/rounding.rs"]\nmod rounding;\n',
+            "tests/lexical/rounding.rs": "use crate::lexical::rounding::*;\n"
+            "fn nth_bit_test() { /*shared*/nth_bit(1); }\n",
+        }
+    )
+    assert found == {"shared": "src/lexical/rounding.rs::nth_bit@1"}
+
+
+def test_a_module_declared_in_a_macro_knows_its_crate(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "cfg_net! { mod net; }\npub fn start() {}\n",
+            "src/net.rs": "fn run() { crate::/*above*/start(); }\n",
+        }
+    )
+    assert found == {"above": "src/lib.rs::start@2"}

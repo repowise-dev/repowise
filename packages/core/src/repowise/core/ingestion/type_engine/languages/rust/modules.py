@@ -305,6 +305,8 @@ class Modules:
                     found = ("module", *above) if above is not None else None
                 elif name != "self":
                     found = self.named(scope, name, inside)
+                    if found is None and inside == MACROS and scope == self._root(scope[0]):
+                        found = self._exported_macro(scope, name)
             elif found[0] == "type":
                 found = self._variant(found[1], name) if inside == space else None
             elif found[0] == "outside":

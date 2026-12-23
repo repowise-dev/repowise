@@ -413,17 +413,20 @@ class BodyReader(SyntaxReader):
 
     # -- Macros ------------------------------------------------------------
 
-    def _macro_invocation(self, node: Any) -> Expr:
+    def called_macro(self, node: Any) -> tuple[Any, ...]:
+        """The macro *node* calls, its arguments left out."""
         written = node.child_by_field_name("macro")
         name = (
             written.child_by_field_name("name") if written.type == "scoped_identifier" else written
         )
-        site = self._site(name)
-        path = self.path(written)
+        return ("macro", self.path(written), self._site(name), ())
+
+    def _macro_invocation(self, node: Any) -> Expr:
+        _, path, site, _ = read = self.called_macro(node)
         tree = next((c for c in node.children if c.type == "token_tree"), None)
         if tree is None:
-            return ("macro", path, site, ())
-        called = self.text(name)
+            return read
+        called = path[-1][0]
         if called == "matches":
             return ("macro", path, site, self._matches(tree))
         return ("macro", path, site, self._macro_arguments(tree, called in _KEEPS_VALUE))
