@@ -622,9 +622,6 @@ ResolutionOrigin = Literal[
     # named for Rust trait impls but is gated on no language.
     "receiver_global",
     "global_unique",  # 0.50 — the name is unique repo-wide. A guess.
-    # 0.50 — only in stored graphs, no rule writes it: the name is imported
-    # only inside another function of this file, so that import is a guess.
-    "import_elsewhere",
     # The four below reach the same scopes as their untyped twins, but through
     # a receiver whose type was read off its declaration rather than written at
     # the call. They share their twin's confidence deliberately: the inferred
@@ -643,13 +640,6 @@ ResolutionOrigin = Literal[
     "receiver_field_same_package",  # 0.90 (JVM)
     "receiver_field_import",  # 0.88
     "receiver_field_global",  # 0.75
-    # The same four scopes once more, for a receiver a framework decorator
-    # retyped — `@shared_task def add` is a `Task`, so `add.s()` is `Task::s`.
-    # Only in stored graphs: no rule writes them.
-    "receiver_framework_same_file",  # 0.93
-    "receiver_framework_same_package",  # 0.90
-    "receiver_framework_import",  # 0.88
-    "receiver_framework_global",  # 0.75
     # An extension function (Kotlin, Dart, Pascal), reached through the type it
     # extends. One family, not a fourth set of four: no same-package tier
     # reaches the extension index. Separable because the file declaring it is

@@ -941,3 +941,27 @@ class Open(models.Model):
 def test_what_only_a_class_outside_the_repo_can_have(one, call: str, runs: str) -> None:
     found = one(_MODELS + f"def run(d: Doc, o: Open):\n    {call}\n")
     assert found == {"1": "outside", "2": runs}
+
+
+def test_loops_that_wait_for_each_other(one) -> None:
+    """What the outer loop holds is asked for while the inner one is being read, and
+    the call after both must not see the answer of a half read turn."""
+    found = one(
+        "class Node:\n"
+        "    def up(self) -> 'Node': ...\n"
+        "    def name(self): ...\n"
+        "class Alias(Node): ...\n\n"
+        "def run(a: Node, b: Node):\n"
+        "    while isinstance(a, Alias):\n"
+        "        while isinstance(b, Alias):\n"
+        "            b = a.«inner»up()\n"
+        "        a = b.«outer»up()\n"
+        "    a.«after»name()\n"
+        "    b.«after_b»name()\n"
+    )
+    assert found == {
+        "inner": "Node.up",
+        "outer": "Node.up",
+        "after": "Node.name",
+        "after_b": "Node.name",
+    }
