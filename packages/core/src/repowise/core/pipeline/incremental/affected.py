@@ -221,22 +221,23 @@ def _names_typed_through(
     edited: Collection[str],
     resolutions: dict[str, tuple],
     rebound: dict[str, set[str]],
-) -> set[str]:
+) -> set[str] | None:
     """What any file declares through a name in *rebound*, however many imports away.
 
     ``pt: Item`` is unedited when ``Item`` is imported from elsewhere, and a
     file calling ``holder.pt.run()`` spells only ``pt``. A file that imports
     ``Item`` from the edited one declares through it too, and passes it on.
+    ``None`` when a file it passes through has no field record.
     """
     from .resolution_cache import field_types
     from .written_imports import declared_through
 
     parsed_files, source_map = graph_builder._parsed_files, graph_builder._source_map
 
-    def declared(path: str, local: Collection[str], members: Collection[str]) -> set[str]:
-        parsed = parsed_files[path]
-        fields = field_types(parsed, source_map.get(path)) if path in edited else resolutions[path][2]
-        return declared_through(local, members, parsed, fields or {})
+    def fields_of(path: str) -> dict[str, dict[str, str | None]] | None:
+        if path in edited:
+            return field_types(parsed_files[path], source_map.get(path))
+        return resolutions[path][2]
 
     names: set[str] = set()
     followed: dict[str, set[str]] = defaultdict(set)
@@ -247,13 +248,19 @@ def _names_typed_through(
         if not local:
             continue
         followed[path] |= local
-        names |= declared(path, local, ())
+        fields = fields_of(path)
+        if fields is None:
+            return None
+        names |= declared_through(local, (), parsed_files[path], fields)
         for importer in _importers(seed, owners, [path]):
             bindings = [b for imp in parsed_files[importer].imports for b in imp.bindings]
             theirs = {b.local_name for b in bindings if b.exported_name in local}
             if any(b.local_name == "*" for b in bindings):
                 theirs |= local
-            names |= declared(importer, (), local)
+            fields = fields_of(importer)
+            if fields is None:
+                return None
+            names |= declared_through((), local, parsed_files[importer], fields)
             pending.append((importer, theirs))
     return names
 
@@ -621,6 +628,8 @@ def expand_scope(
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
     rebound = _rebound_by(plan, parsed_files, resolutions, targets_of)
     typed = _names_typed_through(seed, owners, graph_builder, set(plan.scope), resolutions, rebound)
+    if typed is None:
+        return PatchPlan(False, reason="a file a switched import passes through has no field record")
     carried |= _with_inherited_members(typed, parsed_files.values()) if typed else typed
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
