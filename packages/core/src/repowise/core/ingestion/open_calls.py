@@ -86,6 +86,16 @@ def stamp_open_calls(graph: Any, path: str, rows: Iterable[OpenCall]) -> None:
     graph.nodes[path][OPEN_CALLS_ATTR] = (OPEN_CALLS_VERSION, zlib.compress(text.encode(), 9))
 
 
+def add_open_references(graph: Any, path: str, rows: Iterable[OpenCall]) -> None:
+    """Add the functions the file *path* hands over by a name nothing settles. Its calls
+    are stamped before, and a file whose calls were not read stays unread."""
+    calls = recorded(path, graph.nodes[path])
+    # An engine keeps no answer for a name that stands for a plain value.
+    handed = [row for row in rows if row.reason != "too_large"]
+    if calls is not None and handed:
+        stamp_open_calls(graph, path, dict.fromkeys((*calls, *handed)))
+
+
 def recorded(path: str, node: Mapping[str, Any]) -> tuple[OpenCall, ...] | None:
     """The open calls on the *node* of the file *path*, or None where its calls were not read."""
     version, packed = node.get(OPEN_CALLS_ATTR) or (None, b"")

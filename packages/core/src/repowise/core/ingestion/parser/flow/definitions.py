@@ -8,6 +8,7 @@ of its own: it looks up what a name was, and a loop is a definition made of two 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from itertools import chain
 from typing import Any
 
 from ...type_engine.facts import Expr, SiteKey
@@ -58,8 +59,19 @@ def _join(states: Iterable[State]) -> State:
         return every[0].copy()
     if len(arms) == 1:
         return arms[0].copy()
+    first, *others = [s.names for s in arms]
+    if all(names == first for names in others):
+        return arms[0].copy()
     met: dict[str, Ids] = {}
-    for name in dict.fromkeys(n for s in arms for n in s.names):
+    for name in dict.fromkeys(chain(first, *others)):
+        ids = first.get(name)
+        # Most names hold the same in every arm, and a long body has many.
+        for names in others:
+            if names.get(name) != ids:
+                break
+        else:
+            met[name] = ids  # type: ignore[assignment]
+            continue
         held = [s.names[name] for s in arms if name in s.names]
         if "." in name and len(held) < len(arms):
             continue

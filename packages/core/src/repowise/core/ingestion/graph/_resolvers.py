@@ -24,7 +24,7 @@ from ..models import (
     CallSite,
     ParsedFile,
 )
-from ..open_calls import OpenCallLog, stamp_open_calls
+from ..open_calls import OpenCallLog, add_open_references, stamp_open_calls
 from ..resolution_containment import Failure, resolve_contained
 from ..resolved_call import ResolvedCall
 from ..symbol_identity import file_of_symbol, make_symbol_id, module_symbol_id
@@ -52,6 +52,8 @@ _QUALIFIED_REFERENCE_KINDS = frozenset({"function", "method", "class"})
 #: ``{ id }``, ``typeof x``). Ceiling: other languages keep functions and
 #: classes only until their read positions and shadow scan are checked the same way.
 _BINDING_REFERENCE_LANGUAGES = frozenset({"typescript", "javascript"})
+# Languages where a bare name reaches the methods of the class around it as values.
+_BARE_METHOD_LANGUAGES = frozenset({"gdscript"})
 _BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
 
 #: Languages that share the MSBuild project graph, so the namespace and
@@ -975,6 +977,8 @@ class ResolveMixin:
         bare_kinds = (
             _BINDING_REFERENCE_KINDS
             if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
+            else _QUALIFIED_REFERENCE_KINDS
+            if parsed.file_info.language in _BARE_METHOD_LANGUAGES
             else _BARE_REFERENCE_KINDS
         )
         batches = (
@@ -983,9 +987,14 @@ class ResolveMixin:
         )
         failures: list[Failure] = []
         candidates = []
-        for resolved, allowed_kinds in self._resolve_reference_batches(
-            resolver, path, batches, failures
-        ):
+        # Where a bare name is a method, a function is handed over as often as it is called.
+        undecided = OpenCallLog() if bare_kinds is _QUALIFIED_REFERENCE_KINDS else None
+        resolved_batches = self._resolve_reference_batches(
+            resolver, path, batches, failures, undecided
+        )
+        if undecided is not None:
+            add_open_references(self._graph, path, undecided.rows())
+        for resolved, allowed_kinds in resolved_batches:
             for rc in resolved:
                 if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
                     continue
@@ -1002,6 +1011,7 @@ class ResolveMixin:
         path: str,
         batches: Iterable[tuple[list[CallSite], frozenset[str]]],
         failures: list[Failure],
+        undecided: OpenCallLog | None = None,
     ) -> list[tuple[list[Any], frozenset[str]]]:
         """Every batch resolved, or none: a raise in one adds none of the file's edges."""
         out = []
@@ -1009,7 +1019,7 @@ class ResolveMixin:
             if not sites:
                 continue
             resolved = resolve_contained(
-                failures, "references", path, resolver.resolve_file, path, sites
+                failures, "references", path, resolver.resolve_file, path, sites, None, undecided
             )
             if resolved is None:
                 return []

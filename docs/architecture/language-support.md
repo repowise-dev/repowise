@@ -530,7 +530,7 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C#, Python, PHP and Rust have one. The
+A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript and Rust have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -546,6 +546,7 @@ parser lowers each file to compact facts while the tree is open
 | `definitions.py` | Reads a body whose lowering already says which assignments reach each use of a name |
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
+| `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 
@@ -586,7 +587,9 @@ record, which is not the same as having no open call.
 code withholds `safe_to_delete` where there is one, and does not report a member that a
 refused overload may run. It also withholds what a file declares whose own calls could
 not all be read, one that does not parse in full for example. An open call is a reason to
-hold back, never proof of use.
+hold back, never proof of use. In GDScript most values write no type, so there dead code
+does not report a function that an open call names, and a function handed over by name
+(`connect(enemy.hit)`) is recorded like a call.
 
 It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
 code the parser gives no call sites (macro bodies, templates), or for a default import
@@ -1057,6 +1060,24 @@ sub-scene path becomes an import edge, `[autoload]`, `[application]
 run/main_scene` and a plugin's `script=` become entry points, and a `class_name`
 used by name in another script becomes a framework edge.
 
+A script is a class. Its functions belong to its `class_name` symbol, or to the
+file's module symbol when it has none, and `extends` by name or by path links it
+to its base, so a base function points at the functions that override it. A name
+declared in two scripts of one project is left unresolved.
+
+Calls are answered by the [type engine](#the-type-engine). It follows a
+`class_name`, a variable, parameter or loop variable with a written or `:=` type, a
+typed return, `as`, `is`, typed arrays and dictionaries, `self`, `super`, an
+autoload, and a script or scene that is preloaded. A scene stands for the script its
+root node runs. A function handed over by name (`pressed.connect(_on_pressed)`,
+`set = _set_hp`) gets a `references` edge. No edge is drawn where the type is not
+known: `$Path` and `%Name` without `as` or a written type, a parameter without a type,
+a function that writes no return type, a member another object's code assigns.
+
+A class whose script a scene, a resource, an autoload or a `preload` names is linked
+to it, and dead code counts a call on something of unknown type as a possible use of
+every function with that name.
+
 A `[connection ... to="Player" method="_on_hit"]` binds to the method symbol by
 resolving the `to` node path to the script attached to that node or to its
 nearest scripted ancestor. It is refused, with no edge, when the node is absent,
@@ -1334,8 +1355,8 @@ inheritance.
 - **COBOL dynamic `CALL` targets stay silent.**
 - **Razor has no import edges**, because every directive is blanked by the
   projection.
-- **GDScript string dispatch is unresolved**, and a script without `class_name`
-  gets no class symbol.
+- **GDScript string dispatch is unresolved** (`call("jump")`, Godot 3's
+  `connect("hit", self, "_on_hit")`), and so is a call on `$Path` without a type.
 - **VB.NET leaves a few constructs unparsed**, XML and tuple literals among them.
 - **C has no performance risk support.** Extract Method reuses the C++
   def/use dialect; C carries none of the C++-only nodes, so the same plan

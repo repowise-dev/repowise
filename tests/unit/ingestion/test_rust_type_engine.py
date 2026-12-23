@@ -986,14 +986,14 @@ def test_a_module_with_a_file_per_build_is_called_in_each(asked: Asked, declared
         }
     )
     assert {mark: set(answer.split()) for mark, answer in found.items()} == {
-        "free": {"src/unix.rs::f@3", "src/windows.rs::f@3"},
-        "typed": {"src/unix.rs::File::open@1", "src/windows.rs::File::open@1"},
-        "method": {"src/unix.rs::File::read@1", "src/windows.rs::File::read@1"},
-        "one": {"src/windows.rs::only@5"},
+        "free": {"src/unix/mod.rs::f@3", "src/windows/mod.rs::f@3"},
+        "typed": {"src/unix/mod.rs::File::open@1", "src/windows/mod.rs::File::open@1"},
+        "method": {"src/unix/mod.rs::File::read@1", "src/windows/mod.rs::File::read@1"},
+        "one": {"src/windows/mod.rs::only@5"},
         "below": {"src/unix/deep.rs::d@1", "src/windows/deep.rs::d@1"},
         # Code of one build calls its own.
         "own": {"g@4"},
-        "up": {"src/unix.rs::f@3"},
+        "up": {"src/unix/mod.rs::f@3"},
     }
 
 
