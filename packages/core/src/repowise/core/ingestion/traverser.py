@@ -2205,15 +2205,17 @@ def is_output_dir(abs_dir: Path) -> bool:
 def is_unity_state_dir(abs_dir: Path) -> bool:
     """Whether *abs_dir* is a Unity state directory (see ``_UNITY_STATE_DIR_NAMES``).
 
-    Its parent must be a Unity project root: ``ProjectSettings/ProjectVersion.txt``,
-    or ``ProjectSettings/`` beside ``Assets/``. Checking the parent, not the
-    repo root, also covers a Unity project nested in a monorepo.
+    Its parent must be a Unity project root (:func:`is_unity_project_root`).
+    Checking the parent, not the repo root, also covers a Unity project nested in a monorepo.
     """
-    if abs_dir.name not in _UNITY_STATE_DIR_NAMES:
-        return False
-    settings = abs_dir.parent / "ProjectSettings"
+    return abs_dir.name in _UNITY_STATE_DIR_NAMES and is_unity_project_root(abs_dir.parent)
+
+
+def is_unity_project_root(abs_dir: Path) -> bool:
+    """Whether *abs_dir* holds ``ProjectSettings/`` with its version file, or beside ``Assets/``."""
+    settings = abs_dir / "ProjectSettings"
     return (settings / "ProjectVersion.txt").is_file() or (
-        settings.is_dir() and (abs_dir.parent / "Assets").is_dir()
+        settings.is_dir() and (abs_dir / "Assets").is_dir()
     )
 
 
