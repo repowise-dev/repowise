@@ -219,7 +219,7 @@ def test_equal_declarations_load_as_one_object_and_keep_their_types() -> None:
         return Member("field", name, value=("lit", None, constant))
 
     header = Header((), (made("a", 1), made("b", 1), made("c", True)))
-    first, second, third = unpack_header(pack(FlowFacts(header, ()))).members
+    first, second, third = unpack_header(pack(FlowFacts(header, ())), {}).members
     assert first.value == ("lit", None, 1)
     assert first.value is second.value
     assert third.value[2] is True

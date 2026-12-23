@@ -140,7 +140,7 @@ class CSharp:
 
     @staticmethod
     def _arguments(ref: tuple[Any, ...], at: Place, index: Index) -> tuple[Type, ...]:
-        return tuple(index.resolve(arg, at) for arg in ref[2])
+        return tuple([index.resolve(arg, at) for arg in ref[2]]) if ref[2] else ()
 
     def _meant(
         self, ref: tuple[Any, ...], targs: tuple[Type, ...], at: Place, index: Index
