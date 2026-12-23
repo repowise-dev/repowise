@@ -40,9 +40,12 @@ def load_report(
     *,
     as_of: datetime | None = None,
     days: int | None = None,
+    since: datetime | None = None,
     max_breakdowns: int = 100,
 ) -> SavingsReport | None:
     """The savings report for *repo_root*, or ``None`` when unavailable.
+
+    Use *since* for an inclusive timestamp or *days* for a window ending at *as_of*.
 
     ``None`` means "no sidecar to read", which is the ordinary state of a
     repository that has never run a distill, hook or MCP call -- not an error
@@ -69,6 +72,7 @@ def load_report(
             str(Path(repo_root)),
             as_of=moment,
             days=days,
+            since=since,
             max_breakdowns=max_breakdowns,
             fallback_rate=_cached_agent_rate(repo_root),
         )

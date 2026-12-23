@@ -19,7 +19,7 @@ captures everything after it as the command to run (``ignore_unknown_options``)
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,7 +52,7 @@ DEFAULT_PRICING_MODEL = "claude-sonnet-4-6"
     "--since",
     default=None,
     metavar="DATE",
-    help="Only count savings since this date (ISO format, e.g. 2026-01-01).",
+    help="Count savings at or after this ISO date or timestamp (local time if no offset is given).",
 )
 @click.option(
     "--model",
@@ -102,8 +102,8 @@ def saved_command(
     from repowise.core.savings.service import load_report
 
     notices = notice_console(fmt)
-    since_ts = _parse_since(since)
-    window_days = _window_days(since_ts)
+    cutoff = _parse_since(since)
+    since_ts = cutoff.timestamp() if cutoff is not None else None
 
     base = Path(path).resolve() if path else Path.cwd()
     # The ledger is filed under the repository root, so a subdirectory reads
@@ -131,7 +131,7 @@ def saved_command(
         return
 
     db_path = default_store_path(start)
-    report = load_report(start, days=window_days)
+    report = load_report(start, since=cutoff)
     if report is None:
         notices.print(
             "[yellow]No savings recorded yet.[/yellow] Run commands through "
@@ -151,7 +151,7 @@ def saved_command(
                 "ledger": str(db_path),
                 "group_by": group_by,
                 "since": since,
-                "window_days": window_days,
+                "window_days": _window_days(since_ts),
                 "summary": {
                     "events": report.unique_events,
                     "saved_input_tokens": saved,
@@ -898,15 +898,12 @@ def _render_reread_table(report: dict, days: float, pricing_model: str) -> None:
     console.print()
 
 
-def _parse_since(value: str | None) -> float | None:
-    """ISO date string -> Unix timestamp, or None."""
+def _parse_since(value: str | None) -> datetime | None:
+    """Parse an ISO date or time, interpreting unzoned values in local time."""
     if value is None:
         return None
     try:
-        return datetime.fromisoformat(value).timestamp()
-    # OSError, not just ValueError: on Windows a pre-epoch date parses fine and
-    # then raises errno 22 from timestamp(), which would be a traceback rather
-    # than a usage error.
+        return datetime.fromisoformat(value).astimezone(UTC)
     except (ValueError, OSError, OverflowError) as exc:
         raise click.BadParameter(f"Cannot parse date '{value}': {exc}") from exc
 
@@ -926,12 +923,7 @@ def _estimate_usd(saved_tokens: int, model: str) -> tuple[float, float]:
 
 
 def _window_days(since_ts: float | None) -> int | None:
-    """``--since`` as a whole-day window, or ``None`` for all time.
-
-    The report windows by days back from now, so a date becomes the number of
-    days that covers it. Rounded up, because a window that excluded the day the
-    user named would report less than they asked for.
-    """
+    """Approximate duration in whole days for the JSON ``window_days`` field."""
     if since_ts is None:
         return None
     import math
