@@ -73,6 +73,50 @@ def test_cli_accepts_positive_page_budget(monkeypatch):
     assert CliRunner().invoke(command.update_command, ["--render-budget", "0"]).exit_code == 2
 
 
+def _refusal_reason(*args) -> str:
+    result = CliRunner().invoke(
+        command.update_command, [*args, "--render-budget", "2"], standalone_mode=False
+    )
+    return result.exception.reason
+
+
+@pytest.mark.parametrize("flag", ["--full", "--defer-docs"])
+def test_budget_is_refused_with_a_flag_that_skips_batches(tmp_path, flag):
+    assert _refusal_reason(str(tmp_path), flag) == "invalid_render_budget"
+    assert not (tmp_path / ".repowise").exists()
+
+
+def test_budget_is_refused_for_a_workspace(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(command, "_resolve_target", lambda opts: SimpleNamespace(is_workspace=True))
+    assert _refusal_reason(str(tmp_path), "--workspace") == "render_budget_needs_one_repo"
+    assert not (tmp_path / ".repowise").exists()
+
+
+@pytest.mark.parametrize(
+    ("docs_mode", "flag"), [("llm", "--index-only"), ("deterministic", "--docs")]
+)
+def test_budget_is_refused_without_a_wiki_built_from_code(tmp_path, monkeypatch, docs_mode, flag):
+    from repowise.cli.helpers import load_state, release_update_lock, save_state
+
+    from ._real_call_guard import guard_real_calls
+    from .test_update_reconciles_stale_pages import _repo_at_head, _seed, _state_at
+
+    repo, head = _repo_at_head(tmp_path)
+    run_async(_seed(repo, {"foo.py": "stale"}))
+    _state_at(repo, head)
+    save_state(repo, {**load_state(repo), "docs_mode": docs_mode})
+    before = load_state(repo)
+    guard_real_calls(monkeypatch, allow_git=True)
+    try:
+        reason = _refusal_reason(str(repo), "--no-workspace", flag)
+    finally:
+        release_update_lock(repo)
+    assert reason == "render_budget_needs_template_wiki"
+    assert load_state(repo) == before
+
+
 def test_budget_prioritizes_changed_sources_and_resumes_without_repeating(tmp_path):
     prior, stats = {}, {}
     first = _render(tmp_path, prior, budget=1, changed={"c.py"}, stats=stats)
@@ -199,6 +243,60 @@ def test_failed_unbudgeted_continuation_retains_pending_state(tmp_path, monkeypa
     state = load_state(repo)
     assert state["pending_render_pages"] == 2
     assert state["renderer_fingerprint"] == stamp
+
+
+@pytest.mark.parametrize(("flags", "pending"), [(["--render-budget", "1"], None), ([], 2)])
+def test_unreadable_git_history_leaves_the_change_for_the_next_update(
+    tmp_path, monkeypatch, flags, pending
+):
+    """The changed file's page is neither rendered nor stale, so the run must not advance."""
+    import sqlite3
+
+    from repowise.cli.helpers import load_state, release_update_lock, save_state
+
+    from ._real_call_guard import guard_real_calls
+    from .test_update_reconciles_stale_pages import _git, _repo_at_head, _seed, _state_at
+
+    repo, _ = _repo_at_head(tmp_path)
+    (repo / "bar.py").write_text("def bar():\n    return 1\n")
+    _git(repo, "add", "bar.py")
+    _git(repo, "commit", "-q", "-m", "second file")
+    head = _git(repo, "rev-parse", "HEAD")
+    run_async(_seed(repo, {"foo.py": "fresh", "bar.py": "fresh"}))
+    _state_at(repo, head)
+    if pending:
+        save_state(repo, {**load_state(repo), "pending_render_pages": pending})
+    (repo / "foo.py").write_text("def renamed():\n    return 2\n")
+    _git(repo, "commit", "-q", "-am", "change")
+    guard_real_calls(monkeypatch, allow_git=True)
+
+    def update(*args):
+        try:
+            return CliRunner().invoke(
+                command.update_command, [str(repo), "--no-workspace", "--index-only", *args]
+            )
+        finally:
+            release_update_lock(repo)
+
+    async def unreadable(*args):
+        return None
+
+    with monkeypatch.context() as broken:
+        broken.setattr(deterministic, "_load_git_meta", unreadable)
+        failed = update(*flags)
+    assert failed.exit_code != 0
+    state = load_state(repo)
+    assert state["last_sync_commit"] == state["last_docs_commit"] == head
+    assert state.get("pending_render_pages") == pending
+
+    result = update("--render-budget", "50")
+    assert result.exit_code == 0, result.output
+    with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+        row = db.execute(
+            "SELECT content, freshness_status FROM wiki_pages WHERE id = 'file_page:foo.py'"
+        ).fetchone()
+    assert "renamed" in row[0]
+    assert row[1] == "fresh"
 
 
 def test_unbudgeted_update_keeps_docs_current_after_embedding_warning(tmp_path, monkeypatch):

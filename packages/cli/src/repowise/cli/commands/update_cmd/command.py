@@ -2309,11 +2309,12 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     )
 
 
-def _load_backlog_inputs(run: UpdateRun) -> bool:
+def _load_backlog_inputs(run: UpdateRun) -> None:
     """Fill in stored facts for the files this run did not re-index.
 
     A backlog render reaches pages far from the diff, so it needs every file's
-    complexity and Git history. False when the stored history is unreadable.
+    complexity and Git history. Unreadable history fails the run: saving it would
+    move ``last_sync_commit`` past changed files whose pages still read as fresh.
     """
     from .deterministic import hydrate_symbol_complexity, with_stored_git_meta
 
@@ -2325,10 +2326,8 @@ def _load_backlog_inputs(run: UpdateRun) -> bool:
     )
     complete_git_meta = with_stored_git_meta(run.repo_path, run.git_meta_map, paths)
     if complete_git_meta is None:
-        run.degraded.append("Documentation backlog retained: stored Git history unreadable")
-        return False
+        raise RuntimeError("Stored Git history unreadable; completion was not recorded.")
     run.render_git_meta = complete_git_meta
-    return True
 
 
 def _record_render_backlog(run: UpdateRun, out: _TemplatePages, *, clean: bool) -> None:
@@ -2361,9 +2360,8 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
 
     _stage(run, "generate")
     budgeted = opts.render_budget is not None
-    if (budgeted or run.state.get("pending_render_pages")) and not _load_backlog_inputs(run):
-        out.renderer_render_ok = False
-        return
+    if budgeted or run.state.get("pending_render_pages"):
+        _load_backlog_inputs(run)
     prior_ids = load_prior_page_ids(
         run.repo_path,
         content_paths=() if budgeted else run.affected.regenerate,
