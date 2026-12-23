@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
-from repowise.core.workspace.extractors.data.sql_strings import _cte_scopes, _without_comments
+import pytest
+
+from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.data.sql_strings import (
+    SqlStringsDialect,
+    _cte_scopes,
+    _without_comments,
+)
 
 
 def names_bound(literal: str) -> set[str]:
     return {name for scope in _cte_scopes(literal) for name in scope.names}
+
+
+def _verbs(source: str, suffix: str = ".py") -> dict[str, str]:
+    ctx = ScanContext("svc", f"store{suffix}", suffix, source, {}, None)
+    return {
+        c.contract_id.removeprefix("data::"): c.meta["verb"]
+        for c in SqlStringsDialect().extract(ctx)
+    }
 
 
 class TestSqlStrings:
@@ -60,3 +75,86 @@ class TestSqlStrings:
         assert len(blanked) == len(literal)
         assert blanked.index("\n") == literal.index("\n")
         assert "note" not in blanked
+
+
+@pytest.mark.parametrize(
+    ("statement", "verbs"),
+    [
+        (
+            "INSERT INTO accounts (x) SELECT x FROM bills JOIN cards ON 1 = 1",
+            {"accounts": "insert", "bills": "select"},
+        ),
+        (
+            "UPDATE accounts SET x = bills.x FROM bills WHERE accounts.id = bills.id",
+            {"accounts": "update", "bills": "select"},
+        ),
+        (
+            "UPDATE o SET o.x = 1 FROM orders o JOIN bills ON 1 = 1",
+            {"orders": "update", "bills": "select"},
+        ),
+        (
+            "DELETE FROM accounts USING bills WHERE accounts.id = bills.id",
+            {"accounts": "delete", "bills": "select"},
+        ),
+        (
+            "DELETE FROM accounts WHERE id IN (SELECT id FROM bills)",
+            {"accounts": "delete", "bills": "select"},
+        ),
+        (
+            "MERGE INTO accounts USING bills ON accounts.id = bills.id WHEN MATCHED THEN UPDATE SET x = bills.x",
+            {"accounts": "merge", "bills": "select"},
+        ),
+        (
+            "WITH n AS (SELECT x FROM bills) INSERT INTO accounts (x) SELECT x FROM n",
+            {"accounts": "insert", "bills": "select"},
+        ),
+        ("CREATE TABLE accounts AS SELECT x FROM bills", {"accounts": "insert", "bills": "select"}),
+        # An alias inside a subquery is not the target.
+        (
+            "UPDATE users SET x = 1 WHERE id IN (SELECT id FROM archive users)",
+            {"users": "update", "archive": "select"},
+        ),
+        (
+            "INSERT INTO orders (x) SELECT x FROM staging AS orders",
+            {"orders": "insert", "staging": "select"},
+        ),
+        (
+            "WITH t AS (SELECT * FROM orders WHERE x = 1) DELETE FROM t WHERE x = 2",
+            {"orders": "delete"},
+        ),
+        # A placeholder the parser refuses.
+        ("DELETE FROM accounts WHERE id = %s", {"accounts": "delete"}),
+        # Written and read in one statement: the write says more.
+        ("INSERT INTO accounts (x) SELECT x FROM accounts WHERE x > 1", {"accounts": "insert"}),
+    ],
+)
+def test_only_the_target_of_a_write_is_written(statement: str, verbs: dict[str, str]) -> None:
+    found = _verbs(f"db.execute({statement!r})")
+    assert {name: found.get(name) for name in verbs} == verbs
+    assert set(found) <= {*verbs, "cards"}
+
+
+@pytest.mark.parametrize(
+    ("literal", "suffix"),
+    [
+        ('f"SELECT x FROM level{n} WHERE y = 1"', ".py"),
+        ('"SELECT x FROM level%s WHERE y = 1" % n', ".py"),
+        ("`SELECT x FROM level${n} WHERE y = 1`", ".ts"),
+        ('"SELECT x FROM level#{n} WHERE y = 1"', ".rb"),
+        ('"SELECT x FROM level$n WHERE y = 1"', ".kt"),
+    ],
+)
+def test_a_name_that_runs_into_an_interpolation_is_no_table(literal: str, suffix: str) -> None:
+    assert _verbs(f"db.execute({literal})", suffix) == {}
+
+
+def test_a_joined_update_writes_the_table_whose_column_it_sets() -> None:
+    literal = "UPDATE accounts a JOIN bills b ON a.id = b.id SET b.paid = 1"
+    assert dict(SqlStringsDialect()._tables_in(literal)) == {
+        "accounts": "select",
+        "bills": "update",
+    }
+
+
+def test_a_name_before_a_separate_interpolation_is_kept() -> None:
+    assert _verbs('db.execute(f"SELECT x FROM orders {where}")') == {"orders": "select"}
