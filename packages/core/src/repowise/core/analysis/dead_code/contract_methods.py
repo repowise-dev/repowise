@@ -221,6 +221,7 @@ _CPP_LANGUAGES: frozenset[str] = frozenset({"cpp", "c"})
 _GODOT_CALLBACK_NAMES: frozenset[str] = frozenset({
     # ---- Object / RefCounted ----------------------------------------
     "_init",
+    "_static_init",
     "_notification",
     "_to_string",
     # Property protocol: the engine calls these when the inspector or a

@@ -70,8 +70,8 @@ recording no edge rather than a guess:
 
 * the ``to`` path names no node in this scene,
 * neither that node nor any ancestor carries a script,
-* the node the script would come from is an ``instance=ExtResource(...)`` of
-  another scene, whose script this file does not name,
+* a node above it is an ``instance=ExtResource(...)`` of another scene (where the node
+  itself is the instance, the root of that scene runs the handler),
 * the resolved script declares no function by that name.
 
 Matching on the method name alone would be the tempting shortcut and is the
@@ -84,7 +84,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from ..languages.godot_project import script_class
+from ..languages.godot_project import GodotProjects, script_class
 from ..languages.godot_scene import parse_scene, resolve_handler_node
 from ..symbol_identity import module_symbol_id
 from .base import (
@@ -214,6 +214,7 @@ def _add_connection_edges(
         return 0
 
     count = 0
+    projects = GodotProjects(parsed_files)
     for path, parsed in parsed_files.items():
         if parsed.file_info.language != "godot_resource":
             continue
@@ -230,13 +231,16 @@ def _add_connection_edges(
             method = conn.get("method")
             if not method:
                 continue
-            script_id, _reason = resolve_handler_node(conn.get("to", "."), nodes)
+            script_id, reason = resolve_handler_node(conn.get("to", "."), nodes)
             if script_id is None:
                 continue
             raw_path = resources.get(script_id)
             if raw_path is None:
                 continue
-            target_file = resolve_gdscript_import(raw_path, path, ctx)
+            if reason == "instanced_scene":
+                _, target_file = projects.resource(path, raw_path)
+            else:
+                target_file = resolve_gdscript_import(raw_path, path, ctx)
             if target_file is None or target_file not in ctx.path_set:
                 continue
             sym_id = functions.get(target_file, {}).get(method)
