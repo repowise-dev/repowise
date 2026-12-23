@@ -17,9 +17,10 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TypeDecl
+from .definitions import Unit, ref
 from .python_body import BodyReader
 from .python_expr import named, text
-from .python_scope import Scope, Unit, ref
+from .python_scope import Scope
 from .symbols import SymbolIds
 
 #: Methods whose first parameter is the class without a decorator saying so.

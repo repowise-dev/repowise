@@ -6,8 +6,8 @@ from collections.abc import Iterator
 from typing import Any
 
 from ...type_engine.facts import Expr
+from .definitions import State, ref
 from .python_expr import ExpressionReader, named, path_of, text
-from .python_scope import State, ref
 
 _DEFINITIONS = frozenset({"function_definition", "class_definition"})
 _TYPE_VARIABLES = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})

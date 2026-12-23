@@ -10,7 +10,8 @@ from tree_sitter import Parser
 from ...type_engine.facts import Expr
 from ...type_engine.limits import MAX_NESTING
 from ..grammars import _get_language
-from .python_scope import Scope, State, Unit, ref
+from .definitions import State, Unit, ref
+from .python_scope import Scope
 
 _COMPREHENSIONS = {
     "list_comprehension": "list",
