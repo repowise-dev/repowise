@@ -208,8 +208,10 @@ class World:
 
     def every_mount(self) -> bytes:
         if self._every_mount is None:
-            # In order: a dialect may take the first match.
-            self._every_mount = _digest(repr(list(self.route_mounts.items())))
+            # In order: a dialect may take the first match. Values from the whole
+            # map: a key a client dialect gives another value is dropped from it.
+            listed = [(key, self.mounts.get(key)) for key in self.route_mounts]
+            self._every_mount = _digest(repr(listed))
         return self._every_mount
 
     def symbols(self, accessor: str, argument: str) -> bytes:

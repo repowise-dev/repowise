@@ -13,6 +13,7 @@ import pytest
 import repowise.core
 from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace import repo_contracts, repo_routes
+from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtractor
 from repowise.core.workspace.extractors.http.file_reads import (
     ROUTE_READS_FILENAME,
@@ -20,6 +21,7 @@ from repowise.core.workspace.extractors.http.file_reads import (
     RouteReads,
 )
 from repowise.core.workspace.extractors.http.flask import FlaskDialect
+from repowise.core.workspace.extractors.http.python_clients import PythonClientsDialect
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
 _CORE = Path(repowise.core.__file__).parent
@@ -244,6 +246,36 @@ def test_a_file_a_dialect_failed_on_is_read_again(
     whole = _read(repo, _index(repo))
     assert short != whole
     assert _read(repo, _index(repo), RouteReads(repo / ".repowise")) == whole
+
+
+def test_a_mount_a_client_dialect_contradicts_leaves_the_listing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route table's read has no client dialects, so it lists a key the contracts' read drops."""
+
+    class Lists(FlaskDialect):
+        def collect_mounts(self, ctx) -> dict[str, str]:
+            return {"shared:key": "/a"}
+
+        def extract(self, ctx) -> list[Contract]:
+            listed = [key for key in ctx.mounts if key.startswith("shared:")]
+            return super().extract(ctx) if listed else []
+
+    class Contradicts(PythonClientsDialect):
+        mount_requires = ("",)
+
+        def collect_mounts(self, ctx) -> dict[str, str]:
+            return {"shared:key": "/b"}
+
+    for extractor in (HttpExtractor, HttpRouteExtractor):
+        monkeypatch.setattr(extractor, "provider_dialects", (Lists(),))
+    monkeypatch.setattr(HttpExtractor, "consumer_dialects", ())
+    listed = _read(repo, _index(repo))
+    _keep_routes(repo)
+    monkeypatch.setattr(HttpExtractor, "consumer_dialects", (Contradicts(),))
+    dropped = _read(repo, _index(repo))
+    assert dropped != listed
+    assert _read(repo, _index(repo), RouteReads(repo / ".repowise")) == dropped
 
 
 def test_a_store_copied_with_its_checkout_names_the_new_repo(repo: Path) -> None:
