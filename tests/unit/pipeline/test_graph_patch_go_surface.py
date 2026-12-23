@@ -274,6 +274,86 @@ _CASES: dict[str, tuple[dict[str, str], Edits]] = {
 }
 
 
+def _version(name: str = "util") -> str:
+    return (
+        f"package {name}\n\ntype Item struct{{}}\n\nfunc (i *Item) Go() {{}}\n\n"
+        "type Goer interface {\n\tGo()\n}\n\ntype Case struct{ In *Item }\n\nvar First = &Item{}\n"
+    )
+
+
+def _import_switch(
+    declares: str, call: str, to: str = "v2/util", alias: str = ""
+) -> tuple[dict[str, str], Edits]:
+    """``parts.go`` declares *declares* through ``v1/util``, then imports *to* instead.
+
+    Only the import line is edited, and ``go.go``, whose body is *call*, holds the
+    edge that moves.
+    """
+    old, new = (f'import {alias}"example.com/x/{path}"' for path in ("v1/util", to))
+    beside = {
+        "v1/util/util.go": _version(),
+        "v2/util/util.go": _version(),
+        "v3/lib/lib.go": _version(),
+        "parts.go": f"package x\n\n{old}\n\n{declares}\n",
+        "rack.go": "package x\n\ntype Shelf struct{ Sub *Outer }\n\ntype Rack struct{ Fld Shelf }\n\nvar Hall = &Rack{}\n",
+        "go.go": f"package x\n\nfunc Start(p *Part) {{\n\t{call}\n}}\n",
+    }
+    return beside, {"parts.go": (old, new)}
+
+
+_EMBEDS = "type Mid struct{ util.Item }\n\ntype Outer struct{ Mid }"
+_HOLDS = "type Mid struct{ Pt *util.Item }\n\ntype Outer struct{ Mid }"
+
+
+def _two_aliases(first: str, second: str) -> str:
+    return (
+        f'package x\n\nimport (\n\t{first} "example.com/x/v1/util"\n\t{second} "example.com/x/v2/util"\n)\n\n'
+        + _HOLDS.replace("util.", "u.")
+        + "\n\nvar Last *w.Item\n"
+    )
+
+
+#: Edits of an import path alone: no letter of the declaration using it changes.
+_CASES |= {
+    "import of an embedded type": _import_switch(_EMBEDS, "Hall.Fld.Sub.Go()"),
+    "import of a field's type": _import_switch(_HOLDS, "Hall.Fld.Sub.Pt.Go()"),
+    "import under an alias": _import_switch(
+        _HOLDS.replace("util.", "u."), "Hall.Fld.Sub.Pt.Go()", alias="u "
+    ),
+    "import of a package not named as its folder": _import_switch(
+        _HOLDS, "Hall.Fld.Sub.Pt.Go()", to="v3/lib"
+    ),
+    "import becomes external": _import_switch(_HOLDS, "Hall.Fld.Sub.Pt.Go()", to="../other/util"),
+    "import of a result's type": _import_switch(
+        "func Get() *util.Item { return nil }", "Get().Go()"
+    ),
+    "import of a variable's type": _import_switch("var Got *util.Item", "Got.Go()"),
+    "import of a variable's value": _import_switch("var Got = util.First", "Got.Go()"),
+    "import of an embedded interface": _import_switch(
+        "type Part interface{ util.Goer }", "var q Part\n\tq.Go()"
+    ),
+    "import of a composite literal": _import_switch("var Got = &util.Item{}", "Got.Go()"),
+    "import of a result kept in a variable": _import_switch(
+        "func Get() *util.Item { return nil }", "v := Get()\n\tv.Go()"
+    ),
+    "import behind a parameter's fields": _import_switch(
+        "type Side struct{ Pt *util.Item }\n\ntype Part struct{ Sub *Side }", "p.Sub.Pt.Go()"
+    ),
+    "import behind a promoted field": _import_switch(
+        "type Mid struct{ util.Case }\n\ntype Outer struct{ Mid }", "Hall.Fld.Sub.In.Go()"
+    ),
+    "two aliases swapped": (
+        _import_switch(_HOLDS, "Hall.Fld.Sub.Pt.Go()")[0] | {"parts.go": _two_aliases("u", "w")},
+        {"parts.go": _two_aliases("w", "u")},
+    ),
+    "import added": (
+        _import_switch(_HOLDS, "Hall.Fld.Sub.Pt.Go()")[0]
+        | {"parts.go": f"package x\n\n{_HOLDS}\n"},
+        {"parts.go": f'package x\n\nimport "example.com/x/v1/util"\n\n{_HOLDS}\n'},
+    ),
+}
+
+
 @pytest.fixture(autouse=True)
 def _no_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     parse_in_process(monkeypatch)
@@ -289,3 +369,28 @@ def test_a_changed_declaration_patches_to_the_full_graph(case: str, tmp_path: Pa
         assert not wrong, (step, plan.reason, plan.scope, wrong)
         assert moved, step
         assert plan.eligible, (step, plan.reason)
+
+
+def test_an_import_no_declaration_goes_through_reaches_no_other_file(tmp_path: Path) -> None:
+    files = {**_REPO, "extra.go": "package x\n\nfunc Ping() Bar { return Bar{} }\n"}
+    repo = PatchedRepo(tmp_path, files)
+    body = 'package x\n\nimport "example.com/x/util"\n\nfunc Ping() Bar {\n\tutil.Clean()\n\treturn Bar{}\n}\n'
+    plan, wrong, _ = repo.update({**files, "extra.go": body})
+    assert not wrong
+    assert plan.eligible, plan.reason
+    assert plan.scope == ("extra.go",)
+
+
+def test_an_import_a_named_container_goes_through_rebuilds(tmp_path: Path) -> None:
+    """A range over the container spells neither the import nor the container."""
+    beside, edits = _import_switch("type Row []*util.Item", "")
+    files = {
+        **_REPO,
+        **beside,
+        "rack.go": "package x\n\ntype Rack struct{ Items Row }\n",
+        "go.go": "package x\n\nfunc Start(r *Rack) {\n\tfor _, i := range r.Items {\n\t\ti.Go()\n\t}\n}\n",
+    }
+    repo = PatchedRepo(tmp_path, files)
+    plan, wrong, _ = repo.update(_applied(files, edits))
+    assert not wrong
+    assert not plan.eligible

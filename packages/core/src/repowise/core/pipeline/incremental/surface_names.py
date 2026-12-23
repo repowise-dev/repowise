@@ -184,7 +184,7 @@ def _is_module_import(fact: tuple) -> bool:
 
 
 def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
-    """The types a Go edit declares, drops or embeds differently.
+    """The types a Go edit declares, drops or embeds differently, by name or by import.
 
     A selector chain ``a.mid.item.run()`` passes through each hop's type and
     spells only its fields. A hop holds while its type is declared once in its
@@ -194,7 +194,11 @@ def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
         if parsed is None:
             return set()
         types = [s for s in parsed.symbols if s.kind in _GO_TYPE_KINDS]
-        return {(parsed.module_name, s.name, str(s.kind), s.signature) for s in types} | {(rel.child_name, rel.child_name, rel.parent_name) for rel in parsed.heritage}
+        declared = {(parsed.module_name, s.name, str(s.kind), s.signature) for s in types}
+        return declared | {
+            (rel.child_name, rel.child_name, rel.parent_name, imports_spelled(rel.parent_name, parsed.imports))
+            for rel in parsed.heritage
+        }
 
     return {entry[1] for entry in entries(before) ^ entries(after)}
 
@@ -257,8 +261,11 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
             # Another file sees an added or removed file's imports only by
             # importing that file, and that import re-routes (``affected``).
             continue
-        if fact[0] == "module" and language == "go":
-            continue  # read off the whole directory: :func:`_go_clause_names`
+        if fact[0] in ("module", "import") and language == "go":
+            # A clause is read off the whole directory (:func:`_go_clause_names`),
+            # and an import is seen from outside only in a declaration's type,
+            # whose own fact holds it.
+            continue
         module_import_changed = module_import_changed or _is_module_import(fact)
         fact_names, through_importers = _fact_names(fact)
         (import_names if fact[0] == "import" else names).update(fact_names)

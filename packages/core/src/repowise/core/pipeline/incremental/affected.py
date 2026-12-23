@@ -126,12 +126,13 @@ def _changed_fact_names(
 
 
 def _fields_of(resolutions: dict[str, tuple], types: Collection[str]) -> set[str]:
-    """Every field the saved records give a type of one of these names."""
+    """Every field the saved records give a Go type of one of these names."""
     if not types:
         return set()
     return {
         name
-        for entry in resolutions.values()
+        for path, entry in resolutions.items()
+        if path.endswith(".go")
         for type_id, declared in (entry[2] or {}).items()
         if type_id.rpartition("::")[2] in types
         for name in declared
