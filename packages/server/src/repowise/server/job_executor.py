@@ -722,7 +722,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
-    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
+    await _refresh_fts(run.fts, run.spec.repo_id, swept_page_ids, all_pages, sections)
     await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
@@ -840,12 +840,13 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
 
 
 async def _refresh_fts(
-    fts: Any, swept_page_ids: Any, pages: list, section_pages: list | None = None
+    fts: Any, repo_id: str, swept_page_ids: Any, pages: list, section_pages: list | None = None
 ) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
     if fts is None:
         return
+    fts = fts.for_repository(repo_id)
     if swept_page_ids:
         await fts.delete_many(swept_page_ids)
     await fts.index_pages(pages)

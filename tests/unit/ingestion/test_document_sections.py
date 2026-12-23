@@ -159,7 +159,7 @@ async def test_sync_document_sections_lifecycle(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     sf = create_session_factory(engine)
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id="repo-1")
     await fts.ensure_index()
 
     async with get_session(sf) as session:
@@ -371,7 +371,7 @@ async def test_persist_document_sections_and_fts_pipeline(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     sf = create_session_factory(engine)
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id="repo-pipeline")
     await fts.ensure_index()
 
     async with get_session(sf) as session:

@@ -538,7 +538,7 @@ async def persist_result(
             if fts is None and (
                 cleanup_ids or section_pages or getattr(result, "preserved_page_ids", None)
             ):
-                fts = FullTextSearch(engine)
+                fts = FullTextSearch(engine, repository_id=persisted_repo_id)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
                 await fts.delete_many(sorted(cleanup_ids))
@@ -580,7 +580,7 @@ async def persist_result(
         )
         # FTS shares SQLite's file: delete/index only after the writer sessions
         # have closed, otherwise its connection would contend with their locks.
-        await _full_text(fts, swept_page_ids)
+        await _full_text(fts and fts.for_repository(persisted_repo_id), swept_page_ids)
 
         # No background drain, per #6129: an init that has returned must leave
         # wiki.db alone, since callers archive or cache the index at once and a

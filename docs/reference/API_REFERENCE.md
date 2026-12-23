@@ -377,6 +377,10 @@ another repo reads as `404`.
 that are not indexed yet. Passing one to `GET /api/search` returns an empty
 list.
 
+Each `GET /api/search` result carries `repository_id`, the repository holding
+the page. Page ids repeat across repositories, so a search without `repo_id`
+can return one `page_id` twice. It is null when the store searched cannot tell.
+
 `POST /api/repos` on a path that is already registered updates that row, and
 an omitted `url` or `default_branch` keeps its stored value, as with `PATCH`. A
 new row fills omitted values from git (the remote url without credentials, and

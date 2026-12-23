@@ -78,9 +78,11 @@ async def _build_store(tmp_path: Path) -> Path:
 
     fts = FullTextSearch(engine)
     await fts.ensure_index()
-    for page_id in (OWN, OTHER, SHARED, GONE):
+    for page_id, owner in ((OWN, alpha), (GONE, alpha), (OTHER, beta), (SHARED, beta)):
         path = page_id.split(":", 1)[1]
-        await fts.index(page_id, f"File: {path}", BODY, summary="", target_path=path)
+        await fts.for_repository(owner.id).index(
+            page_id, f"File: {path}", BODY, summary="", target_path=path
+        )
     # alpha's own vector store: its own page, its version of the shared file,
     # and a leftover with no row anywhere.
     store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
@@ -92,13 +94,16 @@ async def _build_store(tmp_path: Path) -> Path:
 
 
 async def _entries(repo_path: Path) -> tuple[set[str], set[str]]:
-    from repowise.core.persistence import FullTextSearch, create_engine
+    from sqlalchemy import text
+
+    from repowise.core.persistence import create_engine
     from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repowise_dir = repo_path / ".repowise"
     engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
-    fts_ids = await FullTextSearch(engine).list_indexed_ids()
+    async with engine.connect() as conn:
+        fts_ids = set((await conn.execute(text("SELECT page_id FROM page_fts"))).scalars())
     await engine.dispose()
     store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     await store.open()

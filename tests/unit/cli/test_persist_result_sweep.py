@@ -145,8 +145,8 @@ async def test_persist_result_index_done_sweeps_fts_and_vector(tmp_path):
 
     # Seed the FTS index for the stale page through the same engine
     # persist_result will reuse.
-    engine, _sf, _ = await open_repo_db(repo_path, repo_name="r")
-    fts = FullTextSearch(engine)
+    engine, _sf, repo_id = await open_repo_db(repo_path, repo_name="r")
+    fts = FullTextSearch(engine, repository_id=repo_id)
     await fts.ensure_index()
     await fts.index(stale_id, "stale", "stale body about widgets")
     await engine.dispose()

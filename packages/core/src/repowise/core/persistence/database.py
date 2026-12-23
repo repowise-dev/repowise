@@ -828,12 +828,14 @@ _RECONCILE_LOGIC_VERSION = 1
 
 @functools.cache
 def _model_signature() -> str:
-    """What ``create_all`` and ``_reconcile_schema`` act on, as text.
+    """What ``init_db`` brings a store to, as text.
 
-    Tables, primary keys, column names, types, lengths and nullability, and
-    index names.
+    Tables, primary keys, column names, types, lengths and nullability, index
+    names, and the full-text table, which no model declares.
     """
-    parts = [f"logic={_RECONCILE_LOGIC_VERSION}"]
+    from repowise.core.persistence.search import PAGE_FTS_DDL
+
+    parts = [f"logic={_RECONCILE_LOGIC_VERSION}", PAGE_FTS_DDL]
     for name in sorted(Base.metadata.tables):
         table = Base.metadata.tables[name]
         columns = sorted(
@@ -955,6 +957,11 @@ async def init_db(engine: AsyncEngine) -> None:
 
     # After the core schema, each revision in its own transaction.
     complete = await storage_migrations.apply_pending(engine)
+    if sqlite:
+        from repowise.core.persistence.search import upgrade_page_fts
+
+        # Before the stamp: a stamped store returns above and would keep the old index.
+        complete = await upgrade_page_fts(engine) and complete
     if sqlite and complete:
         async with engine.begin() as conn:
             # Last, so the cookie read covers every statement above.
