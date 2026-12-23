@@ -129,7 +129,8 @@ class StorageMigrationRegistry:
     def pending_on(self, url: str) -> bool:
         """Whether an open in this process left the store at *url* a revision to apply."""
         store = _store_name(make_url(url))
-        return any(name == store for name, _namespace in self._pending)
+        # A copy: this runs in a worker thread while other opens change the marks.
+        return any(name == store for name, _namespace in list(self._pending))
 
     async def behind(self, conn: AsyncConnection) -> bool:
         """Whether a revision changed after it applied, or is unapplied and not known pending."""
