@@ -122,3 +122,27 @@ def test_a_changed_declaration_is_seen_and_a_body_is_not(name: str) -> None:
         == _seen_by_others(name, path, render(language, {kind})[path])
     }
     assert unseen == {"body"} | _UNREAD.get(name, set())
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "seen"),
+    [
+        ("return 1;", "return 1 + 1;", False),
+        ("return 1;", "\n\n    return 1;", False),
+        ("int n)", "int n = 0)", True),
+        ("where T : A", "where T : B", True),
+        ("implicit operator A", "implicit operator B", True),
+    ],
+)
+def test_a_csharp_declaration_other_files_type_calls_from_is_seen(
+    old: str, new: str, seen: bool
+) -> None:
+    source = (
+        "class A { }\nclass B : A { }\nclass Box<T> where T : A {\n"
+        "  public int Size(int n) { return 1; }\n"
+        "  public static implicit operator A(Box<T> b) => null;\n}\n"
+    )
+    assert old in source
+    before = _seen_by_others("csharp", "A.cs", source)
+    after = _seen_by_others("csharp", "A.cs", source.replace(old, new))
+    assert (before != after) is seen

@@ -408,8 +408,8 @@ class TestFieldTypedReceiver:
         assert (
             "Api.cs::Api::Run",
             "RouteFinder.cs::RouteFinder::Find",
-            0.75,
-            "receiver_field_global",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_local_shadowing_a_field_wins(self, tmp_path: Path) -> None:
@@ -437,10 +437,10 @@ class TestFieldTypedReceiver:
         assert (
             "Api.cs::Api::Run",
             "OtherFinder.cs::OtherFinder::Find",
-            0.75,
-            "receiver_typed_global",
+            0.93,
+            "type_engine",
         ) in edges
-        assert not [e for e in edges if e[3].startswith("receiver_field_")]
+        assert not [e for e in edges if e[1] == "RouteFinder.cs::RouteFinder::Find"]
 
     def test_a_field_whose_type_lacks_the_method_yields_no_edge(self, tmp_path: Path) -> None:
         """The validator is the whole safety argument for a text scan."""
@@ -484,12 +484,13 @@ class TestFieldTypedReceiver:
                 "Box.cs": ("csharp", "public class Box\n{\n    public void Add(int x) { }\n}\n"),
             },
         )
-        assert ("V.cs::V::Run", "Box.cs::Box::Add", 0.75, "receiver_field_global") in _edges(
+        assert ("V.cs::V::Run", "Box.cs::Box::Add", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
-    def test_a_csharp_type_of_the_receiver_s_name_still_wins(self, tmp_path: Path) -> None:
-        """A static ``Rules.Add`` the repo declares is read before the property."""
+    def test_a_csharp_member_comes_before_a_type_of_its_name(self, tmp_path: Path) -> None:
+        """``Rules.Add`` in a class with a property ``Rules`` starts from the property,
+        whatever static class shares the name."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -506,7 +507,7 @@ class TestFieldTypedReceiver:
             },
         )
         callees = {e[1] for e in _edges(parsed, tmp_path) if e[0] == "V.cs::V::Run"}
-        assert callees == {"Rules.cs::Rules::Add"}
+        assert callees == {"Box.cs::Box::Add"}
 
     def test_a_csharp_property_an_ancestor_declares(self, tmp_path: Path) -> None:
         parsed = _parse_all(
@@ -529,7 +530,7 @@ class TestFieldTypedReceiver:
         edges = [
             (rc.callee_id, rc.origin) for rc in resolver.resolve_file("V.cs", parsed["V.cs"].calls)
         ]
-        assert edges == [("Box.cs::Box::Add", "receiver_field_global")]
+        assert edges == [("Box.cs::Box::Add", "type_engine")]
 
     def test_a_capitalised_receiver_no_member_names_gets_no_edge(self, tmp_path: Path) -> None:
         """``Console.WriteLine`` is the BCL's, whatever repo class has a ``WriteLine``."""
@@ -755,14 +756,14 @@ class TestFieldTypedReceiver:
     ) -> None:
         """`{ api -> api.m() }` names the lambda's parameter, not the field.
 
-        Only the field origin is asserted: Java's same-file name tier still
+        Only the typed origins are asserted: Java's same-file name tier still
         binds `api.nothing()` by name alone, which is not this scope's doing.
         """
         edges = _edges(_parse_all(tmp_path, {rel: (lang, source)}), tmp_path)
         callers = {
             e[0].rsplit("::", 1)[-1]
             for e in edges
-            if e[1] == f"{rel}::Api::{method}" and e[3].startswith("receiver_field_")
+            if e[1] == f"{rel}::Api::{method}" and e[3].startswith(("receiver_field_", "type_engine"))
         }
         assert callers == {"a" if lang != "csharp" else "A"}
 
@@ -895,7 +896,7 @@ class TestFieldTypedReceiver:
             (rc.caller_id, rc.callee_id, rc.origin)
             for rc in resolver.resolve_file("Token.cs", parsed["Token.cs"].calls)
         ]
-        assert ("Token.cs::Chars::Clear", "Base.cs::Base::Reset", "self_inherited") in edges
+        assert ("Token.cs::Chars::Clear", "Base.cs::Base::Reset", "type_engine") in edges
 
 
 _GO_DETECT = (
@@ -1233,7 +1234,7 @@ class TestRepoWideReceiverTier:
     def test_the_one_type_of_the_name_keeps_its_edge(self, tmp_path: Path) -> None:
         files = {"resizer/MainWindow.xaml.cs": self._RESIZER, self._CALLER: self._test()}
         assert self._resolved(tmp_path, files) == [
-            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_global")
+            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")
         ]
 
     def test_the_fragments_of_one_partial_type_count_once(self, tmp_path: Path) -> None:
@@ -1250,7 +1251,7 @@ class TestRepoWideReceiverTier:
         fragments = ("resizer/MainWindow.Crop.cs", "resizer/MainWindow.xaml.cs")
         assert self._resolved(
             tmp_path, files, partial_fragments={(f, "MainWindow"): fragments for f in fragments}
-        ) == [("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_global")]
+        ) == [("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")]
 
     def test_a_using_that_names_the_namespace_keeps_the_edge(self, tmp_path: Path) -> None:
         files = {
@@ -1260,7 +1261,7 @@ class TestRepoWideReceiverTier:
         }
         imports = {self._CALLER: {"ImageResizer.Views": "resizer/MainWindow.xaml.cs"}}
         assert self._resolved(tmp_path, files, imports=imports) == [
-            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_import")
+            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")
         ]
 
     def test_csharp_arity_tells_a_generic_from_its_plain_twin(self, tmp_path: Path) -> None:
@@ -1286,11 +1287,11 @@ class TestRepoWideReceiverTier:
             ),
         }
         assert self._resolved(tmp_path, files) == [
-            ("src/Policy.cs::Policy::Show", "receiver_typed_global"),
-            ("src/PolicyT.cs::Policy::Show", "receiver_typed_global"),
+            ("src/Policy.cs::Policy::Show", "type_engine"),
+            ("src/PolicyT.cs::Policy::Show", "type_engine"),
         ]
         assert self._resolved(tmp_path, files, "Handle") == [
-            ("src/Policy.cs::Policy::Handle", "receiver_global")
+            ("src/Policy.cs::Policy::Handle", "type_engine")
         ]
 
     def test_python_classes_sharing_a_name_give_no_edge(self, tmp_path: Path) -> None:
@@ -2538,8 +2539,8 @@ class TestModuleAliasReachesTopLevelOnly:
         assert (
             "Caller.cs::Caller::Run",
             "Shapes.cs::Shape::Make",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path, import_targets)
 
     def test_rebound_alias_is_not_redirected_to_original_definition(
@@ -3733,6 +3734,12 @@ class _StubEngine:
             ResolvedCall(call.caller_symbol_id, callee, 0.8, call.line, "same_file")
             for callee in self.answers.get(call.target_name, ())
         )
+
+    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        return ()
+
+    def undecided(self, file_path: str, call: CallSite) -> bool:
+        return False
 
 
 class TestLanguageEngine:

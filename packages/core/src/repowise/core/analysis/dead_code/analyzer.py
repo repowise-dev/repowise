@@ -284,6 +284,8 @@ class DeadCodeAnalyzer:
         self._guard_cache: dict[str, list[tuple[str, str, str]]] = {}
         # {base id: overload member ids}, built on first use.
         self._overload_units: dict[str, list[str]] | None = None
+        # {member: callers of a call it may be the target of}, built on first use.
+        self._possible_callers: dict[str, set[str]] | None = None
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -878,6 +880,8 @@ class DeadCodeAnalyzer:
         """
         if not self.graph.has_node(node):
             return False
+        if any(not self._is_self_use(caller, node) for caller in self._undecided_callers(node)):
+            return True
         visiting = _visiting | {node}
         for pred in self.graph.predecessors(node):
             if (
@@ -890,6 +894,23 @@ class DeadCodeAnalyzer:
             if pred != node and pred not in visiting and self._has_inbound_use(pred, visiting):
                 return True
         return False
+
+    def _undecided_callers(self, node: str) -> set[str]:
+        """The callers of a call refused between *node* and others: one of them runs."""
+        if self._possible_callers is None:
+            self._possible_callers = {}
+            for caller, callees in self.graph.nodes(data="refused_callees"):
+                for callee in callees or ():
+                    self._possible_callers.setdefault(callee, set()).add(caller)
+        return self._possible_callers.get(node, set())
+
+    def _callers_of(self, member: str) -> set[str]:
+        """Every symbol that calls *member* or may call it."""
+        return self._undecided_callers(member) | {
+            pred
+            for pred in self.graph.predecessors(member)
+            if self.graph.get_edge_data(pred, member, {}).get("edge_type") == "calls"
+        }
 
     def _is_self_use(self, pred: str, node: str) -> bool:
         """Whether *pred* sits inside *node*'s own span, so its edge is no outside use.

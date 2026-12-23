@@ -104,7 +104,6 @@ from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.python import is_local_definition, parameter_names
 from .language_data import (
     get_builtin_methods,
-    get_builtin_types,
     get_external_receiver_types,
     get_external_return_types,
 )
@@ -137,9 +136,6 @@ from .symbol_identity import (
 from .type_names import (
     bare_type_name,
     builtin_type_spelling,
-    csharp_extension_receiver,
-    is_csharp_extension,
-    is_resolvable_type_name,
     strip_type_arguments,
 )
 
@@ -148,7 +144,7 @@ log = structlog.get_logger(__name__)
 # Languages with an implicit method receiver, where a bare ``foo()`` binds to
 # the caller's instance. Go, Python, PHP and JS/TS spell the receiver out, so a
 # bare call there is a free function and this tier would resolve it wrongly.
-_IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "csharp", "cpp", "kotlin", "apex", "pascal"})
+_IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "cpp", "kotlin", "apex", "pascal"})
 
 # JS/TS (and the single-file components parsed as TypeScript): a member is only
 # reachable as ``this.foo()`` or ``obj.foo()``, so a bare ``foo()`` inside a
@@ -170,11 +166,8 @@ _BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES = frozenset({"python", "go", "rust"})
 #
 # C++ is absent because its heritage binds a qualified external parent to a
 # same-named local type, putting unrelated siblings in one hierarchy.
-#
-# C# is present: the tier answers with a name's overload set, and
-# ``resolve_file`` narrows it to the member the argument count names.
 _INHERITED_LANGUAGES = frozenset(
-    {"java", "kotlin", "python", "typescript", "swift", "csharp", "apex", "pascal"}
+    {"java", "kotlin", "python", "typescript", "swift", "apex", "pascal"}
 )
 
 # ``TFooHelper = class helper(TBaseHelper) for TFoo``: the helper and the type it extends.
@@ -183,9 +176,6 @@ _PASCAL_HELPER = re.compile(
     r"([A-Za-z_][\w.]*)",
     re.IGNORECASE,
 )
-
-# ``Name<T, TProperty>(``: a C# generic method's own type-parameter list.
-_CSHARP_METHOD_TYPE_PARAMETERS = r"\b{name}\s*<(?P<params>[^<>()]*)>\s*\("
 
 # VB.NET's own-instance receivers, lowercased: the language is case-insensitive.
 _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
@@ -215,8 +205,7 @@ _NOT_CALLED_BY_SHIPPED_CODE = frozenset({"test", "tooling", "docs_example"})
 _NAMED_IMPORT_SCOPE_LANGUAGES = _LEXICAL_BARE_NAME_LANGUAGES | {"rust"}
 
 # Languages whose module-alias binding always names a module, so a call through
-# it reaches only top-level declarations. C# is absent because ``using A = N.T;``
-# may alias a type, whose members it does reach. C, C++ and Ruby are absent
+# it reaches only top-level declarations. C, C++ and Ruby are absent
 # because their "alias" is an included file's stem, which a call can only match
 # by coinciding with a variable's name.
 _MODULE_ONLY_ALIAS_LANGUAGES = TS_JS_LANGUAGES | {"python", "dart", "go", "rust", "swift"}
@@ -288,7 +277,7 @@ _EXTENSION_KINDS = frozenset({"impl"})
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
 PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "rust", "typescript"}
+    {"apex", "cpp", "dart", "go", "java", "kotlin", "python", "rust", "typescript"}
 )
 
 # Chain languages that type the inner call by the identity of the type it
@@ -300,7 +289,7 @@ _RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python", "rust
 # Links of one chain typed at once; a longer chain stops there rather than exhaust the stack.
 _CHAIN_DEPTH = 32
 
-_BOUND_CHAIN_LANGUAGES = frozenset({"java", "csharp", "typescript", "go", "apex"})
+_BOUND_CHAIN_LANGUAGES = frozenset({"java", "typescript", "go", "apex"})
 
 
 def _overload_return_types(
@@ -466,6 +455,10 @@ class CallResolver(
         self._source_map = source_map
         # Calls whose package-call check raised (see ``resolve_file``).
         self.external_call_failures = 0
+        # {caller: what its refused calls may run}, for the file resolved last.
+        self.refused_callees: dict[str, set[str]] = {}
+        #: Calls of the file resolved last that an engine could not decide, by caller.
+        self.undecided_calls: Counter[str] = Counter()
         # {type symbol id: parent type symbol ids}, from the caller's already
         # resolved heritage. Absent when the resolver is built standalone, in
         # which case the inherited tier simply never fires.
@@ -525,16 +518,13 @@ class CallResolver(
         # every file's method dict with one short-list lookup.
         self._global_methods: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
 
-        # C# extension methods and Kotlin extension functions, keyed on the
-        # type they extend rather than on their holder: {(type, method):
-        # (file_path, symbol_id)} and the
-        # per-file view of the same. Held apart from the method index on
-        # purpose — merging them would leak C# keys into the C++ and JVM tiers
+        # Kotlin, Dart and Pascal extensions, keyed on the type they extend
+        # rather than on their holder: {(type, method): (file_path, symbol_id)}
+        # and the per-file view of the same. Held apart from the method index
+        # on purpose — merging them would leak their keys into the other tiers
         # that read ``_global_methods``, and would let an extension answer a
         # site the instance method the language dispatches to should own.
         self._extension_methods: dict[tuple[str, str], tuple[str, str]] = {}
-        # {name: every C# extension method of that name}, built once on demand.
-        self._csharp_extensions_by_name: dict[str, list[Symbol]] | None = None
         # {path: {folded helper name: extended type}} for Pascal helpers.
         self._pascal_helpers: dict[str, dict[str, str]] = {}
         self._file_extension_methods: dict[str, dict[tuple[str, str], str]] = {}
@@ -578,26 +568,7 @@ class CallResolver(
             symbol.name for symbol in self._symbols_by_id.values() if symbol.kind in _TYPE_KINDS
         )
         self._folded_types: frozenset[str] | None = None
-        # {C# type name: the type symbols declaring it}, then each name's shape.
-        self._csharp_type_shapes: dict[str, set[str]] | None = None
-        self._csharp_shape_answers: dict[str, str | None] = {}
         self._jvm_lambda_types: dict[str, bool] | None = None
-        # Narrowed to C# for the extension index: the set above is a bare
-        # cross-language name match, so a type of that name in any language
-        # would admit an extension on the BCL type it shadows.
-        self._csharp_type_names = frozenset(
-            symbol.name
-            for symbol in self._symbols_by_id.values()
-            if symbol.kind in _TYPE_KINDS and symbol.language == "csharp"
-        )
-        # The same, spelled as extension keys are (``Box`1``).
-        self._csharp_type_keys = frozenset(
-            f"{symbol.name}`{symbol.type_parameter_count}"
-            if symbol.type_parameter_count
-            else symbol.name
-            for symbol in self._symbols_by_id.values()
-            if symbol.kind in _TYPE_KINDS and symbol.language == "csharp"
-        )
 
         # Symbols in the index above that are data members, not callables
         # Held as an id set rather than a full id->kind map: it is the only
@@ -675,7 +646,6 @@ class CallResolver(
         self._cpp_source_bytes: dict[str, bytes] = {}
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
-        self._unindexed_extensions: frozenset[str] | None = None
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
         self._barrel_origins: dict[str, dict[str, str]] = defaultdict(dict)
@@ -828,36 +798,8 @@ class CallResolver(
         if sym.language == "pascal":
             return self._pascal_extended_type(path, sym)
         if sym.parent_name:
-            return self._csharp_extended_type(sym, path) or self._dart_extended_type(sym)
+            return self._dart_extended_type(sym)
         return self._kotlin_extended_type(sym)
-
-    def _csharp_extended_type(self, sym: Symbol, path: str | None) -> str | None:
-        """The C# type *sym* extends, when it is an extension method; a library type included.
-
-        A library key binds only under ``_takes_library_extension``. The method's
-        own type parameter (``this TBuilder b``) is no type, so it is left out.
-        """
-        if sym.language != "csharp":
-            return None
-        # A static member of a C# 14 ``extension(T)`` block has no ``this``.
-        extended = csharp_extension_receiver(sym.signature) or sym.extension_receiver
-        bare = extended.partition("`")[0] if extended else None
-        if bare is None or not is_resolvable_type_name(bare, "csharp"):
-            return None
-        if bare in self._csharp_type_names:
-            return extended
-        if path is None or bare in self._csharp_method_type_parameters(sym, path):
-            return None
-        return extended
-
-    def _csharp_method_type_parameters(self, sym: Symbol, path: str) -> set[str]:
-        """The names in *sym*'s own ``<..>`` list, read off its declaration."""
-        lines = self._lines_of(path)[sym.start_line - 1 : max(sym.end_line, sym.start_line)]
-        pattern = _CSHARP_METHOD_TYPE_PARAMETERS.format(name=re.escape(sym.name))
-        match = re.search(pattern, "\n".join(lines))
-        if match is None:
-            return set()
-        return {param.split()[-1] for param in match.group("params").split(",") if param.strip()}
 
     def _pascal_extended_type(self, path: str, sym: Symbol) -> str | None:
         """The type a Pascal ``class``/``record helper for T`` method extends.
@@ -897,8 +839,8 @@ class CallResolver(
     def _kotlin_extended_type(self, sym: Symbol) -> str | None:
         """The type a top-level Kotlin extension function extends, a library one included.
 
-        Unlike C#, a library receiver is kept: Kotlin types a ``ByteArray`` or
-        ``List`` receiver too, and only an extension can be the repo's callee.
+        A library receiver is kept: Kotlin types a ``ByteArray`` or ``List``
+        receiver too, and only an extension can be the repo's callee.
         A member extension is left out, since only its holder's scope sees it.
 
         Ceiling: the key is the bare type, so ``List<String>.f`` and
@@ -1303,6 +1245,8 @@ class CallResolver(
         self._chain_inner_resolved.clear()
         self._site_memo.clear()
         engine = self._engine_for(file_path)
+        self.refused_callees = {}
+        self.undecided_calls = Counter()
 
         for call in calls:
             if not call.caller_symbol_id:
@@ -1312,6 +1256,11 @@ class CallResolver(
             hits: tuple[ResolvedCall, ...]
             if engine is not None:
                 hits = engine.edges(file_path, call)
+                if not hits and engine.undecided(file_path, call):
+                    caller = call.caller_symbol_id or ""
+                    self.undecided_calls[caller] += 1
+                    if refused := engine.refused(file_path, call):
+                        self.refused_callees.setdefault(caller, set()).update(refused)
             else:
                 call = self._typed_arguments(file_path, call)
                 hit = self._tiered_call(file_path, call)
@@ -1489,8 +1438,8 @@ class CallResolver(
             return invoked
         hit = self._resolve_free_call(file_path, call, caller_id)
         if hit is not None and call.is_construction and not self._is_constructible(hit.callee_id):
-            # ``new X(..)`` builds a type, never calls a method X: ask the type tier.
-            return self._resolve_csharp_constructed_type(file_path, call, caller_id)
+            # ``new X(..)`` builds a type, never calls a method X.
+            return None
         if hit is not None and self._cpp_names_no_repo_member(file_path, call, hit.callee_id):
             return self._cpp_free_rival(file_path, call, caller_id)
         if hit is not None and self._cpp_chain_is_guess(file_path, call, hit.callee_id):
@@ -1681,8 +1630,6 @@ class CallResolver(
             return False, None
 
         found = self._typed_receiver_target(file_path, call, caller_id, type_name)
-        if found is None and language == "csharp":
-            return self._csharp_chain_member(file_path, call, caller_id, type_name)
         if language == "cpp" and not _admitted_cpp_chain(type_name, call.target_name):
             return self._cpp_typed_chain(file_path, call, caller_id, type_name, found, inner_callee)
         if found is None or (found[1] == "global" and language in _BOUND_CHAIN_LANGUAGES):
@@ -1703,48 +1650,9 @@ class CallResolver(
             # no extension methods, so a head type with no repository method,
             # declared here or not, leaves nothing for the bare name to find.
             return True
-        if language in ("csharp", "typescript"):
+        if language == "typescript":
             return False
         return type_name in self._known_type_names
-
-    def _csharp_chain_member(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-        type_name: str,
-    ) -> tuple[bool, ResolvedCall | None]:
-        """The member a C# chain reaches on a head type that does not declare it.
-
-        C# binds an instance method, an inherited one included, before an
-        extension, and an extension on a base type serves every type deriving
-        from it. Ancestors on two branches answering is ambiguous, and refused.
-
-        With no answer the bare-name fallback is disproved for a known type,
-        unless an extension the index leaves out carries the name: one on a
-        type parameter (``this TBuilder b``) or an external type may be it.
-        """
-        type_id = self._unique_type_id(type_name, "csharp")
-        if type_id is not None:
-            inherited = self._ancestor_method(type_id, call.target_name, caller_id)
-            if inherited is not None:
-                same_file = self._symbol_paths_by_id.get(inherited) == file_path
-                tier = "same_file" if same_file else "import"
-                return True, self._return_typed_call(caller_id, inherited, tier, call.line)
-
-        answered, hit = self._extension_call(file_path, call, caller_id, type_name)
-        if answered:
-            return True, hit
-        # Proven only for a type whose members were all asked: one whose every
-        # base is a repository type, or a builtin. A name the repository does
-        # not declare may be a type parameter (``TBuilder``), whose members are
-        # its constraint's.
-        known = (
-            self._lineage_is_in_repo(type_id)
-            if type_id is not None
-            else id_segment_name(type_name) in get_builtin_types("csharp")
-        )
-        return known and call.target_name not in self._unindexed_extension_names(), None
 
     def _lineage_is_in_repo(self, class_id: str) -> bool:
         """Does every base of *class_id* and of its ancestors resolve to a repository type?"""
@@ -1765,33 +1673,6 @@ class CallResolver(
             and (symbol.language, symbol.type_parameter_count or 0) == shape
         ]
         return candidates[0].id if len(candidates) == 1 else None
-
-    def _unindexed_extension_names(self) -> frozenset[str]:
-        """Names of C# extension methods the extension index leaves out; built once.
-
-        Those extend a type parameter, so no typed lookup can reach them and
-        only the bare name still can.
-        """
-        if self._unindexed_extensions is None:
-            self._unindexed_extensions = frozenset(
-                sym.name
-                for sym in self._symbols_by_id.values()
-                if sym.language == "csharp"
-                and csharp_extension_receiver(sym.signature)
-                and self._csharp_extended_type(sym, self._symbol_paths_by_id.get(sym.id)) is None
-            )
-        return self._unindexed_extensions
-
-    def _csharp_extensions_named(self, name: str) -> list[Symbol]:
-        """Every C# extension method called *name*, whatever it extends."""
-        if self._csharp_extensions_by_name is None:
-            by_name: dict[str, list[Symbol]] = defaultdict(list)
-            for sym in self._symbols_by_id.values():
-                # An array extension (``this Foo[] xs``) has no key but still competes.
-                if sym.language == "csharp" and is_csharp_extension(sym.signature):
-                    by_name[sym.name].append(sym)
-            self._csharp_extensions_by_name = by_name
-        return self._csharp_extensions_by_name.get(name, [])
 
     def _external_chain_return_type(
         self,
@@ -1968,7 +1849,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "rust"):
+        if language not in ("apex", "cpp", "dart", "go", "java", "kotlin", "rust"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -2185,10 +2066,6 @@ class CallResolver(
         # (``import java.io.IOException``) binds the name just as surely.
         if not declared or target_name in self._library_imported_names(file_path):
             return None
-        if self._language_of(file_path) == "csharp" and self._csharp_constructed_type_is_ambiguous(
-            file_path, call
-        ):
-            return None
         handled, hit = self._named_import_call(file_path, call, caller_id, binding)
         if handled:
             return hit
@@ -2265,12 +2142,6 @@ class CallResolver(
     ) -> tuple[bool, ResolvedCall | None]:
         """Tier 1, as ``(handled, edge)``: a handled None is a refusal."""
         language = self._language_of(file_path)
-        if language == "csharp" and call.is_construction:
-            # The flat index and the one-parent method key are last-wins across
-            # same-named nested types, so a construction asks the line scopes.
-            decided = self._csharp_same_file_construction(file_path, call, caller_id)
-            if decided is not None:
-                return decided
         own = self._enclosing_class_method(file_path, call, caller_id)
         # Own scope answers recursion, where the site proves it is recursion.
         own_refused = own == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
@@ -2302,7 +2173,7 @@ class CallResolver(
             callee_id = self._constructed_in_file(file_path, call.target_name, callee_id)
         if callee_id is None or callee_id in self._non_callable_ids:
             return False, None
-        if own is not None and own != callee_id and self._flat_hit_is_stranger(call, callee_id):
+        if own is not None and own != callee_id and _rivals_a_class_method(callee_id):
             # Own class first: the flat hit is a stranger.
             if own_refused:
                 return True, None
@@ -2367,8 +2238,7 @@ class CallResolver(
         """Does *language* let the caller's own bare name mean something else here?
 
         A Kotlin lambda with a receiver, a Python import inside the caller, a
-        C++ free function of the name in another namespace, a C# explicit
-        interface member (``IValidator.Validate(..)``), which has no bare name.
+        C++ free function of the name in another namespace.
         """
         if language == "kotlin":
             return True
@@ -2376,8 +2246,6 @@ class CallResolver(
             return _imports_name(lines, caller, call.target_name)
         if language == "cpp":
             return self._namespace_rival(caller, call)
-        if language == "csharp":
-            return _declared_explicitly(lines, caller, call.target_name)
         return False
 
     def _site_shows_recursion(self, call: CallSite) -> bool:
@@ -2416,23 +2284,8 @@ class CallResolver(
             return True
         if symbol.parent_name and id_segment_name(symbol.parent_name) == symbol.name:
             return True  # a constructor
-        # Construction is marked only in C#, where a delegate is indexed as a function.
+        # A C# delegate, which VB.NET constructs too, is indexed as a function.
         return symbol.language == "csharp" and symbol.kind == "function"
-
-    def _flat_hit_is_stranger(self, call: CallSite, callee_id: str) -> bool:
-        """Is the flat same-file hit no rival for the caller's own class member?
-
-        Another class's ordinary method (the flat index is last-wins), or, in
-        C#, which writes ``new`` for every construction, a type or constructor
-        reached by a plain call.
-        """
-        if _rivals_a_class_method(callee_id):
-            return True
-        return (
-            not call.is_construction
-            and self._symbols_by_id[callee_id].language == "csharp"
-            and self._is_constructible(callee_id)
-        )
 
     def _constructed_in_file(self, file_path: str, name: str, hit: str | None) -> str | None:
         """What ``new name(..)`` reaches in this file: *hit*, unless it is a method.
@@ -2662,11 +2515,6 @@ class CallResolver(
         inherited = self._implicit_inherited_call(file_path, call, caller_id)
         if inherited is not None:
             return inherited
-        hit = self._first_strategy_hit(
-            self._strategies_for(file_path).free_fallback, file_path, call, caller_id
-        )
-        if hit is not None:
-            return hit
         return self._global_unique_call(file_path, call, caller_id)
 
     def _global_unique_call(
@@ -2938,10 +2786,6 @@ class CallResolver(
 
         handled, hit = self._receiver_class_call(file_path, call, caller_id)
         if handled:
-            return True, hit
-
-        hit = self._csharp_static_extension_call(file_path, call, caller_id)
-        if hit is not None:
             return True, hit
 
         hit = self._unclassed_receiver_call(file_path, call, caller_id)
@@ -3485,14 +3329,12 @@ class CallResolver(
         self,
         file_path: str,
         key: tuple[str, str],
-        spelled: str | None = None,
     ) -> tuple[str, str] | None:
         """The symbol a ``(class, method)`` pair names, and the scope that held it.
 
         No class declares the pair unless the global method index holds it, and
         that check also keeps the merged-import view from being built for a
-        pair that cannot be in it. *spelled* is the type as the call site
-        wrote it when that carries a C# arity (``Policy`1``) the key drops.
+        pair that cannot be in it.
         """
         if key not in self._global_methods:
             return None
@@ -3508,10 +3350,10 @@ class CallResolver(
         # An Apex type is one its project reaches (a strategy answers that), never repo-wide.
         if self._language_of(file_path) == "apex":
             return None
-        return self._repo_wide_method(key, spelled or key[0], file_path)
+        return self._repo_wide_method(key, file_path)
 
     def _repo_wide_method(
-        self, key: tuple[str, str], spelled: str, caller_file: str | None = None
+        self, key: tuple[str, str], caller_file: str | None = None
     ) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
@@ -3519,14 +3361,13 @@ class CallResolver(
         only when one repository type can be meant and one method of it
         matches. Otherwise a call on one project's ``MainWindow`` binds to
         whichever ``MainWindow`` sorts first, even one that merely inherits
-        the method. A file declaring only a type the call cannot mean (another
-        arity of a C# generic) holds no candidate; any other file, including
+        the method. A file declaring only a type the call cannot mean (a C#
+        generic, whose arity no key spells) holds no candidate; any other file, including
         one with no type of that name (a trait ``impl``, an out-of-line C++
         body), still does.
         """
-        bare, _, arity = spelled.partition("`")
-        declared = self._declared_types_named(bare)
-        meant = {identity for _, identity, count in declared if count == int(arity or 0)}
+        declared = self._declared_types_named(key[0])
+        meant = {identity for _, identity, arity in declared if not arity}
         if len(meant) > 1:
             return None
         owners: dict[str, set[tuple[str, ...]]] = defaultdict(set)
@@ -3743,16 +3584,6 @@ _CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
 def _unqualified(before: str) -> bool:
     """Is a name preceded by *before* written with no receiver, qualifier or macro around it?"""
     return not before.rstrip().endswith((".", "::", "->")) and not _MACRO_OPENING.search(before)
-
-
-def _declared_explicitly(lines: list[str], caller: Symbol, name: str) -> bool:
-    """Is the caller declared under a qualified name, ``Owner.name(``?"""
-    pattern = _name_pattern(name, call=True)
-    for line in lines[caller.start_line - 1 : caller.end_line]:
-        found = pattern.search(line)
-        if found is not None:
-            return line[: found.start()].rstrip().endswith(".")
-    return False
 
 
 def _imports_name(lines: list[str], caller: Symbol, name: str) -> bool:

@@ -31,6 +31,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.type_engine.facts import visible_digest
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -207,6 +208,9 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        # What the type engine reads of a file: more than its symbols (operators,
+        # bounds, whether a parameter may be left out).
+        visible_digest(parsed.flow) if parsed.flow is not None else None,
     ]
     h.update(repr(parts).encode())
     return h.hexdigest()
