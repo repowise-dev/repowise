@@ -37,6 +37,7 @@ _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
 # A string or a comment of Java, Kotlin or Scala, whichever opens first.
+# A nested comment (Kotlin, Scala) ends at its first ``*/``: what follows stays, as text.
 _JVM_TOKEN = re.compile(
     r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
 )
