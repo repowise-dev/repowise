@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.pipeline.incremental import resolution_cache
 from repowise.core.pipeline.incremental.written_imports import declared_through
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
@@ -237,6 +238,26 @@ def test_only_a_written_type_goes_through_an_import(
         heritage=[],
     )
     assert declared_through(names, members, parsed, {}) == ({"run"} if through else set())
+
+
+def test_a_file_with_no_field_record_rebuilds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    recorded = resolution_cache._text_record_for
+    monkeypatch.setattr(
+        resolution_cache,
+        "_text_record_for",
+        lambda parsed, *rest: (
+            (None, None) if parsed.file_info.path == "hold.py" else recorded(parsed, *rest)
+        ),
+    )
+    beside, edited, after = _CASES["re-export"]
+    before = {**_REPO, **beside}
+    plan, wrong, moved = PatchedRepo(tmp_path, before).update({**before, edited: after})
+    assert not wrong
+    assert "use.py" in moved
+    assert not plan.eligible
+    assert "no field record" in plan.reason
 
 
 def test_a_switched_include_patches_to_the_full_graph(tmp_path: Path) -> None:
