@@ -999,6 +999,9 @@ def test_a_patch_that_re_resolves_no_file_keeps_the_spring_bean_edge_with_no_cal
     )
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
     assert "spring_bean" in {attrs.get("hint_source") for *_, attrs in seed["edges"]}
+    read: list[str] = []
+    real = spring_beans.read
+    monkeypatch.setattr(spring_beans, "read", lambda text: read.append(text) or real(text))
     built: list[bool] = []
     with monkeypatch.context() as patch:
         # The framework pass logs what it raises, so a stub that raises would hide the call.
@@ -1007,13 +1010,10 @@ def test_a_patch_that_re_resolves_no_file_keeps_the_spring_bean_edge_with_no_cal
 
     assert patched.patch_plan.scope == ()
     assert built == []
-    _assert_equals_full(tree, patched, tmp_path / "beans-oracle")
-
-    read: list[str] = []
-    real = spring_beans.read
-    monkeypatch.setattr(spring_beans, "read", lambda text: read.append(text) or real(text))
+    # A run drops the scans it does not use: the build after the patch reads a file whose scan is lost.
     build_repo_graph(tree, [], collect_sources=True)
-    assert read == []  # the patch kept the scans of the files it did not bind
+    assert read == []
+    _assert_equals_full(tree, patched, tmp_path / "beans-oracle")
 
 
 # Documentation is the one kind of file a patch may add, remove or edit outside
