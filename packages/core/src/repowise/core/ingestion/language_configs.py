@@ -747,6 +747,8 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         # members it logically owns, not their ancestor, so a script-level
         # func gets no parent -- which is correct, it belongs to the file.
         parent_class_types=frozenset({"class_definition"}),
+        # Tells the script's own class from an inner one.
+        modifier_node_types=frozenset({"class_name"}),
     ),
     "luau": LanguageConfig(
         symbol_node_types={

@@ -78,16 +78,20 @@ async def _load_prior_page_ids(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
-            query = sa_select(Page.id, Page.target_path)
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return {}
+            query = sa_select(Page.id, Page.target_path).where(Page.repository_id == repo.id)
             if page_types is not None:
                 query = query.where(Page.page_type.in_(tuple(page_types)))
             rows = (await session.execute(query)).all()
             prior: dict = dict.fromkeys((r[0] for r in rows), None)
             wanted = [pid for pid, tp in rows if (tp or "").split("::", 1)[0] in content_paths]
-            prior.update(await _prior_bodies(session, repo_path, wanted))
+            prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
     except Exception:
         return {}
@@ -95,15 +99,14 @@ async def _load_prior_page_ids(
         await engine.dispose()
 
 
-async def _prior_bodies(session: Any, repo_path: Path, page_ids: list[str]) -> dict:
+async def _prior_bodies(session: Any, repository_id: str, page_ids: list[str]) -> dict:
     """Stored bodies of *page_ids*. Best effort: without them every page re-embeds."""
     if not page_ids:
         return {}
-    from repowise.core.persistence.crud import get_repository_by_path, load_prior_pages
+    from repowise.core.persistence.crud import load_prior_pages
 
     try:
-        repo = await get_repository_by_path(session, str(repo_path))
-        return {} if repo is None else await load_prior_pages(session, repo.id, page_ids=page_ids)
+        return await load_prior_pages(session, repository_id, page_ids=page_ids)
     except Exception:
         return {}
 
@@ -470,7 +473,7 @@ async def _persist_async(
                 degraded.append(f"Page count: {exc}")
 
         try:
-            fts = FullTextSearch(engine)
+            fts = FullTextSearch(engine, repository_id=repo_id)
             await fts.ensure_index()
             await fts.index_pages(generated_pages)
         except Exception as exc:
@@ -538,11 +541,17 @@ async def _load_file_page_render_keys(repo_path: Path) -> dict[str, str]:
         from sqlalchemy import select as sa_select
 
         from repowise.core.generation.page_generator.structural import RENDER_KEY
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return {}
             rows = await session.execute(
-                sa_select(Page.id, Page.metadata_json).where(Page.page_type == "file_page")
+                sa_select(Page.id, Page.metadata_json).where(
+                    Page.repository_id == repo.id, Page.page_type == "file_page"
+                )
             )
             keys: dict[str, str] = {}
             for pid, meta_json in rows:
@@ -654,12 +663,16 @@ async def _load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
         from sqlalchemy import select as sa_select
 
         from repowise.core.generation.page_generator.structural import RENDER_KEY
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return {}
             rows = await session.execute(
                 sa_select(Page.target_path, Page.metadata_json).where(
-                    Page.page_type == "symbol_spotlight"
+                    Page.repository_id == repo.id, Page.page_type == "symbol_spotlight"
                 )
             )
             keys: dict[str, list[str]] = {}

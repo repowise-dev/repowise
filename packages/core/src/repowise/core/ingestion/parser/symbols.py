@@ -31,8 +31,9 @@ from ..extractors.synthetic_symbols.csharp_extension_blocks import (
 )
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
+from ..lang_helpers import swift
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
-from ..lang_helpers.python import nested_function_parent
+from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
 from ..lang_helpers.ts_js import ts_assignment_owner, ts_assignment_runs_at_load
 from ..language_configs import LanguageConfig
@@ -42,6 +43,7 @@ from ..languages.perl_packages import (
     perl_sub_owner,
 )
 from ..models import FileInfo, Symbol
+from ..nested_identity import split_nested_namesakes
 from ..parser_helpers import (
     _build_qualified_name,
     _cpp_member_qualifiers,
@@ -62,6 +64,7 @@ from ..parser_helpers import (
     _qualified_cpp_parent,
     _qualified_pascal_parent,
     _ruby_definition_scope,
+    _rust_implementing_type,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -72,6 +75,9 @@ from ..parser_helpers import (
 from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
+    rust_impl_member_id,
+    settle_rust_owners,
+    split_generic_types,
     split_python_property_mutators,
     split_type_value_twins,
     symbol_discriminator,
@@ -286,7 +292,10 @@ def _extract_symbols(
     file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
+    # Rust: the type each trait method is written for, by ``id()`` of its symbol.
     for capture_dict in matches:
+        if "symbol.def" not in capture_dict:
+            continue
         built = _symbol_from_match(capture_dict, file)
         if built is None:
             continue
@@ -301,6 +310,9 @@ def _extract_symbols(
             owner = ts_assignment_owner(def_node, src)
             if owner is not None:
                 assigned_owners[len(symbols) - 1] = owner
+
+        if language == "rust" and (written := _rust_implementing_type(def_node)):
+            symbol.id = rust_impl_member_id(symbol, written)
 
         if language == "python" and def_node.type == "assignment":
             for alias_symbol in _python_assignment_alias_symbols(
@@ -429,7 +441,10 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         if language in _TS_JS_LANGUAGES
         else None
     )
-    function_owner = nested_function_parent(def_node) if language == "python" else None
+    function_owner = _function_owner(def_node, language)
+    nested_function = function_owner is not None and (
+        language == "swift" or (node_type == "function_definition" and not is_member(def_node))
+    )
     spanned = _kind_and_end_line(
         def_node, name, export_type, object_owner is not None or function_owner is not None, file
     )
@@ -479,7 +494,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         id=sym_id,
         name=name,
         qualified_name=_build_qualified_name(file_info.path, scope, name),
-        kind=kind if function_owner else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
+        kind=kind if nested_function else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
         signature=_normalize_newlines(
             build_signature(node_type, name, params_text, def_node, src, language=language)
         ) or "",
@@ -507,9 +522,19 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
             + _cpp_member_qualifiers(def_node, language)
+            + ((LOCAL,) if function_owner and not nested_function else ())
         ),
     )
     return symbol, def_node
+
+
+def _function_owner(def_node: Node, language: str) -> str | None:
+    """The scopes around a definition that sits inside a function, where those are symbols."""
+    if language == "python":
+        return lexical_owner(def_node)
+    if language == "swift" and def_node.type == "function_declaration":
+        return swift.lexical_owner(def_node)
+    return None
 
 
 def _kind_and_end_line(
@@ -607,11 +632,15 @@ def _symbol_kind(
     # ``proc``, which defines a real command when the proc around it runs.
     if language == "tcl" and node_type == "procedure" and is_tcl_switch_arm(def_node):
         return None
+    # A Swift ``let`` in an initializer, accessor or closure is a local: none of those is a symbol.
+    if language == "swift" and node_type == "property_declaration" and swift.in_body(def_node):
+        return None
     if (
         not keep_nested
         and node_type not in _MODULE_ANCHORED_NODE_TYPES
         and not (language == "perl" and is_perl_package_sub(def_node))
         and not (language == "tcl" and node_type == "procedure")
+        and not (language == "swift" and swift.is_displaced(def_node))
         and _has_callable_ancestor(def_node, config.symbol_node_types, container_ids)
     ):
         return None
@@ -802,6 +831,11 @@ def _finalize_symbols(
     """
     lang = file_info.language
     synthetic = extract_synthetic_symbols(root, src, file_info)
+    # Classes first, so that overloads and trait impls are settled within one.
+    declared = [*symbols, *synthetic]
+    if lang == "csharp":
+        split_generic_types(declared)
+    split_nested_namesakes(declared)
     if synthetic:
         # Keyed with the discriminator too, so a record's synthetic
         # canonical constructor survives beside an explicit overload of
@@ -818,6 +852,9 @@ def _finalize_symbols(
         split_python_property_mutators(symbols)
     if lang in _TS_JS_LANGUAGES:
         split_type_value_twins(symbols)
+    if lang == "rust":
+        # Here and not at extraction: a macro block may hold one of the impls.
+        settle_rust_owners(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]

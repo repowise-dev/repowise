@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.ids import ASSET_NODE_TYPE
 from repowise.core.ingestion.symbol_identity import constructed_class, file_of_symbol
 
 from ..models import (
@@ -306,7 +307,7 @@ async def reconcile_edges_for_files(
                         GraphNode.repository_id == repository_id,
                         or_(
                             and_(
-                                GraphNode.node_type == "file",
+                                GraphNode.node_type.in_(("file", ASSET_NODE_TYPE)),
                                 GraphNode.node_id.in_(chunk),
                             ),
                             GraphNode.file_path.in_(chunk),

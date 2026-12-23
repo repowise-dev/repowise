@@ -43,7 +43,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from repowise.core.entry_candidacy import is_reachability_root
-from repowise.core.ids import SYMBOL_SEP, file_path_of, is_external
+from repowise.core.ids import ASSET_NODE_TYPE, SYMBOL_SEP, file_path_of, is_external
 
 from ...ingestion.barrels import BARREL_FILENAMES
 from ...ingestion.cohesion import records_no_use
@@ -195,7 +195,7 @@ def _is_structural_edge(neighbor: str, path: str, edge_data: Mapping[str, Any], 
         return False
     if neighbor == path:
         return False
-    if graph.nodes.get(neighbor, {}).get("node_type", "file") != "file":
+    if graph.nodes.get(neighbor, {}).get("node_type", "file") not in ("file", ASSET_NODE_TYPE):
         return False
     # A symbol id is ``<file path>::<symbol>``, so only an id carrying the
     # separator can be another spelling of this file. Guarding the call keeps

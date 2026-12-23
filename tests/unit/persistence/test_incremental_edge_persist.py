@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from repowise.core.ids import ASSET_NODE_TYPE, framework_asset_id
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import batch_upsert_graph_edges
@@ -664,6 +665,29 @@ async def test_an_update_writes_the_edges_a_framework_anchor_sources(async_sessi
     # The next build routes a.py instead of b.py, and mints no "gone" anchor.
     gb2, parsed2 = _build_graph(tmp_path)
     _anchor(gb2, "framework:nextjs", "a.py")
+    await persist_graph_nodes(async_session, repo.id, gb2)
+    await persist_incremental_edges(async_session, repo.id, gb2, parsed2, [])
+    await async_session.commit()
+
+    assert await _db_edge_set(async_session, repo.id) == _graph_edge_set(gb2)
+
+
+async def test_an_update_drops_the_links_of_an_asset_that_left_the_graph(async_session, tmp_path):
+    """A deleted Unity scene, and one that uses no script any more."""
+    repo = await insert_repo(async_session)
+    (tmp_path / "a.py").write_text("x = 1\n")
+    gone, kept = (framework_asset_id("unity", f"Assets/{n}.unity") for n in ("Gone", "Kept"))
+    gb1, _ = _build_graph(tmp_path)
+    for asset in (gone, kept):
+        _anchor(gb1, asset, "a.py")
+        gb1.graph().nodes[asset].update(node_type=ASSET_NODE_TYPE, language="external")
+    await _seed_full(async_session, repo.id, gb1)
+    await async_session.commit()
+    assert (gone, "a.py", "framework") in await _db_edge_set(async_session, repo.id)
+
+    gb2, parsed2 = _build_graph(tmp_path)
+    _anchor(gb2, kept, "a.py")
+    gb2.graph().nodes[kept].update(node_type=ASSET_NODE_TYPE, language="external")
     await persist_graph_nodes(async_session, repo.id, gb2)
     await persist_incremental_edges(async_session, repo.id, gb2, parsed2, [])
     await async_session.commit()

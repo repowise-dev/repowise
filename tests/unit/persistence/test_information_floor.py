@@ -169,7 +169,7 @@ def test_a_negative_floor_falls_back_to_the_default(monkeypatch):
 async def fts(async_engine):
     from repowise.core.persistence import FullTextSearch
 
-    index = FullTextSearch(async_engine)
+    index = FullTextSearch(async_engine, repository_id="r")
     await index.ensure_index()
     return index
 

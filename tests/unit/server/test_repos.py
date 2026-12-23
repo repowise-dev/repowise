@@ -204,7 +204,9 @@ async def test_failed_repo_delete_preserves_search_index(client, app, session, t
     await session.commit()
 
     fts = app.state.fts
-    await fts.index_many([(page_id, "Worker", "transaction marker", "Docs", "worker", "hash")])
+    await fts.for_repository(repo_id).index_many(
+        [(page_id, "Worker", "transaction marker", "Docs", "worker", "hash")]
+    )
     vector_store = app.state.vector_store
     await vector_store.upsert_vectors([(page_id, [1.0], {})])
     app.state.workspace_vector_stores = {repo_id: vector_store}
@@ -218,7 +220,7 @@ async def test_failed_repo_delete_preserves_search_index(client, app, session, t
         await client.delete(f"/api/repos/{repo_id}")
 
     assert (await client.get(f"/api/repos/{repo_id}")).status_code == 200
-    assert (await crud.get_page(session, page_id)) is not None
+    assert (await crud.get_page(session, repo_id, page_id)) is not None
     after = (
         [hit.page_id for hit in await fts.search("transaction")],
         await vector_store.list_page_ids(),

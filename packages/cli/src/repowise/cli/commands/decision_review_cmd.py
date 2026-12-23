@@ -13,6 +13,7 @@ from rich.table import Table
 from repowise.cli.commands.decision_batch import (
     _emit_batch,
     _emit_single,
+    _expand_ref,
     _preview_option,
     _RefusedError,
     _require_ids,
@@ -358,16 +359,17 @@ def merge_command(
     INTO_ID``, or merge the other way. ``--agent`` signs the merge as that
     agent, like ``decision confirm``.
     """
-    from repowise.cli.commands.decision_cmd import _load_policy, _resolve_decision_repo
+    from repowise.cli.commands.decision_cmd import _load_policies, _resolve_decision_repo
 
     signer = _signer(agent, agent_session)
     repo_path = _resolve_decision_repo(path, fmt)
-    granted = _load_policy(repo_path).agent_may_accept if agent else False
+    granted = bool(agent) and all(p.agent_may_accept for p in _load_policies(repo_path))
+    target_ref = run_async(_expand_ref(repo_path, into_id))
 
     async def _merge(session, rec) -> dict:
         from repowise.core.persistence.crud.authority import merge_candidate
 
-        target = await _resolve_decision_id(session, into_id)
+        target = await _resolve_decision_id(session, target_ref)
         if target is None:
             raise _RefusedError("decision_not_found", f"Decision not found: {into_id}")
         await merge_candidate(
@@ -425,13 +427,13 @@ def reaffirm_command(
     ``confirm``), and so is a withdrawn decision (accept it again with
     ``confirm``). ``--agent`` signs as that agent, like ``decision confirm``.
     """
-    from repowise.cli.commands.decision_cmd import _load_policy, _resolve_decision_repo
+    from repowise.cli.commands.decision_cmd import _load_policies, _resolve_decision_repo
 
     ids, path = _split_ids_and_path(decision_ids)
     _require_ids(ids, "reaffirm", fmt)
     repo_path = _resolve_decision_repo(path, fmt)
     signer = _signer(agent, agent_session)
-    granted = _load_policy(repo_path).agent_may_accept if agent else False
+    granted = bool(agent) and all(p.agent_may_accept for p in _load_policies(repo_path))
 
     async def _reaffirm(session, rec) -> None:
         from repowise.core.persistence.crud.authority import reaffirm_decision

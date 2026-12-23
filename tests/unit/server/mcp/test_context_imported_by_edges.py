@@ -50,3 +50,25 @@ async def test_co_change_partner_is_not_an_importer(setup_mcp, factory):
     assert _PARTNER not in imported_by, "a co-change partner was published as an importer"
     # The real importer survives, so the filter has not blanked the field.
     assert "src/auth/middleware.py" in imported_by
+
+
+@pytest.mark.asyncio
+async def test_a_unity_scene_is_listed_by_its_path(setup_mcp, factory):
+    from repowise.server.mcp_server import get_context
+
+    async with factory() as s:
+        s.add(
+            GraphEdge(
+                id="ge-scene-context",
+                repository_id=setup_mcp,
+                source_node_id="framework:unity:Assets/Main.unity",
+                target_node_id=_TARGET,
+                imported_names_json="[]",
+                edge_type="framework",
+                created_at=_NOW,
+            )
+        )
+        await s.commit()
+
+    result = await get_context(targets=[_TARGET], compact=False)
+    assert "Assets/Main.unity" in result["targets"][_TARGET]["docs"]["imported_by"]

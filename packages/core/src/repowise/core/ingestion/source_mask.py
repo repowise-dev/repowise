@@ -7,7 +7,9 @@ analysis, none of which should read a name written in a comment as code.
 
 from __future__ import annotations
 
-__all__ = ["can_mask", "mask_source"]
+import re
+
+__all__ = ["can_mask", "drop_jvm_comments", "mask_source"]
 
 _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs"})
 
@@ -19,6 +21,51 @@ _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%~^<>")
 # A ``<`` after one of these opens a JSX tag, where a tag name follows it: the characters of
 # ``_REGEX_PRECEDERS`` that no comparison follows.
 _TAG_PRECEDERS = frozenset("(,=:[!&|?{};>}")
+
+
+# Runs of characters that change nothing about the scan, stepped over in one match: outside and
+# inside a string, for Python and for the JS family. Braces and ``>`` count only inside a JSX
+# tag or a template literal's ``${}``.
+_PY_CODE_RUN = re.compile(r"[^#'\"]+")
+_PY_STRING_RUN = re.compile(r"[^\\'\"]+")
+_JS_CODE_RUN = re.compile(r"[^/'\"`<]+")
+_JS_NESTED_RUN = re.compile(r"[^/'\"`<>{}]+")
+_JS_STRING_RUN = re.compile(r"[^\\'\"`$\n]+")
+# A regex literal after its opening ``/``: up to its end, or to the end of the line.
+_JS_REGEX_REST = re.compile(r"(?:[^\\/\n]+|\\[\s\S]?)*/?")
+_NOT_NEWLINE = re.compile(r"[^\n]")
+
+
+# A string, a character or a comment of Java, Kotlin or Scala, whichever opens
+# first. A Scala symbol (``'name``) is none of them.
+# A nested comment (Kotlin, Scala) ends at its first ``*/``: what follows stays, as text.
+_JVM_TOKEN = re.compile(
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/'
+    r"|'(?:\\u+[0-9a-fA-F]{4}|\\[0-7]{1,3}|\\.|[^'\\\n])'"
+)
+
+
+def drop_jvm_comments(text: str) -> str:
+    """Java, Kotlin or Scala *text* with a space for each comment; offsets move, strings stay."""
+    return _JVM_TOKEN.sub(lambda m: " " if m[0][0] == "/" else m[0], text)
+
+
+def _blanked(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with a space for every character of *spans*, in order, but newlines."""
+    parts: list[str] = []
+    kept = 0
+    for start, end in spans:
+        parts.append(text[kept:start])
+        parts.append(_NOT_NEWLINE.sub(" ", text[start:end]))
+        kept = end
+    parts.append(text[kept:])
+    return "".join(parts)
+
+
+def _find(text: str, what: str, start: int) -> int:
+    """Where *what* next stands in *text*, or the end of it."""
+    at = text.find(what, start)
+    return len(text) if at < 0 else at
 
 
 def _closes(quote: str, ch: str) -> bool:
@@ -92,6 +139,7 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
     if not can_mask(suffix):
         return text
 
+    spans: list[tuple[int, int]] = []
     if suffix.lower() == ".py":
         # Python: ``#`` to end of line, plus string bodies when asked. The
         # triple-quoted delimiter is read, because getting it wrong
@@ -100,37 +148,29 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         # backslash keeps the next character from closing the string in raw
         # strings too: ``r"a\"b"`` is one string (the backslash stays in its
         # value), and a raw string cannot end in a lone backslash.
-        out = list(text)
         i, n = 0, len(text)
         while i < n:
+            if run := _PY_CODE_RUN.match(text, i):
+                i = run.end()
+                continue
             ch = text[i]
             if ch == "#":
-                while i < n and text[i] != "\n":
-                    out[i] = " "
-                    i += 1
-                continue
-            if ch not in "'\"":
-                i += 1
+                end = _find(text, "\n", i)
+                spans.append((i, end))
+                i = end
                 continue
             delim = text[i : i + 3] if text[i : i + 3] in ("'''", '"""') else ch
             i += len(delim)
-            while i < n:
-                if text[i] == "\\":
-                    if strings:
-                        out[i] = " "
-                        if i + 1 < n and text[i + 1] != "\n":
-                            out[i + 1] = " "
-                    i += 2
-                    continue
-                if text.startswith(delim, i):
-                    i += len(delim)
-                    break
-                if strings and text[i] != "\n":
-                    out[i] = " "
-                i += 1
-        return "".join(out)
+            start = i
+            while i < n and not text.startswith(delim, i):
+                run = _PY_STRING_RUN.match(text, i)
+                i = run.end() if run else i + (2 if text[i] == "\\" else 1)
+            i = min(i, n)
+            if strings:
+                spans.append((start, i))
+            i += len(delim)
+        return _blanked(text, spans)
 
-    out = list(text)
     i, n = 0, len(text)
     # Stack of open template literals, so a nested `` `x` `` inside ``${...}``
     # is opened rather than read as closing the outer one.
@@ -141,13 +181,16 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
     in_tag = False
     tag_braces = 0
     while i < n:
-        ch = text[i]
         if quote:
+            if run := _JS_STRING_RUN.match(text, i):
+                if strings:
+                    spans.append(run.span())
+                i = run.end()
+                continue
+            ch = text[i]
             if ch == "\\":
                 if strings:
-                    out[i] = " "
-                    if i + 1 < n and text[i + 1] != "\n":
-                        out[i + 1] = " "
+                    spans.append((i, min(i + 2, n)))
                 i += 2
                 continue
             if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
@@ -158,38 +201,24 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
             if _closes(quote, ch):
                 quote = ""
             elif strings:
-                out[i] = " " if ch != "\n" else "\n"
+                spans.append((i, i + 1))
             i += 1
             continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out[i] = " "
-                i += 1
+        if run := (_JS_NESTED_RUN if in_tag or tmpl_depth else _JS_CODE_RUN).match(text, i):
+            prev_sig = run.group().rstrip()[-1:] or prev_sig
+            i = run.end()
             continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                if text[i] != "\n":
-                    out[i] = " "
-                i += 1
-            for j in range(i, min(i + 2, n)):
-                out[j] = " "
-            i += 2
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] in "/*":
+            line = text[i + 1] == "/"
+            end = _find(text, "\n", i) if line else min(_find(text, "*/", i) + 2, n)
+            spans.append((i, end))
+            i = end
             continue
         if ch == "/" and _opens_regex(text, i, prev_sig, in_tag and not tag_braces):
-            i += 1
-            while i < n and text[i] != "\n":
-                if text[i] == "\\":
-                    out[i] = " "
-                    if i + 1 < n:
-                        out[i + 1] = " "
-                    i += 2
-                    continue
-                if text[i] == "/":
-                    out[i] = " "
-                    i += 1
-                    break
-                out[i] = " "
-                i += 1
+            end = _JS_REGEX_REST.match(text, i + 1).end()
+            spans.append((i + 1, end))
+            i = end
             continue
         if ch in "'\"`":
             quote = ch
@@ -209,7 +238,6 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
                 in_tag = False
         elif ch == "<" and _opens_tag(text, i, prev_sig):
             in_tag = True
-        if not ch.isspace():
-            prev_sig = ch
+        prev_sig = ch
         i += 1
-    return "".join(out)
+    return _blanked(text, spans)

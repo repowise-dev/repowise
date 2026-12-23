@@ -56,7 +56,7 @@ async def detect_containers(
     Stable ordering by ``path`` so the C4 diagram doesn't reshuffle between
     requests.
     """
-    manifests = await _declared_manifests(session, repository_id)
+    manifests = await declared_manifests(session, repository_id)
     file_nodes = await _file_nodes(session, repository_id)
     owner, roots_to_manifests = assign_containers(manifests, (n.node_id for n in file_nodes))
 
@@ -91,7 +91,7 @@ def container_id(path: str) -> str:
     return render(ContainerId(path or "."))
 
 
-async def _declared_manifests(session: AsyncSession, repository_id: str) -> set[str]:
+async def declared_manifests(session: AsyncSession, repository_id: str) -> set[str]:
     """Every manifest path an external dependency was declared in."""
     result = await session.execute(
         select(ExternalSystem.declared_in).where(
