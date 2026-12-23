@@ -336,6 +336,16 @@ class Index:
             self._impls = self._by_head(lambda decl: (decl.target,) if decl.kind == "impl" else ())
         return self._impls.get(name, ())
 
+    def target(self, info: TypeInfo) -> Type:
+        """The type the ``impl`` *info* extends, its own type parameters left open."""
+
+        def compute() -> Type:
+            self.log.ask(info.asked)
+            path, line, decl = info.fragments[0]
+            return self.resolve(decl.target, self._inside(info, path, line))
+
+        return self._answers.get(("target", info.key), compute, None)
+
     def derived(self, name: str) -> Sequence[TypeInfo]:
         """The types with a base that has the :func:`head` *name*, as written."""
         self.log.ask(("derived", name))

@@ -249,6 +249,7 @@ def test_what_extends_a_type_is_found_by_the_name_it_writes() -> None:
         TypeDecl("impl []", "impl", target=("arr", _named("Order"))),
     )
     assert [info.name for info in index.impls("Order")] == ["impl Order"]
+    assert index.target(index.impls("Order")[0]) == _of(index, "Order")
     assert [info.name for info in index.impls("*")] == ["impl T"]
     assert [info.name for info in index.impls("[]")] == ["impl []"]
     assert not index.impls("Base")

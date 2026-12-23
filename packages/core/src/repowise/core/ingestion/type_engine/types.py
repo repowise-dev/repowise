@@ -83,7 +83,7 @@ def bounded(t: Type) -> Type:
     return t
 
 
-def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
+def rebuilt(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
     new = list(t)
     for index, many in _PARTS.get(t[0], ()):
         if not many:
@@ -109,7 +109,7 @@ def _substituted(t: Type, bindings: Mapping[Any, Type]) -> Type:
         return t
     if t[0] == "v":
         return bindings.get(t, t)
-    return _rebuild(t, lambda part: _substituted(part, bindings))
+    return rebuilt(t, lambda part: _substituted(part, bindings))
 
 
 def mentions(t: Type, owner: str) -> bool:
@@ -136,7 +136,7 @@ def erase(t: Type, owner: str) -> Type:
         return t
     if t[0] == "v":
         return None
-    return _rebuild(t, lambda part: erase(part, owner))
+    return rebuilt(t, lambda part: erase(part, owner))
 
 
 def is_open(t: Type) -> bool:
