@@ -19,7 +19,6 @@ the originally-built graph (proven in ``tests/unit/ingestion``).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +27,7 @@ import structlog
 from repowise.core.ingestion.symbol_identity import module_symbol_id
 
 from ...build_units import BuildUnitIndex
+from ._resolvers import use_source
 
 log = structlog.get_logger(__name__)
 
@@ -74,16 +74,14 @@ def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
     """
     module = module_symbol_id(parsed.file_info.path)
     for call in parsed.calls:
-        if not call.spawned:
+        caller = call.caller_symbol_id or module
+        if not call.spawned or caller not in graph:
             continue
-        # A class body's call to its own method starts at the module symbol.
-        sources = [s for s in dict.fromkeys((call.caller_symbol_id or module, module)) if s in graph]
-        for callee, data in chain.from_iterable(graph[source].items() for source in sources):
-            if (
-                data.get("edge_type") == "calls"
-                and call.line in (data.get("call_lines") or ())
-                and graph.nodes[callee].get("name") == call.target_name
-            ):
+        for callee in graph[caller]:
+            if graph.nodes[callee].get("name") != call.target_name:
+                continue
+            data = graph.get_edge_data(use_source(graph, caller, callee), callee) or {}
+            if data.get("edge_type") == "calls" and call.line in (data.get("call_lines") or ()):
                 lines = data.setdefault("spawn_lines", [])
                 if call.line not in lines:
                     lines.append(call.line)
