@@ -8,6 +8,8 @@ suffixed id returns exactly its member.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from sqlalchemy import select
 
@@ -88,3 +90,52 @@ async def test_a_count_only_id_returns_the_members_typed_under_it(setup_mcp, ses
         f"{_FILE}::Validate::notNull#1(Object)",
         f"{_FILE}::Validate::notNull#1(String)",
     ]
+
+
+_RUST_FROM = [
+    "src/error.rs::Error::from#impl(From<io_Error>)",
+    "src/error.rs::Error::from#impl(From<(A,B)>)",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["src/error.rs::Error::from", "Error::from", "Error.from"])
+async def test_a_rust_method_of_several_trait_impls_is_found_by_its_name(
+    setup_mcp, session, target
+) -> None:
+    """Each tool lists both ``from``; the id one of them prints reads back as that one."""
+    from repowise.server.mcp_server import get_context, get_symbol, search_codebase
+
+    repo = (await session.execute(select(Repository))).scalars().first()
+    for symbol_id, start in zip(_RUST_FROM, (3, 7), strict=True):
+        session.add(
+            WikiSymbol(
+                repository_id=repo.id,
+                file_path="src/error.rs",
+                symbol_id=symbol_id,
+                name="from",
+                qualified_name="src.error.Error.from",
+                kind="method",
+                signature="fn from(e) -> Self",
+                start_line=start,
+                end_line=start + 2,
+                language="rust",
+            )
+        )
+    await session.commit()
+
+    rows = await resolve_symbol_rows(session, repo.id, target)
+    assert sorted(r.symbol_id for r in rows) == sorted(_RUST_FROM)
+    for symbol_id in _RUST_FROM:
+        rows = await resolve_symbol_rows(session, repo.id, symbol_id)
+        assert [r.symbol_id for r in rows] == [symbol_id]
+
+    symbol = json.dumps(await get_symbol(target))
+    [card] = (await get_context([target]))["targets"].values()
+    assert card["docs"]["match_note"].startswith("2 symbols match")
+    assert [c["symbol_id"] for c in card["docs"]["candidates"]][0] in _RUST_FROM
+    found = await search_codebase(target, mode="symbol", limit=10)
+    listed = [r.get("symbol_id") for r in found["results"]]
+    for symbol_id in _RUST_FROM:
+        assert symbol_id in symbol
+        assert symbol_id in listed

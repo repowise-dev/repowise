@@ -30,6 +30,12 @@ gains a discriminator:
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
   mean any variant. A Rust item in a macro block carries the block's name,
   ``lib.rs::f#cfg(cfg_rt!)``.
+- ``#impl(<trait>)`` on a Rust method that several impls of one type declare:
+  ``Error::from#impl(From<Io>)`` beside ``Error::from#impl(From<Utf8Error>)``.
+  An inherent method keeps the plain id. ``#in(<enum>)`` on a Rust enum variant
+  another definition of the file shares its name with, ``Signal#in(Request)``;
+  the other keeps the plain id unless it is a variant too. Build variants of
+  one such member add their predicate, ``from#impl(From<Io>,cfg(unix))``.
 - `` `<digits> `` on a type segment: the CLR generic arity that tells a C#
   ``IFoo<T>`` from a same-file ``IFoo``, ``IFoo.cs::IFoo`1``. Its members
   carry the suffix in ``parent_name`` and so in their own ids.
@@ -66,6 +72,8 @@ _PAYLOAD = re.compile(
     r"\d+(?:\([^()]*\))?(?:<.*>)?(?:~\d+)?(?:`\d+)?(?:@\w+(?:`\d+)?)?|[A-Za-z_]\w*\(.*\)"
 )
 _COUNT = re.compile(r"\d+")
+# A payload that names the owner of a Rust member, with its build variant's predicate.
+_RUST_OWNER = re.compile(r"(?P<owner>(?:impl|in)\(.*?)(?:,(?P<cfg>cfg\(.*\)))?\)")
 _GENERIC_ARITY = re.compile(r"`\d+$")
 
 #: The name of the synthetic per-file symbol that top-level calls hang off.
@@ -96,10 +104,30 @@ def symbol_id_discriminator(symbol_id: str) -> str | None:
 
 
 def symbol_id_arity(symbol_id: str) -> str | None:
-    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``."""
+    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``.
+
+    A Rust owner is no arity: ``from#impl(From<Io>)`` gives None.
+    """
     payload = symbol_id_discriminator(symbol_id)
     count = _COUNT.match(payload) if payload else None
-    return count.group() if count else payload
+    if payload is None or count is not None:
+        return count.group() if count else None
+    owned = _RUST_OWNER.fullmatch(payload)
+    return owned["cfg"] if owned else payload
+
+
+def build_variant_set(symbol_id: str) -> str | None:
+    """What the build variants of one symbol share, or None for an id that is no variant.
+
+    ``f#cfg(unix)`` -> ``f``, ``from#impl(From<Io>,cfg(unix))`` -> ``from#impl(From<Io>)``.
+    """
+    base, payload = split_symbol_id(symbol_id)
+    if payload is None or _COUNT.match(payload):
+        return None
+    owned = _RUST_OWNER.fullmatch(payload)
+    if owned is None:
+        return base
+    return f"{base}#{owned['owner']})" if owned["cfg"] else None
 
 
 def overload_signature(symbol_id: str) -> str | None:
@@ -382,6 +410,59 @@ def _rust_cfg_predicate(symbol: Symbol) -> str | None:
     return f"cfg({conditions[0]})" if conditions else None
 
 
+_RUST_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_RUST_LIFETIME = re.compile(r"'\w+\b(?!')\s*,?")
+_RUST_GLOBAL_PATH = re.compile(r"(?<![\w>\s])\s*::|^\s*::")
+_PUNCTUATION_SPACE = re.compile(r"\s*([^\w\s])\s*")
+
+
+def _rust_trait_tag(written: str) -> str:
+    """``From<&'a io::Error>`` -> ``From<&io_Error>``: a trait as an id spells it.
+
+    Lifetimes and comments go, and ``Fn(A) -> B`` reads ``Fn(A)=B``. Paths stay,
+    since ``From<io::Error>`` and ``From<fmt::Error>`` often meet in one type.
+    The result holds no space, ``.``, ``/``, ``#`` or ``::``, which id
+    consumers split on.
+    """
+    text = _RUST_LIFETIME.sub("", _RUST_COMMENT.sub(" ", written).replace("r#", ""))
+    text = _RUST_GLOBAL_PATH.sub("", text).replace("->", "=")
+    text = _PUNCTUATION_SPACE.sub(r"\1", text.strip()).replace("<>", "")
+    return re.sub(r"\s+|::|[./#]", "_", text)
+
+
+def _rust_enum_of(variant: Symbol, symbols: list[Symbol]) -> str | None:
+    """The enum whose body holds *variant*."""
+    holders = [
+        s for s in symbols if s.kind == "enum" and s.start_line <= variant.start_line <= s.end_line
+    ]
+    return max(holders, key=lambda s: s.start_line).name if holders else None
+
+
+def _split_rust_owners(members: list[Symbol], symbols: list[Symbol]) -> list[Symbol]:
+    """Tell apart the *members* of one id by the trait or the enum that declares each, in place.
+
+    Returns the members still sharing the id.
+    """
+    owned: dict[str, list[Symbol]] = defaultdict(list)
+    left: list[Symbol] = []
+    for symbol in members:
+        if symbol.kind in _CALLABLE_KINDS and symbol.explicit_interface:
+            owned[f"impl({_rust_trait_tag(symbol.explicit_interface)}"].append(symbol)
+        elif symbol.kind == "variable" and (enum := _rust_enum_of(symbol, symbols)):
+            owned[f"in({enum}"].append(symbol)
+        else:
+            left.append(symbol)
+    # An impl block is no definition of its type: it shares the type's id by design.
+    if len(owned) + any(s.kind != "impl" for s in left) < 2:
+        return members
+    for owner, group in owned.items():
+        predicates = {_rust_cfg_predicate(symbol) for symbol in group}
+        for symbol in group:
+            predicate = _rust_cfg_predicate(symbol) if len(predicates) > 1 else None
+            symbol.id += f"#{owner}{',' + predicate if predicate else ''})"
+    return left
+
+
 # Which discriminator tells colliding members apart, per language. A build
 # variant (C ``#if`` branches, Rust ``cfg``) registers here as its own function.
 _DISCRIMINATORS: dict[str, Callable[[Symbol], str | None]] = {
@@ -528,6 +609,8 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
     for base, members in groups.items():
         if len(members) < 2:
             continue
+        if language == "rust":
+            members = _split_rust_owners(members, symbols)
         keyed = [(symbol, discriminator(symbol)) for symbol in members]
         if discriminator is _parameter_count:
             keyed = _split_same_counts(keyed)
@@ -851,6 +934,7 @@ def _reparent_members(symbols: list[Symbol], owner: Symbol, segment: str) -> Non
 __all__ = [
     "MODULE_SYMBOL_NAME",
     "base_symbol_id",
+    "build_variant_set",
     "clr_parameter_type",
     "disambiguate_colliding_ids",
     "file_of_symbol",

@@ -856,13 +856,15 @@ class DeadCodeAnalyzer:
 
         A plain id names its set when the set's members carry discriminators,
         which is how a composed constructor id ``path::X::X`` still finds
-        ``X::X#0`` and ``X::X#2``.
+        ``X::X#0`` and ``X::X#2``. A member that kept the plain id is one of them.
         """
         if self._overload_units is None:
             self._overload_units = overload_sets(
                 n for n in self.graph.nodes if isinstance(n, str)
             )
-        return self._overload_units.get(base_symbol_id(node), [])
+        base = base_symbol_id(node)
+        members = self._overload_units.get(base, [])
+        return [base, *members] if members and self.graph.has_node(base) else members
 
     def _has_inbound_use(self, node: str, _visiting: frozenset[str] = frozenset()) -> bool:
         """Whether any reachability-use edge lands on *node* or its overload set."""
