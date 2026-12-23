@@ -368,6 +368,8 @@ class HeritageResolver:
 
         # Tier 1: same-file, unless the function around the child imports the name.
         own = self._file_types.get(file_path, {}).get(parent_name)
+        if own is not None and own.startswith(f"{child_id}::") and self._is_java(file_path):
+            own = None  # a class's members are not in scope in its heading (JLS 6.3)
         if own is not None and (local is None or local[1]):
             return own, 0.95
 

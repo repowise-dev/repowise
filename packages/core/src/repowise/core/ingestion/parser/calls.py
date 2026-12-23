@@ -86,7 +86,7 @@ def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallRecei
     """*inner* with the receiver java.scm captures for the same call outside a chain.
 
     ``Outer.Inner.m()``, ``new Foo().m()``, ``((Foo) x).m()``, ``this.field.m()``
-    and ``a.b.m()``; any other object leaves it marked as unnamed.
+    and ``a.b.m()``. Either way the call is marked as one on an expression.
     """
     obj = node.child_by_field_name("object")
     if obj is None:
@@ -101,7 +101,7 @@ def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallRecei
             name = path
     else:
         name = _java_written_object_type(obj, src)
-    return replace(inner, receiver_name=name, unnamed_object=name is None)
+    return replace(inner, receiver_name=name, unnamed_object=True)
 
 
 def _java_written_object_type(obj: Node, src: str) -> str | None:

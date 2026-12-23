@@ -278,6 +278,7 @@ def test_a_member_that_is_not_inherited_does_not_hide_a_static_import(
     [
         "Object o = new Base() {\n    long x = millis();\n  };",
         "Object o = new Base() {{ millis(); }};",
+        "Object o = new Base(new Object() { int y; }) {{ millis(); }};",
         "void make() {\n    class Local extends Base {\n      void run() { millis(); }\n    }\n  }",
     ],
 )
@@ -345,3 +346,41 @@ def test_a_type_that_closes_on_the_line_of_a_call_does_not_hold_it(tmp_path: Pat
         for callee in _calls(tmp_path, files, caller)
     }
     assert called == {"When.java::When::millis"}
+
+
+def test_two_static_imports_of_one_name_both_count(tmp_path: Path) -> None:
+    files = {
+        "../q/Checks.java": _CHECKS,
+        "When.java": (
+            "package p;\nimport static q.Checks.check;\nimport static lib.Asserts.check;\n"
+            "class When {\n  void make() { check(1); }\n}\n"
+        ),
+    }
+    called = _calls(tmp_path, files, "When.java::When::make")
+    assert called == {"src/main/java/q/Checks.java::Checks::check"}
+
+
+def test_a_class_extends_the_type_its_own_member_type_is_named_after(tmp_path: Path) -> None:
+    files = {
+        "Base.java": _BASE,
+        "When.java": (
+            "package p;\nclass When extends Base {\n  long a() { return millis(); }\n"
+            "  static class Base {\n    long b() { return millis(); }\n  }\n}\n"
+        ),
+    }
+    assert _calls(tmp_path, files, "When.java::When::a") == {"Base.java::Base::millis"}
+    assert _calls(tmp_path, files, "When.java::Base::b") == {"Base.java::Base::millis"}
+
+
+def test_a_chained_argument_still_picks_the_overload(tmp_path: Path) -> None:
+    files = {
+        "Clock.java": (
+            "package p;\nclass Clock {\n  static Clock get() { return null; }\n"
+            "  Era era() { return null; }\n}\nclass Era {}\n"
+        ),
+        "When.java": (
+            "package p;\nclass When {\n  void read(Clock c) {}\n  void read(Era e) {}\n"
+            "  void make() { read(Clock.get().era()); }\n}\n"
+        ),
+    }
+    assert "When.java::When::read#1(Era)" in _calls(tmp_path, files, "When.java::When::make")

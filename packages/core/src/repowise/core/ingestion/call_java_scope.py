@@ -120,7 +120,7 @@ class JavaClassScopeMixin:
         inheritable = self._java_inheritable(callee, owner, file_path)
         if inherited:
             return inheritable
-        if self._java_statically_imported(file_path, owner):
+        if self._java_statically_imported(file_path, owner, callee.name):
             return True
         return inheritable and any(
             owner in self._java_possible_types(type_id)
@@ -281,13 +281,16 @@ class JavaClassScopeMixin:
             if self._symbols_by_id[sym_id].kind in _TYPE_KINDS
         ]
 
-    def _java_statically_imported(self, file_path: str, owner: str) -> bool:
-        """Does an ``import static T.*`` of *file_path* open *owner*, or a type that inherits it?"""
+    def _java_statically_imported(self, file_path: str, owner: str, name: str) -> bool:
+        """Does an ``import static`` of *file_path* bring in *name* from *owner* or an heir of it?
+
+        Several may name one method: each adds its overloads.
+        """
         parsed = self._parsed_files.get(file_path)
         for imp in parsed.imports if parsed else ():
-            if not imp.module_path.endswith(".*") or not _is_static(imp):
+            written, _, member = imp.module_path.rpartition(".")
+            if member not in ("*", name) or not _is_static(imp):
                 continue
-            written = imp.module_path[:-2]
             opened = self._java_written_type(file_path, file_path, written)
             types = [opened] if opened else self._java_types_at(file_path, written)
             if any(owner in self._java_possible_types(type_id) for type_id in types):

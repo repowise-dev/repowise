@@ -1794,11 +1794,13 @@ class CallResolver(
         cycles = self._chain_cycle_hits
         self._chain_links_in_flight.add(link)
         try:
-            if nested is None and inner.unnamed_object:
-                # Not a bare call, so not read as one of the caller's scope: a guess by name.
-                resolved = self._free_call_tiers(file_path, inner_call, caller_id)
-            else:
-                resolved = self._resolve_one(file_path, inner_call)
+            named = nested is not None or inner.receiver_name or not inner.unnamed_object
+            resolved = self._resolve_one(file_path, inner_call) if named else None
+            if resolved is None and nested is None and inner.unnamed_object:
+                # Not a bare call, so its name alone is asked, not the types around the caller.
+                resolved = self._free_call_tiers(
+                    file_path, replace(inner_call, receiver_name=None), caller_id
+                )
         finally:
             self._chain_links_in_flight.discard(link)
         if resolved is not None and self._cpp_scope_misses(inner_call, resolved.callee_id):

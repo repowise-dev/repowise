@@ -17,6 +17,8 @@ _COMMENT_OR_LITERAL = re.compile(
 _PUNCTUATION = re.compile(r"[(){};]")
 # What stands before the argument list of ``new p.Base<T>(..) {``.
 _CONSTRUCTED = re.compile(r"\bnew\s+([\w$.\s]+?)\s*(?:<[^;{}()]*>)?\s*$")
+# How far back from the arguments the ``new`` is looked for.
+_LONGEST_TYPE = 300
 _CLASS_HEADING = re.compile(
     r"\b(?:class|record|enum|interface)\s+[\w$]+[^;{}]*?\b(?:extends|implements)\b(.*)", re.S
 )
@@ -66,7 +68,7 @@ def class_bodies(text: str) -> list[TextBody]:
 def _supertypes(code: str, start: int, brace: int, arguments: int | None) -> tuple[str, ...]:
     """What the class whose body opens at *brace* extends; empty for any other block."""
     if arguments is not None:
-        made = _CONSTRUCTED.search(code, start, arguments)
+        made = _CONSTRUCTED.search(code, max(0, arguments - _LONGEST_TYPE), arguments)
         if made:
             return ("".join(made.group(1).split()),)
     heading = _CLASS_HEADING.search(code, start, brace)
