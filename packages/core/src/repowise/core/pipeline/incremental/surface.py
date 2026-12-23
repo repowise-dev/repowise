@@ -440,9 +440,10 @@ def _changed_declarations(
     """What the edits changed for the type engines that keep what they read."""
 
     def header(parsed: Any | None) -> Header | None:
-        if parsed is None:
+        # The engine is not given a file that was not lowered: to it there is none.
+        if parsed is None or parsed.flow is None:
             return None
-        return unpack_header(parsed.flow) if parsed.flow is not None else Header()
+        return unpack_header(parsed.flow)
 
     changed: set[tuple[Any, ...]] = set()
     for path, (before, after) in surface_edits.items():

@@ -6,15 +6,17 @@ its file, evaluated once, on the first question, and kept (:class:`~..answers.An
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, NamedTuple
 
 from ...definitions import join
 from ...facts import Expr
+from ...frontend import LIBRARY, Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
-from .modules import LIBRARY, Modules
-from .values import ANY_FORMS, MISSING, SOME_CLASS, builtin, known_union
+from .modules import Modules
+from .values import A_MODULE, ANY_FORMS, BY_NAME, KINDS, MISSING, SOME_CLASS, builtin, known_union
 
 
 class Signature(NamedTuple):
@@ -58,7 +60,10 @@ def _strings(expr: Any, defs: Sequence[Expr] = ()) -> frozenset[str] | None:
     if form == "slice":
         return _strings(expr[2], expr[1])
     if form == "lit":
-        return frozenset(expr[2:]) if expr[1] == "str" and len(expr) > 2 else None
+        if expr[1] != "str" or len(expr) < 3:
+            return None
+        # A text that was left out is no name.
+        return frozenset(expr[2:]) if expr[2] is not None else frozenset()
     if form == "binary" and expr[1] == "+":
         parts: Iterable[Expr] = expr[2:]
     elif form in ("any", "list", "tuple"):
@@ -89,8 +94,6 @@ class Program:
         def compute() -> Type:
             for member in self.index.exported(path, name):
                 return self.value(path, member.decl.value)
-            if name.startswith("_"):
-                return MISSING
             for star in reversed(self.index.exported(path, "*")):
                 found = self.starred(path, star.decl.value[1], name)  # type: ignore[index]
                 if found != MISSING:
@@ -106,11 +109,12 @@ class Program:
         source = self.modules.star(path, module)
         if source is None:
             return MISSING
+        hidden = name.startswith("_")
         for listed in self.index.exported(source, "__all__"):
             names = _strings(listed.decl.value)
-            if names is not None and name not in names:
-                return MISSING
-        return self.exported(source, name)
+            if names is not None:
+                hidden = name not in names
+        return MISSING if hidden else self.exported(source, name)
 
     def global_name(self, path: str, name: str) -> Type:
         found = self.exported(path, name)
@@ -131,10 +135,12 @@ class Program:
         if source is None:
             return None
         if source[0] == "x":
-            return ("x", f"{source[1]}.{name}", ())
+            return ("x", f"{source[1]}.{name}", BY_NAME)
         if file is None:  # the name is a module of the package
             return source
         if file != source[1]:
+            if not module.strip(".") and not self.index.exported(file, name):
+                return source  # A star there most often leads back to the file that asks.
             found = self.exported(file, name)
             return source if found == MISSING else found
         return self.of_module(file, name)
@@ -178,6 +184,8 @@ class Program:
         if value == ("x", "typing.Self", ()):
             return ("v", "", "Self")
         if value[0] == "x":
+            if value[2] in KINDS:
+                value = ("x", value[1], ())
             return None if value[1].startswith("typing.") and not value[2] else value
         return None
 
@@ -243,6 +251,21 @@ class Program:
             if above.info is not None and above.info.key == key:
                 return above.type
         return None
+
+    def may_give(self, t: Any, name: str, after: str | None = None) -> bool:
+        """Whether an object typed *t*, a class that is or derives from one nobody has
+        read, can have *name* from the repo: code sets it on an object that is not
+        ``self`` (for a module, on that one), or a class below *t* has it, declared
+        there or beside *t*. With *after*, ``super()`` in that class asks, which goes on
+        behind it in the line of the object."""
+
+        def compute() -> bool:
+            on = t[1].rpartition(".")[2] if t[2] == A_MODULE else ""
+            if after is None and self.index.extensions(f"{on}.{name}", Place("")):
+                return True
+            return self.index.declared_below(t, re.split(r"[.|]", t[1])[-1], name, after)
+
+        return self.index.answer(("may give", t, name, after), compute, False)
 
     def open_ended(self, t: Type) -> bool:
         """Whether *t* has an ancestor nobody has read."""
@@ -336,8 +359,7 @@ class Program:
         inherited = self._inherited(info, i)
         if inherited is not None or param.default is None:
             return inherited
-        given = self.evaluate(info.place.path, param.default)
-        return None if given == NULL else given
+        return _default(self.evaluate(info.place.path, param.default))
 
     def _inherited(self, info: MemberInfo, i: int) -> Type:
         """What the method this one overrides says its parameter *i* is."""
@@ -441,6 +463,12 @@ class Program:
             return produced(t, info.decl.mods)
 
         return self.index.answer(("ret", info.id), compute, None)
+
+
+def _default(given: Type) -> Type:
+    """What a parameter without a type is, by its default. Callers may hand in anything:
+    a number or a text says what is meant, while code of the repo is one of several."""
+    return given if given is not None and given[0] == "c" and from_library(given[1]) else None
 
 
 def rest_of(mode: str, t: Type) -> Type:

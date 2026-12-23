@@ -60,6 +60,8 @@ class BodyReader(ExpressionReader):
             name = text(left)
             if _is_type_variable(right):
                 value = ("typevar", None, name, value)
+            elif right is not None and right.type == "lambda":
+                value = ("titled", value, self.symbol_of(left, name))
             elif name in self.scope.declared:
                 value = ("declared", self.scope.declared[name], value)
         elif left.type == "attribute":
@@ -81,6 +83,10 @@ class BodyReader(ExpressionReader):
 
     def declared_attribute(self, target: Any, written: Expr) -> None:
         """Hook: an attribute was annotated."""
+
+    def symbol_of(self, target: Any, name: str) -> str | None:
+        """Hook: the symbol of the variable *name*."""
+        return None
 
     def _do_augmented_assignment(self, node: Any) -> None:
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
@@ -150,8 +156,34 @@ class BodyReader(ExpressionReader):
         return self.state
 
     def _do_if_statement(self, node: Any) -> None:
+        test, other = node.child_by_field_name("condition"), node.child_by_field_name("alternative")
+        typing = _typing_arm(test)
+        if typing is not None and other is not None and self.scope.kind != "class":
+            self._checked_apart(node, typing)
+        else:
+            self._branches(node, [node, *node.children_by_field_name("alternative")])
+
+    def _checked_apart(self, node: Any, typing: bool) -> None:
+        """``if TYPE_CHECKING:`` with an ``else``. A name both bind has two values: one for
+        whoever checks types, and one that runs."""
+        before = self.state
+        first = self._arm(before.copy(), node.child_by_field_name("consequence"))
+        self.scope.state = before.copy()
+        self._branches(node, node.children_by_field_name("alternative"))
+        checked, runs = (first, self.state) if typing else (self.state, first)
+        met = runs.copy()
+        met.live = checked.live and runs.live
+        for name, ids in checked.names.items():
+            old = before.names.get(name)
+            if ids == old:
+                continue
+            if runs.names.get(name, old) != old:
+                ids = (self.unit.define(("checked", ref(ids), ref(runs.names[name]))),)
+            met.bind(name, ids)
+        self.scope.state = met
+
+    def _branches(self, node: Any, arms: list[Any]) -> None:
         ends = []
-        arms = [node, *node.children_by_field_name("alternative")]
         for arm in arms:
             if arm.type == "else_clause":
                 ends.append(self._arm(self.state, arm.child_by_field_name("body")))
@@ -187,7 +219,22 @@ class BodyReader(ExpressionReader):
             if self._enter_case(case, path, value):
                 open_ended = False
             ends.append(self._arm(self.state, case.child_by_field_name("consequence")))
+            taken = self._class_taken(case)
+            if taken is not None and path is not None:
+                # The cases below, and what follows, see no object of that class.
+                value = ref((self.unit.define(("narrow", value, ("isinstance", taken), False)),))
+                before = before.copy()
+                before.bind(path, value[1])
         self.scope.state = self.unit.join([*ends, before] if open_ended or not ends else ends)
+
+    def _class_taken(self, case: Any) -> Expr:
+        """The class of ``case A():``, which takes every object of it."""
+        patterns = [c for c in named(case) if c.type == "case_pattern"]
+        inner = named(patterns[0]) if len(patterns) == 1 else []
+        if case.child_by_field_name("guard") is not None or len(inner) != 1:
+            return None
+        whole = inner[0].type == "class_pattern" and len(named(inner[0])) == 1
+        return self._dotted(named(inner[0])[0]) if whole else None
 
     def _enter_case(self, case: Any, path: str | None, value: Expr) -> bool:
         """Bind what one case says of the subject; whether the case takes everything."""
@@ -354,6 +401,7 @@ class BodyReader(ExpressionReader):
     # -- with, try ---------------------------------------------------------
 
     def _do_with_statement(self, node: Any) -> None:
+        before, first, suppresses = self.state.copy(), len(self.unit.defs), False
         waits = any(c.type == "async" for c in node.children)
         clause = next(c for c in node.children if c.type == "with_clause")
         items = named(clause)
@@ -363,12 +411,15 @@ class BodyReader(ExpressionReader):
                 items = named(only)
         for item in items:
             value = item.child_by_field_name("value") if item.type == "with_item" else item
+            suppresses = suppresses or _suppresses(value)
             if value.type == "as_pattern":
                 held = self.read(named(value)[0])
                 self.bind(value.child_by_field_name("alias"), ("enter", held, waits))
             else:
                 self.read(value)
         self.block(node.child_by_field_name("body"))
+        if suppresses:
+            self.scope.state = self.unit.join([self.state, self._interrupted(before, first)])
 
     def _do_try_statement(self, node: Any) -> None:
         before = self.state
@@ -432,6 +483,21 @@ def _is_type_variable(node: Any) -> bool:
 
 def _is_typing_flag(node: Any) -> bool:
     return text(node).rpartition(".")[2] == "TYPE_CHECKING"
+
+
+def _typing_arm(test: Any) -> bool | None:
+    """Whether the type checker takes the first arm behind *test*, None for another test."""
+    if test.type == "not_operator":
+        inner = _typing_arm(test.child_by_field_name("argument"))
+        return None if inner is None else not inner
+    return True if _is_typing_flag(test) else None
+
+
+def _suppresses(manager: Any) -> bool:
+    """Whether *manager* is ``suppress(...)``, whose block may end anywhere."""
+    if manager.type != "call":
+        return False
+    return text(manager.child_by_field_name("function")).rpartition(".")[2] == "suppress"
 
 
 def _known_test(node: Any) -> bool | None:

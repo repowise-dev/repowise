@@ -19,7 +19,7 @@ from .index import Index, head
 from .reads import Key, ReadLog
 
 #: The languages rows are kept for: those with an engine whose changed declarations an
-#: update patches around. One that logs more kinds of keys (C#'s "ns", "ext" and
+#: update patches around. One that logs more kinds of keys (C#'s "ns" and
 #: "project") needs them in :func:`changed_keys` first.
 READS_KEPT = frozenset({"python"})
 
@@ -63,6 +63,7 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
         out.setdefault(("type", info.name), []).append(
             (info.key, [f.decl._replace(line=0, members=()) for f in info.fragments])
         )
+        out.setdefault(("callable", info.name), []).append(info.key)
         for fragment in info.fragments:
             decl = fragment.decl
             if decl.kind == "impl":
@@ -73,6 +74,12 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
         owner = member.owner
         key = ("export", path) if owner is None else ("member", owner.key)
         out.setdefault((*key, member.name), []).append(_bare(member.decl))
+        if member.is_function:
+            out.setdefault(("callable", member.name.partition("(")[0].partition("#")[0]), []).append(key)
+        if owner is not None:
+            out.setdefault(("declaring", member.name), []).append(owner.key)
+        if member.decl.receiver is not None:
+            out.setdefault(("ext", member.name), []).append(_bare(member.decl))
     return out
 
 
@@ -84,7 +91,10 @@ def changed_keys(path: str, before: Header | None, after: Header | None) -> set[
     old, new = _declared(path, before), _declared(path, after)
     changed = {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
     if before is None or after is None:
+        # Whether the repo has that file, and a folder around it.
+        parts = path.split("/")
         changed.add(("file", path))
+        changed.update(("file", "/".join(parts[:n]) + "/") for n in range(1, len(parts)))
     return changed
 
 

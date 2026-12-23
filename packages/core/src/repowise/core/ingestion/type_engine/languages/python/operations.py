@@ -10,8 +10,8 @@ from ...facts import Param
 from ...index import MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit
-from .program import Program, is_method, of_class, self_type
-from .values import SOME_CLASS, builtin
+from .program import Program, from_library, is_method, of_class, self_type
+from .values import A_MODULE, BY_NAME, OFF_OBJECT, SOME_CLASS, builtin
 
 
 class Argument:
@@ -90,6 +90,8 @@ def as_class(t: Type) -> Type:
     return t
 
 
+#: Values outside the repo whose attributes are whatever code gives them.
+_ANYTHING = frozenset({"argparse.Namespace", "django.conf.settings", "flask.g"})
 #: How many calls deep a function is read again for the arguments it is given.
 _MAX_LEVEL = 2
 
@@ -111,7 +113,7 @@ class Operations:
         if form == "m":
             return self.program.of_module(t[1], name)
         if form == "x":
-            return ("x", f"{t[1]}.{name}", ())
+            return self._outside(t, name)
         if form in ("c", "t", "v", "l"):
             return self._of_instance(t, name)
         if form == "y":
@@ -120,7 +122,9 @@ class Operations:
             return self._above(t, name)
         if form == "d":
             # ``@x.setter`` gives the property itself.
-            return ("f", None, t, False, None) if name in ("setter", "getter", "deleter") else None
+            if name == "getter":
+                return ("y", builtin("builtins.property"))
+            return ("f", None, t, False, None) if name in ("setter", "deleter") else None
         return None
 
     def bound(self, t: Type) -> Type:
@@ -161,6 +165,8 @@ class Operations:
     def _from_outside(self, whole: Type, name: str, after: str | None = None) -> Type:
         """The attribute *name* of a class with ancestors outside the repo, where only one
         of those can have it. With *after*, as :meth:`look` reads it."""
+        if self.program.may_give(whole, name, after) or self._of_model(whole, name):
+            return None
         outside: Type = None
         waiting = after is not None
         for above, info, _ in self.program.index.ancestors(whole).chain:
@@ -173,7 +179,26 @@ class Operations:
                 outside = outside or above
             elif any(self.program.own_member(info, n) for n in (name, "__getattr__")):
                 return None
-        return self.attribute(outside, name)
+        return None if outside is None else ("x", f"{outside[1]}.{name}", ())
+
+    def _of_model(self, whole: Type, name: str) -> bool:
+        """Whether *name* is of the class that ``class Meta: model = X`` names: calling a
+        factory gives an ``X``, and only the package knows that it does."""
+        held = self.look(whole, "Meta")
+        meta = held[1][1] if held is not None and held[1] is not None and held[1][0] == "y" else None
+        model = self.look(meta, "model") if meta is not None else None
+        made = self.program.annotation(model[1]) if model is not None else None
+        return made is not None and made[0] == "c" and self.look(made, name) is not None
+
+    def _outside(self, t: Any, name: str) -> Type:
+        """The attribute *name* of a value outside the repo."""
+        ours = t[2] == OFF_OBJECT and self.program.index.runs_own(name)
+        if ours or t[1] in _ANYTHING or self.program.may_give(t, name):
+            return None
+        # What a class says of itself is as much the package's as the class.
+        by_class = t[2] == BY_NAME and t[1].rpartition(".")[2][:1].isupper()
+        kind = BY_NAME if t[2] == A_MODULE else () if by_class else OFF_OBJECT
+        return ("x", f"{t[1]}.{name}", kind)
 
     def nearest(self, hits: Sequence[Hit], t: Type, name: str, unseen: bool) -> Found | None:
         """:meth:`look`, where the members *name* of *t* are known already. With a class
@@ -475,9 +500,34 @@ class Operations:
             function = args[0].type if args and args[0].label in (None, "fget") else None
             return ("d", METHOD_KINDS[t[1]], function) if function is not None else None
         info = self.program.index.info(t)
-        if info is None or t is None or t[2] or not self.program.params(info):
+        if info is None or t is None:
+            return t
+        other = self._made_instead(info)
+        if other is not None:
+            return other
+        if t[2] or not self.program.params(info):
             return t
         return self._construct_generic(t, info, args)
+
+    def _made_instead(self, info: TypeInfo) -> Type:
+        """What a call of the class gives where ``__new__``, or ``__call__`` of its
+        metaclass, hands back an object of another class; None where it does not."""
+
+        def compute() -> Type:
+            own = self.program.index.instance(info)
+            meta = self.program.metaclass(info)
+            for of, name in ((meta, "__call__"), (own, "__new__")):
+                found = self.look(of, name) if of is not None else None
+                maker = self.program.function(found[1]) if found is not None else None
+                if maker is None or from_library(maker.place.path):
+                    continue
+                given = self.program.returned(maker)
+                known = given is not None and given[0] == "c" and not self.program.open_ended(given)
+                if known and self.program.as_ancestor(given, info.key) is None:
+                    return given
+            return None
+
+        return self.program.index.answer(("made", info.key), compute, None)
 
     def _construct_generic(self, t: Type, info: TypeInfo, args: Arguments) -> Type:
         """The class *t* with the type arguments its constructor call fixes."""
@@ -563,11 +613,13 @@ class Operations:
         """Whether a parameter of type *wanted* takes *arg*."""
         if wanted is None or arg.constant is None:
             return self.assignable(arg.type, wanted)
-        fits = [
-            arg.constant in one[2] if one is not None and one[0] == "l" else self.assignable(arg.type, one)
-            for one in arms(wanted)
-        ]
-        return _any(fits)
+
+        def fits(one: Type) -> bool | None:
+            if one is None or one[0] != "l":
+                return self.assignable(arg.type, one)
+            return arg.constant in one[2] or (None if None in one[2] else False)
+
+        return _any(map(fits, arms(wanted)))
 
     def assignable(self, given: Type, wanted: Type) -> bool | None:
         """Whether a *given* can go where a *wanted* is asked for, None for not known."""

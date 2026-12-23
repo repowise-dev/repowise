@@ -15,6 +15,17 @@ MISSING: Any = ("missing",)
 ANY_FORMS = frozenset(("x", f"typing.{name}", ()) for name in ("Final", "ClassVar", "TypeAlias"))
 
 
+#: In the place of type arguments, on a value outside the repo: what kind of value it is.
+#: Without one it is an object, made by code that nobody has read.
+A_MODULE = (("m", ""),)
+#: What a module there calls by that name: a class, a function or an object.
+BY_NAME = (("m", "."),)
+#: Read off an object. Whoever set it decides what it is, so it may have any name that
+#: code of the repo has.
+OFF_OBJECT = (("m", "?"),)
+KINDS = (A_MODULE, BY_NAME, OFF_OBJECT)
+
+
 def builtin(name: str, *args: Type) -> Any:
     """An instance of a class the bundled signatures declare (``typing.Generator``)."""
     module, _, last = name.partition(".")
