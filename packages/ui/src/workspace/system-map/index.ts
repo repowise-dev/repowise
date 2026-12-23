@@ -7,6 +7,12 @@
  * still use them.
  */
 
+export { SystemPage, type SystemPageProps } from "./system-page";
+export type { SystemPageHost } from "./system-answers";
+export type { LoadImpact } from "./use-impact";
+export { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
+export { WHOLE_SYSTEM, parseSystemPage, writeSystemPage, type SystemPageState } from "./page-state";
+export { buildSystemView, type SystemView } from "./system-view";
 export { SystemMap, SYSTEM_MAP_CANVAS_HEIGHT, type SystemMapProps } from "./system-map";
 export { SystemMapCanvas, SYSTEM_MAP_MINIMAP_MIN_NODES, type SystemMapCanvasProps } from "./system-map-canvas";
 export { SystemMapGroupNode } from "./system-map-group-node";

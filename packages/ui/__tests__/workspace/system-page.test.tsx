@@ -1,0 +1,123 @@
+import { useState } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { CrossRepoBlastRadius, ServiceLinksBetween, SystemGraph } from "@repowise-dev/types/workspace";
+import { SystemPage, WHOLE_SYSTEM, type SystemPageProps, type SystemPageState } from "../../src/workspace/system-map";
+import { makeSyntheticSystemGraph } from "./fixtures/synthetic-system-graph";
+
+const node = (id: string) => ({ id, repo: id, service_path: null, name: id, kind: "service", provider_count: 0, consumer_count: 0 });
+const edge = (source: string, target: string, kind = "http", match_type = "exact") => ({
+  id: `${source}->${target}:${kind}`, source, target, kind, match_type, confidence: 1, weight: 1, contract_refs: [`${kind}::x`], ref_count: 1,
+});
+const shop = {
+  nodes: ["web", "cart", "orders", "alone"].map(node),
+  edges: [edge("web", "cart"), edge("web", "orders", "http", "candidate"), edge("orders", "cart", "event")],
+} as unknown as SystemGraph;
+
+const impact = (over: Partial<CrossRepoBlastRadius>) => vi.fn(async () => ({ impacted: [], total_impacted: 0, ...over }) as unknown as CrossRepoBlastRadius);
+const evidence = vi.fn(
+  async () =>
+    ({
+      total: 1,
+      totals: [{ kind: "http", direction: "a_to_b", count: 1 }],
+      links: [
+        {
+          kind: "http",
+          direction: "a_to_b",
+          evidence: "contract",
+          provider_line: 12,
+          consumer_line: 40,
+          link: { contract_id: "http::GET::/carts/{param}", contract_type: "http", provider_repo: "cart", provider_file: "cart/api.py", consumer_repo: "web", consumer_file: "web/client.js" },
+        },
+      ],
+    }) as unknown as ServiceLinksBetween,
+);
+
+function mount(props: Partial<SystemPageProps> = {}, start: Partial<SystemPageState> = {}) {
+  const onStateChange = vi.fn();
+  function Host() {
+    const [state, setState] = useState<SystemPageState>({ ...WHOLE_SYSTEM, ...start });
+    return (
+      <SystemPage
+        graph={shop}
+        state={state}
+        onStateChange={(next, navigates) => {
+          onStateChange(next, navigates);
+          setState(next);
+        }}
+        loadLinksBetween={evidence}
+        loadImpact={impact({ undetermined_targets: ["x"] })}
+        {...props}
+      />
+    );
+  }
+  render(<Host />);
+  return onStateChange;
+}
+const column = (name: string) => within(screen.getByRole("region", { name }));
+
+describe("system page", () => {
+  it("draws the linked parts, says what has no link, and lists every part", () => {
+    mount();
+    const map = within(screen.getByRole("group", { name: "Map" }));
+    expect(map.getAllByRole("button").map((b) => b.getAttribute("aria-label")!.split(",")[0]).sort()).toEqual(["cart", "orders", "web"]);
+    expect(screen.getByText("No link found yet for alone. This is a gap in what was read, not proof that nothing calls it.")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(4);
+    expect(screen.getByText("Likely, check the evidence")).toBeInTheDocument();
+  });
+
+  it("answers for the selected part and opens a link to its file and line", async () => {
+    const changed = mount();
+    fireEvent.click(within(screen.getByRole("group", { name: "Map" })).getByRole("button", { name: /^cart,/ }));
+    expect(changed).toHaveBeenLastCalledWith({ part: "cart", with: null, system: null }, false);
+    fireEvent.click(column("Called by").getByRole("button", { name: /web/ }));
+    const route = (await screen.findByText("GET /carts/{param}")).closest("li")!;
+    expect(route).toHaveTextContent("called from web/web/client.js:40");
+    expect(route).toHaveTextContent("served by cart/cart/api.py:12");
+    expect(changed).toHaveBeenLastCalledWith({ part: "cart", with: "web", system: null }, false);
+    // The publisher, seen from the reader and from itself.
+    expect(column("Data and queues").getByText("sends 1 topic")).toBeInTheDocument();
+  });
+
+  it("says it cannot tell when no link was found, and never counts zero", async () => {
+    mount({}, { part: "alone" });
+    expect(await screen.findByText(/^Cannot tell\. No link was found/)).toBeInTheDocument();
+    expect(screen.getByText("No caller found. Callers outside this workspace are not counted.")).toBeInTheDocument();
+    expect(screen.queryByText(/Can affect/)).toBeNull();
+  });
+
+  it("lists what a change can affect with its distance", async () => {
+    mount(
+      { loadImpact: impact({ total_impacted: 2, impacted: [{ id: "web", name: "web", distance: 1 }, { id: "orders", name: "orders", distance: 2 }] as never }) },
+      { part: "cart" },
+    );
+    expect(await screen.findByText("Can affect 2 parts.")).toBeInTheDocument();
+    expect(column("If it changes").getAllByRole("button").map((b) => b.textContent)).toEqual(["webdirectly", "orders2 steps away"]);
+  });
+
+  it("clears with Escape, and leaves Escape alone when nothing is open", () => {
+    const changed = mount({}, { part: "cart" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(changed).toHaveBeenLastCalledWith(WHOLE_SYSTEM, false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when a linked part is not here any more, and still shows the page", () => {
+    mount({}, { part: "retired" });
+    expect(screen.getByText("retired is not on this map any more.")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Map" })).toBeInTheDocument();
+  });
+
+  it("lists systems with their neighbours when there is too much to draw", () => {
+    const graph = makeSyntheticSystemGraph({ services: 140, edges: 400, groups: 20 });
+    const changed = mount({ graph });
+    expect(screen.queryByRole("group", { name: "Map" })).toBeNull();
+    const systems = screen.getByRole("region", { name: "Systems, most used first" });
+    const first = within(systems).getAllByRole("rowheader")[0]!;
+    fireEvent.click(within(first).getByRole("button"));
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ part: null, system: expect.any(String) }), true);
+    expect(screen.getByRole("heading", { level: 2, name: first.textContent! })).toHaveFocus();
+    expect(screen.getByRole("navigation", { name: "All systems" })).toBeInTheDocument();
+  });
+});

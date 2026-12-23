@@ -65,7 +65,7 @@ export function buildSearchIndex(graph: Pick<SystemGraph, "nodes" | "groups">): 
     .map((n) => ({ id: n.id, label: n.name, detail: n.service_path ? `${n.repo}/${n.service_path}` : n.repo }))
     .sort(byLabel);
   const groups = (graph.groups ?? [])
-    .map((g) => ({ id: g.id, label: g.label, detail: `${g.member_count} services` }))
+    .map((g) => ({ id: g.id, label: g.label, detail: `${g.member_count} parts` }))
     .sort(byLabel);
   const options = {
     keys: [

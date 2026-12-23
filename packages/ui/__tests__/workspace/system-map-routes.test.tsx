@@ -208,7 +208,7 @@ describe("SystemMapRoutesPanel", () => {
     // Strategy named only where it needs checking.
     expect(screen.getAllByText("Matched by path only")).toHaveLength(1);
     expect(screen.queryByText("Matched by exact name")).toBeNull();
-    expect(screen.getByRole("link", { name: "http::GET::/api/orders/1" })).toHaveAttribute("href", "/c?id=http::GET::/api/orders/1");
+    expect(screen.getByRole("link", { name: "GET /api/orders/1" })).toHaveAttribute("href", "/c?id=http::GET::/api/orders/1");
 
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(screen.queryByText(/Showing 50 of 60/)).toBeNull());
@@ -263,7 +263,7 @@ describe("SystemMapRoutesPanel", () => {
     render(<SystemMapRoutesPanel {...base} loadLinksBetween={load} />);
     expect(await screen.findByText("This page of routes could not be loaded.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("http::GET::/api/orders/99")).toBeInTheDocument();
+    expect(await screen.findByText("GET /api/orders/99")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter routes" }), { target: { value: "orders/7" } });
     expect(await screen.findByText("HTTP · 1")).toBeInTheDocument();
     await act(async () => releaseStale?.());

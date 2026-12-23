@@ -1,0 +1,56 @@
+"use client";
+
+import { useMemo } from "react";
+import { useTranslations } from "next-intl";
+import { SYSTEM_PAGE_COPY, type SystemPageCopy } from "@repowise-dev/ui/workspace/system-map";
+
+type PlainKey = { [K in keyof SystemPageCopy]: SystemPageCopy[K] extends string ? K : never }[keyof SystemPageCopy];
+type PhraseKey = Exclude<keyof SystemPageCopy, PlainKey>;
+
+/** The words with no values in them share their key with the catalog. */
+const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter(
+  (key): key is PlainKey => typeof SYSTEM_PAGE_COPY[key] === "string",
+);
+const UNITS = new Set(["http", "grpc", "socket", "event", "db"]);
+
+/** The system page's words from the catalog. */
+export function useSystemPageCopy(): SystemPageCopy {
+  const t = useTranslations("systemMap");
+  return useMemo(() => {
+    const plain = Object.fromEntries(PLAIN.map((key) => [key, t(key)])) as Pick<SystemPageCopy, PlainKey>;
+    const phrases: Pick<SystemPageCopy, PhraseKey> = {
+      routeCallers: (consumer, others) => (others > 0 ? t("routeCallers", { consumer, others }) : t("routeCaller", { consumer })),
+      routeProvider: (provider) => t("routeProvider", { provider }),
+      partsIn: (system) => t("partsIn", { system }),
+      moreNames: (n) => t("moreNames", { n }),
+      showAll: (n) => t("showAll", { n }),
+      showMore: (n) => t("showMore", { n }),
+      usedByCount: (systems, parts) => t("usedByCount", { systems, parts }),
+      usesCount: (systems, parts) => t("usesCount", { systems, parts }),
+      neighbourCount: (parts, links) => t("neighbourCount", { parts, links }),
+      systemSize: (parts, repos) => t("systemSize", { parts, repos }),
+      inRepo: (repo) => t("inRepo", { repo }),
+      serves: (n) => t("serves", { n }),
+      notFound: (names) => t("notFound", { names }),
+      packagesOnly: (names) => t("packagesOnly", { names }),
+      gone: (id) => t("gone", { id }),
+      importsFrom: (names) => t("importsFrom", { names }),
+      importedBy: (names) => t("importedBy", { names }),
+      unmatchedCalls: (n, reasons) => t("unmatchedCalls", { n, reasons }),
+      publishesTo: (what) => t("publishesTo", { what }),
+      readsFrom: (what) => t("readsFrom", { what }),
+      usesTables: (what) => t("usesTables", { what }),
+      definesTables: (what) => t("definesTables", { what }),
+      count: (edge, n, atLeast) => {
+        const what = t(`unit.${UNITS.has(edge.kind) ? edge.kind : "other"}`, { n });
+        return atLeast ? t("atLeast", { what }) : what;
+      },
+      impactCount: (n) => t("impactCount", { n }),
+      impactSteps: (n) => t("impactSteps", { n }),
+      evidenceMore: (shown, total) => t("evidenceMore", { shown, total }),
+      showPart: (name) => t("showPart", { name }),
+      announcePart: (name) => t("announcePart", { name }),
+    };
+    return { ...plain, ...phrases };
+  }, [t]);
+}

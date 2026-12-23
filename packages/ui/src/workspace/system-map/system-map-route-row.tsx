@@ -1,16 +1,16 @@
 "use client";
 
 /**
- * One route between two services, as a rail row: the route in mono (linked
- * to the contract when the host routes there), the calling file and the
- * serving file, and the matching rule only when it needs checking or a
- * gateway made it. A package row names its manifest; a co-change row its
- * file pair. Presentation only.
+ * One route between two services: the route in mono (linked to the contract
+ * when the host routes there), the calling line and the serving line, and the
+ * matching rule only when it needs checking or a gateway made it. A package
+ * row names its manifest; a co-change row its file pair. Presentation only.
  */
 
 import type { ElementType } from "react";
 import type { ServiceLinkEntry } from "@repowise-dev/types/workspace";
 import { FilePath } from "../../shared/file-path";
+import { parseContractId } from "../contract-facts";
 import { linkStrategyCopy, strategyNeedsCheck } from "../link-provenance";
 import { routeTitle, type ContractRef } from "./link-evidence";
 import { formatNumber } from "../../lib/format";
@@ -21,11 +21,17 @@ export interface RouteRowProps {
   LinkComponent?: ElementType | undefined;
 }
 
-const MONO_10 = "font-mono text-[10px] text-[var(--color-text-secondary)]";
+const MONO = "font-mono text-xs text-[var(--color-text-secondary)]";
+
+/** "GET /carts/{id}": the contract as a reader names it, not its stored id. */
+function routeName(contractId: string): string {
+  const { method, label } = parseContractId(contractId);
+  return method ? `${method === "*" ? "ANY" : method} ${label}` : label;
+}
 
 function Title({ row, contractHref, LinkComponent }: RouteRowProps) {
-  const title = routeTitle(row);
   const l = row.link;
+  const title = l ? routeName(l.contract_id) : routeTitle(row);
   if (!l || !contractHref) return <span className="font-mono text-xs [overflow-wrap:anywhere]">{title}</span>;
   const A = LinkComponent ?? "a";
   return (
@@ -43,7 +49,7 @@ function StrategyNote({ strategy }: { strategy: string | null | undefined }) {
   if (!strategyNeedsCheck(strategy) && strategy !== "gateway_route") return null;
   const copy = linkStrategyCopy(strategy);
   return copy ? (
-    <span className="text-[10px] text-[var(--color-text-secondary)]" title={copy.meaning}>
+    <span className="text-xs text-[var(--color-text-secondary)]" title={copy.meaning}>
       {copy.label}
     </span>
   ) : null;
@@ -54,11 +60,11 @@ function Evidence({ row }: { row: ServiceLinkEntry }) {
   if (l) {
     return (
       <>
-        <span className={MONO_10}>
-          called from <FilePath path={`${l.consumer_repo}/${l.consumer_file}`} mode="full" className="text-[10px]" />
+        <span className={MONO}>
+          called from <FilePath path={`${l.consumer_repo}/${l.consumer_file}`} line={row.consumer_line} mode="full" />
         </span>
-        <span className={MONO_10}>
-          served by <FilePath path={`${l.provider_repo}/${l.provider_file}`} mode="full" className="text-[10px]" />
+        <span className={MONO}>
+          served by <FilePath path={`${l.provider_repo}/${l.provider_file}`} line={row.provider_line} mode="full" />
         </span>
         <StrategyNote strategy={l.strategy} />
       </>
@@ -67,15 +73,15 @@ function Evidence({ row }: { row: ServiceLinkEntry }) {
   const d = row.package_dep;
   if (d) {
     return (
-      <span className={MONO_10}>
-        declared in <FilePath path={`${d.source_repo}/${d.source_manifest}`} mode="full" className="text-[10px]" />
+      <span className={MONO}>
+        declared in <FilePath path={`${d.source_repo}/${d.source_manifest}`} mode="full" />
       </span>
     );
   }
   const c = row.co_change;
   if (c) {
     return (
-      <span className="text-[10px] tabular-nums text-[var(--color-text-secondary)]">
+      <span className="text-xs tabular-nums text-[var(--color-text-secondary)]">
         changed together {formatNumber(c.frequency)} {c.frequency === 1 ? "time" : "times"}
       </span>
     );
