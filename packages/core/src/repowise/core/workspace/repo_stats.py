@@ -20,6 +20,7 @@ from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS
 from repowise.core.analysis.held_origins import stored_origin
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.persistence.crud.tombstoned_pages import LIVE_PAGE_SQL
+from repowise.core.stats_highlights import top_language
 
 _log = logging.getLogger("repowise.workspace.repo_stats")
 
@@ -30,17 +31,17 @@ _INDEXED_FILE_SQL = "node_type = 'file' AND language NOT IN ({})".format(
 
 
 def query_top_language(db_path: Path) -> str:
-    """Return the most common language across graph_nodes in a repo's wiki.db."""
+    """The language a repo's wiki.db is mostly written in, as its overview ranks them."""
     if not db_path.exists():
         return "unknown"
     try:
         with closing(sqlite3.connect(str(db_path))) as conn:
-            row = conn.execute(
-                "SELECT language, COUNT(*) AS cnt FROM graph_nodes "
+            rows = conn.execute(
+                "SELECT language, COUNT(*) FROM graph_nodes "
                 f"WHERE {_INDEXED_FILE_SQL} AND language IS NOT NULL AND language != '' "
-                "GROUP BY language ORDER BY cnt DESC LIMIT 1"
-            ).fetchone()
-            return row[0] if row else "unknown"
+                "GROUP BY language"
+            ).fetchall()
+            return top_language(dict(rows)) or "unknown"
     except Exception:
         return "unknown"
 
@@ -225,7 +226,7 @@ def db_stamp(db_path: Path) -> str:
 #: Bump when a figure :func:`member_stats` returns changes what it counts. A
 #: stored row of another version no longer matches :func:`stats_stamp`: it is
 #: not served, and the next workspace refresh rewrites it.
-MEMBER_STATS_VERSION = 2
+MEMBER_STATS_VERSION = 3
 _STATS_STAMP_PREFIX = f"v{MEMBER_STATS_VERSION}|"
 
 
