@@ -45,12 +45,20 @@ annotations — reliably.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from bisect import bisect_right
+from collections.abc import Collection, Iterator
 from collections.abc import Set as AbstractSet
+from typing import NamedTuple
 
 from repowise.core.pyparse import parse_python
 
-__all__ = ["extract_python_local_refs", "local_refs_from_tree", "parse_python_module"]
+__all__ = [
+    "LocalDefinition",
+    "extract_python_local_refs",
+    "local_ref_key",
+    "local_refs_from_tree",
+    "parse_python_module",
+]
 
 
 def extract_python_local_refs(
@@ -95,12 +103,30 @@ def parse_python_module(source: str) -> ast.Module | None:
         return None
 
 
+class LocalDefinition(NamedTuple):
+    """A function or class that a function defines."""
+
+    #: How the result names it (:func:`local_ref_key`).
+    key: str
+    name: str
+    lines: tuple[int, int]
+    #: The outermost function around it, the only code that can name it.
+    scope: tuple[int, int]
+
+
+def local_ref_key(owner: str | None, name: str) -> str:
+    """How a file's local refs name what the function *owner* defines as *name*."""
+    return f"{owner}::{name}"
+
+
 def local_refs_from_tree(
     tree: ast.Module,
     defined_names: frozenset[str] | set[str],
     nested_classes: AbstractSet[tuple[str, str]] = frozenset(),
+    local_definitions: Collection[LocalDefinition] = (),
 ) -> frozenset[str]:
-    """:func:`extract_python_local_refs` over a tree the caller already parsed."""
+    """:func:`extract_python_local_refs` over a tree the caller already parsed, with the
+    key of each of *local_definitions* the code around it reads."""
     if not defined_names:
         return frozenset()
     referenced: set[str] = set()
@@ -113,6 +139,8 @@ def local_refs_from_tree(
         _collect_refs(stmt, defined_names, owner, referenced)
     if nested_classes:
         referenced |= _nested_class_refs(tree, nested_classes)
+    if local_definitions:
+        referenced |= _local_definition_refs(tree, local_definitions)
 
     return frozenset(referenced)
 
@@ -280,6 +308,31 @@ def _nested_class_refs(tree: ast.Module, nested: AbstractSet[tuple[str, str]]) -
             if not _within(line, inner_lines)
             and _names_nested(ref, outer, inner, _within(line, outer_lines))
         )
+    return found
+
+
+def _local_definition_refs(
+    tree: ast.Module, definitions: Collection[LocalDefinition]
+) -> set[str]:
+    """The keys of *definitions* that are read outside their own bodies.
+
+    Names are not told apart by scope, so a namesake in the same outermost function
+    counts as a use: the error that keeps code.
+    """
+    named: dict[tuple[int, str], list[LocalDefinition]] = {}
+    for definition in definitions:
+        named.setdefault((definition.scope[0], definition.name), []).append(definition)
+    # Outermost functions do not overlap, so a line is in the last one opened before it.
+    starts = sorted({definition.scope[0] for definition in definitions})
+    found: set[str] = set()
+    for ref, line in _loaded_refs(tree):
+        name = ref.id if isinstance(ref, ast.Name) else getattr(ref, "attr", "")
+        at = bisect_right(starts, line)
+        near = named.get((starts[at - 1], name), ()) if at else ()
+        held = [d for d in near if _within(line, d.scope)]
+        if any(_within(line, d.lines) for d in held):
+            continue  # inside the definition itself, or inside one it replaces
+        found.update(d.key for d in held)
     return found
 
 

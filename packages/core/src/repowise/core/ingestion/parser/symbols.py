@@ -32,7 +32,7 @@ from ..extractors.synthetic_symbols.csharp_extension_blocks import (
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
-from ..lang_helpers.python import nested_function_parent
+from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
 from ..lang_helpers.ts_js import ts_assignment_owner, ts_assignment_runs_at_load
 from ..language_configs import LanguageConfig
@@ -429,7 +429,10 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         if language in _TS_JS_LANGUAGES
         else None
     )
-    function_owner = nested_function_parent(def_node) if language == "python" else None
+    function_owner = lexical_owner(def_node) if language == "python" else None
+    nested_function = (
+        function_owner is not None and node_type == "function_definition" and not is_member(def_node)
+    )
     spanned = _kind_and_end_line(
         def_node, name, export_type, object_owner is not None or function_owner is not None, file
     )
@@ -479,7 +482,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         id=sym_id,
         name=name,
         qualified_name=_build_qualified_name(file_info.path, scope, name),
-        kind=kind if function_owner else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
+        kind=kind if nested_function else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
         signature=_normalize_newlines(
             build_signature(node_type, name, params_text, def_node, src, language=language)
         ) or "",
@@ -507,6 +510,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
             + _cpp_member_qualifiers(def_node, language)
+            + ((LOCAL,) if function_owner and not nested_function else ())
         ),
     )
     return symbol, def_node

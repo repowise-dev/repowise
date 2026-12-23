@@ -21,7 +21,7 @@ to the full rebuild with the reason recorded.
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -65,12 +65,13 @@ def changed_field_names(
     (``None``), and so does a Go named container type whose container changed
     (``type methodTrees []methodTree``): a range over it reads the declaration
     through fields, parameters and return types no name of the edit spells.
-    Added and removed files count every field they declare. A
+    Added and removed files count every field they declare. A Go file whose build
+    constraint changed counts every name it declares. A
     C/C++ file's other source-read facts are compared the same way
     (:mod:`repowise.core.ingestion.cpp_cross_file_facts`), adding the names
     that reach a fact that changed.
     """
-    from .resolution_cache import GO_CONTAINER_FIELD, field_types
+    from .resolution_cache import GO_BUILD_CONSTRAINT, GO_CONTAINER_FIELD, field_types
     from .surface import is_inert
 
     names: set[str] = set()
@@ -83,17 +84,27 @@ def changed_field_names(
         after = field_types(parsed, source_map.get(path)) if parsed is not None else {}
         if before is None or after is None:
             return None
-        for class_id in set(before) | set(after):
-            old, new = before.get(class_id, {}), after.get(class_id, {})
-            changed = {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
-            if GO_CONTAINER_FIELD in changed:
-                return None
-            names |= changed
+        changed = _changed_fields(before, after)
+        if GO_CONTAINER_FIELD in changed:
+            return None
+        if GO_BUILD_CONSTRAINT in changed:
+            changed.remove(GO_BUILD_CONSTRAINT)
+            changed.update(sym.name for sym in (parsed.symbols if parsed is not None else ()))
+        names |= changed
         fact_names = _changed_fact_names(path, parsed, entry, source_map)
         if fact_names is None:
             return None
         names |= fact_names
     return names
+
+
+def _changed_fields(before: dict[str, dict], after: dict[str, dict]) -> set[str]:
+    """The fields some class of the file gained, lost or declares with another type."""
+    changed: set[str] = set()
+    for class_id in set(before) | set(after):
+        old, new = before.get(class_id, {}), after.get(class_id, {})
+        changed |= {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
+    return changed
 
 
 def _changed_fact_names(
@@ -193,6 +204,77 @@ def _imported_names_seen(
     for path, touched in import_names:
         if _importers(seed, owners, [path]):
             names |= set(touched)
+    return names
+
+
+def _rebound_by(
+    plan: Any,
+    parsed_files: dict[str, Any],
+    resolutions: dict[str, tuple],
+    targets_of: Callable[[str], list[tuple[str, ...]]],
+) -> dict[str, set[str]]:
+    """``{edited file: the names its imports now bind to something else}``."""
+    from .written_imports import rebound_names
+
+    return {
+        path: rebound_names(
+            bindings,
+            ([found for _r, _s, found in resolutions[path][1]], targets_of(path)),
+            lambda target: target in parsed_files or target in resolutions,
+            lambda targets: _star_closure_names(parsed_files, targets_of, targets),
+        )
+        for path, bindings in plan.switched
+    }
+
+
+def _names_typed_through(
+    seed: dict[str, Any],
+    owners: dict[str, str],
+    graph_builder: Any,
+    edited: Collection[str],
+    resolutions: dict[str, tuple],
+    rebound: dict[str, set[str]],
+) -> set[str] | None:
+    """What any file declares through a name in *rebound*, however many imports away.
+
+    ``pt: Item`` is unedited when ``Item`` is imported from elsewhere, and a
+    file calling ``holder.pt.run()`` spells only ``pt``. A file that imports
+    ``Item`` from the edited one declares through it too, and passes it on.
+    ``None`` when a file it passes through has no field record.
+    """
+    from .resolution_cache import field_types
+    from .written_imports import declared_through
+
+    parsed_files, source_map = graph_builder._parsed_files, graph_builder._source_map
+
+    def fields_of(path: str) -> dict[str, dict[str, str | None]] | None:
+        if path in edited:
+            return field_types(parsed_files[path], source_map.get(path))
+        return resolutions[path][2]
+
+    names: set[str] = set()
+    followed: dict[str, set[str]] = defaultdict(set)
+    pending = list(rebound.items())
+    while pending:
+        path, found = pending.pop()
+        local = found - followed[path]
+        if not local:
+            continue
+        followed[path] |= local
+        fields = fields_of(path)
+        if fields is None:
+            return None
+        names |= declared_through(local, (), parsed_files[path], fields)
+        for importer in _importers(seed, owners, [path]):
+            bindings = [b for imp in parsed_files[importer].imports for b in imp.bindings]
+            theirs = {b.local_name for b in bindings if b.exported_name in local}
+            if any(b.local_name == "*" for b in bindings):
+                theirs |= local
+            fields = fields_of(importer)
+            if fields is None:
+                return None
+            names |= declared_through((), local, parsed_files[importer], fields)
+            pending.append((importer, theirs))
     return names
 
 
@@ -566,6 +648,7 @@ def expand_scope(
     *resolutions* must cover every file outside ``plan.scope``.
     """
     from .surface import PatchPlan
+    from .surface_names import _with_inherited_members
 
     parsed_files = graph_builder._parsed_files
     scope = set(plan.scope)
@@ -580,6 +663,11 @@ def expand_scope(
     # What a file passes on through its imports reaches only its importers.
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
+    rebound = _rebound_by(plan, parsed_files, resolutions, targets_of)
+    typed = _names_typed_through(seed, owners, graph_builder, set(plan.scope), resolutions, rebound)
+    if typed is None:
+        return PatchPlan(False, reason="a file a switched import passes through has no field record")
+    carried |= _with_inherited_members(typed, parsed_files.values()) if typed else typed
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.

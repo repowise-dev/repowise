@@ -793,14 +793,12 @@ class DeadCodeAnalyzer:
         )
 
     def _guarded_renders(self, pred_file: str) -> list[tuple[str, str, str]]:
-        """``extract_guarded_jsx_renders`` for *pred_file*, read and parsed at most once."""
+        """``guarded_jsx_renders`` for *pred_file*, read at most once."""
         if pred_file not in self._guard_cache:
-            from .jsx_prop_guards import extract_guarded_jsx_renders
+            from .jsx_prop_guards import guarded_jsx_renders
 
             src = self._read_file_text(pred_file)
-            self._guard_cache[pred_file] = (
-                extract_guarded_jsx_renders(pred_file, src) if src else []
-            )
+            self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
         return self._guard_cache[pred_file]
 
     def days_since(self, when: datetime) -> int:
