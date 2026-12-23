@@ -16,6 +16,8 @@ gains a discriminator:
   generic method its type-parameter count, ``Run#1(Func`1)`1`` beside
   ``Run#1(Func`1)``, and an explicit interface implementation its interface,
   ``GetEnumerator#0()@IEnumerable``. Only the member with the trait takes it.
+  Java members equal there, two classes of one name, keep the package that is
+  written: ``at#1(java_sql_Date)`` beside ``at#1(Date)``.
   A Kotlin extension's receiver leads its types, as it leads the JVM
   signature it compiles to: ``Byte.toHexString()`` is
   ``Util.kt::toHexString#0(Byte)``, beside ``toHexString#0(Int)``.
@@ -256,6 +258,24 @@ def erased_type(parameter: str) -> str:
     return "_".join(re.split(r"\.|::", w)[-1] for w in words) + marks
 
 
+_INNERMOST_TYPE_ARGUMENTS = re.compile(r"<[^<>]*>")
+
+
+_QUALIFIER_DOT = re.compile(r"(?<=\w)\s*\.\s*(?=\w)")
+
+
+def java_erased_type(parameter: str, *, qualified: bool = False) -> str:
+    """``Collection<? extends T> xs`` -> ``Collection``, ``List<String[]> xs`` -> ``List``.
+
+    Java overloads never differ in type arguments alone, so no mark inside
+    them counts. *qualified* keeps a written package, ``java_sql_Date``.
+    """
+    text, nested = _ANNOTATION.sub(" ", parameter), 1
+    while nested:
+        text, nested = _INNERMOST_TYPE_ARGUMENTS.subn("", text)
+    return erased_type(_QUALIFIER_DOT.sub("_", text) if qualified else text)
+
+
 # A Kotlin annotation's name, ``@StringRes`` or ``@param:Json``; its arguments
 # are skipped by bracket depth, since they may nest parentheses.
 _KOTLIN_ANNOTATION = re.compile(r"@[\w.:]+\s*")
@@ -351,9 +371,13 @@ def kotlin_erased_type(parameter: str) -> str:
     return erased + ("[]" if "vararg" in head.split() else "")
 
 
+# Languages whose parameters erase by rules of their own.
+_ERASED_TYPE = {"java": java_erased_type, "kotlin": kotlin_erased_type}
+
+
 def erased_parameter_types(symbol: Symbol) -> list[str]:
     """``["String", "int[]"]``: each parameter's erased type, as an id spells it."""
-    erase = kotlin_erased_type if symbol.language == "kotlin" else erased_type
+    erase = _ERASED_TYPE.get(symbol.language, erased_type)
     return [erase(p) for p in signature_parameters(symbol.signature or "") or []]
 
 
@@ -690,7 +714,8 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
     """Append parameter types to every count two members share, when they differ.
 
     A C# pair the erased types still join (``Func<T, bool>`` and ``Func<T,
-    Ctx<T>, bool>``) is told apart by each type's generic arity instead.
+    Ctx<T>, bool>``) is told apart by each type's generic arity instead, a
+    Java pair (``Date`` and ``java.sql.Date``) by the package one writes.
     """
     typed: dict[str, dict[int, str]] = defaultdict(dict)
     for index, (symbol, key) in enumerate(keyed):
@@ -698,8 +723,11 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
             typed[key][index] = f"{key}{_parameter_types(symbol)}"
     out = list(keyed)
     for count, by_index in typed.items():
-        if keyed[next(iter(by_index))][0].language == "csharp":
+        language = keyed[next(iter(by_index))][0].language
+        if language == "csharp":
             by_index = _split_by_generic_arity(keyed, count, by_index)
+        elif language == "java":
+            by_index = _split_by_written_package(keyed, count, by_index)
         if len(set(by_index.values())) > 1:
             for index, key in by_index.items():
                 out[index] = (keyed[index][0], key)
@@ -825,6 +853,22 @@ def _template_suffixes(members: list[Symbol], by_constness: bool) -> dict[int, s
             seen[equal[i]] -= 1
     suffixes = {i: (heads[i] if split else "") + ordinals.get(i, "") for i in range(len(members))}
     return {i: suffix for i, suffix in suffixes.items() if suffix}
+
+
+def _split_by_written_package(
+    keyed: list[tuple[Symbol, str | None]], count: str, by_index: dict[int, str]
+) -> dict[int, str]:
+    """*by_index* with each key two Java members share respelled with the packages they write."""
+    seen = Counter(by_index.values())
+
+    def respelled(symbol: Symbol) -> str:
+        parameters = signature_parameters(symbol.signature or "") or []
+        return f"{count}({','.join(java_erased_type(p, qualified=True) for p in parameters)})"
+
+    return {
+        index: respelled(keyed[index][0]) if seen[key] > 1 else key
+        for index, key in by_index.items()
+    }
 
 
 def _split_by_generic_arity(
@@ -977,6 +1021,7 @@ __all__ = [
     "id_holders",
     "id_segment_name",
     "is_type_forward_declaration",
+    "java_erased_type",
     "kotlin_erased_type",
     "local_symbol_id",
     "make_symbol_id",

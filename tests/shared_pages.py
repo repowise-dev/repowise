@@ -10,6 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from repowise.core.persistence.models import Page
 
+PAGE_FTS_DDL_065 = (
+    "CREATE VIRTUAL TABLE page_fts USING fts5("
+    "page_id UNINDEXED, title, content, summary, target_path, vocabulary, digest)"
+)
+
 
 async def add_page(engine: AsyncEngine, repository_id: str, path: str, **values: Any) -> str:
     """Store one file page row and return its id."""

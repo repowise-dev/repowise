@@ -39,6 +39,7 @@ from repowise.core.fts_query import meaningful_terms as _meaningful_terms
 from .batches import chunked
 from .database import ReadOnlyStoreError, hold_schema_lock, is_read_only
 from .information_floor import information_floor, meets_information_floor, substantive_text
+from .sql import file_is_read_only
 
 
 @dataclass
@@ -406,9 +407,9 @@ class FullTextSearch:
         repository_id: str | None = None,
         page_fts: PageFtsState | None = None,
     ) -> None:
-        """*page_fts* is the index state a read-only opener read; anything but
-        present makes :meth:`search` answer empty instead of erroring. None, the
-        default, is a writer that runs :meth:`ensure_index` itself."""
+        """*page_fts* is the index state a read-only opener read; None, the
+        default, reads it on each search. Anything but present makes
+        :meth:`search` answer empty instead of erroring."""
         self._engine = engine
         self._page_fts = page_fts
         self._repository_id = repository_id
@@ -445,16 +446,23 @@ class FullTextSearch:
         For PostgreSQL the GIN index is created by the Alembic migration; this
         recreates it when absent, which is what a store built before the
         migration existed needs.
+
+        A read-only SQLite file keeps the index it has.
         """
         if is_read_only(self._engine):
             raise ReadOnlyStoreError(
                 "ensure_index writes page_fts; this store was opened read-only"
             )
         if self._dialect == "sqlite":
-            async with self._engine.begin() as conn:
-                await conn.execute(text(PAGE_FTS_DDL))
-            await self._upgrade_sqlite_schema()
-            await self.prune_orphans()
+            try:
+                async with self._engine.begin() as conn:
+                    await conn.execute(text(PAGE_FTS_DDL))
+                await self._upgrade_sqlite_schema()
+                await self.prune_orphans()
+            except DBAPIError as exc:
+                if not file_is_read_only(exc):
+                    raise
+                _log.warning("page_fts is left as it is: %s", exc.orig)
         elif self._dialect == "postgresql":
             async with self._engine.begin() as conn:
                 # IF NOT EXISTS alone still races a concurrent creator.
@@ -817,7 +825,10 @@ class FullTextSearch:
         """
         if not query.strip():
             return []
-        if self._page_fts not in (None, PageFtsState.PRESENT):
+        state = self._page_fts
+        if state is None and self._dialect == "sqlite":
+            state = await page_fts_state(self._engine)
+        if state not in (None, PageFtsState.PRESENT):
             return []  # a read-only store without a usable index: nothing to match
         if repository_id is None:
             repository_id = self._repository_id

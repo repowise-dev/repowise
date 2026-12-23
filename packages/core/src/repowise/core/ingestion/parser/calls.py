@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 
 from tree_sitter import Node
@@ -560,11 +561,12 @@ def _call_from_match(
         defining = definition_time_scopes(site_node)
         if defining:
             symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]
+    has_object = _OBJECT_TESTS.get(language)
     on_unnamed_object = (
-        language == "java"
+        has_object is not None
         and receiver_name is None
         and not receiver_call_nodes
-        and _java_object_is_unnamed(site_node)
+        and has_object(site_node)
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
@@ -670,6 +672,26 @@ def _java_object_is_unnamed(site_node: Node) -> bool:
         return False
     field = obj.child_by_field_name("field") if obj.type == "field_access" else None
     return field is None or field.type != "this"
+
+
+def _csharp_call_has_object(site_node: Node) -> bool:
+    """Is this C# call written on an object (``x.M()``, ``x?.M()``), whatever it is?
+
+    As for Java, asked only of a match with no receiver.
+    """
+    function = site_node.child_by_field_name("function")
+    return function is not None and function.type in (
+        "member_access_expression",
+        "conditional_access_expression",
+    )
+
+
+#: Whether a call is written on an object, by the languages whose query also matches
+#: a call on one it gives no receiver for.
+_OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
+    "java": _java_object_is_unnamed,
+    "csharp": _csharp_call_has_object,
+}
 
 
 # Words before a name a macro declares, or a type it spells, in its tokens.
