@@ -218,6 +218,54 @@ def test_a_switched_import_reaches_what_is_typed_through_it(
     _check(tmp_path, _SWITCHED, {edited: _SWITCHED[edited].replace(old, new)})
 
 
+_LOADED = _files("""
+=== app/__init__.py
+=== app/loading.py
+from importlib import import_module
+
+def load(module, name):
+    return getattr(import_module(module), name)
+
+def other(module, name):
+    return name
+=== shop/cart.py
+class Cart:
+    def run(self):
+        return 1
+=== app/names.py
+from app.loading import load
+
+Cart = load("cart", "Cart")
+Late = load("app.late", "Late")
+=== app/use.py
+from app.names import Cart, Late
+
+def use():
+    Cart().run()
+
+def use_late():
+    Late().walk()
+""")
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        pytest.param(
+            {"app/late.py": "class Late:\n    def walk(self):\n        return 1\n"},
+            id="the module it names is added",
+        ),
+        pytest.param({"store/cart.py": _LOADED["shop/cart.py"]}, id="a second module of that name"),
+        pytest.param(
+            {"app/loading.py": _LOADED["app/loading.py"].replace("getattr(import_module(module), name)", "name")},
+            id="the loader loads no more",
+        ),
+    ],
+)
+def test_an_edit_reaches_what_a_text_names(tmp_path: Path, edits: dict[str, str]) -> None:
+    _check(tmp_path, _LOADED, edits)
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]

@@ -557,6 +557,12 @@ things. The call then gets an edge to each function it may run, up to four. A va
 nobody can type (an argument without an annotation, an attribute set from outside,
 a class with an unread base) gives no edge.
 
+A class loaded by its name (`Cart = get_class("shop.cart", "Cart")`) is followed where
+the function hands back what `import_module`, Django's or Werkzeug's `import_string`,
+or Django's `apps.get_model` gives it, directly or through other functions of the
+repo, and the text names one class of the repo. A name built at run time, or one that
+fits two classes, gives no edge.
+
 A call on an object of an installed package counts as known to run nothing of the
 repo. It is left undecided instead where the repo itself may supply the member: code
 sets that attribute on an object that is not `self`, or a class of the repo that

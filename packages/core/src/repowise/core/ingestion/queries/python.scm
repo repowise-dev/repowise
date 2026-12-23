@@ -76,10 +76,11 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple function call: foo(arg1, arg2)
+; Simple function call: foo(arg1, arg2), and foo(x for x in xs), whose one
+; argument is in no argument list
 (call
   function: (identifier) @call.target
-  arguments: (argument_list) @call.arguments
+  arguments: [(argument_list) (generator_expression)] @call.arguments
 ) @call.site
 
 ; Method call: obj.method(arg1, arg2), and obj.a.b.method() -- an attribute
@@ -89,7 +90,7 @@
     object: [(identifier) (attribute)] @call.receiver
     attribute: (identifier) @call.target
   )
-  arguments: (argument_list) @call.arguments
+  arguments: [(argument_list) (generator_expression)] @call.arguments
 ) @call.site
 
 ; Chained method call: obj.method1().method2(args)
@@ -98,7 +99,7 @@
     object: (call) @call.receiver_call
     attribute: (identifier) @call.target
   )
-  arguments: (argument_list) @call.arguments
+  arguments: [(argument_list) (generator_expression)] @call.arguments
 ) @call.site
 
 ; Constructor call via class name: MyClass(args)

@@ -95,6 +95,7 @@ def changed_keys(path: str, before: Header | None, after: Header | None) -> set[
         parts = path.split("/")
         changed.add(("file", path))
         changed.update(("file", "/".join(parts[:n]) + "/") for n in range(1, len(parts)))
+        changed.update(("file", "*/" + "/".join(parts[n:])) for n in range(len(parts)))
     return changed
 
 
