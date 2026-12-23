@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.server.mcp_server import _repo_contracts as rc
+from tests.unit.workspace._repo_index import store_units
 
 ROUTES = """from fastapi import APIRouter
 
@@ -73,6 +74,7 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "init", "-q")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")
+    asyncio.run(store_units(root))
     result = asyncio.run(run_repo_contract_extraction(root))
     assert result.links == 2
     return root
@@ -96,7 +98,7 @@ def test_route_file_says_where_in_the_repo_it_is_called_from(repo: Path) -> None
 
 
 def _bind_symbols(repo: Path) -> None:
-    """Symbol ids an indexed repo binds; this fixture repo has no index."""
+    """Symbol ids an indexed repo binds; this fixture's index holds none."""
     store_path = repo / ".repowise" / "contracts.json"
     data = json.loads(store_path.read_text(encoding="utf-8"))
     for link in data["contract_links"]:
