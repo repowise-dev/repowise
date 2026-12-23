@@ -191,10 +191,13 @@ async def _refresh_contract_facts(repo_path: Path) -> None:
 
 async def _refresh_member_routes(repo_path: Path) -> bool:
     """Read a member's routes again if other extractors read them; False on a failure."""
+    from ...persistence.crud.http_routes import stored_routes_fingerprint
     from ..repo_routes import refresh_route_table
 
-    async def refresh(session: Any, repo_id: str) -> None:
+    async def refresh(session: Any, repo_id: str) -> bool:
         await refresh_route_table(session, repo_id, repo_path, changed_paths=())
+        # A failed read raises nothing: it clears the stamp of the rows it kept.
+        return await stored_routes_fingerprint(session, repo_id) is not None
 
     return await _in_member_store(repo_path, "Routes", refresh)
 
@@ -213,14 +216,12 @@ async def _in_member_store(
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
-            if repo is not None:
-                await refresh(session, repo.id)
+            return repo is None or await refresh(session, repo.id) is not False
     except Exception:
         _log.warning("%s not refreshed for %s", what, repo_path, exc_info=True)
         return False
     finally:
         await engine.dispose()
-    return True
 
 
 async def _run_phases(
@@ -232,9 +233,8 @@ async def _run_phases(
 ) -> tuple[bool, set[str]]:
     """The five cross-repo phases, over an already-open workspace index.
 
-    Returns whether analysis, extraction and the system graph all succeeded, and the
-    repos whose provided contracts or their cross-repo consumer links differ
-    from the previous extraction.
+    Returns whether every phase succeeded, and the repos whose provided contracts
+    or their cross-repo consumer links differ from the previous extraction.
     """
     from ..contracts import ContractStore, load_contract_store
 
@@ -259,16 +259,19 @@ async def _run_phases(
     system_graph = await _system_graph_phase(
         ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
-    _breaking_change_phase(workspace_root, timings, previous_store, store, extraction_ok)
+    breaking_ok = _breaking_change_phase(
+        workspace_root, timings, previous_store, store, extraction_ok
+    )
 
     # Conformance + cycles — check declared dependency rules and detect circular
     # service dependencies over the freshly-built system graph.
-    if system_graph is not None:
-        _conformance_phase(ws_config, workspace_root, timings, system_graph)
+    conformance_ok = system_graph is not None and _conformance_phase(
+        ws_config, workspace_root, timings, system_graph
+    )
 
     _log.info("Cross-repo phase timings (seconds): %s", timings.timings)
     moved = _contract_counts_moved(previous_store, store) if extraction_ok else set()
-    return analysis_ok and extraction_ok and system_graph is not None, moved
+    return analysis_ok and extraction_ok and breaking_ok and conformance_ok, moved
 
 
 def _contract_counts_moved(previous: ContractStore, store: ContractStore) -> set[str]:
@@ -441,8 +444,10 @@ def _breaking_change_phase(
     previous_store: ContractStore,
     store: ContractStore,
     extraction_ok: bool,
-) -> None:
+) -> bool:
     """Diff the previous (on-disk) contracts against the fresh set and persist the report.
+
+    False when that failed.
 
     Skipped when extraction read no repo at all: it raised, or it returned an
     empty store because fewer than two repos are indexed. That says nothing
@@ -464,6 +469,7 @@ def _breaking_change_phase(
             "breaking_change",
             breaking=len(report.changes) if report else 0,
         )
+        return report is not None
     else:
         _log.warning(
             "Skipping breaking-change detection: extraction read no repo "
@@ -471,6 +477,7 @@ def _breaking_change_phase(
             extraction_ok,
             len(previous_store.contracts),
         )
+    return True
 
 
 def _conformance_phase(
@@ -478,8 +485,8 @@ def _conformance_phase(
     workspace_root: Path,
     timings: PhaseTimingRecorder,
     system_graph: SystemGraph,
-) -> None:
-    """Check declared dependency rules and service cycles over the system graph."""
+) -> bool:
+    """Check declared rules and service cycles over the system graph; False when that failed."""
     from ..conformance import run_conformance_check
 
     conformance = None
@@ -499,3 +506,4 @@ def _conformance_phase(
         cycles=conformance.total_cycles if conformance else 0,
         cycles_capped=conformance.total_capped if conformance else False,
     )
+    return conformance is not None

@@ -26,6 +26,8 @@ from repowise.core.workspace.update import (
     update_workspace,
 )
 
+from ._repo_index import store_units
+
 # ---------------------------------------------------------------------------
 # sync_workspace_state_from_disk — Phase C1
 # ---------------------------------------------------------------------------
@@ -1556,8 +1558,10 @@ class TestAnalysisConfigChange:
         for failing in (
             "repowise.core.workspace.cross_repo.run_cross_repo_analysis",
             "repowise.core.workspace.store.refresh_workspace_store",
+            "repowise.core.workspace.breaking_change.run_breaking_change_detection",
+            "repowise.core.workspace.conformance.run_conformance_check",
         ):
-            with patch(failing, AsyncMock(side_effect=RuntimeError)):
+            with patch(failing, side_effect=RuntimeError):
                 run()
             assert analysis_config_changed(ws_config, tmp_path), failing
         routes.return_value = False
@@ -1582,6 +1586,23 @@ class TestAnalysisConfigChange:
         ):
             run()
         assert analysis_config_changed(ws_config, tmp_path)
+
+    def test_a_member_whose_routes_cannot_be_read_is_not_done(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from repowise.core.workspace import repo_routes
+        from repowise.core.workspace.update import phases
+
+        (tmp_path / "main.go").write_text("package main\n", encoding="utf-8")
+        asyncio.run(store_units(tmp_path))
+        with monkeypatch.context() as broken:
+            broken.setattr(repo_routes, "read_routes", AsyncMock(side_effect=RuntimeError))
+            assert not asyncio.run(phases._refresh_member_routes(tmp_path))
+        assert asyncio.run(phases._refresh_member_routes(tmp_path))
+        # Read already, by these extractors: nothing to do is not a failure.
+        assert asyncio.run(phases._refresh_member_routes(tmp_path))
 
     @pytest.mark.parametrize(
         "constant",
