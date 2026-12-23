@@ -26,8 +26,13 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
+
+from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.call_java_scope import members_of_shared_names
+from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.type_engine.facts import visible_digest
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -37,7 +42,12 @@ from typing import Any
 # imports), so an edit that leaves it unchanged re-resolves just the file.
 # Objective-C resolves through the shared tiers plus its includes, which the
 # include-reach check covers like C/C++; a surface change to it still rebuilds.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile"})
+# HTML gives other files only its path: its ``<script src>``/``<link href>``
+# imports resolve against the path set, and the only steps that read its text
+# (LWC and Salesforce flow framework edges) draw edges out of the page itself,
+# which the patch clears and re-derives. Template dialects (``{% extends %}``)
+# are not parsed, so no file resolves through one.
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads
@@ -54,7 +64,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
 
 
 @dataclass(frozen=True)
@@ -75,9 +85,18 @@ class PatchPlan:
     and only when the edit added or removed a symbol of that name
     (``cross_names``). ``import_names`` are, per edited file, the names only
     its own imports touched, which reach other files only if one imports it.
+    ``switched`` are, per edited file, the import bindings it lost and gained:
+    what it declares through one names another type with no letter changed.
     ``site_names`` are C/C++
     namespaces an edit opened or closed, which reach only a C/C++ file whose
-    parsed sites name them.
+    parsed sites name them. ``roots_changed`` are the repo's top-level names
+    an added or removed path created or retired; a package call into one of
+    them is judged afresh (:func:`~.affected.files_calling_roots`).
+    ``retyped`` are the Go types an edit declared, dropped or embedded
+    differently, with the types they embed: a chain through one spells only its
+    fields, which the saved field records name.
+    ``widest_name`` is, for an edit that reaches too far, the name most of the
+    reached files spell; the reason never holds it, as it is the user's code.
     """
 
     eligible: bool
@@ -93,6 +112,10 @@ class PatchPlan:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
+    roots_changed: frozenset[str] = frozenset()
+    retyped: frozenset[str] = frozenset()
+    widest_name: str | None = None
 
 
 def is_inert(parsed: Any) -> bool:
@@ -130,25 +153,16 @@ def parse_is_empty(parsed: Any) -> bool:
     )
 
 
+# A body edit moves these without changing what the symbol is to another file.
+# Every other field counts, so one added to ``Symbol`` is compared by default.
+_BODY_FIELDS = frozenset({"start_line", "end_line", "docstring", "complexity_estimate"})
+_VISIBLE_FIELDS = tuple(f.name for f in fields(Symbol) if f.name not in _BODY_FIELDS)
+
+
 def _symbol_key(sym: Any) -> tuple:
-    return (
-        sym.id,
-        sym.name,
-        sym.qualified_name,
-        str(sym.kind),
-        sym.signature,
-        sym.visibility,
-        tuple(sym.decorators),
-        tuple(sym.modifiers),
-        sym.parent_name,
-        sym.is_declaration,
-        sym.is_exported_symbol,
-        sym.is_async,
-        sym.type_parameter_count,
-        sym.extension_receiver,
-        sym.written_receiver,
-        sym.language,
-    )
+    """Everything another file can see of *sym*, hashable."""
+    values = (getattr(sym, name) for name in _VISIBLE_FIELDS)
+    return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
 
 def surface_fingerprint(parsed: Any) -> str:
@@ -163,7 +177,7 @@ def surface_fingerprint(parsed: Any) -> str:
         parsed.module_name,
         sorted((_symbol_key(s) for s in parsed.symbols), key=repr),
         sorted(
-            ((r.child_name, r.parent_name, str(r.kind)) for r in parsed.heritage),
+            ((r.child_name, r.parent_name, str(r.kind), r.written) for r in parsed.heritage),
             key=repr,
         ),
         sorted(parsed.exports),
@@ -179,6 +193,8 @@ def surface_fingerprint(parsed: Any) -> str:
                     i.is_module_declaration,
                     i.type_only,
                     i.deferred,
+                    # ``export { x } from`` forwards ``x``; ``import { x } from`` does not.
+                    forwards(i, parsed),
                     tuple(
                         (
                             b.local_name,
@@ -196,6 +212,11 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        # Java tells two classes of one name in a file apart by their lines.
+        members_of_shared_names(parsed.symbols) if parsed.file_info.language == "java" else (),
+        # What the type engine reads of a file: more than its symbols (operators,
+        # bounds, whether a parameter may be left out).
+        visible_digest(parsed.flow) if parsed.flow is not None else None,
     ]
     h.update(repr(parts).encode())
     return h.hexdigest()
@@ -459,8 +480,11 @@ def plan_patch(
     if reason is not None:
         return PatchPlan(False, reason=reason)
     scope = tuple(sorted(changed))
+    from repowise.core.ingestion.call_external import repo_roots
+
+    roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
-        return PatchPlan(True, scope=scope, removed=tuple(removed))
+        return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
     from .surface_names import path_set_reason, surface_keys
 
     reason = path_set_reason(previous_paths, parsed_files, surface_edits)
@@ -480,4 +504,7 @@ def plan_patch(
         site_names=keys.site_names,
         cross_names=keys.cross_names,
         import_names=keys.import_names,
+        switched=keys.switched,
+        retyped=keys.retyped,
+        roots_changed=roots_changed,
     )

@@ -2,6 +2,7 @@
 
 from ..spec import LanguageSpec
 from ._lockfiles import NODE_LOCK_FILES
+from .typescript import BUILTIN_METHODS as _TS_BUILTIN_METHODS
 from .typescript import BUILTIN_TYPES as _TS_BUILTIN_TYPES
 
 SPEC = LanguageSpec(
@@ -9,6 +10,7 @@ SPEC = LanguageSpec(
     display_name="JavaScript",
     import_support="full",
     test_infixes=(".test.", ".spec.", ".e2e."),
+    test_dir_paths=("cypress/support", "cypress/fixtures"),
     extensions=frozenset({".js", ".jsx", ".mjs", ".cjs"}),
     grammar_package="tree_sitter_javascript",
     scm_file="javascript.scm",
@@ -78,5 +80,6 @@ SPEC = LanguageSpec(
     # Same TS extractor and type grammar as typescript.py, so the same
     # builtin set applies.
     builtin_types=_TS_BUILTIN_TYPES,
+    builtin_methods=_TS_BUILTIN_METHODS,
     color_hex="#F1E05A",
 )

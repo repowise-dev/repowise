@@ -374,11 +374,11 @@ class TestTheImportMergedTierRefusesAStdName:
             e for e in edges if e[1] == "cursor.rs::next" and e[2] == "import_merged"
         ]
 
-    def test_a_language_with_no_list_is_untouched(self, tmp_path: Path) -> None:
+    def test_a_name_off_this_languages_list_is_untouched(self, tmp_path: Path) -> None:
         """The refusal is the language spec's, not a hardcoded set of names.
 
-        Python declares no ``builtin_methods``, so the very name Rust refuses
-        must still resolve there.
+        Python's ``builtin_methods`` does not hold ``unwrap``, so the very name
+        Rust refuses must still resolve there.
         """
         parsed = _parse_all(
             tmp_path,
@@ -388,7 +388,7 @@ class TestTheImportMergedTierRefusesAStdName:
                 "caller.py": ("python", "def run():\n    return unwrap()\n"),
             },
         )
-        assert get_builtin_methods("python") == frozenset()
+        assert "unwrap" not in get_builtin_methods("python")
         edges = _edges_with_imports(
             parsed,
             tmp_path,

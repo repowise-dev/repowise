@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from repowise.core.analysis.health.effort import effort_bucket
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.scoring import biomarker_dimension, ranked_severity
 from repowise.core.analysis.health.suggestions import suggestion_for
 from repowise.core.analysis.health.worth import (
     SIZE_MARKERS,
+    fix_lines,
     low_priority,
     magnitude,
     measured_nloc,
@@ -82,10 +84,11 @@ def _finding_unit(
     if led is None and marker in SIZE_MARKERS:
         # A size finding's step is only ever its leading plan's lift.
         first = None
+    line = field(lead, "line_start")
+    where = text.subject(function, path, line)
+    effort = _finding_effort(lead, rank.shape, where, led)
 
     def fields() -> dict[str, Any]:
-        where = function or text.basename(path)
-        line = field(lead, "line_start")
         return {
             "title": text.clip(_finding_title(marker, function, where, rank.shape, led)),
             "target": FixTarget(path, function, line, field(lead, "line_end")),
@@ -114,6 +117,7 @@ def _finding_unit(
                 validate(path, function, line, field(lead, "line_end")) if validate else None
             ),
             "context": files.context(path, function),
+            "effort": effort,
             **_finding_plan_fields(led, path, public_id),
         }
 
@@ -123,7 +127,7 @@ def _finding_unit(
         source_id=public_id or f"{path}::{marker}::{function or ''}",
         ready=False,
         confidence="medium",
-        effort="M",
+        effort=effort.bucket,
         improves=_one_of(biomarker_dimension(marker), FIX_IMPROVES, "defect"),
         fields=fields,
     )
@@ -179,7 +183,6 @@ def _finding_plan_fields(led: Any, path: str, finding_id: str | None) -> dict[st
     findings = (finding_id,) if finding_id else ()
     if led is None:
         return {
-            "effort": FixEffortEstimate("M", "not sized; no stored plan covers this finding"),
             "confidence": FixConfidence(
                 "medium", "Measured from the code; no stored plan has checked a fix."
             ),
@@ -198,13 +201,31 @@ def _finding_plan_fields(led: Any, path: str, finding_id: str | None) -> dict[st
     return {
         # The plan sizes and checks its first lift only, so the item's own
         # effort and confidence stay the finding's.
-        "effort": FixEffortEstimate("M", "not sized for the whole fix"),
         "confidence": FixConfidence(
             "medium", "Measured from the code; no plan checks the whole fix."
         ),
         "source": FixSource(None, (plan_id,) if plan_id else (), findings),
         "next_call": next_call,
     }
+
+
+def _finding_effort(lead: Any, shape: Mapping[str, int], where: str, led: Any) -> FixEffortEstimate:
+    """The whole fix's size, from the lines it touches (``worth.fix_lines``).
+    A stored plan sizes its first lift only, so it never sizes the item."""
+    lines = fix_lines(lead, shape)
+    plan = (
+        "no stored plan covers this finding"
+        if led is None
+        else "the plan sizes its first lift only"
+    )
+    if not lines:
+        return FixEffortEstimate("M", f"not sized; no measured lines bound the fix, and {plan}")
+    if field(lead, "biomarker_type") in SIZE_MARKERS:
+        ccn = f", CCN {shape['ccn']}" if shape.get("ccn") else ""
+        what = f"about {lines} of the {measured_nloc(shape)} lines of {where}{ccn}"
+    else:
+        what = f"the condition's {lines} terms"
+    return FixEffortEstimate(effort_bucket(lines), f"inferred from {what}; {plan}", lines)
 
 
 def _file_findings_call(path: str) -> ActionCommand:

@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
 from typing import NamedTuple
 
 from ..framework_routes import java_code, scan_code
@@ -105,10 +106,13 @@ _BLOCK_COMMENT = re.compile(r"/\*(?:.|\n)*?\*/")
 _NEWLINE = re.compile(r"\n")
 
 # Python annotates after the name: ``x: T``. The closer keeps the pattern off
-# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T.
-_PY_TYPE = r"[A-Z]\w*(?:\.\w+)*"
+# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T. The
+# colon and the type share the name's line: ``if s:`` opens a block. A dotted or
+# quoted type is also what a dict, a slice or a lambda spells after a colon, so
+# ``_python_annotates`` checks where one stands.
+_PY_TYPE = r"""(?P<quote>["']?)(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|[A-Z]\w*)(?P=quote)"""
 _PY_ANNOTATED = re.compile(
-    rf"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=(?P<closer>[=,)\]\n]))"
+    rf"(?<![\w.])(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=(?P<closer>[=,)\]\n]))"
 )
 
 # ``x = T(...)``. Bare-named: ``x = Foo.bar(...)`` is a call on a class, not a
@@ -121,7 +125,7 @@ _PY_CONSTRUCTED = re.compile(r"(?m)^[ \t]*(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-
 # enclosing class wherever it sits, never of the body that makes it. A chain
 # is refused as ``_KT_CONSTRUCTED`` refuses one.
 _PY_SELF_ANNOTATED = re.compile(
-    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=[=\n])"
+    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=[=\n])"
 )
 _PY_SELF_CONSTRUCTED = re.compile(
     r"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*"
@@ -186,10 +190,9 @@ _GO_VAR_DECL = re.compile(rf"(?<![\w.])var\s+(?P<name>{_GO_NAME})\s+\*?(?P<type>
 # ``_GO_SHORT_DECL`` types a value: ``[]T``, ``map[K]T`` and ``chan T`` hold a
 # ``T`` but are not one. Exported fields are capitalised, so the name is too.
 #
-# The type is unqualified: ``fd *sftp.File`` is never the ``File`` the file
-# itself declares, and a chain hop can only look a type up in its own file.
-# Ceiling: a field typed from another repo package stays untyped until a hop
-# can follow a Go import to a package.
+# A qualified type (``e eng.Engine``) is kept whole: ``fd *sftp.File`` is never
+# the ``File`` the file itself declares, so a chain hop follows the qualifier's
+# import to its package (``_go_imported_type``) and no bare-name lookup reads it.
 _GO_FIELD_NAME = r"[A-Za-z_]\w*"
 _GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \t]*(?:$|[;}])"
 
@@ -207,7 +210,8 @@ _GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \
 # guards it.
 _GO_FIELD = re.compile(
     rf"(?m)(?:^[ \t]*|[,{{;][ \t]*)(?P<member>(?P<name>{_GO_FIELD_NAME}))"
-    rf"(?=(?:[ \t]*,[ \t]*{_GO_FIELD_NAME})*[ \t]+\*?(?P<type>{_GO_FIELD_NAME}){_GO_FIELD_END})"
+    rf"(?=(?:[ \t]*,[ \t]*{_GO_FIELD_NAME})*[ \t]+\*?"
+    rf"(?P<type>{_GO_FIELD_NAME}(?:\.{_GO_FIELD_NAME})?){_GO_FIELD_END})"
 )
 
 # An embedded ``Base`` or ``*Base`` is a field named ``Base``, the name
@@ -384,14 +388,31 @@ _CPP_CONSTRUCTED = re.compile(
 # Rust annotates after the name: parameters, `let x: Foo`, closure parameters.
 # A path is kept only when it starts inside the crate (`crate::`, `self::`,
 # `super::`): `std::process::Child` bares to a `Child` the repo may also
-# declare. A borrow (`&Foo`, `&'a mut Foo`) and a `Box<Foo>` still reach
-# `Foo` by auto-deref, so both are read through; `dyn`/`impl` heads are
-# lowercase and match nothing. A bare `Foo` path is still refused downstream
-# when a `use` binds it outside the repo.
+# declare. A borrow (`&Foo`, `&'a mut Foo`), a `Box<Foo>`, an `Arc<Foo>` and an
+# `Rc<Foo>` still reach `Foo` by auto-deref, so all are read through, and so is
+# a trait object or bound (`&dyn T`, `Box<dyn T + Send>`, `impl T`): a method
+# call on one names the trait's method. A bare `Foo` path
+# is still refused downstream when a `use` binds it outside the repo. A trait
+# object or bound is read only by a bare name the file declares or `use`s and
+# that is no standard trait (``_rust_file_names_trait``). Every wrapper is
+# marked ``shared``: ``RUST_SHARED_MEMBERS`` are the wrapper's own methods.
 _RUST_TYPE = r"(?:(?:crate|self|super)::(?:\w+::)*)?[A-Z]\w*"
+_RUST_STD_TRAITS = frozenset(
+    {
+        "Any", "AsMut", "AsRef", "Borrow", "BorrowMut", "BufRead", "Clone", "Debug", "Default",
+        "Deref", "DerefMut", "Display", "DoubleEndedIterator", "Drop", "Error",
+        "ExactSizeIterator", "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator",
+        "Future", "Hash", "Hasher", "Into", "IntoIterator", "Iterator", "Ord", "PartialEq",
+        "PartialOrd", "Read", "Seek", "Send", "Sync", "ToOwned", "ToString", "TryFrom",
+        "TryInto", "Unpin", "Write"
+    }
+)  # fmt: skip
+_RUST_BOUNDS = r"(?:\s*\+\s*(?:'\w+|[A-Za-z_][\w:]*))*"
 _RUST_ANNOTATED = re.compile(
-    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?(?P<box>Box<)?"
-    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?)(?(box)>)\s*(?=(?P<closer>[=,;)|]))"
+    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?"
+    rf"(?P<box>(?P<shared>Box|Arc|Rc)<)?\s*(?:(?P<object>dyn|impl)\s+)?"
+    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?){_RUST_BOUNDS}(?(box)\s*>)"
+    rf"\s*(?=(?P<closer>[=,;)|]))"
 )
 
 # `let x = Foo::new(..)` and the other constructor-named associated functions,
@@ -557,17 +578,28 @@ _PY_IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 # annotation and default do not. Ceiling: a parameter list holding
 # parentheses (a default that calls, a function type) is not read.
 _TS_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
-_TS_BINDINGS = (
+_TS_ASSIGNMENT = (
+    r"(?m)^[ \t]*(?P<name>[A-Za-z_$][\w$]*)\s*"
+    r"(?:[-+*/%|&^]|\*\*|\?\?|\|\||&&|<<|>>>?)?{guard}=(?![=>])"
+)
+_TS_STATEMENTS = (
     re.compile(r"(?<![\w$.])(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)"),
     re.compile(r"(?<![\w$.])(?:function\*?|class)\s+(?P<name>[A-Za-z_$][\w$]*)"),
     # A lone arrow parameter; ``): Foo =>`` is a return type, not one.
     re.compile(r"(?<![\w$.:])(?<!:\s)(?P<name>[A-Za-z_$][\w$]*)\s*=>"),
-    # An assignment at the start of a statement, plain or compound.
-    re.compile(
-        r"(?m)^[ \t]*(?P<name>[A-Za-z_$][\w$]*)\s*"
-        r"(?:[-+*/%|&^]|\*\*|\?\?|\|\||&&|<<|>>>?)?=(?![=>])"
-    ),
 )
+#: An assignment at the start of a statement, plain or compound. In a file that may hold JSX,
+#: ``cols={cols}`` on a line of its own is an attribute of a JSX element, not an assignment: a
+#: plain ``=`` that follows the name with no space and opens a string, a brace or a template is
+#: the attribute's. Ceiling: there, an assignment written so (``x={}``) is not read as one. The
+#: syntax tree that tells an attribute is gone when the call resolver reads the text, and a
+#: parsed file keeps no place of one, so the text alone is asked. A file the parser read with
+#: the plain TypeScript grammar holds no JSX, and reads every assignment.
+_TS_BINDINGS = (
+    *_TS_STATEMENTS,
+    re.compile(_TS_ASSIGNMENT.format(guard=r"(?!(?<=[\w$])=[\"'{`])")),
+)
+_TS_BINDINGS_NO_JSX = (*_TS_STATEMENTS, re.compile(_TS_ASSIGNMENT.format(guard="")))
 _TS_TARGET_LISTS = (
     # Lazy, so a pattern ends at its own bracket, not at one lines later.
     re.compile(
@@ -759,13 +791,19 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
 }
 
 
-def scan_bindings(text: str, language: str) -> tuple[tuple[int, str], ...]:
-    """Every ``(line, name)`` *text* binds, in line order."""
-    return tuple(sorted({(line, name) for line, _, name in scan_binding_positions(text, language)}))
+def scan_bindings(text: str, language: str, *, jsx: bool = True) -> tuple[tuple[int, str], ...]:
+    """Every ``(line, name)`` *text* binds, in line order. *jsx*: the parser read the file with a JSX grammar."""
+    found = scan_binding_positions(text, language, jsx=jsx)
+    return tuple(sorted({(line, name) for line, _, name in found}))
 
 
-def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, str], ...]:
+def scan_binding_positions(
+    text: str, language: str, *, jsx: bool = True
+) -> tuple[tuple[int, int, str], ...]:
     """Every ``(line, column, name)`` *text* binds, in order.
+
+    *jsx*: the parser read the file with a JSX grammar; where it did not, an attribute-shaped
+    line is an assignment.
 
     Ceiling: a block comment earlier on the same line shifts the column, since
     comments are blanked without keeping their width.
@@ -779,7 +817,7 @@ def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, st
     if local is not None:
         found = _named_bindings(local[0], cleaned) | _listed_bindings(local[1], _PY_NAME, cleaned)
     elif language == "typescript":
-        found = _named_bindings(_TS_BINDINGS, cleaned)
+        found = _named_bindings(_TS_BINDINGS if jsx else _TS_BINDINGS_NO_JSX, cleaned)
         found |= _listed_bindings(_TS_TARGET_LISTS, _TS_IDENTIFIER, cleaned)
     else:
         found = _python_target_bindings(cleaned)
@@ -821,24 +859,58 @@ _CS_INVOKABLE = (
     ),
     re.compile(r"(?<![\w.])event\s+[^;{=]*?(?P<name>[A-Za-z_]\w*)\s*[;{=]"),
 )
+# VB.NET reads Event declarations and the first standard delegate declarator
+# before any parameter list or statement break. Ceiling: earlier names sharing
+# an As clause, deeply nested type arguments, and custom delegate types outside
+# Event are missed. RaiseEvent has no call-site capture.
+_VB_MEMBER_START = r"\A[^\n(:]*?(?<![\w.])"
+_VB_INVOKABLE = (
+    re.compile(
+        _VB_MEMBER_START + r"(?P<name>[a-z_]\w*)[ \t]+as[ \t]+"
+        r"(?:(?:global\.)?system\.)?(?:action|func|eventhandler)\b"
+        r"(?:[ \t]*\(\s*of\b(?:[^():=]|\([^():=]*\))*\))?(?![ \t]*[.(?])"
+    ),
+    re.compile(_VB_MEMBER_START + r"event[ \t]+(?P<name>[a-z_]\w*)\b"),
+)
+# Pascal reads known procedural type names and inline procedure of object.
+# Ceiling: custom names and aliases are missed, and known names can be shadowed.
+_PASCAL_INVOKABLE = (
+    re.compile(
+        r"(?<![\w.])property\s+(?P<name>[a-z_]\w*)\s*:\s*(?:\w+\.)*"
+        r"(?:tnotifyevent|tthreadmethod|tproc(?:edure)?|tfunc)\b(?!\.)"
+    ),
+    re.compile(
+        r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"
+    ),
+)
 _INVOKABLE_SHAPES = {
     "kotlin": _KT_INVOKABLE,
     "swift": (_SWIFT_INVOKABLE,),
     "csharp": _CS_INVOKABLE,
+    "vbnet": _VB_INVOKABLE,
+    "pascal": _PASCAL_INVOKABLE,
 }
 
 
 def holds_function(declaration: str, name: str, language: str) -> bool:
-    """Does Kotlin, Swift or C# *declaration* give property *name* a function value?
+    """Does *declaration* give member *name* a function value?
 
     Read with comments and string literals blanked, so text inside them never
     looks like a function type.
     """
-    code = [" "] * len(declaration)
-    quotes = "\"'" if language == "kotlin" else '"'
-    for index, char, _ in scan_code(declaration, quotes=quotes, text_blocks=True):
-        code[index] = char
-    masked = "".join(code)
+    if language == "pascal":
+        masked = _PASCAL_NON_CODE.sub(" ", declaration)
+    else:
+        code = [" "] * len(declaration)
+        quotes = "\"'" if language == "kotlin" else '"'
+        for index, char, _ in scan_code(declaration, quotes=quotes, text_blocks=True):
+            code[index] = char
+        masked = "".join(code)
+    if language in {"vbnet", "pascal"}:
+        # Bare-name resolution still uses the original spelling at call sites.
+        masked, name = masked.lower(), name.lower()
+    if language == "vbnet":
+        masked = re.sub(r"(?m)(?:'|(?:^|:)[ \t]*rem\b)[^\n]*", "", masked)
     shapes = _INVOKABLE_SHAPES.get(language, ())
     return any(match.group("name") == name for shape in shapes for match in shape.finditer(masked))
 
@@ -1067,6 +1139,12 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "python": _HASH_COMMENT,
     "typescript": _LINE_COMMENT,
 }
+
+# Mask Pascal comments and strings together so quotes inside comments stay inert.
+_PASCAL_NON_CODE = re.compile(
+    rf"(?s:{_LANGUAGE_BLOCK_COMMENTS['pascal'].pattern})|{_LINE_COMMENT.pattern}|"
+    r"'(?:''|[^'\n])*'"
+)
 
 
 def _without_comments(text: str, language: str) -> str:
@@ -1377,6 +1455,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     # One file writes the same type name hundreds of times, and normalising it
     # walks the string character by character. Resolve each spelling once.
     resolved: dict[str, tuple[str | None, bool]] = {}
+    named_traits: dict[str, bool] = {}
     found: list[Declaration] = []
     inside = _inside_parentheses(cleaned) if language in _PARAMETERS_AT_CLASS_SCOPE else None
     inside_type = _inside_ts_type(cleaned) if language == "typescript" else None
@@ -1392,9 +1471,17 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
                 continue
             raw = match.group("type")
-            if raw not in resolved:
-                resolved[raw] = _declared_type_name(raw, language)
-            type_name, unwrapped = resolved[raw]
+            if not _reads_type(match, cleaned, named_traits):
+                continue
+            if (
+                pattern in (_GO_FIELD, _PY_ANNOTATED, _PY_SELF_ANNOTATED)
+            ) and "." in raw:
+                # ``pkg.T`` kept whole: its bare ``T`` may be another package/module's type.
+                type_name, unwrapped = raw, False
+            else:
+                if raw not in resolved:
+                    resolved[raw] = _declared_type_name(raw, language)
+                type_name, unwrapped = resolved[raw]
             if type_name is None:
                 continue
             groups = match.groupdict()
@@ -1414,7 +1501,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
                 match.group("name").lower() if language == "pascal" else match.group("name"),
                 type_name,
                 closer,
-                unwrapped,
+                unwrapped or bool(groups.get("shared")),
                 bool(groups.get("member")),
             )
             if pattern is _CPP_DECLARATION:
@@ -1424,6 +1511,44 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
 
     found.sort()
     return tuple(found)
+
+
+def _reads_type(match: re.Match[str], cleaned: str, named_traits: dict[str, bool]) -> bool:
+    """May *match*'s type be read at all, before it is normalised?
+
+    A Rust trait object or bound only when the file names its trait
+    (``_rust_file_names_trait``, cached per file in *named_traits*); a Go
+    field of another package's generic type (``eng.Inner[Actual]``) never,
+    since a hop through its parameters is not read.
+    """
+    raw = match.group("type")
+    if match.re is _RUST_ANNOTATED and match.group("object"):
+        trait = strip_type_arguments(raw).strip()
+        if trait not in named_traits:
+            named_traits[trait] = _rust_file_names_trait(cleaned, trait)
+        return named_traits[trait]
+    return not (
+        match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type"))
+    )
+
+
+def _rust_file_names_trait(cleaned: str, trait: str) -> bool:
+    """Does the Rust file declare *trait* or ``use`` it by name?
+
+    A trait object or bound (``&dyn T``, ``impl T``) is read only then: a glob
+    (``use std::io::*``) or the prelude brings in ``Write`` and ``IsTerminal``
+    with no line naming them, and a path (``dyn a::T``) is not looked up by
+    its tail. A standard trait is refused even when named, since the repo's
+    own trait of the name is then out of scope. Ceiling: a trait reached
+    through a parent module's glob (``use super::*``) is not read.
+    """
+    if not trait.isidentifier() or trait in _RUST_STD_TRAITS:
+        return False
+    name = re.escape(trait)
+    return bool(
+        re.search(rf"\btrait\s+{name}\b", cleaned)
+        or re.search(rf"\buse\b[^;]*\b{name}\b[^;]*;", cleaned)
+    )
 
 
 def _declared_type_name(raw: str, language: str) -> tuple[str | None, bool]:
@@ -1520,13 +1645,6 @@ _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
 )
-# ``var x = f(..);``, ``using var x = await obj.f<T>(..);``. A C# ``await``
-# unwraps the ``Task<T>`` or ``ValueTask<T>`` the callee declares.
-_CS_CALL_ASSIGNMENT = re.compile(
-    r"(?<![\w.])var\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
-    r"(?:(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.)?(?P<target>[A-Za-z_]\w*)\s*"
-    r"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>)?\s*\("
-)
 # ``let x = f(..)``, ``let x = T::f(..)?``, ``let x = y.f(..).unwrap()``: a
 # path head (``T::f``, ``crate::m::f``) is the receiver the call site carries.
 _RUST_CALL_ASSIGNMENT = re.compile(
@@ -1544,11 +1662,15 @@ _CPP_CALL_ASSIGNMENT = re.compile(
     r"\s*(?:\.|->)\s*|(?:[A-Za-z_]\w*\s*::\s*)+)?(?P<target>[A-Za-z_]\w*)\s*\("
 )
 
+_JAVA_CALL_ASSIGNMENT = re.compile(
+    rf"(?<![\w.])(?:final\s+)?var\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*{_CALL_HEAD}"
+)
+
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpp": _CPP_CALL_ASSIGNMENT,
-    "csharp": _CS_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
+    "java": _JAVA_CALL_ASSIGNMENT,
     "kotlin": _KT_CALL_ASSIGNMENT,
     "python": _PY_CALL_ASSIGNMENT,
     "rust": _RUST_CALL_ASSIGNMENT,
@@ -1561,15 +1683,15 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
 # A Python ``;`` may rebind the name later on the line, where no scan sees it.
-# Dart, C#, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
+# Dart, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
     "python": frozenset("\n"),
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
-    "csharp": frozenset(";"),
+    "java": frozenset(";"),
     "rust": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "csharp", "rust"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java", "rust"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
@@ -1619,9 +1741,6 @@ def _lambda_end(text: str, index: int) -> int:
     return -1
 
 
-_CS_CONFIGURE_AWAIT = re.compile(r"\s*\.\s*ConfigureAwait\s*\(")
-
-
 def _after_trailing_lambda(text: str, end: int) -> int:
     """*end*, or past a Kotlin trailing lambda that starts on the same line.
 
@@ -1635,26 +1754,11 @@ def _after_trailing_lambda(text: str, end: int) -> int:
     return end
 
 
-def _after_configure_await(cleaned: str, end: int) -> int:
-    """Index past ``.ConfigureAwait(..)`` in C#, or *end* if not present."""
-    match = _CS_CONFIGURE_AWAIT.match(cleaned, end)
-    if match is not None:
-        ca_end = _call_end(cleaned, match.end())
-        if ca_end >= 0:
-            return ca_end
-    return end
-
-
-def _call_ends_statement(
-    cleaned: str, opened: int, language: str, start: int = 0, awaited: bool = False
-) -> bool:
+def _call_ends_statement(cleaned: str, opened: int, language: str, start: int = 0) -> bool:
     """Does the call whose ``(`` ends just before *opened* end its statement?"""
     end = _call_end(cleaned, opened)
-    if end >= 0:
-        if language == "kotlin":
-            end = _after_trailing_lambda(cleaned, end)
-        elif language == "csharp" and awaited:
-            end = _after_configure_await(cleaned, end)
+    if end >= 0 and language == "kotlin":
+        end = _after_trailing_lambda(cleaned, end)
     return _ends_statement(cleaned, end, language, start)
 
 
@@ -1830,8 +1934,63 @@ def _cpp_construction_ends(cleaned: str, match: re.Match[str]) -> bool:
     return _ends_statement(cleaned, _call_end(cleaned, opener + 1), "cpp")
 
 
+# A single-line string is one token, so a bracket in it opens nothing. A line
+# opening a ``def`` or ``class`` is in no bracket, whatever came before it; a
+# ``def`` token runs to its parameter list. Ceiling: a type parameter list
+# holding brackets (``def f[T: list[int]](..)``) hides the parameters.
+_PY_BRACKET = re.compile(
+    r"""(?m)"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()\[\]{}]"""
+    r"|^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+\s*(?:\[[^\[\]]*\])?\s*\(|class\b)"
+)
+_PY_OPEN_LAMBDA = re.compile(r"\blambda\b[^:]*$")
+
+
+class _PyBracket(NamedTuple):
+    start: int
+    parameters: bool
+
+
+@lru_cache(maxsize=1)
+def _python_brackets(cleaned: str) -> tuple[list[int], list[_PyBracket | None]]:
+    """The offsets where the innermost open bracket changes, and that bracket."""
+    offsets: list[int] = [0]
+    innermost: list[_PyBracket | None] = [None]
+    stack: list[_PyBracket] = []
+    for match in _PY_BRACKET.finditer(cleaned):
+        token = match.group()
+        if token[0] in "\"'":
+            continue
+        if len(token) > 1:
+            stack.clear()
+        if token[-1] in "([{":
+            stack.append(_PyBracket(match.end(), len(token) > 1))
+        elif stack:
+            stack.pop()
+        offsets.append(match.end())
+        innermost.append(stack[-1] if stack else None)
+    return offsets, innermost
+
+
+def _python_annotates(cleaned: str, match: re.Match[str]) -> bool:
+    """Does *match* stand where Python reads an annotation: a parameter or a whole statement?
+
+    Asked of a dotted or quoted type only: ``{s: conf.value}``, ``xs[s:xs.end]``
+    and ``lambda s: s.name`` spell one after a colon too.
+    """
+    if not match.group("quote") and "." not in match.group("type"):
+        return True
+    start = match.start("name")
+    offsets, innermost = _python_brackets(cleaned)
+    opened = innermost[bisect_right(offsets, start) - 1]
+    if opened is None:
+        return cleaned[cleaned.rfind("\n", 0, start) + 1 : start].strip() in ("", "self.")
+    return opened.parameters and not _PY_OPEN_LAMBDA.search(cleaned, opened.start, start)
+
+
 # Declaration shapes a regex cannot close by itself, checked past the match.
 _MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
+    _PY_ANNOTATED: _python_annotates,
+    _PY_SELF_ANNOTATED: _python_annotates,
     _CPP_CONSTRUCTED: _cpp_construction_ends,
     _CPP_DIRECT_INIT: _cpp_constructs_in_place,
     _KT_CONSTRUCTED_LAMBDA: lambda cleaned, match: _ends_statement(
@@ -1866,9 +2025,7 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
         if language == "rust":
             ends, awaited = _rust_call_ends(cleaned, match.end())
         else:
-            ends = _call_ends_statement(
-                cleaned, match.end(), language, match.start(), awaited=awaited
-            )
+            ends = _call_ends_statement(cleaned, match.end(), language, match.start())
         if not ends:
             continue
         found.append(

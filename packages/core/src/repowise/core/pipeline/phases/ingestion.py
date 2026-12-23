@@ -840,13 +840,16 @@ async def _parse_misses(
 
     def on_fallback(pool_exc: Exception) -> None:
         logger.warning(fallback_event, error=str(pool_exc))
-        if warn_on_fallback:
-            # Said out loud, not only logged: the index is still correct, but
-            # one process instead of up to eight makes a large repo several
-            # times slower for a reason nothing on screen explained.
+        on_message = getattr(progress, "on_message", None)
+        if warn_on_fallback and on_message is not None:
+            # Said out loud, not only logged: one process instead of up to
+            # eight makes a large repo several times slower for a reason
+            # nothing on screen explained. A "notice", not a warning: every
+            # file is still parsed, so the index is complete and the run must
+            # not end "finished with gaps" or be recorded as degraded.
             loop.call_soon_threadsafe(
-                emit_warning,
-                progress,
+                on_message,
+                "notice",
                 f"Parallel parsing unavailable ({pool_exc}); "
                 "falling back to a single process, which is much slower.",
             )
@@ -945,13 +948,17 @@ async def _parse_stage(
 
 
 def _detect_tech_items(
-    repo_path: Path, progress: ProgressCallback | None, *, consequence: str
+    repo_path: Path,
+    progress: ProgressCallback | None,
+    *,
+    consequence: str,
+    build_units: Any = None,
 ) -> list:
     """Detect the repo's tech stack; a failure warns and yields ``[]``."""
     try:
         from repowise.core.ingestion.tech_stack import detect_tech_stack
 
-        return detect_tech_stack(repo_path)
+        return detect_tech_stack(repo_path, build_units)
     except Exception as tech_exc:
         logger.warning("tech_stack_detection_failed", error=str(tech_exc))
         emit_warning(
@@ -1180,15 +1187,22 @@ async def _run_ingestion(
     from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
 
     if incremental_graph_enabled():
+        from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
         from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
+        # An init stopped before it persists must not leave the previous snapshot
+        # beside these resolutions: an update would trust both.
+        invalidate_seed_edge_cache(repo_path)
         save_resolutions(
             repo_path / ".repowise", parsed_files, graph_builder.import_resolutions, source_map
         )
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.
     tech_items = _detect_tech_items(
-        repo_path, progress, consequence=", along with every edge that depends on them."
+        repo_path,
+        progress,
+        consequence=", along with every edge that depends on them.",
+        build_units=graph_builder.build_units,
     )
     _add_framework_edges(graph_builder, tech_items, progress)
     await _add_dynamic_hints(graph_builder, repo_path, file_infos, source_map, progress)

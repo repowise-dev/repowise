@@ -48,6 +48,8 @@ def in_scope(path: str, scope: str | None) -> bool:
 #
 # ``symbol_spotlight`` is included because its target_path is ``file.py::Sym``:
 # a page id built from a file path, so the file is recoverable by splitting.
+# ``flow_page`` is the same shape: its target_path is the entry it traces,
+# ``file.py::entry``, so it reduces to the entry's file.
 # Everything absent from this set is named by its members or by a curated id
 # (module_page by a structural group key, scc_page by ``scc-<hash>``,
 # layer_page by a layer name, repo_overview by the repo name,
@@ -58,8 +60,10 @@ FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
         "file_page",
         PAGELESS_FILE,
         "symbol_spotlight",
+        "flow_page",
         "api_contract",
         "infra_page",
+        "document_section",
     }
 )
 
@@ -67,14 +71,15 @@ FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
 def file_path_of(page_type: str | None, target_path: str | None) -> str | None:
     """The file *page_type*/*target_path* names, or ``None`` if it names none.
 
-    Splits a ``symbol_spotlight``'s ``file.py::Symbol`` back to ``file.py``.
+    Splits a ``symbol_spotlight``'s ``file.py::Symbol`` back to ``file.py``
+    and a ``document_section``'s ``file.pdf#section`` back to ``file.pdf``.
     Returns ``None`` rather than the raw string for every page type that is not
     file-backed, so a caller cannot accidentally serve a page id as a path by
     forgetting to check the type.
     """
     if page_type not in FILE_BACKED_PAGE_TYPES:
         return None
-    path = (target_path or "").split("::", 1)[0].strip()
+    path = (target_path or "").split("::", 1)[0].split("#", 1)[0].strip()
     return path or None
 
 

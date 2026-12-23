@@ -21,6 +21,7 @@ from repowise.core.build_units.adapters import maven as maven_adapter
 from repowise.core.build_units.adapters import pascal as pascal_adapter
 from repowise.core.build_units.adapters import php as php_adapter
 from repowise.core.build_units.adapters import python as python_adapter
+from repowise.core.build_units.adapters import scala as scala_adapter
 from repowise.core.build_units.adapters import swift as swift_adapter
 from repowise.core.build_units.collect import collect_build_units
 from repowise.core.ingestion.graph import build_stem_map
@@ -260,10 +261,10 @@ def test_adapter_beats_fallback_and_nested_roots_deepest_wins(tmp_path):
         "rb/sub/Gemfile": "",
         "rb/sub/x.rb": "",
     })
-    assert set(index.units) == {"manifest:rb", "manifest:rb/sub", "npm:a"}
-    assert index.unit("manifest:rb/sub").manifest == "rb/sub/Gemfile"
-    assert _owners(index, "rb/sub/x.rb") == ["manifest:rb/sub"]
-    assert _owners(index, "rb/y.rb") == ["manifest:rb"]
+    assert set(index.units) == {"npm:a", "ruby:a", "ruby:rb", "ruby:sub"}
+    assert index.unit("ruby:sub").manifest == "rb/sub/Gemfile"
+    assert _owners(index, "rb/sub/x.rb") == ["ruby:sub"]
+    assert _owners(index, "rb/y.rb") == ["ruby:rb"]
 
 
 def _cmake_target(monkeypatch, root: str = "") -> None:
@@ -281,18 +282,18 @@ def _cmake_target(monkeypatch, root: str = "") -> None:
 
 def test_build_file_unit_keeps_the_same_root_fallback(tmp_path, monkeypatch):
     # #6141: a CMakeLists.txt is no package manifest, so the root Gemfile
-    # keeps its fallback unit and the Ruby files stay out of the C++ target.
+    # keeps its gem unit and the Ruby files stay out of the C++ target.
     _cmake_target(monkeypatch)
     index = _collect(tmp_path, {
         "CMakeLists.txt": "", "c.cpp": "", "util.h": "", "Gemfile": "", "lib/x.rb": "",
     })
-    assert set(index.units) == {"cmake:core", "manifest:."}
+    assert set(index.units) == {"cmake:core", "ruby:."}
     assert _owners(index, "c.cpp") == ["cmake:core"]
-    assert _owners(index, "lib/x.rb") == ["manifest:."]
-    assert _owners(index, "CMakeLists.txt") == ["cmake:core", "manifest:."]
-    # The fallback is a package root, so like any two units at one root it
+    assert _owners(index, "lib/x.rb") == ["ruby:."]
+    assert _owners(index, "CMakeLists.txt") == ["cmake:core", "ruby:."]
+    # The gem is a package root, so like any two units at one root it
     # shares the unlisted C/C++ files with the target (a gem's C extension).
-    assert _owners(index, "util.h") == ["cmake:core", "manifest:."]
+    assert _owners(index, "util.h") == ["cmake:core", "ruby:."]
 
 
 def test_build_file_unit_does_not_co_own_a_same_root_package(tmp_path, monkeypatch):
@@ -334,11 +335,14 @@ def test_absent_ecosystems_never_build_their_index(tmp_path, monkeypatch):
     monkeypatch.setattr(go_adapter, "get_or_build_go_index", boom)
     monkeypatch.setattr(python_adapter, "package_manifests", boom)
     monkeypatch.setattr(maven_adapter, "load_maven_reactor", boom)
+    monkeypatch.setattr(scala_adapter, "get_or_build_scala_index", boom)
     monkeypatch.setattr(cmake_adapter, "get_or_build_cpp_index", boom)
     monkeypatch.setattr(dart_adapter, "package_manifests", boom)
     monkeypatch.setattr(swift_adapter, "package_manifests", boom)
     monkeypatch.setattr(php_adapter, "repo_composer_manifests", boom)
     index = _collect(tmp_path, {
+        # A Gemfile wakes the ruby adapter, which builds no index: it reads
+        # path_set and the Gemfile itself.
         "pkg/Gemfile": "",
         "pkg/m.rb": "",
         # Manifests alone do not wake an adapter: there is no source for it to own.
@@ -348,8 +352,8 @@ def test_absent_ecosystems_never_build_their_index(tmp_path, monkeypatch):
         "spm/Package.swift": _PACKAGE_SWIFT_LIB,
         "composer.json": '{"name": "acme/test"}',
     })
-    assert list(index.units) == ["manifest:.", "manifest:pkg", "manifest:spm"]
-    assert _owners(index, "pkg/m.rb") == ["manifest:pkg"]
+    assert list(index.units) == ["manifest:.", "manifest:spm", "ruby:pkg"]
+    assert _owners(index, "pkg/m.rb") == ["ruby:pkg"]
     assert index.failed_ecosystems == frozenset()
 
 
@@ -793,6 +797,121 @@ def test_python_path_source_to_a_dropped_duplicate_links_its_manifest(tmp_path):
     assert _owners(index, "b/dup/d.py") == ["manifest:b/dup"]
 
 
+def test_ruby_path_linked_gems(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": 'source "https://rubygems.org"\ngem "lib", path: "../lib"\n',
+        "app/app.rb": "",
+        "lib/lib.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "lib"\nend\n'
+        ),
+        "lib/Gemfile": 'source "https://rubygems.org"\ngemspec\n',
+        "lib/lib.rb": "",
+    })
+    assert _deps(index) == {
+        "ruby:app": ("ruby:lib",),
+        "ruby:lib": (),
+    }
+    app = index.unit("ruby:app")
+    assert (app.name, app.root, app.manifest, app.source) == (
+        "app", "app", "app/Gemfile", "gemfile",
+    )
+    lib = index.unit("ruby:lib")
+    assert (lib.name, lib.root, lib.manifest, lib.source) == (
+        "lib", "lib", "lib/lib.gemspec", "gemspec",
+    )
+    assert _owners(index, "lib/lib.rb") == ["ruby:lib"]
+    assert [u.id for u in index.dependents("ruby:lib")] == ["ruby:app"]
+
+
+def test_ruby_path_dep_outside_the_repo_links_nothing(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": (
+            "gem 'lib', path: '../lib'\n"
+            "gem 'gone', :path => '../../elsewhere'\n"
+        ),
+        "lib/lib.gemspec": 'Gem::Specification.new "lib", "1.0" do |s|\nend\n',
+        "lib/lib.rb": "",
+    })
+    assert _deps(index) == {"ruby:app": ("ruby:lib",), "ruby:lib": ()}
+    assert index.unit("ruby:lib").name == "lib"
+
+
+def test_ruby_unreadable_gemfile_and_gemspec_fall_back(tmp_path):
+    _write(tmp_path, {
+        "good/good.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "good"\nend\n'
+        ),
+        "good/g.rb": "",
+    })
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "bad.gemspec").write_bytes(
+        b'Gem::Specification.new do |spec|\n  spec.name = "caf\xe9"\nend\n'
+    )
+    (tmp_path / "bad" / "Gemfile").write_text("", encoding="utf-8")
+    (tmp_path / "bad" / "b.rb").write_text("", encoding="utf-8")
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "Gemfile").write_bytes(b'gem "x", path: "../go\xffod"\n')
+    (tmp_path / "broken" / "k.rb").write_text("", encoding="utf-8")
+    index = collect_build_units(_ctx(tmp_path))
+    assert set(index.units) == {"manifest:bad", "manifest:broken", "ruby:good"}
+
+
+def test_ruby_duplicate_gem_name_keeps_first_root(tmp_path):
+    index = _collect(tmp_path, {
+        "a/dup/dup.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "dup"\nend\n'
+        ),
+        "a/dup/Gemfile": 'source "https://rubygems.org"\ngemspec\n',
+        "a/dup/d.rb": "",
+        "b/dup/dup.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "dup"\nend\n'
+        ),
+        "b/dup/Gemfile": 'source "https://rubygems.org"\ngemspec\n',
+        "b/dup/d.rb": "",
+        "app/Gemfile": 'gem "dup", path: "../a/dup"\ngem "dup", path: "../b/dup"\n',
+    })
+    assert index.unit("ruby:dup").root == "a/dup"
+    assert index.unit("ruby:app").deps == ("ruby:dup",)
+    assert _owners(index, "b/dup/d.rb") == ["manifest:b/dup"]
+
+
+def test_ruby_multiline_path_dep_links(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": (
+            'source "https://rubygems.org"\n'
+            'gem "lib",\n'
+            '  path: "../lib"\n'
+            'gem "gone",\n'
+            '  git: "https://example.com/gone.git"\n'
+        ),
+        "app/app.rb": "",
+        "lib/lib.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "lib"\nend\n'
+        ),
+        "lib/lib.rb": "",
+    })
+    assert _deps(index) == {"ruby:app": ("ruby:lib",), "ruby:lib": ()}
+
+
+def test_ruby_interpolated_spec_name_falls_back_to_stem(tmp_path):
+    index = _collect(tmp_path, {
+        "lib/railsy.gemspec": (
+            'Gem::Specification.new do |spec|\n  spec.name = "rails_#{x}"\nend\n'
+        ),
+        "lib/lib.rb": "",
+    })
+    assert index.unit("ruby:railsy").name == "railsy"
+    assert index.unit("ruby:railsy").manifest == "lib/railsy.gemspec"
+
+
+def test_ruby_files_without_manifests_get_no_unit(tmp_path):
+    index = _collect(tmp_path, {
+        "lib/a.rb": "",
+        "Gemfile.lock": "GEM\n  specs:\n    rake (13.0.0)\n",
+    })
+    assert set(index.units) == set()
+
+
 def test_python_poetry_legacy_dev_dependencies(tmp_path):
     index = _collect(tmp_path, {
         "app/pyproject.toml": (
@@ -838,6 +957,277 @@ def test_maven_unparsed_or_unresolved_module_falls_back(tmp_path):
     index = collect_build_units(_ctx(tmp_path))
     assert set(index.units) == {"manifest:bad", "manifest:prop", "maven:g:a", "maven:g:root"}
     assert _owners(index, "prop/src/main/java/P.java") == ["manifest:prop"]
+
+
+def test_sbt_projects_with_depends_on(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:core": (), "scala:app": ("scala:core",)}
+    app = index.unit("scala:app")
+    assert (app.root, app.manifest, app.name, app.source) == ("app", "build.sbt", "app", "sbt")
+    assert _owners(index, "app/src/main/scala/App.scala") == ["scala:app"]
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["scala:core"]
+
+
+def test_sbt_depends_on_multiple_dependencies(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val util = project.in(file("util"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core, util)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {
+        "manifest:.": (),
+        "scala:core": (),
+        "scala:util": (),
+        "scala:app": ("scala:core", "scala:util"),
+    }
+    assert [u.id for u in index.dependents("scala:core")] == ["scala:app"]
+
+
+def test_sbt_depends_on_with_configuration_mapping(tmp_path):
+    """Test dependsOn with configuration mappings like core % Test."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core % "test->test")\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:core": (), "scala:app": ("scala:core",)}
+
+
+def test_sbt_aggregate_from_issue_5807(tmp_path):
+    """Root aggregate without own sources gives no scala:root; with sources it does."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val root = project.in(file(".")).aggregate(core, app)\n'
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:app": ("scala:core",), "scala:core": ()}
+    assert "scala:root" not in index.units  # aggregate-only root without sources
+    # The aggregate-only root keeps a manifest:. unit so root-level files have an owner.
+    assert set(index.units) == {"scala:core", "scala:app", "manifest:."}
+    assert index.unit("scala:app") is not None
+
+
+def test_sbt_aggregate_root_owns_root_level_files(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val root = project.in(file(".")).aggregate(core)\n'
+            'lazy val core = project.in(file("core"))\n'
+        ),
+        "project/Deps.scala": "object Deps",
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+    })
+    assert _owners(index, "project/Deps.scala") == ["manifest:."]
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["scala:core"]
+
+
+def test_sbt_root_project_with_own_sources_is_a_unit(tmp_path):
+    """Root project with src/main/scala files gives scala:root."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val root = project.in(file("."))\n'
+        ),
+        "src/main/scala/R.scala": "package r\nclass R",
+    })
+    assert "scala:root" in index.units
+    root = index.unit("scala:root")
+    assert root.root == ""
+    assert root.manifest == "build.sbt"
+
+
+def test_sbt_single_project_build_falls_back(tmp_path):
+    """Single-project build falls back to manifest:. when no subprojects."""
+    index = _collect(tmp_path, {
+        "build.sbt": "ThisBuild / scalaVersion := \"3.3.0\"\n",  # No subproject definitions
+        "src/main/scala/x/X.scala": "package x; class X {}",
+    })
+    assert set(index.units) == {"manifest:."}
+    assert _owners(index, "src/main/scala/x/X.scala") == ["manifest:."]
+
+
+def test_sbt_depends_on_self_not_included(tmp_path):
+    """A project's self-dependency is not included in its deps."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val app = project.in(file("app")).dependsOn(app)\n'
+        ),
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:app": ()}
+
+
+def test_sbt_depends_on_missing_project_not_included(tmp_path):
+    """dependsOn to a project not in the repo doesn't create a missing dep."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val app = project.in(file("app")).dependsOn(missing)\n'
+        ),
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:app": ()}
+
+
+def test_sbt_multiple_depends_on_calls(tmp_path):
+    """Test multiple dependsOn calls in the same project."""
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val util = project.in(file("util"))\n'
+            'lazy val app = project.in(file("app"))'
+            '.dependsOn(core)'
+            '.dependsOn(util)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {"manifest:.": (), "scala:core": (), "scala:util": (), "scala:app": ("scala:core", "scala:util")}
+
+
+_SBT_THREE = (
+    'lazy val core = project.in(file("core"))\n'
+    'lazy val util = project.in(file("util"))\n'
+)
+
+
+def _sbt_app_deps(tmp_path, tail: str):
+    index = _collect(tmp_path, {
+        "build.sbt": _SBT_THREE + tail,
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    return index.unit("scala:app").deps
+
+
+def test_sbt_depends_on_seq_keeps_every_dependency(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path, 'lazy val app = project.in(file("app")).dependsOn(Seq(core, util): _*)\n'
+    )
+    assert deps == ("scala:core", "scala:util")
+
+
+def test_sbt_depends_on_seq_with_configuration_mapping(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path,
+        'lazy val app = project.in(file("app"))\n'
+        '  .dependsOn(Seq(core % "test->test", util): _*)\n',
+    )
+    assert deps == ("scala:core", "scala:util")
+
+
+def test_sbt_depends_on_of_unmatched_declaration_is_not_attributed(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path,
+        'lazy val app = project.in(file("app"))\n'
+        'lazy val other = (project in file("other")).dependsOn(core)\n',
+    )
+    assert deps == ()
+
+
+def test_sbt_modifier_prefixed_declaration_ends_the_previous_project(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app"))\n'
+            'private lazy val util = project.in(file("util"))\n'
+            '  .dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "util/src/main/scala/Util.scala": "package util; class Util {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert _deps(index) == {
+        "manifest:.": (),
+        "scala:core": (),
+        "scala:app": (),
+        "scala:util": ("scala:core",),
+    }
+
+
+def test_sbt_infix_depends_on(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path, 'lazy val app = project.in(file("app")) dependsOn core dependsOn (util)\n'
+    )
+    assert deps == ("scala:core", "scala:util")
+
+
+def test_sbt_commented_out_depends_on_adds_no_edge(tmp_path):
+    deps = _sbt_app_deps(
+        tmp_path,
+        'lazy val app = project.in(file("app"))\n'
+        '  // .dependsOn(core)\n'
+        '  /* .dependsOn(util) */\n',
+    )
+    assert deps == ()
+
+
+def test_sbt_parent_relative_project_claims_nothing_in_the_repo(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val common = project.in(file("../common"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(common)\n'
+        ),
+        "common/src/main/scala/C.scala": "package c; class C {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    assert "scala:common" not in index.units
+    assert index.unit("scala:app").deps == ()
+    assert _owners(index, "common/src/main/scala/C.scala") == ["manifest:."]
+
+
+def test_sbt_implicit_root_sources_keep_an_owner(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": 'lazy val core = project.in(file("core"))\n',
+        "src/main/scala/R.scala": "package r; class R {}",
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+    })
+    assert _owners(index, "src/main/scala/R.scala") == ["manifest:."]
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["scala:core"]
+
+
+def test_sbt_unreadable_build_sbt_falls_back(tmp_path, monkeypatch):
+    """Unreadable build.sbt falls back to manifest:."""
+    # Monkeypatch Path.read_text to raise OSError for build.sbt files
+    original_read = Path.read_text
+
+    def mock_read(self, *args, **kwargs):
+        if self.name == "build.sbt":
+            raise OSError("Permission denied")
+        return original_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", mock_read)
+
+    index = _collect(tmp_path, {
+        "build.sbt": (
+            'lazy val core = project.in(file("core"))\n'
+            'lazy val app = project.in(file("app")).dependsOn(core)\n'
+        ),
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+        "app/src/main/scala/App.scala": "package app; class App {}",
+    })
+    # Unreadable build.sbt falls back to manifest:.
+    assert set(index.units) == {"manifest:."}
+    assert _owners(index, "core/src/main/scala/Core.scala") == ["manifest:."]
+    assert _owners(index, "app/src/main/scala/App.scala") == ["manifest:."]
 
 
 _CMAKE_FIXTURE = Path(__file__).parents[2] / "fixtures" / "cmake_build_units"
@@ -1085,16 +1475,16 @@ def test_cmake_target_call_before_its_declaration_keeps_the_target(tmp_path):
     assert _owners(index, "a.cpp") == ["cmake:foo"]
 
 
-def test_cmake_root_target_keeps_the_root_fallback_unit(tmp_path):
+def test_cmake_root_target_keeps_the_root_gem_unit(tmp_path):
     index = _collect(tmp_path, {
         "CMakeLists.txt": "add_library(core c.cpp)\n",
         "c.cpp": "",
         "Gemfile": "",
         "lib/x.rb": "",
     })
-    assert set(index.units) == {"cmake:core", "manifest:."}
+    assert set(index.units) == {"cmake:core", "ruby:."}
     assert _owners(index, "c.cpp") == ["cmake:core"]
-    assert _owners(index, "lib/x.rb") == ["manifest:."]
+    assert _owners(index, "lib/x.rb") == ["ruby:."]
 
 
 @pytest.mark.xfail(
@@ -1114,6 +1504,8 @@ def test_cmake_dep_on_an_alias_links_the_aliased_target(tmp_path):
     })
     assert set(index.units) == {"cmake:app", "cmake:core"}
     assert _deps(index)["cmake:app"] == ("cmake:core",)
+
+
 def test_dart_path_deps_and_dev_deps_linked(tmp_path):
     index = _collect(tmp_path, {
         "app/pubspec.yaml": (
@@ -2302,7 +2694,8 @@ def test_repo_without_pascal_never_builds_the_pascal_index(tmp_path, monkeypatch
 
     monkeypatch.setattr(pascal_adapter, "get_pascal_index", boom)
     index = _collect_pascal(tmp_path, {"pkg/Gemfile": "", "pkg/Stray.lpk": _lpk("Stray")})
-    assert list(index.units) == ["manifest:pkg"]
+    # The empty Gemfile is a Ruby root, not a manifest fallback.
+    assert list(index.units) == ["ruby:pkg"]
     assert index.failed_ecosystems == frozenset()
 
 

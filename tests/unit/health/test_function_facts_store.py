@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -102,6 +103,57 @@ def test_the_walk_digests_each_body_as_the_move_map_does() -> None:
     assert digest["simple"] == {fc.name: fc.body_digest for fc in fcs}["plain"]
     changed = {fc.name: fc.body_digest for fc in walk_file("store.py", "python", edited).functions}
     assert changed["plain"] != digest["simple"]
+
+
+def _digest(language: str, source: str) -> str | None:
+    ext = {"python": "py", "typescript": "ts", "go": "go", "java": "java", "rust": "rs"}[language]
+    return walk_file(f"m.{ext}", language, source.encode()).functions[0].body_digest
+
+
+_FMT_GO = "package p\n\nfunc f(a int) int {\n\tif a > 0 {\n\t\tg(a)\n\t}\n\treturn a\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("language", "before", "after", "changed"),
+    [
+        # What runs changed, though no token moved or the tokenizer drops it.
+        ("python", "def f():\n    from cheap import work\n    work()\n",
+         "def f():\n    from costly import work\n    work()\n", True),
+        ("python", "def f(x):\n    if x:\n        a()\n        work()\n",
+         "def f(x):\n    if x:\n        a()\n    work()\n", True),
+        ("python", "def f():\n    return {'t': \"open('docs/a.md')\\n\"}\n",
+         "def f():\n    return {'t': \"open('../docs/a.md')\\n\"}\n", True),
+        # Layout and comments only.
+        ("python", "def f(x):\n  if x:\n    a()  # one\n  return x\n",
+         "def f(x):\n    if x:\n        a()  # two\n\n    return x\n", False),
+        ("python", "def f(a, b):\n    return g(a, b)\n",
+         "def f(a, b):\n    return g(\n        a,\n        b)\n", False),
+        ("typescript", "function f(a: number) { if (a) { g(a); } return a; }\n",
+         "function f(a: number) {\n  if (a) {\n    g(a);\n  }\n  return a;\n}\n", False),
+        ("go", "package p\nfunc f(a int) int {\n if a > 0 { g(a) }\n return a\n}\n", _FMT_GO, False),
+        ("python", "def f(a, b):\n    x = a + \\\n        b\n    return x\n",
+         "def f(a, b):\n    x = a + b\n    return x\n", False),
+        ("java", "class C {\n  int f(int a) { if (a > 0) { g(a); } return a; }\n}\n",
+         "class C {\n  int f(int a)\n  {\n    if (a > 0)\n    {\n      g(a);\n    }\n    return a;\n  }\n}\n",
+         False),
+        ("rust", "fn f(a: i32) -> i32 { if a > 0 { g(a); } a }\n",
+         "fn f(a: i32) -> i32 {\n    if a > 0 {\n        g(a);\n    }\n    a\n}\n", False),
+        # A string's spaces around an escape are its text.
+        ("python", "def f():\n    return \"  a\\n\"\n", "def f():\n    return \"a\\n\"\n", True),
+        ("python", "def f():\n    return \" \"\n", "def f():\n    return \"  \"\n", True),
+    ],
+)
+def test_the_body_digest_changes_with_what_runs_and_not_with_layout(
+    language: str, before: str, after: str, changed: bool
+) -> None:
+    assert (_digest(language, before) != _digest(language, after)) is changed
+
+
+def test_a_function_nested_one_level_deeper_keeps_its_body() -> None:
+    top = "def f(x):\n    if x:\n        a()\n    work()\n"
+    nested = "class C:\n    def f(x):\n        if x:\n            a()\n        work()\n"
+    fn = walk_file("m.py", "python", nested.encode()).functions
+    assert _digest("python", top) == next(f for f in fn if f.name == "f").body_digest
 
 
 def test_fact_rows_are_keyed_on_the_graph_symbol_and_skip_tests() -> None:
@@ -387,3 +439,35 @@ async def test_the_event_log_keeps_only_the_newest(store, monkeypatch) -> None:
             commit=f"c{i}",
         )
     assert [e[4] for e in await _events(session, repo)] == ["c2", "c3", "c4"]
+
+
+_EAGER = b"""
+def track(self, rows):
+    for row in rows:
+        self.trackers.setdefault(row.key, ValueTracker()).add(row)
+"""
+
+
+async def test_a_stored_fact_row_reads_back_as_the_walk_wrote_it(store) -> None:
+    """Every key the walk's row carries survives the store and ``stored_fact_row``."""
+    from repowise.core.persistence.crud import get_function_facts, write_function_facts
+    from repowise.core.persistence.crud.analysis.function_facts import stored_fact_row
+
+    session, repo = store
+    rows = [
+        fc.fact_row(f"{path}::{fc.name}")
+        for path, language, source in (
+            ("store.py", "python", _PY),
+            ("track.py", "python", _EAGER),
+            ("counter.ts", "typescript", _TS),
+        )
+        for fc in walk_file(path, language, source).functions
+    ]
+    # A function the walk read no facts for (a language with no map, a failed read).
+    unread = dataclasses.replace(walk_file("store.py", "python", _PY).functions[0], facts=None)
+    rows.append(unread.fact_row("bare.py::f"))
+    assert any(r["eager_defaults"] for r in rows)
+    assert any(r["receiver_assigns"] == () for r in rows)
+    await write_function_facts(session, repo, rows)
+    stored = await get_function_facts(session, repo, [r["symbol_id"] for r in rows])
+    assert [stored_fact_row(stored[r["symbol_id"]]) for r in rows] == rows

@@ -25,11 +25,13 @@
     "parse_errors": [],
     "content_hash": "acf145977c34b0da1fd8fdd93a15d17daeaa8e828e72a1d119490cefe29ded96",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": ""
   },
   "lean/Main.lean": {
     "file_info": {
@@ -61,7 +63,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": null
       },
       {
         "raw_statement": "import Plain.Local",
@@ -76,7 +79,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": null
       },
       {
         "raw_statement": "open scoped BigOperators",
@@ -91,7 +95,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": null
       }
     ],
     "exports": [],
@@ -103,11 +108,13 @@
     "parse_errors": [],
     "content_hash": "a1c9e442f12803e132e1065071b1b84eab553812a8069faf225bcae6debd778e",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": ""
   },
   "lean/Plain/Local.lean": {
     "file_info": {
@@ -135,11 +142,13 @@
     "parse_errors": [],
     "content_hash": "4e9a7a7a8a0c2e3a7971d98e76bd60dce0a9a298c772843edd7c6397828308c4",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": ""
   },
   "lean/Public/Visible.lean": {
     "file_info": {
@@ -167,10 +176,12 @@
     "parse_errors": [],
     "content_hash": "40118dd44999a665bd2fa076ea0799d45d88b84a7efc05052ac97d9ede1f8cdf",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": ""
   }
 }

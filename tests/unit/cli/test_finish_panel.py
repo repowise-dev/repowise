@@ -219,6 +219,7 @@ def test_a_server_run_prints_no_laptop_next_steps(setup, server):
     facts = FinishFacts(
         scope=scope, files=1, symbols=1, languages="Python 100%",
         elapsed="1.0s", first_prompt=_PROMPT, pages="1 page",
+        pr_bot_url="https://repowise.dev/bot/install?src=cli-init",
     )
     out = io.StringIO()
     console = Console(file=out, width=100, theme=THEME)  # a pipe, as a worker's log is
@@ -226,7 +227,7 @@ def test_a_server_run_prints_no_laptop_next_steps(setup, server):
     text = out.getvalue()
 
     assert "Indexed" in text
-    for laptop in ("Next", "repowise serve", "Before I change"):
+    for laptop in ("Next", "repowise serve", "Before I change", "PR bot"):
         assert (laptop in text) is not server, laptop
 
 

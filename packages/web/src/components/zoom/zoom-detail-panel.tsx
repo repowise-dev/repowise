@@ -43,6 +43,8 @@ interface ZoomDetailPanelProps {
   relationVerbs: ReadonlySet<string> | null;
   onClose: () => void;
   onZoom: (id: string) => void;
+  /** A host section at the top of the body, e.g. the "since" mode's changes for a lit card. */
+  extra?: React.ReactNode;
 }
 
 /** A micro-label: mono, because it labels something a machine produced. */
@@ -93,6 +95,7 @@ export function ZoomDetailPanel({
   relationVerbs,
   onClose,
   onZoom,
+  extra,
 }: ZoomDetailPanelProps) {
   const t = useTranslations("zoom");
   const m = node.metrics;
@@ -152,6 +155,7 @@ export function ZoomDetailPanel({
       </header>
 
       <div className="min-h-0 shrink overflow-auto px-4 pb-4">
+        {extra}
         {band && node.health_score !== null && (
           <div className="border-t border-[var(--color-border-default)] pt-3">
             <div className={`flex items-baseline gap-2 ${bandClass}`}>

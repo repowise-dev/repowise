@@ -42,7 +42,7 @@ hotspots join git, graph and test reach. The map of how they feed each other:
 and VS Code. The other seven hosts (Codex CLI, Cursor, OpenCode, Hermes,
 GitHub Copilot CLI, Kiro, Windsurf) need `repowise agents add
 --target=<id>`; Codex also takes `--codex` on `init`. The per-host table is in
-[Quickstart](QUICKSTART.md#4-connect-your-agent), with depth per host in
+[Quickstart](QUICKSTART.md#3-connect-your-agent), with depth per host in
 [Agent integrations](../agent/INTEGRATIONS.md).
 
 **Ten tools, task-shaped.** Your agent gets architecture summaries, per-file
@@ -80,8 +80,8 @@ both reading the same index. Every view and what it answers:
 
 ## Keeping it fresh
 
-`init` installs a post-commit hook that runs `repowise update` after every
-commit. `repowise watch` updates while you edit; webhooks and polling cover
+`init` installs git hooks that run `repowise update` after every commit, pull
+and rebase. `repowise watch` updates while you edit; webhooks and polling cover
 servers: [Auto-Sync](../scale/AUTO_SYNC.md). A new `git worktree` seeds its
 index from the main checkout: [Worktrees](../scale/WORKTREES.md).
 

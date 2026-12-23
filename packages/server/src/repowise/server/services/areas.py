@@ -34,6 +34,7 @@ from repowise.core.analysis.areas import (
 )
 from repowise.core.analysis.areas.trend import DELTA_WINDOW_DAYS
 from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS, map_held, stored_origin
+from repowise.core.analysis.health.rows import scored_rows
 from repowise.core.analysis.health.trends import latest_per_day
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud import code_file_rows
@@ -109,8 +110,10 @@ def _origin(metric: Any) -> str:
 
 
 def _held_counts(metrics: list[Any]) -> dict[str, int]:
+    """Files each held origin would add to the map: drawable and scored, as the
+    area feed loads them, so a toggle never promises a file it cannot draw."""
     counts = dict.fromkeys(MAP_HELD_ORIGINS, 0)
-    for m in metrics:
+    for m in scored_rows(metrics):
         origin = _origin(m)
         if origin in counts and (m.nloc or 0) > 0:
             counts[origin] += 1
@@ -227,9 +230,7 @@ async def load_area_model(
         return _models.remember(key, model)
 
 
-async def warm_area_model(
-    session_factory: async_sessionmaker[AsyncSession], repo_id: str
-) -> None:
+async def warm_area_model(session_factory: async_sessionmaker[AsyncSession], repo_id: str) -> None:
     """Fold *repo_id*'s areas now, so the first reader after an index run does
     not pay for it. Best effort: a failure leaves the build to that reader.
     Ceiling: an index written outside this process (``repowise update`` from

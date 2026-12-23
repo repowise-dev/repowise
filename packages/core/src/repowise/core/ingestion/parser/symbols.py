@@ -25,10 +25,14 @@ from ..extractors import (
 )
 from ..extractors.cobol import cobol_condition_parent
 from ..extractors.synthetic_symbols import extract_synthetic_symbols
-from ..extractors.synthetic_symbols.csharp_extension_blocks import drop_extension_block_symbols
+from ..extractors.synthetic_symbols.csharp_extension_blocks import (
+    drop_extension_block_symbols,
+    rewrite_extension_block_members,
+)
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
+from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
 from ..lang_helpers.ts_js import ts_assignment_owner, ts_assignment_runs_at_load
 from ..language_configs import LanguageConfig
@@ -42,11 +46,11 @@ from ..parser_helpers import (
     _build_qualified_name,
     _cpp_member_qualifiers,
     _cpp_template_parameters,
-    _csharp_explicit_interface,
     _csharp_type_parameter_count,
     _dedupe_objc_interface_symbols,
     _dedupe_pascal_interface_symbols,
     _elixir_module_parent,
+    _explicit_interface,
     _fsharp_binding_is_nested,
     _fsharp_parent_is_type,
     _fsharp_parent_name,
@@ -57,6 +61,8 @@ from ..parser_helpers import (
     _objc_container_parent,
     _qualified_cpp_parent,
     _qualified_pascal_parent,
+    _ruby_definition_scope,
+    _rust_implementing_type,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -67,7 +73,10 @@ from ..parser_helpers import (
 from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
+    rust_impl_member_id,
+    settle_rust_owners,
     split_python_property_mutators,
+    split_type_value_twins,
     symbol_discriminator,
 )
 from .symbol_rules import (
@@ -122,13 +131,15 @@ def _match_identity(
     language: str,
     src: str,
     cpp_exports: CppExportTypes,
-    seen: set[tuple[int, str]],
+    seen: set[tuple[int, str, int]],
 ) -> tuple[Node, list[Node], str, _CppExportType | None, int] | None:
     """``(def_node, name_nodes, name, export_type, start_line)`` for a new symbol match.
 
     None drops the match: no definition or name, a recovery match this file
     does not support, a suppressed export macro, or a duplicate. The
-    ``(start_line, name)`` key is recorded in *seen* here.
+    ``(start_line, name, name offset)`` key is recorded in *seen* here: a decorated or exported
+    twin of a definition matches the same name, and a second declaration of the same name on
+    the same line (an overload, a constructor beside its class) matches another.
     """
     def_nodes = capture_dict.get("symbol.def", [])
     name_nodes = capture_dict.get("symbol.name", [])
@@ -171,7 +182,7 @@ def _match_identity(
     start_line = def_node.start_point[0] + 1
     if export_type is not None:
         start_line = export_type.range_node.start_point[0] + 1
-    dedup_key = (start_line, name)
+    dedup_key = (start_line, name, name_nodes[0].start_byte)
     if dedup_key in seen:
         return None
     seen.add(dedup_key)
@@ -278,6 +289,7 @@ def _extract_symbols(
     file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
+    # Rust: the type each trait method is written for, by ``id()`` of its symbol.
     for capture_dict in matches:
         built = _symbol_from_match(capture_dict, file)
         if built is None:
@@ -293,6 +305,9 @@ def _extract_symbols(
             owner = ts_assignment_owner(def_node, src)
             if owner is not None:
                 assigned_owners[len(symbols) - 1] = owner
+
+        if language == "rust" and (written := _rust_implementing_type(def_node)):
+            symbol.id = rust_impl_member_id(symbol, written)
 
         if language == "python" and def_node.type == "assignment":
             for alias_symbol in _python_assignment_alias_symbols(
@@ -396,14 +411,14 @@ class _SymbolPass:
     cpp_exports: CppExportTypes
     ts_deferred_exports: frozenset[str] | None
     py_all_names: frozenset[str] | None
-    # (start_line, name) of every match kept so far: dedups decorated twins.
-    seen: set[tuple[int, str]] = field(default_factory=set)
+    # (start_line, name, name offset) of every match kept so far: dedups decorated twins.
+    seen: set[tuple[int, str, int]] = field(default_factory=set)
 
 
 def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, Node] | None:
     """One query match as a symbol and its definition node, or None to drop it.
 
-    Records the match's ``(start_line, name)`` in ``file.seen`` once it passes
+    Records the match's ``(start_line, name, name offset)`` in ``file.seen`` once it passes
     the name checks, so a later duplicate is dropped even if this one is.
     """
     config, file_info, src = file.config, file.file_info, file.src
@@ -421,7 +436,13 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         if language in _TS_JS_LANGUAGES
         else None
     )
-    spanned = _kind_and_end_line(def_node, name, export_type, object_owner is not None, file)
+    function_owner = lexical_owner(def_node) if language == "python" else None
+    nested_function = (
+        function_owner is not None and node_type == "function_definition" and not is_member(def_node)
+    )
+    spanned = _kind_and_end_line(
+        def_node, name, export_type, object_owner is not None or function_owner is not None, file
+    )
     if spanned is None:
         return None
     kind, end_line = spanned
@@ -437,7 +458,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         src,
     )
 
-    parent_name = object_owner or _resolve_parent_name(
+    parent_name = function_owner or object_owner or _resolve_parent_name(
         def_node,
         config,
         capture_dict.get("symbol.receiver", []),
@@ -468,7 +489,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         id=sym_id,
         name=name,
         qualified_name=_build_qualified_name(file_info.path, scope, name),
-        kind=_method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
+        kind=kind if nested_function else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
         signature=_normalize_newlines(
             build_signature(node_type, name, params_text, def_node, src, language=language)
         ) or "",
@@ -481,8 +502,8 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
             [m for m in modifier_texts if m.startswith("@")]
             + _attribute_decorators(def_node, language, src)
         ),
-        visibility=visibility,  # type: ignore[arg-type]
-        is_async=_is_async_node(def_node, src),
+        visibility="private" if function_owner else visibility,  # type: ignore[arg-type]
+        is_async=_is_async_node(def_node, src, name),
         language=language,
         parent_name=parent_name,
         is_exported_symbol=is_exported_symbol,
@@ -491,11 +512,12 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
             _csharp_type_parameter_count(def_node) if language == "csharp" else None
         ),
         template_parameters=_cpp_template_parameters(def_node, src, language),
-        explicit_interface=_csharp_explicit_interface(def_node, language),
+        explicit_interface=_explicit_interface(def_node, language),
         **_kotlin_receiver_fields(def_node, params_nodes, language, name),
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
             + _cpp_member_qualifiers(def_node, language)
+            + ((LOCAL,) if function_owner and not nested_function else ())
         ),
     )
     return symbol, def_node
@@ -505,7 +527,7 @@ def _kind_and_end_line(
     def_node: Node,
     name: str,
     export_type: _CppExportType | None,
-    has_object_owner: bool,
+    has_lexical_owner: bool,
     file: _SymbolPass,
 ) -> tuple[str, int] | None:
     """``(kind, end_line)`` of a match, or None when it is not a symbol here."""
@@ -520,7 +542,7 @@ def _kind_and_end_line(
         # inside another method's body; ``_find_parent`` names it. So is a
         # member of a C++ class declared in a function body.
         keep_nested=(
-            has_object_owner
+            has_lexical_owner
             or in_anonymous_class(def_node, config.anonymous_class_types)
             or (language == "cpp" and cpp_local_type_member(def_node, config.parent_class_types))
         ),
@@ -627,6 +649,13 @@ def _resolve_parent_name(
     if language == "cpp":
         export_parents = export_type_parents if no_export_type else None
         return _cpp_parent_name(def_node, config, name_nodes, src, export_parents)
+
+    # Ruby ``class Api::UsersController``: the parent is the namespace written
+    # in the name, the same path its methods' parent (the whole name) carries.
+    if language == "ruby" and name_nodes:
+        scope = _ruby_definition_scope(name_nodes[0], src)
+        if scope is not None:
+            return scope
 
     parent_name = _find_parent(def_node, config, receiver_nodes, src)
     if parent_name is not None:
@@ -791,12 +820,18 @@ def _finalize_symbols(
         existing = {(s.id, symbol_discriminator(s)) for s in symbols}
         symbols.extend(s for s in synthetic if (s.id, symbol_discriminator(s)) not in existing)
     if lang == "csharp":
+        symbols = rewrite_extension_block_members(symbols, root, src, file_info)
         # The grammar reads a C# 14 extension block as a constructor
         # named ``extension``; its members were added above instead.
         symbols = drop_extension_block_symbols(symbols, root, src)
     if lang == "python":
         symbols = _drop_python_rebindings(symbols)
         split_python_property_mutators(symbols)
+    if lang in _TS_JS_LANGUAGES:
+        split_type_value_twins(symbols)
+    if lang == "rust":
+        # Here and not at extraction: a macro block may hold one of the impls.
+        settle_rust_owners(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]

@@ -19,6 +19,7 @@ from typing import Any
 import click
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
@@ -42,6 +43,7 @@ from repowise.core.generation.styles import (
     list_styles,
     resolve_style,
 )
+from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
 from repowise.core.settings.model import flag
 
 
@@ -191,6 +193,8 @@ def restyle_command(
         _print_styles(current=current, repo_path=repo_path)
         console.print("\nRun [bold]repowise restyle <style>[/bold] to switch and regenerate.")
         return
+    if PRUNE_REFUSED_AT in state:
+        raise reasoned_error(PRUNE_HOLD_MESSAGE, reason="prune_held")
 
     # Refused before any page is rewritten: the new style is saved at the end,
     # and a config that does not parse cannot take it.

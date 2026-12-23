@@ -6,12 +6,12 @@ import { usePageVersions } from "@/lib/hooks/use-page";
 
 interface Props {
   pageId: string;
+  repoId: string;
   currentVersion: number;
   currentContent: string;
-  repoId?: string;
 }
 
-export function VersionHistoryWrapper({ pageId, currentVersion, currentContent, repoId }: Props) {
+export function VersionHistoryWrapper({ pageId, repoId, currentVersion, currentContent }: Props) {
   const { versions, isLoading } = usePageVersions(pageId, repoId);
 
   return (

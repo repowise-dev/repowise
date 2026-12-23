@@ -1,0 +1,387 @@
+{
+ "remote": "https://github.com/acme/shop.git",
+ "commits": [
+  {
+   "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "subject": "Fix totals (#12)",
+   "body": "",
+   "change": 12
+  },
+  {
+   "sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+   "subject": "Typo in docs (REP-999)",
+   "body": "",
+   "change": null
+  },
+  {
+   "sha": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+   "subject": "Rename cart helper (REP-8)",
+   "body": "",
+   "change": null
+  },
+  {
+   "sha": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+   "subject": "Revert \"Fix rounding REP-9 (#2)\"",
+   "body": "This reverts commit b872294eb160a18cf8cd75da4e69f2eb57c21bf6.",
+   "change": null
+  },
+  {
+   "sha": "31e201532f44dd72b66581789650abd9062bbdbb",
+   "subject": "Decode UTF-8 payloads (see RFC-7231)",
+   "body": "",
+   "change": null
+  },
+  {
+   "sha": "7286e8d6c91893319446ac32e221f46dd15c5da1",
+   "subject": "Release notes: REP-5, REP-6, REP-7, REP-9, OPS-1",
+   "body": "",
+   "change": null
+  },
+  {
+   "sha": "b006ee7f419b3afd2f86a63c6a1adf9de47c7dc9",
+   "subject": "Guard None totals",
+   "body": "Follow-up to REP-9.",
+   "change": null
+  },
+  {
+   "sha": "16a330165bb5818e6212f6c9b965cf9fb7c1b643",
+   "subject": "Tidy cart module (#6)",
+   "body": "",
+   "change": 6
+  },
+  {
+   "sha": "23fb8b788ff480a24dc66c932a204e3e94c0ede7",
+   "subject": "Saved carts UI (#5)",
+   "body": "",
+   "change": 5
+  },
+  {
+   "sha": "8aaee840966919dad9e1d32718ea393161849315",
+   "subject": "Saved carts (#4)",
+   "body": "",
+   "change": 4
+  },
+  {
+   "sha": "7b629e7f0b1902d0231796bf85f1127c65d17594",
+   "subject": "Retry payments (#3)",
+   "body": "",
+   "change": 3
+  },
+  {
+   "sha": "b872294eb160a18cf8cd75da4e69f2eb57c21bf6",
+   "subject": "Fix rounding REP-9 (#2)",
+   "body": "",
+   "change": 2
+  },
+  {
+   "sha": "f661bf993f08eeb754929f6d60e05bed4755f1f5",
+   "subject": "Handle empty carts (#1)",
+   "body": "",
+   "change": 1
+  }
+ ],
+ "exchanges": [
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "body": {
+    "query": "\nquery($after: String) {\n  teams(first: 100, after: $after, includeArchived: true) {\n    nodes { key }\n    pageInfo { hasNextPage endCursor }\n  }\n}\n",
+    "variables": {
+     "after": null
+    }
+   },
+   "status": 200,
+   "json": {
+    "data": {
+     "teams": {
+      "nodes": [
+       {
+        "key": "OPS"
+       },
+       {
+        "key": "REP"
+       }
+      ],
+      "pageInfo": {
+       "hasNextPage": false,
+       "endCursor": "cursor-1"
+      }
+     }
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "body": {
+    "query": "\nquery($ids: [ID!]) {\n  issues(first: 50, includeArchived: true, filter: { id: { in: $ids } }) {\n    nodes { \n  identifier previousIdentifiers title url\n  state { name }\n  labels(first: 20) { nodes { name } }\n }\n  }\n}\n",
+    "variables": {
+     "ids": [
+      "REP-8",
+      "REP-9",
+      "REP-999"
+     ]
+    }
+   },
+   "status": 200,
+   "json": {
+    "data": {
+     "issues": {
+      "nodes": [
+       {
+        "identifier": "REP-9",
+        "previousIdentifiers": [],
+        "title": "totals off by one cent",
+        "url": "https://linear.app/acme/issue/REP-9/totals-off-by-one-cent",
+        "state": {
+         "name": "Done"
+        },
+        "labels": {
+         "nodes": [
+          {
+           "name": "Bug"
+          }
+         ]
+        }
+       },
+       {
+        "identifier": "OPS-1",
+        "previousIdentifiers": [
+         "REP-8"
+        ],
+        "title": "tidy cart module",
+        "url": "https://linear.app/acme/issue/OPS-1/tidy-cart-module",
+        "state": {
+         "name": "Backlog"
+        },
+        "labels": {
+         "nodes": []
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "body": {
+    "query": "\nquery($urls: [String!], $after: String) {\n  attachments(first: 100, after: $after, includeArchived: true, filter: { url: { in: $urls } }) {\n    nodes { url sourceType metadata issue { \n  identifier previousIdentifiers title url\n  state { name }\n  labels(first: 20) { nodes { name } }\n } }\n    pageInfo { hasNextPage endCursor }\n  }\n}\n",
+    "variables": {
+     "urls": [
+      "https://github.com/acme/shop/pull/1",
+      "https://github.com/acme/shop/pull/12",
+      "https://github.com/acme/shop/pull/2",
+      "https://github.com/acme/shop/pull/3",
+      "https://github.com/acme/shop/pull/4",
+      "https://github.com/acme/shop/pull/5",
+      "https://github.com/acme/shop/pull/6"
+     ],
+     "after": null
+    }
+   },
+   "status": 200,
+   "json": {
+    "data": {
+     "attachments": {
+      "nodes": [
+       {
+        "url": "https://github.com/acme/shop/pull/5",
+        "sourceType": "github",
+        "metadata": {
+         "url": "https://github.com/acme/shop/pull/5",
+         "draft": false,
+         "title": "Saved carts UI",
+         "branch": "saved-carts-ui",
+         "number": 5,
+         "status": "merged",
+         "closedAt": "2026-12-05T04:43:53.000Z",
+         "linkKind": "contributes",
+         "mergedAt": "2026-12-05T04:43:53.000Z",
+         "repoName": "shop",
+         "createdAt": "2026-12-05T04:42:32.000Z",
+         "repoLogin": "acme",
+         "updatedAt": "2026-12-05T04:43:55.637Z",
+         "hasConflicts": false,
+         "targetBranch": "main",
+         "isPullRequestProjection": true
+        },
+        "issue": {
+         "identifier": "REP-7",
+         "previousIdentifiers": [],
+         "title": "saved carts",
+         "url": "https://linear.app/acme/issue/REP-7/saved-carts",
+         "state": {
+          "name": "In Progress"
+         },
+         "labels": {
+          "nodes": [
+           {
+            "name": "Feature"
+           }
+          ]
+         }
+        }
+       },
+       {
+        "url": "https://github.com/acme/shop/pull/6",
+        "sourceType": "github",
+        "metadata": {
+         "url": "https://github.com/acme/shop/pull/6",
+         "draft": false,
+         "title": "Tidy cart module",
+         "branch": "related-tidy",
+         "number": 6,
+         "status": "merged",
+         "closedAt": "2026-12-05T04:43:59.000Z",
+         "linkKind": "links",
+         "mergedAt": "2026-12-05T04:43:58.000Z",
+         "repoName": "shop",
+         "createdAt": "2026-12-05T04:42:38.000Z",
+         "repoLogin": "acme",
+         "updatedAt": "2026-12-05T04:44:00.776Z",
+         "hasConflicts": false,
+         "targetBranch": "main",
+         "isPullRequestProjection": true
+        },
+        "issue": {
+         "identifier": "OPS-1",
+         "previousIdentifiers": [
+          "REP-8"
+         ],
+         "title": "tidy cart module",
+         "url": "https://linear.app/acme/issue/OPS-1/tidy-cart-module",
+         "state": {
+          "name": "Backlog"
+         },
+         "labels": {
+          "nodes": []
+         }
+        }
+       },
+       {
+        "url": "https://github.com/acme/shop/pull/3",
+        "sourceType": "github",
+        "metadata": {
+         "url": "https://github.com/acme/shop/pull/3",
+         "draft": false,
+         "title": "Retry payments",
+         "branch": "rep-6-retry-payments",
+         "number": 3,
+         "status": "merged",
+         "closedAt": "2026-12-05T04:42:53.000Z",
+         "linkKind": "closes",
+         "mergedAt": "2026-12-05T04:42:53.000Z",
+         "repoName": "shop",
+         "createdAt": "2026-12-05T04:42:04.000Z",
+         "repoLogin": "acme",
+         "updatedAt": "2026-12-05T04:42:55.172Z",
+         "hasConflicts": false,
+         "targetBranch": "main",
+         "isPullRequestProjection": true
+        },
+        "issue": {
+         "identifier": "REP-6",
+         "previousIdentifiers": [],
+         "title": "payments outage on Friday",
+         "url": "https://linear.app/acme/issue/REP-6/payments-outage-on-friday",
+         "state": {
+          "name": "Done"
+         },
+         "labels": {
+          "nodes": [
+           {
+            "name": "incident"
+           }
+          ]
+         }
+        }
+       },
+       {
+        "url": "https://github.com/acme/shop/pull/2",
+        "sourceType": "github",
+        "metadata": {
+         "url": "https://github.com/acme/shop/pull/2",
+         "draft": false,
+         "title": "Fix rounding REP-9",
+         "branch": "fix-rounding",
+         "number": 2,
+         "status": "merged",
+         "closedAt": "2026-12-05T04:42:48.000Z",
+         "linkKind": "closes",
+         "mergedAt": "2026-12-05T04:42:48.000Z",
+         "repoName": "shop",
+         "createdAt": "2026-12-05T04:41:58.000Z",
+         "repoLogin": "acme",
+         "updatedAt": "2026-12-05T04:42:50.259Z",
+         "hasConflicts": false,
+         "targetBranch": "main",
+         "isPullRequestProjection": true
+        },
+        "issue": {
+         "identifier": "REP-9",
+         "previousIdentifiers": [],
+         "title": "totals off by one cent",
+         "url": "https://linear.app/acme/issue/REP-9/totals-off-by-one-cent",
+         "state": {
+          "name": "Done"
+         },
+         "labels": {
+          "nodes": [
+           {
+            "name": "Bug"
+           }
+          ]
+         }
+        }
+       },
+       {
+        "url": "https://github.com/acme/shop/pull/1",
+        "sourceType": "github",
+        "metadata": {
+         "url": "https://github.com/acme/shop/pull/1",
+         "draft": false,
+         "title": "Handle empty carts",
+         "branch": "handle-empty-carts",
+         "number": 1,
+         "status": "merged",
+         "closedAt": "2026-12-05T04:42:42.000Z",
+         "linkKind": "closes",
+         "mergedAt": "2026-12-05T04:42:42.000Z",
+         "repoName": "shop",
+         "createdAt": "2026-12-05T04:41:53.000Z",
+         "repoLogin": "acme",
+         "updatedAt": "2026-12-05T04:42:45.058Z",
+         "hasConflicts": false,
+         "targetBranch": "main",
+         "isPullRequestProjection": true
+        },
+        "issue": {
+         "identifier": "REP-5",
+         "previousIdentifiers": [],
+         "title": "checkout fails on an empty cart",
+         "url": "https://linear.app/acme/issue/REP-5/checkout-fails-on-an-empty-cart",
+         "state": {
+          "name": "Done"
+         },
+         "labels": {
+          "nodes": [
+           {
+            "name": "Bug"
+           }
+          ]
+         }
+        }
+       }
+      ],
+      "pageInfo": {
+       "hasNextPage": false,
+       "endCursor": "cursor-1"
+      }
+     }
+    }
+   }
+  }
+ ]
+}

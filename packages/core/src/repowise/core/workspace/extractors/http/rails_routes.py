@@ -53,9 +53,7 @@ _DO_BLOCK_RE = re.compile(r"\bdo(?:\s*\|[^|]*\|)?\s*$")
 _CONCERN_DEF_RE = re.compile(
     r"\bconcern\s+(?::(\w+)|[\"']([^\"']+)[\"'])\s+do(?:\s*\|[^|]*\|)?\s*$"
 )
-_CONCERNS_CALL_RE = re.compile(
-    r"^\s*concerns?\s+(?:%[iw]\[([^\]]*)\]|\[([^\]]*)\]|(.+))$"
-)
+_CONCERNS_CALL_RE = re.compile(r"^\s*concerns?\s+(?:%[iw]\[([^\]]*)\]|\[([^\]]*)\]|(.+))$")
 _CONCERNS_OPT_RE = re.compile(
     r"concerns?:\s*(?:%[iw]\[([^\]]*)\]|\[([^\]]*)\]|:(\w+)|[\"']([^\"']+)[\"'])"
 )
@@ -73,9 +71,7 @@ class _Scope:
 
 
 def _parse_options(text: str) -> tuple[set[str] | None, set[str]]:
-    only_m = re.search(
-        r"only:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')", text
-    )
+    only_m = re.search(r"only:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')", text)
     except_m = re.search(
         r"except:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+)|\"(\w+)\"|'(\w+)')", text
     )
@@ -136,9 +132,7 @@ def _strip_inline_end(raw: str) -> tuple[str, bool]:
     return clean, has_inline_end
 
 
-def _pop_if_enclosing(
-    has_inline_end: bool, had_do: bool, stack: list[_Scope]
-) -> None:
+def _pop_if_enclosing(has_inline_end: bool, had_do: bool, stack: list[_Scope]) -> None:
     if has_inline_end and not had_do and stack:
         stack.pop()
 
@@ -266,7 +260,9 @@ def _handle_resources(
     out = _expand_actions(actions, res_names, base, filter_opts, line_no, ctx)
     res_concerns = _parse_concerns(rest)
     if res_concerns:
-        out.extend(_apply_resource_concerns(concerns, res_concerns, res_names, stack, is_singular, ctx))
+        out.extend(
+            _apply_resource_concerns(concerns, res_concerns, res_names, stack, is_singular, ctx)
+        )
     if push_block:
         for name in res_names:
             stack.append(_Scope(kind="resource", resource=name, singular=is_singular))

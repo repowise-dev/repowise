@@ -659,7 +659,7 @@ seg-<gen>.snip     snippets as one UTF-8 blob (up to 2,000 chars per row)
 
 **Readers** load the segments into RAM with `np.load` and keep no file open, which lets a writer on Windows replace the manifest and sweep old segments while an MCP server is running. Each search stats the manifest and reloads when its generation changed.
 
-**Converting a LanceDB store:** a repository indexed by an earlier version has its vectors in `.repowise/lancedb/`. The first open converts them into a segment, with no embedding calls, and checks the row count and a sample of top-10 results against LanceDB before writing the manifest. The old directory is not touched.
+**An older LanceDB store:** a repository whose vectors sit only in `.repowise/lancedb/` cannot be read by this store. Opening it raises `VectorStoreUnreadableError` with the reason, so every surface reports semantic search as off with `repowise reindex` as the fix. A keyless store (8-wide mock vectors) needs nothing. `reindex` writes a fresh store beside the old directory, and `doctor --repair` removes the directory once the new store loads.
 
 #### PgVectorStore
 
@@ -667,13 +667,13 @@ Uses PostgreSQL's pgvector extension. Stores embeddings directly in the `wiki_pa
 
 ```sql
 -- Upsert
-UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE id = 'page_id';
+UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE repository_id = 'repo_id' AND id = 'page_id';
 
 -- Search (cosine distance operator <=>)
 SELECT id, title, content, page_type, target_path,
        1 - (embedding <=> CAST('[0.11,-0.43,...]' AS vector)) AS score
 FROM wiki_pages
-WHERE embedding IS NOT NULL
+WHERE repository_id = 'repo_id' AND embedding IS NOT NULL
 ORDER BY embedding <=> CAST('[0.11,-0.43,...]' AS vector)
 LIMIT 10;
 ```
@@ -693,10 +693,16 @@ Vector search is powerful but slow (needs embeddings, API calls). Full-text sear
 ```sql
 CREATE VIRTUAL TABLE page_fts USING fts5(
     page_id UNINDEXED,    -- stored but not searchable
-    title,                 -- searchable
-    content                -- searchable
+    title, content, summary, target_path, vocabulary, digest,  -- searchable
+    repository_id UNINDEXED -- keeps two repositories' pages apart
 );
 ```
+
+A page id repeats across repositories (every repository has a `README.md`), so
+writes, deletes and id listings go through a `FullTextSearch` bound to one
+repository and raise without one. An unbound search reads the whole store, and
+each hit carries its `repository_id`. An index on an older column set is
+rebuilt from `wiki_pages` the first time `init_db` opens the store.
 
 **Query construction:**
 

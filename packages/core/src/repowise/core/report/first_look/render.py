@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.report.render import _code, html_page, report_renderers
 
 from .model import section_cap
@@ -38,7 +39,7 @@ CHIPS_SHOWN = 8
 #: Each route key's path under ``/repos/{id}/`` in the local web app.
 _SECTION_ROUTES = {
     "security": "security",
-    "performance": "code-health?tab=performance",
+    "performance": "production",
     "health": "code-health",
     "tests": "coverage",
     "dead_code": "code-health?tab=dead-code",
@@ -182,7 +183,7 @@ def _meta(doc: Mapping[str, Any]) -> list[str]:
     health = repo.get("health") or {}
     if health.get("score") is not None:
         band = f" ({health['band_label']})" if health.get("band_label") else ""
-        out.append(f"health {float(health['score']):.1f}/10{band}")
+        out.append(f"health {format_score(float(health['score']))}/10{band}")
     return out
 
 

@@ -196,6 +196,20 @@ POINTER_LIKE_MEMBERS = frozenset({
     "and_then", "transform", "or_else",
 })
 
+# The methods a Rust ``Box<T>``, ``Arc<T>`` or ``Rc<T>`` may answer itself,
+# through a trait the wrapper implements, instead of auto-derefing to ``T``:
+# ``a.clone()`` copies the handle, ``as_ref`` / ``borrow`` / ``deref`` hand
+# back a reference, and the comparison and formatting traits are the
+# wrapper's impls. Refused on a wrapped receiver; every other method is ``T``'s.
+RUST_SHARED_MEMBERS = frozenset(
+    {
+        "clone", "clone_from", "as_ref", "as_mut", "borrow", "borrow_mut", "deref",
+        "deref_mut", "to_owned", "eq", "ne", "cmp", "partial_cmp", "lt", "le", "gt",
+        "ge", "max", "min", "clamp", "hash", "fmt", "to_string", "into", "try_into",
+        "into_iter", "type_id",
+    }
+)  # fmt: skip
+
 
 def unwrap_pointer_like(raw: str) -> str | None:
     """The type ``raw``'s ``operator->`` yields, or None if it forwards nowhere.
@@ -311,12 +325,6 @@ def kotlin_extension_receiver(header: str, name: str) -> tuple[str, str | None] 
     declared = {p.split(":")[0].split()[-1] for p in params if p.strip()}
     nullable = "?" if written.endswith("?") else ""
     return bare + nullable, None if bare in declared else bare
-
-
-def is_csharp_extension(signature: str | None) -> bool:
-    """Is the first parameter in *signature* a C# ``this`` one? An array receiver counts."""
-    _, opened, params = (signature or "").partition("(")
-    return bool(opened) and re.match(r"\s*this\s", params) is not None
 
 
 def csharp_extension_receiver(signature: str) -> str | None:

@@ -224,6 +224,9 @@ class OllamaProvider(SdkClientOwner, BaseProvider):
     # laptop; the 30s default cancels one before it finishes warming up.
     interactive_timeout_s: float = 120.0
 
+    # ``auto`` turns a thinking model's thinking off; ``low`` turns it on.
+    auto_reasoning_is_lightest = True
+
     def __init__(
         self,
         model: str = PROVIDER_SPECS["ollama"].default_model,

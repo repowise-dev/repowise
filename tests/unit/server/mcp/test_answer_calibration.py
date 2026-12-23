@@ -972,7 +972,7 @@ def test_union_bodies_inlines_all_defs_under_budget(tmp_path):
 
 def test_union_bodies_overflow_lists_remainder_as_pointers(tmp_path):
     """Under a tiny budget, first def always renders; the rest go to
-    more_definitions with a do-NOT-Read get_symbol redirect."""
+    more_definitions, each hint the range to read."""
     from repowise.server.mcp_server.tool_answer.symbols import build_homonym_union_bodies
 
     a = _write(tmp_path, "a/x.py", "def _sev(op):\n    return op > 3\n")
@@ -1003,7 +1003,7 @@ def test_union_bodies_overflow_lists_remainder_as_pointers(tmp_path):
     assert len(bodies) == 1  # first always renders even over budget
     assert len(more) == 1
     assert more[0]["symbol_id"] == f"{b}::_sev"
-    assert "do NOT Read" in more[0]["hint"]
+    assert more[0]["hint"] == f"read {b}:1-2"
 
 
 # ---------------------------------------------------------------------------

@@ -6,14 +6,14 @@ COBOL paragraphs are judged from the program's source text instead, by
 
 from __future__ import annotations
 
-from collections import Counter
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.lang_helpers.python import LOCAL, is_local
+from repowise.core.ingestion.python_local_refs import local_ref_key
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
-from ..apex_reachability import is_apex_entry_member
 from ..cobol_paragraphs import unreachable_paragraph_findings
-from ..constants import _DEAD_CODE_EXEMPT_LANGUAGES, _is_fixture_path
+from ..constants import _UNJUDGED_INTERNAL_LANGUAGES, _is_fixture_path
 from ..contract_methods import is_contract_method
 from ..decorator_rules import _declared_deliberately_unused, _is_framework_registered
 from ..finding_helpers import _symbol_span
@@ -26,23 +26,17 @@ from ..symbol_rules import (
     _is_implicit_cpp_callee,
     _non_importable_kinds,
 )
+from ..type_members import TypeMembers
 
 if TYPE_CHECKING:
     from ..analyzer import DeadCodeAnalyzer
 
-# Rust: the compiler's ``dead_code`` lint already reports these, with macro
-# expansion and types a static graph cannot match. The exempt languages
-# (COBOL) are entered by a runtime the graph cannot see, as in the file and
-# export passes; a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
-_UNJUDGED_LANGUAGES = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
 
-
-class _FileMembers(NamedTuple):
-    """The symbols of one file by the name of their parent type, and how many
-    types of the file bear each name."""
-
-    by_parent: dict[str, list[str]]
-    type_names: Counter[str]
+def _is_judgeable_name(name: str) -> bool:
+    """Whether a call would be written with *name*: not a dunder, an entry point the
+    runtime calls, or a namespace path (``eShop.ClientApp``)."""
+    dunder = name.startswith("__") and name.endswith("__")
+    return not dunder and name not in _ENTRY_POINT_SYMBOL_NAMES and "." not in name
 
 
 class UnusedInternalPass:
@@ -51,7 +45,7 @@ class UnusedInternalPass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
-        self._members: dict[str, _FileMembers] = {}
+        self._members = TypeMembers(ctx)
 
     def run(
         self,
@@ -106,7 +100,11 @@ class UnusedInternalPass:
             make_symbol_id(file_path, sym_name, sym_name)
         ):
             return True
-        if node_data.get("kind") in _TYPE_DECLARATION_KINDS and self._used_through_a_member(
+        # A closure or local class that its function returns, stores or passes on.
+        local_refs = self.graph.nodes.get(file_path, {}).get("local_refs") or ()
+        if is_local(node_data) and local_ref_key(node_data["parent_name"], sym_name) in local_refs:
+            return True
+        if node_data.get("kind") in _TYPE_DECLARATION_KINDS and self._members.used(
             node, file_path, sym_name
         ):
             return True
@@ -120,49 +118,13 @@ class UnusedInternalPass:
             for imported in self.ctx._imported_names_by_edge(file_path)
         )
 
-    def _used_through_a_member(self, node: str, file_path: str, name: str) -> bool:
-        """Whether code outside the type *node* calls a member of it.
-
-        A generated type, such as a Lombok builder, has no constructor call
-        and no name in the source for a use of the type itself to land on.
-        Only a call counts: an override's dispatch edge is no use of its
-        class. A member's id names its parent by simple name alone, so a name
-        that two types of the file bear settles nothing.
-        """
-        members = self._file_members(file_path)
-        if members.type_names[name] != 1:
-            return False
-        return any(
-            self.graph.get_edge_data(pred, member, {}).get("edge_type") == "calls"
-            and not self.ctx._is_self_use(pred, node)
-            for member in members.by_parent.get(name, ())
-            for pred in self.graph.predecessors(member)
-        )
-
-    def _file_members(self, file_path: str) -> _FileMembers:
-        """The members of *file_path*, read once per file."""
-        if file_path not in self._members:
-            members: dict[str, list[str]] = {}
-            type_names: Counter[str] = Counter()
-            prefix = file_path + "::"
-            successors = self.graph.successors(file_path) if self.graph.has_node(file_path) else ()
-            for symbol in successors:
-                data = self.graph.nodes[symbol]
-                if data.get("kind") in _TYPE_DECLARATION_KINDS:
-                    type_names[data.get("name", "")] += 1
-                scope = symbol[len(prefix) :].split("::") if symbol.startswith(prefix) else []
-                if len(scope) > 1:
-                    members.setdefault(scope[-2], []).append(symbol)
-            self._members[file_path] = _FileMembers(members, type_names)
-        return self._members[file_path]
-
     def _is_internal_candidate(
         self, node_data: dict, dynamic_patterns: tuple[str, ...], whitelist: set[str]
     ) -> bool:
         """Whether a graph node is a private symbol the unused-internal pass may judge."""
         if node_data.get("node_type") != "symbol":
             return False
-        if node_data.get("language") in _UNJUDGED_LANGUAGES:
+        if node_data.get("language") in _UNJUDGED_INTERNAL_LANGUAGES:
             return False
         # ``internal`` is assembly-, module- or crate-wide, so a missing call
         # edge is no evidence; no pass judges it, which drops an unmodified
@@ -181,16 +143,20 @@ class UnusedInternalPass:
             return False
         return self._is_judgeable_internal(node_data, dynamic_patterns)
 
+    def _is_member_of_local_class(self, node_data: dict) -> bool:
+        """What code outside does with an object of a local class is not followed."""
+        if LOCAL not in (node_data.get("modifiers") or ()):
+            return False
+        around = make_symbol_id(node_data["file_path"], node_data.get("parent_name"))
+        return self.graph.nodes.get(around, {}).get("kind") == "class"
+
     def _is_judgeable_internal(self, node_data: dict, dynamic_patterns: tuple[str, ...]) -> bool:
         """Whether a missing call edge says anything about this private symbol."""
         sym_name = node_data.get("name", "")
-        if sym_name.startswith("__") and sym_name.endswith("__"):
+        if not _is_judgeable_name(sym_name) or self._is_member_of_local_class(node_data):
             return False
-        if sym_name in _ENTRY_POINT_SYMBOL_NAMES:
-            return False
-        # Namespace-path fragments (e.g. ``eShop.ClientApp``) and
-        # non-callable kinds bypass the call-edge pass by design.
-        if "." in sym_name:
+        # No source declares a generator's output, as in the export pass.
+        if node_data.get("is_synthesized"):
             return False
         if node_data.get("kind") in _non_importable_kinds(node_data.get("language", "unknown")):
             return False
@@ -208,7 +174,7 @@ class UnusedInternalPass:
             return False
 
         # A private ``@future`` or ``@TestVisible`` Apex member: the platform or a test calls it.
-        if is_apex_entry_member(node_data):
+        if self.ctx._apex().reached_by_runtime(node_data):
             return False
         # A private ``@PostConstruct`` or ``@Scheduled`` method is called by
         # the container, as in the export pass.

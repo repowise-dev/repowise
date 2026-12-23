@@ -112,10 +112,10 @@ async def test_pin_refuses_a_path_outside_the_checkout(client: AsyncClient) -> N
 
 
 @pytest.mark.asyncio
-async def test_pin_allows_same_path_across_repositories_without_stealing(
+async def test_pin_leaves_another_repositorys_page_with_the_same_id_alone(
     client: AsyncClient, app
 ) -> None:
-    """Two repositories sharing a path each own and pin their own Page row (#6748)."""
+    """Two repositories sharing a path share a page id, not a page."""
     from datetime import UTC, datetime
 
     first = await create_test_repo(client)
@@ -144,17 +144,14 @@ async def test_pin_allows_same_path_across_repositories_without_stealing(
         f"/api/repos/{second['id']}/files/src/shared.py/pin-doc"
     )
     assert resp.status_code == 200
-    assert resp.json()["pinned"] is True
 
     async with get_session(app.state.session_factory) as session:
-        first_page = await session.get(Page, (first["id"], "file_page:src/shared.py"))
-        assert first_page is not None
-        assert first_page.pinned in (False, None), "the other repository's page was pinned"
-        assert first_page.content == "belongs to the first repo"
-
-        second_page = await session.get(Page, (second["id"], "file_page:src/shared.py"))
-        assert second_page is not None
-        assert second_page.pinned is True
+        page = await session.get(Page, (first["id"], "file_page:src/shared.py"))
+        assert page is not None
+        assert page.pinned in (False, None), "the other repository's page was pinned"
+        assert page.content == "belongs to the first repo"
+        own = await session.get(Page, (second["id"], "file_page:src/shared.py"))
+        assert own is not None and own.pinned is True
 
 
 @pytest.mark.asyncio

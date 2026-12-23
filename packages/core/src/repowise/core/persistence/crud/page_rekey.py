@@ -36,29 +36,17 @@ def repo_level_page_rekey_statements(
     new_name: str,
     *,
     has_page_fts: bool = True,
-    has_versions_repo_col: bool = True,
-    has_fts_repo_col: bool = True,
 ) -> list[tuple[str, dict[str, Any]]]:
     """The statements that move repo-level pages from *old_name* to *new_name*.
 
     Empty when the name did not change: an id only moves when the name that
-    builds it does. ``has_page_fts`` is False for a store that has never
-    created its FTS index — a statement list cannot probe ``sqlite_master``
-    itself, so the caller passes what it saw.
+    builds it does. ``has_page_fts`` is False when ``page_fts`` is missing or
+    has no ``repository_id``: the rebuild refills an older one from
+    ``wiki_pages``. A statement list cannot probe the store, so the caller does.
     """
     if not old_name or old_name == new_name:
         return []
     statements: list[tuple[str, dict[str, Any]]] = []
-    ver_where = (
-        "WHERE repository_id = :repo_id AND page_id = :old_id"
-        if has_versions_repo_col
-        else "WHERE page_id = :old_id"
-    )
-    fts_where = (
-        "WHERE (COALESCE(repository_id, '') = '' OR repository_id = :repo_id) AND page_id = :old_id"
-        if has_fts_repo_col
-        else "WHERE page_id = :old_id"
-    )
     for page_type in REPO_LEVEL_PAGE_TYPES:
         old_id, new_id = f"{page_type}:{old_name}", f"{page_type}:{new_name}"
         params: dict[str, Any] = {
@@ -79,7 +67,8 @@ def repo_level_page_rekey_statements(
         )
         statements.append(
             (
-                f"UPDATE wiki_page_versions SET page_id = :new_id {ver_where}",
+                "UPDATE wiki_page_versions SET page_id = :new_id "
+                "WHERE repository_id = :repo_id AND page_id = :old_id",
                 params,
             )
         )
@@ -95,7 +84,8 @@ def repo_level_page_rekey_statements(
         if has_page_fts:
             statements.append(
                 (
-                    f"UPDATE page_fts SET page_id = :new_id, target_path = :new_target {fts_where}",
+                    "UPDATE page_fts SET page_id = :new_id, target_path = :new_target "
+                    "WHERE repository_id = :repo_id AND page_id = :old_id",
                     params,
                 )
             )
@@ -112,30 +102,19 @@ async def rekey_repo_level_pages(
     """Move *repository_id*'s repo-level pages to the ids *new_name* builds.
 
     No-op when the name is unchanged or empty. The store's connections run
-    with ``foreign_keys=ON`` and ``wiki_page_versions.page_id`` references
-    ``wiki_pages.id``, so neither side of the swap can move first: the
+    with ``foreign_keys=ON`` and ``wiki_page_versions`` references
+    ``wiki_pages``, so neither side of the swap can move first: the
     constraints are deferred to commit, where every pair has landed.
     """
     if not old_name or old_name == new_name:
         return
     has_page_fts = (
-        await session.execute(text("SELECT 1 FROM sqlite_master WHERE name = 'page_fts'"))
+        await session.execute(
+            text("SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'")
+        )
     ).first() is not None
-    ver_cols = {
-        r[1] for r in (await session.execute(text("PRAGMA table_info(wiki_page_versions)"))).all()
-    }
-    fts_cols = (
-        {r[1] for r in (await session.execute(text("PRAGMA table_info(page_fts)"))).all()}
-        if has_page_fts
-        else set()
-    )
     statements = repo_level_page_rekey_statements(
-        repository_id,
-        old_name,
-        new_name,
-        has_page_fts=has_page_fts,
-        has_versions_repo_col="repository_id" in ver_cols,
-        has_fts_repo_col="repository_id" in fts_cols,
+        repository_id, old_name, new_name, has_page_fts=has_page_fts
     )
     if not statements:
         return

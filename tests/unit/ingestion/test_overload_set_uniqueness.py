@@ -75,6 +75,8 @@ public static class Helpers
 """
 
 CS_CALLER = """
+using static App.Helpers;
+
 namespace App;
 
 public class Caller
@@ -125,7 +127,7 @@ public class Holder
 CS_FIELD_CALLER = """
 namespace App;
 
-public class FieldCaller
+public class FieldCaller : Holder
 {
     public int Run() => Amount();
 }
@@ -143,7 +145,7 @@ public class PropertyHolder
 CS_PROPERTY_CALLER = """
 namespace App;
 
-public class PropertyCaller
+public class PropertyCaller : PropertyHolder
 {
     public int Run() => Balance();
 }
@@ -188,9 +190,12 @@ public partial class Holder
 }
 """
 
+# The field's source span includes the next line, which has a delegate parameter.
 VB_FIELD_ONLY = """
 Public Class Holder
     Public Amount As Integer
+    Public Sub Register(Amount As Action)
+    End Sub
 End Class
 """
 
@@ -287,7 +292,7 @@ class TestOverloadSetIsOneSymbol:
             {
                 "src/Helpers.cs": ("csharp", CS_OVERLOADS),
                 "src/Other.cs": ("csharp", CS_RIVAL_KINDS),
-                "src/Caller.cs": ("csharp", CS_CALLER),
+                "src/Caller.cs": ("csharp", CS_CALLER.replace("using static App.Helpers;", "")),
             },
         )
         edges = _edges(parsed, tmp_path)
@@ -311,8 +316,8 @@ class TestOverloadSetIsOneSymbol:
         )
         hits = [e for e in edges if e[0].endswith("::Derived::Run")]
         assert hits, f"Step() must resolve through the caller's own base; edges: {edges}"
-        assert hits[0][3] == "enclosing_inherited", (
-            f"the inherited tier must keep this site, not the global rung; edges: {edges}"
+        assert hits[0][3] == "type_engine", (
+            f"the inherited member must keep this site, not the global rung; edges: {edges}"
         )
 
     def test_a_non_callable_symbol_is_still_refused(self, tmp_path: Path) -> None:

@@ -32,6 +32,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -57,6 +58,7 @@
         "parent_name": "TestFoo",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -82,6 +84,7 @@
         "parent_name": "TestFoo",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -110,7 +113,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -119,7 +123,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 1
       }
     ],
     "exports": [
@@ -260,7 +265,8 @@
         "child_name": "TestFoo",
         "parent_name": "Test",
         "kind": "extends",
-        "line": 3
+        "line": 3,
+        "written": ""
       }
     ],
     "docstring": null,
@@ -273,11 +279,13 @@
         "origin": "extends"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "ruby"
   },
   "ruby/classes.rb": {
     "file_info": {
@@ -312,6 +320,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -337,6 +346,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -362,6 +372,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -387,6 +398,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -412,6 +424,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -437,6 +450,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -462,6 +476,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -487,6 +502,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -512,6 +528,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -537,6 +554,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -562,6 +580,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -587,6 +606,7 @@
         "parent_name": "Util",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -612,6 +632,7 @@
         "parent_name": "Util",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -635,11 +656,13 @@
     "parse_errors": [],
     "content_hash": "2459413217a77560c5c4756876d47247eb62cf81f609dfc3c816d1c03233a3fd",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "ruby"
   },
   "ruby/nested.rb": {
     "file_info": {
@@ -674,6 +697,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -699,6 +723,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -724,6 +749,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -749,6 +775,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -774,6 +801,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -799,6 +827,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -824,6 +853,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -849,6 +879,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -874,6 +905,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -899,6 +931,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -924,6 +957,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1090,11 +1124,13 @@
         "origin": "constant"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "ruby"
   },
   "ruby/perf_io_in_loop.rb": {
     "file_info": {
@@ -1129,6 +1165,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1154,6 +1191,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1179,6 +1217,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1204,6 +1243,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1229,6 +1269,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1254,6 +1295,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1279,6 +1321,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1304,6 +1347,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1329,6 +1373,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1354,6 +1399,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1379,6 +1425,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1404,6 +1451,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -1432,7 +1480,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -1441,7 +1490,8 @@
         "deferred": false,
         "guarded": false,
         "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 4
       }
     ],
     "exports": [
@@ -2055,10 +2105,12 @@
         "origin": "constant"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "ruby"
   }
 }

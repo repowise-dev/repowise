@@ -33,7 +33,10 @@ def _result(**overrides) -> SimpleNamespace:
         ),
         decision_report=None,
         git_summary=SimpleNamespace(files_indexed=3, hotspots=1),
-        git_meta_map={"auth/session.py": {"commit_count": 48}, "a.py": {"commit_count": 2}},
+        git_meta_map={
+            "auth/session.py": {"commit_count_total": 48, "is_hotspot": True},
+            "a.py": {"commit_count_total": 2, "is_hotspot": False},
+        },
         health_report=SimpleNamespace(
             kpis={
                 "average_health": 7.43,
@@ -92,6 +95,22 @@ def test_docs_and_examples_stay_out_of_the_unreachable_headline(no_probe):
     )
     stood = reporting._stood_out(result, Path("/r"), reporting._top_hotspot(result))
     assert stood.dead_unreachable == 1
+
+
+def test_the_hotspot_is_production_code_git_calls_a_hotspot(no_probe):
+    """The git key is ``commit_count_total``: reading a missing ``commit_count`` tied every
+    file at 0 and named the map's first file (``.eslintrc.js``, a CI script, ``build.sh``)."""
+    git = {
+        ".eslintrc.js": {"commit_count_total": 3, "is_hotspot": True},
+        ".github/workflows/scripts/check.py": {"commit_count_total": 90, "is_hotspot": True},
+        "src/quiet.py": {"commit_count_total": 70, "is_hotspot": False},
+        "src/core.py": {"commit_count_total": 12, "is_hotspot": True},
+        "src/busy.py": {"commit_count_total": 30, "is_hotspot": True},
+    }
+    metrics = [SimpleNamespace(file_path="src/busy.py", code_origin="generated")]
+    result = _result(git_meta_map=git, health_report=SimpleNamespace(kpis={}, metrics=metrics, findings=[]))
+    assert reporting._top_hotspot(result) == ("src/core.py", 12)
+    assert reporting._top_hotspot(_result(git_meta_map={"src/quiet.py": git["src/quiet.py"]})) is None
 
 
 def test_unmeasured_findings_stay_none(no_probe):

@@ -50,7 +50,13 @@ def resolve_rust_import(
     # Literal include paths are relative to the source file, including
     # inside inline modules. They may refer to a file in any language.
     if module_path.startswith("./"):
-        target = posixpath.normpath(posixpath.join(posixpath.dirname(importer_path), module_path))
+        importer_dir = posixpath.dirname(importer_path)
+        target = posixpath.normpath(posixpath.join(importer_dir, module_path))
+        # A backslash can be part of a POSIX filename or a Windows separator.
+        if "\\" in module_path and target not in ctx.path_set:
+            target = posixpath.normpath(
+                posixpath.join(importer_dir, module_path.replace("\\", "/"))
+            )
         return target if target in ctx.path_set else None
 
     # Strip `as <alias>` suffix from aliased imports (e.g. "typst_syntax as syntax")
@@ -163,8 +169,9 @@ def resolve_rust_import(
             if resolved is not None:
                 return resolved
 
-    # External crate
-    return ctx.add_external_node(module_path)
+    # External crate. A re-export hop only looks for a file: its caller
+    # drops any other answer, and a node made here would stay without an edge.
+    return None if _reexport_depth else ctx.add_external_node(module_path)
 
 
 def _crate_root_file(crate_src_dir: str, files: Container[str]) -> str | None:
@@ -237,7 +244,7 @@ def _follow_crate_root_reexport(
         else:
             continue
         resolved = resolve_rust_import(target_mp, root_path, ctx, _reexport_depth=1)
-        if resolved is not None and not resolved.startswith("external:"):
+        if resolved is not None:
             return resolved
     return None
 

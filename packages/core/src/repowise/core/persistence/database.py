@@ -34,8 +34,13 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import text
 
-from . import read_snapshots  # noqa: F401  (a write to a view's input drops the stored view)
+from . import (
+    finding_status,
+    read_snapshots,  # noqa: F401  (a write to a view's input drops the stored view)
+)
 from .models import Base
+from .page_key import pages_keyed_by_repository, rekey_pages
+from .sql import lock_schema
 
 log = structlog.get_logger(__name__)
 
@@ -185,8 +190,8 @@ REPOWISE_DIRNAME = ".repowise"
 STATE_FILENAME = "state.json"
 #: Repo-local vector store directory (see ``vector_store.numpy_store``).
 VECTORS_DIRNAME = "vectors"
-#: Where an earlier version kept its LanceDB store. Read once, to convert it;
-#: lancedb leaves the dependencies in 0.64.
+#: Where repowise before 0.63 kept its LanceDB store. Never read: an index with
+#: only this store is told to run ``repowise reindex``, and doctor removes it.
 LANCEDB_DIRNAME = "lancedb"
 #: Sealed copies of the MCP server's per-index caches, one file per repo and cache.
 MCP_CACHE_DIRNAME = "mcp_cache"
@@ -430,6 +435,9 @@ def create_engine(
         # listen on the sync engine that backs the AsyncEngine.
         timeout = busy_timeout_ms if busy_timeout_ms is not None else _SQLITE_BUSY_TIMEOUT_MS
         event.listen(engine.sync_engine, "connect", _make_pragma_listener(timeout))
+        # A host's finding statuses (``finding_status.status_overlay``), laid
+        # over each connection checked out inside the overlay's block.
+        event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
     return engine
 
 
@@ -589,138 +597,6 @@ def _run_data_step(step: Callable[[object], object], connection: object) -> None
 _SQLITE_REBUILD_FOR_NULLABLE: frozenset[str] = frozenset(
     {"health_file_metrics", "health_snapshots"}
 )
-
-
-def _sqlite_rebuild_wiki_pages_pk(connection: object, db_tables: set[str]) -> None:
-    """Rebuild ``wiki_pages`` (and ``wiki_page_versions``) on SQLite for ``(repository_id, id)`` PK.
-
-    SQLite enforces ``PRAGMA foreign_keys = ON`` on every connection, so
-    ``wiki_page_versions`` (which references ``wiki_pages``) is staged into an
-    unreferenced table and dropped before ``wiki_pages`` is replaced, then
-    recreated with the composite foreign key.
-    """
-    inspector = inspect(connection)
-    dialect = connection.dialect  # type: ignore[attr-defined]
-    run = connection.execute  # type: ignore[attr-defined]
-    page_table = Base.metadata.tables["wiki_pages"]
-    version_table = Base.metadata.tables["wiki_page_versions"]
-
-    has_versions = "wiki_page_versions" in db_tables
-    if has_versions:
-        live_ver_cols = {c["name"] for c in inspector.get_columns("wiki_page_versions")}
-        ver_cols = [c.name for c in version_table.columns if c.name in live_ver_cols]
-        ver_shared = ", ".join(f'"{name}"' for name in ver_cols)
-        run(text('DROP TABLE IF EXISTS "_stage_wiki_page_versions"'))
-        run(
-            text(
-                f'CREATE TABLE "_stage_wiki_page_versions" AS '
-                f'SELECT {ver_shared} FROM "wiki_page_versions"'
-            )
-        )
-        run(text('DROP TABLE "wiki_page_versions"'))
-
-    live_page_cols = {c["name"] for c in inspector.get_columns("wiki_pages")}
-    page_cols = [c.name for c in page_table.columns if c.name in live_page_cols]
-    page_shared = ", ".join(f'"{name}"' for name in page_cols)
-    quoted_pages = dialect.identifier_preparer.quote("wiki_pages")
-    page_ddl = str(CreateTable(page_table).compile(dialect=dialect)).replace(
-        f"CREATE TABLE {quoted_pages} ", 'CREATE TABLE "_rebuild_wiki_pages" ', 1
-    )
-    run(text('DROP TABLE IF EXISTS "_rebuild_wiki_pages"'))
-    run(text(page_ddl))
-    run(
-        text(
-            f'INSERT INTO "_rebuild_wiki_pages" ({page_shared}) '
-            f'SELECT {page_shared} FROM "wiki_pages"'
-        )
-    )
-    run(text('DROP TABLE "wiki_pages"'))
-    run(text('ALTER TABLE "_rebuild_wiki_pages" RENAME TO "wiki_pages"'))
-    for index in page_table.indexes:
-        run(CreateIndex(index))
-
-    if has_versions:
-        ver_ddl = str(CreateTable(version_table).compile(dialect=dialect))
-        run(text(ver_ddl))
-        run(
-            text(
-                f'INSERT INTO "wiki_page_versions" ({ver_shared}) '
-                f'SELECT {ver_shared} FROM "_stage_wiki_page_versions" s '
-                'WHERE EXISTS (SELECT 1 FROM "wiki_pages" p '
-                'WHERE p."repository_id" = s."repository_id" AND p."id" = s."page_id")'
-            )
-        )
-        run(text('DROP TABLE "_stage_wiki_page_versions"'))
-        for index in version_table.indexes:
-            run(CreateIndex(index))
-    log.info("schema_table_rebuilt_for_composite_pk", table="wiki_pages")
-
-
-def _pg_upgrade_wiki_pages_pk(
-    connection: object, inspector: Any, db_tables: set[str], pk_name: str | None
-) -> None:
-    """Promote ``wiki_pages`` PK to ``(repository_id, id)`` on PostgreSQL stores."""
-    run = connection.execute  # type: ignore[attr-defined]
-    has_versions = "wiki_page_versions" in db_tables
-    if has_versions:
-        run(
-            text(
-                "DELETE FROM wiki_page_versions v "
-                "WHERE NOT EXISTS ("
-                "  SELECT 1 FROM wiki_pages p "
-                "  WHERE p.repository_id = v.repository_id AND p.id = v.page_id"
-                ")"
-            )
-        )
-        for fk in inspector.get_foreign_keys("wiki_page_versions"):
-            if fk.get("referred_table") == "wiki_pages" and fk.get("name"):
-                name = _quote_identifier(fk["name"])
-                run(text(f'ALTER TABLE "wiki_page_versions" DROP CONSTRAINT {name}'))
-    if pk_name:
-        run(text(f'ALTER TABLE "wiki_pages" DROP CONSTRAINT {_quote_identifier(pk_name)}'))
-    run(text('ALTER TABLE "wiki_pages" ADD CONSTRAINT "pk_wiki_pages" PRIMARY KEY ("repository_id", "id")'))
-    if has_versions:
-        run(
-            text(
-                'ALTER TABLE "wiki_page_versions" ADD CONSTRAINT "fk_wiki_page_versions_page" '
-                'FOREIGN KEY ("repository_id", "page_id") '
-                'REFERENCES "wiki_pages" ("repository_id", "id")'
-            )
-        )
-    log.info("schema_table_rebuilt_for_composite_pk", table="wiki_pages")
-
-
-def _reconcile_wiki_pages_pk(
-    connection: object,
-    inspector: Any,
-    db_tables: set[str],
-    run: Callable[[str, Callable[[], object]], None],
-) -> None:
-    """Ensure ``wiki_pages`` uses ``(repository_id, id)`` and ``wiki_page_versions`` follows."""
-    if "wiki_pages" not in db_tables or not hasattr(inspector, "get_pk_constraint"):
-        return
-    pk = inspector.get_pk_constraint("wiki_pages")
-    pk_cols = pk.get("constrained_columns") or []
-    versions_old_fk = False
-    if "wiki_page_versions" in db_tables and hasattr(inspector, "get_foreign_keys"):
-        versions_old_fk = any(
-            fk.get("referred_table") == "wiki_pages"
-            and (fk.get("constrained_columns") or []) != ["repository_id", "page_id"]
-            for fk in inspector.get_foreign_keys("wiki_page_versions")
-        )
-    if pk_cols == ["repository_id", "id"] and not versions_old_fk:
-        return
-    dialect = connection.dialect  # type: ignore[attr-defined]
-    if dialect.name == "sqlite":
-        run(
-            "wiki_pages:composite_pk",
-            lambda: _sqlite_rebuild_wiki_pages_pk(connection, db_tables),
-        )
-    elif dialect.name == "postgresql":
-        run(
-            "wiki_pages:composite_pk",
-            lambda: _pg_upgrade_wiki_pages_pk(connection, inspector, db_tables, pk.get("name")),
-        )
 
 
 def _relax_not_null(connection: object, table: object) -> None:
@@ -903,9 +779,13 @@ def _reconcile_schema(connection: object) -> None:
             )
             failures.append((what, exc))
 
-    existing_tables = [t for t in Base.metadata.tables.values() if t.name in db_tables]
+    for table in Base.metadata.tables.values():
+        if table.name not in db_tables:
+            # ``create_all`` (already run by init_db) creates missing
+            # tables with the full current schema, so we never need to
+            # reconcile a brand-new table column-by-column.
+            continue
 
-    for table in existing_tables:
         _reconcile_columns(connection, inspector, table, _run, failures)
 
         # --- Nullability (SQLite only) -----------------------------------
@@ -917,12 +797,6 @@ def _reconcile_schema(connection: object) -> None:
                 lambda table=table: _relax_not_null(connection, table),
             )
 
-    _reconcile_wiki_pages_pk(connection, inspector, db_tables, _run)
-
-    # Re-inspect after any table rebuild so indexes already recreated there are skipped.
-    if existing_tables:
-        inspector = inspect(connection)
-    for table in existing_tables:
         # --- Indexes ---------------------------------------------------
         # Only model-declared indexes (i.e. ``Index(...)`` on the table
         # or ``index=True`` on a column) are reconciled. Indexes created
@@ -949,26 +823,28 @@ def _reconcile_schema(connection: object) -> None:
 
 #: Bump when ``_reconcile_schema`` learns a repair the model shape alone does
 #: not reveal, so stores stamped by the old code reconcile again.
-_RECONCILE_LOGIC_VERSION = 2
+_RECONCILE_LOGIC_VERSION = 1
 
 
 @functools.cache
 def _model_signature() -> str:
-    """What ``create_all`` and ``_reconcile_schema`` act on, as text.
+    """What ``init_db`` brings a store to, as text.
 
-    Tables, column names, types, lengths and nullability, primary key columns,
-    and index names.
+    Tables, primary keys, column names, types, lengths and nullability, index
+    names, and the full-text table, which no model declares.
     """
-    parts = [f"logic={_RECONCILE_LOGIC_VERSION}"]
+    from repowise.core.persistence.search import PAGE_FTS_DDL
+
+    parts = [f"logic={_RECONCILE_LOGIC_VERSION}", PAGE_FTS_DDL]
     for name in sorted(Base.metadata.tables):
         table = Base.metadata.tables[name]
         columns = sorted(
             (c.name, type(c.type).__name__, str(getattr(c.type, "length", None)), str(c.nullable))
             for c in table.columns
         )
-        pk = [c.name for c in table.primary_key.columns]
         indexes = sorted(str(i.name) for i in table.indexes)
-        parts.append(f"{name}|{columns}|{pk}|{indexes}")
+        key = [c.name for c in table.primary_key.columns]
+        parts.append(f"{name}|{key}|{columns}|{indexes}")
     return "\n".join(parts)
 
 
@@ -998,23 +874,30 @@ async def _sqlite_stamp_state(conn: Any) -> tuple[int, int]:
     return int(user_version or 0), int(cookie or 0)
 
 
-#: PostgreSQL advisory lock key held while a transaction creates core tables or indexes.
-_PG_SCHEMA_LOCK_KEY = 0x7277_7363_6865_6D61  # "rwschema"
-
-
 async def hold_schema_lock(conn: Any) -> None:
-    """On PostgreSQL, serialize schema DDL across processes until *conn*'s transaction ends.
+    """Hold :func:`~repowise.core.persistence.sql.lock_schema` for *conn*'s transaction."""
+    await conn.run_sync(lock_schema)
 
-    ``CREATE TABLE`` checks for the table first, so two processes opening one
-    empty database at once (a server and a worker starting together) both see
-    it missing and the second fails on ``pg_type_typname_nsp_index``. Holding
-    this lock makes the second wait, then find the tables the first committed.
-    SQLite needs nothing: its writer lock already serializes DDL.
-    """
-    if conn.dialect.name == "postgresql":
-        await conn.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_SCHEMA_LOCK_KEY}
-        )
+
+async def _move_page_key(engine: AsyncEngine) -> None:
+    """Key pages by repository, in one transaction (see ``page_key``)."""
+    sqlite = engine.dialect.name == "sqlite"
+    async with engine.connect() as conn:
+        if await conn.run_sync(pages_keyed_by_repository):
+            return
+        enforced = 0
+        if sqlite:
+            # Off while the tables are rebuilt, so a row that already broke a
+            # foreign key is kept. SQLite ignores the switch inside a transaction.
+            enforced = (await conn.exec_driver_sql("PRAGMA foreign_keys")).scalar() or 0
+            await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+        await conn.rollback()
+        try:
+            async with conn.begin():
+                await conn.run_sync(rekey_pages)
+        finally:
+            if sqlite:
+                await conn.exec_driver_sql(f"PRAGMA foreign_keys = {int(enforced)}")
 
 
 async def init_db(engine: AsyncEngine) -> None:
@@ -1025,7 +908,8 @@ async def init_db(engine: AsyncEngine) -> None:
     missing columns/indexes back-filled in place rather than hitting a
     cryptic ``no such column`` error from the ORM.
 
-    Then applies pending plugin storage revisions, after loading plugins so the
+    Then keys pages by repository on a store that predates that key, and
+    applies pending plugin storage revisions, after loading plugins so the
     stamp covers every registered revision.
 
     On SQLite a complete pass records :func:`schema_stamp` in
@@ -1069,8 +953,15 @@ async def init_db(engine: AsyncEngine) -> None:
 
             await conn.execute(text(PAGE_FTS_DDL))
 
+    await _move_page_key(engine)
+
     # After the core schema, each revision in its own transaction.
     complete = await storage_migrations.apply_pending(engine)
+    if sqlite:
+        from repowise.core.persistence.search import upgrade_page_fts
+
+        # Before the stamp: a stamped store returns above and would keep the old index.
+        complete = await upgrade_page_fts(engine) and complete
     if sqlite and complete:
         async with engine.begin() as conn:
             # Last, so the cookie read covers every statement above.

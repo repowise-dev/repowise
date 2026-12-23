@@ -16,10 +16,10 @@ const PROVIDER_ID = "repowise.mcp";
  * Description string written into every repowise MCP registration. This is a
  * verbatim copy of the CLI's `generate_mcp_config` description so the extension
  * and `repowise init` write byte-identical entries and never overwrite each
- * other on re-run. Do not reword it (the em dash is intentional parity).
+ * other on re-run. Reword both together.
  */
 const MCP_DESCRIPTION =
-  "repowise: codebase intelligence — docs, graph, git signals, dead code, decisions";
+  "repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence";
 
 /** Absolute repo path with forward slashes, matching the CLI's arg convention. */
 function forwardSlashes(p: string): string {

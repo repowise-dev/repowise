@@ -10,12 +10,12 @@ reads deletes that view in the same transaction (:func:`_invalidate`), so a
 stored row is current by construction and a missing one is built live. A kind
 in :data:`SELF_KEYED_KINDS` is the exception: its key carries the index state
 it was built from, so its reader checks freshness and the purge leaves it.
-The rule fails closed: a table it does not know is an input to every view
-(:data:`UNRELATED_TABLES` lists the ones no view reads, :data:`NOT_READ_BY`
-the ones a single kind does not), a write in a savepoint that rolled back
-still invalidates, and a write to one repository drops every repository's
-rows in a shared store. A reader writes only through
-:func:`build_and_store`, which claims the missing row before it builds, so
+A write drops only its own repository's views. The rule fails closed: a table
+it does not know is an input to every view (:data:`UNRELATED_TABLES` lists the
+ones no view reads, :data:`NOT_READ_BY` the ones a single kind does not), a
+write whose repository cannot be read drops every repository's views, and a
+write in a savepoint that rolled back still invalidates. A reader writes only
+through :func:`build_and_store`, which claims the missing row before it builds, so
 an input write landing during the build drops the claim and the result is
 not stored. The builders read only the stores; settings that shape them
 (``.repowise/health-rules.json``, the exclude spec, scope) reach a view
@@ -41,14 +41,17 @@ from collections.abc import Awaitable, Callable
 from functools import cache
 from typing import Any
 
-from sqlalchemy import delete, event, insert, select, update
+from sqlalchemy import and_, delete, event, insert, not_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import BinaryExpression, BindParameter, BooleanClauseList
 
 from repowise.core import __version__
 
-from .models import ReadSnapshot
+from .finding_status import overlaid_tables
+from .models import DecisionEvidence, DecisionRecord, ReadSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +79,7 @@ UNRELATED_TABLES = frozenset(
         "knowledge_graph_layers",
         "knowledge_graph_tour_steps",
         "llm_costs",
+        "page_version_archive",
         "performance_summaries",
         "pipeline_jobs",
         "read_snapshots",
@@ -118,15 +122,19 @@ _DECISION_AND_COMMIT_HEALTH = frozenset(
 #: plans' decision notes are written to ``refactoring_suggestions`` at index
 #: time. ``actions`` stays unlisted: it reads decisions and commit-health
 #: findings, and quotes the stored ``fix_first`` row, so any write that drops
-#: that row drops it too. Kind names are the ``SNAPSHOT_KIND`` / ``COUNTS_KIND``
-#: of ``persistence.crud.analysis.fix_first``.
+#: that row drops it too. Kind names are the ``SNAPSHOT_KIND`` / ``COUNTS_KIND`` /
+#: ``ALL_SNAPSHOT_KIND`` of ``persistence.crud.analysis.fix_first``.
 NOT_READ_BY: dict[str, frozenset[str]] = {
     "fix_first": _DECISION_AND_COMMIT_HEALTH,
     "fix_first_counts": _DECISION_AND_COMMIT_HEALTH,
+    "fix_first_all": _DECISION_AND_COMMIT_HEALTH,
 }
 
-#: ``session.info`` entry: the input tables this transaction wrote, ``""`` for
-#: a write whose table could not be named.
+#: An input write: its table (``""`` when it could not be named) and its
+#: repository (``None`` when it could not, which counts as every repository).
+_Write = tuple[str, str | None]
+
+#: ``session.info`` entry: the set of :data:`_Write` this transaction made.
 _WRITTEN = "read_snapshots_written"
 
 # Fail-safe: any text statement that is not a plain read counts as a write,
@@ -155,61 +163,153 @@ def _written_table(statement: Any) -> str | None:
     return found.group(1).lower() if found else ""
 
 
+def _written_repositories(state: Any) -> set[str | None]:
+    """The repositories a write statement names; ``None`` stands for a row or
+    a condition that does not name one. Raw SQL and an update by primary key
+    name theirs with the ``repository_id`` execution option."""
+    if named := state.execution_options.get("repository_id"):
+        return {named}
+    if not getattr(state.statement, "is_dml", False):
+        return {None}
+    where = getattr(state.statement, "whereclause", None)
+    if where is not None:
+        return {_where_repository(where)}
+    rows = state.parameters if isinstance(state.parameters, list) else [state.parameters or {}]
+    return {row.get("repository_id") for row in rows}
+
+
+def _where_repository(where: Any) -> str | None:
+    """The value of a ``repository_id == value`` that *where* requires."""
+    if isinstance(where, BooleanClauseList) and where.operator is operators.and_:
+        return next(filter(None, map(_where_repository, where.clauses)), None)
+    if (
+        isinstance(where, BinaryExpression)
+        and where.operator is operators.eq
+        and getattr(where.left, "name", None) == "repository_id"
+        and isinstance(where.right, BindParameter)
+        and where.right.unique  # a named parameter's value comes with the execute
+    ):
+        return where.right.value
+    return None
+
+
 @event.listens_for(Session, "do_orm_execute")
 def _note_statement(state: Any) -> None:
     table = _written_table(state.statement)
     if table is not None and table not in UNRELATED_TABLES:
-        state.session.info.setdefault(_WRITTEN, set()).add(table)
+        repositories = _written_repositories(state)
+        state.session.info.setdefault(_WRITTEN, set()).update((table, r) for r in repositories)
 
 
-def _pending_inputs(session: Session) -> set[str]:
-    tables = {
-        getattr(obj, "__tablename__", "")
+def _pending_inputs(session: Session) -> set[_Write]:
+    # ``__dict__``: reading an expired attribute would query, and this also
+    # runs outside a flush.
+    writes = {
+        (getattr(obj, "__tablename__", ""), obj.__dict__.get("repository_id"))
         for obj in (*session.new, *session.dirty, *session.deleted)
     }
-    return tables - UNRELATED_TABLES
+    return {write for write in writes if write[0] not in UNRELATED_TABLES}
+
+
+def _evidence_repositories(session: Session) -> set[str | None]:
+    """The repositories of the pending evidence rows, read from their decisions."""
+    ids = {
+        obj.__dict__.get("decision_id")
+        for obj in (*session.new, *session.dirty, *session.deleted)
+        if isinstance(obj, DecisionEvidence)
+    }
+    owners = select(DecisionRecord.id, DecisionRecord.repository_id).where(
+        DecisionRecord.id.in_(ids - {None})
+    )
+    by_id = dict(session.execute(owners).tuples().all())
+    return {by_id.get(i) for i in ids}
 
 
 @event.listens_for(Session, "before_flush")
 def _note_flush(session: Session, _context: Any, _instances: Any) -> None:
-    if pending := _pending_inputs(session):
+    pending = _pending_inputs(session)
+    unnamed = (DecisionEvidence.__tablename__, None)
+    if unnamed in pending:
+        pending.remove(unnamed)
+        pending |= {(unnamed[0], repo) for repo in _evidence_repositories(session)}
+    if pending:
         session.info.setdefault(_WRITTEN, set()).update(pending)
 
 
-def _inputs_written(session: Session) -> set[str]:
-    return set(session.info.get(_WRITTEN, ())) | _pending_inputs(session)
+def _dropped_by(written: set[_Write]) -> Any:
+    """The condition matching every stored view *written* is an input to."""
+    conditions = []
+    for repo_id in {repo for _, repo in written}:
+        tables = {table for table, repo in written if repo == repo_id}
+        kept = SELF_KEYED_KINDS | {kind for kind, skip in NOT_READ_BY.items() if tables <= skip}
+        dropped = ReadSnapshot.kind.not_in(kept)
+        if repo_id is not None:
+            dropped = and_(ReadSnapshot.repository_id == repo_id, dropped)
+        conditions.append(dropped)
+    return or_(*conditions)
 
 
-# ``commit`` runs this before its own final flush, so objects still pending
-# then are checked here rather than by the flush hook.
+# ``commit`` runs this before its own final flush, so it flushes first: the
+# flush hook then notes the objects still pending.
 @event.listens_for(Session, "before_commit")
 def _invalidate(session: Session) -> None:
     """Drop the stored views in the transaction that changed their inputs."""
     if session.in_nested_transaction():
         return  # a savepoint release is not the commit; the outer one decides
-    written = _inputs_written(session)
+    session.flush()
+    written = session.info.get(_WRITTEN)
     if not written:
         return
-    kept = SELF_KEYED_KINDS | {kind for kind, skip in NOT_READ_BY.items() if written <= skip}
     try:
         with session.begin_nested():
-            session.execute(delete(ReadSnapshot).where(ReadSnapshot.kind.not_in(kept)))
+            session.execute(delete(ReadSnapshot).where(_dropped_by(written)))
     except Exception as exc:  # a store from before the table holds no views
         logger.debug("read snapshots not cleared: %s", exc)
     # Popped after the delete: the savepoint's autoflush can set it again.
     session.info.pop(_WRITTEN, None)
 
 
-def stale(session: Session, kind: str | None = None) -> bool:
-    """Whether this transaction wrote, or is about to write, an input of *kind*
-    (of any view when ``None``)."""
-    written = _inputs_written(session)
-    return bool(written - NOT_READ_BY.get(kind or "", frozenset()))
+def _overlaid(kind: str | None) -> bool:
+    """Whether a host's finding statuses (``finding_status.status_overlay``)
+    or decision log (``crud.host_authority``) cover an input of *kind*: they
+    count as a write to those tables, so the stored view is stale. A
+    self-keyed kind survives a status write, so it survives the overlay too."""
+    if kind in SELF_KEYED_KINDS:
+        return False
+    from .crud.host_authority import current_authority  # crud imports this module's store
+
+    tables = overlaid_tables()
+    if current_authority() is not None:
+        tables = tables | {"decision_acceptances", "decision_records"}
+    return bool(tables - NOT_READ_BY.get(kind or "", frozenset()))
 
 
-async def mark_current(session: AsyncSession) -> None:
-    """The views just written reflect every write this transaction made."""
+def stale(session: Session, repo_id: str, kind: str) -> bool:
+    """Whether this transaction wrote, or is about to write, an input of
+    *repo_id*'s *kind* view, or a status overlay covers one."""
+    written = session.info.get(_WRITTEN, set()) | _pending_inputs(session)
+    tables = {table for table, repo in written if repo in (None, repo_id)}
+    return bool(tables - NOT_READ_BY.get(kind, frozenset())) or _overlaid(kind)
+
+
+async def mark_current(session: AsyncSession, repo_id: str, kinds: frozenset[str]) -> None:
+    """*repo_id*'s views of *kinds*, just written, reflect every write this
+    transaction made. Any other view those writes are an input to goes now, as
+    the commit would have dropped it: a view only readers store
+    (``fix_first_all``) is not rebuilt here and must not survive the writes it never saw."""
     await session.flush()
+    written = session.info.get(_WRITTEN)
+    if written:
+        current = and_(ReadSnapshot.repository_id == repo_id, ReadSnapshot.kind.in_(kinds))
+        try:
+            async with session.begin_nested():
+                await session.execute(
+                    delete(ReadSnapshot).where(_dropped_by(written), not_(current))
+                )
+        except Exception as exc:
+            # Left marked: the commit then drops every view, these included.
+            logger.debug("read snapshots not cleared: %s", exc)
+            return
     session.info.pop(_WRITTEN, None)
 
 
@@ -228,8 +328,11 @@ async def read_snapshot(session: AsyncSession, repo_id: str, kind: str, key: str
 
     Any failure is a miss and the caller builds live: a store from before
     this table, a row another build wrote, a payload that does not parse.
-    The savepoint keeps that failure off the caller's session.
+    The savepoint keeps that failure off the caller's session. Under a status
+    overlay that covers the view's inputs it is a miss too.
     """
+    if _overlaid(kind):
+        return None
     try:
         async with session.begin_nested():
             row = (
@@ -267,7 +370,12 @@ async def refresh_snapshot(
     reader answers by building live.
     """
     row = await session.get(ReadSnapshot, (repo_id, kind))
-    if row is not None and row.key == key and not force and not stale(session.sync_session, kind):
+    if (
+        row is not None
+        and row.key == key
+        and not force
+        and not stale(session.sync_session, repo_id, kind)
+    ):
         return False
     text = json.dumps(await build(), ensure_ascii=False)
     if row is None:
@@ -357,7 +465,7 @@ async def build_and_store(
     a store this cannot reopen, and a session holding its own input writes,
     which build on ``session``.
     """
-    if stale(session.sync_session, kind):
+    if stale(session.sync_session, repo_id, kind):
         return await build(session)
     engine = _write_back_engine(session)
     if engine is None:

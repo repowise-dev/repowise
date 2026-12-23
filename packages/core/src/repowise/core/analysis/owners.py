@@ -26,12 +26,14 @@ from typing import Any
 from repowise.core.analysis.health.aggregation import module_label
 from repowise.core.analysis.health.rows import field as row_field
 from repowise.core.analysis.health.rows import json_field
+from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 from repowise.core.author_identity import (
     IdentityKind,
     IdentityResolver,
     build_identity_resolver,
     canonicalize_author_email,
 )
+from repowise.core.utc import as_utc
 
 
 def owner_key(name: str | None, email: str | None) -> str:
@@ -48,22 +50,6 @@ def owner_key(name: str | None, email: str | None) -> str:
     if name:
         return f"name:{name.strip()}"
     return ""
-
-
-def as_utc(dt: datetime | str | None) -> datetime | None:
-    """Coerce a stored timestamp to aware UTC; ``None`` when absent or unparseable.
-
-    SQLite hands ``DateTime(timezone=True)`` back naive and artifacts carry ISO
-    text, while per-author times are built aware, so ``min``/``max`` never mix.
-    """
-    if isinstance(dt, str):
-        try:
-            dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    if dt is None:
-        return None
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 @dataclass
@@ -353,7 +339,7 @@ def silo_modules(acc: OwnerAccumulator, module_totals: dict[str, int]) -> int:
     siloed = 0
     for mod, owned in acc.module_files.items():
         total = module_totals.get(mod, 0)
-        if total > 0 and owned / total > 0.8:
+        if total > 0 and owned / total > SILO_OWNER_PCT:
             siloed += 1
     return siloed
 
@@ -371,7 +357,6 @@ def module_share(acc: OwnerAccumulator, module_totals: dict[str, int]) -> dict[s
 __all__ = [
     "OwnerAccumulator",
     "aggregate_owners",
-    "as_utc",
     "is_active",
     "is_quiet",
     "module_share",

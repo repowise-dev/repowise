@@ -21,10 +21,13 @@ to the full rebuild with the reason recorded.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
+
+from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE_TYPES
 
 from ._common import logger
 
@@ -36,7 +39,7 @@ _MAX_SCOPE_SHARE = 0.2
 _SCOPE_FLOOR = 8
 
 # Edges that are not one file resolving another: containment, and git history.
-_NON_RESOLUTION_EDGES = frozenset({"defines", "has_method", "co_changes"})
+_NON_RESOLUTION_EDGES = CONTAINMENT_EDGE_TYPES | TEMPORAL_EDGE_TYPES
 
 # Files that read a C/C++ declaration through includes and source text, not
 # only by a site's name.
@@ -62,12 +65,13 @@ def changed_field_names(
     (``None``), and so does a Go named container type whose container changed
     (``type methodTrees []methodTree``): a range over it reads the declaration
     through fields, parameters and return types no name of the edit spells.
-    Added and removed files count every field they declare. A
+    Added and removed files count every field they declare. A Go file whose build
+    constraint changed counts every name it declares. A
     C/C++ file's other source-read facts are compared the same way
     (:mod:`repowise.core.ingestion.cpp_cross_file_facts`), adding the names
     that reach a fact that changed.
     """
-    from .resolution_cache import GO_CONTAINER_FIELD, field_types
+    from .resolution_cache import GO_BUILD_CONSTRAINT, GO_CONTAINER_FIELD, field_types
     from .surface import is_inert
 
     names: set[str] = set()
@@ -80,17 +84,27 @@ def changed_field_names(
         after = field_types(parsed, source_map.get(path)) if parsed is not None else {}
         if before is None or after is None:
             return None
-        for class_id in set(before) | set(after):
-            old, new = before.get(class_id, {}), after.get(class_id, {})
-            changed = {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
-            if GO_CONTAINER_FIELD in changed:
-                return None
-            names |= changed
+        changed = _changed_fields(before, after)
+        if GO_CONTAINER_FIELD in changed:
+            return None
+        if GO_BUILD_CONSTRAINT in changed:
+            changed.remove(GO_BUILD_CONSTRAINT)
+            changed.update(sym.name for sym in (parsed.symbols if parsed is not None else ()))
+        names |= changed
         fact_names = _changed_fact_names(path, parsed, entry, source_map)
         if fact_names is None:
             return None
         names |= fact_names
     return names
+
+
+def _changed_fields(before: dict[str, dict], after: dict[str, dict]) -> set[str]:
+    """The fields some class of the file gained, lost or declares with another type."""
+    changed: set[str] = set()
+    for class_id in set(before) | set(after):
+        old, new = before.get(class_id, {}), after.get(class_id, {})
+        changed |= {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
+    return changed
 
 
 def _changed_fact_names(
@@ -111,6 +125,20 @@ def _changed_fact_names(
     return {name for name, _fact in (before or frozenset()) ^ (after or frozenset())}
 
 
+def _fields_of(resolutions: dict[str, tuple], types: Collection[str]) -> set[str]:
+    """Every field the saved records give a Go type of one of these names."""
+    if not types:
+        return set()
+    return {
+        name
+        for path, entry in resolutions.items()
+        if path.endswith(".go")
+        for type_id, declared in (entry[2] or {}).items()
+        if type_id.rpartition("::")[2] in types
+        for name in declared
+    }
+
+
 def _resolvable(parsed: Any) -> bool:
     """Whether a build has anything of *parsed* to resolve against other files."""
     return any(
@@ -119,6 +147,7 @@ def _resolvable(parsed: Any) -> bool:
             parsed.calls,
             parsed.heritage,
             parsed.type_refs,
+            parsed.type_mentions,
             parsed.references,
             parsed.registrars,
             parsed.schema_refs,
@@ -189,6 +218,77 @@ def _imported_names_seen(
     for path, touched in import_names:
         if _importers(seed, owners, [path]):
             names |= set(touched)
+    return names
+
+
+def _rebound_by(
+    plan: Any,
+    parsed_files: dict[str, Any],
+    resolutions: dict[str, tuple],
+    targets_of: Callable[[str], list[tuple[str, ...]]],
+) -> dict[str, set[str]]:
+    """``{edited file: the names its imports now bind to something else}``."""
+    from .written_imports import rebound_names
+
+    return {
+        path: rebound_names(
+            bindings,
+            ([found for _r, _s, found in resolutions[path][1]], targets_of(path)),
+            lambda target: target in parsed_files or target in resolutions,
+            lambda targets: _star_closure_names(parsed_files, targets_of, targets),
+        )
+        for path, bindings in plan.switched
+    }
+
+
+def _names_typed_through(
+    seed: dict[str, Any],
+    owners: dict[str, str],
+    graph_builder: Any,
+    edited: Collection[str],
+    resolutions: dict[str, tuple],
+    rebound: dict[str, set[str]],
+) -> set[str] | None:
+    """What any file declares through a name in *rebound*, however many imports away.
+
+    ``pt: Item`` is unedited when ``Item`` is imported from elsewhere, and a
+    file calling ``holder.pt.run()`` spells only ``pt``. A file that imports
+    ``Item`` from the edited one declares through it too, and passes it on.
+    ``None`` when a file it passes through has no field record.
+    """
+    from .resolution_cache import field_types
+    from .written_imports import declared_through
+
+    parsed_files, source_map = graph_builder._parsed_files, graph_builder._source_map
+
+    def fields_of(path: str) -> dict[str, dict[str, str | None]] | None:
+        if path in edited:
+            return field_types(parsed_files[path], source_map.get(path))
+        return resolutions[path][2]
+
+    names: set[str] = set()
+    followed: dict[str, set[str]] = defaultdict(set)
+    pending = list(rebound.items())
+    while pending:
+        path, found = pending.pop()
+        local = found - followed[path]
+        if not local:
+            continue
+        followed[path] |= local
+        fields = fields_of(path)
+        if fields is None:
+            return None
+        names |= declared_through(local, (), parsed_files[path], fields)
+        for importer in _importers(seed, owners, [path]):
+            bindings = [b for imp in parsed_files[importer].imports for b in imp.bindings]
+            theirs = {b.local_name for b in bindings if b.exported_name in local}
+            if any(b.local_name == "*" for b in bindings):
+                theirs |= local
+            fields = fields_of(importer)
+            if fields is None:
+                return None
+            names |= declared_through((), local, parsed_files[importer], fields)
+            pending.append((importer, theirs))
     return names
 
 
@@ -388,10 +488,28 @@ def _rerouted_files(
     return rerouted, names
 
 
-def _with_aliases(names: set[str], parsed_files: dict[str, Any]) -> set[str]:
-    """*names* plus every name a re-export or import alias gives one of them."""
+def _variables_typed_by(resolutions: dict[str, tuple]) -> list[tuple[str, str]]:
+    """``(word, variable)`` for each word a recorded Go package variable is typed from.
+
+    ``var second = root``: a file calling through ``second`` spells no ``root``.
+    """
+    from .resolution_cache import GO_PACKAGE_VARIABLES
+    from .surface_names import _words
+
+    return [
+        (word, name)
+        for entry in resolutions.values()
+        for name, typed_from in (entry[2] or {}).get(GO_PACKAGE_VARIABLES, {}).items()
+        for word in _words(typed_from)
+    ]
+
+
+def _with_aliases(
+    names: set[str], parsed_files: dict[str, Any], resolutions: dict[str, tuple]
+) -> set[str]:
+    """*names* plus every name an alias or a variable's initialiser gives one of them."""
     out = set(names)
-    pairs: list[tuple[str, str]] = []
+    pairs = _variables_typed_by(resolutions)
     for parsed in parsed_files.values():
         pairs.extend((local, exported) for exported, local in parsed.export_aliases.items())
         for imp in parsed.imports:
@@ -412,6 +530,10 @@ def _with_aliases(names: set[str], parsed_files: dict[str, Any]) -> set[str]:
 
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
+
+
+#: Reached files read to name the word that widened a refused edit most.
+_WIDEST_WORD_SAMPLE = 200
 
 
 def _word_pattern(words: Iterable[str], *, fold: bool = False) -> re.Pattern[bytes] | None:
@@ -480,13 +602,33 @@ def _spells(
 
 def _spells_word(pattern: re.Pattern[bytes], text: bytes) -> bool:
     """Whether *pattern* matches *text* at a position no word byte precedes."""
+    return next(_words_spelled(pattern, text), None) is not None
+
+
+def _words_spelled(pattern: re.Pattern[bytes], text: bytes) -> Iterator[bytes]:
+    """The words of *pattern* in *text*, each where no word byte precedes it."""
     match = pattern.search(text)
     while match is not None:
         start = match.start()
         if start == 0 or text[start - 1] not in _WORD_BYTES:
-            return True
+            yield match.group()
         match = pattern.search(text, start + 1)
-    return False
+
+
+def _widest_word(
+    names: Collection[str], stems: Collection[str], files: Collection[str], source_map: dict[str, bytes]
+) -> str | None:
+    """The word of *names* or *stems* that most of *files* spell, judged on a sample."""
+    exact, folded = _word_pattern(names), _word_pattern(stems, fold=True)
+    counts: Counter[bytes] = Counter()
+    for path in sorted(files)[:_WIDEST_WORD_SAMPLE]:
+        text = source_map.get(path) or b""
+        # A word that is both a name and a stem counts once in a file.
+        spelled = set(_words_spelled(exact, text)) if exact else set()
+        counts.update(spelled.union(_words_spelled(folded, text.lower())) if folded else spelled)
+    if not counts:
+        return None
+    return min(counts, key=lambda word: (-counts[word], word)).decode()
 
 
 def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
@@ -519,7 +661,9 @@ def expand_scope(
     cannot re-resolve exactly or is too large to be worth patching.
     *resolutions* must cover every file outside ``plan.scope``.
     """
+    from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
+    from .surface_names import _class_index, _hierarchy, _with_inherited_members
 
     parsed_files = graph_builder._parsed_files
     scope = set(plan.scope)
@@ -534,11 +678,20 @@ def expand_scope(
     # What a file passes on through its imports reaches only its importers.
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
+    rebound = _rebound_by(plan, parsed_files, resolutions, targets_of)
+    typed = _names_typed_through(seed, owners, graph_builder, set(plan.scope), resolutions, rebound)
+    if typed is None:
+        return PatchPlan(False, reason="a file a switched import passes through has no field record")
+    if GO_CONTAINER_FIELD in typed:
+        return PatchPlan(False, reason="an import a named container type goes through changed")
+    embedded = _hierarchy(typed, _class_index(parsed_files.values())[1]) if typed else set()
+    carried |= _fields_of(resolutions, plan.retyped | embedded)
+    carried |= _with_inherited_members(typed, parsed_files.values()) if typed else typed
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
     seeds = names | {"default"} if plan.importers_of else names
-    names |= _with_aliases(seeds, parsed_files) - {"default"}
+    names |= _with_aliases(seeds, parsed_files, resolutions) - {"default"}
     # A C/C++ declaration reaches another language only through the repo-wide
     # name tiers, which key on what a site names and count a name's symbols:
     # such a file is reached when its parsed sites name a symbol the edit
@@ -562,5 +715,73 @@ def expand_scope(
         refused=reason,
     )
     if reason is not None:
+        widest = _widest_word(names, plan.stems, scope - set(plan.scope), source_map)
+        return PatchPlan(False, reason=reason, widest_name=widest)
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)
+
+
+def files_calling_roots(
+    parsed_files: dict[str, Any], resolutions: dict[str, tuple], roots: Collection[str], skip: Collection[str]
+) -> set[str]:
+    """Files outside *skip* that call through a package import rooted in one of *roots*.
+
+    Their package calls are refused or kept by whether the package's first
+    segment is a repo top-level name (``ExternalCallsMixin._names_repo_code``),
+    so they resolve differently once *roots* appear or vanish. A call goes
+    through a binding only when its receiver (or, bare, its name) starts with
+    the binding's local name, so an import no call spells is passed over. The
+    bindings' ``external:`` sources come from the saved resolutions.
+    """
+    from repowise.core.ingestion.call_external import TYPE_BINDERS
+    from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        language = parsed.file_info.language
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(language)
+        # A language of ``TYPE_BINDERS`` binds type names, never import roots: a
+        # file spelling an added or removed type is re-resolved by its name.
+        if ecosystem is None or language in TYPE_BINDERS or path in skip or not parsed.calls:
+            continue
+        if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
+            found.add(path)
+    return found
+
+
+def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: Collection[str]) -> bool:
+    """Whether a call of *parsed* can go through a package import rooted in *roots*."""
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
+
+    heads = {(c.receiver_name or c.target_name).split(".", 1)[0] for c in parsed.calls}
+    return any(
+        source
+        and source.startswith(_EXTERNAL_PREFIX)
+        and binding.local_name.split(".", 1)[0] in heads
+        and module_root(ecosystem, source[len(_EXTERNAL_PREFIX) :]) in roots
+        for imp, (_, sources, _) in zip(parsed.imports, saved, strict=True)
+        for binding, source in zip(imp.bindings, sources, strict=True)
+    )
+
+
+def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
+    """*plan* widened to the files whose package calls a top-level name change reaches.
+
+    The widened plan refreshes: those files' git rows did not change, so their
+    ``co_changes`` edges must be set aside and put back, not dropped with the
+    rest of their edges.
+    """
+    from .surface import PatchPlan
+
+    if not plan.eligible or not plan.roots_changed:
+        return plan
+    parsed_files = graph_builder._parsed_files
+    widen = files_calling_roots(parsed_files, resolutions, plan.roots_changed, set(plan.scope))
+    if not widen:
+        return plan
+    scope = set(plan.scope) | widen
+    reason = _scope_refusal(scope, parsed_files)
+    logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
+    if reason is not None:
         return PatchPlan(False, reason=reason)
-    return replace(plan, scope=tuple(sorted(scope)))
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)

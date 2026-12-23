@@ -1,4 +1,4 @@
-"""External-systems refresh when a dependency manifest changed."""
+"""External-systems refresh when a dependency manifest or version input changed."""
 
 from __future__ import annotations
 
@@ -17,29 +17,31 @@ async def refresh_external_systems(
     *,
     log: LogFn | None = None,
 ) -> bool:
-    """Re-extract + reconcile external systems (C4 L1) when a manifest changed.
+    """Re-extract + reconcile external systems (C4 L1) when a package file changed.
 
     The incremental path historically never refreshed the ``external_systems``
     table, so the C4 architecture panel served the init-time dependency list
     until the next full re-index. Extraction is a bounded repo walk (no LLM, no
-    network), so it is gated on an actual dependency-manifest change in this
-    update's diff — the common no-manifest update pays nothing.
+    network), so it is gated on this update's diff touching a dependency
+    manifest or a file one takes versions from (``gradle.properties``), under
+    its new or old path — any other update pays nothing.
 
-    When a manifest did change, the *whole* repo is re-extracted: it's cheap,
+    When one did change, the *whole* repo is re-extracted: it's cheap,
     and only a complete set supports a clean reconcile that also drops deps
     removed from a manifest. The table is then replaced (removed deps pruned)
     and ``external:{name}`` graph nodes re-linked so a brand-new dependency's
     node isn't left with a NULL FK.
 
     Ceiling: re-extraction walks the repo (depth ≤ 4) rather than parsing only
-    the changed manifests — fine because it runs only on a manifest change and
-    a partial parse can't see cross-manifest removals. Returns ``True`` when a
+    the changed files — fine because it runs only on such a change and a
+    partial parse can't see cross-manifest removals. Returns ``True`` when a
     refresh actually ran.
     """
     log = log or _noop_log
-    from repowise.core.ingestion.external_systems import is_manifest_path
+    from repowise.core.ingestion.external_systems import affects_packages
 
-    if not any(is_manifest_path(fd.path) for fd in file_diffs or []):
+    paths = [p for fd in file_diffs or [] for p in (fd.path, getattr(fd, "old_path", None)) if p]
+    if not any(affects_packages(p) for p in paths):
         return False
 
     from repowise.core.ingestion.external_systems import extract_external_systems
@@ -55,6 +57,7 @@ async def refresh_external_systems(
             "version": r.version,
             "declared_in": r.declared_in,
             "is_dev_dep": r.is_dev_dep,
+            "package": r.package,
         }
         for r in records
     ]

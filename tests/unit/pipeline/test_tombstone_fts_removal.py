@@ -47,6 +47,7 @@ async def session(engine):
 async def _seed(session, fts: FullTextSearch, *paths: str) -> str:
     repo = await upsert_repository(session, name="r", local_path="/tmp/r")
     await session.commit()
+    fts = fts.for_repository(repo.id)
     for path in paths:
         await upsert_page(
             session,
@@ -95,7 +96,7 @@ async def test_a_tombstoned_page_is_deleted_from_the_full_text_index(session, en
 
     marked = await mark_tombstone_pages(session, repo_id, [("src/gone.py", [])])
     await session.commit()
-    await fts.delete_many(marked)
+    await fts.for_repository(repo_id).delete_many(marked)
 
     assert [r.page_id for r in await fts.search("xylophone", limit=10)] == ["file_page:src/kept.py"]
 
@@ -124,7 +125,7 @@ async def test_a_renamed_file_is_dropped_under_its_old_path(session, engine):
 
     marked = await mark_tombstone_pages(session, repo_id, tombstone_candidates(diffs))
     await session.commit()
-    await fts.delete_many(marked)
+    await fts.for_repository(repo_id).delete_many(marked)
 
     assert await fts.search("xylophone", limit=10) == []
 
@@ -212,6 +213,7 @@ async def test_api_contract_page_is_tombstoned_and_returned_with_file_page(sessi
     await fts.ensure_index()
     repo = await upsert_repository(session, name="r", local_path="/tmp/r")
     await session.commit()
+    fts = fts.for_repository(repo.id)
     path = "api/service.proto"
     for ptype in ("file_page", "api_contract"):
         pid = f"{ptype}:{path}"
@@ -277,7 +279,7 @@ async def test_postgresql_fts_queries_exclude_tombstoned_pages():
         def connect(self):
             return _FakeCtx()
 
-    fts = FullTextSearch(_FakeEngine())
+    fts = FullTextSearch(_FakeEngine(), repository_id="repo-1")
     await fts.list_indexed_ids()
     await fts.search("xylophone", limit=5)
     await fts.search("xylophone", limit=5, repository_id="repo-1")

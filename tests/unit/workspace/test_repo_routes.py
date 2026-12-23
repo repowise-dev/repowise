@@ -14,6 +14,7 @@ from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 from repowise.core.workspace.repo_routes import (
     Route,
+    read_routes,
     refresh_route_table,
     routes_fingerprint,
     routes_from_contracts,
@@ -141,6 +142,85 @@ def test_an_express_route_names_the_imported_modules_function(tmp_path: Path) ->
     assert (inline.handler, inline.handler_symbol_id) == (None, None)
     # A call wrapping the handler names the wrapper's result, not a function.
     assert (wrapped.handler, wrapped.handler_symbol_id) == (None, None)
+
+
+def _chain_routes(tmp_path: Path, files: dict[str, str]) -> list[Route]:
+    """Rows for *files* through the HTTP extractor and the handler read."""
+    from repowise.core.workspace.extractors.http import HttpExtractor
+
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    contracts = HttpExtractor().extract(tmp_path, "api")
+    return routes_from_contracts(contracts, None, lambda rel: (tmp_path / rel).read_text())
+
+
+def test_a_route_chain_serves_each_verb_under_the_routers_mount(tmp_path: Path) -> None:
+    rows = _chain_routes(
+        tmp_path,
+        {
+            "app.js": (
+                "const express = require('express');\n"
+                "const app = express();\n"
+                "app.use('/v1/users', require('./routes/user.route'));\n"
+            ),
+            "routes/user.route.js": (
+                "const express = require('express');\n"
+                "const userController = require('../controllers/user');\n"
+                "const router = express.Router();\n"
+                "router\n"
+                "  .route('/')\n"
+                "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
+                "  .get(auth('getUsers'), userController.getUsers);\n"
+                "router.route('/:userId').all(mw).get(userController.getUser).patch(\n"
+                "  (req, res) => res.send('x'));\n"
+                "// router.route('/old').get(userController.old);\n"
+                "/* router.route('/older').get(userController.older); */\n"
+                "module.exports = router;\n"
+            ),
+        },
+    )
+    assert [(r.method, r.path, r.line, r.handler) for r in rows] == [
+        ("POST", "/v1/users", 6, "userController.createUser"),
+        ("GET", "/v1/users", 7, "userController.getUsers"),
+        ("GET", "/v1/users/{param}", 8, "userController.getUser"),
+        # Two verbs on one line: each takes its own call's last argument, and
+        # an inline function names none.
+        ("PATCH", "/v1/users/{param}", 8, None),
+    ]
+    assert {r.framework for r in rows} == {"express"}
+
+
+def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Path) -> None:
+    rows = _chain_routes(
+        tmp_path,
+        {
+            "app.js": (
+                "const app = require('express')();\n"
+                "app.route('/a').get(listA).post(createA); app.route('/b').get(listB);\n"
+                "app.route('/x', sub);\n"
+                "app.use('/users', require('./u'));\n"
+                # A chain in a string or a trailing comment is no route and
+                # leaves the live call's handler alone.
+                "const docs = \"app.route('/ghost').get(fake)\";\n"
+                "app.get('/d', live); // app.route('/d').get(dead);\n"
+            ),
+            # A mounted root GET beside a POST on the path the mount ends in.
+            "u.js": (
+                "const router = require('express').Router();\n"
+                "router.route('/').get(home); router.route('/users').post(create);\n"
+                "module.exports = router;\n"
+            ),
+        },
+    )
+    assert [(r.method, r.path, r.handler) for r in rows] == [
+        ("GET", "/a", "listA"),
+        ("GET", "/b", "listB"),
+        ("POST", "/a", "createA"),
+        ("GET", "/d", "live"),
+        ("GET", "/users", "home"),
+        ("POST", "/users/users", "create"),
+    ]
 
 
 def test_an_annotation_stack_binds_the_method_it_annotates() -> None:
@@ -488,6 +568,55 @@ async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
         await index.close()
 
 
+async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.pipeline.incremental.routes import held_files
+    from repowise.core.workspace.extractors import base
+
+    files = {
+        "app.py": _APP.replace("\n", "\r\n"),
+        "web/server.js": "const app = require('express')();\napp.use('/api', users);\n"
+        "app.get('/health', (req, res) => res.send('ok'));\n",
+        "web/client.ts": "export const load = () => fetch('/users/1');\n",
+        "skipped/app.py": _APP,
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(text.encode())
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text("exclude_patterns: [skipped/]\n")
+    walked = await read_routes(tmp_path, None)
+    assert {r.path for r in walked} == {"/users/{param}", "/health"}
+
+    # A file that failed to parse is held without its bytes.
+    held = {rel: text.encode() for rel, text in files.items() if rel != "web/server.js"}
+    builder = GraphBuilder(tmp_path)
+    builder.traversed_file_paths = set(files)
+    monkeypatch.setattr(base, "walk_source_files", lambda *_a, **_k: 1 / 0)
+    assert await read_routes(tmp_path, None, held_files(builder, held)) == walked
+
+    # A build that took in submodules or nested repos holds files the route table leaves out.
+    for wider in ({"include_submodules": True}, {"include_nested_repos": True}):
+        builder = GraphBuilder(tmp_path, **wider)
+        builder.traversed_file_paths = set(files)
+        assert held_files(builder, held) is None
+
+
+def test_routes_alone_are_the_providers_of_the_full_read(tmp_path: Path) -> None:
+    from repowise.core.workspace.extractors import HttpExtractor, HttpRouteExtractor
+
+    (tmp_path / "app.py").write_text(_APP)
+    (tmp_path / "api.ts").write_text(
+        "const api = axios.create({ baseURL: '/api' });\n"
+        "export const load = () => api.get('/users');\n"
+        "router.post('/users', create);\n"
+    )
+    every = HttpExtractor().extract(tmp_path)
+    routes = HttpRouteExtractor().extract(tmp_path)
+    assert {c.role for c in every} == {"provider", "consumer"}
+    assert routes == [c for c in every if c.role == "provider"]
+
+
 async def test_a_missing_checkout_keeps_the_stored_rows(tmp_path: Path) -> None:
     repo = tmp_path / "svc"
     repo.mkdir()
@@ -552,3 +681,84 @@ async def test_a_failed_write_keeps_the_rows_and_clears_the_stamp(
         assert await stored_routes_fingerprint(session, repo_id) is None
     finally:
         await index.close()
+
+
+def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) -> None:
+    from repowise.core.workspace.contracts import bind_symbol_ids
+    from repowise.core.workspace.extractors.http import HttpExtractor
+
+    files = {
+        "app/api/a/route.ts": (
+            "const handler = async (req: Request) => Response.json({});\n"
+            "export { handler as GET, handler as POST };\n"
+        ),
+        "app/api/c/route.ts": (
+            "const GET = withAuth(async () => Response.json({}));\n"
+            "export { GET };\n"
+            "export const { PUT } = handlers;\n"
+        ),
+        # The local is declared elsewhere: never bound by its name repo-wide,
+        # nor to a method here that shares it.
+        "app/api/d/route.ts": (
+            "import { other } from './x';\nclass Foo { other() {} }\nexport { other as GET };\n"
+        ),
+        "app/api/g/route.ts": "class Bar { handler() {} }\nexport { handler as GET };\n",
+        # A re-export with a comment before its `from` is still a re-export.
+        "app/api/h/route.ts": (
+            "const handler = () => {};\nexport { handler as GET } /* fwd */ from './o';\n"
+        ),
+        "app/api/e/route.ts": 'export { GET } from "../c/route";\n',
+        "lib/other.ts": "export function other() {}\n",
+        # An alias of another verb, and an export list above a function it
+        # does not export: never the function below.
+        "app/api/f/route.ts": (
+            "export async function PATCH() {}\n"
+            "export const PUT = PATCH;\n"
+            'export { GET } from "../c/route";\n'
+            "async function helper() {}\n"
+        ),
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    index = _index(
+        _sym("app/api/a/route.ts", "handler", 1, 1),
+        _sym("app/api/c/route.ts", "GET", 1, 1),
+        _sym("lib/other.ts", "other", 1, 1),
+        _sym("app/api/f/route.ts", "PATCH", 1, 1),
+        _sym("app/api/f/route.ts", "helper", 4, 4),
+        _method("app/api/d/route.ts", "Foo", "other", 2),
+        _method("app/api/g/route.ts", "Bar", "handler", 1),
+        _sym("app/api/h/route.ts", "handler", 1, 1),
+        root=tmp_path,
+    )
+    contracts = HttpExtractor().extract(tmp_path, "api")
+    bind_symbol_ids(contracts, index)
+    rows = routes_from_contracts(contracts, index, lambda rel: (tmp_path / rel).read_text())
+    assert [(r.method, r.path, r.handler, r.handler_symbol_id) for r in rows] == [
+        ("GET", "/api/a", "handler", "app/api/a/route.ts::handler"),
+        ("POST", "/api/a", "handler", "app/api/a/route.ts::handler"),
+        ("GET", "/api/c", "GET", "app/api/c/route.ts::GET"),
+        ("PUT", "/api/c", None, None),
+        ("GET", "/api/d", None, None),
+        ("GET", "/api/e", None, None),
+        ("PATCH", "/api/f", None, "app/api/f/route.ts::PATCH"),
+        ("PUT", "/api/f", "PATCH", "app/api/f/route.ts::PATCH"),
+        ("GET", "/api/f", None, None),
+        ("GET", "/api/g", "handler", None),
+        ("GET", "/api/h", None, None),
+    ]
+
+
+def _method(path: str, owner: str, name: str, line: int) -> IndexedSymbol:
+    return IndexedSymbol(
+        symbol_id=f"{path}::{owner}.{name}",
+        name=name,
+        qualified_name=f"{owner}.{name}",
+        kind="method",
+        signature="",
+        file_path=path,
+        start_line=line,
+        end_line=line,
+        visibility="public",
+    )

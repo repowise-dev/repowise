@@ -200,8 +200,7 @@ def _private_graph(source: str, **member: object) -> tuple[nx.DiGraph, dict[str,
     graph = nx.DiGraph()
     path = f"{_CLASSES}/OrderService.cls"
     _file(graph, path, [_class("OrderService", modifiers=["global"])])
-    # A private method is never judged (members are reached through their
-    # type); a private nested class is.
+    # A private nested class is judged like a private method.
     sym = {"name": "Recalc", "kind": "class", "visibility": "private", "parent_name": "OrderService",
            "start_line": 4, "end_line": 5, **member}
     _file(graph, path, [sym])
@@ -313,9 +312,11 @@ def test_a_script_kept_as_a_class_file_is_named_by_its_path(tmp_path: Path) -> N
 )
 def test_a_visualforce_shaped_class_is_a_root(member: dict) -> None:
     # Pages are not parsed yet, so the controller shape keeps the class live.
+    # Its methods are still judged by name: a page in the repository binds them.
     graph, sources = _service_graph()
     path = f"{_CLASSES}/OrderService.cls"
     _file(graph, path, [{**member, "parent_name": "OrderService", "start_line": 2, "end_line": 3}])
+    sources["force-app/main/default/pages/Order.page"] = '<apex:commandButton action="{!save}"/>'
     assert _analyze(graph, sources).findings == []
 
 
@@ -384,3 +385,143 @@ def test_a_name_in_a_file_ingestion_skipped_is_a_use(tmp_path: Path) -> None:
     rel = "force-app/main/default/staticresources/app.js"
     report = _analyze(graph, sources, repo_root=tmp_path, unindexed=[(rel, "size")])
     assert _dead_files(report) == set()
+
+
+# ---- Methods: judged by name, since Apex has no method reflection ----------
+
+_SERVICE = f"{_CLASSES}/OrderService.cls"
+_CALLER = f"{_CLASSES}/OrderController.cls"
+
+
+def _method(name: str, line: int, visibility: str = "public", **extra) -> dict:
+    return {"name": name, "kind": "method", "parent_name": "OrderService", "visibility": visibility,
+            "start_line": line, "end_line": line + 1, "modifiers": [visibility], **extra}
+
+
+def _methods_graph(
+    *methods: dict, caller: str = "OrderService.ship();", parent: str | None = None
+) -> tuple[nx.DiGraph, dict[str, str]]:
+    """OrderService, live through a test, with *methods* on lines 2-3, 4-5, ..."""
+    graph, sources = _service_graph()
+    _file(graph, _SERVICE, list(methods))
+    body = "".join(f"  void {m['name']}() {{\n  }}\n" for m in methods)
+    header = f"public class OrderService{f' implements {parent}' if parent else ''} {{\n"
+    sources[_SERVICE] = header + body + "}\n"
+    sources[f"{_CLASSES}/OrderServiceTest.cls"] = f"@IsTest class OrderServiceTest {{ void t() {{ {caller} }} }}\n"
+    return graph, sources
+
+
+def test_a_public_method_nothing_names_is_reported_below_deletion_ready() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("refund", 4))
+    report = _analyze(graph, sources)
+    assert _flagged(report) == {("unused_export", "refund")}
+    (finding,) = report.findings
+    assert not finding.safe_to_delete
+    assert "importers" not in finding.reason
+
+
+def test_a_private_method_its_own_file_never_calls_is_reported() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("recalc", 4, "private"))
+    assert _flagged(_analyze(graph, sources)) == {("unused_internal", "recalc")}
+    sources[_SERVICE] = sources[_SERVICE].replace("void ship() {\n", "void ship() {\n RECALC();", 1)
+    assert _analyze(graph, sources).findings == []
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (_CALLER, "public class OrderController { void go() { new OrderService().Refund(); } }"),
+        ("force-app/main/default/pages/Order.page", '<apex:commandButton action="{!refund}"/>'),
+        ("force-app/main/default/lwc/orders/orders.js", "import refund from '@salesforce/apex/OrderService.refund';"),
+    ],
+)
+def test_a_method_another_live_file_or_markup_names_is_used(path: str, text: str) -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("refund", 4))
+    if path.endswith(".cls"):
+        _file(graph, path, [_class("OrderController")])
+        sources[f"{_CLASSES}/OrderServiceTest.cls"] += "class X { OrderController c; }\n"
+    sources[path] = text
+    assert _analyze(graph, sources).findings == []
+
+
+def test_a_getter_is_used_by_the_property_a_page_binds() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("getTotal", 4))
+    sources["force-app/main/default/pages/Order.page"] = "<apex:outputText value=\"{!total}\"/>"
+    assert _analyze(graph, sources).findings == []
+
+
+def test_a_name_in_a_dead_class_is_no_use() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("refund", 4))
+    _file(graph, _CALLER, [_class("OrderController")])
+    sources[_CALLER] = "public class OrderController { void go() { new OrderService().refund(); } }"
+    assert ("unused_export", "refund") in _flagged(_analyze(graph, sources))
+
+
+def test_the_methods_of_a_dead_class_are_left_to_its_finding() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("refund", 4), caller="")
+    assert _flagged(_analyze(graph, sources)) == {("unreachable_file", None), ("unused_export", "OrderService")}
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        _method("OrderService", 4),  # constructor
+        _method("recalc", 4, "private", parent_name=""),  # anonymous-Apex script function
+        _method("hashCode", 4),
+        _method("refund", 4, modifiers=["public", "override"]),
+        _method("refund", 4, modifiers=["public", "abstract"]),
+        _method("refund", 4, "private", decorators=["@TestVisible\n private"]),
+        _method("refund", 4, decorators=["@InvocableMethod(label='Refund')\n public static"]),
+    ],
+)
+def test_a_method_dispatch_or_the_platform_reaches_is_not_reported(method: dict) -> None:
+    graph, sources = _methods_graph(_method("ship", 2), method)
+    assert _analyze(graph, sources).findings == []
+
+
+def test_an_interface_method_is_not_reported() -> None:
+    graph = nx.DiGraph()
+    path = f"{_CLASSES}/Pricing.cls"
+    _file(graph, path, [
+        {"name": "Pricing", "kind": "interface", "start_line": 1, "end_line": 3},
+        {"name": "quote", "kind": "method", "parent_name": "Pricing", "visibility": "private",
+         "start_line": 2, "end_line": 2},
+    ])
+    sources = {path: "public interface Pricing {\n  Decimal quote();\n}\n",
+               f"{_CLASSES}/PricingTest.cls": "@IsTest class PricingTest { Pricing p; }\n"}
+    _file(graph, f"{_CLASSES}/PricingTest.cls", [_class("PricingTest")], is_test=True)
+    assert _analyze(graph, sources).findings == []
+
+
+@pytest.mark.parametrize("parent", ["Queueable", "BaseJob"])
+def test_a_public_method_of_a_platform_contract_type_is_not_reported(parent: str) -> None:
+    # Directly, or through a repository base class that implements the contract.
+    graph, sources = _methods_graph(_method("ship", 2), _method("execute", 4), parent=parent)
+    heritage = {_SERVICE: [HeritageRelation(child_name="OrderService", parent_name=parent,
+                                             kind="implements", line=1)]}
+    if parent == "BaseJob":
+        base = f"{_CLASSES}/BaseJob.cls"
+        _file(graph, base, [_class("BaseJob")])
+        sources[base] = "public abstract class BaseJob implements Queueable {}\n"
+        heritage[base] = [HeritageRelation(child_name="BaseJob", parent_name="Queueable",
+                                           kind="implements", line=1)]
+    assert _flagged(_analyze(graph, sources, heritage=heritage)) == set()
+
+
+def test_a_platform_contract_holds_beside_a_nested_type_of_the_same_name() -> None:
+    graph, sources = _methods_graph(_method("ship", 2), _method("compare", 4), parent="System.Comparator")
+    heritage = {_SERVICE: [HeritageRelation(child_name="OrderService", parent_name="Comparator",
+                                             kind="implements", line=1)]}
+    _file(graph, _CALLER, [_class("OrderController"), {**_class("Comparator"), "parent_name": "OrderController"}])
+    sources[_CALLER] = "public class OrderController { class Comparator {} }\n"
+    flagged = _flagged(_analyze(graph, sources, heritage=heritage))
+    assert ("unused_export", "compare") not in flagged
+
+
+def test_a_controller_is_judged_only_when_its_page_is_in_the_repository() -> None:
+    graph, sources = _methods_graph(
+        _method("ship", 2), _method("saveOrder", 4, signature="public saveOrder() -> PageReference")
+    )
+    assert _analyze(graph, sources).findings == []
+    sources["force-app/main/default/pages/Order.page"] = '<apex:page controller="OrderService"/>'
+    assert _flagged(_analyze(graph, sources)) == {("unused_export", "saveOrder")}

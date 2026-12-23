@@ -96,8 +96,9 @@ class Component:
     criticality: str | None = None
     tags: tuple[str, ...] = ()
     capability: str | None = None
-    #: "declared", or how a derived one was found: "service", "module", "directory",
-    #: or "repo" for one component covering a repo nothing else divides.
+    #: "declared", or how a derived one was found: "service", "build-unit",
+    #: "module", "directory", or "repo" for one component covering a repo
+    #: nothing else divides.
     source: str = "declared"
     #: The catalog file a declared component came from.
     declared_in: str | None = None
@@ -168,9 +169,18 @@ def read_catalog(repo_root: Path | str) -> Catalog:
     return catalog
 
 
+#: How components are derived with no catalog. Bump it when derivation changes
+#: (``components.resolve``), so kept change evidence is resolved again.
+DERIVATION = "build-units-1"
+
+
 def catalog_digest(repo_root: Path | str) -> str:
-    """A digest of the catalog files as they are on disk; one value when there are none."""
-    digest = hashlib.sha256()
+    """A digest of the catalog files as they are on disk; one value when there are none.
+
+    It also covers :data:`DERIVATION`, so components kept under an older way
+    of deriving them are resolved again on read.
+    """
+    digest = hashlib.sha256(DERIVATION.encode())
     root = Path(repo_root)
     for rel in CATALOG_FILES:
         try:

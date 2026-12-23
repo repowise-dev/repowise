@@ -25,7 +25,7 @@ from repowise.core.analysis.health.signals import file_signals
 from repowise.core.analysis.health.trends import file_trend
 from repowise.core.analysis.patch_coverage import file_on_disk_freshness
 from repowise.core.attribution import attribution_enabled
-from repowise.core.exclusion import build_exclude_spec
+from repowise.core.exclusion import build_exclude_spec, node_is_excluded
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence import crud
@@ -34,7 +34,6 @@ from repowise.core.persistence.decision_graph import get_governing_decisions
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitFunctionBlame,
-    Page,
     WikiSymbol,
 )
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
@@ -50,12 +49,28 @@ from repowise.server.routers.code_health import (
 from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.schemas.files import PinDocResponse
 from repowise.server.schemas.git import file_attribution_fields
+from repowise.server.services.document_symbols import DOCUMENT_SYMBOL_LIMIT, load_document_symbols
 
 router = APIRouter(
     prefix="/api/repos",
     tags=["files"],
     dependencies=[Depends(verify_api_key)],
 )
+
+
+def _partner_path(partner: Any) -> str | None:
+    """The file path a co-change partner record names, if it names one.
+
+    Records carry ``file_path`` (``path`` on older rows); a bare string is a
+    path already. ``None`` when the entry names no file, so the caller keeps
+    a record it cannot judge rather than dropping data on a shape guess.
+    """
+    if isinstance(partner, str):
+        return partner
+    if isinstance(partner, dict):
+        path = partner.get("file_path") or partner.get("path")
+        return path if isinstance(path, str) else None
+    return None
 
 
 def _json_or(raw: str | None, default: Any) -> Any:
@@ -167,9 +182,18 @@ async def files_index(
     # page behind it, so its row rendered as a wall of em-dashes linking to a
     # 404. Dropped before the percentile is taken, so ranking a file against a
     # node the reader can never open cannot skew where it lands.
+    # Files the repo rules exclude are stale rows the same way: the file was
+    # tracked, then added to `.gitignore` (or `exclude_patterns`), and the
+    # index was never rebuilt. Dropped with the external/framework nodes, so
+    # neither the rows, `total`, `languages` nor the percentile sees them.
+    exclude_spec = build_exclude_spec(repo.local_path)
     all_nodes = await crud.get_all_file_metrics(session, repo_id)
-    nodes = [n for n in all_nodes if not is_external(n.node_id)]
-    degrees = await crud.get_graph_metrics(session, repo_id)
+    nodes = [
+        n
+        for n in all_nodes
+        if not is_external(n.node_id) and not node_is_excluded(n.node_id, exclude_spec)
+    ]
+    degrees = await crud.get_graph_metrics(session, repo_id, exclude_spec=exclude_spec)
     metrics_by_path = {m.file_path: m for m in await crud.get_health_metrics(session, repo_id)}
     git_by_path = await crud.get_all_git_metadata(session, repo_id)
     # The stored report, not the copy the health pass took of it.
@@ -289,7 +313,7 @@ async def pin_file_doc(
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
     page_id = f"file_page:{file_path}"
-    page = await crud.get_page(session, page_id, repository_id=repo_id)
+    page = await crud.get_page(session, repo_id, page_id)
     if page is None:
         # Lightweight "wanted" row: template provenance means it reads as
         # unwritten (so the heuristics know there is nothing yet), and the
@@ -315,7 +339,7 @@ async def pin_file_doc(
         # so the old doc is revived as stale: selection picks it up and
         # regenerates it.
         page.freshness_status = "stale"
-    page = await crud.set_page_pinned(session, page_id, True, repository_id=repo_id)
+    page = await crud.set_page_pinned(session, repo_id, page_id, True)
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found")
     await session.commit()
@@ -378,7 +402,7 @@ async def file_detail(
         raise HTTPException(status_code=404, detail=f"File not indexed: {file_path}")
 
     # --- Wiki page ref ----------------------------------------------------
-    page_row = await session.get(Page, (repo_id, f"file_page:{file_path}"))
+    page_row = await crud.get_page(session, repo_id, f"file_page:{file_path}")
     wiki_page = (
         {
             "id": page_row.id,
@@ -431,7 +455,15 @@ async def file_detail(
         git = _hotspot_from_row(git_meta).model_dump(mode="json")
         git["significant_commits"] = _json_or(git_meta.significant_commits_json, [])
         git["top_authors"] = _json_or(git_meta.top_authors_json, [])
-        git["co_change_partners"] = _json_or(git_meta.co_change_partners_json, [])
+        # Partners in files the repo rules exclude are stale rows, like the
+        # excluded nodes the index drops: the partner was recorded before the
+        # file was excluded. Filtered with the same spec the dependents list
+        # above uses, so the two halves of the git block agree.
+        git["co_change_partners"] = [
+            partner
+            for partner in _json_or(git_meta.co_change_partners_json, [])
+            if not node_is_excluded(_partner_path(partner), exclude_spec)
+        ]
         # symbol_id -> counted fixes that landed in it. Joined here rather than
         # onto HotspotResponse so the hotspots list does not carry a per-symbol
         # map on every row; only this page has symbols to spend it on.
@@ -596,9 +628,12 @@ async def file_detail(
         for f in serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
     ]
 
+    document_symbols = await load_document_symbols(session, repo_id, repo.local_path, file_path)
     return {
         "file_path": file_path,
         "wiki_page": wiki_page,
+        "document_symbols": document_symbols[:DOCUMENT_SYMBOL_LIMIT],
+        "document_symbol_count": len(document_symbols),
         "health": health,
         "git": git,
         "coverage": coverage,

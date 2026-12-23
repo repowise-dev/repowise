@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { ArrowLeft } from "lucide-react";
 import { RouteError } from "@repowise-dev/ui/shared/route-states";
@@ -14,6 +15,15 @@ export default function WorkspaceError({
   reset: () => void;
 }) {
   const t = useTranslations("errors");
+  const router = useRouter();
+  const [, startTransition] = useTransition();
+  // A server render that threw is fetched again only on a refresh; reset()
+  // alone re-renders the boundary over the same failed payload.
+  const retry = () =>
+    startTransition(() => {
+      router.refresh();
+      reset();
+    });
 
   useEffect(() => {
     console.error(error);
@@ -25,7 +35,7 @@ export default function WorkspaceError({
       message={t("workspaceErrorFallback")}
       digest={error.digest}
       digestLabel={t("digest")}
-      onRetry={reset}
+      onRetry={retry}
       retryLabel={t("retry")}
       back={
         <Link href="/">

@@ -17,7 +17,7 @@ import click
 
 from repowise.cli.ci import ci_notices
 from repowise.cli.helpers import console, repo_index_session, resolve_command_target, run_async
-from repowise.cli.output import emit_json, format_option
+from repowise.cli.output import emit_json, emit_no_index, format_option
 
 _RELATIVE = re.compile(r"^(\d+)([dh])$")
 
@@ -28,12 +28,20 @@ def _parse_since(value: str | None) -> datetime | None:
         return None
     m = _RELATIVE.match(value.strip())
     if m:
-        n, unit = int(m.group(1)), m.group(2)
-        return datetime.now(UTC) - (timedelta(days=n) if unit == "d" else timedelta(hours=n))
+        try:
+            n, unit = int(m.group(1)), m.group(2)
+            window = timedelta(days=n) if unit == "d" else timedelta(hours=n)
+            return datetime.now(UTC) - window
+        except (ValueError, OverflowError) as exc:
+            raise click.BadParameter(
+                "relative window is outside the supported date range", param_hint="--since"
+            ) from exc
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise click.BadParameter(f"expected 7d, 12h or an ISO date, got {value!r}") from exc
+        raise click.BadParameter(
+            f"expected 7d, 12h or an ISO date, got {value!r}", param_hint="--since"
+        ) from exc
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
@@ -82,11 +90,7 @@ def events_command(
     root = target.narrow(ci_notices(fmt), command="events").resolve()
     read = run_async(_read(root, _parse_since(since), kinds, limit))
     if read is None:
-        if fmt in ("json", "jsonl"):
-            emit_json({"error": "No index found. Run `repowise init` first."})
-        else:
-            console.print("No index found. Run `repowise init` first.")
-        raise SystemExit(1)
+        emit_no_index(fmt)
     events, runs = read
     if fmt == "json":
         emit_json({"events": [to_cloudevent(e) for e in events]})

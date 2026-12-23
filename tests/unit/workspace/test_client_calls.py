@@ -551,6 +551,28 @@ class TestImportedUrlBuilders:
             ("axios", "POST", "/api/orgs/{param}/users/{param}"),
         }
 
+    def test_object_members_beside_an_inline_source_map(self):
+        from repowise.core.workspace.extractors.http.url_builders import url_builder_mounts
+
+        # A 300k-character word: tried at every character it took minutes.
+        source_map = "//# sourceMappingURL=data:application/json;base64," + "eyJ2" * 75_000
+        # A long run of digits: stepped over in one go, holding no state per digit.
+        digits = "const big = '" + "9" * 2_000_000 + "';"
+        content = (
+            "export default {\n"
+            "  user: () => '/api/user',\n"
+            "  conv: (id) => `/api/conv/${id}`,\n"
+            "  $org: () => '/api/org',\n"
+            "};\n" + digits + "\n" + source_map + "\n"
+        )
+        mounts = url_builder_mounts(ScanContext("web", "src/endpoints.ts", ".ts", content))
+        assert mounts == {
+            "url-builder:endpoints:user": "/api/user",
+            "url-builder:endpoints:conv": "/api/conv/{param}",
+            "url-builder:endpoints:$org": "/api/org",
+            "url-builders-present": "",
+        }
+
     def test_branching_builder_is_unresolved(self, tmp_path):
         files = {
             "src/endpoints.ts": (
@@ -565,3 +587,79 @@ class TestImportedUrlBuilders:
             ),
         }
         assert self._extract_paths(tmp_path, files) == {("axios", "GET", "/api/user")}
+
+
+class TestWrapperDetectionGates:
+    """The two wrapper-detection gaps of repowise-dev/repowise#6447."""
+
+    def test_a_url_nested_in_a_query_builder_is_read_as_the_outer_call(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = 'request(withQuery(`${base}/x`, { a: 1 }));'
+        (row,) = wrapper_calls(content, frozenset())
+        assert (row.callee, row.url) == ("request", "`${base}/x`")
+
+    def test_a_non_http_inner_and_outer_callee_is_not_read(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        assert list(wrapper_calls('format(escape(`/x`))', frozenset())) == []
+
+    def test_an_http_sounding_factory_name_is_not_a_call(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        assert list(wrapper_calls("createUsersApi('/api/v1')", frozenset())) == []
+
+    def test_a_factory_call_with_a_method_option_still_reads(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "makeRequest('/api/v1', { method: 'POST' });"
+        (row,) = wrapper_calls(content, frozenset())
+        assert row.method == "POST"
+
+    def test_outer_call_options_set_the_method(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "request(withQuery('/x', { a: 1 }), { method: 'POST' });"
+        (row,) = wrapper_calls(content, frozenset())
+        assert row.callee == "request"
+        assert row.method == "POST"
+
+    def test_an_http_sounding_factory_adopted_outward_is_not_a_call(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        assert list(wrapper_calls("createUsersApi(withPrefix('/api/v1'))", frozenset())) == []
+
+    def test_a_make_call_with_a_path_parameter_and_query_still_reads(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "makeRequest<Overview>(`/overview/${userId}?date_range=30`)"
+        (row,) = wrapper_calls(content, frozenset())
+        assert row.url == "`/overview/${userId}?date_range=30`"
+
+    def test_a_make_call_that_is_not_a_factory_name_still_reads(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        # makeRequest builds nothing: it does not end in api/clients, so the
+        # factory skip must not swallow its bare-prefix call either.
+        (row,) = wrapper_calls("makeRequest('/api/users')", frozenset())
+        assert (row.callee, row.url) == ("makeRequest", "'/api/users'")
+
+    def test_a_literal_inside_a_callback_argument_is_not_read_outward(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "apiRequest(opts, function () { track(`${base}/users`) })"
+        assert list(wrapper_calls(content, frozenset())) == []
+
+    def test_the_outer_call_is_found_past_balanced_sibling_calls(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "request (a(b(1)), c(), withQuery( '/x'), { method: 'PUT' })"
+        (row,) = wrapper_calls(content, frozenset())
+        assert (row.callee, row.url, row.method) == ("request", "'/x'", "PUT")
+
+    def test_a_method_key_only_before_the_call_names_no_verb(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "const opts = { method: 'POST' };\napiCall('/x', opts)"
+        (row,) = wrapper_calls(content, frozenset())
+        assert (row.callee, row.method) == ("apiCall", None)

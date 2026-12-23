@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....analysis.finding_registry import excluded_types
@@ -18,14 +18,15 @@ from .....analysis.health.finding_identity import (
     legacy_finding_public_id,
 )
 from .....analysis.health.governance import GOVERNANCE_BIOMARKERS
-from .....analysis.health.rows import detail_map
+from .....analysis.health.rows import detail_map, field
 from .....analysis.health.scoring import ADVISORY_DIMENSION
 from .....analysis.health.worth import LowPriority, finding_priorities
-from ....batches import chunked
+from ....batches import chunked, scalars_in
 from ....models import HealthFinding, _new_uuid, _now_utc
 from ..._shared import _BATCH_SIZE
 from ...graph import get_test_file_paths
 from .._notes import KEEP, next_note
+from ..index_presence import finding_in_index
 from ..shown import gated_counts, shown
 from .exclude import _filter_excluded_paths, health_exclude_spec
 
@@ -214,12 +215,20 @@ async def upsert_health_findings(
     *,
     file_paths: list[str],
     dimension: str | None = None,
+    keep_dimension: str | None = None,
 ) -> None:
     """Replace open findings **only for the given file paths**.
 
     Used by the incremental ``repowise update`` path so unchanged files
     keep their findings instead of being wiped on every partial re-index.
+    *dimension* replaces that dimension's findings alone; *keep_dimension*
+    replaces all but that one's.
     """
+    kept_types = {
+        field(f, "biomarker_type")
+        for f in findings
+        if keep_dimension is not None and field(f, "dimension") == keep_dimension
+    }
     # One pass per piece of the paths. A finding's public id carries its file,
     # so it only ever folds into a triaged row of its own piece.
     for chunk in chunked(sorted(set(file_paths))):
@@ -229,23 +238,20 @@ async def upsert_health_findings(
         ]
         if dimension is not None:
             predicates.append(HealthFinding.dimension == dimension)
+        if keep_dimension is not None:
+            # A row from before the column names no dimension: its type tells.
+            own = HealthFinding.dimension
+            untold = and_(own.is_(None), HealthFinding.biomarker_type.not_in(kept_types))
+            predicates.append(or_(untold, own != keep_dimension))
         await _delete_open(session, predicates)
 
         allowed = set(chunk)
         scoped = [
             finding
             for finding in findings
-            if (finding.file_path if hasattr(finding, "file_path") else finding.get("file_path"))
-            in allowed
-            and (
-                dimension is None
-                or (
-                    getattr(finding, "dimension", None)
-                    if hasattr(finding, "dimension")
-                    else finding.get("dimension")
-                )
-                == dimension
-            )
+            if field(finding, "file_path") in allowed
+            and (dimension is None or field(finding, "dimension") == dimension)
+            and (keep_dimension is None or field(finding, "dimension") != keep_dimension)
         ]
         await _insert_keeping_triage(session, repository_id, scoped, predicates)
 
@@ -328,6 +334,8 @@ async def get_health_findings(
     statuses = [s.strip() for s in status.split(",") if s.strip()]
     if "all" not in statuses:
         q = q.where(HealthFinding.status.in_(statuses or ["open"]))
+    if statuses != ["open"]:
+        q = q.where(finding_in_index(HealthFinding))
     if dimension is None and exclude_dimensions:
         q = q.where(
             or_(
@@ -357,8 +365,6 @@ async def get_health_findings(
         )
     if file_path is not None:
         q = q.where(HealthFinding.file_path == file_path)
-    if file_paths is not None:
-        q = q.where(HealthFinding.file_path.in_(list(file_paths)))
     if dimension is not None:
         # Older rows predate the split and carry a NULL dimension that homes
         # under "defect"; fold those in so a defect filter never drops them.
@@ -377,10 +383,11 @@ async def get_health_findings(
         threshold = order.get(min_severity, 0)
         allowed = [k for k, v in order.items() if v >= threshold]
         q = q.where(HealthFinding.severity.in_(allowed))
-    q = q.order_by(HealthFinding.health_impact.desc())
-    result = await session.execute(q)
+    # Read in pieces when scoped, so the impact order is applied again over all.
+    found = await scalars_in(session, q, HealthFinding.file_path, file_paths)
+    found.sort(key=lambda f: f.health_impact, reverse=True)
     kept = _filter_excluded_paths(
-        list(result.scalars().all()),
+        found,
         await health_exclude_spec(session, repository_id),
     )
     # A filter that drops some of a function's findings would misread its

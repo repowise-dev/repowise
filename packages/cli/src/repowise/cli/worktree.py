@@ -132,22 +132,11 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         # helper carries the pages with their versions, parents and FTS rows.
         from repowise.core.persistence.crud import repo_level_page_rekey_statements
 
-        has_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_fts'").fetchone()
-        ver_cols = {
-            r[1] for r in conn.execute("PRAGMA table_info(wiki_page_versions)").fetchall()
-        }
-        fts_cols = (
-            {r[1] for r in conn.execute("PRAGMA table_info(page_fts)").fetchall()}
-            if has_fts is not None
-            else set()
-        )
+        has_fts = conn.execute(
+            "SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'"
+        ).fetchone()
         for sql, params in repo_level_page_rekey_statements(
-            repo_id,
-            old_name,
-            dest_repo.name,
-            has_page_fts=has_fts is not None,
-            has_versions_repo_col="repository_id" in ver_cols,
-            has_fts_repo_col="repository_id" in fts_cols,
+            repo_id, old_name, dest_repo.name, has_page_fts=has_fts is not None
         ):
             conn.execute(sql, params)
         conn.commit()
@@ -180,7 +169,9 @@ def seed_index_from_base(
     moved past the worktree's fork point is still a valid start, and update
     has no full init to fall back to.
     """
-    sweep_stale_seed_backups([root, *repo_paths])
+    # A dry run only validates: it must leave the old backups and seed dirs alone.
+    if not dry_run:
+        sweep_stale_seed_backups([root, *repo_paths])
 
     temp_dirs: list[tuple[Path, Path]] = []
     success = True

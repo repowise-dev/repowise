@@ -391,9 +391,9 @@ async def test_a_v1_store_is_never_carried_forward(
     walked: list[str] = []
     original = base.iter_source_files
 
-    def recording(repo_path, wanted, exclude=None):
+    def recording(repo_path, wanted, exclude=None, **kwargs):
         walked.append(Path(repo_path).name)
-        return original(repo_path, wanted, exclude)
+        return original(repo_path, wanted, exclude, **kwargs)
 
     monkeypatch.setattr(base, "iter_source_files", recording)
 

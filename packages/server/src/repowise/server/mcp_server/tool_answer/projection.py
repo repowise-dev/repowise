@@ -13,6 +13,7 @@ from typing import Any
 from repowise.server.mcp_server._code_rationale import can_lead_answer
 from repowise.server.mcp_server._helpers import resolve_enum_argument
 from repowise.server.mcp_server._meta import answer_hint
+from repowise.server.mcp_server._submodules import attach_submodules_note
 from repowise.server.mcp_server.tool_answer.config import (
     _BODY_NOTE,
     _BODY_NOTE_TAIL,
@@ -23,10 +24,17 @@ from repowise.server.mcp_server.tool_answer.config import (
     _NO_SYNTHESIS_NOTE,
     _RATIONALE_NOTE,
 )
+from repowise.server.mcp_server.tool_answer.errors import attach_errors
+from repowise.server.mcp_server.tool_answer.measured import attach_measured
 from repowise.server.mcp_server.tool_answer.origin import wants_origin
 from repowise.server.mcp_server.tool_answer.pointers import attach_pointers
 from repowise.server.mcp_server.tool_answer.symbols import attach_truncation_contract
-from repowise.server.mcp_server.tool_answer.verify import answer_anchor, verify_line
+from repowise.server.mcp_server.tool_answer.verify import (
+    NOT_FOUND_STEP,
+    answer_anchor,
+    is_not_found,
+    verify_line,
+)
 from repowise.server.mcp_server.tool_answer.withheld import _parse_continuation
 
 _COLLECTIONS = (
@@ -60,7 +68,7 @@ def _path(row: Any) -> str | None:
 def _nav_path(row: Any) -> str | None:
     """Comparable file path for navigation rows and symbol-qualified evidence."""
     path = row["file"] if isinstance(row, dict) and row.get("file") else _path(row)
-    return path.split("::", 1)[0] if isinstance(path, str) else None
+    return path.split("::", 1)[0].split("#", 1)[0] if isinstance(path, str) else None
 
 
 def _text(row: Any, *keys: str) -> str:
@@ -710,7 +718,13 @@ def _set_next_step(payload: dict[str, Any], question: str, *, expanded: bool) ->
         return
     anchor = answer_anchor(payload, question)
     if anchor is None:
-        if not expanded:
+        if is_not_found(payload):
+            payload.setdefault("next_action_hint", NOT_FOUND_STEP)
+            # One next step: the generic "read the top row" hint contradicts it.
+            meta = payload.get("_meta")
+            if isinstance(meta, dict) and meta.get("hint") in _GENERIC_META_HINTS:
+                meta.pop("hint")
+        elif not expanded:
             step = _DEFAULT_NEXT_STEP.get(_shape_confidence(payload), _DEFAULT_NEXT_STEP["low"])
             payload.setdefault("next_action_hint", step)
         return
@@ -776,7 +790,14 @@ def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str,
     for row, served, continuation in cuts:
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
         if continuation and row.get("continuation"):
-            hint = hint.replace(f"'{continuation}'", f"'{row['continuation']}'")
+            # The hint names the range as ``read <path>:<a>-<b>``; a longer path
+            # or number sharing the text is not it. A withheld symbol's range
+            # (its line to the same end) still holds after the cut.
+            hint = re.sub(
+                rf"(?<![\w/.-]){re.escape(continuation)}(?!\d)",
+                lambda _m, new=row["continuation"]: new,
+                hint,
+            )
     payload["next_action_hint"] = hint
 
 
@@ -1118,6 +1139,44 @@ def _stamp_completeness(payload: dict[str, Any]) -> None:
         meta.pop("complete", None)
 
 
+#: Caller-named identifiers kept per call, and the longest name kept. A call
+#: names a handful; past these it is pasting text, which the question takes.
+_MAX_IDENTIFIERS = 12
+_MAX_IDENTIFIER_CHARS = 100
+
+
+def clean_identifiers(raw: Any) -> tuple[tuple[str, ...], dict[str, Any] | None]:
+    """The names of *raw* worth ranking, and an ``ignored_arguments`` entry for the rest.
+
+    A bare string is one name. Blanks and exact repeats drop silently; a
+    name that is not a string, is longer than :data:`_MAX_IDENTIFIER_CHARS` or
+    comes past the first :data:`_MAX_IDENTIFIERS` is counted in the entry. The
+    call answers either way.
+    """
+    if raw is None:
+        return (), None
+    items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else [raw]
+    kept: dict[str, None] = {}
+    dropped = 0
+    for item in items:
+        name = item.strip() if isinstance(item, str) else None
+        if name is None or len(name) > _MAX_IDENTIFIER_CHARS:
+            dropped += 1
+        elif name:
+            # Case is kept: ``FooBar`` ranks as two words, ``foobar`` as one.
+            kept.setdefault(name, None)
+    names = tuple(kept)
+    dropped += max(0, len(names) - _MAX_IDENTIFIERS)
+    note = None
+    if dropped:
+        note = {
+            "argument": "identifiers",
+            "dropped": dropped,
+            "takes": f"up to {_MAX_IDENTIFIERS} names of at most {_MAX_IDENTIFIER_CHARS} characters",
+        }
+    return names[:_MAX_IDENTIFIERS], note
+
+
 def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Project the completed raw result once, regardless of cache or early return."""
 
@@ -1127,8 +1186,12 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         scope: str | None = None,
         repo: str | None = None,
         include: list[str] | None = None,
+        identifiers: Any = None,
     ) -> dict[str, Any]:
-        raw = await fn(question=question, scope=scope, repo=repo, include=include)
+        names, dropped = clean_identifiers(identifiers)
+        raw = await fn(
+            question=question, scope=scope, repo=repo, include=include, identifiers=names
+        )
         # Only a keyless reply with bodies reads source at projection time.
         root = (
             await _resolve_root(repo)
@@ -1141,9 +1204,20 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         await _refresh_freshness(payload, repo)
         # The lean projection may drop flow_path; the raw reply still says it walked a chain.
         await attach_pointers(payload, repo, question, chain=bool(raw.get("flow_path")))
+        # Read per call, never cached: the newest run leads a speed question.
+        await attach_measured(payload, repo, question, scope)
+        # Read per call too: the newest error window leads a production-failure question.
+        await attach_errors(payload, repo, question, scope)
+        await attach_submodules_note(payload, repo, question)
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)
+        if dropped:
+            payload.setdefault("_meta", {}).setdefault("ignored_arguments", []).append(dropped)
+        # Named like scope and repo, so a call rebuilt from the recovery keeps its leg.
+        recovery = payload.get("_meta", {}).get("projection", {}).get("recovery")
+        if names and recovery:
+            recovery["arguments"]["identifiers"] = list(names)
         await _declare_replaced_reads(payload, root, repo)
         return payload
 
@@ -1169,4 +1243,4 @@ async def _declare_replaced_reads(
     declare_replaced(payload, tokens)
 
 
-__all__ = ["project_answer_payload", "projected_answer"]
+__all__ = ["clean_identifiers", "project_answer_payload", "projected_answer"]

@@ -25,6 +25,7 @@ from repowise.core.ingestion.models import (
     SYMBOL_USE_EDGE_TYPES,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
+from repowise.core.persistence.crud import get_page
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
 from repowise.core.persistence.models import (
     GraphEdge,
@@ -41,13 +42,18 @@ from repowise.server.mcp_server._helpers import (
     escape_like,
     filter_dicts_by_key,
     filter_path_list,
+    is_excluded,
     no_source_field,
     serves_no_source,
 )
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
 from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
-from repowise.server.mcp_server._symbol_lookup import spotlight_owners
+from repowise.server.mcp_server._symbol_lookup import (
+    is_header_declaration,
+    match_note,
+    spotlight_owners,
+)
 from repowise.server.mcp_server.tool_context.enrichment import _MIN_CALL_CONFIDENCE
 from repowise.server.mcp_server.tool_context.files import files_section
 from repowise.server.mcp_server.tool_context.preview import (  # noqa: F401  (re-exported)
@@ -75,7 +81,6 @@ from repowise.server.mcp_server.tool_context.sections import (  # noqa: F401  (r
     CardSection,
     CardState,
     _agent_provenance,
-    _as_utc,
     _call_graph_section,
     _changes_section,
     _community_section,
@@ -200,6 +205,7 @@ async def _resolve_one_target(
     repo_root: Any = None,
     collector: OmissionCollector | None = None,
     as_of_ts: datetime | None = None,
+    rename_to: str | None = None,
 ) -> dict:
     """Resolve a single target and return its full context."""
     query = TargetQuery(
@@ -212,6 +218,7 @@ async def _resolve_one_target(
         repo_root=repo_root,
         collector=collector,
         as_of_ts=as_of_ts,
+        rename_to=rename_to,
     )
     resolved = await resolve_target(query)
     if isinstance(resolved, dict):
@@ -500,6 +507,8 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
                 card.session, card.repo_id, sym_node_id, card.query.exclude_spec
             )
         )
+    if sym_matches:
+        await _match_fields(card, sym, len(sym_matches), docs)
     # Candidates
     if len(sym_matches) > 1:
         docs["candidates"] = filter_dicts_by_key(
@@ -515,6 +524,48 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
             "file_path",
             card.query.exclude_spec,
         )
+
+
+async def _match_fields(card: CardState, sym: Any, matches: int, docs: dict[str, Any]) -> None:
+    """``match_note`` when *sym* is not the exact unique match, and a header
+    declaration's ``definition``."""
+    if note := match_note(card.query.target, sym, matches):
+        docs["match_note"] = note
+    if is_header_declaration(sym.file_path, sym.kind, sym.language) and (
+        definition := await _source_definition(card, sym)
+    ):
+        docs["definition"] = definition
+
+
+async def _source_definition(card: CardState, sym: Any) -> str | None:
+    """The id of the C/C++ source definition a header declaration *sym* names.
+
+    The call graph attaches callers to the definition, so the declaration's own
+    callers read empty; this points at the symbol that holds them.
+    """
+    res = await card.session.execute(
+        select(WikiSymbol.symbol_id, WikiSymbol.file_path, WikiSymbol.kind, WikiSymbol.language)
+        .where(
+            WikiSymbol.repository_id == card.repo_id,
+            WikiSymbol.name == sym.name,
+            WikiSymbol.parent_name.is_(None)
+            if sym.parent_name is None
+            else WikiSymbol.parent_name == sym.parent_name,
+            WikiSymbol.language.in_(("c", "cpp")),
+        )
+        .order_by(WikiSymbol.file_path, WikiSymbol.symbol_id)
+    )
+    found = [
+        symbol_id
+        for symbol_id, path, kind, language in res.all()
+        if kind == sym.kind
+        and not is_header_declaration(path, kind, language)
+        and not is_excluded(path, card.query.exclude_spec)
+    ]
+    # Several bodies (platform variants, same-named statics, overloads) are
+    # not one definition; the candidates list already serves those. Ceiling:
+    # a lone body of another overload links too; parameter types would tell.
+    return symbol_identity(found[0]) if len(found) == 1 else None
 
 
 async def _symbol_documentation(
@@ -537,8 +588,10 @@ async def _symbol_documentation(
 
 async def _spotlight_page(card: CardState, sym: Any) -> Page | None:
     """The spotlight page written for *sym*, if one was and *sym* owns it."""
-    page = await card.session.get(
-        Page, (card.repo_id, compute_page_id("symbol_spotlight", f"{sym.file_path}::{sym.name}"))
+    page = await get_page(
+        card.session,
+        card.repo_id,
+        compute_page_id("symbol_spotlight", f"{sym.file_path}::{sym.name}"),
     )
     # A tombstoned spotlight was deselected or its file is gone; either way its
     # body is no longer this symbol's documentation.

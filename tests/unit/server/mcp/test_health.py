@@ -617,20 +617,43 @@ async def test_get_health_suggestion_text_emitted_once_as_legend(setup_mcp, heal
     assert all(isinstance(v, str) and v for v in legend.values())
 
 
+@pytest.fixture
+def fix_first_due(monkeypatch):
+    """Every Fix-first item of ``health_data`` read as due (``next``).
+
+    The fixture's one function sits under the break-up bars, so core tiers its
+    item ``later``: the backlog, which the dashboard never lists as the queue.
+    Tests of the queue block's paging and lead read the same items as due.
+    """
+    from dataclasses import replace
+
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    async def due(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        return replace(queue, items=tuple(replace(i, tier="next") for i in queue.items))
+
+    monkeypatch.setattr(loading, "load_fix_first", due)
+
+
 @pytest.mark.asyncio
-async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data):
+async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data, fix_first_due):
     """The dashboard recommends, not just ranks: one queue, one lead."""
     from repowise.server.mcp_server import get_health
 
     block = (await get_health())["fix_first"]
     lead = block["lead"]
-    # Only the lead carries its next call; every item's is one fix_id away.
-    assert {k: v for k, v in lead.items() if k != "next_call"} == block["items"][0]
+    # Only the lead carries its next call and its inline plan (it is due);
+    # every item's is one fix_id away.
+    inline = {"next_call", "first_step", "verify"}
+    assert {k: v for k, v in lead.items() if k not in inline} == block["items"][0]
     # The file's strongest code-shape finding, said in plain words.
     assert lead["kind"] == "finding"
     assert lead["target"]["file_path"] == "src/auth/service.py"
     assert lead["title"] == "Reduce the branching in authenticate"
-    assert set(lead) == {
+    assert set(lead) - {"first_step", "verify"} == {
         "id", "tier", "kind", "title", "target", "why", "gain", "effort", "confidence",
         "next_call",
     }
@@ -644,6 +667,63 @@ async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data)
     missing = await get_health(fix_id="fix1_00000000000000000000")
     assert missing["found"] is False and missing["item"] is None
     assert "fix1_" in missing["next_action"] and "act_" in missing["next_action"]
+
+
+
+@pytest.mark.asyncio
+async def test_a_later_item_waits_in_the_backlog_not_the_queue(setup_mcp, health_data):
+    """``later`` items are the backlog: never listed as the queue, never its lead,
+    and one named call away. A repository with nothing due answers an empty queue."""
+    from repowise.server.mcp_server import get_health
+
+    block = (await get_health())["fix_first"]
+    assert block["items"] == [] and block["lead"] is None
+    assert block["items_total"] == block["counts"]["due"] == 0
+    assert block["counts"]["eligible"] >= 1
+    assert block["backlog_call"] == "get_health(only=['fix_first'], include=['backlog'])"
+    assert "detail_call" not in block
+
+    backlog = (await get_health(only=["fix_first"], include=["backlog"]))["fix_first"]
+    assert backlog["list"] == "backlog" and "backlog_call" not in backlog
+    assert backlog["items"] and all(i["tier"] == "later" for i in backlog["items"])
+    assert backlog["items_total"] == backlog["counts"]["eligible"] - backlog["counts"]["due"]
+    # The lead stays the queue's: a backlog item never leads.
+    assert backlog["lead"] is None
+    # A later item carries no inline first step: it is not due.
+    assert all("first_step" not in i for i in backlog["items"])
+
+
+
+@pytest.mark.asyncio
+async def test_the_backlog_is_named_only_where_the_queue_leaves_room(
+    setup_mcp, health_data, monkeypatch
+):
+    """A page the due items fill names no backlog, so the default dashboard is
+    never larger than it was; the page the queue ends on names it."""
+    from dataclasses import replace
+
+    from repowise.server.mcp_server import get_health
+    from repowise.server.mcp_server.tool_health import loading
+
+    real = loading.load_fix_first
+
+    async def mixed(session, repository_id, **kwargs):
+        queue = await real(session, repository_id, **kwargs)
+        items = tuple(
+            replace(queue.items[0], id=f"fix1_{i:020d}", rank=i, tier="next" if i < 10 else "later")
+            for i in range(30)
+        )
+        return replace(queue, items=items, totals=replace(queue.totals, eligible=30, shown=30))
+
+    monkeypatch.setattr(loading, "load_fix_first", mixed)
+    dashboard = (await get_health())["fix_first"]
+    assert len(dashboard["items"]) == 5 and "backlog_call" not in dashboard
+    assert all(i["tier"] == "next" for i in dashboard["items"])
+    page = (await get_health(only=["fix_first"], limit=25))["fix_first"]
+    assert len(page["items"]) == 10 and page["items_total"] == 10
+    assert "include=['backlog']" in page["backlog_call"]
+    backlog = (await get_health(only=["fix_first"], include=["backlog"], limit=25))["fix_first"]
+    assert len(backlog["items"]) == 20 and {i["tier"] for i in backlog["items"]} == {"later"}
 
 
 @pytest.mark.asyncio
@@ -1291,7 +1371,7 @@ async def test_limit_zero_means_no_rows_not_one_row(setup_mcp, health_data):
 
 
 @pytest.mark.asyncio
-async def test_the_fix_first_lead_is_identical_at_every_limit(setup_mcp, health_data):
+async def test_the_fix_first_lead_is_identical_at_every_limit(setup_mcp, health_data, fix_first_due):
     """``limit`` caps how many items show, never which one leads."""
     from repowise.server.mcp_server import get_health
 
@@ -1806,7 +1886,7 @@ async def test_refactoring_plans_honour_scope(setup_mcp, health_data, session):
 
 
 @pytest.mark.asyncio
-async def test_fix_first_named_page_honours_limit_and_cursor(setup_mcp, health_data):
+async def test_fix_first_named_page_honours_limit_and_cursor(setup_mcp, health_data, fix_first_due):
     """``only=["fix_first"]`` pages the queue by ``limit`` (up to 25) and
     ``cursor``; the bare dashboard keeps its five-item head. Both carry the
     count vocabulary and the same lead."""
@@ -1896,7 +1976,7 @@ async def test_due_items_carry_their_first_step_once_and_only_in_the_head(
 
 @pytest.mark.asyncio
 async def test_fix_first_page_grows_only_when_limit_is_passed(
-    setup_mcp, health_data, monkeypatch
+    setup_mcp, health_data, monkeypatch, fix_first_due
 ):
     """``only=["fix_first"]`` with no ``limit`` costs what the dashboard block
     does (five items, with the next page named); a passed ``limit`` pages up to 25."""
@@ -2568,7 +2648,7 @@ async def test_a_narrowed_target_is_not_reported_as_config_excluded(
 
 
 @pytest.mark.asyncio
-async def test_the_fix_first_lead_names_a_cause_an_edit_can_remove(setup_mcp, health_data):
+async def test_the_fix_first_lead_names_a_cause_an_edit_can_remove(setup_mcp, health_data, fix_first_due):
     """An instruction must be actionable: history markers are context, never the lead."""
     from repowise.server.mcp_server import get_health
 
@@ -2580,7 +2660,7 @@ async def test_the_fix_first_lead_names_a_cause_an_edit_can_remove(setup_mcp, he
 
 @pytest.mark.asyncio
 async def test_default_dashboard_is_compact_before_final_delivery(
-    setup_mcp, health_data, monkeypatch
+    setup_mcp, health_data, monkeypatch, fix_first_due
 ):
     """Five ranked lists at the default limit compose past the host's cap.
 
@@ -2610,7 +2690,7 @@ async def test_a_response_that_fits_is_not_trimmed(setup_mcp, health_data):
 
 @pytest.mark.asyncio
 async def test_tool_local_budget_does_not_preempt_final_delivery(
-    setup_mcp, health_data, monkeypatch
+    setup_mcp, health_data, monkeypatch, fix_first_due
 ):
     """The blocks that let a caller recover must survive the cut that caused it."""
     from repowise.server.mcp_server import get_health
@@ -2758,10 +2838,7 @@ async def test_requested_empty_plans_explain_real_pipeline_state(setup_mcp, heal
         "no_supported_structured_transformation",
         "refactoring_detector_disabled_or_failed",
     ]
-    assert status["next_action"] == {
-        "tool": "get_symbol",
-        "arguments": {"symbol_id": "src/auth/service.py:10-80"},
-    }
+    assert status["next_action"] == {"read": "src/auth/service.py:10-80"}
 
 
 @pytest.mark.asyncio

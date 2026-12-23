@@ -28,13 +28,25 @@ gains a discriminator:
   ``getTile``: only the const twin is suffixed, so the other keeps its id.
 - ``#<tag>(<predicate>)`` on the last segment: one build variant of a symbol
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
-  mean any variant.
+  mean any variant. A Rust item in a macro block carries the block's name,
+  ``lib.rs::f#cfg(cfg_rt!)``.
+- ``#impl(<trait>)`` on a Rust method that several impls of one type declare:
+  ``Error::from#impl(From<Io>)`` beside ``Error::from#impl(From<Utf8Error>)``.
+  One trait of several types adds the type: ``get#impl(Store_for_Repo<Mem>)``.
+  An inherent method keeps the plain id. ``#in(<enum>)`` on a Rust enum variant
+  another definition of the file shares its name with, ``Signal#in(Request)``;
+  the other keeps the plain id unless it is a variant too. Build variants of
+  one such member add their predicate, ``from#impl(From<Io>,cfg(unix))``.
 - `` `<digits> `` on a type segment: the CLR generic arity that tells a C#
   ``IFoo<T>`` from a same-file ``IFoo``, ``IFoo.cs::IFoo`1``. Its members
   carry the suffix in ``parent_name`` and so in their own ids.
 - ``#setter`` / ``#deleter`` on a Python property's ``@x.setter`` or
   ``@x.deleter`` def, ``m.py::C::x#setter``. The getter keeps the plain id,
   and no call names the mutator, so the suffix is no payload to split off.
+- ``#type`` on a TypeScript type alias or interface sharing its name with a
+  value of the same scope, ``commands.ts::Theme#type`` beside the
+  ``const Theme``. The value keeps the plain id; interfaces that merge keep
+  sharing one. Like ``#setter``, it is no payload to split off.
 
 ``Symbol.name``, ``qualified_name`` and the signature never change, and a name
 declared once keeps its plain id. Discriminators are registered per language
@@ -50,6 +62,7 @@ from typing import Any
 
 from ..ids import SYMBOL_SEP
 from .decorator_names import property_mutator_role
+from .lang_helpers.python import is_local
 from .models import Symbol
 from .return_types import signature_parameter_count, signature_parameters
 from .type_names import strip_type_arguments, type_argument_count
@@ -60,6 +73,8 @@ _PAYLOAD = re.compile(
     r"\d+(?:\([^()]*\))?(?:<.*>)?(?:~\d+)?(?:`\d+)?(?:@\w+(?:`\d+)?)?|[A-Za-z_]\w*\(.*\)"
 )
 _COUNT = re.compile(r"\d+")
+# A payload that names the owner of a Rust member, with its build variant's predicate.
+_RUST_OWNER = re.compile(r"(?P<owner>(?:impl|in)\(.*?)(?:,(?P<cfg>cfg\(.*\)))?\)")
 _GENERIC_ARITY = re.compile(r"`\d+$")
 
 #: The name of the synthetic per-file symbol that top-level calls hang off.
@@ -90,10 +105,30 @@ def symbol_id_discriminator(symbol_id: str) -> str | None:
 
 
 def symbol_id_arity(symbol_id: str) -> str | None:
-    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``."""
+    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``.
+
+    A Rust owner is no arity: ``from#impl(From<Io>)`` gives None.
+    """
     payload = symbol_id_discriminator(symbol_id)
     count = _COUNT.match(payload) if payload else None
-    return count.group() if count else payload
+    if payload is None or count is not None:
+        return count.group() if count else None
+    owned = _RUST_OWNER.fullmatch(payload)
+    return owned["cfg"] if owned else payload
+
+
+def build_variant_set(symbol_id: str) -> str | None:
+    """What the build variants of one symbol share, or None for an id that is no variant.
+
+    ``f#cfg(unix)`` -> ``f``, ``from#impl(From<Io>,cfg(unix))`` -> ``from#impl(From<Io>)``.
+    """
+    base, payload = split_symbol_id(symbol_id)
+    if payload is None or _COUNT.match(payload):
+        return None
+    owned = _RUST_OWNER.fullmatch(payload)
+    if owned is None:
+        return base
+    return f"{base}#{owned['owner']})" if owned["cfg"] else None
 
 
 def overload_signature(symbol_id: str) -> str | None:
@@ -140,6 +175,19 @@ def module_symbol_id(path: str) -> str:
 def file_of_symbol(symbol_id: str) -> str:
     """The file path an id starts with: ``A.java::A::m`` -> ``A.java``; a file id is itself."""
     return symbol_id.partition(SYMBOL_SEP)[0]
+
+
+def constructed_class(symbol_id: str) -> str | None:
+    """``path::Foo`` for a Python constructor ``path::Foo::__init__``, else None."""
+    owner, sep, name = symbol_id.rpartition("::")
+    if not sep or name != "__init__" or "::" not in owner:
+        return None
+    return owner if file_of_symbol(symbol_id).endswith((".py", ".pyi")) else None
+
+
+def constructs_label(class_id: str) -> str:
+    """``constructs Foo``: how a caller reaching ``Foo.__init__`` through ``Foo(...)`` is labelled."""
+    return f"constructs {id_segment_name(class_id.rpartition('::')[2])}"
 
 
 def local_symbol_id(symbol_id: str) -> str:
@@ -343,13 +391,113 @@ def _normalize_cfg_whitespace(predicate: str) -> str:
     return "".join(result)
 
 
+_RUST_MACRO_BLOCK = re.compile(r"\w+!")
+
+
 def _rust_cfg_predicate(symbol: Symbol) -> str | None:
-    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None."""
+    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None.
+
+    The macro blocks around it (``cfg_rt!``) count as conditions of their own:
+    ``cfg(all(cfg_rt!,unix))``.
+    """
+    conditions = [d for d in symbol.decorators if _RUST_MACRO_BLOCK.fullmatch(d)]
     for decorator in symbol.decorators:
         predicate = _normalize_cfg_whitespace(decorator)
         if predicate.startswith("cfg(") and predicate.endswith(")"):
-            return predicate
-    return None
+            conditions.append(predicate[4:-1])
+            break
+    if len(conditions) > 1:
+        return f"cfg(all({','.join(conditions)}))"
+    return f"cfg({conditions[0]})" if conditions else None
+
+
+_RUST_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_RUST_LIFETIME = re.compile(r"'\w+\b(?!')\s*,?")
+_RUST_GLOBAL_PATH = re.compile(r"(?<![\w>\s])\s*::|^\s*::")
+_TRAILING_COMMA = re.compile(r",(?=[>)\]])")
+_PUNCTUATION_SPACE = re.compile(r"\s*([^\w\s])\s*")
+
+
+def _rust_trait_tag(written: str) -> str:
+    """``From<&'a io::Error>`` -> ``From<&io_Error>``: a trait as an id spells it.
+
+    Lifetimes and comments go, and ``Fn(A) -> B`` reads ``Fn(A)=B``. Paths stay,
+    since ``From<io::Error>`` and ``From<fmt::Error>`` often meet in one type.
+    The result holds no space, ``.``, ``/``, ``#`` or ``::``, which id
+    consumers split on.
+    """
+    text = _RUST_LIFETIME.sub("", _RUST_COMMENT.sub(" ", written).replace("r#", ""))
+    text = _RUST_GLOBAL_PATH.sub("", text).replace("->", "=")
+    text = _PUNCTUATION_SPACE.sub(r"\1", text.strip()).replace("<>", "")
+    text = _TRAILING_COMMA.sub("", text)
+    return re.sub(r"\s+|::|[./#]", "_", text)
+
+
+def _rust_enum_of(variant: Symbol, symbols: list[Symbol]) -> str | None:
+    """The enum whose body holds *variant*."""
+    holders = [
+        s for s in symbols if s.kind == "enum" and s.start_line <= variant.start_line <= s.end_line
+    ]
+    return max(holders, key=lambda s: s.start_line).name if holders else None
+
+
+def rust_impl_member_id(symbol: Symbol, implementing: str) -> str:
+    """The id of a trait method written for the type *implementing*, with both named in
+    full. :func:`settle_rust_owners` cuts it to what the file needs."""
+    trait = _rust_trait_tag(symbol.explicit_interface or "")
+    return f"{symbol.id}#impl({trait}_for_{_rust_trait_tag(implementing)})"
+
+
+def _rust_owners(members: list[Symbol], symbols: list[Symbol]) -> dict[int, str]:
+    """The trait impl or the enum that declares each of *members*, by index.
+
+    The implementing type is named only where one trait has several here.
+    """
+    traits = {}
+    for i, s in enumerate(members):
+        payload = split_symbol_id(s.id)[1]
+        if payload is not None:
+            trait = _rust_trait_tag(s.explicit_interface or "")
+            traits[i] = (trait, payload.removeprefix(f"impl({trait}_for_").removesuffix(")"))
+    types_of = Counter(trait for trait, _ in set(traits.values()))
+    owners = {
+        i: f"impl({trait}_for_{type_}" if types_of[trait] > 1 else f"impl({trait}"
+        for i, (trait, type_) in traits.items()
+    }
+    for i, symbol in enumerate(members):
+        if symbol.kind == "variable" and (enum := _rust_enum_of(symbol, symbols)):
+            owners[i] = f"in({enum}"
+    return owners
+
+
+def settle_rust_owners(symbols: list[Symbol]) -> None:
+    """Tell apart members of one name by the trait or the enum that declares each, in place.
+
+    A trait method comes with the id :func:`rust_impl_member_id` gives it.
+    """
+    groups: dict[str, list[Symbol]] = defaultdict(list)
+    for symbol in symbols:
+        groups[split_symbol_id(symbol.id)[0]].append(symbol)
+    for base, members in groups.items():
+        owners = _rust_owners(members, symbols) if len(members) > 1 else {}
+        for symbol in members:
+            symbol.id = base
+        _tag_rust_owners(members, owners)
+
+
+def _tag_rust_owners(members: list[Symbol], owners: Mapping[int, str]) -> None:
+    owned: dict[str, list[Symbol]] = defaultdict(list)
+    for i, owner in owners.items():
+        owned[owner].append(members[i])
+    left = [s for i, s in enumerate(members) if i not in owners]
+    # An impl block is no definition of its type: it shares the type's id by design.
+    if len(owned) + any(s.kind != "impl" for s in left) < 2:
+        return
+    for owner, group in owned.items():
+        predicates = {_rust_cfg_predicate(symbol) for symbol in group}
+        for symbol in group:
+            predicate = _rust_cfg_predicate(symbol) if len(predicates) > 1 else None
+            symbol.id = f"{symbol.id}#{owner}{',' + predicate if predicate else ''})"
 
 
 # Which discriminator tells colliding members apart, per language. A build
@@ -396,15 +544,24 @@ def _first_definition_keeps_node(existing: dict[str, Any] | None, sym: Symbol) -
     return not (sym.kind in _CALLABLE_KINDS and existing.get("kind") not in _CALLABLE_KINDS)
 
 
+def _is_local_beside(symbol: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Is *symbol* local to a Python function, and *held* a definition that is not?"""
+    return is_local(symbol) and held.get("is_declaration") is False and not is_local(held)
+
+
 def takes_shared_id(existing: dict[str, Any] | None, sym: Symbol) -> bool:
     """Does *sym* take its id from *existing*, the attributes of the symbol that holds it?
 
     A declaration never displaces a definition. A definition displaces a
     declaration, and another definition as :func:`_first_definition_keeps_node`
-    says. The graph's node and the stored symbol row of an id both follow this.
+    says. What a Python function defines for itself never displaces what the
+    file defines: ``def make(): class Store`` beside ``class make: class Store``.
+    The graph's node and the stored symbol row of an id both follow this.
     """
     if sym.is_declaration:
         return existing is None or existing.get("is_declaration") is not False
+    if existing is not None and _is_local_beside(vars(sym), existing):
+        return False
     return not _first_definition_keeps_node(existing, sym)
 
 
@@ -451,7 +608,8 @@ def symbols_by_id(symbols: Iterable[Symbol]) -> dict[str, Symbol]:
 
     Except that a type forward declaration never displaces the type it names:
     a ``class Shape;`` written after ``class Shape {..}`` would otherwise take
-    the id, and with it the span and fields, from the definition.
+    the id, and with it the span and fields, from the definition. Nor does a
+    Python function's own definition displace one of the file.
     """
     held: dict[str, Symbol] = {}
     for sym in symbols:
@@ -462,6 +620,8 @@ def symbols_by_id(symbols: Iterable[Symbol]) -> dict[str, Symbol]:
             and not current.is_declaration
             and is_type_forward_declaration(vars(sym))
         ):
+            continue
+        if current is not None and _is_local_beside(vars(sym), vars(current)):
             continue
         held[sym.id] = sym
     return held
@@ -512,6 +672,18 @@ def split_python_property_mutators(symbols: list[Symbol]) -> None:
         role = property_mutator_role(symbol.decorators)
         if role is not None and taken[symbol.id] > 1:
             symbol.id = f"{symbol.id}#{role}"
+
+
+_TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
+_VALUE_KINDS = frozenset({"constant", "variable", "function"})
+_TYPE_SUFFIX = "#type"
+
+
+def split_type_value_twins(symbols: list[Symbol]) -> None:
+    valued = {symbol.id for symbol in symbols if symbol.kind in _VALUE_KINDS}
+    for symbol in symbols:
+        if symbol.kind in _TYPE_ONLY_KINDS and symbol.id in valued:
+            symbol.id = f"{symbol.id}{_TYPE_SUFFIX}"
 
 
 def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
@@ -797,6 +969,7 @@ def _reparent_members(symbols: list[Symbol], owner: Symbol, segment: str) -> Non
 __all__ = [
     "MODULE_SYMBOL_NAME",
     "base_symbol_id",
+    "build_variant_set",
     "clr_parameter_type",
     "disambiguate_colliding_ids",
     "file_of_symbol",
@@ -814,6 +987,8 @@ __all__ = [
     "overload_signature",
     "pair_overloads",
     "parameter_type_arity",
+    "rust_impl_member_id",
+    "settle_rust_owners",
     "split_python_property_mutators",
     "split_symbol_id",
     "symbol_discriminator",

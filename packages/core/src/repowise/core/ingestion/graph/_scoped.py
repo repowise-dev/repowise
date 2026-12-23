@@ -12,8 +12,9 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any, Protocol
 
-from ..models import CONTAINMENT_EDGE_TYPES, REGISTRATION_HINT, is_dynamic_edge
+from ..models import CONTAINMENT_EDGE_TYPES
 from ..symbol_identity import module_symbol_id
+from ._passes import CO_CHANGES, LATE_IMPORT_HINTS, BuildMode, Reach, pass_of
 
 # Stamped on nodes by passes every build runs over every file (warmups,
 # always-run detection, C/C++ declaration pairing), so a seeded value could
@@ -27,11 +28,11 @@ _REBUILT_NODE_ATTRS = frozenset(
         "cpp_header_only_targets",
     }
 )
-# Stamped on a re-resolved file's own node by the type-reference pass, which
-# adds to whatever is there.
-_SCOPE_REBUILT_NODE_ATTRS = frozenset({"local_type_uses"})
-# Edge types only the framework pass writes; dynamic hints are matched by prefix.
-_FRAMEWORK_EDGE_TYPES = frozenset({"framework", "framework_binds"})
+# Stamped on a re-resolved file's own nodes by the type-reference pass, which
+# adds to whatever is there, and by the call pass.
+_SCOPE_REBUILT_NODE_ATTRS = frozenset(
+    {"local_type_uses", "refused_callees", "undecided_calls"}
+)
 
 
 def _seed_nodes(
@@ -63,13 +64,6 @@ def _fill_node_attrs(node: dict[str, Any], attrs: dict[str, Any], rescoped: bool
             node.setdefault(key, value)
 
 
-# Import edges the build adds after it has read every file's import targets:
-# a seeded one must not reach the targets a full build would not have seen.
-# Ceiling: the scope-scan sibling passes (JVM, .NET, PHP, Swift) share hints
-# with import resolution and still count; upgrade by stamping an edge's pass.
-_LATE_IMPORT_HINTS = frozenset({"header_source_pair", "spec_mirror", "partial_class"})
-
-
 # The only edge types :func:`is_import_target_edge` can accept.
 IMPORT_TARGET_EDGE_TYPES = frozenset({"imports", "type_use"})
 
@@ -80,7 +74,7 @@ def is_import_target_edge(data: dict[str, Any]) -> bool:
     if edge_type not in IMPORT_TARGET_EDGE_TYPES:
         return False
     if edge_type == "imports":
-        return data.get("hint_source") not in _LATE_IMPORT_HINTS
+        return data.get("hint_source") not in LATE_IMPORT_HINTS
     return edge_type == "type_use" and not data.get("no_scope_widening")
 
 
@@ -101,6 +95,8 @@ def _parse_owns_edge(graph: Any, source: str, attrs: dict[str, Any], rescoped: s
 class _ScopedGraphHost(Protocol):
     _graph: Any
     _parsed_files: dict[str, Any]
+    _implicit_imports: dict[str, list[Any]]
+    import_resolutions: dict[str, list[tuple[str, ...]]]
     _stashed_co_changes: list[tuple[str, str, dict[str, Any]]]
     _seeded_pairings: dict[str, str] | None
 
@@ -167,83 +163,57 @@ class ScopedBuildMixin:
             owned.update(sym.id for sym in parsed.symbols)
         return owned
 
-    @classmethod
-    def _should_remove_scoped_edge(
-        cls,
-        source: str,
-        data: dict[str, Any],
-        owned: set[str],
-    ) -> bool:
-        """Whether a seeded edge must be regenerated for the changed-file scope."""
-        edge_type = data.get("edge_type")
-        if edge_type in {"method_implements", "dispatches_to"}:
-            return False
-        if data.get("hint_source") == REGISTRATION_HINT or source not in owned:
-            return False
-        # A scope file's containment edges come from its parse, never the seed,
-        # so a ``has_method`` edge here carries no call resolution yet.
-        return edge_type not in CONTAINMENT_EDGE_TYPES
+    def _clear_stale_edges(
+        self: _ScopedGraphHost, mode: BuildMode, scope: frozenset[str] | None
+    ) -> None:
+        """Drop the edges this build's passes draw again (see :mod:`._passes`).
 
-    def _clear_scope_edges(self: _ScopedGraphHost, scope: frozenset[str]) -> None:
-        """Drop changed-file edges, preserving only their bare structural links."""
+        Removing them first leaves each pass the graph a full build gives it.
+        A refreshing patch sets ``co_changes`` edges aside instead of losing
+        them; :meth:`restore_co_change_edges` puts them back.
+        """
         graph = self._graph
-        owned = self._scope_owned_nodes(scope)
-
-        graph.remove_edges_from(
-            (source, target)
-            for source, target, data in list(graph.edges(data=True))
-            if self._should_remove_scoped_edge(source, data, owned)
-        )
+        owned = self._scope_owned_nodes(scope) if scope is not None else set()
+        stale: list[tuple[str, str]] = []
+        stashed: list[tuple[str, str, dict[str, Any]]] = []
+        for source, target, data in graph.edges(data=True):
+            owner = pass_of(data)
+            reach = owner.reach(mode)
+            if reach is Reach.NOTHING or (reach is Reach.SCOPE and source not in owned):
+                continue
+            stale.append((source, target))
+            if owner is CO_CHANGES and mode is BuildMode.REFRESH:
+                stashed.append((source, target, dict(data)))
+        graph.remove_edges_from(stale)
+        if mode is BuildMode.REFRESH:
+            self._stashed_co_changes = stashed
 
     def _seed_import_targets(
         self: _ScopedGraphHost,
         import_targets: dict[str, set[str]],
         scope: frozenset[str],
     ) -> None:
-        """Fill unchanged files' import-like target sets from the seeded graph."""
+        """Fill unchanged files' import targets with what a full build reads.
+
+        That is what each import resolved to, which the last build saved, and
+        the type references that widen it. The graph's ``imports`` edges also
+        hold the ones the same-package passes draw later, so they are read only
+        for a file with no saved resolution.
+        """
         graph = self._graph
         for path in self._parsed_files:
             if path in scope:
                 continue
-            import_targets[path] = {
-                target for target, data in graph[path].items() if is_import_target_edge(data)
+            resolved = self.import_resolutions.get(path)
+            targets = {
+                target
+                for target, data in graph[path].items()
+                if is_import_target_edge(data)
+                and (resolved is None or data.get("edge_type") == "type_use")
             }
-
-    def _clear_global_pass_edges(self: _ScopedGraphHost) -> None:
-        """Drop seeded edges the whole-graph passes of a refreshing patch re-derive.
-
-        Registration and override-dispatch edges are rebuilt by
-        :meth:`build`; framework and dynamic-hint edges by the synthetic edge
-        passes that run after it. Removing them first leaves those passes the
-        same graph a full build gives them. ``co_changes`` edges are set aside
-        the same way and put back by :meth:`restore_co_change_edges` once the
-        synthetic passes are done: a full build adds them last, and only
-        between files nothing else links.
-        """
-        graph = self._graph
-        stale: list[tuple[str, str]] = []
-        stashed: list[tuple[str, str, dict[str, Any]]] = []
-        for source, target, data in graph.edges(data=True):
-            edge_type = data.get("edge_type")
-            if edge_type == "co_changes":
-                stashed.append((source, target, dict(data)))
-                stale.append((source, target))
-            elif (
-                edge_type == "dispatches_to"
-                or edge_type in _FRAMEWORK_EDGE_TYPES
-                or is_dynamic_edge(edge_type)
-                or data.get("hint_source") == REGISTRATION_HINT
-            ):
-                stale.append((source, target))
-        graph.remove_edges_from(stale)
-        self._stashed_co_changes = stashed
-
-    def _clear_dispatch_edges(self: _ScopedGraphHost) -> None:
-        """Drop every seeded ``dispatches_to`` edge; :meth:`build` re-derives them all."""
-        graph = self._graph
-        graph.remove_edges_from(
-            [(u, v) for u, v, d in graph.edges(data=True) if d.get("edge_type") == "dispatches_to"]
-        )
+            targets.update(target for found in resolved or () for target in found)
+            targets.update(imp.resolved_file for imp in self._implicit_imports.get(path, ()))
+            import_targets[path] = targets
 
     def restore_co_change_edges(self: _ScopedGraphHost) -> None:
         """Put back the set-aside ``co_changes`` edges between still-unlinked files."""

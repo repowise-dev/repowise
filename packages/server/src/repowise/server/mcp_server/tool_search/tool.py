@@ -17,6 +17,7 @@ from repowise.server.mcp_server._answer_pipeline.leg_record import (
     degraded_legs,
     retrieval_legs,
 )
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._helpers import (
     _get_repo,
@@ -54,6 +55,7 @@ from .concept_lift import lift_named_rows
 from .ordering import _collapse_by_file
 from .ranking import (
     _VALID_KINDS,
+    _cap_and_order_document_hits,
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
@@ -97,9 +99,19 @@ def _query_from_pattern(query: str, pattern: str | None, ignored: list[dict[str,
 #: budget would shed them anyway, at several times the bytes.
 MAX_LIMIT = 20
 
+#: Results one call returns when ``limit`` is not passed, or spells no number.
+DEFAULT_LIMIT = 5
 
-def _clamp_limit(limit: int, ignored: list[dict[str, Any]]) -> int:
-    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*."""
+
+def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
+    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*.
+
+    A numeric string counts as its number. One that spells no number takes
+    :data:`DEFAULT_LIMIT` and is reported in *ignored*.
+    """
+    limit, unread = numeric_argument(limit, DEFAULT_LIMIT)
+    if unread is not None:
+        ignored.append({"argument": "limit", "values": [unread], "default": DEFAULT_LIMIT})
     if limit <= MAX_LIMIT:
         return limit
     ignored.append({"argument": "limit", "values": [limit], "clamped_to": MAX_LIMIT})
@@ -141,7 +153,7 @@ async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id:
     """Drop tombstoned and excluded pages, then boost, demote and dedupe the rest."""
     async with get_session(ctx.session_factory) as session:
         page_info, tombstoned, git_map = await _load_page_info(
-            session, output, with_git=True, repo_id=repo_id
+            session, repo_id, output, with_git=True
         )
         path_index = await file_path_index(session, repo_id)
         minor = await _minor_spotlights(session, output, query, repo_id)
@@ -194,9 +206,9 @@ async def _concept_search(
     # Files the page retrievers cannot see (a private helper, a local name) get
     # the weakest tail slots.
     output = _reserve_symbol_tail(output, limit, kind)
+    output, ranked = _cap_and_order_document_hits(output, kind, limit)
     _drop_internal_ranking_fields(output)
-    # The full ranked pool, kept so ``candidates`` can reach past the cut.
-    ranked = list(output)
+    _drop_internal_ranking_fields(ranked)
     output = output[:limit]
     await attach_hit_symbols(ctx, query, output)
 
@@ -230,7 +242,7 @@ async def _concept_search(
 )
 async def search_codebase(
     query: str = "",
-    limit: int = 5,
+    limit: int = DEFAULT_LIMIT,
     page_type: str | None = None,
     kind: str | None = None,
     repo: str | None = None,
@@ -287,6 +299,8 @@ async def search_codebase(
         # a docstring that says "class" and none of the classes.
         query, mode = declared, "symbol"
     resolved_mode = _resolve_mode(query, mode, names)
+    if mode == "auto" and kind == "doc":
+        resolved_mode = "concept"
     grep_hint = _grep_hint_for(query, names, resolved_mode)
     issue = await _issue_files(repo, query, names)
 
@@ -297,7 +311,7 @@ async def search_codebase(
         _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
         attach_ignored_arguments(structured, ignored)
-        if fed is None and resolved_mode == "symbol":
+        if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
         _note_keyword_only(structured, query, resolved_mode)
         return _flag_degraded_legs(_drop_echoed_candidates(structured))
@@ -322,7 +336,8 @@ async def search_codebase(
     # Last, so nothing above has to know the field is on its way out.
     _slim_served_rows(response["results"], {None: _page_language(ctx)})
     _serve_snippets(response["results"])
-    await _pkg.attach_directory_hit(response, query, repo, limit)
+    if kind is None:
+        await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
 

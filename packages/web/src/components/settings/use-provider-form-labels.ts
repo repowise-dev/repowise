@@ -16,6 +16,7 @@ export function useProviderFormLabels(scoped: boolean): ProviderSettingsLabels {
     testConnection: f("testConnection"),
     connected: (count) => f("connected", { count }),
     save: f("save"),
+    noChanges: f("noChanges"),
     useProvider: (name) => f("useProvider", { name }),
     cancel: f("cancel"),
     regenerateNotice: scoped ? f("regenerateNotice") : f("regenerateNoticeGlobal"),

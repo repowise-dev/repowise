@@ -6,6 +6,8 @@ Covers Python, TypeScript, Go, Rust, Java, C++ — one test class per language.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.ingestion.parser import ASTParser
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
@@ -193,8 +195,8 @@ export function Card() {
         result = parser.parse_file(fi, src)
         assert result.parse_errors == []
         targets = {c.target_name for c in result.calls}
-        assert "StatRow" in targets   # self-closing JSX captured as call
-        assert "Section" in targets   # paired JSX captured as call
+        assert "StatRow" in targets  # self-closing JSX captured as call
+        assert "Section" in targets  # paired JSX captured as call
 
     def test_ts_file_unrelated_syntax_error_with_html_in_string_preserves_original_parse(
         self, parser: ASTParser
@@ -219,7 +221,6 @@ export function f() {
         result = parser.parse_file(fi, src)
         # The real TypeScript error must still be reported — fallback did not clear it.
         assert result.parse_errors != []
-
 
     def test_jsx_element_registers_as_call_target(self, parser: ASTParser) -> None:
         # Regression: ``<StatRow ... />`` inside the same file as the
@@ -305,9 +306,42 @@ export function MyForm() {
         assert "form" not in targets
         assert "input" not in targets
 
-    def test_jsx_motion_and_styled_components_filtered(
+    def test_jsx_literal_ampersands_in_text_and_attributes_parse_cleanly(
         self, parser: ASTParser
     ) -> None:
+        # Regression (#6558): valid literal ampersands in JSX text and quoted
+        # attribute values trigger false tree-sitter ERROR nodes and hide symbols.
+        src = b"""
+export const title = <span>Fees & quotes</span>;
+export const link = <a href="/?a=1&b=2&amp;c=3">Open & save</a>;
+export function SingleQuoted() {
+  return <a href='/?x=1&y=2'>A & B & C</a>;
+}
+export function EntityStillWorks() {
+  return <span>Fees &amp; &#123; quotes</span>;
+}
+"""
+        for path, lang in (("ui/src/amp.tsx", "typescript"), ("ui/src/amp.jsx", "javascript")):
+            fi = _make_file_info(path, lang)
+            result = parser.parse_file(fi, src)
+            assert result.parse_errors == []
+            names = {s.name for s in result.symbols}
+            assert {"SingleQuoted", "EntityStillWorks"} <= names
+
+    def test_jsx_invalid_ampersand_outside_text_still_reports_parse_error(
+        self, parser: ASTParser
+    ) -> None:
+        # Safety net: genuine syntax errors (empty attribute or dangling `&`
+        # outside JSX text/attributes) must still surface parse_errors.
+        for src in (
+            b"export const broken = <span attr=>Fees & quotes</span>;\n",
+            b"export const bad = a & ;\n",
+        ):
+            fi = _make_file_info("ui/src/broken.tsx", "typescript")
+            result = parser.parse_file(fi, src)
+            assert result.parse_errors != []
+
+    def test_jsx_motion_and_styled_components_filtered(self, parser: ASTParser) -> None:
         # Regression: framer-motion / styled-components bring lowercase member
         # expressions like <motion.div>, <motion.span>, <styled.button> which
         # are HTML wrappers and must NOT be emitted as call targets.
@@ -337,11 +371,10 @@ export function AnimatedCard() {
         assert "Item" in targets
         assert "Form" in receivers
         # Lowercase member properties are HTML wrappers — must be filtered
-        assert "div" not in targets    # motion.div
-        assert "span" not in targets   # motion.span
-        assert "button" not in targets # styled.button
+        assert "div" not in targets  # motion.div
+        assert "span" not in targets  # motion.span
+        assert "button" not in targets  # styled.button
         assert "input" not in targets  # motion.input
-
 
     def test_class_methods_still_extracted(self, parser: ASTParser) -> None:
         # Negative for D5: methods inside class bodies must still be
@@ -378,9 +411,7 @@ const priv = x => x;
         assert fn_symbols["double"].visibility == "public"
         assert fn_symbols["priv"].visibility == "private"
 
-    def test_unparenthesized_arrow_functions_extracted_javascript(
-        self, parser: ASTParser
-    ) -> None:
+    def test_unparenthesized_arrow_functions_extracted_javascript(self, parser: ASTParser) -> None:
         # javascript.scm was also patched — verify the same fix works for .js files.
         src = b"""
 export const double = x => x * 2;
@@ -456,6 +487,23 @@ function g() {
         names = {s.name for s in syms}
         assert "localConst" not in names
         assert "inner" not in names
+
+    def test_typed_export_without_a_value_is_indexed(self, parser: ASTParser) -> None:
+        src = b"""\
+export let count: number;
+export let onDone: () => void;
+export let a: string, b: number;
+let local: number;
+export declare const AMBIENT: number;
+"""
+        fi = _make_file_info("pkg/state.ts", "typescript")
+        kinds = {s.name: s.kind for s in parser.parse_file(fi, src).symbols}
+        assert kinds == {
+            "count": "variable",
+            "onDone": "function",
+            "a": "variable",
+            "b": "variable",
+        }
 
 
 class TestTypeScriptCallExpressionBindings:
@@ -735,9 +783,7 @@ class Thing {
         assert "label" not in names
         assert "items" not in names
 
-    def test_existing_type_annotation_capture_still_intact(
-        self, parser: ASTParser
-    ) -> None:
+    def test_existing_type_annotation_capture_still_intact(self, parser: ASTParser) -> None:
         # The type-annotation pattern is untouched; the new definition pattern
         # sits beside it. ``f: Field`` must still emit its field_type ref.
         src = b"""\
@@ -751,9 +797,7 @@ class Holder {
         refs = {(r.type_name, r.origin) for r in result.type_refs}
         assert ("Field", "field_type") in refs
 
-    def test_class_field_function_visibility_follows_modifier(
-        self, parser: ASTParser
-    ) -> None:
+    def test_class_field_function_visibility_follows_modifier(self, parser: ASTParser) -> None:
         src = b"""\
 class Svc {
   private handler = () => 1;
@@ -772,9 +816,7 @@ class Svc {
         assert "create" in from_tsx
         assert "count" not in from_tsx
 
-    def test_method_inside_a_class_expression_field_stays_out(
-        self, parser: ASTParser
-    ) -> None:
+    def test_method_inside_a_class_expression_field_stays_out(self, parser: ASTParser) -> None:
         """A consequence of the kind, pinned so it is deliberate.
 
         ``public_field_definition`` is now a callable kind, so it joins the
@@ -897,3 +939,94 @@ var legacy = { run() { return 1; } };
 """
         ids = {s.id for s in self._parse(parser, src, "src/options.ts").symbols}
         assert {"src/options.ts::data", "src/options.ts::inc", "src/options.ts::run"} <= ids
+
+
+class TestFlowTypedJsFallback:
+    """Flow-typed .js files with generic annotations must fall back to TSX grammar (Issue #3059)."""
+
+    def test_flow_generic_annotations_in_js_recovers_all_symbols(self, parser: ASTParser) -> None:
+        src = b"""\
+// @flow
+function before(wip) {
+  return wip;
+}
+
+function updateHostRoot() {
+  if (nextCache !== prevState.cache) {
+    const overrideState: RootState = {};
+    const updateQueue: UpdateQueue<RootState> =
+    workInProgress.memoizedState = overrideState;
+    if (workInProgress.flags & ForceClientRender) {
+      while (node) {}
+    }
+    if (nextChildren === prevChildren) {}
+  }
+}
+
+function helperA(wip) {
+  if (wip.flags) {
+    return wip.child;
+  }
+  return null;
+}
+
+function helperB(wip) {
+  if (wip.flags) {
+    return wip.child;
+  }
+  return null;
+}
+"""
+        fi = _make_file_info("src/ReactFiberBeginWork.js", "javascript")
+        result = parser.parse_file(fi, src)
+
+        assert len(result.parse_errors) == 0
+        symbols_by_name = {s.name: s for s in result.symbols if s.kind == "function"}
+        assert {"before", "updateHostRoot", "helperA", "helperB"} <= set(symbols_by_name.keys())
+
+        # updateHostRoot span must not stretch to the end of the file.
+        host_root = symbols_by_name["updateHostRoot"]
+        assert host_root.start_line == 6
+        assert host_root.end_line == 16
+
+        helper_a = symbols_by_name["helperA"]
+        assert helper_a.start_line == 18
+        assert helper_a.end_line == 23
+
+        helper_b = symbols_by_name["helperB"]
+        assert helper_b.start_line == 25
+        assert helper_b.end_line == 30
+
+    @pytest.mark.parametrize("header", [b"#!/usr/bin/env node\n", b"/* " + b"x" * 5000 + b" */\n"])
+    def test_flow_pragma_after_script_header(self, parser: ASTParser, header: bytes) -> None:
+        source = header + b"// @flow\nfunction run() { const value: Option<State> = {}; }\n"
+        result = parser.parse_file(_make_file_info("src/script.js", "javascript"), source)
+
+        assert result.parse_errors == []
+        assert any(symbol.name == "run" for symbol in result.symbols)
+
+    def test_flow_pragma_after_code_is_ignored(self) -> None:
+        from repowise.core.ingestion.parser.grammars import _has_flow_signal
+
+        assert not _has_flow_signal(b"/* license */ const value = 1; // @flow\n")
+
+    def test_plain_js_with_syntax_error_keeps_javascript_grammar(self) -> None:
+        from repowise.core.ingestion.parser.grammars import _get_language, _parse_tree
+
+        # A plain JS file containing object colons and comparison brackets, with a syntax error
+        src = b"""\
+const config = { timeout: 1000, retries: 3 };
+if (count < limit) {
+  function broken( {
+    return true;
+  }
+}
+"""
+        js_lang = _get_language("javascript")
+        assert js_lang is not None
+        _root, parse_errors, grammar_tag, lang_obj = _parse_tree(
+            "javascript", js_lang, "javascript", src
+        )
+        assert len(parse_errors) > 0
+        assert grammar_tag == "javascript"
+        assert lang_obj == js_lang

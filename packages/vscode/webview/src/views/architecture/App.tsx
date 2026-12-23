@@ -17,7 +17,7 @@
 
 import { useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
 import { GraphFlow, type GraphFlowProps } from "@repowise-dev/ui/graph/graph-flow";
-import { GraphTruncationBanner } from "@repowise-dev/ui/graph/graph-truncation-banner";
+import { GraphTruncationBanner, truncationFigures } from "@repowise-dev/ui/graph/graph-truncation-banner";
 import {
   GraphNarrowingSelect,
   GraphScopeSwitcher,
@@ -101,14 +101,21 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
 
   return (
     <div className="flex h-full flex-col">
+      {/* A failed slice is reported above the map rather than in place of it,
+          so the scope switcher and the way out of a community stay. It sits
+          outside GraphFlow because the banner slot is drawn below the canvas,
+          where a short panel can hide it. */}
+      {data.error && (
+        <div className="shrink-0">
+          <ApiError title="Could not load the architecture map." message={data.error} />
+        </div>
+      )}
       <GraphFlow
         description={DESCRIPTION[map.scope]}
         headerActions={
           <HeaderControls map={map} narrowingCommunities={data.narrowingCommunities.data} />
         }
-        // A failed slice is reported above the canvas rather than in place of
-        // it, so the scope switcher and the way out of a community stay.
-        banner={<MapBanner error={data.error}>{truncation}</MapBanner>}
+        banner={truncation}
         fullGraph={data.fullGraph.data}
         isLoadingFullGraph={data.fullGraph.isLoading}
         constellationGraph={data.constellationGraph.data}
@@ -165,12 +172,6 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
   );
 }
 
-/** The load error when a drawn slice failed, otherwise the usual notice. */
-function MapBanner({ error, children }: { error: string | null; children: ReactNode }) {
-  if (error) return <ApiError title="Could not load the architecture map." message={error} />;
-  return <>{children}</>;
-}
-
 /**
  * The capped-payload notice. Only the unfiltered file scope and the outline
  * draw the capped file graph, so only they carry it.
@@ -182,8 +183,7 @@ function MapTruncation({ map, graph }: { map: MapState; graph: ArchitectureData[
   if (!usesFullGraph || !payload?.truncated || payload.total_node_count == null) return null;
   return (
     <GraphTruncationBanner
-      shown={payload.nodes.length}
-      total={payload.total_node_count}
+      {...truncationFigures(payload)}
       limit={map.graphLimit ?? payload.nodes.length}
       onLoadMore={map.setGraphLimit}
       {...(map.tree ? {} : { onSwitchToArchitecture: () => map.handleScopeChange("communities") })}

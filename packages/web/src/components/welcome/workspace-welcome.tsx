@@ -50,8 +50,8 @@ export interface WorkspaceWelcomeFacts {
   /** The pair that changed together most. */
   /** `sessions`: the work sessions the busiest cross-repo file pair shared. */
   topCoChange: { a: string; b: string; sessions: number } | null;
-  /** The least healthy member, 0-10. */
-  lowest: { name: string; score: number } | null;
+  /** The least healthy member and its figure as the overview's ribbon prints it. */
+  lowest: { name: string; value: string } | null;
   /** Members with no index yet. */
   notIndexed: string[];
   /** Indexed members' aliases, for the first questions. */
@@ -278,7 +278,7 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
       key: "lowest",
       series: 2,
       label: t("lowest.label"),
-      value: facts.lowest.score.toFixed(1),
+      value: facts.lowest.value,
       unit: "",
       caption: t.rich("lowest.caption", { name: facts.lowest.name, count: facts.repoCount, mono }),
       href: "/workspace",

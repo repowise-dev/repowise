@@ -8,8 +8,11 @@ their persistence through here.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from contextlib import ExitStack
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import structlog
 
@@ -38,6 +41,7 @@ from repowise.core.index_scope import (
     stamp_index_scope,
 )
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT, clear_prune_refusal
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -45,7 +49,102 @@ from repowise.core.pipeline.index_persistence import (
 )
 from repowise.core.repo_config import config_dependency_fingerprints
 
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+_T = TypeVar("_T")
+
 logger = structlog.get_logger(__name__)
+
+
+#: Seconds to wait before each retry. Two attempts total, so one entry.
+_RETRY_BACKOFF_S: tuple[float, ...] = (1.0,)
+
+#: Driver exceptions that mean "the connection went away", matched by class name
+#: so this module does not import asyncpg (an optional dependency) to name them.
+#: Anything not in here — IntegrityError, DataError, ProgrammingError, a bug in
+#: an ``update_fn`` — is never retried: those are defects, and a retry only
+#: moves the failure to a second stack trace.
+_CONNECTION_LOSS_ERRORS: frozenset[str] = frozenset(
+    {
+        "ConnectionDoesNotExistError",
+        "ConnectionFailureError",
+        "AdminShutdownError",
+        "CannotConnectNowError",
+        "TooManyConnectionsError",
+    }
+)
+
+
+def _is_connection_loss(exc: BaseException) -> bool:
+    """Whether *exc* is the database going away rather than the work being wrong.
+
+    SQLAlchemy wraps driver errors, so the wrapped ``orig`` is checked too — a
+    bare ``OperationalError`` from a statement bug would otherwise look
+    retryable. The check is deliberately name-based: the driver is optional, and
+    importing it to write an ``isinstance`` would make this a hard dependency.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException] = [exc]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if any(cls.__name__ in _CONNECTION_LOSS_ERRORS for cls in type(current).__mro__):
+            return True
+        # ``orig`` is SQLAlchemy's wrapper for the driver error and ``__cause__``
+        # is an explicit ``raise ... from``. ``__context__`` is deliberately not
+        # followed: Python sets it implicitly for any exception raised inside an
+        # ``except`` block, so a bug thrown from an update_fn while handling a
+        # driver error would inherit that error as its context and look like a
+        # dropped connection — the transient-looking failure this exists to
+        # refuse.
+        for attr in ("orig", "__cause__"):
+            nested = getattr(current, attr, None)
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return False
+
+
+async def _persist_domain(
+    sf: async_sessionmaker[AsyncSession],
+    domain: str,
+    work: Callable[[AsyncSession], Awaitable[_T]],
+    timings: Any | None = None,
+) -> _T:
+    """Retry only this transaction, returning its output after commit and close.
+
+    Each callback invocation owns its output; failed-attempt IDs must never be
+    accumulated by its caller. A fresh session is not necessarily a new physical
+    connection: SQLAlchemy's pool handles invalidated driver connections.
+    """
+    import asyncio
+
+    from repowise.core.persistence import get_session
+    from repowise.core.pipeline import timed
+
+    for attempt in range(len(_RETRY_BACKOFF_S) + 1):
+        try:
+            # Enter the timer after work, but exit it after get_session commits.
+            # ExitStack also closes the timer when the context-exit commit fails.
+            with ExitStack() as commit_timer:
+                async with get_session(sf) as session:
+                    output = await work(session)
+                    commit_timer.enter_context(timed(timings, f"persist.commit.{domain}"))
+            return output
+        except Exception as exc:
+            if attempt == len(_RETRY_BACKOFF_S) or not _is_connection_loss(exc):
+                raise
+            logger.warning(
+                "persist_connection_lost", domain=domain, attempt=attempt + 1, error=str(exc)
+            )
+            print(
+                f"The database connection was lost during persist ({domain}, "
+                f"{type(exc).__name__}); retrying on a fresh session."
+            )
+            await asyncio.sleep(_RETRY_BACKOFF_S[attempt])
+    raise AssertionError("unreachable")
 
 
 async def build_resume_controller(repo_path: Path, *, resume: bool) -> tuple[Any, Any]:
@@ -75,11 +174,7 @@ _FTS_BACKFILL_CHUNK = 200
 
 
 async def _index_preserved_pages(
-    sf: Any,
-    fts: Any,
-    preserved_page_ids: set[str] | None,
-    *,
-    repository_id: str | None = None,
+    sf: Any, fts: Any, repository_id: str, preserved_page_ids: set[str] | None
 ) -> None:
     """Full-text index the pages a resumed run kept rather than regenerated.
 
@@ -109,17 +204,22 @@ async def _index_preserved_pages(
         for i in range(0, len(ids), _FTS_BACKFILL_CHUNK):
             batch = ids[i : i + _FTS_BACKFILL_CHUNK]
             async with get_session(sf) as session:
-                stmt = select(
-                    Page.id,
-                    Page.title,
-                    Page.content,
-                    Page.summary,
-                    Page.target_path,
-                    Page.digest,
-                ).where(Page.id.in_(batch), Page.freshness_status != "tombstone")
-                if repository_id is not None:
-                    stmt = stmt.where(Page.repository_id == repository_id)
-                rows = (await session.execute(stmt)).all()
+                rows = (
+                    await session.execute(
+                        select(
+                            Page.id,
+                            Page.title,
+                            Page.content,
+                            Page.summary,
+                            Page.target_path,
+                            Page.digest,
+                        ).where(
+                            Page.repository_id == repository_id,
+                            Page.id.in_(batch),
+                            Page.freshness_status != "tombstone",
+                        )
+                    )
+                ).all()
             await fts.index_many(
                 [
                     (
@@ -212,17 +312,17 @@ async def persist_result(
     *timings* splits that span into its SQL and full-text halves, which the
     single ``persist`` number cannot distinguish.
     """
-    from datetime import UTC, datetime
 
+    from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
     from repowise.core.persistence import (
         FullTextSearch,
-        get_session,
         refresh_planner_stats,
         upsert_repository,
     )
     from repowise.core.persistence.crud import (
+        TECH_STACK_KEY,
+        record_unindexed_submodules,
         take_deleted_decision_vector_ids,
-        upsert_generation_job,
     )
     from repowise.core.pipeline import (
         persist_analysis,
@@ -234,40 +334,50 @@ async def persist_result(
     )
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
     from repowise.core.pipeline.persist import (
+        persist_document_sections,
         persist_routes,
         persist_statement_sites,
         persist_symbol_analysis,
         sweep_store_hygiene,
     )
+    from repowise.core.pipeline.progress import substep
 
-    engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
+    repair_prune = PRUNE_REFUSED_AT in load_state(repo_path)
+    # A folder with no commit has no Git index to wait for; its traversal is
+    # the authoritative rewrite on its own.
+    repair_head = get_head_commit(repo_path) if repair_prune else None
+    if repair_head and getattr(result, "git_summary", None) is None:
+        raise RuntimeError("Cannot reconcile the refused prune without a successful Git index")
 
     # When a ResumeController persisted the INDEX phase incrementally during
     # the run, the graph + git + symbols are already on disk — write only the
     # analysis + generation outputs here (avoids re-persisting a rehydrated
     # graph and a redundant full index write).
     index_done = bool(getattr(result, "index_persisted_incrementally", False))
-    store = getattr(result, "vector_store", None)
+    if repair_prune and index_done:
+        raise RuntimeError("A refused prune needs a fresh full traversal, not a checkpoint")
+    engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
 
-    fts = None
-    if result.generated_pages:
-        fts = FullTextSearch(engine, repository_id=_repo_id)
-        await fts.ensure_index()
+    persisted_repo_id: str = _repo_id
+    # A held prune's repair keeps the old sync time until recovery finishes.
+    prior_synced_at: Any = None
+    debt_fts: set[str] = set()
+    # Vector ids of decision records the analysis domain deleted; the
+    # generation domain drops them with the rest of its vector deletes.
+    decision_vector_ids: set[str] = set()
 
-    async with get_session(sf) as session:
-        # Slice 1 (#5338): this function commits one domain at a time instead of
-        # once at the end, so a dropped connection costs the domain in flight
-        # rather than the whole persist. Committing mid-session would normally
-        # expire every loaded row; nothing here re-reads a mutated row from the
-        # database afterwards, so expiry is off rather than re-fetching `repo`
-        # after every boundary.
-        session.expire_on_commit = False
+    async def _repository(session: AsyncSession) -> str:
+        nonlocal prior_synced_at
+        # Only the primitive ID crosses this transaction boundary. The factory
+        # already configures the underlying sync session with expiry disabled.
         repo = await upsert_repository(
             session,
             name=result.repo_name,
             local_path=str(repo_path),
-            stamp_head=True,
+            stamp_head=not repair_prune,
         )
+        if repair_prune:
+            prior_synced_at = repo.updated_at
         # Persist the detected tech stack into the repository's settings
         # blob. Merge into any pre-existing settings so we don't clobber
         # unrelated state (workspace flags, etc.). Done here rather than
@@ -282,34 +392,48 @@ async def persist_result(
                     existing = {}
             except Exception:
                 existing = {}
-            existing["tech_stack"] = result.tech_stack
+            existing[TECH_STACK_KEY] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
-        # Commit boundary 1 of 5: the repository row and its settings.
-        with timed(timings, "persist.commit.repository"):
-            await session.commit()
-        debt = await _load_search_cleanup_debt(session, repo.id, repo_path)
-        swept_page_ids: list[str] = []
-        if index_done:
-            # Health runs after the INDEX checkpoint and mutates the in-memory
-            # symbol complexities. Reconcile them again in this final required
-            # transaction: it heals a best-effort checkpoint failure, and if
-            # this write also fails the ledger below cannot claim ANALYSIS is
-            # complete with parser-default complexity still on disk.
+        traversal_stats = getattr(result, "traversal_stats", None)
+        if traversal_stats is not None:
+            record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
+        return repo.id
+
+    async def _analysis(session: AsyncSession) -> set[str]:
+        # Health runs after the INDEX checkpoint and mutates the in-memory
+        # symbol complexities. Reconcile them again in this required
+        # transaction: it heals a best-effort checkpoint failure, and if this
+        # write also fails the ledger below cannot claim ANALYSIS is complete
+        # with parser-default complexity still on disk. When the ANALYSIS
+        # checkpoint landed, it already wrote these rows from the same reports,
+        # and nothing since has changed them: writing them again cost as long
+        # as the checkpoint itself on a large repo. The ceiling: a best-effort
+        # step the checkpoint logged and skipped (a drift or snapshot write)
+        # waits for the next index, not this one.
+        if not getattr(result, "analysis_persisted_incrementally", False):
             with timed(timings, "persist.analysis"):
                 if getattr(result, "health_report", None) is not None:
                     await persist_symbol_analysis(
-                        session, repo.id, getattr(result, "parsed_files", None)
+                        session, persisted_repo_id, getattr(result, "parsed_files", None)
                     )
-                await persist_analysis(result, session, repo.id)
+                await persist_analysis(result, session, persisted_repo_id)
+        # Both re-read the working tree: minutes on a large repo.
+        with substep(progress, "persist.sites"):
             with timed(timings, "persist.routes"):
-                await persist_routes(result, session, repo.id)
+                await persist_routes(result, session, persisted_repo_id)
             with timed(timings, "persist.statement_sites"):
-                await persist_statement_sites(result, session, repo.id)
-            # Commit boundary 2 of 5: analysis.
-            with timed(timings, "persist.commit.analysis"):
-                await session.commit()
+                await persist_statement_sites(result, session, persisted_repo_id)
+        # The decision records persist_analysis deleted are noted on this
+        # session's info, which closes with it: take their vector ids here so
+        # the generation domain can drop them with its own vector deletes.
+        return await take_deleted_decision_vector_ids(session)
+
+    async def _generation(session: AsyncSession) -> list[str]:
+        nonlocal debt_fts
+        swept_page_ids: list[str] = []
+        if index_done:
             with timed(timings, "persist.generation"):
-                await persist_generation(result, session, repo.id)
+                await persist_generation(result, session, persisted_repo_id)
             # persist_generation has already upserted the current pages, so the
             # sweep only retires structurally-keyed pages this run did not
             # reproduce. Without it the incremental-index path (every normal
@@ -322,17 +446,20 @@ async def persist_result(
             # ``generated_pages`` precisely because they already exist.
             swept_page_ids += await sweep_stale_generated_pages(
                 session,
-                repo.id,
+                persisted_repo_id,
                 result.generated_pages,
                 getattr(result, "authoritative_page_types", None),
                 getattr(result, "preserved_page_ids", None),
             )
             swept_page_ids += await sweep_store_hygiene(
-                session, repo.id, getattr(result, "parsed_files", None)
+                session, persisted_repo_id, getattr(result, "parsed_files", None)
+            )
+            swept_page_ids += await persist_document_sections(
+                result, session, persisted_repo_id, repo_path
             )
             await apply_index_persistence(
                 session,
-                repo.id,
+                persisted_repo_id,
                 IndexWrite(
                     "full",
                     result.parsed_files,
@@ -340,147 +467,188 @@ async def persist_result(
             )
         else:
             swept_page_ids = await persist_pipeline_result(
-                result, session, repo.id, scan_commit_health=False
+                result, session, persisted_repo_id, scan_commit_health=False
             )
         # The vector side of what the branch retired goes before the SQL side
         # commits. A drop between them then leaves embeddings gone and rows
         # present, which the next run re-creates — never the reverse, where a
         # committed deletion keeps an embedding nothing will ever remove.
+        store = getattr(result, "vector_store", None)
+        debt = await _load_search_cleanup_debt(session, persisted_repo_id, repo_path)
         regenerated_ids = {page.page_id for page in result.generated_pages or []}
         vector_ids = (
             set(swept_page_ids)
             | (debt["vectors"] - regenerated_ids)
-            # Records persist_analysis deleted on the branch above; the
+            # Records persist_analysis deleted in the analysis domain; the
             # pipeline-result branch returns its own with the swept ids.
+            | decision_vector_ids
             | await take_deleted_decision_vector_ids(session)
         )
         record_cleanup_debt(repo_path, "vectors", vector_ids)
         await _delete_page_vectors(engine, repo_path, store, vector_ids)
         clear_cleanup_debt(repo_path, "vectors", vector_ids)
-        # Commit boundary 3 of 5: generation and its structural sweep (or the
-        # pipeline result), together with the vector deletions that retire them.
-        with timed(timings, "persist.commit.generation"):
-            await session.commit()
+        if prior_synced_at is not None:
+            # Git totals write a sync timestamp. Keep the old one until recovery
+            # finishes, so a failed recovery cannot advertise a fresh sync.
+            from repowise.core.persistence.models import Repository
+
+            repo = await session.get(Repository, persisted_repo_id)
+            if repo is not None:
+                repo.updated_at = prior_synced_at
         clear_cleanup_debt(repo_path, "vectors", regenerated_ids)
         record_cleanup_debt(repo_path, "fts", set(swept_page_ids))
-        persisted_repo_id = repo.id
+        debt_fts = set(debt["fts"]) | set(swept_page_ids)
+        return swept_page_ids
 
-        # Tombstone pages whose file is simply gone. The other tombstone path
-        # reads a diff, and an init compares nothing, so until here a page
-        # written before its file was deleted stayed ``fresh`` through every
-        # later index. Outside the branch above because both branches need it.
-        # Its ids join the swept ones so they leave the vector store and the
-        # full-text index together, below, after this session closes.
-        tombstoned: list[str] = []
+    async def _tombstones(session: AsyncSession) -> list[str]:
+        nonlocal debt_fts
+        # An init has no diff: retire pages whose files have simply disappeared.
+        # Keep ordinary sweep errors best-effort, but never swallow a connection
+        # loss (which must retry the entire domain, including vector deletions).
         try:
-            tombstoned = await tombstone_absent_file_pages(session, repo.id, repo_path)
-        except Exception as exc:  # one stale page must not fail a whole index
+            tombstoned = await tombstone_absent_file_pages(session, persisted_repo_id, repo_path)
+        except Exception as exc:
+            if _is_connection_loss(exc):
+                raise
             logger.warning("tombstone_absent_sweep_failed", error=str(exc))
-        swept_page_ids = [*swept_page_ids, *tombstoned]
-        # Same ordering as the sweep above, for the same reason: the embeddings
-        # go before the rows that name them, so an interruption cannot leave a
-        # committed tombstone pointing at an embedding nothing will delete.
+            return []
+        store = getattr(result, "vector_store", None)
         tombstoned_ids = set(tombstoned)
         record_cleanup_debt(repo_path, "vectors", tombstoned_ids)
         await _delete_page_vectors(engine, repo_path, store, tombstoned_ids)
         clear_cleanup_debt(repo_path, "vectors", tombstoned_ids)
         record_cleanup_debt(repo_path, "fts", tombstoned_ids)
-        # Commit boundary 4 of 5: the tombstone sweep.
-        with timed(timings, "persist.commit.prune"):
-            await session.commit()
+        debt_fts |= tombstoned_ids
+        return tombstoned
 
-        # Record a completed GenerationJob so the web UI can show
-        # "last synced" / "last re-indexed" timestamps.
-        now = datetime.now(UTC)
-        _pages = result.generated_pages or []
-        page_count = len(_pages)
-        # A page that fell back to its stub has a row, so it counts towards the
-        # total, but the model never wrote it. Counting it as completed is what
-        # would let a run that lost half its pages report a clean sweep to the
-        # web UI, which reads this row rather than the job checkpoint.
-        stub_fallbacks = count_stub_fallbacks(_pages)
-        job = await upsert_generation_job(
-            session,
-            repository_id=repo.id,
-            status="completed",
-            total_pages=page_count,
-            config={"mode": "full_resync", "source": "cli_init"},
-        )
-        job.completed_pages = page_count - stub_fallbacks
-        job.failed_pages = stub_fallbacks
-        job.started_at = now
-        job.finished_at = now
-        # Commit boundary 5 of 5: the generation job record.
-        with timed(timings, "persist.commit.job"):
-            await session.commit()
+    async def _job(session: AsyncSession) -> None:
+        await _record_completed_init_job(session, persisted_repo_id, result.generated_pages)
 
-        # Nothing is deleted from the vector store here: each batch of retired
-        # pages was deleted immediately before the commit that made its SQL side
-        # durable, which is the ordering the invariant needs. Deleting after the
-        # commits would leave a committed row whose embedding outlives it.
-
-    # FTS deletes/indexing run outside the session: the FTS index lives in the
-    # *same* SQLite file as the session, so touching it while the session still
-    # holds a write lock raises "database is locked". The swept-id delete must
-    # therefore stay here (it cannot move ahead of the SQL commit like the
-    # vector delete can); it is idempotent and narrow (orphan FTS rows only).
-    try:
+    async def _full_text(fts: Any, swept_page_ids: list[str]) -> None:
         with timed(timings, "persist.fts"):
-            cleanup_ids = set(swept_page_ids) | debt["fts"]
-            record_cleanup_debt(repo_path, "fts", cleanup_ids)
-            if fts is None and (cleanup_ids or getattr(result, "preserved_page_ids", None)):
-                fts = FullTextSearch(engine, repository_id=repo.id)
+            # What this run retired plus whatever an earlier run (or an
+            # earlier attempt of this one) could not finish deleting. Recorded
+            # before the delete and cleared after it, so a crash mid-delete is
+            # retried by the next init instead of leaving a tombstoned page
+            # findable.
+            cleanup_ids = set(swept_page_ids) | debt_fts
+            if cleanup_ids:
+                record_cleanup_debt(repo_path, "fts", cleanup_ids)
+            section_pages = getattr(result, "document_section_pages", None) or []
+            if fts is None and (
+                cleanup_ids or section_pages or getattr(result, "preserved_page_ids", None)
+            ):
+                fts = FullTextSearch(engine, repository_id=persisted_repo_id)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
                 await fts.delete_many(sorted(cleanup_ids))
                 clear_cleanup_debt(repo_path, "fts", cleanup_ids)
             if fts is not None and result.generated_pages:
                 await fts.index_pages(result.generated_pages)
+            if fts is not None and section_pages:
+                await fts.index_many(section_fts_rows(section_pages))
             await _index_preserved_pages(
-                sf,
-                fts,
-                getattr(result, "preserved_page_ids", None),
-                repository_id=repo.id,
-            )
-    except Exception:
-        await engine.dispose()
-        raise
-
-    # After commit, so the scan never holds the write lock. No background drain:
-    # an init that has returned must leave wiki.db alone, since callers archive or
-    # cache it at once (a drain wrote into the store for minutes after a workspace
-    # init exited). What the inline budget leaves, the next update scans.
-    if not index_done:
-        from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
-
-        with timed(timings, "persist.commit_health"):
-            await refresh_commit_health_after_update(
-                sf, persisted_repo_id, str(repo_path), background=False
+                sf, fts, persisted_repo_id, getattr(result, "preserved_page_ids", None)
             )
 
-    # Stamp the analysis (+ generation) phases in the resume ledger now that
-    # they're persisted, so a future resume can skip them too.
-    if index_done:
-        from repowise.core.pipeline.resume import ResumeLedger, ResumePhase
-
-        async with get_session(sf) as _ls:
-            repo_id = (
-                await upsert_repository(_ls, name=result.repo_name, local_path=str(repo_path))
-            ).id
-        ledger = ResumeLedger(sf, repo_id)
-        await ledger.mark_completed(ResumePhase.ANALYSIS)
+    async def _persist() -> str:
+        nonlocal persisted_repo_id, decision_vector_ids
+        fts = None
         if result.generated_pages:
-            await ledger.mark_completed(ResumePhase.GENERATION)
+            fts = FullTextSearch(engine)
+            await fts.ensure_index()
 
-    with timed(timings, "persist.planner_stats"):
-        await refresh_planner_stats(engine)
-    await engine.dispose()
-    # Closed here rather than after the indexing loop: the preserved-page
-    # backfill and the ledger stamp are persistence too, and a phase that
-    # stopped short of them reported a different span per run mode.
+        persisted_repo_id = await _persist_domain(sf, "repository", _repository, timings)
+        if index_done:
+            decision_vector_ids = await _persist_domain(sf, "analysis", _analysis, timings)
+            # The records are gone from SQL now and their vectors go only in the
+            # generation domain, so a failure or kill in between must leave them
+            # as debt the next run deletes. Recorded after the commit, not before:
+            # a rolled-back attempt's ids name records that still exist.
+            record_cleanup_debt(repo_path, "vectors", decision_vector_ids)
+        swept_page_ids = await _persist_domain(sf, "generation", _generation, timings)
+        tombstoned = await _persist_domain(sf, "prune", _tombstones, timings)
+        swept_page_ids = [*swept_page_ids, *tombstoned]
+        if not repair_prune:
+            # A held prune records the job only after publication, below.
+            await _persist_domain(sf, "job", _job, timings)
+
+        # Sections written this run join the vector store once their rows are durable.
+        await embed_section_pages(
+            getattr(result, "vector_store", None),
+            getattr(result, "document_section_pages", None) or [],
+        )
+        # FTS shares SQLite's file: delete/index only after the writer sessions
+        # have closed, otherwise its connection would contend with their locks.
+        await _full_text(fts and fts.for_repository(persisted_repo_id), swept_page_ids)
+
+        # No background drain, per #6129: an init that has returned must leave
+        # wiki.db alone, since callers archive or cache the index at once and a
+        # detached drain kept writing it for minutes. What the inline budget
+        # leaves, the next update scans.
+        if not index_done:
+            from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
+
+            with timed(timings, "persist.commit_health"):
+                await refresh_commit_health_after_update(
+                    sf, persisted_repo_id, str(repo_path), background=False
+                )
+
+        # Stamp the ledger only after all required SQL and full-text work lands.
+        if index_done:
+            from repowise.core.pipeline.resume import ResumeLedger, ResumePhase
+
+            ledger = ResumeLedger(sf, persisted_repo_id)
+            await ledger.mark_completed(ResumePhase.ANALYSIS)
+            if result.generated_pages:
+                await ledger.mark_completed(ResumePhase.GENERATION)
+
+        with timed(timings, "persist.planner_stats"):
+            await refresh_planner_stats(engine)
+        return persisted_repo_id
+
+    try:
+        persisted_repo_id = await _persist()
+    finally:
+        await engine.dispose()
+    # The preserved-page backfill and ledger stamp are persistence too; close
+    # the progress phase only after they and engine cleanup have finished.
     if progress is not None:
         progress.on_phase_done("persist")
     await publish_index_persistence(persisted_repo_id, repo_path)
+    if repair_prune:
+        # Unlike an ordinary init, don't advertise a successful resync until
+        # the authoritative rewrite and its fallible publication have finished.
+        engine, sf, _ = await open_repo_db(repo_path, repo_name=result.repo_name, init=False)
+        try:
+            await _persist_domain(sf, "job", _job, timings)
+        finally:
+            await engine.dispose()
+
+
+async def _record_completed_init_job(session: Any, repo_id: str, pages: list | None) -> None:
+    """Record a completed GenerationJob so the web UI can show "last synced"."""
+    from repowise.core.persistence.crud import upsert_generation_job
+
+    now = datetime.now(UTC)
+    pages = pages or []
+    page_count = len(pages)
+    # A page that fell back to its stub has a row, so it counts towards the
+    # total, but the model never wrote it. Counting it as completed is what
+    # would let a run that lost half its pages report a clean sweep to the
+    # web UI, which reads this row rather than the job checkpoint.
+    stub_fallbacks = count_stub_fallbacks(pages)
+    job = await upsert_generation_job(
+        session,
+        repository_id=repo_id,
+        status="completed",
+        total_pages=page_count,
+        config={"mode": "full_resync", "source": "cli_init"},
+    )
+    job.completed_pages = page_count - stub_fallbacks
+    job.failed_pages = stub_fallbacks
+    job.started_at = now
+    job.finished_at = now
 
 
 # ---------------------------------------------------------------------------
@@ -683,6 +851,7 @@ def save_full_state_and_config(
 
     head = get_head_commit(repo_path)
     state = load_state(repo_path)
+    clear_prune_refusal(state)
     state["last_sync_commit"] = head
     state["total_pages"] = run_async(_count_db_pages())
     state["provider"] = provider.provider_name
@@ -696,9 +865,7 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(
-        state, getattr(result, "decision_report", None), head
-    )
+    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_full_init_scope(
         state,
         result,

@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.exclusion import node_is_excluded, spec_key
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
@@ -41,6 +42,7 @@ from repowise.server.schemas import (
     PopulationBreakdown,
     UnclusteredFiles,
 )
+from repowise.server.services.file_edges import load_file_edges
 from repowise.server.services.node_signals import (
     EMPTY_SIGNALS,
     collect_node_signals,
@@ -106,6 +108,12 @@ class Population:
         """True for a node no population counts: external, or excluded by the rules."""
         return is_external(node_id) or node_is_excluded(node_id, self.exclude_spec)
 
+    def hides_node(self, node: Any) -> bool:
+        """:meth:`hides`, plus an import target the index never read (a directory
+        an import names, an unparsed path): not a file, as ``crud.count_files``
+        does not count it, so the community totals match the Overview's."""
+        return node.language in IMPORT_TARGET_LANGUAGES or self.hides(node.node_id)
+
 
 PRODUCTION_ONLY = Population()
 
@@ -122,13 +130,14 @@ def bucket_by_community(
 ) -> tuple[dict[int, list[GraphNode]], Counter[int]]:
     """Visible members per community, and how many each community hides.
 
-    A node *population* hides outright (external, excluded) is not counted.
+    A node *population* hides outright (external, import target, excluded) is
+    not counted.
     """
     visible_ids = {n.node_id for n in visible}
     buckets: dict[int, list[GraphNode]] = {}
     hidden: Counter[int] = Counter()
     for n in all_nodes:
-        if population.hides(n.node_id):
+        if population.hides_node(n):
             continue
         cid = n.community_id if n.community_id is not None else 0
         if n.node_id in visible_ids:
@@ -143,12 +152,12 @@ def split_population(
 ) -> tuple[list[GraphNode], Counter[str]]:
     """Return the nodes *population* keeps, and a count of every kind seen.
 
-    External and excluded nodes are dropped and not counted.
+    External, import-target and excluded nodes are dropped and not counted.
     """
     kept: list[GraphNode] = []
     counts: Counter[str] = Counter()
     for n in nodes:
-        if population.hides(n.node_id):
+        if population.hides_node(n):
             continue
         kind = file_population(n.node_id, is_test=bool(n.is_test))
         counts[kind] += 1
@@ -379,15 +388,12 @@ async def build_architecture_graph(
     kept_communities = {a.community_id for a in arch_nodes}
 
     # Collapse cross-community edges; a doc link or co-change across is not coupling.
-    # Only visible nodes are mapped, so an edge with an excluded end is skipped.
-    edge_result = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.edge_type.notin_(NON_CODE_EDGE_TYPES),
-        )
-    )
+    # Only visible file nodes are mapped, so an edge with an excluded end is
+    # skipped, and only file-to-file edges can count: read just those.
     edge_counts: dict[tuple[int, int], int] = {}
-    for source, target in edge_result.all():
+    for _id, source, target, _names, edge_type, _conf in await load_file_edges(session, repo_id):
+        if edge_type in NON_CODE_EDGE_TYPES:
+            continue
         src_c = node_to_community.get(source)
         tgt_c = node_to_community.get(target)
         if src_c is None or tgt_c is None or src_c == tgt_c:
@@ -451,7 +457,7 @@ async def neighbour_edge_counts(
         node = outside.get(target)
         if node is None or node.node_type != "file" or node.community_id == community_id:
             continue
-        if population.hides(node.node_id):
+        if population.hides_node(node):
             continue
         if not population.keeps(file_population(node.node_id, is_test=bool(node.is_test))):
             continue
@@ -548,9 +554,7 @@ async def build_community_slice(
             )
         )
         by_id = {n.node_id: n for n in stub_result.scalars()}
-        kept, _ = split_population(
-            [by_id[n] for n in candidate_ids if n in by_id], population
-        )
+        kept, _ = split_population([by_id[n] for n in candidate_ids if n in by_id], population)
         boundary_nodes = kept[:SLICE_BOUNDARY_CAP]
     resolved_boundary = {n.node_id for n in boundary_nodes}
 
@@ -559,9 +563,7 @@ async def build_community_slice(
     # Sorted, so the payload does not depend on the order the rows were read in.
     links = [
         edge_response(e)
-        for e in sorted(
-            kept_edges, key=lambda e: (e.source_node_id, e.target_node_id, e.edge_type)
-        )
+        for e in sorted(kept_edges, key=lambda e: (e.source_node_id, e.target_node_id, e.edge_type))
         if e.source_node_id in visible_ids and e.target_node_id in visible_ids
     ]
 

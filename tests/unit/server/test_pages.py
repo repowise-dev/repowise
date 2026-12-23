@@ -96,7 +96,7 @@ async def test_list_pages_encodes_rows_as_the_generic_encoder_would(
 
     repo_id, _ = await _create_page(client, app.state.session_factory)
     async with get_session(app.state.session_factory) as session:
-        page = await crud.get_page(session, "file_page:src/main.py")
+        page = await crud.get_page(session, repo_id, "file_page:src/main.py")
         rows = await crud.list_page_summaries(session, repo_id, crud.PageListing())
         expected_full = jsonable_encoder([PageResponse.from_orm(page)])
         expected_summary = jsonable_encoder([PageSummaryResponse.from_row(rows[0])])
@@ -297,7 +297,7 @@ async def test_a_row_is_named_in_its_place_whichever_window_lists_it(
                 provider_name="mock",
             )
             if parent:
-                row = await crud.get_page(session, page_id)
+                row = await crud.get_page(session, repo_id, page_id)
                 row.parent_page_id = parent
 
     labels = {}

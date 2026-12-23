@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from repowise.core.attribution import file_share
 from repowise.core.co_change import parse_partners
@@ -434,6 +434,8 @@ class ChangeFeaturesResponse(BaseModel):
     ns: int
     entropy: float
     exp: int | None
+    #: Changed lines ``la``/``ld`` leave out, by kind (``docs``, ``test``, ``generated``...).
+    lines_set_aside: dict[str, int] = Field(default_factory=dict)
 
 
 class CommitFileResponse(BaseModel):

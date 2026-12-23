@@ -4,7 +4,7 @@ import { CoverageDonut } from "@repowise-dev/ui/coverage/coverage-donut";
 import { DriftBanner } from "@repowise-dev/ui/coverage/drift-banner";
 import { ConfidenceVsFreshnessMatrix } from "@repowise-dev/ui/coverage/confidence-vs-freshness-matrix";
 import { FreshnessTableWithRegenerate } from "@/components/coverage/freshness-table-wrapper";
-import type { DocPage } from "@repowise-dev/types/docs";
+import type { FreshnessRow } from "@repowise-dev/ui/coverage/freshness-table";
 import { MetricCard } from "@repowise-dev/ui/shared/metric-card";
 import { ProportionBar } from "@repowise-dev/ui/shared/proportion-bar";
 import { listAllPages } from "@/lib/api/pages";
@@ -16,6 +16,19 @@ import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 
 export const metadata: Metadata = { title: "Doc freshness" };
 
+/** A page row cut to the columns this page shows, so the client props carry only those. */
+function toFreshnessRow(p: FreshnessRow): FreshnessRow {
+  return {
+    id: p.id,
+    target_path: p.target_path,
+    page_type: p.page_type,
+    freshness_status: p.freshness_status,
+    confidence: p.confidence,
+    model_name: p.model_name,
+    updated_at: p.updated_at,
+  };
+}
+
 export default async function CoveragePage({
   params,
 }: {
@@ -24,13 +37,16 @@ export default async function CoveragePage({
   const { id } = await params;
   const t = await getTranslations("views.docsFreshness");
 
-  let pages: Awaited<ReturnType<typeof listAllPages>> = [];
+  let pages: FreshnessRow[] = [];
   let failed = false;
 
   try {
-    // Auto-paginate past the 500-item API cap so the counts, donut, and the
-    // freshness table see every page, not just the first page of results.
-    pages = await listAllPages(id);
+    // Every page, auto-paginated, as summary rows cut to the columns this page
+    // shows. Nothing here reads a body: a full listing of a large wiki is tens
+    // of megabytes, fetched and then serialized again into the client props.
+    // The pages the wiki holds, as the Docs tree and Overview count them: a
+    // tombstone kept for a deleted file is not a page and is no share of one.
+    pages = (await listAllPages(id, { fields: "summary" })).filter((p) => p.freshness_status !== "tombstone").map(toFreshnessRow);
   } catch {
     failed = true;
   }
@@ -109,11 +125,11 @@ export default async function CoveragePage({
         </div>
       )}
 
-      <DriftBanner pages={pages as DocPage[]} />
+      <DriftBanner pages={pages} />
       <HostedNudgeSlot candidates={[stale + outdated > 0 && "stale"]} repoId={id} />
 
       {pages.length > 0 && (
-        <ConfidenceVsFreshnessMatrix pages={pages as DocPage[]} />
+        <ConfidenceVsFreshnessMatrix pages={pages} />
       )}
 
       <FreshnessTableWithRegenerate pages={pages} repoId={id} />

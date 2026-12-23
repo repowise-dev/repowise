@@ -19,13 +19,13 @@ Reference: https://docs.litellm.ai/docs/providers
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog
 from tenacity import RetryError, retry
 
+from repowise.core.providers._litellm import gateway_url, import_litellm
 from repowise.core.providers.llm.base import (
     LOCAL_CONTEXT_WINDOW,
     BaseProvider,
@@ -68,22 +68,6 @@ _NON_TEXT_MODEL_MODES = {
     "realtime",
     "vector_store",
 }
-
-
-def _import_litellm() -> Any:
-    """Import litellm, or raise naming the command that installs it here.
-
-    litellm ships as the ``repowise[litellm]`` extra, not in the default
-    install, and is imported only at call time because it is large.
-    """
-    try:
-        import litellm  # type: ignore[import-untyped]
-    except ImportError:
-        from repowise.core.extras import require
-
-        require("litellm", "The litellm provider")
-        raise  # installed but broken: the original error says why
-    return litellm
 
 
 def _litellm_reasoning_modes_from_metadata(metadata: object) -> tuple[ReasoningMode, ...]:
@@ -215,8 +199,7 @@ def _litellm_supported_reasoning_modes_from_sources(
 
 def _litellm_supported_reasoning_modes(model: str) -> tuple[ReasoningMode, ...]:
     try:
-        import litellm  # type: ignore[import-untyped]
-
+        litellm = import_litellm()
         raw_catalog = getattr(litellm, "model_cost", {}) or {}
         catalog = raw_catalog if isinstance(raw_catalog, Mapping) else {}
         catalog_keys = {key.casefold(): key for key in catalog if isinstance(key, str)}
@@ -239,8 +222,7 @@ def _litellm_reasoning_kwargs(reasoning: ReasoningMode) -> dict[str, object]:
 
 def _litellm_model_options(fallback_model: str) -> tuple[ProviderModelOption, ...]:
     try:
-        import litellm  # type: ignore[import-untyped]
-
+        litellm = import_litellm()
         raw_catalog = getattr(litellm, "model_cost", {}) or {}
         catalog = raw_catalog if isinstance(raw_catalog, Mapping) else {}
         catalog_keys = {key.casefold(): key for key in catalog if isinstance(key, str)}
@@ -301,6 +283,14 @@ def _litellm_model_options(fallback_model: str) -> tuple[ProviderModelOption, ..
     return tuple(options)
 
 
+def _litellm_error(exc: BaseException, message: str) -> ProviderError:
+    """Wrap a LiteLLM failure, keeping the HTTP status the SDK carried."""
+    status_code = getattr(exc, "status_code", None)
+    return ProviderError(
+        "litellm", message, status_code=status_code if isinstance(status_code, int) else None
+    )
+
+
 class LiteLLMProvider(BaseProvider):
     """LiteLLM proxy provider — 100+ LLMs through a single interface.
 
@@ -328,12 +318,7 @@ class LiteLLMProvider(BaseProvider):
     ) -> None:
         self._model = model
         self._api_key = api_key
-        self._api_base = (
-            api_base
-            or base_url
-            or os.environ.get("LITELLM_API_BASE")
-            or os.environ.get("LITELLM_BASE_URL")
-        )
+        self._api_base = gateway_url(api_base, base_url)
         self._rate_limiter = rate_limiter
         self._cost_tracker = cost_tracker
 
@@ -411,7 +396,7 @@ class LiteLLMProvider(BaseProvider):
         request_id: str | None,
         reasoning: ReasoningMode,
     ) -> GeneratedResponse:
-        litellm = _import_litellm()
+        litellm = import_litellm()
 
         # Suppress LiteLLM's verbose feedback/debug output
         litellm.set_verbose = False
@@ -434,10 +419,10 @@ class LiteLLMProvider(BaseProvider):
         except litellm.RateLimitError as exc:
             raise rate_limit_error_from("litellm", exc) from exc
         except litellm.APIError as exc:
-            raise ProviderError("litellm", str(exc)) from exc
+            raise _litellm_error(exc, str(exc)) from exc
         except Exception as exc:
             log.error("litellm.generate.error", model=self._model, error=str(exc))
-            raise ProviderError("litellm", f"{type(exc).__name__}: {exc}") from exc
+            raise _litellm_error(exc, f"{type(exc).__name__}: {exc}") from exc
 
         usage = response.usage
         choice = response.choices[0]
@@ -497,7 +482,7 @@ class LiteLLMProvider(BaseProvider):
         request_id: str | None = None,
         tool_executor: Any | None = None,
     ) -> AsyncIterator[ChatStreamEvent]:
-        litellm = _import_litellm()
+        litellm = import_litellm()
 
         litellm.set_verbose = False
         litellm.suppress_debug_info = True
@@ -519,7 +504,7 @@ class LiteLLMProvider(BaseProvider):
         except litellm.RateLimitError as exc:
             raise rate_limit_error_from("litellm", exc) from exc
         except litellm.APIError as exc:
-            raise ProviderError("litellm", str(exc)) from exc
+            raise _litellm_error(exc, str(exc)) from exc
 
         try:
             async for event in iter_chat_stream_events(stream, emit_usage=False):
@@ -527,4 +512,4 @@ class LiteLLMProvider(BaseProvider):
         except litellm.RateLimitError as exc:
             raise rate_limit_error_from("litellm", exc) from exc
         except Exception as exc:
-            raise ProviderError("litellm", f"{type(exc).__name__}: {exc}") from exc
+            raise _litellm_error(exc, f"{type(exc).__name__}: {exc}") from exc

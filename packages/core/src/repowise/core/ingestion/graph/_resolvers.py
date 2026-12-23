@@ -7,7 +7,8 @@ emitting EXTENDS/IMPLEMENTS, ``reads``, and ``calls`` edges respectively.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from typing import Any
 
 import structlog
@@ -16,9 +17,10 @@ from ...cancellation import check_cancelled
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
-from ..models import REGISTRATION_HINT, CallSite, ParsedFile
-from ..resolution_containment import resolve_contained
-from ..symbol_identity import make_symbol_id
+from ..models import CONTAINMENT_EDGE_TYPES, REGISTRATION_HINT, CallSite, ParsedFile
+from ..resolution_containment import Failure, resolve_contained
+from ..resolved_call import ResolvedCall
+from ..symbol_identity import file_of_symbol, make_symbol_id, module_symbol_id
 
 log = structlog.get_logger(__name__)
 
@@ -69,12 +71,16 @@ class ResolveMixin:
         import_targets: dict[str, set[str]],
         progress: Any | None = None,
         scope: frozenset[str] | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         """Resolve heritage relations and add EXTENDS/IMPLEMENTS edges."""
         from ..heritage_resolver import HeritageResolver
 
         resolver = HeritageResolver(
-            self._parsed_files, import_targets, import_maps=self._shared_import_maps()
+            self._parsed_files,
+            import_targets,
+            import_maps=self._shared_import_maps(),
+            jvm_index=jvm_index,
         )
         total_resolved = 0
 
@@ -186,7 +192,9 @@ class ResolveMixin:
             texts = collect_jvm_source_texts(self._parsed_files, self._source_map)
             if scope is not None:
                 texts = {path: text for path, text in texts.items() if path in scope}
-            added = resolve_jvm_same_package_refs(self._graph, jvm_index, texts)
+            added = resolve_jvm_same_package_refs(
+                self._graph, jvm_index, texts, build_units=self.build_units
+            )
             log.info("same_package_edges", added=added)
         except Exception as exc:
             log.warning("jvm_same_package_failed", error=str(exc))
@@ -439,6 +447,12 @@ class ResolveMixin:
         try:
             index = get_or_build_index(ctx)
             added = 0
+            # Present (even empty) once the index has said which types are
+            # split, so health can tell "not split" from "not known". Published
+            # only when complete: a map cut short by an error would read as
+            # "not split" for the types it missed.
+            self._graph.graph.pop("split_partial_types", None)  # a rebuild starts over
+            split: dict[str, list[str]] | None = {} if index is not None else None
             if index is not None and index.partial_types:
                 repo = index.repo_path
                 for fqn, files in sorted(index.partial_types.items()):
@@ -463,6 +477,16 @@ class ResolveMixin:
                         self._partial_fragments[key] = (
                             () if key in self._partial_fragments else fragments
                         )
+                    # One edge per file pair holds one name, and a pair that
+                    # already had an edge gets none, so the split names are
+                    # kept on the graph as well (``build_split_partial_types``).
+                    # A part outside the graph (``Form1.Designer.cs``, ``.g.cs``)
+                    # still makes the type split.
+                    if split is not None and len(files) >= 2:
+                        for rel in rels:
+                            names = split.setdefault(rel, [])  # a list: to_json dumps it
+                            if local_name not in names:
+                                names.append(local_name)
                     if len(rels) < 2:
                         continue
                     for a in rels:
@@ -477,6 +501,8 @@ class ResolveMixin:
                                 hint_source="partial_class",
                             )
                             added += 1
+            if split is not None:
+                self._graph.graph["split_partial_types"] = split
             log.info("partial_class_edges", added=added)
         except Exception as exc:
             log.warning("dotnet_partials_failed", error=str(exc))
@@ -672,13 +698,17 @@ class ResolveMixin:
         registrations: bool = True,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
+        jvm_index: Any | None = None,
+        dotnet_index: Any | None = None,
     ) -> None:
         """Run three-tier call resolution and add CALLS edges to the graph.
 
         *registrations* also links registering decorators to what they
         decorate, over every file. *cpp_index* is the C/C++ workspace index
         the build already made, so the call resolver does not make another;
-        *rails_index* is the Zeitwerk index, on the same terms.
+        *rails_index* is the Zeitwerk index, *jvm_index* the Java and Kotlin
+        package index and *dotnet_index* the .NET project index, on the same
+        terms.
         """
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
@@ -695,8 +725,10 @@ class ResolveMixin:
             heritage_parents=self._heritage_parents(),
             partial_fragments=self._partial_fragments,
             csharp_project_usings=self._csharp_project_usings,
+            dotnet_index=dotnet_index,
             cpp_index=cpp_index,
             rails_index=rails_index,
+            jvm_index=jvm_index,
             source_map=self._source_map,
         )
 
@@ -715,6 +747,11 @@ class ResolveMixin:
         # Package calls are kept beside the graph, never in it, so no metric moves.
         external_sites: dict[str, list[ExternalCallSite]] = {}
         self.external_call_sites, self.external_call_scope = external_sites, scope
+        # Each file's references are resolved right after its calls, while the
+        # resolver's per-file caches still hold that file; a second sweep found
+        # them evicted and rescanned every file. Their edges are still added
+        # after every call edge, in file order, so the graph is built the same.
+        early_references: dict[str, tuple[list[ResolvedCall], list[Failure]]] = {}
         if progress:
             progress.on_phase_start("graph.calls", len(files_with_calls))
         for path, parsed in files_with_calls:
@@ -733,7 +770,15 @@ class ResolveMixin:
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
-            for rc in resolved or ():
+            for caller, callees in resolver.refused_callees.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["refused_callees"] = sorted(callees)
+            for caller, count in resolver.undecided_calls.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["undecided_calls"] = count
+            # While the resolver's per-file caches still hold this file.
+            self._add_external_refs(resolver, (path,), external_sites)
+            for rc in _from_use_source(self._graph, resolved or ()):
                 if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
                     continue
                 if not self._graph.has_edge(rc.caller_id, rc.callee_id):
@@ -788,10 +833,15 @@ class ResolveMixin:
                     existing["supplied_props"] = None
                 else:
                     existing["supplied_props"] = frozenset(ex_props | rc.supplied_props)
+            if parsed.references:
+                early_references[path] = self._reference_candidates(resolver, path, parsed)
             check_cancelled()
             if progress:
                 progress.on_item_done("graph.calls")
 
+        called = {path for path, _ in files_with_calls}
+        uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
+        self._add_external_refs(resolver, uncalled, external_sites)
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -806,11 +856,24 @@ class ResolveMixin:
             non_invoking=total_referenced,
         )
 
-        self._add_reference_edges(resolver, scope)
+        self._add_reference_edges(resolver, scope, early_references)
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
             self._add_registration_edges(resolver, sites or [])
+
+    def _add_external_refs(
+        self,
+        resolver: Any,
+        paths: Iterable[str],
+        external_sites: dict[str, list[ExternalCallSite]],
+    ) -> None:
+        """Add each file's imports and type names into packages, ahead of its
+        calls, where its language binds them by type (Java, C#)."""
+        for path in paths:
+            refs = resolver.external_refs_of_file(path)
+            if refs:
+                external_sites[path] = refs + external_sites.get(path, [])
 
     def _skip_call_resolution(self, scope: frozenset[str], registrations: bool) -> None:
         """Finish the call pass of a patch that re-resolves no file, without a resolver.
@@ -832,7 +895,12 @@ class ResolveMixin:
         if registrations:
             log.info("Registration edges resolved", total=0)
 
-    def _add_reference_edges(self, resolver: Any, scope: frozenset[str] | None = None) -> None:
+    def _add_reference_edges(
+        self,
+        resolver: Any,
+        scope: frozenset[str] | None = None,
+        resolved_early: dict[str, tuple[list[ResolvedCall], list[Failure]]] | None = None,
+    ) -> None:
         """Emit ``references`` edges for functions named but never called.
 
         Shares the ``CallResolver`` built for calls: resolving "which symbol
@@ -867,35 +935,63 @@ class ResolveMixin:
         like ``output`` to an unrelated file's function. A real dispatch table
         names something in its own file or in a header it includes, which the
         earlier tiers cover.
+
+        *resolved_early* holds files the call pass already resolved
+        (:meth:`_reference_candidates`); their failures are recorded here, in
+        file order, as if resolved now.
         """
         total = 0
+        early = resolved_early or {}
         for path, parsed in self._scoped_items(scope):
             if not parsed.references:
                 continue
-            bare = [r for r in parsed.references if not r.receiver_name]
-            qualified = [r for r in parsed.references if r.receiver_name]
-            bare_kinds = (
-                _BINDING_REFERENCE_KINDS
-                if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
-                else _BARE_REFERENCE_KINDS
-            )
-            batches = (
-                (bare, bare_kinds),
-                (qualified, _QUALIFIED_REFERENCE_KINDS),
-            )
-            for resolved, allowed_kinds in self._resolve_reference_batches(resolver, path, batches):
-                for rc in resolved:
-                    if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
-                        continue
-                    if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
-                        continue
-                    if self._graph.nodes[rc.callee_id].get("kind") not in allowed_kinds:
-                        continue
-                    total += self._add_reference_edge(rc.caller_id, rc.callee_id, rc)
+            found = early.pop(path, None)
+            candidates, failures = found or self._reference_candidates(resolver, path, parsed)
+            self.resolve_failures.extend(failures)
+            for rc in _from_use_source(self._graph, candidates):
+                total += self._add_reference_edge(rc.caller_id, rc.callee_id, rc)
         log.info("Reference edges resolved", total=total)
 
+    def _reference_candidates(
+        self, resolver: Any, path: str, parsed: ParsedFile
+    ) -> tuple[list[ResolvedCall], list[Failure]]:
+        """One file's reference sites that may become edges, and the failures resolving them.
+
+        Every filter here reads only node attributes, which no edge pass
+        changes; whether the pair already has an edge is asked when adding.
+        """
+        bare = [r for r in parsed.references if not r.receiver_name]
+        qualified = [r for r in parsed.references if r.receiver_name]
+        bare_kinds = (
+            _BINDING_REFERENCE_KINDS
+            if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
+            else _BARE_REFERENCE_KINDS
+        )
+        batches = (
+            (bare, bare_kinds),
+            (qualified, _QUALIFIED_REFERENCE_KINDS),
+        )
+        failures: list[Failure] = []
+        candidates = []
+        for resolved, allowed_kinds in self._resolve_reference_batches(
+            resolver, path, batches, failures
+        ):
+            for rc in resolved:
+                if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
+                    continue
+                if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
+                    continue
+                if self._graph.nodes[rc.callee_id].get("kind") not in allowed_kinds:
+                    continue
+                candidates.append(rc)
+        return candidates, failures
+
     def _resolve_reference_batches(
-        self, resolver: Any, path: str, batches: Iterable[tuple[list[CallSite], frozenset[str]]]
+        self,
+        resolver: Any,
+        path: str,
+        batches: Iterable[tuple[list[CallSite], frozenset[str]]],
+        failures: list[Failure],
     ) -> list[tuple[list[Any], frozenset[str]]]:
         """Every batch resolved, or none: a raise in one adds none of the file's edges."""
         out = []
@@ -903,7 +999,7 @@ class ResolveMixin:
             if not sites:
                 continue
             resolved = resolve_contained(
-                self.resolve_failures, "references", path, resolver.resolve_file, path, sites
+                failures, "references", path, resolver.resolve_file, path, sites
             )
             if resolved is None:
                 return []
@@ -970,6 +1066,28 @@ class ResolveMixin:
                     rc.callee_id, rc.caller_id, rc, hint_source=REGISTRATION_HINT
                 )
         log.info("Registration edges resolved", total=total)
+
+
+def use_source(graph: Any, caller: str, callee: str) -> str:
+    """The node an edge for *caller* using *callee* starts at: *caller*, or the module
+    symbol of its file where the pair already holds a containment edge.
+
+    The graph has one edge per pair, so a class body that calls a method of its own
+    class (a field initialiser) would lose the call to ``has_method``. Class bodies run
+    outside every function, which is what the module symbol stands for.
+    """
+    held = graph.get_edge_data(caller, callee)
+    if held is None or held.get("edge_type") not in CONTAINMENT_EDGE_TYPES:
+        return caller
+    module = module_symbol_id(file_of_symbol(caller))
+    return module if module in graph else caller
+
+
+def _from_use_source(graph: Any, uses: Iterable[ResolvedCall]) -> Iterator[ResolvedCall]:
+    """Each use with its :func:`use_source` as the caller."""
+    for use in uses:
+        source = use_source(graph, use.caller_id, use.callee_id)
+        yield use if source == use.caller_id else replace(use, caller_id=source)
 
 
 def _decorator_sites(parsed: ParsedFile, registrar_names: set[str]) -> list[CallSite]:

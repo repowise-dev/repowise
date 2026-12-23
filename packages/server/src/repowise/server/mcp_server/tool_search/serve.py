@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 from collections.abc import Container
 from pathlib import Path
@@ -56,7 +58,7 @@ _UNSERVED_ROW_KEYS: dict[str | None, tuple[str, ...]] = {
 }
 
 # A unique exact hit's body served inline, when the whole body is this short.
-# get_symbol on that hit is the usual next call; a longer body keeps it.
+# Reading that hit's range is the usual next step; a longer body keeps it.
 _UNIQUE_BODY_LINES = 20
 
 
@@ -103,10 +105,11 @@ def _drop_derivable_page_ids(results: list[dict]) -> list[dict]:
         # A symbol page's id ends in ``::Symbol`` and ``_attach_paths`` moved that
         # half into ``symbol_id``, so ``target_path`` is only its file.
         target = (
-            item.get("symbol_id")
-            if item.get("page_type") == "symbol_spotlight"
-            else None
-        ) or item.get("target_path") or item.get("path", "")
+            (item.get("symbol_id") if item.get("page_type") == "symbol_spotlight" else None)
+            or item.get("section_id")
+            or item.get("target_path")
+            or item.get("path", "")
+        )
         derived = f"{item.get('page_type', '')}:{target}"
         # A row for a file with no page has an id that names no page.
         if item.get("page_id") == derived or item.get("page_type") == PAGELESS_FILE:
@@ -232,12 +235,19 @@ def _drop_internal_ranking_fields(results: list[dict]) -> None:
         item.pop("_named", None)
 
 
+def _hydrate_section_meta(item: dict, ptype: str | None, raw_meta: str | None) -> None:
+    if ptype:
+        item["page_type"] = ptype
+    if ptype != "document_section" or not raw_meta:
+        return
+    with contextlib.suppress(Exception):
+        meta = json.loads(raw_meta)
+        if isinstance(meta, dict):
+            item.update({k: meta[k] for k in ("heading_trail", "section_id") if k in meta})
+
+
 async def _load_page_info(
-    session,
-    output: list[dict],
-    *,
-    with_git: bool = False,
-    repo_id: str | None = None,
+    session, repo_id: str, output: list[dict], *, with_git: bool = False
 ) -> tuple[dict, set, dict]:
     """Batch-load target paths, tombstones, and git.
 
@@ -245,26 +255,36 @@ async def _load_page_info(
     page_id -> target_path, ``tombstoned`` is the set of tombstoned page_ids,
     and ``git_map`` maps file_path -> GitMetadata (empty unless ``with_git``).
     """
-    from repowise.server.mcp_server._helpers import active_repo_id
-
-    effective_repo_id = repo_id if repo_id is not None else await active_repo_id(session)
     page_ids = [item["page_id"] for item in output]
-    stmt = select(Page.id, Page.target_path, Page.freshness_status).where(Page.id.in_(page_ids))
-    if effective_repo_id is not None:
-        stmt = stmt.where(Page.repository_id == effective_repo_id)
-    res = await session.execute(stmt)
+    res = await session.execute(
+        select(
+            Page.id,
+            Page.target_path,
+            Page.freshness_status,
+            Page.page_type,
+            Page.metadata_json,
+        ).where(Page.repository_id == repo_id, Page.id.in_(page_ids))
+    )
     rows = res.all()
     page_info = {row[0]: row[1] for row in rows}
     tombstoned = {row[0] for row in rows if row[2] == "tombstone"}
+
+    row_by_id = {row[0]: row for row in rows}
+    for item in output:
+        row = row_by_id.get(item.get("page_id"))
+        if row:
+            _hydrate_section_meta(item, row[3], row[4])
 
     git_map: dict[str, GitMetadata] = {}
     if with_git:
         target_paths = [tp for tp in page_info.values() if tp]
         if target_paths:
-            git_stmt = select(GitMetadata).where(GitMetadata.file_path.in_(target_paths))
-            if effective_repo_id is not None:
-                git_stmt = git_stmt.where(GitMetadata.repository_id == effective_repo_id)
-            git_res = await session.execute(git_stmt)
+            git_res = await session.execute(
+                select(GitMetadata).where(
+                    GitMetadata.repository_id == repo_id,
+                    GitMetadata.file_path.in_(target_paths),
+                )
+            )
             git_map = {g.file_path: g for g in git_res.scalars().all()}
     return page_info, tombstoned, git_map
 
@@ -367,7 +387,7 @@ def _grep_hint_for(
         shown = ", ".join(repr(t) for t in idents[:3])
         return (
             f"Query names identifier(s) {shown} but nothing matched. Search "
-            'the identifier alone with mode="symbol", then pipe the hit '
-            "into get_symbol for its body. " + EXHAUSTIVE_SWEEP_HINT
+            'the identifier alone with mode="symbol", then read the hit at '
+            "its path:start-end. " + EXHAUSTIVE_SWEEP_HINT
         )
     return None

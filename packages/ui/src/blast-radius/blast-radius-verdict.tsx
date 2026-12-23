@@ -22,6 +22,8 @@ import { InfoTip } from "../shared/info-tip";
 import { ProportionBar } from "../shared/proportion-bar";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { formatNumber } from "../lib/format";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
+import { filled } from "./change-picker";
 import { NotChecked } from "./change-review";
 import { notMeasured, reasonHead, testsFigure, testsPlan, type HealthLane, type TestsPlan } from "./change-review-model";
 
@@ -59,8 +61,11 @@ function PoorHealth({ score }: { score: number }) {
 const GLOSSARY = (
   <dl className="space-y-1 text-xs">
     <div>
-      <dt className="inline font-medium">Depends on it:</dt>{" "}
-      <dd className="inline">imports a changed file, directly or through other files (each import is a step).</dd>
+      <dt className="inline font-medium">Imports the change:</dt>{" "}
+      <dd className="inline">
+        imports a changed file, directly or through other files (each import is a step). An import is not a call: the file
+        counts whether or not it calls the changed code.
+      </dd>
     </div>
     <div>
       <dt className="inline font-medium">Changed often:</dt>{" "}
@@ -167,10 +172,10 @@ function LookFirst({ reach, fileHref }: { reach: Reach; fileHref: Href }) {
       {spots.map((node) => (
         <Row key={node.path}>
           <PathRef path={node.path} href={fileHref?.(node.path)} />
-          <SignalChips m={node} extra={node.changed ? null : <span className={CHIP}>depends on it</span>} />
+          <SignalChips m={node} extra={node.changed ? null : <span className={CHIP}>imports the change</span>} />
         </Row>
       ))}
-      {rest > 0 && <li className={NONE}>{formatNumber(rest)} more marked, under Changed files and Files that depend on this.</li>}
+      {rest > 0 && <li className={NONE}>{formatNumber(rest)} more marked, under Changed files and Files that import the changed files.</li>}
     </ul>
   );
 }
@@ -453,7 +458,7 @@ function worseFiles(check: ChangeHealthCheckResponse): number {
   return new Set(worse.map((f) => f.file_path)).size;
 }
 
-/** The lede's figures: what changed, what depends on it, the tests, and the health check once it ran. */
+/** The lede's figures: what changed, what imports it, the tests, and the health check once it ran. */
 function Stats({
   reach,
   total,
@@ -471,10 +476,10 @@ function Stats({
   const stats: RibbonStat[] = [
     { label: "Changed", value: formatNumber(total), sub: total > analyzed ? `first ${formatNumber(analyzed)} analyzed` : undefined },
     {
-      label: "Depend on it",
+      label: "Files that import them",
       value: files === 0 ? "0" : roughCount(files),
       sub: files > 0 ? `${formatNumber(reach.direct)} direct` : undefined,
-      hint: "Source files that import a changed file, directly or through other files (each import is a step).",
+      hint: "Source files that import a changed file, directly or through other files (each import is a step). An import is not a call: a file counts whether or not it calls the changed code.",
     },
     { label: "Tests to run", value: tests.figure, sub: tests.runAll ? "the whole suite" : undefined },
   ];
@@ -561,6 +566,8 @@ export interface BlastRadiusVerdictProps {
   review?: ChangeReview | null | undefined;
   /** Why `review` is null, from the server. */
   reviewUnavailable?: string | null | undefined;
+  /** The score and tests are still being read: the tests show a labelled placeholder until they land. */
+  reviewPending?: boolean | undefined;
   /** Where the health check stands, for the list of what was not checked. */
   health?: HealthLane | undefined;
   fileHref?: Href;
@@ -569,6 +576,48 @@ export interface BlastRadiusVerdictProps {
    * to check on a wide screen and under it on a narrow one. Omit for none.
    */
   reachPanel?: ReactNode;
+  /**
+   * A verdict the host already holds for this change (a review it ran
+   * elsewhere). Given, it leads in place of the view's own status line, and
+   * the figures under it are labelled as the change's live reach. The order of
+   * what to check still follows the view's own reading.
+   */
+  lead?: ReactNode;
+}
+
+/** The tests figure while the review is read: no count is claimed yet. */
+const PENDING_TESTS = { figure: "...", runAll: false, total: 0 };
+
+const PROMPT_DESCRIPTION = {
+  ready: "Every fact on this page, with full paths, for your coding agent to review the change.",
+  pending: "The prompt is written once the change's score and tests are read, in a few seconds.",
+};
+
+/** "Run these tests": a placeholder while the review is read, its selection once it lands, else the blast radius's tests. */
+function testsBlock(
+  pending: boolean,
+  plan: TestsPlan | null,
+  total: number,
+  result: Result,
+): { title: string; hint?: string | undefined; body: ReactNode } {
+  if (pending) return { title: "Run these tests", body: <ReviewPending /> };
+  return {
+    title: "Run these tests",
+    hint: total > 0 ? formatNumber(total) : undefined,
+    body: plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
+  };
+}
+
+/** The tests block while the change is scored and its tests selected: a labelled placeholder. */
+function ReviewPending() {
+  const label = "Scoring the change and selecting its tests...";
+  return (
+    <SkeletonRegion className="space-y-2" label={label} showLabel>
+      <Skeleton className="h-3.5 w-64 max-w-full" />
+      <Skeleton className="h-3.5 w-52 max-w-full" />
+      <Skeleton className="h-3.5 w-40 max-w-full" />
+    </SkeletonRegion>
+  );
 }
 
 /** The review as Markdown: a quiet action, styled like Copy test command. */
@@ -606,13 +655,16 @@ export function BlastRadiusVerdict({
   markdownHref,
   review,
   reviewUnavailable,
+  reviewPending = false,
   health = "not_a_change",
   fileHref,
   reachPanel,
+  lead,
 }: BlastRadiusVerdictProps) {
   const [promptOpen, setPromptOpen] = useState(false);
   const total = changedTotal ?? changedFiles.length;
   const plan = review ? testsPlan(review) : null;
+  // Until the review lands the status reads the blast radius's tests; the figure waits.
   const tests = testsFigure(review, result.test_impact?.recommendations_total ?? 0);
   const partners = missingPartnersTotal(result);
   const status = useMemo(
@@ -622,27 +674,26 @@ export function BlastRadiusVerdict({
         total,
         testsTotal: tests.total,
         runAll: tests.runAll,
+        testsPending: reviewPending,
         missingPartners: partners,
         band: result.structural_impact_band,
       }),
-    [reach, total, tests.total, tests.runAll, partners, result.structural_impact_band],
+    [reach, total, tests.total, tests.runAll, reviewPending, partners, result.structural_impact_band],
   );
   const lanes = notMeasured({
     review,
     reviewUnavailable,
+    reviewPending,
     health,
     notIndexed: reach.changed.filter((m) => m.notIndexed).length,
   });
   const blocks: Record<StepKey, { title: string; hint?: string | undefined; body: ReactNode } | null> = {
     look: riskySpots(reach).length > 0 ? { title: "Look at first", body: <LookFirst reach={reach} fileHref={fileHref} /> } : null,
-    tests: {
-      title: "Run these tests",
-      hint: tests.total > 0 ? formatNumber(tests.total) : undefined,
-      body: plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
-    },
+    tests: testsBlock(reviewPending, plan, tests.total, result),
     partners: partners > 0 ? { title: "Usually change with these", body: <MissingPartners result={result} fileHref={fileHref} /> } : null,
     ask: { title: "Who to ask", body: <Owners result={result} changed={changedFiles.length} /> },
   };
+  const hasLead = filled(lead);
   const steps = stepOrder(status).flatMap((key) => {
     const block = blocks[key];
     return block ? [{ key, ...block }] : [];
@@ -651,9 +702,19 @@ export function BlastRadiusVerdict({
   return (
     <div className="space-y-5">
       <div className="space-y-4">
-        <StatusLine status={status} />
+        {hasLead ? lead : <StatusLine status={status} />}
         <div className="max-w-[900px]">
-          <Stats reach={reach} total={total} analyzed={changedFiles.length} tests={tests} healthCheck={healthCheck} />
+          {/* Under a host's verdict the figures are this view's own reading, so they say so. */}
+          {hasLead && (
+            <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">Live reach</p>
+          )}
+          <Stats
+            reach={reach}
+            total={total}
+            analyzed={changedFiles.length}
+            tests={reviewPending ? PENDING_TESTS : tests}
+            healthCheck={healthCheck}
+          />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* The page's one primary action: ink fill; everything else stays quiet. */}
@@ -663,7 +724,7 @@ export function BlastRadiusVerdict({
             className="max-sm:h-10 border-transparent bg-[var(--color-action-primary)] text-[var(--color-text-on-action)] hover:border-transparent hover:bg-[var(--color-action-primary-hover)]"
           />
           {extraActions}
-          <CopyTests result={result} plan={plan} />
+          {!reviewPending && <CopyTests result={result} plan={plan} />}
           {markdownHref && <MarkdownLink href={markdownHref} />}
           <span className="inline-flex items-center">
             <InfoTip content={GLOSSARY} label="What these words mean" />
@@ -692,15 +753,19 @@ export function BlastRadiusVerdict({
       <AiPromptModal
         open={promptOpen}
         onOpenChange={setPromptOpen}
-        getPrompt={(flavor) =>
-          buildBlastRadiusPrompt({
-            input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
-            flavor,
-          })
+        // Built once the review lands, so the prompt never names tests the review would replace.
+        getPrompt={
+          reviewPending
+            ? null
+            : (flavor) =>
+                buildBlastRadiusPrompt({
+                  input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
+                  flavor,
+                })
         }
         filePath={change?.label ?? null}
         title="Review prompt"
-        description="Every fact on this page, with full paths, for your coding agent to review the change."
+        description={PROMPT_DESCRIPTION[reviewPending ? "pending" : "ready"]}
       />
     </div>
   );

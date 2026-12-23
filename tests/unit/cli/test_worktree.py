@@ -71,8 +71,12 @@ def test_base_is_seedable_requires_state_and_db(tmp_path: Path) -> None:
     assert base_is_seedable(repo)
 
 
-def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
-    """The overview id carries the repo name; the seeded copy must be findable and regenerable."""
+@pytest.mark.parametrize("old_index", [False, True])
+def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path, old_index: bool) -> None:
+    """The overview id carries the repo name; the seeded copy must be findable and regenerable.
+
+    A full-text index without the repository column is left for the rebuild.
+    """
     import sqlite3
     from contextlib import closing
 
@@ -80,13 +84,16 @@ def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
 
     src, dest = tmp_path / "base", tmp_path / "feature-tree"
     db = tmp_path / "wiki.db"
+    old_id = "repo_overview:base"
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(
             "CREATE TABLE repositories (id TEXT, name TEXT, local_path TEXT);"
             "CREATE TABLE wiki_pages (id TEXT, repository_id TEXT, page_type TEXT,"
             " target_path TEXT, parent_page_id TEXT);"
-            "CREATE TABLE wiki_page_versions (id TEXT, page_id TEXT);"
-            "CREATE VIRTUAL TABLE page_fts USING fts5(page_id UNINDEXED, title, target_path);"
+            "CREATE TABLE wiki_page_versions (id TEXT, page_id TEXT, repository_id TEXT);"
+            "CREATE VIRTUAL TABLE page_fts USING fts5(page_id UNINDEXED, target_path"
+            + ("" if old_index else ", repository_id UNINDEXED")
+            + ");"
         )
         conn.execute("INSERT INTO repositories VALUES ('r1', 'base', ?)", (str(src),))
         conn.execute(
@@ -96,8 +103,10 @@ def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
             "INSERT INTO wiki_pages VALUES ('module_page:src', 'r1', 'module_page', 'src',"
             " 'repo_overview:base')"
         )
-        conn.execute("INSERT INTO wiki_page_versions VALUES ('v1', 'repo_overview:base')")
-        conn.execute("INSERT INTO page_fts VALUES ('repo_overview:base', 'Overview', 'base')")
+        conn.execute("INSERT INTO wiki_page_versions VALUES ('v1', 'repo_overview:base', 'r1')")
+        conn.execute("INSERT INTO page_fts(page_id, target_path) VALUES (?, 'base')", (old_id,))
+        if not old_index:
+            conn.execute("UPDATE page_fts SET repository_id = 'r1'")
         conn.commit()
 
     _adopt_repository_identity(tmp_path, src_repo=src, dest_repo=dest)
@@ -109,7 +118,8 @@ def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
     assert ("repo_overview:feature-tree", "feature-tree", None) in pages
     assert ("module_page:src", "src", "repo_overview:feature-tree") in pages
     assert versions == [("repo_overview:feature-tree",)]
-    assert fts == [("repo_overview:feature-tree", "feature-tree")]
+    moved = ("repo_overview:feature-tree", "feature-tree")
+    assert fts == [(old_id, "base") if old_index else moved]
 
 
 def test_as_commit_id_accepts_only_hex_commit_ids() -> None:
@@ -172,6 +182,34 @@ def test_seed_accepts_a_base_past_the_fork_point(base_repo: Path, tmp_path: Path
     assert not (seeded / ".update.queued").exists()
 
 
+def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
+    import os
+    import time
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    backup = wt / ".repowise.bak.20261210"
+    stale_seed = wt / ".repowise-seed-old"
+    backup.mkdir()
+    stale_seed.mkdir()
+    three_days_ago = time.time() - 3 * 86400
+    os.utime(stale_seed, (three_days_ago, three_days_ago))
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False, dry_run=True
+    )
+    assert backup.is_dir()
+    assert stale_seed.is_dir()
+    assert not (wt / ".repowise").exists()
+
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert not backup.exists()
+    assert not stale_seed.exists()
+
+
 def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) -> None:
     import repowise.cli.worktree as worktree
     from repowise.cli.commands.update_cmd.command import _prepare_repo
@@ -186,6 +224,33 @@ def test_update_seeds_without_the_ancestor_check(tmp_path: Path, monkeypatch) ->
     _prepare_repo(repo)
 
     assert calls and calls[0]["require_ancestor"] is False
+
+
+@pytest.mark.parametrize(("full", "says"), [(False, "caught up"), (True, "rebuilt in full")])
+def test_update_dry_run_in_an_unindexed_worktree_writes_nothing(
+    base_repo: Path, tmp_path: Path, capsys, full: bool, says: str
+) -> None:
+    from repowise.cli.commands.update_cmd.command import UpdateOutcome, run_update
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+
+    outcome = run_update(
+        path=str(wt),
+        provider_name=None,
+        model=None,
+        since=None,
+        reasoning=None,
+        cascade_budget=None,
+        dry_run=True,
+        workspace=False,
+        no_workspace=True,
+        repo_alias=None,
+        full=full,
+    )
+
+    assert outcome == UpdateOutcome.DRY_RUN
+    assert not (wt / ".repowise").exists()
+    assert says in " ".join(capsys.readouterr().out.split())
 
 
 def test_refused_seed_does_not_promise_a_full_init(

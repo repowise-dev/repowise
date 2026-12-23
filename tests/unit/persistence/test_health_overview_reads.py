@@ -187,6 +187,11 @@ async def test_snapshot_headline_window_is_bounded_but_the_count_is_not(
     assert headline.recent[-1].average_health == 7.0
     # And the scalars agree with what the unwindowed headline reports.
     assert headline.hotspot_health == 14.0
+    # Each point names the scoring that wrote it, so a trend can tell a
+    # scoring change from a code change.
+    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+
+    assert headline.recent[-1].analyzer_version == HEALTH_ANALYZER_VERSION
 
 
 async def test_snapshot_headline_window_never_exceeds_the_history(

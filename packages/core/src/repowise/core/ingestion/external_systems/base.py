@@ -28,6 +28,11 @@ class ExternalSystemRecord:
     io_kind: str | None = None  # populated by io_kind classifier; None = untyped
     is_dev_dep: bool = False
     extras: dict[str, str] = field(default_factory=dict)
+    # Registry package when ``name`` is an alias or rename of it (npm
+    # ``"db": "npm:pg@^8"``, Cargo ``pg = { package = "tokio-postgres" }``);
+    # None when ``name`` is the package. ``name`` stays the manifest key
+    # because the code imports the dependency by that name.
+    package: str | None = None
 
 
 class ManifestParser(Protocol):
@@ -37,6 +42,9 @@ class ManifestParser(Protocol):
     and never raise on malformed input — return an empty list instead and
     let the caller log a warning. Ingestion must not crash because one
     repo ships a broken pyproject.toml.
+
+    A parser that takes versions from files that are not manifests may also
+    name them in ``version_inputs``, so an edit to one refreshes the packages.
     """
 
     #: Filenames this parser handles, e.g., ("package.json",).

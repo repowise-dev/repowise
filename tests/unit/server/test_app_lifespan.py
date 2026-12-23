@@ -123,9 +123,7 @@ async def _make_db(
             )
         )
         for i, status in enumerate(job_statuses):
-            session.add(
-                GenerationJob(id=f"{repo_id}-job{i}", repository_id=repo_id, status=status)
-            )
+            session.add(GenerationJob(id=f"{repo_id}-job{i}", repository_id=repo_id, status=status))
         await session.commit()
     await engine.dispose()
 
@@ -452,10 +450,7 @@ async def test_shared_database_registers_members_and_skips_failed_lookups(
         async with lifespan(app):
             state = app.state
             assert state.workspace_sessions == {"a-id": state.session_factory}
-            assert list(state.workspace_fts) == ["a-id"]
-            assert isinstance(state.workspace_fts["a-id"], FullTextSearch)
-            assert state.workspace_fts["a-id"]._engine is state.fts._engine
-            assert state.workspace_fts["a-id"]._repository_id == "a-id"
+            assert state.workspace_fts == {"a-id": state.fts}
             assert state.workspace_path_to_repo_id == {str((env / "a").resolve()): "a-id"}
             assert state.workspace_engines == []
 
@@ -590,7 +585,12 @@ def embedder_env(monkeypatch, tmp_path):
     [
         ("ollama", "ollama.OllamaEmbedder", None, {}),
         ("OpenAI", "openai.OpenAIEmbedder", None, {}),
-        ("openai", "openai.OpenAIEmbedder", "text-embedding-3-large", {"model": "text-embedding-3-large"}),
+        (
+            "openai",
+            "openai.OpenAIEmbedder",
+            "text-embedding-3-large",
+            {"model": "text-embedding-3-large"},
+        ),
         ("openrouter", "openrouter.OpenRouterEmbedder", None, {}),
         ("edenai", "edenai.EdenAIEmbedder", None, {}),
         ("gemini", "gemini.GeminiEmbedder", None, {}),
@@ -652,6 +652,27 @@ def test_build_embedder_defaults_to_keyless_with_a_warning(embedder_env, caplog)
     assert any(r.getMessage().startswith("embedder.mock_active") for r in caplog.records)
 
 
+def test_build_embedder_falls_back_to_keyless_when_the_embedder_cannot_be_built(
+    embedder_env, caplog
+):
+    from repowise.core.providers.embedding.base import KeylessEmbedder
+    from repowise.server.app import _build_embedder
+
+    embedder_env.setenv("REPOWISE_EMBEDDER", "openai")
+    with (
+        patch(
+            "repowise.core.providers.embedding.openai.OpenAIEmbedder",
+            side_effect=ValueError("OpenAI API key required"),
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert isinstance(_build_embedder(), KeylessEmbedder)
+    assert any(
+        "openai" in r.getMessage() and "OpenAI API key required" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 # ---------------------------------------------------------------------------
 # create_app
 # ---------------------------------------------------------------------------
@@ -705,7 +726,9 @@ async def test_create_app_maps_lookup_and_value_errors(monkeypatch):
     async def _raise(kind: str):
         raise (LookupError if kind == "lookup" else ValueError)(f"{kind} failed")
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    # A local tool names loopback: a keyless server refuses other names.
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1:7337") as client:
         missing = await client.get("/_raise/lookup")
         invalid = await client.get("/_raise/value")
 

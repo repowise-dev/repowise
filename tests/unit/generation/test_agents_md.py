@@ -91,3 +91,40 @@ def test_agents_md_replaces_only_managed_section(tmp_path) -> None:
     assert "Keep this." in content
     assert "old managed text" not in content
     assert "demo-repo" in content
+
+
+def test_a_write_with_nothing_new_leaves_the_file_alone(tmp_path) -> None:
+    generator = AgentsMdGenerator()
+    target = generator.write(tmp_path, _data())
+    first = target.stat().st_mtime_ns
+    import os
+
+    os.utime(target, ns=(first - 10_000_000_000, first - 10_000_000_000))
+    old = target.stat().st_mtime_ns
+
+    generator.write(tmp_path, _data())
+
+    assert target.stat().st_mtime_ns == old
+
+
+def test_agents_md_says_updated_only_when_the_file_changed(tmp_path, monkeypatch) -> None:
+    import io
+
+    from rich.console import Console
+
+    from repowise.cli.editor_integrations import codex
+
+    async def write(repo_path):
+        AgentsMdGenerator().write(repo_path, _data())
+
+    monkeypatch.setattr(codex, "_write_agents_md_async", write)
+    out = io.StringIO()
+    console = Console(file=out, width=120)
+
+    codex.maybe_generate_agents_md(console, tmp_path, agents_md=True)
+    assert "AGENTS.md updated" in out.getvalue()
+
+    out.truncate(0)
+    out.seek(0)
+    codex.maybe_generate_agents_md(console, tmp_path, agents_md=True)
+    assert "updated" not in out.getvalue()

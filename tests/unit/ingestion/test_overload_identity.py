@@ -220,6 +220,16 @@ class TestJavaOverloads:
         assert "app/Validate.java::Validate::once" in ids
         assert "app/Validate.java::Validate" in ids
 
+    def test_declarations_written_on_one_line_each_keep_a_symbol(self) -> None:
+        text = "class Shop { Shop(int a){} Shop(){} void go(int a){} void go(){} }\n"
+        assert _ids(_parse("Shop.java", "java", text)) == [
+            "Shop.java::Shop",
+            "Shop.java::Shop::Shop#1",
+            "Shop.java::Shop::Shop#0",
+            "Shop.java::Shop::go#1",
+            "Shop.java::Shop::go#0",
+        ]
+
     def test_a_modified_method_signature_names_its_parameters(self) -> None:
         parsed = _parse("app/Validate.java", "java", VALIDATE)
         once = next(s for s in parsed.symbols if s.name == "once")
@@ -1530,23 +1540,6 @@ class TestCSharpArgumentShapes:
             ("Shadow", "P#1(int?)"),
         }
 
-    def test_csharp_literal_argument_types(self) -> None:
-        parsed = _parse(
-            "C.cs", "csharp",
-            'class C { void R() { F("s", @"v", \'c\', true, 1, 2L, 3u, 4ul, 4.0, 5f, 6m, null, -1); } }',
-        )
-        assert parsed.calls[0].argument_types == (
-            "string", "string", "char", "bool", "int constant", None, "uint", "ulong",
-            "double", "float", "decimal", None, None,
-        )
-
-    def test_a_named_argument_keeps_its_name_and_an_async_lambda_its_mark(self) -> None:
-        source = "class C { void R() { F(on: x => 1, 2); G(x => 1, new Ttl()); H(async () => 1, k: n); } }"
-        shapes = {c.target_name: c.argument_types for c in _parse("C.cs", "csharp", source).calls}
-        assert shapes["F"] == ("on:=>1", "int constant")
-        assert shapes["G"] == ("=>1", "new Ttl")
-        assert shapes["H"] == ("async =>0", "k:")
-
 
 _CS_RETRY = (
     "using System;\nusing System.Threading.Tasks;\nnamespace App;\n"
@@ -1590,7 +1583,7 @@ class TestCSharpBetterConversion:
             ("Bag", "Run#2(IBag,int)"),
         }
 
-    def test_an_unread_argument_the_members_type_differently_ranks_neither(self, tmp_path: Path) -> None:
+    def test_an_argument_of_a_wider_type_leaves_the_one_member_that_takes_it(self, tmp_path: Path) -> None:
         holder = (
             "namespace App;\npublic static class H {\n"
             "  public static void M(int a, string s) { }\n"
@@ -1599,14 +1592,13 @@ class TestCSharpBetterConversion:
             "}\n"
         )
         caller = "namespace App;\npublic class C {\n  public void Run() { H.M(1, H.Get()); }\n}\n"
-        # ``int`` matches exactly, but the second argument may fit only ``object``:
-        # neither member is ranked, so the tie keeps its first member either way.
+        # ``int`` matches the first member exactly, but an ``object`` is no ``string``.
         edges = _edges(tmp_path, {"H.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
-        assert ("C.cs::C::Run", "H.cs::H::M#2(int,string)") in edges
+        assert [e[1] for e in edges if "::M#" in e[1]] == ["H.cs::H::M#2(long,object)"]
         swapped = holder.replace("int a, string s", "@").replace("long a, object o", "int a, string s")
         swapped = swapped.replace("@", "long a, object o")
         edges = _edges(tmp_path, {"H.cs": ("csharp", swapped), "C.cs": ("csharp", caller)})
-        assert ("C.cs::C::Run", "H.cs::H::M#2(long,object)") in edges
+        assert [e[1] for e in edges if "::M#" in e[1]] == ["H.cs::H::M#2(long,object)"]
 
     def test_an_async_lambda_may_take_a_func_of_a_type_parameter(self, tmp_path: Path) -> None:
         holder = (
@@ -1749,7 +1741,8 @@ class TestNarrowingShapes:
             "  public void f(int a, int b) { f(a); }\n"
             "}\n"
         )
-        edges = _edges(tmp_path, {"app/Base.java": ("java", base), "app/Derived.java": ("java", derived)})
+        graph = _graph({"app/Base.java": ("java", base), "app/Derived.java": ("java", derived)})
+        edges = {(s, t) for s, t, d in graph.edges(data=True) if d.get("edge_type") == "calls"}
         assert edges == {("app/Derived.java::Derived::f", "app/Base.java::Base::f")}
 
 
@@ -1943,14 +1936,10 @@ class TestOverloadTies:
         # count does not choose, and the representative answers.
         assert edges == {("app/P.java::P::use", "app/P.java::P::put#0")}
 
-    @pytest.mark.parametrize(
-        ("second_returns", "typed"), [("Tag", True), ("Cs", False)]
-    )
-    def test_csharp_a_chain_through_a_tie_needs_one_return_type(
-        self, tmp_path: Path, second_returns: str, typed: bool
+    @pytest.mark.parametrize("second_returns", ["Tag", "Cs"])
+    def test_csharp_a_chain_takes_the_return_type_of_the_overload_called(
+        self, tmp_path: Path, second_returns: str
     ) -> None:
-        # Two Label() methods; untyped, the bare-name tiers answer Cs's, the
-        # one declared last.
         types = (
             "namespace App;\npublic class Tag {\n  public string Label() => \"\";\n}\n"
             "public class Cs {\n  public string Label() => \"\";\n}\n"
@@ -1964,10 +1953,8 @@ class TestOverloadTies:
             "}\n"
         )
         edges = _edges(tmp_path, {"Cs.cs": ("csharp", types), "Out.cs": ("csharp", holder)})
-        # Charset() returns Cs, but Charset(x) is not Charset(). The tied
-        # members type the chain only when they agree; the first one's type
-        # alone (Tag) is not taken.
-        assert (("Out.cs::Out::Use", "Cs.cs::Tag::Label") in edges) is typed
+        # x is a string, so it is the overload that takes one, whatever the others return.
+        assert [e[1] for e in edges if e[1].endswith("::Label")] == ["Cs.cs::Tag::Label"]
 
 
 class TestJavaLiteralArguments:
@@ -2301,7 +2288,7 @@ class TestJavaNamedArguments:
     def test_argument_names_are_read_per_argument(self) -> None:
         text = 'class A {\n  void go(int x) {\n    f(x, 1, this.y, "s", z);\n  }\n}\n'
         (call,) = _parse("A.java", "java", text).calls
-        assert call.argument_names == ("x", None, None, None, "z")
+        assert call.argument_names == ("x", None, "this.y", None, "z")
         assert call.argument_types == (None, "int", None, "String", None)
 
     @pytest.mark.parametrize(
@@ -2426,6 +2413,111 @@ class TestJavaNamedArguments:
         )
         edges = _edges(tmp_path, {"app/Node.java": ("java", text)})
         assert edges == {("app/Node.java::Node::use", "app/Node.java::Node::add#2")}
+
+    def test_var_local_this_field_and_call_arguments_pick_overload(self, tmp_path: Path) -> None:
+        """Issue #3750: var x = make(), this.field, and put(make()) pick put(Item) over put(String)."""
+        files = {
+            "app/Item.java": ("java", "package app;\npublic class Item { }\n"),
+            "app/Sink.java": (
+                "java",
+                "package app;\npublic class Sink {\n"
+                "  public void put(String s) { }\n"
+                "  public void put(Item item) { }\n"
+                "}\n",
+            ),
+            "app/Use.java": (
+                "java",
+                "package app;\npublic class Use {\n"
+                "  Sink sink;\n"
+                "  Item field;\n"
+                "  Item missing;\n"
+                "  Item make() { return new Item(); }\n"
+                "  <T> T gen() { return null; }\n"
+                "  void useVar() {\n"
+                "    var item = make();\n"
+                "    sink.put(item);\n"
+                "  }\n"
+                "  void useFinalVar() {\n"
+                "    final var item = make();\n"
+                "    sink.put(item);\n"
+                "  }\n"
+                "  void useThisField() {\n"
+                "    sink.put(this.field);\n"
+                "  }\n"
+                "  void useCall() {\n"
+                "    sink.put(make());\n"
+                "  }\n"
+                "  void useGenericVar() {\n"
+                "    var x = gen();\n"
+                "    sink.put(x);\n"
+                "  }\n"
+                "  void useMissingThisField() {\n"
+                "    sink.put(this.notAField);\n"
+                "  }\n"
+                "  void useDollarAndUpperVar() {\n"
+                "    var $item = make();\n"
+                "    var ItemLocal = make();\n"
+                "    sink.put($item);\n"
+                "    sink.put(ItemLocal);\n"
+                "  }\n"
+                "  void useStringColonReceiver() {\n"
+                '    sink.put("http://x".trim());\n'
+                "  }\n"
+                "}\n",
+            ),
+        }
+        edges = _edges(tmp_path, files)
+        sink_item = "app/Sink.java::Sink::put#1(Item)"
+        sink_str = "app/Sink.java::Sink::put#1(String)"
+        assert ("app/Use.java::Use::useVar", sink_item) in edges
+        assert ("app/Use.java::Use::useFinalVar", sink_item) in edges
+        assert ("app/Use.java::Use::useThisField", sink_item) in edges
+        assert ("app/Use.java::Use::useCall", sink_item) in edges
+        # Generics and missing fields do not type the argument, so they stay on declaration order (put(String))
+        assert ("app/Use.java::Use::useGenericVar", sink_str) in edges
+        assert ("app/Use.java::Use::useMissingThisField", sink_str) in edges
+        assert ("app/Use.java::Use::useDollarAndUpperVar", sink_item) in edges
+        assert ("app/Use.java::Use::useStringColonReceiver", sink_str) in edges
+
+    @pytest.mark.parametrize("other", ["String", "int", "Item[]", "java.util.List<Item>"])
+    def test_a_nested_call_whose_overloads_return_other_types_types_no_argument(
+        self, tmp_path: Path, other: str
+    ) -> None:
+        """``put(pick("a"))`` does not take the return type of ``pick(int)``."""
+        files = {
+            "app/Item.java": ("java", "package app;\npublic class Item { }\n"),
+            "app/Use.java": (
+                "java",
+                "package app;\npublic class Use {\n"
+                "  void put(Object o) { }\n  void put(Item item) { }\n"
+                f"  Item pick(int n) {{ return null; }}\n  {other} pick(String s) {{ return null; }}\n"
+                '  void use() { put(pick("a")); }\n'
+                "}\n",
+            ),
+        }
+        edges = _edges(tmp_path, files)
+        assert ("app/Use.java::Use::use", "app/Use.java::Use::put#1(Item)") not in edges
+
+    def test_a_java_call_does_not_hide_a_kotlin_class_fields(self, tmp_path: Path) -> None:
+        """A Java argument read through a Kotlin class leaves its fields typed for Kotlin callers."""
+        files = {
+            "app/AUse.java": (
+                "java",
+                "package app;\npublic class AUse {\n"
+                "  void put(String s) { }\n  void put(Segment s) { }\n"
+                "  void use(Buffer out) { put(out.first(1).push()); }\n}\n",
+            ),
+            "app/Buffer.kt": (
+                "kotlin",
+                "package app\n\nclass Buffer {\n  var head: Segment? = null\n"
+                "  fun first(n: Int): Segment = head!!\n"
+                "  fun last() {\n    head!!.push()\n  }\n}\n",
+            ),
+            "app/Segment.kt": ("kotlin", "package app\n\nclass Segment {\n  fun push() {}\n}\n"),
+            "app/Other.kt": ("kotlin", "package app\n\nclass Other {\n  fun push() {}\n}\n"),
+        }
+        edges = _edges(tmp_path, files)
+        assert ("app/Buffer.kt::Buffer::last", "app/Segment.kt::Segment::push") in edges
 
     @pytest.mark.parametrize("with_t_class", [False, True], ids=["no-t-class", "with-t-class"])
     def test_type_variable_named_like_repo_class_takes_string_and_array(

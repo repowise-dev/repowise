@@ -1,7 +1,8 @@
 # AI Attribution
 
-Which commits an AI agent wrote, read from evidence a repository already carries, with
-optional edit-time capture for the agents you choose. Every commit gets one of three
+Use this page to see which commits an AI agent wrote, read from evidence a
+repository already carries, with optional edit-time capture for the agents you
+choose. Every commit gets one of three
 labels, and every share is shown with the coverage behind it.
 
 | Label | Meaning |
@@ -121,7 +122,7 @@ history once to label them.
 
 A note holds file paths, line ranges, the tool name, the model and a hashed session id.
 It never holds prompts, code, conversation ids or a person's identity. A commit that
-already has a note keeps it; Repowise only writes notes on commits without one.
+already has a note keeps it. Repowise only writes notes on commits without one.
 
 ### Status, purge and doctor
 

@@ -65,6 +65,8 @@ public class Order {
     private BuySell side;
 }
 """,
+    # A parent written with its package: an edit of the package alone picks another type.
+    "z_mod/src/com/y/Sell.java": "package com.y;\npublic class Sell extends com.x.BuySell {}\n",
     # A field initializer calls the class's own method: the call resolves onto
     # the same class -> method pair as the structural ``has_method`` link.
     "src/com/acme/svc/Holder.java": """package com.acme.svc;
@@ -344,6 +346,11 @@ def test_resolution_cache_is_written_only_when_requested(tmp_path: Path) -> None
             id="heritage-change",
         ),
         pytest.param(
+            lambda t: _write(t, {"z_mod/src/com/y/Sell.java": _FILES["z_mod/src/com/y/Sell.java"].replace("x.B", "y.B")}),
+            "dependency surface",
+            id="heritage-package-change",
+        ),
+        pytest.param(
             lambda t: _write(
                 t,
                 {
@@ -461,7 +468,7 @@ def test_a_top_level_read_of_a_module_form_import_matches_full_build(tmp_path: P
     _assert_equals_full(tree, patched, tmp_path / "module-form-oracle")
 
 
-def test_go_package_clause_change_falls_back(
+def test_go_package_clause_change_reaches_its_importers(
     tmp_path: Path,
 ) -> None:
     tree = tmp_path / "repo"
@@ -483,8 +490,8 @@ def test_go_package_clause_change_falls_back(
 
     patched = _patched(tree, _seed_rows(first))
 
-    assert not patched.patch_plan.eligible
-    assert "dependency surface" in (patched.patch_plan.reason or "")
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ("service/service.go", "util/util.go")
     _assert_equals_full(tree, patched, tmp_path)
 
 
@@ -1420,6 +1427,77 @@ def test_a_patch_that_re_resolves_no_file_builds_no_call_resolver(
     _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
 
 
+def _updated(
+    tree: Path, seed: dict[str, list], changed: set[str], added: frozenset[str] = frozenset()
+) -> Any:
+    """The graph of an update whose diff reports *changed*, *added* among them."""
+    return build_repo_graph(
+        tree,
+        [],
+        collect_sources=True,
+        seed_edges=seed,
+        patch_requested=True,
+        changed_paths=changed,
+        presence_changed=set(added),
+    )[2]
+
+
+def test_an_edit_an_earlier_update_indexed_keeps_the_patch(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    """The diff is against a commit, so it reports an uncommitted edit until its commit is synced."""
+    tree, seed = cpp_indexed
+    _replace("src/widget.cpp", "size() * 2", "helper(size())")(tree)
+    first = _updated(tree, seed, {"src/widget.cpp"})
+    assert first.patch_plan.scope == ("src/widget.cpp",), first.patch_plan.reason
+
+    _replace("src/plugin.cpp", "acme::helper(2)", "acme::helper(3) + SQUARE(2)")(tree)
+    both = {"src/widget.cpp", "src/plugin.cpp"}
+    second = _updated(tree, _seed_rows(first), both)
+    assert second.patch_plan.eligible, second.patch_plan.reason
+    assert second.patch_plan.scope == ("src/plugin.cpp",)
+    _assert_equals_full(tree, second, tmp_path / "second-edit")
+
+    # The commit of both edits: nothing left to resolve.
+    third = _updated(tree, _seed_rows(second), both)
+    assert third.patch_plan.eligible, third.patch_plan.reason
+    assert third.patch_plan.scope == ()
+    _assert_equals_full(tree, third, tmp_path / "commit")
+
+
+def test_an_untracked_file_an_earlier_update_indexed_keeps_the_patch(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    tree, seed = cpp_indexed
+    extra = "src/extra.cpp"
+    _write(tree, {extra: '#include "widget.h"\nint extra() { return acme::helper(4); }\n'})
+    first = _updated(tree, seed, {extra}, added=frozenset({extra}))
+
+    _replace("src/plugin.cpp", "acme::helper(2)", "acme::helper(3)")(tree)
+    second = _updated(
+        tree, _seed_rows(first), {extra, "src/plugin.cpp"}, added=frozenset({extra})
+    )
+
+    assert second.patch_plan.eligible, second.patch_plan.reason
+    assert second.patch_plan.scope == ("src/plugin.cpp",)
+    _assert_equals_full(tree, second, tmp_path / "untracked")
+
+
+def test_a_parse_the_snapshot_never_saw_still_rebuilds(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    """A build that saved only its parse leaves the edit cached but missing from the seed."""
+    tree, seed = cpp_indexed
+    _replace("src/widget.cpp", "size() * 2", "helper(size())")(tree)
+    build_repo_graph(tree, [], collect_sources=True)
+
+    rebuilt = _updated(tree, seed, {"src/widget.cpp"})
+
+    assert not rebuilt.patch_plan.eligible
+    assert "do not match the parse cache" in (rebuilt.patch_plan.reason or "")
+    _assert_equals_full(tree, rebuilt, tmp_path / "parse-ahead")
+
+
 def _refreshed_empty_patch(tree: Path, seed: dict[str, list], **seed_args: Any) -> Any:
     """A builder seeded from *seed* that re-resolves no file and re-runs the whole-graph passes."""
     from repowise.core.ingestion import ASTParser, FileTraverser
@@ -1992,3 +2070,416 @@ def test_objective_c_surface_changes_still_rebuild(
 
     assert patched.patch_plan.reason == reason
     _assert_equals_full(tree, patched, tmp_path / "objcxx-oracle")
+
+
+# HTML: a page's ``<script src>``/``<link href>`` resolve against the path set,
+# and the only steps reading its text (LWC framework edges) draw edges out of
+# the page itself. A Django template's ``{% extends %}`` is plain text to the
+# parser, so even rewriting it leaves every other file's edges alone.
+_HTML_TREE = {
+    "web/index.html": (
+        "<!doctype html>\n<html><head><link rel=\"stylesheet\" href=\"./app.css\"></head>\n"
+        "<body><div id=\"root\"></div><script type=\"module\" src=\"./main.js\"></script></body></html>\n"
+    ),
+    "web/main.js": "import { greet } from './greet.js';\ngreet();\n",
+    "web/greet.js": "export function greet() { return 'hi'; }\n",
+    "web/app.css": "body { margin: 0; }\n",
+    "app/templates/base.html": "<html><body>{% block content %}{% endblock %}</body></html>\n",
+    "app/templates/page.html": (
+        '{% extends "base.html" %}\n{% block content %}<p>Hello</p>\n'
+        '<script src="/static/app/page.js"></script>{% endblock %}\n'
+    ),
+    "app/static/app/page.js": "export const page = 1;\n",
+    "force-app/main/default/lwc/card/card.js": (
+        "import { LightningElement } from 'lwc';\n"
+        "export default class Card extends LightningElement {\n"
+        "    handleClick() { return 1; }\n    get title() { return 't'; }\n}\n"
+    ),
+    "force-app/main/default/lwc/card/card.html": "<template><p>{title}</p></template>\n",
+    "force-app/main/default/lwc/badge/badge.js": (
+        "import { LightningElement } from 'lwc';\nexport default class Badge extends LightningElement {}\n"
+    ),
+    "force-app/main/default/lwc/badge/badge.html": "<template><span>b</span></template>\n",
+}
+_LWC_CARD = "force-app/main/default/lwc/card/card.html"
+
+
+def _html_replace(rel: str, old: str, new: str) -> Any:
+    def apply(t: Path) -> None:
+        text = _HTML_TREE[rel]
+        assert old in text
+        (t / rel).write_text(text.replace(old, new))
+
+    return apply
+
+
+@pytest.fixture
+def html_indexed(tmp_path: Path) -> tuple[Path, dict[str, list]]:
+    tree = tmp_path / "html"
+    _write(tree, _HTML_TREE)
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    return tree, _seed_rows(first)
+
+
+@pytest.mark.parametrize(
+    ("edit", "scope"),
+    [
+        pytest.param(
+            _html_replace("web/index.html", '<div id="root"></div>', '<main><h1>App</h1><div id="root"></div></main>'),
+            ("web/index.html",),
+            id="page-body",
+        ),
+        pytest.param(
+            _html_replace("app/templates/page.html", '{% extends "base.html" %}', '{% extends "other.html" %}\n<p>x</p>'),
+            ("app/templates/page.html",),
+            id="django-extends",
+        ),
+        pytest.param(
+            _html_replace(_LWC_CARD, "<p>{title}</p>", '<p>{title}</p><c-badge onclick={handleClick}></c-badge>'),
+            (_LWC_CARD,),
+            id="lwc-template-tags-and-bindings",
+        ),
+    ],
+)
+def test_an_html_body_edit_is_patched(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, scope: tuple[str, ...]
+) -> None:
+    tree, seed = html_indexed
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert not patched.patch_plan.refresh
+    assert patched.patch_plan.scope == scope
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+def test_an_lwc_template_edit_that_drops_a_tag_drops_its_edge(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    tree, _seed = html_indexed
+    tagged = _HTML_TREE[_LWC_CARD].replace("<p>{title}</p>", "<p>{title}</p><c-badge></c-badge>")
+    (tree / _LWC_CARD).write_text(tagged)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    assert any(u == _LWC_CARD and v.endswith("badge/badge.js") for u, v, _d in seed["edges"])
+    (tree / _LWC_CARD).write_text(_HTML_TREE[_LWC_CARD])
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        pytest.param(
+            _html_replace("web/index.html", 'src="./main.js"', 'src="./greet.js"'),
+            "web/index.html: its dependency surface changed",
+            id="script-src-changed",
+        ),
+        pytest.param(
+            _add("web/about.html", '<script src="./main.js"></script>\n'),
+            "web/about.html: file added",
+            id="page-added",
+        ),
+    ],
+)
+def test_an_html_edit_other_files_can_see_still_rebuilds(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, reason: str
+) -> None:
+    tree, seed = html_indexed
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+def test_a_script_added_under_a_page_re_resolves_the_page(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    tree, seed = html_indexed
+    (tree / "web/index.html").write_text(
+        _HTML_TREE["web/index.html"].replace("</body>", '<script src="./extra.js"></script></body>')
+    )
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    _write(tree, {"web/extra.js": "export const extra = 1;\n"})
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "web/index.html" in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+_PAGE_AS_CONFIG = '{"compilerOptions": {"baseUrl": ".", "paths": {"@choice": ["web/greet.js"]}}}\n'
+
+
+@pytest.mark.parametrize(
+    ("extra", "rel", "text", "reason"),
+    [
+        # tsconfig ``extends`` follows an explicit suffix, whatever it is.
+        pytest.param(
+            {"tsconfig.json": '{"extends": "./base.html"}\n', "base.html": _PAGE_AS_CONFIG},
+            "base.html",
+            _PAGE_AS_CONFIG.replace("greet.js", "main.js"),
+            "base.html: a graph step reads this html file as config",
+            id="tsconfig-extends",
+        ),
+        # The SPI reader opens every file under META-INF/services.
+        pytest.param(
+            {"src/main/resources/META-INF/services/com.acme.html": "com.acme.First\n"},
+            "src/main/resources/META-INF/services/com.acme.html",
+            "com.acme.Second\n",
+            "src/main/resources/META-INF/services/com.acme.html: a graph step reads this html file as config",
+            id="service-descriptor",
+        ),
+        # A compile database can pass any file with ``@``.
+        pytest.param(
+            {"compile_commands.json": "[]\n"},
+            "web/index.html",
+            _HTML_TREE["web/index.html"].replace('<div id="root"></div>', "<main></main>"),
+            "web/index.html: a compile database may pass it as a response file",
+            id="compile-database",
+        ),
+    ],
+)
+def test_an_html_file_a_step_reads_as_config_still_rebuilds(
+    tmp_path: Path, extra: dict[str, str], rel: str, text: str, reason: str
+) -> None:
+    tree = tmp_path / "html"
+    _write(tree, {**_HTML_TREE, **extra})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / rel).write_text(text)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+_ORDER_TREE = {
+    "pkg/__init__.py": "VERSION = (1, 0)\nfrom pkg.query import Query\n",
+    "pkg/base.py": "from pkg.query import Query\nfrom pkg import VERSION\n\ndef b():\n    return Query()\n",
+    "pkg/manager.py": "from pkg.query import Query\n\ndef m():\n    return Query()\n",
+    "pkg/query.py": "class Query:\n    pass\n",
+    # An unresolved reference: a file added anywhere could become its target,
+    # so a refreshing patch re-resolves the page.
+    "tests/files/strip.html": '<p>VERSION</p><script src="../../pkg/x.js"></script>\n',
+}
+
+
+def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path) -> None:
+    """A patch re-adds re-resolved files' edges after the seeded ones, so a
+    node's in-edge order is not a full build's; the file page must not show it."""
+    from repowise.core.generation.context.assembler import ContextAssembler
+    from repowise.core.generation.models import GenerationConfig
+
+    tree = tmp_path / "order"
+    _write(tree, _ORDER_TREE)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "pkg/__init__.py").write_text(_ORDER_TREE["pkg/__init__.py"].replace("(1, 0)", "(1, 1, 0)"))
+
+    patched = _patched(tree, seed)
+    full = _full(tree, tmp_path / "order-oracle")
+
+    assert patched.patch_plan.refresh, patched.patch_plan.reason
+    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    target = "pkg/query.py"
+    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
+
+    def dependents(builder: Any) -> list[str]:
+        parsed = builder._parsed_files[target]
+        return ContextAssembler(GenerationConfig(token_budget=2000)).assemble_file_page(
+            parsed, builder.graph(), {}, {}, {}, (tree / target).read_bytes()
+        ).dependents
+
+    assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]
+
+
+_PACKAGE_CALLER = {
+    "cli.py": "import requests\n\n\ndef main():\n    return requests.get('x')\n",
+    "util.py": "def f():\n    return 1\n",
+    # Imports the name but calls only another package: no call of it can move.
+    "other.py": "import requests\nimport httpx\n\n\ndef g():\n    return httpx.get('y')\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("before", "edit", "scope"),
+    [
+        pytest.param(
+            {"requests/README.md": "# r\n"},
+            _remove("requests/README.md"),
+            ("cli.py",),
+            id="top-level-name-removed",
+        ),
+        pytest.param(
+            {},
+            _add("requests/README.md", "# r\n"),
+            ("cli.py", "requests/README.md"),
+            id="top-level-name-added",
+        ),
+        pytest.param(
+            {"requests/README.md": "# r\n", "requests/NOTES.md": "# n\n"},
+            _remove("requests/README.md"),
+            (),
+            id="top-level-name-kept",
+        ),
+    ],
+)
+def test_a_changed_top_level_name_re_resolves_the_package_calls_into_it(
+    tmp_path: Path, before: dict[str, str], edit: Any, scope: tuple[str, ...]
+) -> None:
+    """A package call is refused while its first segment names a repo directory."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_PACKAGE_CALLER, **before})
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    seed = _seed_rows(first)
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == scope
+    full = _full(tree, tmp_path / "full")
+    # The stored rows after the patch: the scope's files replaced, the rest kept.
+    stored = {p: s for p, s in first.external_call_sites.items() if p not in scope}
+    stored.update(patched.external_call_sites)
+    assert stored == full.external_call_sites
+    assert ("cli.py" in stored) == (not any(p.startswith("requests/") for p in full._parsed_files))
+    assert _nodes(patched) == _nodes(full)
+    assert _edges(patched) == _edges(full)
+
+
+def test_a_file_re_resolved_for_a_top_level_name_keeps_its_co_change_edges(tmp_path: Path) -> None:
+    """Its git rows did not change, so no git pass would draw them again."""
+    tree = tmp_path / "repo"
+    _write(tree, _PACKAGE_CALLER)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    co_change = {"edge_type": "co_changes", "co_change_count": 3}
+    seed["edges"].append(("cli.py", "util.py", dict(co_change)))
+    _add("requests/README.md", "# r\n")(tree)
+
+    patched = _patched(tree, seed)
+    patched.restore_co_change_edges()
+
+    assert "cli.py" in patched.patch_plan.scope
+    assert patched.graph()["cli.py"]["util.py"] == co_change
+
+
+_JAVA_REFS = {
+    # Names types and nothing else: no import, call or base to resolve.
+    "src/p/Holder.java": "package p;\n\nclass Holder {\n    Object kind = String.class;\n}\n",
+    "src/p/Base.java": "package p;\n\npublic class Base {\n}\n",
+    "src/p/Child.java": (
+        "package p;\n\nimport org.lib.*;\n\nclass Child extends Base {\n    State s;\n}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("edit", "file", "lost"),
+    [
+        pytest.param(
+            _add("src/p/String.java", "package p;\n\npublic class String {\n}\n"),
+            "src/p/Holder.java",
+            "java.lang.String",
+            id="a-repo-type-takes-the-name",
+        ),
+        pytest.param(
+            _add("src/p/Base.java", "package p;\n\npublic class Base extends Thread {\n}\n"),
+            "src/p/Child.java",
+            "org.lib.State",
+            id="a-parent-gains-member-types",
+        ),
+    ],
+)
+def test_java_type_names_follow_an_edit_elsewhere(
+    tmp_path: Path, edit: Any, file: str, lost: str
+) -> None:
+    tree = tmp_path / "repo"
+    _write(tree, _JAVA_REFS)
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    seed = _seed_rows(first)
+    assert lost in {s.module for s in first.external_call_sites[file]}
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    full = _full(tree, tmp_path / "full").external_call_sites
+    scope = patched.external_call_scope
+    stored = {} if scope is None else {
+        p: s for p, s in first.external_call_sites.items() if p not in scope
+    }
+    stored.update(patched.external_call_sites)
+    assert stored == full
+    assert lost not in {s.module for s in full.get(file, ())}
+
+
+_PY_RETURNS = {
+    "pkg/__init__.py": "",
+    "pkg/red.py": "def paint():\n    return 1\n",
+    "pkg/blue.py": "def paint():\n    return 2\n",
+    "pkg/make.py": (
+        "class Shape:\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return cls()\n\n"
+        "    def draw(self):\n"
+        "        return 1\n\n\n"
+        "class Tile(Shape):\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return 0\n\n"
+        "    def draw(self):\n"
+        "        return 2\n\n\n"
+        "def load():\n"
+        "    from pkg import red as found\n\n"
+        "    return found\n"
+    ),
+    "use.py": (
+        "from pkg.make import Shape, Tile, load\n\n\n"
+        "def shape():\n    made = Shape.create()\n    made.draw()\n\n\n"
+        "def tile():\n    made = Tile.create()\n    made.draw()\n\n\n"
+        "def paint_all():\n    load().paint()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["edit", "undo"])
+@pytest.mark.parametrize(
+    "swaps",
+    [
+        (("return cls()", "return None"),),
+        (("return cls()", "cls = object\n        return cls()"),),
+        (("return cls()", "return 1"), ("return 0", "return cls()")),
+        (("import red as", "import blue as"),),
+        (("return found", "return None"),),
+        (("return found", "found = 3\n    return found"),),
+        (("def load():", "found = 3\n\n\ndef load():"),),
+    ],
+    ids=["cls", "cls_rebound", "cls_moved", "module", "module_gone", "rebound", "rebound_above"],
+)
+def test_a_python_body_that_types_another_files_call_re_resolves_it(
+    tmp_path: Path, swaps: tuple[tuple[str, str], ...], back: bool
+) -> None:
+    made = _PY_RETURNS["pkg/make.py"]
+    changed = made
+    for old, new in swaps:
+        changed = changed.replace(old, new)
+    before, after = (changed, made)[:: 1 if back else -1]
+    tree = tmp_path / "tree"
+    _write(tree, {**_PY_RETURNS, "pkg/make.py": before})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    was = _edges(_full(tree, tmp_path / "before"))
+    _write(tree, {"pkg/make.py": after})
+
+    patched = _patched(tree, seed)
+
+    _assert_equals_full(tree, patched, tmp_path)
+    assert _edges(patched) != was

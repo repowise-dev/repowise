@@ -191,6 +191,24 @@ class FunctionComplexity:
             "max_nesting": self.max_nesting,
         }
 
+    def fact_row(self, symbol_id: str) -> dict[str, Any]:
+        """This function's ``function_facts`` row, keyed on its graph *symbol_id*:
+        what ``write_function_facts`` stores and ``stored_fact_row`` reads back."""
+        facts = self.facts
+        return {
+            "symbol_id": symbol_id,
+            "awaits": facts.awaits if facts else None,
+            "is_generator": facts.is_generator if facts else None,
+            "uses_receiver": facts.uses_receiver if facts else None,
+            "receiver_assigns": facts.receiver_assigns if facts else None,
+            "receiver_assigns_known": (facts.receiver_assigns is not None if facts else None),
+            "early_exits": facts.early_exits if facts else None,
+            **self.stored_metrics(),
+            "body_digest": self.body_digest,
+            "body_tokens": self.body_tokens,
+            "eager_defaults": self.eager_defaults,
+        }
+
 
 @dataclass
 class CohesionGroup:
@@ -210,6 +228,18 @@ class CohesionGroup:
     methods: list[str]
     fields: list[str]
     calls: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MemberUse:
+    """What one method of a class reaches: the instance fields it reads or
+    writes and the sibling methods it calls. Constructors have none (they
+    link no members in LCOM4). The Extract Class detector partitions a
+    connected class by it."""
+
+    name: str
+    fields: frozenset[str]
+    calls: frozenset[str]
 
 
 @dataclass
@@ -266,6 +296,34 @@ class ClassComplexity:
     # a Ruby ``module`` is never instantiated, so it is a mixin or a function
     # bag, not a class.
     kind: str = ""
+    # The class extends another class (``LanguageNodeMap.extends_class``), so
+    # its methods may use inherited members the cohesion graph cannot see.
+    extends_class: bool = False
+    # Declared inside another class: its methods may read the outer class's
+    # members (a Java inner class), which the cohesion graph cannot see.
+    nested: bool = False
+    # Methods bound to this class: an override or overridable member
+    # (``override``, ``virtual``, ``abstract``, ``open``, ``@Override``), a
+    # ``synchronized`` one (it shares the instance monitor), or one a framework
+    # finds by an annotation, attribute or decorator on it (a route, a
+    # transaction boundary, a wired handler). Moving one breaks that binding.
+    pinned_methods: frozenset[str] = frozenset()
+    # Per-method member use, filled for a scored class of at least
+    # ``MEMBER_USE_MIN_METHODS`` methods (smaller ones are never split by
+    # responsibility), in method order. Constructors are left out.
+    member_use: tuple[MemberUse, ...] = ()
+    # Methods that use the class beyond its instance fields: they name a
+    # static field it declares (a shared cache, a mapper, a logger) or pass
+    # ``this`` / ``self`` itself on as a value.
+    self_bound: frozenset[str] = frozenset()
+    # Fields declared fixed after construction (``final``, ``readonly``,
+    # Kotlin ``val`` without a getter): an injected dependency two classes can
+    # both hold.
+    fixed_fields: frozenset[str] = frozenset()
+    # A C# ``partial`` type, measured from this part alone. Another part may
+    # live in another file, which only the repository can tell, so the health
+    # pass clears the cohesion fields when it does (``clear_split_partials``).
+    partial: bool = False
 
 
 @dataclass(frozen=True)

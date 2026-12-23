@@ -38,7 +38,9 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
+    note_unnamed_default,
     one_repo_refusal,
+    repo_arg,
     route_targets,
     single_repo,
 )
@@ -56,6 +58,7 @@ from repowise.server.mcp_server.tool_health.details import (
     _note_inapplicable_controls,
     _selector_conflict,
 )
+from repowise.server.mcp_server.tool_health.errors import attach_errors
 from repowise.server.mcp_server.tool_health.loading import HealthData, load_health_data
 from repowise.server.mcp_server.tool_health.paging import (
     Pager,
@@ -171,7 +174,8 @@ async def get_health(
         targets: file paths or ``module:<name>``.
         include: ``biomarkers``|``refactoring``|``trend``|``coverage``|
             ``accuracy``|``signals``|``churn_complexity``|``doc_drift``|
-            ``semantics``|``recipe``|``what_if``, or a dimension
+            ``semantics``|``recipe``|``what_if``|``errors`` (production
+            error groups; with ``suspects``, changes to read), or a dimension
             (``performance`` adds measured costs).
         only: keys to keep. ``biomarkers``/``accuracy``/``refactoring``
             alias their block; ``performance``/``defect``/``maintainability``
@@ -195,7 +199,8 @@ async def get_health(
         routed_repo = single_repo(routes)
         if routed_repo is None:
             return {**one_repo_refusal("get_health", routes), "_meta": _build_meta()}
-        targets, repo = [r.local for r in routes], routed_repo
+        note_unnamed_default(routes)
+        targets, repo = [r.local for r in routes], repo_arg(routed_repo)
     req = HealthRequest(
         targets=targets,
         include=include,
@@ -261,6 +266,7 @@ async def get_health(
         else:
             result, mode_totals = build_dashboard(data, req, pager)
         add_optional_blocks(result, data, req, pager, str(ctx.path))
+        await attach_errors(result, session, repository, req, data.pop, ctx.path)
         result = _finish(result, data, req, pager, mode_totals)
         await _cite_linked_issues(session, repository.id, result)
 

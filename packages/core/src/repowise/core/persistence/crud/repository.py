@@ -15,11 +15,13 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
 from ...git_head import read_head_commit, resolve_git_dir
+from ...repo_config import FILE_SETTING_KEYS
+from ...utc import as_utc
 from ..models import (
     GenerationJob,
     Page,
@@ -112,7 +114,7 @@ async def upsert_repository(
             local_path=local_path,
             url=url or "",
             default_branch=default_branch or "main",
-            settings_json=json.dumps(settings or {}),
+            settings_json=json.dumps(keep_analysis_ran(None, settings or {})),
             head_commit=resolved_head,
         )
         session.add(repo)
@@ -155,13 +157,6 @@ def index_synced_at(repo: Repository | None) -> datetime | None:
     return as_utc(getattr(repo, "updated_at", None))
 
 
-def as_utc(stamp: datetime | None) -> datetime | None:
-    """*stamp* as timezone-aware UTC; SQLite hands these columns back naive."""
-    if not isinstance(stamp, datetime):
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
-
-
 ANALYSIS_RAN_KEY = "analysis_ran_at"
 
 
@@ -173,20 +168,75 @@ def _settings_dict(raw: str | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+#: ``[{"path", "url"}]`` of the ``.gitmodules`` entries the last index skipped.
+#: Absent when there are none.
+UNINDEXED_SUBMODULES_KEY = "unindexed_submodules"
+
+
+TECH_STACK_KEY = "tech_stack"
+
+SERVER_OWNED_SETTINGS_KEYS = frozenset({ANALYSIS_RAN_KEY, UNINDEXED_SUBMODULES_KEY, TECH_STACK_KEY})
+
+
 def keep_analysis_ran(old_json: str | None, new_settings: dict) -> dict:
-    """Carry the stage-completion stamps across a wholesale settings replace."""
-    kept = _settings_dict(old_json).get(ANALYSIS_RAN_KEY)
-    if kept is None or ANALYSIS_RAN_KEY in new_settings:
-        return new_settings
-    return {**new_settings, ANALYSIS_RAN_KEY: kept}
+    """Carry the index-written keys (stage stamps, skipped submodules) across a
+    wholesale settings replace."""
+    old = _settings_dict(old_json)
+    request_owned = SERVER_OWNED_SETTINGS_KEYS.union(FILE_SETTING_KEYS)
+    kept = {k: v for k, v in old.items() if k not in request_owned}
+    kept.update((k, v) for k, v in new_settings.items() if k not in SERVER_OWNED_SETTINGS_KEYS)
+    kept.update((k, old[k]) for k in SERVER_OWNED_SETTINGS_KEYS if k in old)
+    return kept
 
 
-async def stamp_analysis_ran(session: AsyncSession, repository_id: str, stage: str) -> None:
+def unindexed_submodules(repo: Repository | None) -> list[dict[str, str]]:
+    """The submodules *repo*'s last index skipped, as ``{"path", "url"}``."""
+    stored = _settings_dict(getattr(repo, "settings_json", None)).get(UNINDEXED_SUBMODULES_KEY)
+    if not isinstance(stored, list):
+        return []
+    return [s for s in stored if isinstance(s, dict) and isinstance(s.get("path"), str)]
+
+
+def record_unindexed_submodules(repo: Repository, submodules: list[dict[str, str]]) -> None:
+    """Store *submodules* on *repo*'s settings; an empty list clears the key."""
+    settings = _settings_dict(repo.settings_json)
+    if submodules:
+        settings[UNINDEXED_SUBMODULES_KEY] = list(submodules)
+    elif settings.pop(UNINDEXED_SUBMODULES_KEY, None) is None:
+        return
+    repo.settings_json = json.dumps(settings)
+
+
+async def stamp_analysis_ran(
+    session: AsyncSession, repository_id: str, stage: str, *, whole_repo: bool = True
+) -> None:
     """Record that *stage* ("security" or "dead_code") just persisted a result.
 
     Called only on the success path of the stage's own write, so the stamp
-    proves the stage ran, which a completed index job does not.
+    proves the stage ran, which a completed index job does not. A write for
+    the whole repository clears the stage's failure stamp; one scoped to some
+    files leaves it, as the rest still hold what the failed run left.
     """
+    clear = failed_stage(stage) if whole_repo else None
+    await _write_stamp(session, repository_id, stage, clear=clear)
+
+
+def failed_stage(stage: str) -> str:
+    """The stamp key that records *stage* failing on the last run that tried it."""
+    return f"{stage}_failed"
+
+
+async def stamp_analysis_failed(session: AsyncSession, repository_id: str, stage: str) -> None:
+    """Record that *stage* raised on this run, so its stored result is not served as current.
+
+    The success stamp stays: it still says when the stage last finished.
+    """
+    await _write_stamp(session, repository_id, failed_stage(stage))
+
+
+async def _write_stamp(
+    session: AsyncSession, repository_id: str, key: str, *, clear: str | None = None
+) -> None:
     repo = await session.get(Repository, repository_id)
     if repo is None:
         return
@@ -194,7 +244,9 @@ async def stamp_analysis_ran(session: AsyncSession, repository_id: str, stage: s
     stamps = settings.get(ANALYSIS_RAN_KEY)
     if not isinstance(stamps, dict):
         stamps = {}
-    stamps[stage] = datetime.now(UTC).isoformat()
+    stamps[key] = datetime.now(UTC).isoformat()
+    if clear:
+        stamps.pop(clear, None)
     settings[ANALYSIS_RAN_KEY] = stamps
     repo.settings_json = json.dumps(settings)
     await session.flush()
@@ -523,8 +575,8 @@ async def delete_repository(session: AsyncSession, repo_id: str) -> bool:
 
     Returns True if deleted, False if not found.
 
-    NOTE: The caller should clean up the FTS index *before* calling this,
-    since the CASCADE will delete Page rows and we lose the page IDs.
+    Collect page IDs before the cascade and remove any separate search
+    entries after the caller commits the deletion.
 
     ``PageVersion`` is swept explicitly first. Its ``page_id`` foreign key is
     declared without ``ondelete="CASCADE"``, so the cascade that removes the
@@ -582,6 +634,38 @@ async def upsert_generation_job(
 async def get_generation_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
     """Return a GenerationJob by primary key, or None."""
     return await session.get(GenerationJob, job_id)
+
+
+async def claim_pending_job(session: AsyncSession, job_id: str) -> GenerationJob | None:
+    """Mark a pending job running and return it to the winning worker."""
+    now = _now_utc()
+    return await session.scalar(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status == "pending")
+        .values(
+            status="running",
+            updated_at=now,
+            started_at=func.coalesce(GenerationJob.started_at, now),
+        )
+        .returning(GenerationJob)
+    )
+
+
+async def finish_job_if_status(
+    session: AsyncSession,
+    job_id: str,
+    *,
+    expected_statuses: tuple[str, ...],
+    status: str,
+    reason: str,
+) -> None:
+    """Write a background job's terminal status if the row is still in scope."""
+    now = _now_utc()
+    await session.execute(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status.in_(expected_statuses))
+        .values(status=status, updated_at=now, finished_at=now, error_message=reason)
+    )
 
 
 async def update_job_status(

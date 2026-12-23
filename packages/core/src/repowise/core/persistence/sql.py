@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import String, literal
+from sqlalchemy import Connection, String, literal, text
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
@@ -19,6 +19,24 @@ from sqlalchemy.sql.functions import FunctionElement
 #: character, so it has to be declared on the call for the escaping below to
 #: mean anything.
 LIKE_ESCAPE = "\\"
+
+#: PostgreSQL advisory lock key held while a transaction changes core tables or indexes.
+_PG_SCHEMA_LOCK_KEY = 0x7277_7363_6865_6D61  # "rwschema"
+
+
+def lock_schema(connection: Connection) -> None:
+    """On PostgreSQL, serialize schema DDL across processes until the transaction ends.
+
+    ``CREATE TABLE`` checks for the table first, so two processes opening one
+    empty database at once (a server and a worker starting together) both see
+    it missing and the second fails on ``pg_type_typname_nsp_index``. Holding
+    this lock makes the second wait, then find the tables the first committed.
+    SQLite needs nothing: its writer lock already serializes DDL.
+    """
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_SCHEMA_LOCK_KEY}
+        )
 
 
 def escape_like(value: str) -> str:

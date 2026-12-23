@@ -570,19 +570,27 @@ class TestNoiseDemotion:
 class TestClassifyHitKind:
     """The ``kind`` filter's path heuristic."""
 
-    def test_decision_record_is_doc(self):
-        # Regression: decision records carry an empty target_path and used
-        # to fall through the path heuristics into "implementation", so
-        # kind="implementation" returned decision pages instead of code.
+    @pytest.mark.parametrize(
+        ("path", "page_type", "expected"),
+        [
+            ("src/a.py::f", "symbol_spotlight", "implementation"),
+            ("docs/guide.rst", "file", "doc"),
+            ("docs/spec.pdf#intro", "document_section", "doc"),
+            ("src/auth", "module_page", "other"),
+            ("", "decision_record", "other"),
+            ("", "repo_overview", "other"),
+            ("onboarding/how_it_works", "onboarding", "other"),
+            ("CMakeLists.txt", "file", "config"),
+            ("requirements.txt", "file", "config"),
+            ("requirements-dev.txt", "file", "config"),
+            ("LICENSE.txt", "file", "doc"),
+            ("docs/spec.pdf", "file", "implementation"),
+        ],
+    )
+    def test_kind_doc_is_human_documents_only(self, path, page_type, expected):
         from repowise.server.mcp_server.tool_search import _classify_hit_kind
 
-        assert _classify_hit_kind("", "decision_record") == "doc"
-
-    def test_overview_and_onboarding_are_doc(self):
-        from repowise.server.mcp_server.tool_search import _classify_hit_kind
-
-        assert _classify_hit_kind("", "repo_overview") == "doc"
-        assert _classify_hit_kind("onboarding/how_it_works", "onboarding") == "doc"
+        assert _classify_hit_kind(path, page_type) == expected
 
     def test_file_page_paths_classify_by_role(self):
         from repowise.server.mcp_server.tool_search import _classify_hit_kind
@@ -606,10 +614,24 @@ class TestClassifyHitKind:
         assert _classify_hit_kind("src/FooTest.java", "file_page") == "test"
         assert _classify_hit_kind("src/latest/api.py", "file_page") == "implementation"
 
-    def test_module_page_is_doc(self):
-        from repowise.server.mcp_server.tool_search import _classify_hit_kind
+    def test_kind_code_accepts_symbol_and_file_rows_but_excludes_generated_pages(self):
+        from repowise.server.mcp_server.tool_search import _filter_by_kind
+        from repowise.server.mcp_server.tool_search_symbols import _symbol_kind_for_request_kind
 
-        assert _classify_hit_kind("src/auth", "module_page") == "doc"
+        code_hits = [
+            {"file": "src/a.py"},
+            {"page_type": "symbol_spotlight", "target_path": "src/b.py::method"},
+            {"page_type": "file", "target_path": "config.toml"},
+            {"page_type": "file", "target_path": "tests/test_a.py"},
+        ]
+        other_hits = [
+            {"page_type": "module_page", "target_path": "src"},
+            {"page_type": "decision_record", "target_path": ""},
+            {"page_type": "document_section", "target_path": "docs/spec.pdf#intro"},
+        ]
+        assert _filter_by_kind(code_hits + other_hits, "code") == code_hits
+        assert _symbol_kind_for_request_kind("code", is_test=False)
+        assert _symbol_kind_for_request_kind("code", is_test=True)
 
 
 class TestDecisionDemotionAndRescue:
@@ -1820,9 +1842,9 @@ def test_rank_key_orders_same_named_symbols():
     )
     assert ranked == [
         ("Gadgets", "class", "src/lib/core.py"),
+        ("Gadgets", "method", "src/lib/core.py"),
         ("Gadgets", "class", "tests/test_gadgets.py"),
         ("Gadgets", "class", "docs/snippets/gadgets.py"),
-        ("Gadgets", "method", "src/lib/core.py"),
         ("gadgets", "function", "src/lib/gadgets.py"),
         ("GADGETS", "constant", "src/lib/gadgets.py"),
     ]

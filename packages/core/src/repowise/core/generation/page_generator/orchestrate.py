@@ -34,6 +34,7 @@ from . import levels as _levels
 from .helpers import (
     build_dead_code_map,
     build_decision_maps,
+    indexed_parsed_files,
     is_code_file,
     overview_summary,
 )
@@ -794,6 +795,9 @@ class _GenerationRun:
                                 self.on_embed(len(embed_items), True)
                         except Exception as e:
                             self.gen.embed_failed_pages += len(embed_items)
+                            self.gen.embed_error_type = (
+                                getattr(self.gen, "embed_error_type", None) or type(e).__name__
+                            )
                             log.warning(
                                 "rag.embed_batch_failed",
                                 level=level,
@@ -998,7 +1002,7 @@ class _GenerationRun:
 
                 attach_wiki_links_and_backlinks(
                     all_pages,
-                    self.parsed_files,
+                    indexed_parsed_files(self.graph_builder, self.parsed_files).values(),
                     # On incremental updates only the affected pages are in
                     # all_pages; the persisted ids keep resolution repo-wide.
                     prior_page_ids=list(self.gen._prior_pages or {}),

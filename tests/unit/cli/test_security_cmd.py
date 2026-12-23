@@ -75,6 +75,7 @@ def test_security_scan_history_json_wires_secrets_only_default(
         repo_path=repo,
         notice=lambda *_a, **_k: None,
         primary_path=lambda: None,
+        single_repo_path=lambda: repo,
     )
 
     async def _fake_get_repository_by_path(_session: object, _path: str) -> object:
@@ -146,6 +147,7 @@ def test_security_scan_history_all_patterns_disables_secrets_only(
         repo_path=repo,
         notice=lambda *_a, **_k: None,
         primary_path=lambda: None,
+        single_repo_path=lambda: repo,
     )
 
     async def _fake_get_repository_by_path(_session: object, _path: str) -> object:

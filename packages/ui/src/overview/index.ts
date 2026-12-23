@@ -13,15 +13,16 @@
 export { OverviewSection, SectionLink } from "./section";
 export type { OverviewSectionProps } from "./section";
 
-export { RepoIdentityHeader } from "./repo-identity-header";
-export type { RepoIdentityHeaderProps, RepoIdentityMeta } from "./repo-identity-header";
+export { indexFreshness, RepoIdentityHeader } from "./repo-identity-header";
+export type { IndexFreshness, RepoIdentityHeaderProps, RepoIdentityMeta } from "./repo-identity-header";
 
 export { RepoAvatar, githubOwnerFromRemote } from "./repo-avatar";
 export { remoteWebUrl } from "../lib/github";
 export type { RepoAvatarProps } from "./repo-avatar";
 
 export { RepoRows } from "./repo-rows";
-export type { RepoRow, RepoRowsProps } from "./repo-rows";
+export { REPO_ROWS_COPY } from "./repo-rows";
+export type { RepoRow, RepoRowActivity, RepoRowsCopy, RepoRowsProps } from "./repo-rows";
 
 export { HealthLede } from "./health-lede";
 export type { HealthLedeCopy, HealthLedeProps } from "./health-lede";
@@ -70,6 +71,7 @@ export {
   buildLanguageDistribution,
   buildReads,
   buildRibbon,
+  COVERAGE_ADD_COMMAND,
   docPageCount,
   previousSnapshotAt,
   resolveOverviewRoutes,

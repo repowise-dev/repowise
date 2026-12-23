@@ -93,10 +93,12 @@ def test_return_type_chain_retargets_to_declared_type(
     before = control.resolve_file(path, [call])
     after = treatment.resolve_file(path, [call])
 
-    assert not any(edge.origin.startswith("return_type_") for edge in before)
+    # C# has an engine, which types every chain itself.
+    origin = "type_engine" if language == "csharp" else "return_type_"
+    assert language == "csharp" or not any(edge.origin.startswith(origin) for edge in before)
     assert len(after) == 1
     assert after[0].callee_id.endswith(f"::{expected_type}::{outer}")
-    assert after[0].origin.startswith("return_type_")
+    assert after[0].origin.startswith(origin)
 
 
 def test_java_unknown_member_gets_no_bare_name_edge(tmp_path: Path) -> None:
@@ -216,9 +218,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
     assert (
-        frozenset(
-            {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "typescript"}
-        )
+        frozenset({"apex", "cpp", "dart", "go", "java", "kotlin", "python", "rust", "typescript"})
         == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
     )
 
@@ -245,19 +245,19 @@ def test_module_level_chain_keeps_structural_receiver(tmp_path: Path) -> None:
 
 
 def _python_chain_edges(tmp_path: Path, use_source: str) -> set[tuple[int, str]]:
-    (tmp_path / "tools").mkdir()
+    (tmp_path / "jobs").mkdir()
     (tmp_path / "app").mkdir()
     parsed = {}
     parsed.update(
         _parse(
             tmp_path,
-            "tools/confirm.py",
+            "jobs/confirm.py",
             "python",
             "def resolve(key):\n    return key\n\n\nclass Job:\n    def start(self):\n        pass\n",
         )
     )
     parsed.update(_parse(tmp_path, "app/run.py", "python", use_source))
-    imports = {"tools/confirm.py": set(), "app/run.py": {"tools/confirm.py"}}
+    imports = {"jobs/confirm.py": set(), "app/run.py": {"jobs/confirm.py"}}
     resolver = CallResolver(parsed, imports, repo_path=str(tmp_path))
     calls = parsed["app/run.py"].calls
     return {(e.line, e.callee_id) for e in resolver.resolve_file("app/run.py", calls)}
@@ -278,17 +278,17 @@ def test_python_chain_on_a_call_result_never_binds_a_module_function(tmp_path: P
 def test_python_chain_keeps_a_bare_name_method(tmp_path: Path) -> None:
     edges = _python_chain_edges(tmp_path, "def make(x):\n    return x\n\nmake(1).start()\n")
 
-    assert edges == {(4, "app/run.py::make"), (4, "tools/confirm.py::Job::start")}
+    assert edges == {(4, "app/run.py::make"), (4, "jobs/confirm.py::Job::start")}
 
 
 def test_python_chain_on_a_repo_function_may_reach_a_module_function(tmp_path: Path) -> None:
     # A lazy module accessor hands back a module, whose functions are its attributes.
     edges = _python_chain_edges(
         tmp_path,
-        "def _lazy():\n    from tools import confirm\n    return confirm\n\n_lazy().resolve(1)\n",
+        "def _lazy():\n    from jobs import confirm\n    return confirm\n\n_lazy().resolve(1)\n",
     )
 
-    assert (5, "tools/confirm.py::resolve") in edges
+    assert (5, "jobs/confirm.py::resolve") in edges
 
 
 def _java_chain_call(parsed: dict[str, ParsedFile], path: str, outer: str):
@@ -721,7 +721,7 @@ def test_csharp_chain_binds_the_extensions_its_links_return(tmp_path: Path) -> N
 
     assert edges[("Must", 1)][0] == "Rules.cs::Rules::Must"
     assert edges[("WithMessage", 1)][0] == "Rules.cs::Rules::WithMessage#2"
-    assert edges[("When", 1)] == ("Rules.cs::Rules::When", "receiver_extension_global")
+    assert edges[("When", 1)] == ("Rules.cs::Rules::When", "type_engine")
 
 
 def test_csharp_chain_binds_an_inherited_interface_member(tmp_path: Path) -> None:
@@ -729,7 +729,7 @@ def test_csharp_chain_binds_an_inherited_interface_member(tmp_path: Path) -> Non
 
     assert edges[("SetValidator", 1)] == (
         "Syntax.cs::IRuleBuilder::SetValidator",
-        "return_type_import",
+        "type_engine",
     )
 
 
@@ -752,8 +752,8 @@ def test_csharp_chain_on_a_repository_type_without_the_member_refuses(tmp_path: 
     assert ("When", 2) not in edges
 
 
-def test_csharp_chain_on_a_type_with_an_external_base_keeps_the_fallback(tmp_path: Path) -> None:
-    """The external base may declare the member, so nothing is proven."""
+def test_csharp_chain_on_a_type_with_an_external_base_makes_no_edge(tmp_path: Path) -> None:
+    """The external base declares the member, no other type of the repo does."""
     edges = _csharp_chain_edges(
         tmp_path,
         "Plain.Make().Flush();",
@@ -765,7 +765,7 @@ def test_csharp_chain_on_a_type_with_an_external_base_keeps_the_fallback(tmp_pat
         },
     )
 
-    assert edges[("Flush", 0)][0] == "Plain.cs::Sink::Flush"
+    assert ("Flush", 0) not in edges
 
 
 def test_csharp_chain_on_a_builtin_type_refuses(tmp_path: Path) -> None:

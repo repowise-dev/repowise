@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
@@ -26,6 +27,9 @@ from ..python_tasks import is_fire_and_forget
 
 _node_text = node_text
 
+# ``this.field`` and ``a.b.c``, a path of names the resolver walks field by field.
+_JAVA_OWN_FIELD = re.compile(r"(?:this|super)\.([A-Za-z_$][\w$]*)")
+_JAVA_FIELD_PATH = re.compile(r"[a-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
 # ``Outer.Inner``: capitalised names, each after the first holding a lower-case
 # letter, so ``X.CONST`` is not one. Same shape as the java.scm member-type pattern.
 _JAVA_MEMBER_TYPE_PATH = re.compile(
@@ -73,20 +77,50 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         return None
 
     receiver_name = None
-    if receiver is not None and receiver.type in ("identifier", "this"):
+    if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
     return CallReceiver(target_name, receiver_name, argument_count)
 
 
-def _java_member_type_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
-    """*inner* with its ``Outer.Inner`` receiver, as the chain head ``Outer.Inner.m()`` writes it."""
+def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
+    """*inner* with the receiver java.scm captures for the same call outside a chain.
+
+    ``Outer.Inner.m()``, ``new Foo().m()``, ``((Foo) x).m()``, ``this.field.m()``
+    and ``a.b.m()``. Either way the call is marked as one on an expression.
+    """
     obj = node.child_by_field_name("object")
-    if obj is None or obj.type != "field_access":
+    if obj is None:
         return inner
-    path = "".join(_node_text(obj, src).split())
-    if not _JAVA_MEMBER_TYPE_PATH.fullmatch(path):
-        return inner
-    return replace(inner, receiver_name=path)
+    name = None
+    if obj.type == "field_access":
+        path = "".join(_node_text(obj, src).split())
+        own_field = _JAVA_OWN_FIELD.fullmatch(path)
+        if own_field:
+            name = own_field.group(1)
+        elif _JAVA_MEMBER_TYPE_PATH.fullmatch(path) or _JAVA_FIELD_PATH.fullmatch(path):
+            name = path
+    else:
+        name = _java_written_object_type(obj, src)
+    return replace(inner, receiver_name=name, unnamed_object=True)
+
+
+def _java_written_object_type(obj: Node, src: str) -> str | None:
+    """The class ``new Foo<T>()``, ``new Outer.Inner()`` or ``((Foo) x)`` writes, as a receiver name."""
+    if obj.type == "parenthesized_expression" and obj.named_children:
+        obj = obj.named_children[0]
+        if obj.type != "cast_expression" or len(obj.children_by_field_name("type")) != 1:
+            return None
+    elif obj.type != "object_creation_expression":
+        return None
+    written = obj.child_by_field_name("type")
+    if written is not None and written.type == "generic_type":
+        written = written.named_children[0]
+    if written is None:
+        return None
+    name = "".join(_node_text(written, src).split())
+    if written.type == "type_identifier" or _JAVA_MEMBER_TYPE_PATH.fullmatch(name):
+        return name
+    return None
 
 
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
@@ -204,6 +238,8 @@ def _function_target(function: Node) -> tuple[Node | None, Node | None]:
         or function.child_by_field_name("object")
         or function.child_by_field_name("argument")
         or function.child_by_field_name("operand")
+        or function.child_by_field_name("value")
+        or function.child_by_field_name("path")
     )
     return target, receiver
 
@@ -444,7 +480,12 @@ def _extract_calls(
     call_builtins = get_builtin_calls(file_info.language)
 
     symbol_ranges = sorted(
-        [(s.start_line, s.end_line, s.id) for s in symbols],
+        # The body of a class in a function runs as part of that function.
+        [
+            (s.start_line, s.end_line, s.id)
+            for s in symbols
+            if s.kind != "class" or not is_local_definition(s)
+        ],
         key=lambda t: (t[0], -t[1]),
     )
 
@@ -509,12 +550,16 @@ def _call_from_match(
         _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
-        receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
+        receiver_call = _java_chain_receiver(receiver_call_nodes[0], receiver_call, src)
     if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
+    if language == "python":
+        defining = definition_time_scopes(site_node)
+        if defining:
+            symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]
     on_unnamed_object = (
         language == "java"
         and receiver_name is None
@@ -531,7 +576,7 @@ def _call_from_match(
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
         argument_types=_argument_literal_types(arguments, src, language),
-        argument_names=_argument_names(arguments, src),
+        argument_names=_argument_names(arguments, src, language),
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
@@ -594,6 +639,15 @@ def _call_arguments(
     """
     if language == "kotlin" and site_node.type == "infix_expression":
         return arg_nodes, 1
+    if (
+        language == "csharp"
+        and not arg_nodes
+        and site_node.type == "object_creation_expression"
+        and site_node.child_by_field_name("arguments") is None
+    ):
+        # ``new X { A = 1 }``: an initializer with no argument list runs the
+        # parameterless constructor.
+        return [], 0
     count = _count_arguments(arg_nodes[0]) if arg_nodes else None
     if language == "cpp" and _cpp_explicit_template_call(site_node):
         return [], count
@@ -719,9 +773,11 @@ def _call_names(
         )
         if target_name is None:
             return None
-    # A Perl method named like a builtin (``$self->open()``) is the class's own:
-    # only a receiver-less call can mean the builtin.
-    if target_name in call_builtins and not (language == "perl" and receiver_nodes):
+    # A Perl or Python method named like a builtin (``$self->open()``,
+    # ``loader.all()``) is the receiver's own: only a receiver-less call can
+    # mean the builtin. Ceiling: other languages still drop it, until each
+    # one's builtin list is checked against its member calls.
+    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function

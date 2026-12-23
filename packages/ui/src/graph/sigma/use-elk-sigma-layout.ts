@@ -11,9 +11,10 @@ import type { SigmaNodeAttributes, SigmaEdgeAttributes } from "./types";
 import { computeElkFilePositions } from "../elk-layout";
 import { formatNumber } from "../../lib/format";
 
-// ELK runs on the main thread (elk.bundled.js, no worker), so a large graph
-// would freeze the tab mid-layout. 500 nodes keeps the compute comfortably
-// interactive; raising this ceiling means moving ELK into a web worker first.
+// ELK runs in a web worker (see `runElkLayout`), but falls back to the main
+// thread where no worker can start, and a big layered layout still takes
+// seconds to arrive. 500 nodes keeps it quick; raising the ceiling is a
+// benchmark, not an edit.
 export const ELK_MAX_NODES = 500;
 
 /**

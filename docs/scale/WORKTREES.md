@@ -44,7 +44,7 @@ repowise init        # seeds from the base checkout, then runs an incremental up
 repowise update      # same: an unindexed worktree seeds itself first, then updates
 ```
 
-repowise detects that the directory is a linked worktree, derives the base checkout from git's own metadata (no path needed from you), copies the base's `.repowise/` index, and delegates to the incremental update so only the files that differ on your branch are re-processed. init says so before it hands over:
+repowise finds the base checkout from git's own metadata, copies its `.repowise/` index, and runs an incremental update so only the files that differ on your branch are re-processed. init says so first:
 
 ```
 This is a linked worktree of /path/to/base, which is already indexed. init copies that index
@@ -52,11 +52,11 @@ and catches it up with repowise update instead of indexing from scratch.
 Pass --no-seed for a full init here.
 ```
 
-The seeded index is fully the worktree's own: the copied database is re-pointed at the worktree, so every surface above answers for your branch, and later updates, searches, and MCP queries stay coherent. With the post-commit hook installed, it stays current on each commit. The copy is the size of the base's `.repowise/` directory, so seeding pays off for a worktree you work in for days, not one an agent uses for a single task. Deleting the worktree deletes its index with it; the base checkout is never modified.
+The seeded index is the worktree's own, so every surface above answers for your branch, and the post-commit hook keeps it current. The copy is the size of the base's `.repowise/` directory, so seeding pays off for a worktree you work in for days, not one an agent uses for a single task. Deleting the worktree deletes its index. The base checkout is never modified.
 
 ## When seeding is skipped
 
-Auto-seeding only fires when all of these hold; otherwise repowise falls back to a normal full init with a one-line notice explaining why:
+Auto-seeding runs only when all of these hold. Otherwise repowise runs a normal full init with a one-line notice saying why:
 
 - The directory is a linked worktree (its `.git` is a file pointing into the base checkout).
 - The worktree has no `.repowise/state.json` yet (an already-indexed worktree is left alone).
@@ -70,16 +70,16 @@ Auto-seeding only fires when all of these hold; otherwise repowise falls back to
 |------|--------|
 | `--no-seed` | Force a cold full init inside a worktree; skip auto-detection entirely. |
 | `--seed-from <path>` | Seed from an explicit checkout instead of the auto-detected base. Useful for unusual layouts, e.g. seeding one full clone from another. All the same validations apply. |
-| `--force` | Re-index this checkout from scratch, in the mode you invoked. Seeding is skipped, because a re-index is the work seeding exists to avoid. Still free: `--force --no-prose` renders the whole wiki from templates with no model. `repowise update --full` remains the only path that regenerates with a model. |
+| `--force` | Re-index this checkout from scratch, in the mode you invoked, without seeding. `--force --no-prose` stays free. `repowise update --full` is the only path that regenerates with a model. |
 
 `--seed-from` also works outside worktrees: any two checkouts of the same repository qualify, as long as they share history.
 
 ## Workspaces
 
-`--seed-from` maps workspace members by relative path: seeding a workspace root from another workspace root seeds each member repo from its counterpart. Auto-detection currently applies to single-repo worktrees; workspace-member auto-seeding is planned.
+`--seed-from` maps workspace members by relative path, so seeding a workspace root from another workspace root seeds each member repo from its counterpart. Auto-detection applies to single-repo worktrees.
 
 ## Troubleshooting
 
 - **"does not share the same initial commit"**: the seed source is an unrelated repository (or a shallow clone whose history was truncated). Run a full `repowise init` instead.
 - **"is not an ancestor of worktree HEAD"**: the base's index was built on a branch that has diverged from the worktree's branch. Update the base checkout (`repowise update` there) or fall through to full init.
-- **"missing .repowise state/db"**: the base checkout was never indexed, or was indexed with a version that predates the current store layout. Index the base first; worktrees created afterwards seed instantly.
+- **"missing .repowise state/db"**: the base checkout has no usable index. Index the base first, and worktrees created afterwards seed instantly.

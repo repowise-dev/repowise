@@ -19,6 +19,7 @@ class StoreDrift:
     # An index on disk holding no vectors at all. Repairing that is a whole
     # reindex, which doctor does not start on a hosted embedder unasked.
     vector_store_empty: bool = False
+    decision_rekey_pending: bool = False
 
     def has_mismatches(self) -> bool:
         return bool(
@@ -26,6 +27,7 @@ class StoreDrift:
             or self.orphaned_fts
             or self.missing_from_vector
             or self.orphaned_vector
+            or self.decision_rekey_pending
         )
 
 
@@ -35,7 +37,6 @@ class CheckContext:
 
     repo_path: Path
     repowise_dir: Path
-    repo_id: str | None = None
     # ``doctor --quick``: skip starting the MCP server and reconciling the
     # stores, the two checks that take seconds. The web Setup page runs this
     # on every load and the full set in the background.
@@ -54,8 +55,8 @@ class CheckContext:
     invalid_settings: list[str] = field(default_factory=list)
     # Retired config.yaml keys still in the file; ``--repair`` removes them.
     retired_settings: list[str] = field(default_factory=list)
-    # A LanceDB store an earlier version wrote, already converted and no longer
-    # read; ``--repair`` deletes it.
+    # A LanceDB store from before 0.63 that ``.repowise/vectors`` replaced;
+    # ``--repair`` deletes it.
     legacy_vector_dir: Path | None = None
 
 

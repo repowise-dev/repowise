@@ -12,9 +12,10 @@ from dataclasses import asdict, dataclass
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import bindparam, delete, func, insert, or_, select, text, update
 
 from repowise.core.analysis.health.fix_first import FIX_KINDS, FixFirstQueue, build_fix_first
+from repowise.core.analysis.security.store import SecurityScanner
 from repowise.core.persistence.crud.analysis import actions as actions_loader
 from repowise.core.persistence.crud.analysis import fix_first as fix_first_loader
 from repowise.core.persistence.crud.analysis.actions import (
@@ -27,7 +28,10 @@ from repowise.core.persistence.crud.analysis.fix_first import (
     clear_fix_first_cache,
     load_fix_first,
 )
+from repowise.core.persistence.crud.git import recompute_git_percentiles
 from repowise.core.persistence.models import (
+    DecisionEvidence,
+    DecisionRecord,
     GraphEdge,
     HealthFinding,
     ReadSnapshot,
@@ -35,6 +39,7 @@ from repowise.core.persistence.models import (
 )
 from repowise.core.persistence.read_snapshots import (
     SELF_KEYED_KINDS,
+    _written_repositories,
     _written_table,
     decode_or_none,
 )
@@ -568,10 +573,34 @@ async def test_a_read_only_store_builds_and_writes_nothing(file_factory, tmp_pat
     assert await _actions_key(file_factory) is None
 
 
-async def test_a_workspace_read_with_the_cut_stores_nothing(file_factory) -> None:
+async def test_a_workspace_read_stores_the_view_without_the_cut(
+    file_factory, no_live_build
+) -> None:
+    """The overview reads every member through the cut; storing nothing there
+    rebuilt each member's view on every read until the next update."""
     rid = await _seeded(file_factory)
+    first = await _read_view(file_factory, rid, alias="member")
+    assert await _actions_key(file_factory) == actions_loader._KEY
+
+    no_live_build()
+    assert _wire(await _read_view(file_factory, rid, alias="member")) == _wire(first)
+
+
+async def test_a_workspace_read_the_cut_changes_builds_live_and_stores_nothing(
+    file_factory, monkeypatch
+) -> None:
+    rid = await _seeded(file_factory)
+
+    async def overstated(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(actions_loader, "_stored_dead_overstated", overstated)
     await _read_view(file_factory, rid, alias="member")
     assert await _actions_key(file_factory) is None
+
+    # Outside a workspace there is no cut to apply, so the miss still stores.
+    await _read_view(file_factory, rid)
+    assert await _actions_key(file_factory) == actions_loader._KEY
 
 
 async def test_a_claim_left_behind_is_a_miss_the_next_read_replaces(file_factory) -> None:
@@ -611,3 +640,270 @@ async def test_a_file_store_without_the_table_builds_live(file_factory) -> None:
         await session.execute(text("DROP TABLE read_snapshots"))
         await session.commit()
     assert (await _read_view(file_factory, rid))["unavailable"] == {}
+
+
+# The Fix first queue is stored by the reader that finds it missing, as the
+# actions view is: a write to an input (an evidence or coverage ingest) drops
+# it, and only an index run wrote it back.
+
+
+async def _queue_key(factory) -> str | None:
+    async with factory() as session:
+        query = select(ReadSnapshot.key).where(ReadSnapshot.kind == "fix_first")
+        return (await session.execute(query)).scalar_one_or_none()
+
+
+async def _read_queue(factory, rid: str, **ask) -> FixFirstQueue:
+    clear_fix_first_cache()
+    async with factory() as session:
+        return await load_fix_first(session, rid, limit=None, **ask)
+
+
+async def test_a_read_that_finds_no_queue_stores_it_for_the_next(
+    file_factory, no_live_build
+) -> None:
+    rid = await _seeded(file_factory)
+    first = await _read_queue(file_factory, rid)
+    assert first.items
+    assert await _queue_key(file_factory) == fix_first_loader._READ_KEY
+
+    no_live_build()
+    assert _wire((await _read_queue(file_factory, rid)).as_dict()) == _wire(first.as_dict())
+
+
+async def test_an_input_write_during_the_queue_build_is_not_stored_over(
+    file_factory, monkeypatch
+) -> None:
+    rid = await _seeded(file_factory)
+    real = fix_first_loader._build
+
+    async def racing(session, repo_id, **kwargs):
+        built = await real(session, repo_id, **kwargs)
+        async with file_factory() as other:  # lands after the build read the stores
+            await _triage(other, repo_id)
+            await other.commit()
+        return built
+
+    monkeypatch.setattr(fix_first_loader, "_build", racing)
+    await _read_queue(file_factory, rid)
+    assert await _queue_key(file_factory) is None
+
+
+async def test_an_unverified_queue_is_not_stored(file_factory) -> None:
+    """Only a verified queue is a stored one."""
+    rid = await _seeded(file_factory)
+    assert (await _read_queue(file_factory, rid, verify=False)).items
+    assert await _queue_key(file_factory) is None
+
+
+async def _stored_kinds(factory) -> set[str]:
+    async with factory() as session:
+        return set((await session.execute(select(ReadSnapshot.kind))).scalars())
+
+
+async def test_the_whole_repository_queue_is_stored_under_its_own_kind(
+    file_factory, no_live_build
+) -> None:
+    """Code Health's default scope is stored apart from the production row, read
+    back by the next process, and dropped by an input write like it."""
+    rid = await _seeded(file_factory)
+    first = await _read_queue(file_factory, rid, scope="all")
+    assert first.items
+    assert await _queue_key(file_factory) is None
+    assert "fix_first_all" in await _stored_kinds(file_factory)
+
+    no_live_build()
+    again = await _read_queue(file_factory, rid, scope="all")
+    assert _wire(again.as_dict()) == _wire(first.as_dict())
+
+    async with file_factory() as session:
+        await _decision(session, rid)
+        await session.commit()
+    assert "fix_first_all" in await _stored_kinds(file_factory)  # the queue reads no decision
+
+    async with file_factory() as session:
+        await _triage(session, rid)
+        await session.commit()
+    assert "fix_first_all" not in await _stored_kinds(file_factory)
+
+
+async def test_the_queue_a_reader_stores_is_the_one_an_index_run_stores(file_factory) -> None:
+    """Same payload, and the index run still rebuilds over it: only the writer
+    stores each unit's judgement on its row."""
+    rid = await _seeded(file_factory)
+    await _read_queue(file_factory, rid)
+
+    async def payload() -> str:
+        async with file_factory() as session:
+            query = select(ReadSnapshot.payload_json).where(ReadSnapshot.kind == "fix_first")
+            return (await session.execute(query)).scalar_one()
+
+    stored_by_reader = await payload()
+    clear_fix_first_cache()
+    async with file_factory() as session:
+        assert not await write_read_snapshots(session, rid)
+        await session.commit()
+    assert await _queue_key(file_factory) == fix_first_loader._KEY
+    assert await payload() == stored_by_reader
+
+
+async def test_an_index_run_after_a_reader_still_judges_the_findings(file_factory) -> None:
+    """A store write after the last index run, then a reader: the next index
+    run writes each finding's new judgement, not only the queue."""
+    from repowise.core.persistence.models import HealthFileMetric
+
+    rid = await _seeded(file_factory)
+    async with file_factory() as session:
+        await write_read_snapshots(session, rid)
+        await session.commit()
+    async with file_factory() as session:
+        await session.execute(
+            update(HealthFileMetric)
+            .where(HealthFileMetric.file_path == "src/core.py")
+            .values(code_origin="docs_example")
+        )
+        await session.commit()
+    await _read_queue(file_factory, rid)
+    assert await _queue_key(file_factory) == fix_first_loader._READ_KEY
+
+    clear_fix_first_cache()
+    async with file_factory() as session:
+        await write_read_snapshots(session, rid)
+        await session.commit()
+    async with file_factory() as session:
+        verdicts = (
+            await session.execute(
+                select(HealthFinding.queue_eligible).where(HealthFinding.file_path == "src/core.py")
+            )
+        ).scalars().all()
+    assert verdicts and not any(verdicts)
+
+
+async def test_an_index_run_drops_the_whole_repository_queue_it_does_not_rebuild(
+    file_factory,
+) -> None:
+    """The writer rebuilds its own views over its writes; the reader-stored queue
+    saw none of them, so it goes in the same commit."""
+    rid = await _seeded(file_factory)
+    await _read_queue(file_factory, rid, scope="all")
+    assert "fix_first_all" in await _stored_kinds(file_factory)
+
+    async with file_factory() as session:
+        await _triage(session, rid)
+        await write_read_snapshots(session, rid)
+        await session.commit()
+
+    kinds = await _stored_kinds(file_factory)
+    assert "fix_first_all" not in kinds
+    assert {"fix_first", "fix_first_counts", "actions"} <= kinds
+
+
+async def _two_repositories(session) -> tuple[str, str]:
+    """Two repositories with the same paths in one store, every view stored."""
+    first, second = await _seed(session), await _seed(session, local_path="/tmp/second")
+    for rid in (first, second):
+        await write_read_snapshots(session, rid)
+        # Only a reader stores this one, so an index run has to drop it.
+        session.add(ReadSnapshot(repository_id=rid, kind="fix_first_all", key="k", payload_json="{}"))
+    await session.commit()
+    return first, second
+
+
+async def _kinds_of(session, rid: str) -> set[str]:
+    query = select(ReadSnapshot.kind).where(ReadSnapshot.repository_id == rid)
+    return set((await session.execute(query)).scalars())
+
+
+async def _new_evidence(session, rid) -> None:
+    """Evidence alone, on a decision another session recorded."""
+    record = DecisionRecord(repository_id=rid, title="Use SQLite")
+    session.add(record)
+    await session.commit()
+    session.add(DecisionEvidence(decision_id=record.id, source="cli"))
+
+
+async def _secret_text_write(session, rid) -> None:
+    await SecurityScanner(session, rid).replace_findings(
+        {"src/cfg.py": [{"kind": "hardcoded_secret", "severity": "high"}]}, ["src/cfg.py"]
+    )
+
+
+async def _index_run_writes(session, rid) -> None:
+    """The writes an index run makes by primary key or in raw SQL."""
+    await recompute_git_percentiles(session, rid)
+    await session.execute(
+        update(HealthFinding).where(HealthFinding.repository_id == rid).values(queue_eligible=None)
+    )
+    await fix_first_loader.write_fix_first_snapshot(session, rid)
+
+
+async def _graph_bulk_insert(session, rid) -> None:
+    await session.execute(
+        insert(GraphEdge),
+        [{"repository_id": rid, "source_node_id": "a", "target_node_id": "b"}],
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _new_secret,
+        _new_evidence,
+        _coverage_ingest,
+        _graph_bulk_write,
+        _graph_bulk_insert,
+        _secret_text_write,
+        _index_run_writes,
+    ],
+)
+async def test_a_write_keeps_the_other_repositorys_views(async_session, change) -> None:
+    first, second = await _two_repositories(async_session)
+    before = await _kinds_of(async_session, first)
+    await change(async_session, second)
+    await async_session.commit()
+    assert await _kinds_of(async_session, first) == before
+    assert "actions" not in await _kinds_of(async_session, second)
+
+
+async def test_a_write_that_names_no_repository_drops_every_view(async_session) -> None:
+    first, second = await _two_repositories(async_session)
+    await async_session.execute(update(GraphEdge).values(edge_type="calls"))
+    await async_session.commit()
+    for rid in (first, second):
+        assert await _kinds_of(async_session, rid) <= SELF_KEYED_KINDS
+
+
+async def test_an_index_run_marks_only_its_own_views_current(async_session) -> None:
+    """The run's session also wrote the other repository, whose views were not rebuilt."""
+    first, second = await _two_repositories(async_session)
+    await _new_secret(async_session, first)
+    await _new_secret(async_session, second)
+    await write_read_snapshots(async_session, second)
+    await async_session.commit()
+    assert await _kinds_of(async_session, first) <= SELF_KEYED_KINDS
+    assert await _kinds_of(async_session, second) >= {"actions", "fix_first"}
+
+
+_repo = GraphEdge.repository_id
+
+
+@pytest.mark.parametrize(
+    ("statement", "parameters", "repositories"),
+    [
+        (delete(GraphEdge).where(_repo == "a", GraphEdge.edge_type == "calls"), None, {"a"}),
+        (delete(GraphEdge).where(or_(_repo == "a", GraphEdge.edge_type == "x")), None, {None}),
+        (delete(GraphEdge).where(_repo != "a"), None, {None}),
+        (delete(GraphEdge).where(_repo == bindparam("r", "a")), {"r": "b"}, {None}),
+        (delete(GraphEdge), None, {None}),
+        (insert(GraphEdge), [{"repository_id": "a"}, {"repository_id": "b"}, {}], {"a", "b", None}),
+        (update(HealthFinding), [{"id": "1", "status": "open"}], {None}),
+        (text("DELETE FROM graph_edges WHERE repository_id = :r"), {"r": "a"}, {None}),
+    ],
+)
+def test_a_statement_names_a_repository_only_when_every_row_is_in_it(
+    statement, parameters, repositories
+) -> None:
+    state = SimpleNamespace(statement=statement, parameters=parameters, execution_options={})
+    assert _written_repositories(state) == repositories
+    state.execution_options = {"repository_id": "z"}
+    assert _written_repositories(state) == {"z"}

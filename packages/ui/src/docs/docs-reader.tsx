@@ -184,6 +184,11 @@ interface DocsReaderProps {
    */
   upgradeSlot?: React.ReactNode;
   /**
+   * Above the page, in the reading column and aligned to it: the host's step
+   * band for this view (a setup step whose payoff lands here).
+   */
+  topSlot?: React.ReactNode;
+  /**
    * The page's own model action ("Write this page with AI" / "Rewrite with
    * AI"), rendered at the end of the metadata row under the title. Host owns
    * the launch and decides which pages can be written; omit it elsewhere.
@@ -275,6 +280,7 @@ export function DocsReader({
   versionHistorySlot,
   upgradeSlot,
   pageActionSlot,
+  topSlot,
   freshnessHref,
   freshnessLabels,
   copy,
@@ -308,6 +314,8 @@ export function DocsReader({
     const requested = missingPageId ? describePageId(missingPageId) : null;
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
+        {/* The host's step band stays in reach when no page is open. */}
+        <div className="w-full max-w-[720px] text-left">{topSlot}</div>
         <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
           <FileText className="h-8 w-8 text-[var(--color-text-tertiary)]" />
         </div>
@@ -347,6 +355,7 @@ export function DocsReader({
       versionHistorySlot={versionHistorySlot}
       upgradeSlot={upgradeSlot}
       pageActionSlot={pageActionSlot}
+      topSlot={topSlot}
       freshnessHref={freshnessHref}
       freshnessLabels={freshnessLabels}
       c={c}
@@ -407,6 +416,7 @@ function DocsReaderBody({
   versionHistorySlot,
   upgradeSlot,
   pageActionSlot,
+  topSlot,
   freshnessHref,
   freshnessLabels,
   c,
@@ -425,6 +435,7 @@ function DocsReaderBody({
   versionHistorySlot?: React.ReactNode;
   upgradeSlot?: React.ReactNode;
   pageActionSlot?: React.ReactNode;
+  topSlot?: React.ReactNode;
   freshnessHref?: string | undefined;
   freshnessLabels?: FreshnessLabels | undefined;
   c: DocsReaderCopy;
@@ -610,6 +621,7 @@ function DocsReaderBody({
               here makes the gap to the rail equal the gap to the tree, so both
               read as margins rather than as a gap. */}
           <div className="mx-auto w-full max-w-[720px] px-4 py-8 sm:px-6">
+            {topSlot}
             {/* Hierarchical breadcrumb */}
             <div className="mb-3 overflow-hidden">
               <Breadcrumb

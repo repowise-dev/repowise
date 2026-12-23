@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -367,6 +368,8 @@ def test_a_source_batch_stores_what_uploading_its_entries_as_a_file_stores(
     ]
     assert all(p["stored"] for p in outcome.stored)
     for got, want in zip(outcome.stored, uploaded, strict=True):
+        # The CLI adds where setup goes next (`next`); the stored record is the same.
+        want = {k: v for k, v in want.items() if k != "next"}
         assert {**got, "run_id": None} == {**want, "run_id": None}
     tables = _tables(root)
     assert all(
@@ -426,6 +429,20 @@ def test_an_unavailable_source_keeps_the_stored_batches_and_the_cursor_to_retry_
     assert sorted(r.kind for r in _stored(root)[0]) == ["profile", "statement_stats"]
 
 
+def test_a_source_with_nothing_due_keeps_its_cursor_and_is_no_failure(double, indexed) -> None:
+    root, head = indexed
+    double.batches = [_profile_batch(head), _statement_batch()]
+
+    waiting = _fetch(root, double, _request(cursor="0", not_due_at=0))
+    # After a stored batch, the rest not being due leaves an ordinary fetch.
+    partial = _fetch(root, double, _request(not_due_at=1))
+
+    assert (waiting.status, waiting.cursor, waiting.stored) == ("not_due", "0", [])
+    assert (waiting.error, waiting.due_at) == ("the window is too short", None)
+    assert (partial.status, partial.cursor, len(partial.stored)) == ("ok", "1", 1)
+    assert partial.error is None
+
+
 def test_a_refused_source_stores_nothing_and_says_why(double, indexed) -> None:
     root, head = indexed
     double.batches = [_profile_batch(head)]
@@ -434,7 +451,26 @@ def test_a_refused_source_stores_nothing_and_says_why(double, indexed) -> None:
 
     assert (outcome.status, outcome.cursor, outcome.stored) == ("refused", "0", [])
     assert "refused the login" in outcome.error
+    assert outcome.reauth is False
     assert _stored(root) == ([], [])
+
+
+def test_a_rejected_credential_says_it_needs_replacing() -> None:
+    import asyncio
+
+    from repowise.core.evidence.sources import SourceRefused, run_fetch
+
+    class Rejected:
+        name, kinds = "rejected", ("statement_stats",)
+
+        def fetch(self, request):
+            raise SourceRefused("the token was revoked", reauth=True)
+
+    async def store(batch):
+        raise AssertionError("nothing to store")
+
+    outcome = asyncio.run(run_fetch(Rejected(), _request(cursor="0"), store))
+    assert (outcome.status, outcome.reauth, outcome.cursor) == ("refused", True, "0")
 
 
 def test_any_other_error_fails_the_fetch_after_the_batches_already_stored(double, indexed) -> None:
@@ -697,6 +733,19 @@ def test_a_batch_with_no_cursor_keeps_the_last_one(double, indexed) -> None:
     assert (outcome.status, outcome.cursor) == ("ok", "0")
 
 
+def test_a_stored_batch_note_reaches_the_outcome(double, indexed) -> None:
+    root, head = indexed
+    double.batches = [
+        replace(_profile_batch(head), note="First sync, so this run is the baseline."),
+        _statement_batch(),
+    ]
+
+    outcome = _fetch(root, double, _request())
+
+    assert outcome.status == "ok" and outcome.error is None
+    assert outcome.notes == ["First sync, so this run is the baseline."]
+
+
 def test_a_production_profile_still_names_its_commit(double, indexed) -> None:
     root, _head = indexed
     double.batches = [_profile_batch(None, workload_class="production")]
@@ -859,6 +908,7 @@ def test_a_statement_batch_names_the_issuing_function_an_upload_names(
     outcome = _fetch(root, double, _request())
 
     assert outcome.status == "ok"
+    uploaded.pop("next")  # where setup goes next, which only the CLI adds
     assert {**outcome.stored[0], "run_id": None} == {**uploaded, "run_id": None}
     issuers = _issuers(root)
     assert issuers == _issuers(upload)
@@ -927,6 +977,63 @@ def test_a_batch_of_profile_bytes_still_needs_its_checkout(double, indexed, tmp_
     outcome = _fetch(root, double, _request(), repo_path=tmp_path / "no-checkout")
 
     assert outcome.status == "failed" and "checkout's source" in outcome.error
+    assert _stored(root) == ([], [])
+
+
+_NINE, _TEN = (datetime(2026, 12, 1, hour, tzinfo=UTC) for hour in (9, 10))
+
+
+def test_a_production_profile_batch_states_the_window_its_bytes_cover(double, indexed) -> None:
+    root, head = indexed
+    start, end = _NINE, _TEN
+    double.batches = [
+        SourceBatch(
+            kind="profile",
+            workload="pyroscope:api",
+            workload_class="production",
+            commit=head,
+            data=_speedscope(root),
+            format="speedscope",
+            window=(start, end),
+        )
+    ]
+
+    (payload,) = _fetch(root, double, _request()).stored
+
+    assert (payload["class"], payload["environment"]) == ("production", "production")
+    assert payload["window"]["start"].startswith("2026-12-01T09:00")
+    assert payload["window"]["end"].startswith("2026-12-01T10:00")
+    (run,), _ = _stored(root)
+    assert (run.window_start, run.window_end) == (start.replace(tzinfo=None), end.replace(tzinfo=None))
+
+
+@pytest.mark.parametrize(
+    ("changes", "says"),
+    [
+        ({"data": None, "format": None, "entries": _PROFILE_ENTRIES,
+          "document": {**_PROFILE_DOC, "window": {"start": "2026-12-01T09:00:00Z",
+                                                  "end": "2026-12-01T10:00:00Z"}}},
+         "batch window: the file states its own window"),
+        ({"window": (_TEN, _NINE)}, "batch window: a window names"),
+    ],
+    ids=["window_twice", "end_first"],
+)
+def test_a_batch_window_is_refused_twice_or_backwards(double, indexed, changes, says) -> None:
+    root, head = indexed
+    batch = SourceBatch(
+        kind="profile",
+        workload="pyroscope:api",
+        workload_class="production",
+        commit=head,
+        data=_speedscope(root),
+        format="speedscope",
+        window=(_NINE, _TEN),
+    )
+    double.batches = [replace(batch, **changes)]
+
+    outcome = _fetch(root, double, _request())
+
+    assert outcome.status == "failed" and says in outcome.error
     assert _stored(root) == ([], [])
 
 

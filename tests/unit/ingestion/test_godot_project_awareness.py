@@ -465,7 +465,9 @@ def _connection_edges(tmp_path: Path, files: dict[str, str]) -> nx.DiGraph:
                 if stripped.startswith("public void "):
                     name = stripped[len("public void ") :].split("(", 1)[0].strip()
                     sym_id = f"{rel}::{name}"
-                    symbols.append(SimpleNamespace(id=sym_id, name=name, kind="method"))
+                    symbols.append(
+                        SimpleNamespace(id=sym_id, name=name, kind="method", decorators=[])
+                    )
                     graph.add_node(sym_id, node_type="symbol")
         parsed[rel] = SimpleNamespace(
             file_info=_file_info(rel, language, str(abs_path)),

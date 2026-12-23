@@ -27,7 +27,12 @@ from repowise.core.workspace.config import (
     ensure_workspace_data_dir,
 )
 from repowise.core.workspace.contract_schema import ContractSchema
-from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
+from repowise.core.workspace.origins import (
+    EXTRACTION_LAYER_KEY,
+    LAYER_REGEX,
+    LinkStrategy,
+    legacy_strategy,
+)
 from repowise.core.workspace.signature_schema import attach_signature_schemas
 
 if TYPE_CHECKING:
@@ -37,7 +42,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.matching.common import MatchState
-    from repowise.core.workspace.repo_index import RepoIndex, WorkspaceIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
     from repowise.core.workspace.service_names import ServiceNameMap
 
 _log = logging.getLogger("repowise.workspace.contracts")
@@ -103,7 +108,29 @@ CONTRACTS_FILENAME = "contracts.json"
 # group taken from ``Use``, and drops the routes of a Go register function only
 # another copy's callers name. ``routes_fingerprint`` includes this version, so
 # stored HTTP routes and ``contracts.json`` refresh with it.
-CONTRACTS_VERSION = 18
+# Version 19 stores Django REST framework routes under their include prefix
+# (#7014), Django generic and verb-decorated views per verb (#7039), unprefixed
+# Django roots (#7077) and URLconf-imported function routes (#7061); reads
+# Flask class-based views per verb (#6932), Flask-RESTX namespaces and FastAPI
+# router subclasses (#6990), ASP.NET base-class routes (#7005) and named-argument
+# templates (#6652); Express path-less mounts and chained routers (#7047) and
+# route latency joined to the handler (#7037); drops a route parameter's inline
+# regex (#6813) and adds the slash to routes starting with "http" (#6807); reads
+# axios factory clients (#6476) and nested wrapper calls (#6466), and skips a C#
+# wrapper call with no URL (#7008); links qualified data consumers to a unique
+# bare table (#6793), reads a WITH name as no table (#6552) and refuses a JS
+# local a loop or catch binds again (#6556).
+# Version 20 publishes Maven modules as code contracts (#7536), detects sibling
+# CMake dependencies (#7392) and reads manual package dependencies (#7377);
+# serves OpenAPI 3 routes under the servers URL path (#7542), reads allOf
+# objects and ignores value bounds (#7544) and binds an operation to the method
+# its operationId names (#7547); reads calls through thin JS wrappers (#7548),
+# ``base + '/' + id`` and a URL in parentheses (#7551) and
+# ``'/profiles/' + username`` (#7559) as route segments, and a public host as
+# the workspace repo whose routes its calls hit (#7549); ignores Python client
+# names inside other receivers (#7363) and reads explicit methods on aiohttp
+# route decorators (#7366).
+CONTRACTS_VERSION = 20
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
@@ -351,6 +378,38 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
+_CALLABLE_KINDS = frozenset({"method", "function"})
+
+
+def _operation_handler(
+    index: RepoIndex, handler: str, meta: dict[str, Any], importers: dict[str, set[str]]
+) -> IndexedSymbol | None:
+    """The method an OpenAPI ``operationId`` names, else None.
+
+    Only a method or function can serve the operation. When several share the
+    name (``getOwner`` on ``Pet`` and on the controller), the one in a file
+    importing the generated interface ``meta`` names (``OwnersApi``) is it.
+    *importers* caches ``{interface: files importing it}`` across one binding pass.
+
+    Ceiling: only imports of a name outside the repo are read, which is where
+    the generators write the interface (``target/``, ``build/``). An interface
+    checked into the repo is imported over an internal edge the index does not
+    load here; the upgrade is to load internal ``imports`` edges by name too.
+    """
+    found = [s for s in index.symbols_named(handler) if s.kind in _CALLABLE_KINDS]
+    interface = meta.get("handler_interface")
+    if len(found) > 1 and interface:
+        if interface not in importers:
+            importers[interface] = {
+                edge.source_file
+                for edge in index.external_import_edges()
+                if interface in edge.imported_names
+                or edge.external_name.rsplit(".", 1)[-1] == interface
+            }
+        found = [s for s in found if s.file_path in importers[interface]]
+    return found[0] if len(found) == 1 else None
+
+
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
@@ -372,13 +431,18 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     bind is countable from the contracts themselves.
     """
     counts: dict[str, int] = {}
+    importers: dict[str, set[str]] = {}
     for contract in contracts:
         meta = contract.meta or {}
         handler = meta.get("handler") if contract.role == "provider" else None
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = index.symbol_named(handler)
+            symbol = (
+                _operation_handler(index, handler, meta, importers)
+                if meta.get(EXTRACTION_LAYER_KEY) == "openapi"
+                else index.symbol_named(handler)
+            )
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:
@@ -660,7 +724,7 @@ async def run_contract_extraction(
 
     prior = previous_store or ContractStore()
     config_fp = _extraction_config_fingerprint(
-        contract_config, {p.name for p in packages[0]}, message_types
+        contract_config, {p.name for p in packages[0]}, message_types, repo_paths
     )
     heads: dict[str, str | None] = {}
     reusable = await _reusable_repos(
@@ -774,27 +838,31 @@ def _indexed_repo_paths(ws_config: WorkspaceConfig, workspace_root: Path) -> dic
 
 
 def _extraction_config_fingerprint(
-    contract_config: Any, package_names: set[str], message_types: MessageTypeIndex
+    contract_config: Any,
+    package_names: set[str],
+    message_types: MessageTypeIndex,
+    repo_paths: dict[str, Path] | None = None,
 ) -> str:
     """Fingerprint of everything that decides what extraction looks for.
 
     The contract settings that feed extraction, plus the published-package and
     message-type sets: both depend on *other* repos, so a change there moves no
     HEAD here. Matching settings stay out: they re-link the stored rows, which
-    every run does anyway, so editing one re-extracts nothing.
+    every run does anyway, so editing one re-extracts nothing. A repo's
+    ``sql_dialect`` counts only when one is set, so stores without one keep
+    their fingerprint.
     """
-    from .config import STAGE_EXTRACTION
+    from .config import STAGE_EXTRACTION, sql_dialects
 
-    return hashlib.sha256(
-        json.dumps(
-            [
-                contract_config.stage_dict(STAGE_EXTRACTION),
-                sorted(package_names),
-                sorted(message_types.fqns),
-            ],
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()[:16]
+    payload: list[Any] = [
+        contract_config.stage_dict(STAGE_EXTRACTION),
+        sorted(package_names),
+        sorted(message_types.fqns),
+    ]
+    dialects = sql_dialects(repo_paths or {})
+    if any(dialects.values()):
+        payload.append(dialects)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
 async def _reusable_repos(
@@ -861,14 +929,19 @@ class _RepoExtraction:
     message_types: MessageTypeIndex
     boundaries_by_repo: dict[str, list[ServiceBoundary]] | None
     workspace_index: WorkspaceIndex | None
+    # The caller keeps the HTTP routes alone: no client call is read or counted.
+    routes_only: bool = False
+    # Every file an index of the repo just walked, with its bytes: read instead of a walk.
+    held: Mapping[str, bytes | None] | None = None
 
 
-def _enabled_extractors(contract_config: Any) -> list[Any]:
+def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list[Any]:
     """The extractors the contract config turns on, in run order."""
     from .extractors import (
         DataExtractor,
         GrpcExtractor,
         HttpExtractor,
+        HttpRouteExtractor,
         MassTransitExtractor,
         OpenApiExtractor,
         SocketExtractor,
@@ -877,7 +950,7 @@ def _enabled_extractors(contract_config: Any) -> list[Any]:
 
     extractors: list[Any] = []
     if contract_config.detect_http:
-        extractors.append(HttpExtractor())
+        extractors.append(HttpRouteExtractor() if routes_only else HttpExtractor())
         extractors.append(OpenApiExtractor())
     if contract_config.detect_grpc:
         extractors.append(GrpcExtractor())
@@ -979,8 +1052,7 @@ async def _extract_one_repo(
     travel with the contracts.
     """
     from .extractors import assign_service, detect_service_boundaries, merge_openapi_providers
-    from .extractors.base import iter_source_files
-    from .extractors.from_index import EXTRACTION_LAYER_KEY, LAYER_REGEX
+    from .extractors.base import held_source_files, iter_source_files
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -991,7 +1063,7 @@ async def _extract_one_repo(
     else:
         boundaries = await asyncio.to_thread(detect_service_boundaries, repo_path)
 
-    extractors = _enabled_extractors(extraction.contract_config)
+    extractors = _enabled_extractors(extraction.contract_config, extraction.routes_only)
     code_rows = code_surface.for_repo(alias)
     if not extractors and not code_rows:
         return contracts, dict(code_surface.stats.get(alias, {}))
@@ -1001,7 +1073,14 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    files = await asyncio.to_thread(lambda: list(iter_source_files(repo_path, wanted, exclude)))
+    held = extraction.held
+    files = await asyncio.to_thread(
+        lambda: list(
+            iter_source_files(repo_path, wanted, exclude, sql_contracts=True)
+            if held is None
+            else held_source_files(repo_path, held, wanted, exclude)
+        )
+    )
 
     # The symbols ingestion persisted for this repo; None leaves the regex
     # dialects as the only path. Read again by bind_symbol_ids below.
@@ -1051,11 +1130,12 @@ async def _extract_one_repo(
     stats.update(attach_signature_schemas(contracts, repo_index))
 
     # The calls no dialect read, the miss half of any coverage figure.
-    stats.update(
-        await asyncio.to_thread(
-            _probe_misses, files, read, extraction.contract_config.detect_topics
+    if not extraction.routes_only:
+        stats.update(
+            await asyncio.to_thread(
+                _probe_misses, files, read, extraction.contract_config.detect_topics
+            )
         )
-    )
 
     unresolved = stats.get("http_consumer_unresolved", 0)
     if unresolved:

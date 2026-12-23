@@ -486,8 +486,8 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Java / Kotlin | JVM same-package | JVM receiver same-package | typed receiver |
-| C# / Python / Swift | — | — | typed receiver |
+| Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
+| Python / Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
@@ -508,7 +508,7 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `receiver_framework_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file` | The receiver or returned type names a class in this file, every chained field stays in this file, or the call names its class directly |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `receiver_framework_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#) the types of the receiver and the arguments leave one member |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `receiver_framework_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_framework_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -528,6 +528,25 @@ declare the method before an edge was emitted, so the evidence is no weaker. Wha
 differs is *how the receiver was named*, and that is precisely what an origin is
 for. Keeping the three families apart is what makes each one separately
 auditable: an origin that cannot separate them cannot be measured.
+
+### The type engine
+
+A language with an engine is not resolved by the tiers. C# is the first. The
+parser lowers each file to compact facts while the tree is open
+(`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
+
+| Part | What it does |
+|---|---|
+| `facts.py` | The shapes a file is stored as: its header (types, members, imports) and its bodies |
+| `index.py` | The declared types of the repo, their bases, members and signatures, read on demand |
+| `overloads.py`, `relate.py` | Which member the arguments fit, by the language's conversions and tie-break rules |
+| `walk.py` | Types every expression of a body and answers each call in it |
+| `languages/csharp.py` | What only C# does: name lookup, `await`, `foreach`, tuples, target typing |
+| `stubs/csharp.cs` | Signatures of the framework types whose results repo code calls on |
+
+A call the engine cannot settle has no edge, and never falls back to a name
+match. The members a refused overload was between are kept on the caller, so dead
+code does not report them as unused.
 
 ### Receiver typing
 
@@ -606,7 +625,7 @@ remove. The distinctions that matter most when consuming the graph:
 | `dispatches_to` | Base method → an implementation that could answer for it | A proven override; no signature is compared |
 | `framework_binds` | A framework wires these two symbols together (pytest fixture injection, Spring field/constructor injection) | A call. Nothing here is source the parser could have seen, and letting it read as a call would put an inferred hop into an execution flow |
 | `type_use` | File → file, from a constructor / method / delegate / record parameter type reference | An import. Weighted lower, and its provenance is surfaced separately |
-| `reads` | A data reference, file → file (C# member access) | Anything symbol-level. Its former symbol → symbol producer now emits `framework_binds` |
+| `reads` | A data reference, file → file (C# member access) | Anything symbol-level. A symbol → symbol data wiring is a `framework_binds` edge |
 | `dynamic_*` | A dynamic-dispatch hint, prefixed by kind (`dynamic_url_route`, `dynamic_uses`, `dynamic_imports`) | A static edge. Note the prefix: a consumer matching bare `"dynamic"` matches none of these |
 | `documents` | Markdown document → a file it links to (`hint_source="doc_link"`, 1.0) or names in backticks (`doc_path`, 0.8), resolved by doc drift's `extract()`/`resolve()` | A dependency or a use. It is in none of the sets below |
 
@@ -672,7 +691,7 @@ sanitizer.
 about multi-language files at all. They handle a construct a grammar can't
 parse, where hitting it corrupts everything downstream. Object Pascal is the current example:
 `.dpr`/`.dpk`/`.lpr` project files write `unit in 'path.pas'` clauses in their
-`uses` list, a syntax tree-sitter-pascal has no rule for, and hitting one used to
+`uses` list, a syntax tree-sitter-pascal has no rule for, and hitting one would
 corrupt every unit named after it in the same clause. Its sanitizer
 (`prepare_pascal_source` in `ingestion/lang_helpers/source_prep.py`) is gated on `path`'s
 extension (that syntax is invalid in a plain `.pas`/`.pp` unit file) and is a
@@ -804,13 +823,14 @@ dependency surface their syntax supports.
 | Full | **TypeScript** | `.ts` `.tsx` `.mts` `.cts` | ESM and `require()`, tsconfig and Vite `resolve.alias` path aliases, npm/yarn/pnpm workspaces, `export * from` barrels |
 | Full | **JavaScript** | `.js` `.jsx` `.mjs` `.cjs` | `import` and `require()`, including CommonJS re-export shapes |
 | Full | **Svelte** | `.svelte` | The TS/JS resolver plus SvelteKit's `$lib` and `#` subpath imports |
-| Full | **Vue** | `.vue` | The TS/JS resolver plus config aliases, directory-index components, router `import()` specifiers |
+| Full | **Vue** | `.vue` | The TS/JS resolver plus config aliases, directory-index components, router `import()` specifiers. An `@/` import no config declares is the package's `src/` (the Vue CLI default) |
+| Full | **ArkTS** | `.ets` | Relative `.ets`/`.ts` probing plus local `file:` dependencies from `oh-package.json5` (N-API `.so` type packages, HAR/HSP modules and subpaths), falling back to TS/JS resolution |
 | Full | **Java** | `.java` | Maven and Gradle reactor discovery, JPMS, `import static`, package fan-out |
 | Full | **Kotlin** | `.kt` `.kts` | Shares the JVM index with Java, so resolution is cross-language |
 | Full | **Go** | `.go` | Multi-module `go.mod` discovery; a package import fans out to every file in the package |
 | Full | **Rust** | `.rs` | `use crate::` / `super::` / `self::` with `Cargo.toml` |
 | Full | **C++** | `.cpp` `.cc` `.cxx` `.h` `.hh` `.hpp` `.hxx` `.inl` `.ipp` `.tpp` `.inc` | `#include` via `compile_commands.json` plus CMake and Bazel header maps, header/implementation pairing |
-| Full | **C#** | `.cs` | `using`, `global using` and aliases via `.csproj` / `.sln`, MSBuild project graph, `partial` class linking |
+| Full | **C#** | `.cs` | `using`, `global using` and aliases via `.csproj` / `.sln`, MSBuild project graph, same-namespace and namespace-qualified type references (`Ns.Type` resolved through each enclosing namespace), `partial` class linking |
 | Full | **Scala** | `.scala` | The shared JVM index, with SBT and Mill build parsing as fallback |
 | Full | **Ruby** | `.rb` | `require` / `require_relative` with `$LOAD_PATH` probing, Gemfile externals, Rails / Zeitwerk autoloading |
 | Full | **Apex** | `.cls` `.trigger` `.apex` | No imports: names resolve within the file's sfdx project, a declared package dependency or a namespace prefix |
@@ -1085,9 +1105,11 @@ a use, and a class shaped like a Visualforce controller stays live.
 
 A static resource (`staticresources/`, or an NPSP-style `StaticResourceSources/`
 mirror) is vendored when it sits in a library's release folder (`arbor-v0.92/`)
-or opens with another project's versioned license banner. Ceiling: a library
-copied with neither, such as a minified Google client with no banner, stays
-production.
+or opens with another project's versioned license banner. Apex classes copied
+under `libs/<package>/` are vendored when the notices in that folder belong to
+someone else. A class the WSDL importer wrote is generated, and an anonymous
+`.apex` script is tooling. Ceiling: a library copied with no notice, such as a
+minified Google client with no banner, stays production.
 
 #### Lightning Web Components, Aura and Visualforce
 
@@ -1164,8 +1186,73 @@ An `HttpRequest` callout is a consumer when its endpoint and verb are literal
 within one method; `callout:Name` keeps the Named Credential as the base. The
 credential's own endpoint is not read.
 
+### COBOL
+
+- **Source format.** Read in fixed reference format, or in free format when the
+  source carries a free-format directive such as `>>SOURCE FORMAT FREE`.
+  `EXEC SQL/CICS/DLI` blocks and `COPY` statements are masked before parsing,
+  and a copybook parses as a data or procedure fragment.
+- **Copybooks.** `COPY` and `EXEC SQL INCLUDE` members resolve to the nearest
+  copybook with that name. System copybooks such as `DFHAID` stay external. A
+  program with no `PROCEDURE DIVISION` text, whose header comes from a copybook
+  (the CICS `COPY CENTRY.` idiom), takes the first `COPY` followed by a
+  statement or paragraph header as that header. A DB2 DCLGEN member (`.dcl`) is
+  a copybook when it holds an `EXEC SQL DECLARE ... TABLE` and level-numbered
+  data entries. PL/I DCLGEN output and OpenVMS DCL procedures share the
+  extension and are not indexed.
+- **Calls.** `EXEC CICS LINK` and `XCTL` link to their program when it is a
+  literal or a constant moved into the program variable. Any other target
+  shows as a `cics-dynamic:` reference. A `PERFORM` binds only within its
+  program and the copybooks it copies. `CALL`, `LINK` and `XCTL` bind to a
+  unique PROGRAM-ID.
+- **Entry points.** JCL (`.jcl`, `.prc`, `.proc`) links each job step to the
+  program or PROC it runs, which makes that program an entry point. BMS mapsets
+  (`.bms`) are linked from the programs that send or receive their maps. CICS
+  CSD definitions, in a `.csd` file or a DFHCSDUP step's in-stream input, link
+  each defined program and each transaction's program as entry points.
+  `EXEC CICS RETURN` and `START` with a `TRANSID` link to the program that
+  transaction runs when every definition of it agrees.
+- **Symbols.** A level-88 condition name is a child of the data item it tests,
+  with an id such as `PROG.cbl::WS-RETURN-FLAG::APPL-AOK`. These children do
+  not count toward the 500-symbol warning for generated files.
+- **Health.** Each paragraph and section is measured as a function. `IF`,
+  `WHEN` arms, `PERFORM UNTIL/VARYING` loops and `AND`/`OR` add to its
+  complexity. The advisory `cobol_unstructured_flow` marker lists each
+  paragraph with an `ALTER`, a `GO TO ... DEPENDING ON`, or a `GO TO` from a
+  performed paragraph to one outside its `PERFORM THRU` range. A paragraph
+  nothing in the file performs has no range to leave, so its plain `GO TO`
+  is not listed.
+- **Duplication.** The COBOL grammar keeps its verbs and keywords out of the
+  tree, so the clone tokenizer reads them from the source text between a
+  node's children, and a data or procedure name is an identifier. `MOVE` and
+  `ADD` over the same names are different statements, and a prologue copied
+  into several programs is found as a clone.
+- **Refactoring.** A complex paragraph can get an Extract Paragraph plan, the
+  COBOL form of Extract Method: a span moved into a new `PERFORM`ed paragraph
+  placed where control never falls into it. Paragraphs whose decisions only
+  set fields get none, and neither does a block copied into other programs.
+  Gates:
+  [architecture/refactoring.md](refactoring.md#extract-method-gates).
+- **Dead code.** The only claim is a paragraph nothing names and nothing falls
+  through into, at low confidence. A paragraph whose performer is in another
+  file (a copybook's) is judged by the target's name alone.
+
+### Perl
+
+Method calls are typed only from `$self`-style invocants, package names and
+constructor assignments (by variable name within the calling sub, so an inner
+`my $o` shadowing an outer one is not told apart). `use mro 'c3'` is read as the
+default depth-first order, and `use Foo;` as importing all of Foo's subs, since
+its `@EXPORT` list is not read. An imported sub is reached only by its bare
+name, and a package's own sub wins over an import of the same name. Perl 5.38
+`class` blocks own their methods, but a `:isa(Parent)` attribute is not read as
+inheritance.
+
 ### Known gaps per language
 
+- **Qt Linguist files.** A `.ts` file that opens with an XML declaration, a
+  doctype or a `<TS>` root is a Qt Linguist translation, not TypeScript. Like
+  any other XML file it is not indexed.
 - **Template dialects are invisible.** Django/Jinja, Go templates, ERB,
   Handlebars, Blade and Thymeleaf parse as HTML and yield nothing.
 - **Svelte and Vue binding forms are skipped.** `{#each x as y}` and
@@ -1180,8 +1267,7 @@ credential's own endpoint is not read.
   form (`TPF0`) is skipped. A build that picks units outside the project files
   (a script passing `-U`) is seen only as a same-named variant no project
   claims. tree-sitter-pascal has no rule for non-ASCII identifiers.
-- **COBOL dynamic `CALL` targets stay silent**, and free-format source is read
-  without column handling.
+- **COBOL dynamic `CALL` targets stay silent.**
 - **Razor has no import edges**, because every directive is blanked by the
   projection.
 - **GDScript string dispatch is unresolved**, and a script without `class_name`
@@ -1226,8 +1312,11 @@ touching the shared pipeline files:
 - **`extractors/synthetic_symbols.py`**: recognise source-generator attributes
   and emit the symbols the generator would produce at compile time. Used today
   for CommunityToolkit MVVM (`[ObservableProperty]`, `[RelayCommand]`) and JVM
-  Lombok / `record` / Kotlin `data class`; the same shape fits Kotlin
-  `@Parcelize`, etc.
+  Lombok / MapStruct / AutoValue / Immutables / `record` / Kotlin `data class`;
+  the same shape fits Kotlin `@Parcelize`, etc. These symbols carry
+  `is_synthesized`, so dead code never reports them. A provider whose symbols
+  the source does declare (an SFC component, a registration macro) goes in
+  `_SOURCE_DECLARED`.
 - **`extractors/visibility.py::refine_<lang>_visibility`**: node-aware visibility
   refinement for languages where access is dictated by AST context (C/C++ access
   specifiers, storage class, export attributes) rather than modifier text alone.

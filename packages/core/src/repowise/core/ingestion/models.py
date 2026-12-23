@@ -26,6 +26,8 @@ LanguageTag = Literal[
     "svelte",
     "vue",
     "astro",
+    # HarmonyOS ArkTS (.ets) — sanitized to byte-identical TypeScript via sfc_source.
+    "arkts",
     "go",
     "rust",
     "java",
@@ -72,6 +74,7 @@ LanguageTag = Literal[
     "json",
     "toml",
     "proto",
+    "capnp",
     "graphql",
     "terraform",
     "dockerfile",
@@ -106,10 +109,12 @@ LanguageTag = Literal[
     "unknown",
 ]
 
-# TypeScript, JavaScript and the single-file components whose script blocks
+# TypeScript, JavaScript, ArkTS and the single-file components whose code
 # ``sfc_source`` projects into a TS buffer at identical offsets, so every TS/JS
 # code path applies to them verbatim.
-TS_JS_LANGUAGES: frozenset[str] = frozenset({"typescript", "javascript", "svelte", "vue", "astro"})
+TS_JS_LANGUAGES: frozenset[str] = frozenset(
+    {"typescript", "javascript", "svelte", "vue", "astro", "arkts"}
+)
 
 # ---------------------------------------------------------------------------
 # Extension → language map (used by FileTraverser and ASTParser)
@@ -251,7 +256,7 @@ class Symbol:
     is_async: bool = False
     complexity_estimate: int = 1  # cyclomatic complexity
     language: str = ""
-    parent_name: str | None = None  # for methods: the containing class name
+    parent_name: str | None = None  # containing class, or a Python function's lexical owner
     # True when a language-level export marker is present (e.g. C/C++
     # ``__declspec(dllexport)`` / ``__attribute__((visibility("default")))``).
     # Used by dead-code analysis to whitelist exported entry points.
@@ -264,13 +269,19 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
+    # True when no source declares this symbol: an annotation processor, the
+    # compiler or a source generator emits it (a Lombok builder, a MapStruct
+    # ``Impl``, a record accessor). It is kept so calls resolve, and the
+    # dead-code passes never report it, since there is nothing to delete.
+    is_synthesized: bool = False
     # C# type and method declarations only: how many type parameters it
     # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
     # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.
     type_parameter_count: int | None = None
-    # C# explicit interface implementations only: the interface as written
-    # (``IEnumerable``, ``Gen.IHook<int>``), what tells the member from a
-    # same-named public one. None elsewhere.
+    # The interface or trait a member implements by name, as written: a C#
+    # explicit interface implementation (``IEnumerable``, ``Gen.IHook<int>``)
+    # or a Rust ``fn`` inside ``impl Trait for Type``. What tells the member
+    # from a same-named public or inherent one. None elsewhere.
     explicit_interface: str | None = None
     # C++ only: the ``template <...>`` parameter list written directly over
     # the declaration (``<typename T, int N>``), else None. What tells
@@ -318,6 +329,9 @@ class NamedBinding:
     # it is not read as a shadowing local.
     line: int | None = None
     column: int | None = None
+    # Every file the import resolved to, in rank order, when there is more than
+    # one (a Go package, a Kotlin name declared in several files of its package).
+    candidate_files: tuple[str, ...] = ()
 
 
 @dataclass
@@ -345,6 +359,9 @@ class Import:
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
+    # 1-based line of the statement, None where the extractor does not stamp it. Not
+    # compared: a statement moved by an edit above it imports the same thing.
+    line: int | None = field(default=None, compare=False)
 
     @property
     def local_names(self) -> list[str]:
@@ -387,6 +404,9 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
+    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
+    # that resolves it is still no bare ``m()``.
+    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -399,10 +419,6 @@ CallSiteEdgeType = Literal["calls", "references"]
 #: The ``receiver_name`` of a Kotlin call on a string literal (``"/".encodeUtf8()``):
 #: no name can be spelled this way, and receiver typing reads it as ``String``.
 STRING_LITERAL_RECEIVER = '""'
-
-#: The argument type of a C# unsuffixed integer constant, which converts to any
-#: numeric type its value fits, unlike an ``int`` value.
-CSHARP_INTEGER_CONSTANT = "int constant"
 
 #: A C++ argument that cannot be a ``va_list``: a literal, a call's result, or
 #: a name its caller declares with another type.
@@ -453,11 +469,9 @@ class CallSite:
     # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
     # ``"null"``), a class literal (``"Class"``), a String concatenation or a
     # lambda (``"->0:value"``), else None; None overall when no argument is one.
-    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"async =>2"``,
-    # ``"new Foo"``), after the parameter a named argument names (``"onRetry:=>2"``).
     argument_types: tuple[str | None, ...] | None = None
-    # Java and C#: each argument that is a bare name (``start``), or in C# a member
-    # of one (``strategy.GetKey``), else None; None overall when no argument is one.
+    # Java: each argument that is a bare name (``start``), else None; None overall
+    # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
@@ -492,6 +506,7 @@ class HeritageRelation:
     parent_name: str  # superclass, interface, or trait name
     kind: HeritageKind  # relationship type
     line: int  # 1-indexed line of the class definition
+    written: str = ""  # the parent as a Java heading, or a dotted Python one, writes it
 
 
 # ---------------------------------------------------------------------------
@@ -635,12 +650,12 @@ ResolutionOrigin = Literal[
     "receiver_framework_same_package",  # 0.90
     "receiver_framework_import",  # 0.88
     "receiver_framework_global",  # 0.75
-    # A C# extension method, reached through the type its ``this`` parameter
-    # names rather than the static class holding it. One family, not a fourth
-    # set of four: no same-package tier reaches the extension index. Separable
-    # because the holder class is a file no call site names.
+    # An extension function (Kotlin, Dart, Pascal), reached through the type it
+    # extends. One family, not a fourth set of four: no same-package tier
+    # reaches the extension index. Separable because the file declaring it is
+    # one no call site names.
     "receiver_extension_same_file",  # 0.93
-    "receiver_extension_import",  # 0.88 — the holder class's file is imported
+    "receiver_extension_import",  # 0.88 — the declaring file is imported
     "receiver_extension_global",  # 0.75 — declared somewhere; a name match
     # A dotted receiver (`this.a.b.m()`) typed hop by hop through each class's
     # declared fields. No global tier: every hop's type must be bound by an
@@ -659,6 +674,10 @@ ResolutionOrigin = Literal[
     # the language would not actually dispatch to.
     "self_inherited",  # 0.90 — explicit self/this receiver, or Python super()
     "enclosing_inherited",  # 0.90 — implicit receiver, bare call
+    # 0.93 — the type engine (C#): the receiver and the arguments were typed and
+    # the language's overload rules leave this one member. Where they leave
+    # several there is no edge, so no weaker form of it exists.
+    "type_engine",
 ]
 
 RESOLUTION_ORIGIN_VALUES: frozenset[str] = frozenset(get_args(ResolutionOrigin))
@@ -849,6 +868,38 @@ class TypeReference:
     ] = "ctor_param"
 
 
+#: How a :class:`TypeMention` names its type. ``extends`` covers both
+#: superclasses and implemented interfaces. ``parameter`` declares a type
+#: parameter of that name, which shadows a type in its scope. ``member`` is a
+#: member path read in an expression (``HttpContext.Current``), which starts with
+#: a type only if the binder says so, and ``variable`` a name a body declares with
+#: no type written (``var x``, ``x => ..``) or under which a type could be misread.
+TypeMentionKind = Literal[
+    "type", "annotation", "extends", "new", "parameter", "member", "variable"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class TypeMention:
+    """A type a file names, as written, in any type position.
+
+    Unlike :class:`TypeReference`, nothing is filtered: builtin and standard
+    library types are kept, so a pass binding names to fully qualified ones
+    (:mod:`.external_calls`) sees ``Thread`` as well as ``HttpServletRequest``.
+    Filled only for languages with an extractor in
+    ``lang_helpers.type_heads.TYPE_MENTION_EXTRACTORS``; never a graph edge.
+    """
+
+    #: The name as written, generics and array marks dropped (``Map.Entry``,
+    #: ``javax.persistence.Query``, ``Thread``). A C# generic keeps its arity as
+    #: the CLR spells it (``List`1``), since ``Task`` and ``Task<T>`` are two types.
+    name: str
+    line: int
+    kind: TypeMentionKind = "type"
+    #: The name of the type whose header holds the mention. Java only.
+    header_of: str | None = None
+
+
 @dataclass(frozen=True)
 class SchemaReference:
     """A Salesforce SObject, or a field path on one, named in a file.
@@ -863,6 +914,12 @@ class SchemaReference:
     object_name: str
     line: int
     path: tuple[str, ...] = ()
+
+
+#: The ``ParsedFile.grammar_tag`` values that parse JSX. A ``.ts`` file reads with
+#: ``typescript`` and has none, as does a ``.vue`` script, unless the parser read it again
+#: as ``tsx``.
+JSX_GRAMMARS = frozenset({"tsx", "javascript"})
 
 
 @dataclass
@@ -887,6 +944,8 @@ class ParsedFile:
     parse_errors: list[str] = field(default_factory=list)  # non-fatal parser warnings/errors
     content_hash: str = ""  # SHA-256 hex of raw file bytes
     type_refs: list[TypeReference] = field(default_factory=list)
+    # Every type the file names, unfiltered (see ``TypeMention``).
+    type_mentions: list[TypeMention] = field(default_factory=list)
     # Top-level symbol names referenced elsewhere in this same file in a
     # non-import, non-call position (callable passed as an argument, used as
     # a type annotation, decorator target, default value, …). Populated for
@@ -907,6 +966,12 @@ class ParsedFile:
     # Parsed without its language's grammar (not installed, or a download
     # failed): a stand-in the parse cache must not keep once the grammar loads.
     grammar_missing: bool = False
+    # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
+    # as TSX because it holds JSX. Empty where no grammar read the file.
+    grammar_tag: str = ""
+    # What the type engine reads of the file, packed (``type_engine.facts``). None for a
+    # language without an engine, and for a file that could not be lowered.
+    flow: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def symbol_count(self) -> int:

@@ -12,7 +12,7 @@ from repowise.core.persistence.database import VECTORS_DIRNAME
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, StoreDrift, open_store
-from .evidence import evidence_rows
+from .evidence import evidence_rows, plugin_rows
 from .index_data import index_data_check
 
 _REPAIR = "repowise doctor --repair"
@@ -27,15 +27,24 @@ async def _decision_vector_ids(session, repository_id: str) -> set[str]:
     reconciliation must count decisions on the SQL side — otherwise every
     decision embedding reads as an orphan.
     """
-    from sqlalchemy import text as _sql_text
+    from sqlalchemy import select
 
     from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+    from repowise.core.persistence.models import REKEYED_REASON, DecisionAlias, DecisionRecord
 
-    rows = await session.execute(
-        _sql_text("SELECT id FROM decision_records WHERE repository_id = :rid"),
-        {"rid": repository_id},
+    canonical = select(DecisionRecord.id).where(DecisionRecord.repository_id == repository_id)
+    # An older migration can leave its only copy at a retired key. The
+    # vector migration verifies that copy before it retires the source.
+    retained = (
+        select(DecisionAlias.alias_id)
+        .join(DecisionRecord, DecisionRecord.id == DecisionAlias.decision_id)
+        .where(
+            DecisionAlias.repository_id == repository_id,
+            DecisionAlias.reason == REKEYED_REASON,
+            DecisionRecord.repository_id == repository_id,
+        )
     )
-    return {f"{DECISION_VECTOR_PREFIX}{r[0]}" for r in rows}
+    return {f"{DECISION_VECTOR_PREFIX}{key}" for key in await session.scalars(canonical.union(retained))}
 
 
 def _is_stub_fallback_row(page) -> bool:
@@ -92,6 +101,34 @@ async def _all_pages_for_reconciliation(session: object, repo_id: str) -> list:
     return list(result.all())
 
 
+async def _other_repository_decision_vector_ids(session, repo_id: str) -> set[str]:
+    """Vector ids of the other repositories' decisions in the same database.
+
+    A decision id names one decision wherever its vector is, so an entry for a
+    live one is not residue. A page id does not: this store's entry under it is
+    this repository's page, or an orphan.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+    from repowise.core.persistence.models import REKEYED_REASON, DecisionAlias, DecisionRecord
+
+    canonical = select(DecisionRecord.id).where(DecisionRecord.repository_id != repo_id)
+    retained = (
+        select(DecisionAlias.alias_id)
+        .join(DecisionRecord, DecisionRecord.id == DecisionAlias.decision_id)
+        .where(
+            DecisionAlias.repository_id != repo_id,
+            DecisionAlias.reason == REKEYED_REASON,
+            DecisionRecord.repository_id != repo_id,
+        )
+    )
+    return {
+        f"{DECISION_VECTOR_PREFIX}{key}"
+        for key in await session.scalars(canonical.union(retained))
+    }
+
+
 class _SqlSide(NamedTuple):
     """The SQL ids each store is compared against."""
 
@@ -122,7 +159,11 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     # excluded from the MISSING check: a decision can legitimately have no
     # vector (empty match text, swallowed embed failure) and repair cannot
     # re-embed it, so flagging it would be permanent noise.
-    vector_sql_ids = sql_ids | await _decision_vector_ids(session, repo_id)
+    vector_sql_ids = (
+        sql_ids
+        | await _decision_vector_ids(session, repo_id)
+        | await _other_repository_decision_vector_ids(session, repo_id)
+    )
 
     # MISSING side only, both exclusions below:
     # - A page below the information floor is held out of both indexes on
@@ -160,10 +201,10 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
 
 
 def _store_present(store_dir: _DoctorPath) -> bool:
-    """A vector store on disk, or a LanceDB one from an earlier version to convert."""
-    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
+    """A vector store on disk, or a LanceDB one from before 0.63 that needs a reindex."""
+    from repowise.core.persistence.vector_store.numpy_store import legacy_store_needs_reindex
 
-    return store_dir.exists() or legacy_store_present(store_dir)
+    return store_dir.exists() or legacy_store_needs_reindex(store_dir)
 
 
 async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
@@ -207,6 +248,7 @@ async def _reconcile(
 ) -> tuple[StoreDrift, int, str | None]:
     """``(drift, stub_count, vector_store_error)`` across SQL, vectors and FTS."""
     from repowise.core.persistence import get_repository_by_path, get_session
+    from repowise.core.persistence.vector_store.numpy_store import has_pending_decision_rekey
 
     engine, sf = await open_store(repo_path)
     async with get_session(sf) as session:
@@ -238,6 +280,7 @@ async def _reconcile(
                 and vs_error is None
                 and not vs_ids
             ),
+            decision_rekey_pending=has_pending_decision_rekey(store_dir),
         ),
         sql.stub_count,
         vs_error,
@@ -268,13 +311,16 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
                 )
             )
         vec_ok, vec_detail = _drift_detail(drift.missing_from_vector, drift.orphaned_vector)
+        if drift.decision_rekey_pending:
+            vec_ok = False
+            vec_detail = "interrupted decision rekey awaiting recovery"
         # Held-back stubs are not drift, but the wiki has a page there no model
         # wrote, so say so rather than letting "in sync" imply it is complete.
         # Name the command: `--resume` exists only on `init`.
         if stub_count:
             vec_detail += f" · {stub_count} stub(s) awaiting `repowise init --resume`"
         # --repair declines to re-embed a whole empty store; reindex does that.
-        vec_fix = "repowise reindex" if drift.vector_store_empty else _REPAIR
+        vec_fix = "repowise reindex" if drift.vector_store_empty and not drift.decision_rekey_pending else _REPAIR
         rows.append(
             _check(
                 "SQL ↔ Vector Store",
@@ -428,7 +474,7 @@ def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
     """Checks 8-10, in order. Fills ``ctx.drift`` and the drift highlight.
 
     The index-data and evidence rows run under ``--quick`` too: stamp reads,
-    row counts and two keyed reads.
+    row counts and two keyed reads. The plugin rows do not.
     """
     checks: list[DoctorCheck] = []
     if ctx.db_ok and ctx.state_ok:
@@ -436,6 +482,9 @@ def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
         checks.extend(evidence_rows(ctx))
     if ctx.quick:
         return checks
+    if ctx.db_ok and ctx.state_ok:
+        # Not under --quick: Setup reads the quick rows and lists plugins on its own rung.
+        checks.extend(plugin_rows(ctx))
     if ctx.db_ok and ctx.page_count > 0:
         checks.extend(_consistency_rows(ctx))
     if ctx.db_ok:
