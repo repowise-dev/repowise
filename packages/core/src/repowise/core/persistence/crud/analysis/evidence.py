@@ -332,6 +332,7 @@ async def benchmark_callees(
     benchmark symbol id: graph ``calls`` edges whose target sits in a file
     whose ``code_origin`` is ``production``. One statement per chunk."""
     from ....evidence.ingest import load_origins
+    from ....ingestion.resolution_basis import supports_claim
     from ....ingestion.symbol_identity import file_of_symbol
     from ...models import GraphEdge
 
@@ -339,7 +340,7 @@ async def benchmark_callees(
     out: dict[str, list[str]] = {}
     for i in range(0, len(wanted), _BATCH_SIZE):
         result = await session.execute(
-            select(GraphEdge.source_node_id, GraphEdge.target_node_id)
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.resolution_origin)
             .where(
                 GraphEdge.repository_id == repository_id,
                 GraphEdge.source_node_id.in_(wanted[i : i + _BATCH_SIZE]),
@@ -347,8 +348,9 @@ async def benchmark_callees(
             )
             .order_by(GraphEdge.source_node_id, GraphEdge.target_node_id)
         )
-        for source, target in result:
-            out.setdefault(source, []).append(target)
+        for source, target, origin in result:
+            if supports_claim(origin, source):
+                out.setdefault(source, []).append(target)
     origins = await load_origins(
         session, repository_id, {file_of_symbol(t) for found in out.values() for t in found}
     )

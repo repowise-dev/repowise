@@ -168,7 +168,8 @@ code's shape, with no model involved:
   signature whose effect is unknown, a framework-registered handler (a route
   or a CLI command, whose contract is the route, not the Python signature)
   and an inherited member with a narrower signature. A changed signature names
-  how many production callers outside the change it has in the index.
+  how many production callers outside the change it has in the index
+  (`callers`), and how many of those match by name only (`guessed_callers`).
 
 Only a public API change makes the item ask for attention; the rest describes.
 When the API could not be compared (no index, more than 200 production code

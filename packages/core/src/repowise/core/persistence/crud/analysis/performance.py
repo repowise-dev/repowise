@@ -2064,7 +2064,7 @@ async def _callers_of(
     symbol_ids: list[str],
     constructs: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
-    """Every caller of each of *symbol_ids*, once each, most confident first.
+    """Every caller of each of *symbol_ids* a claim may rest on, once each, most confident first.
 
     One statement per chunk of ids for all of them, so the cost is the callers
     the shown functions have, not one query each.
@@ -2073,11 +2073,13 @@ async def _callers_of(
     direct callers, and those reaching it only that way go into *constructs*.
     """
     from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from ....ingestion.resolution_basis import supports_claim
     from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
     for link in await get_links_into(session, repository_id, symbol_ids, SYMBOL_USE_EDGE_TYPES):
-        out.setdefault(link.target, []).append(link.source)
+        if supports_claim(link.origin, link.source):
+            out.setdefault(link.target, []).append(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
         if constructs is not None

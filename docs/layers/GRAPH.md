@@ -221,7 +221,8 @@ and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compil
 - `dispatches_to` compares no signature: a possible target, not a proven override.
 - `global_unique` at 0.50 is a labelled guess, kept for reachability. It skips
   the method names of a language's built-in types, and never lands a
-  production caller in test, tooling or docs-example code.
+  production caller in test, tooling or docs-example code. From TypeScript,
+  JavaScript or a component file it is not shown as a caller.
 - Unused methods are not reported for any language, because method-level
   precision is too low to recommend deletions.
 - Recall is lower than the leading tool in four of seven compiler-graded cells.

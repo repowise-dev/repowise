@@ -452,6 +452,7 @@
       "structureRemoved": "已删除",
       "structureSignature": "签名已变更",
       "structureCallers": "{count, plural, =0 {本次变更之外没有生产代码调用方} other {本次变更之外 # 个生产代码调用方}}",
+      "structureCallersGuessed": "其中 {count} 个仅按名称匹配",
       "structureFiles": "文件",
       "structureFile": "{status, select, added {新增} removed {删除} renamed {重命名} other {变更}}",
       "structureFrom": "原路径 {path}",

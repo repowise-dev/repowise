@@ -50,3 +50,28 @@ async def test_calls_into_a_file_keep_their_origin(async_session) -> None:
         ("z.py::g", "import_scoped"),
         ("m.py::h", None),
     }
+
+
+async def test_measured_function_readers_skip_the_calls_no_claim_may_rest_on(async_session) -> None:
+    from repowise.core.evidence.compare_history import _callees
+    from repowise.core.persistence.crud.analysis.evidence import benchmark_callees
+    from repowise.core.persistence.crud.analysis.performance import _callers_of
+
+    bench, wrong, right = "web/a.bench.ts::__module__", "web/x.ts::describe", "web/y.ts::sort"
+    repo = await insert_repo(async_session)
+    async_session.add_all(
+        GraphEdge(
+            repository_id=repo.id,
+            source_node_id=bench,
+            target_node_id=target,
+            edge_type="calls",
+            confidence=0.9,
+            resolution_origin=origin,
+        )
+        for target, origin in ((wrong, "global_unique"), (right, "import_scoped"))
+    )
+    await async_session.flush()
+
+    assert await benchmark_callees(async_session, repo.id, [bench]) == {bench: [right]}
+    assert await _callees(async_session, repo.id, [bench]) == {bench: (right,)}
+    assert await _callers_of(async_session, repo.id, [wrong, right]) == {right: [bench]}
