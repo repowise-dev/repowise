@@ -21,6 +21,7 @@ UNMEASURED = {
     "enclosing_inherited",
     "import_merged",
     "package_alias",
+    "pascal_property_accessor",
     "receiver_chain_import",
     "receiver_chain_same_file",
     "receiver_extension_import",
