@@ -321,10 +321,15 @@ class Modules:
                     found = self._exported_macro(inside, name)
                 if found is not None:
                     return found
-                pending += [t for t, public in self._globs(inside) if public or private]
-                if inside[1] is None and not private:
-                    pending += [("module", twin, None) for twin in self.twins(inside[0])]
+                pending += self._opened(inside, private)
         return None
+
+    def _opened(self, scope: Scope, private: bool) -> list[Item]:
+        """Where a name that the module *scope* does not declare may come from."""
+        found = [target for target, public in self._globs(scope) if public or private]
+        if scope[1] is None and not private:
+            found += [("module", twin, None) for twin in self.twins(scope[0])]
+        return found
 
     def _ancestors(self, scope: Scope) -> Iterator[Scope]:
         """The modules around *scope*, whose private names it sees."""
@@ -398,20 +403,7 @@ class Modules:
                 return None
             inside = TYPES if at < len(rest) - 1 else space
             if found[0] == "module":
-                scope: Scope = found[1:]  # type: ignore[assignment]
-                if name == "super":
-                    above = self._parent(scope)
-                    found = ("module", *above) if above is not None else None
-                elif name != "self":
-                    found = self.named(scope, name, inside)
-                    if found is None and scope[1] is None:
-                        others = (self.named((f, None), name, inside) for f in self.twins(scope[0]))
-                        found = next((item for item in others if item is not None), None)
-                    if found is None and inside == MACROS and scope == self._root(scope[0]):
-                        found = self._exported_macro(scope, name)
-                    if found is None and inside == TYPES and scope[1] is None:
-                        # A module that only a macro declares.
-                        found = self._file_module(scope, name)
+                found = self._in_module(found[1:], name, inside)  # type: ignore[arg-type]
             elif found[0] == "type":
                 found = self._variant(found[1], name) if inside == space else None
             elif found[0] == "outside":
@@ -421,6 +413,24 @@ class Modules:
                 return known or ("outside", "::".join(full))
             else:
                 return None
+        return found
+
+    def _in_module(self, scope: Scope, name: str, space: str) -> Item:
+        """What *name* means behind the module *scope* in a path."""
+        if name == "self":
+            return ("module", *scope)
+        if name == "super":
+            above = self._parent(scope)
+            return ("module", *above) if above is not None else None
+        found = self.named(scope, name, space)
+        if found is None and scope[1] is None:
+            others = (self.named((f, None), name, space) for f in self.twins(scope[0]))
+            found = next((item for item in others if item is not None), None)
+        if found is None and space == MACROS and scope == self._root(scope[0]):
+            found = self._exported_macro(scope, name)
+        if found is None and space == TYPES and scope[1] is None:
+            # A module that only a macro declares.
+            found = self._file_module(scope, name)
         return found
 
     def _prelude(self, name: str, space: str) -> Item:
