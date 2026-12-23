@@ -35,7 +35,7 @@ _log = logging.getLogger("repowise.workspace.store")
 
 STORE_FILENAME = "workspace.db"
 #: Bump on any table change; a file with another version is rebuilt.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _BUSY_TIMEOUT_MS = 5000
 #: Change summaries kept per repo, newest first. Ceiling: older changes stay
 #: in the repo's own ``changes`` table; raise this when a reader needs more.
@@ -274,7 +274,7 @@ def discard(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def read_repo_rows(alias: str, repo_path: Path, services: list[tuple[str, str]]) -> RepoRows:
+async def read_repo_rows(alias: str, repo_path: Path) -> RepoRows:
     """Read one repo's store rows from its ``wiki.db``; never raises."""
     from .registry import repo_db_path
     from .repo_stats import stamped_member_stats
@@ -282,14 +282,14 @@ async def read_repo_rows(alias: str, repo_path: Path, services: list[tuple[str, 
     db_path = repo_db_path(repo_path)
     if not db_path.is_file():
         return RepoRows()
-    rows = await _read_index(alias, repo_path, services)
+    rows = await _read_index(alias, repo_path)
     stamped = await asyncio.to_thread(stamped_member_stats, db_path)
     if stamped is not None:
         rows.stats_stamp, rows.stats = stamped
     return rows
 
 
-async def _read_index(alias: str, repo_path: Path, services: list[tuple[str, str]]) -> RepoRows:
+async def _read_index(alias: str, repo_path: Path) -> RepoRows:
     from .registry import open_repo_db
 
     try:
@@ -299,7 +299,7 @@ async def _read_index(alias: str, repo_path: Path, services: list[tuple[str, str
         return RepoRows(error=f"{type(exc).__name__}: {exc}"[:200])
     try:
         async with session_factory() as session:
-            return await _read(session, repo_path, services)
+            return await _read(session, repo_path)
     except Exception as exc:
         _log.warning("Workspace store: could not read the index of %r", alias, exc_info=True)
         return RepoRows(error=f"{type(exc).__name__}: {exc}"[:200])
@@ -307,7 +307,7 @@ async def _read_index(alias: str, repo_path: Path, services: list[tuple[str, str
         await engine.dispose()
 
 
-async def _read(session: Any, repo_path: Path, services: list[tuple[str, str]]) -> RepoRows:
+async def _read(session: Any, repo_path: Path) -> RepoRows:
     from sqlalchemy import select
 
     from repowise.core.components.store import load_repo_components
@@ -349,7 +349,7 @@ async def _read(session: Any, repo_path: Path, services: list[tuple[str, str]]) 
         )
     ]
     resolved = (
-        await load_repo_components(session, repo.id, repo_path, services=services)
+        await load_repo_components(session, repo.id, repo_path)
     ).resolved
     rows.components = [
         (
@@ -413,8 +413,6 @@ async def refresh_workspace_store(ws_config: Any, workspace_root: Path) -> Path 
     Every SQLite and file step runs in a worker thread, so a writer holding the
     store (a concurrent ``repowise update``) never blocks the caller's loop.
     """
-    from repowise.core.components.store import services_from_system_graph
-
     path = store_path(workspace_root)
     wanted = {
         e.alias: (Path(workspace_root) / e.path).resolve() for e in ws_config.repos
@@ -425,11 +423,9 @@ async def refresh_workspace_store(ws_config: Any, workspace_root: Path) -> Path 
     stamps, stale = plan
     if not stale:
         return path
-    graph = await asyncio.to_thread(_system_graph_dict, workspace_root)
     rows: dict[str, RepoRows] = {}
     for alias in stale:
-        services = services_from_system_graph(graph, alias)
-        rows[alias] = await read_repo_rows(alias, wanted[alias], services)
+        rows[alias] = await read_repo_rows(alias, wanted[alias])
     ok = await asyncio.to_thread(_write, path, stamps, rows)
     return path if ok else None
 
@@ -502,13 +498,6 @@ def _failed(store: WorkspaceStore, path: Path, exc: sqlite3.Error) -> None:
     _last_refresh.pop(path, None)
     if isinstance(exc, sqlite3.DatabaseError) and _corrupt(exc):
         discard(path)  # rebuilt on the next refresh rather than served
-
-
-def _system_graph_dict(workspace_root: Path) -> dict[str, Any] | None:
-    from .system_graph import load_system_graph
-
-    graph = load_system_graph(workspace_root)
-    return graph.to_dict() if graph else None
 
 
 def lookup_symbols(

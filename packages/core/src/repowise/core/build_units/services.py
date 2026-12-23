@@ -1,0 +1,237 @@
+"""The services of one repo: the parts links, maps and containers are drawn between.
+
+A service is a build unit below the repo root, named by its folder. A repo with
+none is one service, the repo itself (``None``). Four cases the unit list alone
+does not settle:
+
+- **Two packages on one root** (a Flask app and its npm client): the file's
+  language picks. The unit owning most code keeps the folder, any other that
+  owns code of its own is named by its manifest (``package.json``).
+- **A Dockerfile with code beside it and no package around it** is a service: a
+  Go program without a ``go.mod`` is still built and run on its own.
+- **Tests, examples, vendored and tooling folders** are not (``code_origin``).
+- **A unit declared in a build file** (``CMakeLists.txt``, a Bazel ``BUILD``) is
+  a target inside a program, not a package root, so it is not one either.
+
+A service's path is all it takes to place a file, so a stored graph's nodes
+rebuild the same answer (:meth:`RepoServices.from_paths`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import posixpath
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from repowise.core.build_units.model import BuildUnit, build_file_languages, path_language
+from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
+from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.support_paths import is_example_path
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+_DOCKERFILE = "dockerfile"
+_CODE_LANGUAGES = (
+    frozenset(spec.tag for spec in REGISTRY.all_specs() if spec.is_code)
+    - REGISTRY.infra_languages()
+)
+
+
+@dataclass(frozen=True)
+class RepoServices:
+    """Every service path of one repo, and which one a file belongs to.
+
+    ``names`` holds a display name for a service whose path does not end in
+    one (a service named by its manifest).
+    """
+
+    paths: tuple[str, ...] = ()
+    names: Mapping[str, str] = field(default_factory=dict)
+    _folders: frozenset[str] = field(init=False, repr=False, compare=False)
+    _manifests: Mapping[str, tuple[tuple[str, frozenset[str]], ...]] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        folders: set[str] = set()
+        manifests: dict[str, list[tuple[str, frozenset[str]]]] = {}
+        for path in sorted(set(self.paths)):
+            if REGISTRY.is_package_manifest(path):
+                manifests.setdefault(posixpath.dirname(path), []).append(
+                    (path, REGISTRY.package_manifest_languages(path))
+                )
+            else:
+                folders.add(path)
+        object.__setattr__(self, "paths", tuple(sorted(set(self.paths))))
+        object.__setattr__(self, "_folders", frozenset(folders))
+        object.__setattr__(self, "_manifests", {d: tuple(m) for d, m in manifests.items()})
+
+    @classmethod
+    def from_paths(cls, paths: Iterable[str]) -> RepoServices:
+        """The services at *paths*, as a stored graph's nodes name them."""
+        return cls(tuple(paths))
+
+    def service_of(self, file_path: str) -> str | None:
+        """The path of the service *file_path* belongs to, None for the repo itself."""
+        path = file_path.replace("\\", "/")
+        language = path_language(path) if self._manifests else ""
+        parts = path.split("/")[:-1]
+        for depth in range(len(parts), -1, -1):
+            folder = "/".join(parts[:depth])
+            for manifest, languages in self._manifests.get(folder, ()):
+                if path == manifest or language in languages:
+                    return manifest
+            if folder in self._folders:
+                return folder
+        return None
+
+    def name_of(self, service: str) -> str:
+        """What to call the service at *service*: its folder, or its package's name."""
+        return self.names.get(service) or posixpath.basename(service)
+
+    def fingerprint(self) -> str:
+        """Changes when a file could be placed in another service."""
+        return hashlib.sha256(json.dumps(self.paths).encode()).hexdigest()[:16]
+
+
+#: A repo that is one service.
+NO_SERVICES = RepoServices()
+
+
+def services_from_units(
+    units: Iterable[BuildUnit],
+    owned_files: Mapping[str, Iterable[str]],
+    files: Iterable[str],
+) -> RepoServices:
+    """The services among *units*.
+
+    *owned_files* maps a unit id to its stored files and is read only for units
+    sharing a root (:func:`shared_root_units`). *files* are the repo's indexed
+    files, read only to find Dockerfile folders (:func:`dockerfile_folders`).
+    """
+    packages = [u for u in units if not build_file_languages(u) and _serves(u.root)]
+    paths: set[str] = set()
+    names: dict[str, str] = {}
+    by_root: dict[str, list[BuildUnit]] = {}
+    for unit in packages:
+        by_root.setdefault(unit.root, []).append(unit)
+    for root, at_root in by_root.items():
+        if root:
+            paths.add(root)
+        for unit in _secondary(at_root, owned_files) if len(at_root) > 1 else ():
+            paths.add(unit.manifest)
+            names[unit.manifest] = unit.name
+    folders = {root for root in by_root if root}
+    paths.update(d for d in dockerfile_folders(files) if not _inside(d, folders))
+    return RepoServices(tuple(paths), names)
+
+
+def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
+    """Ids of the package units that share their root with another."""
+    by_root: dict[str, list[str]] = {}
+    for unit in units:
+        if not build_file_languages(unit):
+            by_root.setdefault(unit.root, []).append(unit.id)
+    return {uid for ids in by_root.values() if len(ids) > 1 for uid in ids}
+
+
+def _secondary(
+    at_root: list[BuildUnit], owned_files: Mapping[str, Iterable[str]]
+) -> list[BuildUnit]:
+    """The units at one root that need a name of their own: all but the largest.
+
+    Size is production code files in the languages the unit's manifest builds.
+    Units building the same languages are one program (a Maven and a Gradle
+    build of it), and one with no code of its own is build tooling.
+    """
+    size = {
+        unit.id: sum(
+            path_language(path) in REGISTRY.package_manifest_languages(unit.manifest)
+            and _ships(path)
+            for path in owned_files.get(unit.id, ())
+        )
+        for unit in at_root
+    }
+    ranked = sorted((u for u in at_root if size[u.id]), key=lambda u: (-size[u.id], u.id))
+    taken: set[str] = set()
+    out: list[BuildUnit] = []
+    for i, unit in enumerate(ranked):
+        languages = REGISTRY.package_manifest_languages(unit.manifest)
+        if i and taken.isdisjoint(languages):
+            out.append(unit)
+        taken |= languages
+    return out
+
+
+def dockerfile_folders(files: Iterable[str]) -> set[str]:
+    """Folders below the repo root holding a Dockerfile and, at any depth, shipped code."""
+    paths = list(files)
+    folders = {
+        folder
+        for path in paths
+        if path_language(path) == _DOCKERFILE
+        and (folder := posixpath.dirname(path))
+        and _serves(folder)
+    }
+    if not folders:
+        return set()
+    return {
+        "/".join(parts[:depth])
+        for path in paths
+        if path_language(path) in _CODE_LANGUAGES and _ships(path)
+        for parts in (path.split("/"),)
+        for depth in range(1, len(parts))
+        if "/".join(parts[:depth]) in folders
+    }
+
+
+def _inside(folder: str, roots: set[str]) -> bool:
+    parts = folder.split("/")
+    return any("/".join(parts[:depth]) in roots for depth in range(1, len(parts) + 1))
+
+
+def _ships(path: str) -> bool:
+    return path_origin(path) not in NON_SERVING_ORIGINS and not is_example_path(path)
+
+
+def _serves(folder: str) -> bool:
+    """Whether code in *folder* can be a service of the system, judged by its path."""
+    return not folder or _ships(f"{folder}/_")
+
+
+async def load_repo_services(session: AsyncSession, repository_id: str) -> RepoServices:
+    """The services of a repository, from its stored build units and files."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud import indexed_file
+    from repowise.core.persistence.crud.build_units import (
+        load_build_unit_rows,
+        load_owned_files,
+    )
+    from repowise.core.persistence.models import GraphNode
+
+    units = await load_build_unit_rows(session, repository_id)
+    shared = shared_root_units(units)
+    owned: Mapping[str, Iterable[str]] = (
+        await load_owned_files(session, repository_id, shared) if shared else {}
+    )
+    file_rows: Any = select(GraphNode.node_id).where(
+        GraphNode.repository_id == repository_id, indexed_file()
+    )
+    has_docker = await session.scalar(file_rows.where(GraphNode.language == _DOCKERFILE).limit(1))
+    files = list(await session.scalars(file_rows)) if has_docker else []
+    return services_from_units(units, owned, files)
+
+
+__all__ = [
+    "NO_SERVICES",
+    "RepoServices",
+    "dockerfile_folders",
+    "load_repo_services",
+    "services_from_units",
+    "shared_root_units",
+]

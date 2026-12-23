@@ -31,7 +31,6 @@ helpers and the ``run_system_graph_build`` orchestrator at the bottom.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -39,22 +38,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.build_units.services import RepoServices
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
     WorkspaceConfig,
     ensure_workspace_data_dir,
 )
-from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.contracts import (
+    Contract,
+    ContractLink,
+    ContractStore,
+    _indexed_repo_paths,
+)
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics, build_diagnostics
-from repowise.core.workspace.extractors.service_boundary import (
-    ServiceBoundary,
-    assign_service,
-    detect_service_boundaries,
-)
 from repowise.core.workspace.grouping import ServiceGroup, group_services
 from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
+from repowise.core.workspace.repo_index import load_services_by_repo
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -346,7 +347,7 @@ def _node_id(repo: str, service_path: str | None) -> str:
 def resolve_service_id(
     repo: str,
     file_path: str | None,
-    boundaries_by_repo: dict[str, list[ServiceBoundary]],
+    services_by_repo: dict[str, RepoServices],
 ) -> str:
     """The node id *file_path* in *repo* belongs to: its deepest service, else the repo root.
 
@@ -354,35 +355,32 @@ def resolve_service_id(
     like a package dependency on a whole repo). The builder and every read
     that maps a file to a service call this, so they cannot disagree.
     """
-    return _node_id(repo, _service_path(repo, file_path, boundaries_by_repo))
+    return _node_id(repo, _service_path(repo, file_path, services_by_repo))
 
 
 def _service_path(
-    repo: str, file_path: str | None, boundaries_by_repo: dict[str, list[ServiceBoundary]]
+    repo: str, file_path: str | None, services_by_repo: dict[str, RepoServices]
 ) -> str | None:
     if file_path is None:
         return None
-    return assign_service(file_path, boundaries_by_repo.get(repo, []))
+    services = services_by_repo.get(repo)
+    return services.service_of(file_path) if services is not None else None
 
 
-def boundaries_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, list[ServiceBoundary]]:
-    """The service boundaries a stored graph's nodes stand for, by repo.
+def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServices]:
+    """The services a stored graph's nodes stand for, by repo.
 
-    The graph does not persist boundary detection, but it does not need to:
-    every link end the builder resolved became a node, so the deepest boundary
-    holding that end is among the nodes, and longest-prefix matching against
-    the nodes alone resolves the same end to the same id.
-    That holds for nodes and links written by the same build, which a
+    The graph does not persist the full list, but it does not need to: every
+    link end the builder resolved became a node, so the service holding that
+    end is among the nodes, and a service's path is all it takes to place a
+    file. That holds for nodes and links written by the same build, which a
     workspace update always does.
     """
-    out: dict[str, list[ServiceBoundary]] = {}
+    paths: dict[str, list[str]] = {}
     for node in nodes:
-        path = node.get("service_path")
-        if path:
-            out.setdefault(node["repo"], []).append(
-                ServiceBoundary(service_path=path, service_name=path.rsplit("/", 1)[-1])
-            )
-    return out
+        if path := node.get("service_path"):
+            paths.setdefault(node["repo"], []).append(path)
+    return {repo: RepoServices.from_paths(found) for repo, found in paths.items()}
 
 
 class _GraphBuilder:
@@ -393,8 +391,8 @@ class _GraphBuilder:
     most authoritative, and refs accumulate (bounded by :data:`MAX_EDGE_REFS`).
     """
 
-    def __init__(self, boundaries_by_repo: dict[str, list[ServiceBoundary]]) -> None:
-        self._boundaries = boundaries_by_repo
+    def __init__(self, services_by_repo: dict[str, RepoServices]) -> None:
+        self._services = services_by_repo
         self._nodes: dict[str, SystemNode] = {}
         self._edges: dict[tuple[str, str, str], SystemEdge] = {}
 
@@ -406,14 +404,14 @@ class _GraphBuilder:
         ``file_path is None`` resolves to the repo-root node (repo-level facts
         like a package dependency on a whole repo).
         """
-        service = _service_path(repo, file_path, self._boundaries)
+        service = _service_path(repo, file_path, self._services)
         nid = _node_id(repo, service)
         if nid not in self._nodes:
             self._nodes[nid] = SystemNode(
                 id=nid,
                 repo=repo,
                 service_path=service,
-                name=service.rsplit("/", 1)[-1] if service else repo,
+                name=self._services[repo].name_of(service) if service else repo,
             )
         return nid
 
@@ -506,7 +504,7 @@ def build_system_graph(
     contracts: list[Contract],
     links: list[ContractLink],
     overlay: CrossRepoOverlay,
-    boundaries_by_repo: dict[str, list[ServiceBoundary]],
+    services_by_repo: dict[str, RepoServices],
     diagnostics: ExtractionDiagnostics | None = None,
     *,
     version: int = 2,
@@ -527,7 +525,7 @@ def build_system_graph(
     if diagnostics is None:
         diagnostics = build_diagnostics(contracts, links)
 
-    builder = _GraphBuilder(boundaries_by_repo)
+    builder = _GraphBuilder(services_by_repo)
 
     # 1. Nodes + provider/consumer counts from every contract.
     for c in contracts:
@@ -627,45 +625,30 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
 # ---------------------------------------------------------------------------
 
 
-def _detect_boundaries_by_repo(
-    ws_config: WorkspaceConfig, workspace_root: Path
-) -> dict[str, list[ServiceBoundary]]:
-    """Detect service boundaries for every indexed repo in the workspace."""
-    boundaries: dict[str, list[ServiceBoundary]] = {}
-    for entry in ws_config.repos:
-        resolved = (workspace_root / entry.path).resolve()
-        if resolved.is_dir() and (resolved / ".repowise").is_dir():
-            boundaries[entry.alias] = detect_service_boundaries(resolved)
-    return boundaries
-
-
 async def run_system_graph_build(
     ws_config: WorkspaceConfig,
     workspace_root: Path,
     store: ContractStore,
     overlay: CrossRepoOverlay,
-    boundaries_by_repo: dict[str, list[ServiceBoundary]] | None = None,
+    services_by_repo: dict[str, RepoServices] | None = None,
 ) -> SystemGraph:
     """Build and persist the system graph from the latest contracts + overlay.
 
     Called from ``run_cross_repo_hooks`` after contract extraction and
-    cross-repo analysis. Boundary detection (a filesystem walk) runs off-thread.
+    cross-repo analysis.
 
-    *boundaries_by_repo* is the map ``run_cross_repo_hooks`` already computed
-    for contract extraction. Both consumers need the same answer, so passing it
-    in halves the boundary walks per update; None re-detects for direct callers.
+    *services_by_repo* is the map ``run_cross_repo_hooks`` already loaded for
+    contract extraction; None loads it from each repo's stored build units.
     """
-    if boundaries_by_repo is None:
-        boundaries_by_repo = await asyncio.to_thread(
-            _detect_boundaries_by_repo, ws_config, workspace_root
-        )
+    if services_by_repo is None:
+        services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
     graph = build_system_graph(
         store.contracts,
         store.contract_links,
         overlay,
-        boundaries_by_repo,
+        services_by_repo,
         diagnostics,
         generated_at=datetime.now(UTC).isoformat(),
         repo_provenance=store.repo_provenance,

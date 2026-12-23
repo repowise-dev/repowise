@@ -20,9 +20,9 @@ from typing import Any
 
 from repowise.core.workspace.reads import _consumer_id, _link_haystack, _matches_terms, link_row
 from repowise.core.workspace.system_graph import (
-    boundaries_from_nodes,
     edge_kind_for_contract_type,
     resolve_service_id,
+    services_from_nodes,
 )
 
 __all__ = ["A_TO_B", "BOTH", "B_TO_A", "LinksIndex", "build_links_index", "links_between"]
@@ -109,10 +109,10 @@ def build_links_index(graph: dict, store: dict, overlay: dict | None = None) -> 
         nodes={n["id"]: n for n in nodes},
         stale_graph=bool(graph_prov and store_prov and graph_prov != store_prov),
     )
-    boundaries = boundaries_from_nodes(nodes)
+    services = services_from_nodes(nodes)
 
     def resolve(repo: str, file_path: str | None) -> str:
-        return resolve_service_id(repo, file_path, boundaries)
+        return resolve_service_id(repo, file_path, services)
 
     for lk in _rows(
         [*store.get("contract_links", []), *store.get("service_links", [])],

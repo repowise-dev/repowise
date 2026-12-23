@@ -13,9 +13,9 @@ from ...pipeline.phase_timing import PhaseTimingRecorder
 from ..config import WorkspaceConfig
 
 if TYPE_CHECKING:
+    from repowise.core.build_units.services import RepoServices
     from repowise.core.workspace.contracts import ContractStore
     from repowise.core.workspace.cross_repo import CrossRepoOverlay
-    from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.repo_index import WorkspaceIndex
     from repowise.core.workspace.system_graph import SystemGraph
 
@@ -80,7 +80,6 @@ async def run_cross_repo_hooks(
     finally:
         await workspace_index.close()
 
-    # Last: derived components read the system graph the phases just wrote.
     from ..store import refresh_workspace_store
 
     timings.on_phase_start("workspace_store", None)
@@ -181,7 +180,7 @@ async def _run_phases(
     """
     from ..contracts import ContractStore, load_contract_store
 
-    boundaries_by_repo = await _boundaries_phase(ws_config, workspace_root, timings)
+    services_by_repo = await _services_phase(ws_config, workspace_root, timings)
 
     # Snapshot the contracts as they stand on disk BEFORE extraction overwrites
     # them. Two jobs, one read: the baseline for the breaking-change diff, and
@@ -196,11 +195,11 @@ async def _run_phases(
         changed_repos,
         timings,
         workspace_index,
-        boundaries_by_repo,
+        services_by_repo,
         previous_store,
     )
     system_graph = await _system_graph_phase(
-        ws_config, workspace_root, timings, store, overlay, boundaries_by_repo
+        ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
     _breaking_change_phase(workspace_root, timings, previous_store, store, extraction_ok)
 
@@ -227,30 +226,25 @@ def _contract_counts_moved(previous: ContractStore, store: ContractStore) -> set
     return {alias for alias in {*before, *after} if before.get(alias) != after.get(alias)}
 
 
-async def _boundaries_phase(
+async def _services_phase(
     ws_config: WorkspaceConfig,
     workspace_root: Path,
     timings: PhaseTimingRecorder,
-) -> dict[str, list[ServiceBoundary]]:
-    """Service boundaries, detected once for contract extraction and the system graph."""
-    from ..system_graph import _detect_boundaries_by_repo
+) -> dict[str, RepoServices]:
+    """Each repo's services, loaded once for contract extraction and the system graph."""
+    from ..contracts import _indexed_repo_paths
+    from ..repo_index import load_services_by_repo
 
-    boundaries_by_repo: dict[str, list[ServiceBoundary]] = {}
-    timings.on_phase_start("boundaries", None)
-    try:
-        boundaries_by_repo = await asyncio.to_thread(
-            _detect_boundaries_by_repo, ws_config, workspace_root
-        )
-    except Exception:
-        _log.warning("Service boundary detection failed", exc_info=True)
-    timings.on_phase_done("boundaries")
+    timings.on_phase_start("services", None)
+    services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
+    timings.on_phase_done("services")
     _log_phase(
         timings,
-        "boundaries",
-        repos=len(boundaries_by_repo),
-        boundaries=sum(len(b) for b in boundaries_by_repo.values()),
+        "services",
+        repos=len(services_by_repo),
+        services=sum(len(s.paths) for s in services_by_repo.values()),
     )
-    return boundaries_by_repo
+    return services_by_repo
 
 
 async def _analysis_and_extraction_phases(
@@ -259,7 +253,7 @@ async def _analysis_and_extraction_phases(
     changed_repos: list[str],
     timings: PhaseTimingRecorder,
     workspace_index: WorkspaceIndex,
-    boundaries_by_repo: dict[str, list[ServiceBoundary]],
+    services_by_repo: dict[str, RepoServices],
     previous_store: ContractStore,
 ) -> tuple[CrossRepoOverlay, ContractStore, bool]:
     """Run cross-repo analysis and contract extraction together.
@@ -274,7 +268,7 @@ async def _analysis_and_extraction_phases(
     # Phases 1 and 2 are independent: they read disjoint inputs (git history and
     # manifests vs source files and the symbol index), write different artifacts
     # (cross_repo_edges.json vs contracts.json), and share no mutable state —
-    # boundaries_by_repo is computed above and passed in read-only. Both push
+    # services_by_repo is computed above and passed in read-only. Both push
     # their blocking work through asyncio.to_thread, so gather genuinely
     # overlaps them rather than interleaving two synchronous bodies.
     # Each coroutine times itself, so running them together does not cost the
@@ -297,7 +291,7 @@ async def _analysis_and_extraction_phases(
                 ws_config,
                 workspace_root,
                 changed_repos,
-                boundaries_by_repo or None,
+                services_by_repo,
                 previous_store,
                 workspace_index,
             ),
@@ -357,7 +351,7 @@ async def _system_graph_phase(
     timings: PhaseTimingRecorder,
     store: ContractStore,
     overlay: CrossRepoOverlay,
-    boundaries_by_repo: dict[str, list[ServiceBoundary]],
+    services_by_repo: dict[str, RepoServices],
 ) -> SystemGraph | None:
     """Build the system graph, the service-granular structure every workspace view reads.
 
@@ -369,7 +363,7 @@ async def _system_graph_phase(
     timings.on_phase_start("system_graph", None)
     try:
         system_graph = await run_system_graph_build(
-            ws_config, workspace_root, store, overlay, boundaries_by_repo or None
+            ws_config, workspace_root, store, overlay, services_by_repo
         )
     except Exception:
         _log.warning("System graph build failed", exc_info=True)

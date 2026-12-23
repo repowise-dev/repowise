@@ -96,7 +96,7 @@ class Component:
     criticality: str | None = None
     tags: tuple[str, ...] = ()
     capability: str | None = None
-    #: "declared", or how a derived one was found: "service", "build-unit",
+    #: "declared", or how a derived one was found: "build-unit",
     #: "module", "directory", or "repo" for one component covering a repo
     #: nothing else divides.
     source: str = "declared"

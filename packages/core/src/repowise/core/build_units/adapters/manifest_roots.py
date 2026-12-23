@@ -11,7 +11,7 @@ those of npm and Python units, are the runtimes their manifests declare
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 
 from repowise.core.build_units.model import BuildUnit, UnitFacts
@@ -54,6 +54,18 @@ def _root_manifests(repo: Path) -> frozenset[str]:
         return frozenset()
 
 
+def _package_modules(root: str, paths: Collection[str]) -> frozenset[str]:
+    """The manifest names at *root* that are modules of a Python package instead.
+
+    A ``setup.py`` beside an ``__init__.py`` is a module named setup (a route
+    file, say): a project root is not itself an importable package. The repo
+    root is exempt, since an old flat layout keeps both there.
+    """
+    if root and f"{root}/__init__.py" in paths:
+        return frozenset({"setup.py"})
+    return frozenset()
+
+
 def package_manifests(ctx: ResolverContext) -> dict[str, frozenset[str]]:
     """Each package root (``""`` for the repo root) to its manifest filenames, scanned once per *ctx*.
 
@@ -67,6 +79,11 @@ def package_manifests(ctx: ResolverContext) -> dict[str, frozenset[str]]:
         roots = scan_package_manifests(ctx.repo_path, prune_nested_git=ctx.prune_nested_git)
         if at_root := _root_manifests(ctx.repo_path):
             roots[""] = at_root
+        roots = {
+            root: kept
+            for root, names in roots.items()
+            if (kept := names - _package_modules(root, ctx.path_set))
+        }
     setattr(ctx, _CACHE_KEY, roots)
     return roots
 

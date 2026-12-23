@@ -92,13 +92,13 @@ def components_check(repo: str | None, fmt: str) -> None:
 async def _list(root: Path) -> dict[str, Any]:
     from repowise.core.components import read_catalog, resolve_components
     from repowise.core.components.resolve import derive_from_directories, repo_wide_when_flat
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
 
     async with repo_index_session(root) as opened:
         if opened is not None:
             session, repo_id = opened
             found = await load_repo_components(
-                session, repo_id, root, services=workspace_services(root)
+                session, repo_id, root
             )
             return {"indexed": True, "catalog": found.catalog, "resolved": found.resolved}
     files = _tracked(root)
@@ -174,7 +174,6 @@ async def _ownership(root: Path) -> dict[str, Any]:
         component_ownership,
         component_rollups,
         load_repo_components,
-        workspace_services,
     )
     from repowise.core.ownership.directory import team_directories
 
@@ -182,7 +181,7 @@ async def _ownership(root: Path) -> dict[str, Any]:
         if opened is not None:
             session, repo_id = opened
             found = await load_repo_components(
-                session, repo_id, root, services=workspace_services(root)
+                session, repo_id, root
             )
             files = found.resolved.files
             rollups = await component_rollups(

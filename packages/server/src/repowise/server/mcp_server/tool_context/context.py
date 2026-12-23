@@ -559,7 +559,6 @@ async def _component_cards(
             repository,
             targets,
             repo_root=ctx.path,
-            alias=ctx.alias,
             exclude_spec=exclude_spec,
             ownership=ownership,
         )
