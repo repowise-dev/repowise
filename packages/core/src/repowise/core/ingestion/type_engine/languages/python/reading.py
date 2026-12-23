@@ -58,26 +58,17 @@ class PythonReader(Definitions):
             t = self.read(expr[1] if handed else expr, env)
         except (LimitError, RecursionError):
             return Answer(unknown="limit")
-        targets: dict[str, None] = {}
-        handed_in = False
-        for arm in arms(t):
-            if arm == NULL:
-                continue
-            if self._is_callback(arm):
-                # It says what fits. The function handed in, which nobody named, runs.
-                handed_in = True
-                continue
-            answer = self._runs(arm, handed)
-            if answer is None:
-                return Answer(unknown="receiver")
-            targets.update(dict.fromkeys(answer))
-        if len(targets) > _MAX_TARGETS:
-            return Answer(unknown="dynamic")
-        if t in (NEVER, NULL) or (handed_in and not targets):
+        # A callback says what fits. The function handed in, which nobody named, runs.
+        run = [arm for arm in arms(t) if arm != NULL and not self._is_callback(arm)]
+        each = [self._runs(arm, handed) for arm in run]
+        if not run or None in each:
             return Answer(unknown="receiver")
+        targets = tuple(dict.fromkeys(symbol for one in each for symbol in one or ()))
         if targets:
-            return Answer(tuple(targets))
-        names = {_outside_names(arm) for arm in arms(t) if arm != NULL}
+            return Answer(targets) if len(targets) <= _MAX_TARGETS else Answer(unknown="dynamic")
+        if len(run) < sum(arm != NULL for arm in arms(t)):
+            return Answer(unknown="receiver")
+        names = {_outside_names(arm) for arm in run}
         return Answer(outside=next(iter(names))) if len(names) == 1 else OUTSIDE
 
     def _is_callback(self, t: Any) -> bool:
