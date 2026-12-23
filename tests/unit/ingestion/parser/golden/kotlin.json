@@ -73,7 +73,7 @@
       "testManyAsserts",
       "testFewAsserts"
     ],
-    "module_name": null,
+    "module_name": "AssertionsKt",
     "export_aliases": {},
     "calls": [
       {
@@ -883,7 +883,7 @@
       "Cohesive",
       "Splintered"
     ],
-    "module_name": null,
+    "module_name": "ClassesKt",
     "export_aliases": {},
     "calls": [],
     "heritage": [],
@@ -1000,7 +1000,7 @@
       "shallow",
       "manyBranches"
     ],
-    "module_name": null,
+    "module_name": "NestedKt",
     "export_aliases": {},
     "calls": [],
     "heritage": [],

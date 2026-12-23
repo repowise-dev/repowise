@@ -151,6 +151,37 @@ def test_a_scala_symbol_does_not_hide_a_comment() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "imported",
+    [
+        "import com.shop.*;",
+        "import com.shop.{name};",
+        "import static com.shop.{name}.getLimit;",
+        "import static com.shop.{name}.*;",
+    ],
+)
+@pytest.mark.parametrize(
+    ("header", "name"),
+    [
+        ("", "FormatKt"),
+        ('@file:JvmName("Texts")\n', "Texts"),
+        ('@file:[JvmMultifileClass JvmName("Texts")]\n', "Texts"),
+    ],
+)
+def test_java_reaches_the_class_a_kotlin_file_is_named(
+    tmp_path: Path, header: str, name: str, imported: str
+) -> None:
+    files = {
+        "com/shop/Format.kt": f"{header}package com.shop\nval limit = 1\n",
+        "com/shop/Other.kt": "package com.shop\nval other = 1\n",
+        "app/Main.java": (
+            f"package app;\n{imported.format(name=name)}\n"
+            f"class Main {{ int x = {name}.getLimit(); }}\n"
+        ),
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Format.kt"}
+
+
 def test_a_package_word_in_a_comment_does_not_name_the_package(tmp_path: Path) -> None:
     files = {
         "com/shop/Order.java": (

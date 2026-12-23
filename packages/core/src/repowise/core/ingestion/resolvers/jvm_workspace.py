@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from repowise.core.fs_walk import glob_via
+from repowise.core.ingestion.lang_helpers.jvm_header import jvm_package, kotlin_file_class
 from repowise.core.ingestion.source_mask import drop_jvm_comments
 from repowise.core.ingestion.source_text import decode_source
 from repowise.core.ingestion.symbol_identity import make_symbol_id
@@ -32,7 +33,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
 # Compound kinds (``enum class`` / ``annotation class`` — Kotlin) must come
 # before their single-keyword prefixes in the alternation, otherwise the
 # bare ``enum`` / ``annotation`` branch matches first and captures the
@@ -103,11 +103,6 @@ def _kotlin_top_level_callables(text: str) -> tuple[str, ...]:
         if ident:
             names.append(ident.group(1))
     return tuple(names)
-
-# Chained Scala package clauses (``package org.example`` then ``package
-# tools`` → org.example.tools) are scanned line-wise from the top of the
-# file; ``package object foo`` is a definition, not a clause.
-_SCALA_PACKAGE_LINE_RE = re.compile(r"package\s+(?!object\b)([\w.]+)")
 
 # JDK / Kotlin-stdlib namespaces never resolve to repo files and produce
 # no node at all. Each prefix carries its trailing dot so matching stays
@@ -325,16 +320,12 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
     """Return (package_fqn, top_level_names) from already-read text.
 
     ``top_level_names`` are the file's top-level type names and, for Kotlin
-    files, its non-private top-level ``fun`` / ``val`` / ``var`` names too —
-    both are importable by ``package.name``. Cheap line scan — no AST.
+    files, its non-private top-level ``fun`` / ``val`` / ``var`` names and the
+    class Java calls those through (``UtilKt``) — all are importable by
+    ``package.name``. Cheap line scan — no AST.
     """
     text = drop_jvm_comments(text)
-    if abs_path.endswith(".scala"):
-        package = _scala_package(text)
-    else:
-        pkg_match = _PACKAGE_RE.search(text)
-        package = pkg_match.group(1) if pkg_match else ""
-
+    package = jvm_package(abs_path, text)
     names = [m.group(1) for m in _TOP_LEVEL_TYPE_RE.finditer(text)]
     if abs_path.endswith((".kt", ".kts")):
         # Types stay first and keep their duplicates (the same-package pass
@@ -342,7 +333,9 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
         # only when not already recorded, so ``fun Foo()`` beside
         # ``class Foo`` adds no second entry for the file.
         seen = set(names)
-        for name in _kotlin_top_level_callables(text):
+        callables = _kotlin_top_level_callables(text)
+        file_class = (kotlin_file_class(abs_path, text),) if callables else ()
+        for name in callables + file_class:
             if name not in seen:
                 seen.add(name)
                 names.append(name)
@@ -357,27 +350,6 @@ def _scan_jvm_file(abs_path: str) -> tuple[str, tuple[str, ...]]:
     except OSError:
         return "", ()
     return _scan_jvm_text(abs_path, text)
-
-
-def _scala_package(text: str) -> str:
-    """Join chained Scala package clauses from the top of the file.
-
-    ``package org.example`` followed by ``package tools`` nests —
-    the file's package is ``org.example.tools``. Scanning stops at the
-    first non-package code line so a ``package`` token later in the file
-    (strings, comments mid-file) cannot append junk.
-    """
-    pkgs: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("//", "/*", "*")):
-            continue
-        m = _SCALA_PACKAGE_LINE_RE.match(stripped)
-        if m:
-            pkgs.append(m.group(1))
-            continue
-        break
-    return ".".join(pkgs)
 
 
 _JPMS_PROVIDES_RE = re.compile(
