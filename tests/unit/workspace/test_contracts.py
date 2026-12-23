@@ -92,7 +92,25 @@ class TestNormalizeHttpPath:
         assert normalize_http_path("HttpLogs") == "/httplogs"
         assert normalize_http_path("http://host/api") == "http://host/api"
         assert normalize_http_path("https://host/api") == "https://host/api"
+    def test_express5_optional_group(self) -> None:
+        assert normalize_http_path("/users{/:id}") == "/users/{param}"
 
+    def test_express5_optional_group_mid_path(self) -> None:
+        assert normalize_http_path("/posts{/:page}/comments") == "/posts/{param}/comments"
+
+    def test_express5_optional_suffix_param(self) -> None:
+        assert normalize_http_path("/files/:name{.:ext}") == "/files/{param}.{param}"
+
+    def test_express5_optional_bare_param(self) -> None:
+        assert normalize_http_path("/api/users{:id}") == "/api/users/{param}"
+
+    def test_express5_optional_bare_param_after_slash(self) -> None:
+        assert normalize_http_path("/api/{:id}") == "/api/{param}"
+
+    def test_non_optional_brace_group_untouched(self) -> None:
+        # A brace group without a leading separator is a plain {name} param,
+        # not an optional group; existing behaviour applies.
+        assert normalize_http_path("/api/{userId}") == "/api/{param}"
 
 # ---------------------------------------------------------------------------
 # HttpExtractor
