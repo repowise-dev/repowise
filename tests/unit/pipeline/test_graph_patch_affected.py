@@ -20,29 +20,9 @@ import pytest
 from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
-
-
-def _write(root: Path, files: dict[str, str]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import snapshot
+from tests.unit._graph_parity import write_files as _write
 
 
 def _seed(graph_builder: Any) -> dict[str, list]:
@@ -52,11 +32,7 @@ def _seed(graph_builder: Any) -> dict[str, list]:
         graph_builder.import_resolutions,
         graph_builder._source_map,
     )
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
+    return snapshot(graph_builder)
 
 
 def _index(tmp_path: Path, files: dict[str, str]) -> tuple[Path, dict[str, list]]:
