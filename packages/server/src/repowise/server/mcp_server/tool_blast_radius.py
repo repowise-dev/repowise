@@ -13,6 +13,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.core.workspace.system_graph import resolve_service_id, services_from_nodes
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._helpers import _is_workspace_mode
@@ -212,24 +213,24 @@ def _undetermined_summary(result: Any) -> str:
     )
 
 
-def _graph_node_for(nodes_by_repo: dict[str, list[Any]], contract: dict[str, Any]) -> str | None:
-    """The system-graph node that carries *contract*, or ``None``.
+def _graph_nodes_of(graph: Any) -> Callable[[dict[str, Any]], str | None]:
+    """Maps a contract to the system-graph node that carries it, or ``None``.
 
-    Resolved by longest service-path prefix over the graph's own nodes, the
-    inverse of the ``assign_service`` walk that built them. ``Contract.service``
-    is a different derivation and does not always name a node.
+    By the rule the graph was built with, over the services its own nodes stand
+    for: ``Contract.service`` may be from another run and not name a node.
     """
-    path = (contract.get("file_path") or "").replace("\\", "/")
-    best: str | None = None
-    best_len = -1
-    for node in nodes_by_repo.get(contract.get("repo") or "", ()):
-        service = node.service_path
-        if service is None:
-            if best_len < 0:
-                best, best_len = node.id, 0
-        elif path.startswith(service + "/") and len(service) > best_len:
-            best, best_len = node.id, len(service)
-    return best
+    ids = {node.id for node in graph.nodes}
+    services = services_from_nodes(
+        {"repo": node.repo, "service_path": node.service_path} for node in graph.nodes
+    )
+
+    def node_for(contract: dict[str, Any]) -> str | None:
+        node = resolve_service_id(
+            contract.get("repo") or "", contract.get("file_path") or "", services
+        )
+        return node if node in ids else None
+
+    return node_for
 
 
 async def _resolve_symbol_targets(
@@ -251,9 +252,7 @@ async def _resolve_symbol_targets(
     """
     blocks: list[dict[str, Any]] = []
     replacements: dict[str, list[str]] = {}
-    nodes_by_repo: dict[str, list[Any]] = defaultdict(list)
-    for node in graph.nodes:
-        nodes_by_repo[node.repo].append(node)
+    node_for = _graph_nodes_of(graph)
 
     pending: list[dict[str, Any]] = []
     # Every symbol target's provider files, collected before any lookup runs,
@@ -265,7 +264,7 @@ async def _resolve_symbol_targets(
         contracts = [
             c for c in enricher.get_contracts_for_symbol(raw) if c.get("role") == "provider"
         ]
-        nodes = sorted({node for c in contracts if (node := _graph_node_for(nodes_by_repo, c))})
+        nodes = sorted({node for c in contracts if (node := node_for(c))})
         if not nodes:
             continue
         # Both indexes are repo-blind, so scope the links to the repos actually
