@@ -301,7 +301,7 @@ async def finalize_performance_opportunities(
         ).all()
     )
     if execution_roles is not None:
-        rows = await _restamp_roles(session, rows, execution_roles)
+        rows = await _restamp_roles(session, repository_id, rows, execution_roles)
     measured = await measured_functions(session, repository_id)
     opportunities = build_performance_opportunities(
         rows,
@@ -321,7 +321,7 @@ async def finalize_performance_opportunities(
     verdicts = await _reconcile_opportunities(
         session, repository_id, opportunities, plan_states, analyzed_commit, plans
     )
-    await _restamp_findings(session, rows, verdicts)
+    await _restamp_findings(session, repository_id, rows, verdicts)
     await _write_summary(
         session,
         repository_id,
@@ -335,7 +335,7 @@ async def finalize_performance_opportunities(
 
 
 async def _restamp_roles(
-    session: AsyncSession, rows: list[Any], roles: ExecutionRoles
+    session: AsyncSession, repository_id: str, rows: list[Any], roles: ExecutionRoles
 ) -> list[Any]:
     """Each stored finding with its loop owner's current role; changed rows are written.
 
@@ -359,7 +359,9 @@ async def _restamp_roles(
         changed.append({"id": row.id, "details_json": details_json})
         out.append(SimpleNamespace(**{**row._mapping, "details_json": details_json}))
     if changed:
-        await session.execute(update(HealthFinding), changed)
+        await session.execute(
+            update(HealthFinding), changed, execution_options={"repository_id": repository_id}
+        )
     return out
 
 
@@ -534,7 +536,10 @@ async def _unknown_context_origins(
 
 
 async def _restamp_findings(
-    session: AsyncSession, rows: list[Any], verdicts: dict[str, dict[str, Any]]
+    session: AsyncSession,
+    repository_id: str,
+    rows: list[Any],
+    verdicts: dict[str, dict[str, Any]],
 ) -> None:
     """Point every stored observation at its cause, give it a public id, and
     write its cause's queue judgement on it.
@@ -564,7 +569,9 @@ async def _restamp_findings(
         if values:
             changed.append({"id": row.id, **values})
     if changed:
-        await session.execute(update(HealthFinding), changed)
+        await session.execute(
+            update(HealthFinding), changed, execution_options={"repository_id": repository_id}
+        )
 
 
 async def _replace_plans(
