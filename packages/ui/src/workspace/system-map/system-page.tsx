@@ -89,23 +89,30 @@ function chosenIn(view: SystemView, state: SystemPageState) {
 
 /** Every way to move on the page. A choice made away from the drawing brings its answer into view and takes the focus there. */
 function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, onStateChange: SystemPageProps["onStateChange"], drawn: boolean) {
-  const goToAnswer = useRef(false);
-  const go = useCallback(
-    (next: Partial<SystemPageState>, stay = false) => {
-      goToAnswer.current = !stay;
-      onStateChange({ ...WHOLE_SYSTEM, ...next }, !drawn);
-    },
-    [onStateChange, drawn],
-  );
-  useEffect(() => {
-    if (!goToAnswer.current) return;
-    goToAnswer.current = false;
+  const { part, system, with: partner } = state;
+  const toAnswer = useCallback(() => {
     const answer = root.current?.querySelector<HTMLElement>("h2[tabindex]");
     answer?.focus({ preventScroll: true });
     // Under a drawing the answer starts far down the page.
-    if (drawn && state.part) answer?.scrollIntoView?.({ block: "center" });
+    if (drawn && part) answer?.scrollIntoView?.({ block: "center" });
     else root.current?.scrollIntoView?.({ block: "start" });
-  }, [root, state.part, state.system, state.with, drawn]);
+  }, [root, part, drawn]);
+  const waiting = useRef(false);
+  const go = useCallback(
+    (next: Partial<SystemPageState>, stay = false) => {
+      const to = { ...WHOLE_SYSTEM, ...next };
+      // Choosing what is already open changes nothing to wait for.
+      if (to.part === part && to.system === system && to.with === partner) return stay ? undefined : toAnswer();
+      waiting.current = !stay;
+      onStateChange(to, !drawn);
+    },
+    [onStateChange, drawn, part, system, partner, toAnswer],
+  );
+  useEffect(() => {
+    if (!waiting.current) return;
+    waiting.current = false;
+    toAnswer();
+  }, [part, system, partner, toAnswer]);
 
   const show = useCallback((id: string) => go({ part: id }), [go]);
   const openSystem = useCallback(

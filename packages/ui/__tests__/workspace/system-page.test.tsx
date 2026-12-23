@@ -158,4 +158,11 @@ describe("system page", () => {
     mount({ evidence: { state: "partial", summary: "server words", reasons: [reason] } as unknown as SystemPageProps["evidence"] });
     expect(screen.getByText("Nothing that calls or is called was found in docs.")).toBeTruthy();
   });
+
+  it("goes back to the answer when the open part is chosen again, and writes nothing", () => {
+    const onStateChange = mount({}, { part: "cart" });
+    fireEvent.click(column("All parts").getByRole("button", { name: "cart" }));
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "cart" }));
+  });
 });
