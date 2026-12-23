@@ -105,7 +105,9 @@ class Unit:
         order: dict[int, int] = {}
         pending = [root]
         while pending:
-            for i in _ids_in(pending.pop()):
+            used: list[int] = []
+            _ids_in(pending.pop(), used)
+            for i in used:
                 if i not in order:
                     order[i] = len(order)
                     pending.append(self.defs[i])
@@ -120,13 +122,16 @@ class Unit:
         )
 
 
-def _ids_in(expr: Any) -> Iterable[int]:
-    if not isinstance(expr, tuple) or not expr:
-        return ()
+def _ids_in(expr: Expr, found: list[int]) -> None:
+    """Add the numbers of the definitions *expr* uses to *found*, from left to right."""
+    if not expr:
+        return
     if expr[0] == "use":
-        ids: Ids = expr[1]
-        return ids
-    return [i for part in expr if isinstance(part, tuple) for i in _ids_in(part)]
+        found += expr[1]
+        return
+    for part in expr:
+        if isinstance(part, tuple):
+            _ids_in(part, found)
 
 
 def _renumbered(expr: Any, order: dict[int, int]) -> Any:

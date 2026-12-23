@@ -488,12 +488,13 @@ def _extract_calls(
         ],
         key=lambda t: (t[0], -t[1]),
     )
+    nested = [(s.start_line, s.end_line) for s in symbols if is_local_definition(s)]
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
     for capture_dict in matches:
         found = _call_from_match(
-            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges
+            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges, nested
         )
         if found is not None:
             calls.append(found)
@@ -507,8 +508,10 @@ def _call_from_match(
     src: str,
     call_builtins: frozenset[str],
     symbol_ranges: list[tuple[int, int, str]],
+    nested: list[tuple[int, int]],
 ) -> tuple[tuple[int, int, str], CallSite] | None:
-    """One call match as ``(site key, CallSite)``, or None to drop it."""
+    """One call match as ``(site key, CallSite)``, or None to drop it. *nested* has the
+    lines of the Python functions and classes inside a function."""
     site_nodes = capture_dict.get("call.site", [])
     target_nodes = capture_dict.get("call.target", [])
     if not site_nodes or not target_nodes:
@@ -556,7 +559,7 @@ def _call_from_match(
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
-    if language == "python":
+    if any(start <= line <= end for start, end in nested):
         defining = definition_time_scopes(site_node)
         if defining:
             symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]

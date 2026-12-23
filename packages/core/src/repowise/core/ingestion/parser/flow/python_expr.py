@@ -46,7 +46,8 @@ _MAX_DIGITS = 9
 
 
 def text(node: Any) -> str:
-    return str(node.text.decode("utf-8", "replace"))
+    written: str = node.text.decode("utf-8", "replace")
+    return written
 
 
 def named(node: Any) -> list[Any]:
@@ -194,14 +195,16 @@ class ExpressionReader:
             digits = text(node)
             return ("lit", "int", int(digits)) if digits.isdecimal() and len(digits) <= _MAX_DIGITS else ("lit", "int")
         if kind in ("string", "concatenated_string"):
-            for child in node.named_children:
-                self.read(child)
-            head = text(node)[:3].lower().split('"')[0].split("'")[0]
-            if "b" in head:
+            children = node.named_children
+            for child in children:
+                if child.type in ("interpolation", "string"):
+                    self.read(child)
+            head = node.text[:3].lower().partition(b'"')[0].partition(b"'")[0]
+            if b"b" in head:
                 return ("lit", "bytes")
-            if "f" in head or kind == "concatenated_string":
+            if b"f" in head or kind == "concatenated_string":
                 return ("lit", "str")
-            body = b"".join(c.text for c in node.children if c.type == "string_content")
+            body = b"".join(c.text for c in children if c.type == "string_content")
             keeps = len(body) <= _SHORT_TEXT or _NAME_TEXT.fullmatch(body)
             return ("lit", "str", body.decode("utf-8", "replace") if keeps else None)
         return ("lit", _LITERALS[kind], kind == "true") if kind != "float" else ("lit", "float")
