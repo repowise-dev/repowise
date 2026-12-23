@@ -6,14 +6,13 @@ from collections.abc import Callable, Container, Iterable
 
 from repowise.core.pyparse import parse_python
 
-PATH_LOAD_GATE = (b"__file__", b"files(")
-
 _PATH = "path"
 _STR = "str"
 _PATH_CLASSES = frozenset({"pathlib.Path"})
 _FILES_FUNCS = frozenset({"importlib.resources.files"})
 _OWN_PACKAGE_NAMES = frozenset({"__package__", "__name__"})
 _READ_METHODS = frozenset({"read_text", "read_bytes", "open"})
+_READ_MARKERS = tuple(method.encode("ascii") for method in sorted(_READ_METHODS))
 _PATH_METHODS = frozenset({"joinpath", "resolve", "absolute"})
 _NORMALIZING_OS_FUNCS = frozenset({"os.path.abspath", "os.path.realpath", "os.path.normpath"})
 
@@ -347,8 +346,19 @@ class _Reader:
         return sorted(found)
 
 
+def may_load_by_path(blob: bytes) -> bool:
+    """Whether the text names a place to load from and a way to read it.
+
+    Parsing costs far more than these searches. ``files`` counts only when it was
+    imported from ``importlib``. Shortcut: ``files ("pkg")`` with a space and
+    ``files`` imported under another name are not seen.
+    """
+    rooted = b"__file__" in blob or (b"files(" in blob and b"importlib" in blob)
+    return rooted and any(marker in blob for marker in _READ_MARKERS)
+
+
 def path_load_candidates(blob: bytes, rel: str, package_dir: PackageDir = _no_package) -> list[str]:
-    if not any(marker in blob for marker in PATH_LOAD_GATE):
+    if not may_load_by_path(blob):
         return []
     try:
         tree = parse_python(blob)

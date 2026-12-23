@@ -88,6 +88,8 @@ class PatchPlan:
     parsed sites name them. ``roots_changed`` are the repo's top-level names
     an added or removed path created or retired; a package call into one of
     them is judged afresh (:func:`~.affected.files_calling_roots`).
+    ``widest_name`` is, for an edit that reaches too far, the name most of the
+    reached files spell; the reason never holds it, as it is the user's code.
     """
 
     eligible: bool
@@ -104,6 +106,7 @@ class PatchPlan:
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
+    widest_name: str | None = None
 
 
 def is_inert(parsed: Any) -> bool:
