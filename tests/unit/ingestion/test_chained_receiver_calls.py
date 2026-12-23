@@ -921,10 +921,16 @@ class TestCsChainedFieldCalls:
     @pytest.mark.parametrize(
         "receiver", ["items[0].Users", "Make().Users", "((S) obj).Users", "store?.Users"]
     )
-    def test_non_path_receivers_mint_no_member_site(self, tmp_path: Path, receiver: str) -> None:
-        source = f"class C {{\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
-        parsed = _parse_all(tmp_path, {"A.cs": ("csharp", source)})
-        assert not [c for c in parsed["A.cs"].calls if c.target_name == "Get"]
+    def test_a_receiver_that_is_no_path_is_not_named(self, tmp_path: Path, receiver: str) -> None:
+        # The one ``Get`` of the repo, which a guess by name would take.
+        source = (
+            "class U {\n  public void Get() {}\n}\n"
+            f"class C {{\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
+        )
+        files = {"A.cs": ("csharp", source)}
+        calls = [c for c in _parse_all(tmp_path, files)["A.cs"].calls if c.target_name == "Get"]
+        assert [c.receiver_name for c in calls] == [None]
+        assert not [e for e in _edges(tmp_path, files) if e[1] == "A.cs::U::Get"]
 
     @pytest.mark.parametrize("receiver", ["_root.A.B.Leaf", "this._root.A.B.Leaf"])
     def test_a_path_of_any_depth_is_typed(self, tmp_path: Path, receiver: str) -> None:
