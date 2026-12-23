@@ -838,7 +838,7 @@ class OverloadSelectionMixin:
         members = self._owned_members.get(resolved.callee_id)
         if members is None:
             return resolved
-        named = (call.receiver_name or "").partition("<")[0].rstrip(":").rpartition("::")[2]
+        named = bare_type_name((call.receiver_name or "").replace("::<", "<"))
         for member in members:
             if symbol_id_discriminator(member) == f"in({named})":
                 return replace(resolved, callee_id=member)
