@@ -661,3 +661,11 @@ def test_nested_generics_and_macros_take_no_exponential_time(asked: Asked) -> No
         f"fn run(a: Option<u8>) {{ let x = {types}; {macros}; {closures}; {chain}; /*last*/f(); }}\n"
     )
     assert found == {"last": "f@2"}
+
+
+def test_a_closure_given_to_a_macro_among_the_items(asked: Asked) -> None:
+    found = asked("""fn run(data: &[u8]) -> Option<()> { None }
+fuzz_target!(|data: &[u8]| -> Corpus { /*closure*/run(data).map_or(1, |_| 2) });
+fuzz_target!(|data: &[u8]| { let _ = /*block*/run(data); });
+""")
+    assert found == {"closure": "run@1", "block": "run@1"}
