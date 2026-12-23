@@ -88,6 +88,17 @@ class Frame:
             self.known.pop()
             self.assumed = outer
 
+    @contextmanager
+    def turn(self, number: int, held: Type) -> Iterator[dict[Any, Type]]:
+        """A :meth:`trial` of one turn of the loop *number*. What is being read outside it
+        may wait for this loop, so here, where the loop is set, it is read anew."""
+        reading, self.open = self.open, set()
+        try:
+            with self.trial({number: held}) as learnt:
+                yield learnt
+        finally:
+            self.open = reading
+
 
 Reader = Callable[[Any, Any, Frame, Type], Type]
 
@@ -156,7 +167,7 @@ class Definitions(Evaluator):
         for _ in range(_MAX_TURNS):
             if held is None:
                 return None
-            with env.trial({number: held}) as learnt:
+            with env.turn(number, held) as learnt:
                 after = join([held, self.value(expr[2], env)])
             if after == held:
                 env.known[-1].update(learnt)
