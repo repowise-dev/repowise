@@ -11,6 +11,7 @@ from repowise.core.ingestion.open_calls import OPEN_CALLS_ATTR, OpenCallLog, Ope
 from repowise.core.ingestion.resolution_basis import GUESSED_ORIGINS
 from repowise.core.ingestion.resolution_containment import STRICT_ENV
 from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.type_engine.engine import TypeEngine
 from repowise.core.pipeline.incremental import build_repo_graph
 from tests.unit._graph_edits import LANGUAGES
 from tests.unit._graph_parity import PatchedRepo, parse_in_process, write_files
@@ -41,6 +42,16 @@ def test_no_call_is_lost(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPa
         add(self, name, caller, line, why)
 
     monkeypatch.setattr(OpenCallLog, "add", noting)
+    # An engine may know that a call leaves the repo, and not which package it runs.
+    gone, undecided = set(), TypeEngine.undecided
+
+    def asking(self, path, call):
+        why = undecided(self, path, call)
+        if why is None and not self._answer(path, call).symbols:
+            gone.add((path, call.line))
+        return why
+
+    monkeypatch.setattr(TypeEngine, "undecided", asking)
     builder = _built(tmp_path, dict(LANGUAGES[name].files))
     graph = builder.graph()
     proven, guessed = set(), set()
@@ -56,7 +67,7 @@ def test_no_call_is_lost(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPa
         (path, call.line) for path, parsed in builder._parsed_files.items() for call in parsed.calls
     }
     assert written
-    assert written - proven - outside - left == set()
+    assert written - proven - outside - left - gone == set()
     assert guessed <= left
 
 

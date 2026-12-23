@@ -323,7 +323,7 @@ def test_what_an_unread_file_declares_is_unknown_not_outside() -> None:
     assert [engine._answer("b.php", c).unknown for c in parsed["b.php"].calls][:2] == [
         "receiver"
     ] * 2
-    assert decided[-1] == ("go", False)
+    assert decided[-1] == ("go", None)
 
 
 def test_the_calls_carry_receiver_caller_and_arguments() -> None:
