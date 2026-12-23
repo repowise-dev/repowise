@@ -469,15 +469,8 @@ class FullTextSearch:
     async def _upgrade_sqlite_schema(self) -> None:
         """Rebuild ``page_fts`` when it predates a column, refilling from SQL.
 
-        FTS5 has no ``ALTER TABLE``, so widening the index means dropping it
-        and writing every row again. The rows themselves cannot supply the new
-        columns — the old index never held them — so the refill reads
-        ``wiki_pages``, which is the system of record for every indexed
-        field (the vocabulary from ``metadata_json``).
-
-        The table is created with ``IF NOT EXISTS`` by three separate callers,
-        so without this an upgraded install would keep its old shape
-        indefinitely and quietly search fewer fields than it writes.
+        FTS5 has no ``ALTER TABLE``, and the old rows cannot supply a new
+        column, so this drops the table and refills it from ``wiki_pages``.
         """
         async with self._engine.connect() as conn:
             columns = await _page_fts_columns(conn)
@@ -493,11 +486,8 @@ class FullTextSearch:
                 )
 
             if not await self._page_table_exists(conn):
-                # The refill has nothing to read. Leaving the old index in
-                # place is the only move that keeps search answering, and it
-                # must not raise: every command opens the store through here,
-                # so an exception would take the whole CLI down over an index
-                # that is still perfectly usable on its old shape.
+                # Nothing to refill from: the old index still answers searches,
+                # and raising here would stop every command.
                 _log.warning(
                     "page_fts is on an older column set but wiki_pages is missing; "
                     "leaving the index alone"
@@ -518,20 +508,8 @@ class FullTextSearch:
             )
             orphan_count = int(orphans.scalar() or 0)
 
-        # The rebuild is a delete followed by a refill from a different table,
-        # so an index holding more rows than ``wiki_pages`` used to be refused
-        # here on the theory that refilling would delete searchable pages.
-        # It does not. Every excess row is a row whose ``page_id`` has no page
-        # behind it: the page was swept from SQL and the FTS delete that should
-        # have followed never ran, because it runs after the commit, outside
-        # the transaction, on a best-effort path (issue #1309). A hit on one of
-        # those answers in full and then 404s when the reader opens it, so
-        # dropping it is the repair, not the damage.
-        #
-        # What the refusal actually cost was every command: ``serve``,
-        # ``doctor --repair`` and the MCP server all open the store through
-        # ``ensure_index``, so the error told the user to run the one command
-        # it had already killed. Rebuild, and say what was discarded.
+        # Excess rows do not stop the rebuild: a row with no page behind it
+        # answers a search but cannot be opened.
         if orphan_count:
             _log.warning(
                 "Dropping %d orphaned page_fts row(s) with no wiki_pages row behind "
@@ -539,9 +517,7 @@ class FullTextSearch:
                 orphan_count,
             )
         elif indexed_count > page_count:
-            # Excess the orphan scan cannot explain: duplicate rows for pages
-            # that do exist. The refill writes one row per page and fixes it,
-            # but it is worth a line — nothing in normal operation writes two.
+            # Duplicate rows for live pages: the refill writes one row per page.
             _log.warning(
                 "page_fts holds %d rows for %d pages with no orphans among them; "
                 "the rebuild will collapse the duplicates",
@@ -596,26 +572,12 @@ class FullTextSearch:
     async def prune_orphans(self) -> int:
         """Delete indexed rows whose page is gone. Returns how many went.
 
-        Six places delete pages from SQL and then delete their FTS rows
-        afterwards: the two writes cannot share a transaction, because on
-        SQLite the index lives in the same file as the session and writing to
-        it while the session holds the write lock raises "database is locked".
-        So the SQL delete is durable and the FTS delete is best-effort, and
-        anything that ends the process in between — a Ctrl-C, a crash, a lock
-        that did not clear — leaves a row indexed forever. Nothing reconciled
-        them, so the residue only ever grew; issue #1309 is a store that
-        reached 113 indexed rows against 24 pages that way.
+        The index shares its file with the session, so its delete runs after the
+        page delete commits and an interrupted run can skip it. The row left
+        behind takes a result slot and cannot be opened.
 
-        An orphan is not inert. Search hydrates a hit's title and snippet from
-        the FTS row itself, so an orphan answers a query in full and 404s when
-        the reader clicks it, while holding a slot a live page wanted.
-
-        Called from :meth:`ensure_index`, which every command runs on the way
-        in, so an interrupted sweep heals on the next command instead of
-        becoming permanent. The scan is read-only and the write transaction is
-        opened only when there is something to delete: the common case is no
-        orphans, and taking the write lock to discover that would put every
-        command in the way of every other one.
+        The scan only reads. The write lock is taken only when a row must go,
+        because every command runs this through :meth:`ensure_index`.
         """
         if self._dialect != "sqlite":
             # The GIN index is an expression over ``wiki_pages`` itself. It
@@ -650,22 +612,13 @@ class FullTextSearch:
     ) -> None:
         """Add or replace a page in the FTS index.
 
-        *summary* and *target_path* are optional so a caller written against
-        the older three-column index keeps working, but omitting them is
-        logged: the row it writes looks healthy and can never be found by
-        either field, which is a ranking regression with no symptom. Nine
-        places inside repowise write this index and every one of them passes
-        both — an omission is a call site that was missed, not a choice.
-
-        An empty *string* is a different thing and is not warned about: some
-        page types genuinely have no summary.
+        Omitting *summary* or *target_path* is logged: the page can then never
+        be found by that field. An empty string is not, since some page types
+        have no summary.
 
         A page below the information floor is not indexed, and any row it
-        already had is deleted. Ten places write this index, so the decision
-        lives in :meth:`index_many` rather than at each of them — one that
-        skipped the check would keep re-admitting the pages the others
-        exclude, and nothing would report the disagreement. The page itself is
-        untouched: it stays in ``wiki_pages`` and stays a valid link target.
+        already had is deleted. The page itself stays in ``wiki_pages`` and
+        stays a valid link target.
         """
         await self.index_many([(page_id, title, content, summary, target_path, digest)])
 
