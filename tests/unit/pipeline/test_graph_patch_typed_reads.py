@@ -10,8 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.type_engine.facts import Header, TypeDecl
 from repowise.core.ingestion.type_engine.reads import ReadLog
-from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, pack_rows, unpack_rows
+from repowise.core.ingestion.type_engine.stored_reads import (
+    READS_KEPT,
+    changed_keys,
+    pack_rows,
+    unpack_rows,
+)
 from repowise.core.pipeline.incremental.resolution_cache import load_cache
 from repowise.core.pipeline.incremental.surface import SURFACE_PATCH_LANGUAGES
 from tests.unit._graph_edits import _files
@@ -227,6 +233,19 @@ def test_a_row_follows_answers_that_need_each_other() -> None:
         log.reads[reader] = asked
     both = {("export", "a.py", "x"), ("export", "a.py", "y")}
     assert log.leaves("a.py") == log.leaves("b.py") == both
+
+
+def test_a_new_base_or_impl_reaches_who_asked_for_the_types_of_a_head() -> None:
+    order, base = ("n", "Order", (), None), ("n", "Base", (), None)
+    plain = TypeDecl("Order", "class")
+    before = Header((plain,))
+
+    derived = changed_keys("a.py", before, Header((plain._replace(bases=(base,)),)))
+    assert derived == {("type", "Order"), ("derived", "Base")}
+
+    impl = TypeDecl("impl", "impl", target=order)
+    assert ("impl", "Order") in changed_keys("a.rs", before, Header((plain, impl)))
+    assert ("impl", "Order") in changed_keys("a.rs", Header((plain, impl)), before)
 
 
 def test_rows_survive_packing() -> None:
