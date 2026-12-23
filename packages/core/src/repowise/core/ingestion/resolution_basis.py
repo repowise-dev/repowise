@@ -63,8 +63,8 @@ STRONG_CALL_ORIGINS_BY_LANGUAGE: Mapping[str, frozenset[str]] = {
 }
 
 #: ``guess``: a name match with no scope evidence. ``proven``: checked by hand and right.
-#: ``unmeasured``: resolved by a language rule nobody has checked, which is not a claim
-#: that it is right.
+#: ``unmeasured``: everything else. A language rule resolved it, but no sample shows it is
+#: right; ``import_merged`` is known to be wrong at times.
 LinkLevel = Literal["guess", "unmeasured", "proven"]
 
 

@@ -13,7 +13,7 @@ from repowise.core.ingestion.resolution_basis import (
     link_level,
 )
 
-#: Written by a language rule and never checked by hand. A new origin fails the test
+#: Written by a language rule, not shown right by a sample. A new origin fails the test
 #: below until somebody puts it here or in one of the sets of ``resolution_basis``.
 UNMEASURED = {
     "crate_root",

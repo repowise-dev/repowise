@@ -512,8 +512,8 @@ vocabulary, not "unknown".
 How far a link can be trusted is a second question with one owner:
 `link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
 `guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
-by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). A
-reader picks its own policy from the level and never lists origins itself.
+by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
+level says how a link was found; what to do with it is each reader's own policy.
 
 The tiers, highest evidence first:
 
