@@ -18,7 +18,7 @@ import { WHOLE_SYSTEM, type SystemPageState } from "./page-state";
 import type { SearchHit, SystemMapRouteLoader } from "./search-index";
 import { shortcutFor } from "./shortcuts";
 import { NOTE, SystemAnswers, TEXT_LINK, nameList, type SystemPageHost } from "./system-answers";
-import { DrawingKey, SystemDrawing, drawSystem } from "./system-drawing";
+import { DrawingKey, SystemDrawing, drawSystem, type Drawing } from "./system-drawing";
 import { SystemMapEvidenceNotice } from "./system-map-evidence-notice";
 import { SystemMapSearch } from "./system-map-search";
 import { SystemNeighbourhood } from "./system-neighbourhood";
@@ -79,27 +79,23 @@ function useKeys(search: RefObject<HTMLInputElement | null>, clear: () => boolea
   }, [search]);
 }
 
-export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
-  const root = useRef<HTMLDivElement>(null);
-  const searchBox = useRef<HTMLInputElement>(null);
-  const width = useWidth(root);
-  const view = useMemo(() => buildSystemView(graph), [graph]);
-  const drawing = useMemo(() => drawSystem(view, width), [view, width]);
-  // On a phone the screen is the reason, not the number of parts.
-  const tooNarrow = useMemo(() => !drawing && width < ASSUMED_WIDTH && drawSystem(view, ASSUMED_WIDTH) !== null, [drawing, view, width]);
-
+/** The part and the system the state names, and the name it asks for that is not here. */
+function chosenIn(view: SystemView, state: SystemPageState) {
   const part = state.part ? view.byId.get(state.part) : undefined;
   const system = state.system ? view.systemById.get(state.system) : undefined;
   const missing = (state.part && !part) || (state.system && !system) ? (state.part ?? state.system) : null;
+  return { part, system, missing };
+}
 
-  // A choice made away from the drawing brings its answer into view and takes the focus there.
+/** Every way to move on the page. A choice made away from the drawing brings its answer into view and takes the focus there. */
+function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, onStateChange: SystemPageProps["onStateChange"], drawn: boolean) {
   const goToAnswer = useRef(false);
   const go = useCallback(
     (next: Partial<SystemPageState>, stay = false) => {
       goToAnswer.current = !stay;
-      onStateChange({ ...WHOLE_SYSTEM, ...next }, !drawing);
+      onStateChange({ ...WHOLE_SYSTEM, ...next }, !drawn);
     },
-    [onStateChange, drawing],
+    [onStateChange, drawn],
   );
   useEffect(() => {
     if (!goToAnswer.current) return;
@@ -107,9 +103,9 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
     const answer = root.current?.querySelector<HTMLElement>("h2[tabindex]");
     answer?.focus({ preventScroll: true });
     // Under a drawing the answer starts far down the page.
-    if (drawing && state.part) answer?.scrollIntoView?.({ block: "center" });
+    if (drawn && state.part) answer?.scrollIntoView?.({ block: "center" });
     else root.current?.scrollIntoView?.({ block: "start" });
-  }, [state.part, state.system, state.with, drawing]);
+  }, [root, state.part, state.system, state.with, drawn]);
 
   const show = useCallback((id: string) => go({ part: id }), [go]);
   const openSystem = useCallback(
@@ -117,18 +113,12 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
     [go],
   );
   const open = useCallback((at: NeighbourRow["open"]) => go(at), [go]);
-  const clear = useCallback(() => onStateChange(WHOLE_SYSTEM, !drawing), [onStateChange, drawing]);
+  const clear = useCallback(() => onStateChange(WHOLE_SYSTEM, !drawn), [onStateChange, drawn]);
   // For a control that goes away with the answer it clears, so the focus is not lost with it.
   const leave = useCallback(() => {
     clear();
     root.current?.focus({ preventScroll: true });
-  }, [clear]);
-  useKeys(searchBox, () => {
-    if (!state.part && !state.system) return false;
-    clear();
-    return true;
-  });
-
+  }, [root, clear]);
   const pick = useCallback(
     (hit: SearchHit) => {
       if (hit.kind === "group") go({ system: hit.id });
@@ -137,31 +127,40 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
     },
     [go],
   );
+  return { go, show, openSystem, open, clear, leave, pick };
+}
+
+export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
+  const root = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const width = useWidth(root);
+  const view = useMemo(() => buildSystemView(graph), [graph]);
+  const drawing = useMemo(() => drawSystem(view, width), [view, width]);
+  const { part, system, missing } = chosenIn(view, state);
+  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, state, onStateChange, drawing !== null);
+  useKeys(searchBox, () => {
+    if (!state.part && !state.system) return false;
+    clear();
+    return true;
+  });
   const search = useSystemMapSearch(graph, pick, loadRoutes);
   const nameOf = useCallback((id: string) => view.byId.get(id)?.label ?? id, [view]);
+  const chosen = part ?? system;
+  const selected = part?.id ?? null;
+  // An open system stands in for the drawing, and lists stand in for one that does not fit.
+  const drawn = system ? null : drawing;
+  const listed = !drawn && !chosen;
 
-  const tableParts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts;
   return (
     <div ref={root} tabIndex={-1} className="flex flex-col gap-6 outline-none">
       <SystemMapSearch search={search} inputRef={searchBox} copy={copy} name={nameOf} />
-      {/* A part picked on the drawing is cleared beside its name. */}
-      {(system || (!drawing && part)) && <Trail part={part} view={view} onAll={leave} onSystem={openSystem} copy={copy} />}
+      {!drawn && chosen && <Trail part={part} view={view} onAll={leave} onSystem={openSystem} copy={copy} />}
       {missing && <p className={NOTE}>{copy.gone(missing)}</p>}
 
-      {drawing && !system && (
-        <div className="flex flex-col gap-3">
-          <SystemDrawing drawing={drawing} view={view} selected={part?.id ?? null} onSelect={(id) => (id === part?.id ? clear() : go({ part: id }, true))} copy={copy} />
-          <DrawingKey drawing={drawing} copy={copy} />
-          {!part && <Gaps view={view} evidence={evidence} copy={copy} />}
-        </div>
+      {drawn && (
+        <WholeDrawing drawing={drawn} view={view} selected={selected} evidence={evidence} onSelect={(id) => go({ part: id }, true)} onClear={clear} copy={copy} />
       )}
-      {system && <SystemHood system={system} view={view} onOpen={open} copy={copy} />}
-      {!drawing && part && (
-        // The answers below list the same neighbours, so a phone skips the picture of them.
-        <div className="hidden md:block">
-          <PartHood part={part} view={view} onOpen={open} copy={copy} />
-        </div>
-      )}
+      {!drawn && <Surroundings part={part} system={system} view={view} onOpen={open} copy={copy} />}
       {part && (
         <SystemAnswers
           key={part.id}
@@ -176,29 +175,54 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
           copy={copy}
         />
       )}
-      {!drawing && !part && !system && (
-        <>
-          {view.links.length > 0 && <p className={NOTE}>{tooNarrow ? copy.tooNarrow : copy.tooLarge}</p>}
-          {view.systems.some((s) => s.parts.length > 1) && (
-            <SystemsTable systems={view.systems.filter((s) => s.parts.length > 1)} onOpen={openSystem} copy={copy} />
-          )}
-        </>
-      )}
-      <PartsTable
-        key={system?.id ?? ""}
-        title={system ? copy.partsIn(system.label) : copy.allParts}
-        parts={tableParts}
-        view={view}
-        selected={part?.id ?? null}
-        onShow={show}
-        copy={copy}
-      />
-      {!drawing && !part && !system && <Gaps view={view} evidence={evidence} copy={copy} />}
+      {listed && <SystemsList view={view} width={width} onOpen={openSystem} copy={copy} />}
+      <Parts view={view} system={system} selected={selected} onShow={show} copy={copy} />
+      {listed && <Gaps view={view} evidence={evidence} copy={copy} />}
       <p role="status" className="sr-only">
-        {part ? copy.announcePart(part.label) : system ? copy.announcePart(system.label) : copy.announceAll}
+        {chosen ? copy.announcePart(chosen.label) : copy.announceAll}
       </p>
     </div>
   );
+}
+
+interface WholeDrawingProps {
+  drawing: Drawing;
+  view: SystemView;
+  selected: string | null;
+  evidence: GraphEvidence | null | undefined;
+  onSelect: (id: string) => void;
+  onClear: () => void;
+  copy: SystemPageCopy;
+}
+
+/** The drawing with its key and, until a part is chosen, what was not found. Choosing the same part again clears it. */
+function WholeDrawing({ drawing, view, selected, evidence, onSelect, onClear, copy }: WholeDrawingProps) {
+  return (
+    <div className="flex flex-col gap-3">
+      <SystemDrawing drawing={drawing} view={view} selected={selected} onSelect={(id) => (id === selected ? onClear() : onSelect(id))} copy={copy} />
+      <DrawingKey drawing={drawing} copy={copy} />
+      {!selected && <Gaps view={view} evidence={evidence} copy={copy} />}
+    </div>
+  );
+}
+
+/** What stands in for a drawing that does not fit: why, and the systems to open. */
+function SystemsList({ view, width, onOpen, copy }: { view: SystemView; width: number; onOpen: (s: SystemGroup) => void; copy: SystemPageCopy }) {
+  // On a phone the screen is the reason, not the number of parts.
+  const tooNarrow = useMemo(() => width < ASSUMED_WIDTH && drawSystem(view, ASSUMED_WIDTH) !== null, [view, width]);
+  const systems = view.systems.filter((s) => s.parts.length > 1);
+  return (
+    <>
+      {view.links.length > 0 && <p className={NOTE}>{tooNarrow ? copy.tooNarrow : copy.tooLarge}</p>}
+      {systems.length > 0 && <SystemsTable systems={systems} onOpen={onOpen} copy={copy} />}
+    </>
+  );
+}
+
+/** The table of every part, or of the open system's. */
+function Parts({ view, system, ...rest }: { view: SystemView; system: SystemGroup | undefined; selected: string | null; onShow: (id: string) => void; copy: SystemPageCopy }) {
+  const parts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts;
+  return <PartsTable key={system?.id ?? ""} title={system ? rest.copy.partsIn(system.label) : rest.copy.allParts} parts={parts} view={view} {...rest} />;
 }
 
 /** What was not found, in words, with how far the evidence reaches. */
@@ -218,6 +242,7 @@ function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvide
   );
 }
 
+/** The way back from a system or part. One picked on the drawing is cleared beside its name instead. */
 function Trail({ part, view, onAll, onSystem, copy }: { part: SystemPart | undefined; view: SystemView; onAll: () => void; onSystem: (s: SystemGroup) => void; copy: SystemPageCopy }) {
   const system = part ? view.systemById.get(part.system) : undefined;
   return (
@@ -263,4 +288,15 @@ function SystemHood({ system, ...rest }: HoodProps & { system: SystemGroup }) {
 function PartHood({ part, ...rest }: HoodProps & { part: SystemPart }) {
   const ids = useMemo(() => [part.id], [part.id]);
   return <Hood heading={false} ids={ids} title={part.name} detail={part.name === part.repo ? rest.copy.kind(part.kind) : rest.copy.inRepo(part.repo)} {...rest} />;
+}
+
+/** The direct neighbours of the open system, or of a part that is on no drawing. */
+function Surroundings({ part, system, ...rest }: HoodProps & { part: SystemPart | undefined; system: SystemGroup | undefined }) {
+  if (system) return <SystemHood system={system} {...rest} />;
+  // The answers list the same neighbours, so a phone skips the picture of them.
+  return part ? (
+    <div className="hidden md:block">
+      <PartHood part={part} {...rest} />
+    </div>
+  ) : null;
 }

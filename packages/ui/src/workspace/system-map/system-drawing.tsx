@@ -59,6 +59,49 @@ function Marker({ id, color }: { id: string; color: string }) {
 const LINE = "var(--color-text-tertiary)";
 const ACCENT = "var(--color-accent-primary)";
 
+const touches = (line: DrawnLine, id: string | null) => id !== null && (line.from === id || line.to === id);
+
+/** What links each direct neighbour of the selected part to it, in words. */
+function wordsOnNeighbours(lines: Drawing["lines"], selected: string | null, copy: SystemPageCopy): Map<string, string> {
+  const words = new Map<string, string>();
+  for (const line of lines.values()) {
+    if (!touches(line, selected)) continue;
+    const other = line.from === selected ? line.to : line.from;
+    const said = line.links.map((l) => linkWords(l, copy)).join(", ");
+    words.set(other, words.has(other) ? `${words.get(other)}, ${said}` : said);
+  }
+  return words;
+}
+
+/** Every line, the selected part's in the accent and the rest behind them. */
+function Lines({ drawing: { layout, lines }, selected }: { drawing: Drawing; selected: string | null }) {
+  return (
+    <svg width={layout.width} height={layout.height} aria-hidden className="pointer-events-none absolute inset-0">
+      <defs>
+        <Marker id="system-arrow" color={LINE} />
+        <Marker id="system-arrow-on" color={ACCENT} />
+      </defs>
+      {layout.lines.map(({ id, path, reversed }) => {
+        const line = lines.get(id)!;
+        const on = touches(line, selected);
+        const marker = `url(#system-arrow${on ? "-on" : ""})`;
+        return (
+          <path
+            key={id}
+            d={path}
+            fill="none"
+            stroke={on ? ACCENT : LINE}
+            strokeWidth={on ? 2 : 1.25}
+            strokeDasharray={isLikely(line) ? "5 4" : undefined}
+            opacity={selected && !on ? 0.25 : 1}
+            {...(reversed ? { markerStart: marker } : { markerEnd: marker })}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
 export interface SystemDrawingProps {
   drawing: Drawing;
   view: SystemView;
@@ -72,17 +115,7 @@ export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy 
   // A part with no line is not drawn; choosing it leaves the drawing as it is.
   const selected = chosen && layout.boxes.has(chosen) ? chosen : null;
   const frame = useRef<HTMLDivElement>(null);
-  const near = useMemo(() => {
-    const words = new Map<string, string>();
-    if (!selected) return words;
-    for (const line of lines.values()) {
-      if (line.from !== selected && line.to !== selected) continue;
-      const other = line.from === selected ? line.to : line.from;
-      const said = line.links.map((l) => linkWords(l, copy)).join(", ");
-      words.set(other, words.has(other) ? `${words.get(other)}, ${said}` : said);
-    }
-    return words;
-  }, [lines, selected, copy]);
+  const near = useMemo(() => wordsOnNeighbours(lines, selected, copy), [lines, selected, copy]);
   const boxes = useMemo(
     () =>
       [...layout.boxes]
@@ -102,29 +135,7 @@ export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy 
   return (
     <div ref={frame} role="group" aria-label={copy.mapLabel} className="overflow-x-auto border-y border-[var(--color-border-default)]">
       <div className="relative mx-auto" style={{ width: layout.width, height: layout.height }}>
-        <svg width={layout.width} height={layout.height} aria-hidden className="pointer-events-none absolute inset-0">
-          <defs>
-            <Marker id="system-arrow" color={LINE} />
-            <Marker id="system-arrow-on" color={ACCENT} />
-          </defs>
-          {layout.lines.map(({ id, path, reversed }) => {
-            const line = lines.get(id)!;
-            const on = selected !== null && (line.from === selected || line.to === selected);
-            const marker = `url(#system-arrow${on ? "-on" : ""})`;
-            return (
-              <path
-                key={id}
-                d={path}
-                fill="none"
-                stroke={on ? ACCENT : LINE}
-                strokeWidth={on ? 2 : 1.25}
-                strokeDasharray={isLikely(line) ? "5 4" : undefined}
-                opacity={selected && !on ? 0.25 : 1}
-                {...(reversed ? { markerStart: marker } : { markerEnd: marker })}
-              />
-            );
-          })}
-        </svg>
+        <Lines drawing={drawing} selected={selected} />
         {boxes.map(({ part, x, y }) => (
           <Box
             key={part.id}
