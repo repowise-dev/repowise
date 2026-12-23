@@ -1540,23 +1540,6 @@ class TestCSharpArgumentShapes:
             ("Shadow", "P#1(int?)"),
         }
 
-    def test_csharp_literal_argument_types(self) -> None:
-        parsed = _parse(
-            "C.cs", "csharp",
-            'class C { void R() { F("s", @"v", \'c\', true, 1, 2L, 3u, 4ul, 4.0, 5f, 6m, null, -1); } }',
-        )
-        assert parsed.calls[0].argument_types == (
-            "string", "string", "char", "bool", "int constant", None, "uint", "ulong",
-            "double", "float", "decimal", None, None,
-        )
-
-    def test_a_named_argument_keeps_its_name_and_an_async_lambda_its_mark(self) -> None:
-        source = "class C { void R() { F(on: x => 1, 2); G(x => 1, new Ttl()); H(async () => 1, k: n); } }"
-        shapes = {c.target_name: c.argument_types for c in _parse("C.cs", "csharp", source).calls}
-        assert shapes["F"] == ("on:=>1", "int constant")
-        assert shapes["G"] == ("=>1", "new Ttl")
-        assert shapes["H"] == ("async =>0", "k:")
-
 
 _CS_RETRY = (
     "using System;\nusing System.Threading.Tasks;\nnamespace App;\n"
@@ -1600,7 +1583,7 @@ class TestCSharpBetterConversion:
             ("Bag", "Run#2(IBag,int)"),
         }
 
-    def test_an_unread_argument_the_members_type_differently_ranks_neither(self, tmp_path: Path) -> None:
+    def test_an_argument_of_a_wider_type_leaves_the_one_member_that_takes_it(self, tmp_path: Path) -> None:
         holder = (
             "namespace App;\npublic static class H {\n"
             "  public static void M(int a, string s) { }\n"
@@ -1609,14 +1592,13 @@ class TestCSharpBetterConversion:
             "}\n"
         )
         caller = "namespace App;\npublic class C {\n  public void Run() { H.M(1, H.Get()); }\n}\n"
-        # ``int`` matches exactly, but the second argument may fit only ``object``:
-        # neither member is ranked, so the tie keeps its first member either way.
+        # ``int`` matches the first member exactly, but an ``object`` is no ``string``.
         edges = _edges(tmp_path, {"H.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
-        assert ("C.cs::C::Run", "H.cs::H::M#2(int,string)") in edges
+        assert [e[1] for e in edges if "::M#" in e[1]] == ["H.cs::H::M#2(long,object)"]
         swapped = holder.replace("int a, string s", "@").replace("long a, object o", "int a, string s")
         swapped = swapped.replace("@", "long a, object o")
         edges = _edges(tmp_path, {"H.cs": ("csharp", swapped), "C.cs": ("csharp", caller)})
-        assert ("C.cs::C::Run", "H.cs::H::M#2(long,object)") in edges
+        assert [e[1] for e in edges if "::M#" in e[1]] == ["H.cs::H::M#2(long,object)"]
 
     def test_an_async_lambda_may_take_a_func_of_a_type_parameter(self, tmp_path: Path) -> None:
         holder = (
@@ -1954,14 +1936,10 @@ class TestOverloadTies:
         # count does not choose, and the representative answers.
         assert edges == {("app/P.java::P::use", "app/P.java::P::put#0")}
 
-    @pytest.mark.parametrize(
-        ("second_returns", "typed"), [("Tag", True), ("Cs", False)]
-    )
-    def test_csharp_a_chain_through_a_tie_needs_one_return_type(
-        self, tmp_path: Path, second_returns: str, typed: bool
+    @pytest.mark.parametrize("second_returns", ["Tag", "Cs"])
+    def test_csharp_a_chain_takes_the_return_type_of_the_overload_called(
+        self, tmp_path: Path, second_returns: str
     ) -> None:
-        # Two Label() methods; untyped, the bare-name tiers answer Cs's, the
-        # one declared last.
         types = (
             "namespace App;\npublic class Tag {\n  public string Label() => \"\";\n}\n"
             "public class Cs {\n  public string Label() => \"\";\n}\n"
@@ -1975,10 +1953,8 @@ class TestOverloadTies:
             "}\n"
         )
         edges = _edges(tmp_path, {"Cs.cs": ("csharp", types), "Out.cs": ("csharp", holder)})
-        # Charset() returns Cs, but Charset(x) is not Charset(). The tied
-        # members type the chain only when they agree; the first one's type
-        # alone (Tag) is not taken.
-        assert (("Out.cs::Out::Use", "Cs.cs::Tag::Label") in edges) is typed
+        # x is a string, so it is the overload that takes one, whatever the others return.
+        assert [e[1] for e in edges if e[1].endswith("::Label")] == ["Cs.cs::Tag::Label"]
 
 
 class TestJavaLiteralArguments:

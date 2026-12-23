@@ -226,9 +226,14 @@ SCOPE_CASES = {
         "class C {\n    void M() {\n        var x = new X<\n            int, string>();\n    }\n}\n",
         {"N.cs::X`2"},
     ),
-    # Two namespace blocks declare ``X`` and neither holds the site: no guess.
+    # Two namespace blocks declare ``X`` and the file imports one of them.
     "a_name_two_namespace_blocks_declare": (
         "using B;\nnamespace A {\n    public class X {}\n}\nnamespace B {\n    public class X {}\n}\n"
+        "class C {\n    void M() { var x = new X(); }\n}\n",
+        {"N.cs::B::X"},
+    ),
+    "a_name_two_namespace_blocks_declare_and_none_is_imported": (
+        "namespace A {\n    public class X {}\n}\nnamespace B {\n    public class X {}\n}\n"
         "class C {\n    void M() { var x = new X(); }\n}\n",
         set(),
     ),

@@ -28,9 +28,11 @@ _REBUILT_NODE_ATTRS = frozenset(
         "cpp_header_only_targets",
     }
 )
-# Stamped on a re-resolved file's own node by the type-reference pass, which
-# adds to whatever is there.
-_SCOPE_REBUILT_NODE_ATTRS = frozenset({"local_type_uses"})
+# Stamped on a re-resolved file's own nodes by the type-reference pass, which
+# adds to whatever is there, and by the call pass.
+_SCOPE_REBUILT_NODE_ATTRS = frozenset(
+    {"local_type_uses", "refused_callees", "undecided_calls"}
+)
 
 
 def _seed_nodes(

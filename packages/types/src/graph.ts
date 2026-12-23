@@ -328,7 +328,8 @@ export type ResolutionOrigin =
   | "return_type_import"
   | "return_type_global"
   | "self_inherited"
-  | "enclosing_inherited";
+  | "enclosing_inherited"
+  | "type_engine";
 
 /**
  * An origin as received, not as declared. An index outlives the bundle reading

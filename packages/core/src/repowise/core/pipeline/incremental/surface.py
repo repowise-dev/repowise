@@ -31,6 +31,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.type_engine.facts import visible_digest
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -62,7 +63,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,9 @@ class PatchPlan:
     parsed sites name them. ``roots_changed`` are the repo's top-level names
     an added or removed path created or retired; a package call into one of
     them is judged afresh (:func:`~.affected.files_calling_roots`).
+    ``retyped`` are the Go types an edit declared, dropped or embedded
+    differently, with the types they embed: a chain through one spells only its
+    fields, which the saved field records name.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -109,6 +113,7 @@ class PatchPlan:
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
+    retyped: frozenset[str] = frozenset()
     widest_name: str | None = None
 
 
@@ -206,6 +211,9 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        # What the type engine reads of a file: more than its symbols (operators,
+        # bounds, whether a parameter may be left out).
+        visible_digest(parsed.flow) if parsed.flow is not None else None,
     ]
     h.update(repr(parts).encode())
     return h.hexdigest()
@@ -494,5 +502,6 @@ def plan_patch(
         cross_names=keys.cross_names,
         import_names=keys.import_names,
         switched=keys.switched,
+        retyped=keys.retyped,
         roots_changed=roots_changed,
     )

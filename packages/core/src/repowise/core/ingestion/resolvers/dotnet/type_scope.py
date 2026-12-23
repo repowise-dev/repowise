@@ -48,7 +48,9 @@ class RepoTypes(NamedTuple):
     def top_level(self, namespace: str, name: str) -> RepoType | None:
         """The type *name* that *namespace* declares, or may (one of any namespace)."""
         placed = (t for t in self.named(name) if t.namespace == namespace and t.owner is None)
-        return next(placed, None) or next((t for t in self.named(name) if t.namespace is None), None)
+        return next(placed, None) or next(
+            (t for t in self.named(name) if t.namespace is None), None
+        )
 
     def declares(self, namespace: str, name: str) -> bool:
         return self.top_level(namespace, name) is not None
@@ -75,6 +77,38 @@ class FoundInRepo(NamedTuple):
 
     type: RepoType
     used: int
+
+
+class NamespaceName(NamedTuple):
+    """A namespace a name stands for, in full."""
+
+    name: str
+
+
+class _Offer(NamedTuple):
+    """What the usings of one declaration offer for a name."""
+
+    #: The repo's types of the name in an imported namespace.
+    imported: tuple[RepoType, ...]
+    #: Whether the framework surely has one too.
+    clash: bool
+    #: The namespaces outside the repo that have the name, and how sure that is.
+    holding: tuple[tuple[str, str], ...]
+    #: Whether a type imported by ``using static`` has a nested one.
+    nested: bool
+    #: Whether an imported namespace is one nobody read.
+    unknown: bool
+
+
+#: For a name none of the usings has, as most are, by whether one of them is unread.
+_NOTHING = {unread: _Offer((), False, (), False, unread) for unread in (False, True)}
+
+
+class AliasName(NamedTuple):
+    """An alias of the file or the project, and what its target's plain name finds."""
+
+    name: str
+    found: Found | FoundInRepo | NamespaceName | None
 
 
 @dataclass(frozen=True)
@@ -131,7 +165,10 @@ class FileScope:
         #: Namespaces known to be outside the repo, whose types need not be.
         self._external = imported | project.packages
         self._external_prefixes = with_enclosing(self._external)
-        self._levels: dict[int, tuple[tuple[tuple[str, ...], Usings], ...]] = {}
+        #: By the declarations around a line.
+        self._levels: dict[tuple[int, ...], tuple[tuple[tuple[str, ...], Usings], ...]] = {}
+        #: What the usings of each declaration (by id, all held above) offer for a name.
+        self._offered: dict[tuple[int, str], _Offer] = {}
 
     # -- Public lookups ----------------------------------------------------
 
@@ -158,6 +195,60 @@ class FileScope:
             if settled:
                 return found
         return None
+
+    def head(self, name: str, line: int) -> Found | FoundInRepo | NamespaceName | AliasName | None:
+        """What the first *name* of a path means at *line*: a type or a namespace,
+        whichever the search meets first. Nested types are left to the caller."""
+        declared = self._repo.named(name)
+        for chain, usings in self._levels_at(line):
+            for namespace in chain:
+                found, settled = self._in_namespaces(
+                    (namespace,), [name], declared, expression=False
+                )
+                if settled:
+                    return found
+                inner = f"{namespace}.{name}" if namespace else name
+                if self._is_namespace(inner):
+                    return NamespaceName(inner)
+            if name in usings.aliases:
+                target = usings.aliases[name]
+                if self._is_namespace(target):
+                    return AliasName(name, NamespaceName(target))
+                return AliasName(name, self._through_alias(target, [name], expression=True))
+            found, settled = self._imported(usings, [name], declared)
+            # A package nobody can read may hold the name too. A repo type of that name
+            # further out is the likelier one.
+            guess = found is None and bool(declared) and not self._is_held(usings, name)
+            if settled and not guess:
+                return found
+        return None
+
+    def within(self, namespace: str, name: str) -> Found | FoundInRepo | NamespaceName | None:
+        """What *name* means in the namespace *namespace*, given in full."""
+        full = f"{namespace}.{name}"
+        repo_type = self._repo.top_level(namespace, name)
+        if repo_type is not None:
+            return FoundInRepo(repo_type, 1)
+        if self._catalog.holds(namespace, name):
+            return self._nested(namespace, name, "qualified", [name])
+        if self._is_namespace(full):
+            return NamespaceName(full)
+        if self._is_external_namespace(namespace):
+            return Found(BoundType(full, namespace, "qualified", self._node(namespace)), 1)
+        return None
+
+    def namespaces_at(self, line: int) -> frozenset[str]:
+        """The namespaces whose members are in scope at *line*: those around it and
+        those imported there."""
+        return frozenset(
+            name for chain, usings in self._levels_at(line) for name in (*chain, *usings.namespaces)
+        )
+
+    def imports_unread(self, line: int) -> bool:
+        """Whether a namespace imported at *line* may hold types nobody has read."""
+        return any(
+            self._is_unknown(ns) for _, usings in self._levels_at(line) for ns in usings.namespaces
+        )
 
     def bind(self, written: str, scope: Scope) -> BoundType | None:
         """The non-repo type *written* names where only a type can stand."""
@@ -190,13 +281,12 @@ class FileScope:
 
     def _levels_at(self, line: int) -> tuple[tuple[tuple[str, ...], Usings], ...]:
         """``(namespaces, usings)`` per enclosing declaration, innermost first; the file last."""
-        found = self._levels.get(line)
+        inside = tuple([i for i, b in enumerate(self._blocks) if b.start <= line <= b.end])
+        found = self._levels.get(inside)
         if found is None:
             levels: list[tuple[tuple[str, ...], Usings]] = [(("",), self._root)]
             around = ""
-            for block in self._blocks:
-                if not block.start <= line <= block.end:
-                    continue
+            for block in map(self._blocks.__getitem__, inside):
                 chain, name = [], block.name.rpartition(".")[0]
                 while name and name != around:
                     chain.append(name)
@@ -205,7 +295,7 @@ class FileScope:
                 levels.append((tuple(chain), Usings()))
                 levels.append(((block.name,), block.usings))
                 around = block.name
-            found = self._levels[line] = tuple(reversed(levels))
+            found = self._levels[inside] = tuple(reversed(levels))
         return found
 
     def _member_type(
@@ -247,19 +337,47 @@ class FileScope:
         """What one declaration's usings make of the head of *parts*, and
         whether that ends the search."""
         head = parts[0]
-        imported = [t for t in declared if _imports(usings, t)]
-        if imported:
-            return _only(imported), True
-        held = {ns: self._catalog.holds(ns, head, self._frames) for ns in usings.namespaces}
-        holding = [ns for ns, how in held.items() if how is not None]
-        nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
-        unknown = any(map(self._is_unknown, usings.namespaces))
+        offered = self._offered.get((id(usings), head))
+        if offered is None:
+            offered = self._offered[id(usings), head] = self._offer(usings, head, declared)
+        if offered.imported:
+            return (None if offered.clash else _only(offered.imported)), True
+        holding, nested, unknown = offered.holding, offered.nested, offered.unknown
         if len(holding) != 1 or nested:
             # An unknown package may hold a bare name; a namespace is never one's.
             return None, bool(holding) or nested or (unknown and len(parts) == 1)
-        if unknown and held[holding[0]] == "possible":
+        ((namespace, how),) = holding
+        if unknown and how == "possible":
             return None, True
-        return self._nested(holding[0], head, "namespace", parts), True
+        return self._nested(namespace, head, "namespace", parts), True
+
+    def _offer(self, usings: Usings, head: str, declared: tuple[RepoType, ...]) -> _Offer:
+        imported = tuple([t for t in declared if _imports(usings, t)])
+        held = [
+            (ns, self._catalog.holds(ns, head, self._frames))
+            for ns in dict.fromkeys(usings.namespaces)
+        ]
+        holding = tuple([(ns, how) for ns, how in held if how is not None])
+        nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
+        unknown = any(map(self._is_unknown, usings.namespaces))
+        if not (imported or holding or nested):
+            return _NOTHING[unknown]
+        # C# refuses a name that two imported namespaces declare. A repo type in the
+        # framework's own namespace (a polyfill) goes before the framework's.
+        own = {t.namespace for t in imported}
+        return _Offer(
+            imported,
+            any(how == "certain" and ns not in own for ns, how in holding),
+            holding,
+            nested,
+            unknown,
+        )
+
+    def _is_held(self, usings: Usings, name: str) -> bool:
+        """Whether a namespace or type *usings* import is known to have the type *name*."""
+        return any(self._catalog.holds(ns, name) for ns in usings.namespaces) or any(
+            self._catalog.nested_in(t, name) for t in usings.statics
+        )
 
     def _through_alias(
         self, target: str, parts: list[str], *, expression: bool

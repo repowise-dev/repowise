@@ -56,6 +56,7 @@ STRONG_CALL_ORIGINS = frozenset(
         "receiver_typed_import",
         "module_alias",
         "return_type_import",
+        "type_engine",
     }
 )
 
