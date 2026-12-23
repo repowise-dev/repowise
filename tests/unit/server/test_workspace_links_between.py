@@ -66,8 +66,10 @@ async def test_pages_the_links_between_two_services(tmp_path: Path) -> None:
     assert row["direction"] == "a_to_b"
     assert row["kind"] == "event"
     assert row["link"]["strategy"] == "exact_id"
-    assert isinstance(row["provider_line"], int)
+    assert row["provider_line"] is None  # a file's first event site cannot rule out another
     assert data["stale_graph"] is False
+    routes = await _get(app, a="webapp", b="ordering.api", kind="http")
+    assert all(isinstance(r["provider_line"], int) for r in routes.json()["links"])
 
 
 @pytest.mark.asyncio

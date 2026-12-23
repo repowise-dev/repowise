@@ -219,13 +219,15 @@ def test_a_pairs_rows_add_up_to_its_edge_weights():
 def test_rows_carry_the_line_of_their_own_end():
     route = "http::GET::/orders"
 
-    def contract(role: str, line: int | None, service: str, file: str) -> dict:
+    def contract(
+        role: str, line: int | None, service: str, file: str, contract_id: str = route
+    ) -> dict:
         return {
             "role": role,
             "repo": "shop",
             "service": service,
             "file_path": file,
-            "contract_id": route,
+            "contract_id": contract_id,
             "line": line,
         }
 
@@ -246,11 +248,11 @@ def test_rows_carry_the_line_of_their_own_end():
     contracts = [
         contract("provider", 7, "orders", "orders/api.py"),
         # The same id declared by another service of the repo is not this end.
-        contract("provider", 99, "billing", "billing/api.py"),
+        contract("provider", 99, "billing", "orders/api.py"),
         contract("consumer", 12, "cart", "cart/client.py"),
     ]
 
-    def lines(rows: list[dict]) -> tuple:
+    def lines(rows: list[dict], link: dict = link) -> tuple:
         index = build_links_index({"nodes": nodes}, {"contracts": rows, "contract_links": [link]})
         (row,) = links_between(index, a="shop::cart", b="shop::orders")["links"]
         return row["provider_line"], row["consumer_line"]
@@ -261,4 +263,11 @@ def test_rows_carry_the_line_of_their_own_end():
     # A second site whose line was not recorded may be the link's, too.
     unknown = contract("consumer", None, "cart", "cart/client.py")
     assert lines([*contracts, unknown]) == lines([unknown, *contracts]) == (7, None)
+    # The matcher takes both spellings for one call, so it is on two lines.
+    other_case = contract("consumer", 40, "cart", "cart/client.py", "http::GET::/Orders/")
+    assert lines([*contracts, other_case]) == (7, None)
+    # A table keeps only the file's first site: its line cannot rule out another.
+    table = "data::orders"
+    rows = [{**c, "contract_id": table} for c in contracts]
+    assert lines(rows, {**link, "contract_id": table, "contract_type": "data"}) == (None, None)
     assert lines([]) == (None, None)
