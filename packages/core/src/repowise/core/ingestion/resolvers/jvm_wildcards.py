@@ -39,7 +39,7 @@ def wildcard_files(
     """The files of *pkg_fqn* that declare a name *importer_path* writes.
 
     None when the package is not the repository's. Every file of it when the
-    importer's text cannot be read.
+    importer's text cannot be read, and always a file whose names the scan did not find.
     """
     package = jvm_index.packages.get(pkg_fqn)
     if package is None:
@@ -47,13 +47,15 @@ def wildcard_files(
     names = _written_names(importer_path, ctx)
     if names is None:
         return package.files
-    used = {
-        path
-        for name, paths in package.exported_top_level.items()
-        if name in names
-        for path in paths
-    }
-    return tuple(p for p in package.files if p in used or _kotlin_facade(p) in names)
+    used: set[str] = set()
+    read = {path for path in package.files if path.endswith("package-info.java")}
+    for name, paths in package.exported_top_level.items():
+        read.update(paths)
+        if name in names:
+            used.update(paths)
+    return tuple(
+        p for p in package.files if p in used or p not in read or _kotlin_facade(p) in names
+    )
 
 
 def _kotlin_facade(path: str) -> str | None:

@@ -36,10 +36,12 @@ _JS_REGEX_REST = re.compile(r"(?:[^\\/\n]+|\\[\s\S]?)*/?")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
-# A string or a comment of Java, Kotlin or Scala, whichever opens first.
+# A string, a character or a comment of Java, Kotlin or Scala, whichever opens
+# first. A Scala symbol (``'name``) is none of them.
 # A nested comment (Kotlin, Scala) ends at its first ``*/``: what follows stays, as text.
 _JVM_TOKEN = re.compile(
-    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/'
+    r"|'(?:\\u+[0-9a-fA-F]{4}|\\[0-7]{1,3}|\\.|[^'\\\n])'"
 )
 
 

@@ -39,11 +39,15 @@ _PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
 # literal word "class" as the type name. ``trait`` and the ``case`` /
 # ``implicit`` modifiers cover Scala's type declarations, ``expect`` and
 # ``actual`` Kotlin Multiplatform's, whose ``actual`` is often a ``typealias``.
+# An annotation may stand before or between the modifiers. ``static`` is left out: it
+# marks a nested type.
+_ANNOTATION = r'@[\w.:]+(?:\((?:[^()"]|"(?:\\.|[^"\\])*"|\([^()]*\))*\))?\s+'
 _TOP_LEVEL_TYPE_RE = re.compile(
-    r"^\s*(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+"
-    r"|sealed\s+|open\s+|data\s+|value\s+|inline\s+|case\s+|implicit\s+|expect\s+|actual\s+)*"
-    r"(?:annotation\s+class|enum\s+class|class|interface|trait|enum|object|record|annotation"
-    r"|typealias)\s+(\w+)",
+    rf"^\s*(?:{_ANNOTATION}|(?:public|private|protected)(?:\[\w+\])?\s+|internal\s+|abstract\s+"
+    r"|final\s+|strictfp\s+|sealed\s+|non-sealed\s+|open\s+|data\s+|value\s+|inline\s+"
+    r"|case\s+|implicit\s+|expect\s+|actual\s+)*"
+    r"(?:annotation\s+class|enum\s+class|fun\s+interface|@interface|class|interface|trait|enum"
+    r"|object|record|annotation|typealias)\s+(\w+)",
     re.MULTILINE,
 )
 _JVM_EXTENSIONS = frozenset({".java", ".kt", ".scala"})

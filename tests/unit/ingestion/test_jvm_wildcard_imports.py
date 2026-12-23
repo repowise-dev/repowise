@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.source_mask import drop_jvm_comments
 
 
 def _linked(repo: Path, files: dict[str, str], importer: str) -> set[str]:
@@ -102,6 +103,52 @@ def test_java_reaches_kotlin_functions_through_the_file_class(tmp_path: Path, pa
         ),
     }
     assert _linked(tmp_path, files, "app/Main.java") == {path}
+
+
+@pytest.mark.parametrize(
+    ("extension", "declared"),
+    [
+        ("kt", "@Serializable data class Order(val a: Int)"),
+        ("kt", '@SerialName("order (1)") @Serializable data class Order(val a: Int)'),
+        ("kt", "@JvmInline value class Order(val a: Int)"),
+        ("kt", "fun interface Order { fun go() }"),
+        ("java", "public @interface Order {}"),
+        ("java", '@Table(name = "o", keys = @Key({1, 2})) public final class Order {}'),
+        ("java", "public non-sealed class Order extends Base {}"),
+    ],
+)
+def test_a_type_behind_an_annotation_or_a_rare_modifier_is_linked(
+    tmp_path: Path, extension: str, declared: str
+) -> None:
+    end = ";" if extension == "java" else ""
+    files = {
+        # Not the file's own name, so only the declaration can link it. A second
+        # type keeps the file from being one with no readable name.
+        f"com/shop/Types.{extension}": f"package com.shop{end}\n{declared}\nclass Second {{}}\n",
+        "com/shop/Other.java": "package com.shop;\npublic class Other {}\n",
+        "app/Main.java": "package app;\nimport com.shop.*;\nclass Main { Order order; }\n",
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {f"com/shop/Types.{extension}"}
+
+
+def test_a_file_whose_names_cannot_be_read_stays_linked(tmp_path: Path) -> None:
+    files = _PACKAGE | {
+        "com/shop/Odd.java": "package com.shop;\npublic /*a*/ unheard class Odd {}\n",
+        "com/shop/package-info.java": "package com.shop;\n",
+        "app/Main.java": "package app;\nimport com.shop.*;\nclass Main { Order order; }\n",
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {
+        "com/shop/Order.java",
+        "com/shop/Odd.java",
+    }
+
+
+def test_a_scala_symbol_does_not_hide_a_comment() -> None:
+    text = "package com.shop\nclass Order { val s = 'a // don't\n}\n"
+    assert drop_jvm_comments(text) == "package com.shop\nclass Order { val s = 'a  \n}\n"
+    assert drop_jvm_comments("char a = '\\'', b = '\"'; // c\n") == (
+        "char a = '\\'', b = '\"';  \n"
+    )
 
 
 def test_a_package_word_in_a_comment_does_not_name_the_package(tmp_path: Path) -> None:
