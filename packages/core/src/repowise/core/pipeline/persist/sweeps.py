@@ -14,6 +14,7 @@ from repowise.core.generation.models import (
 )
 from repowise.core.persistence.batches import rows_in
 from repowise.core.persistence.crud.page_archive import purge_retired_pages
+from repowise.core.persistence.crud.tombstoned_pages import carry_page_marks
 
 from .prune import delete_pages
 
@@ -529,6 +530,8 @@ async def sweep_store_hygiene(
     swept += await sweep_deselected_file_keyed_pages(session, repo_id, parsed_files)
     swept += await sweep_expired_tombstones(session, repo_id)
     await clear_template_model_names(session, repo_id)
+    # A renamed file's new page can be written by a later run than the rename's.
+    await carry_page_marks(session, repo_id)
     return swept
 
 

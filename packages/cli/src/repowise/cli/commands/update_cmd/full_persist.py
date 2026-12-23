@@ -434,7 +434,7 @@ async def index_full_text(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt
 
     with timed(ctx.timings, "persist.fts"):
-        fts = FullTextSearch(ctx.engine)
+        fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
         await fts.ensure_index()
         await fts.index_pages(ctx.generated_pages)
         if ctx.fts_cleanup_ids:
@@ -552,7 +552,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
 
         with timed(timings, "persist.commit_health"):
             await refresh_commit_health_after_update(
-                sf, ctx.repo_id, str(ctx.repo_path), background=True
+                sf,
+                ctx.repo_id,
+                str(ctx.repo_path),
+                background=True,
+                captured=ctx.captured_shas,
             )
         # The new changes' summaries, written by a detached process once this
         # run releases its locks; nothing when no model is configured.

@@ -172,7 +172,11 @@ class ExternalCallsMixin:
         if found is None:
             return None
         binding, attributes = found
-        if self._binding_refused(file_path, binding, caller_id, language, call.line):
+        engine = self._engine_for(file_path)  # type: ignore[attr-defined]
+        if engine is not None:
+            if not self._runs_package(engine, file_path, call, binding, ecosystem):
+                return None
+        elif self._binding_refused(file_path, binding, caller_id, language, call.line):
             return None
         return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
 
@@ -314,6 +318,15 @@ class ExternalCallsMixin:
         if not source.startswith(_EXTERNAL_PREFIX) or binding.member_of:
             return None
         return binding, attributes
+
+    def _runs_package(
+        self, engine: Any, file_path: str, call: CallSite, binding: NamedBinding, ecosystem: str
+    ) -> bool:
+        """Whether the engine finds that *call* runs something of the package *binding* names."""
+        module = (binding.source_file or "")[len(_EXTERNAL_PREFIX) :]
+        if self._names_repo_code(ecosystem, module):
+            return False
+        return any(f"{name}.".startswith(f"{module}.") for name in engine.outside(file_path, call))
 
     def _binding_refused(
         self, file_path: str, binding: NamedBinding, caller_id: str, language: str, line: int

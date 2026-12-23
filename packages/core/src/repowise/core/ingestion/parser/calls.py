@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
+from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
+from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
@@ -18,6 +21,7 @@ from ..parser_helpers import (
     _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
+    _innermost_by_line,
     _objc_call_is_block_variable,
     _objc_message_selector,
     _overload_arguments,
@@ -26,6 +30,9 @@ from ..python_tasks import is_fire_and_forget
 
 _node_text = node_text
 
+# ``this.field`` and ``a.b.c``, a path of names the resolver walks field by field.
+_JAVA_OWN_FIELD = re.compile(r"(?:this|super)\.([A-Za-z_$][\w$]*)")
+_JAVA_FIELD_PATH = re.compile(r"[a-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
 # ``Outer.Inner``: capitalised names, each after the first holding a lower-case
 # letter, so ``X.CONST`` is not one. Same shape as the java.scm member-type pattern.
 _JAVA_MEMBER_TYPE_PATH = re.compile(
@@ -78,15 +85,45 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     return CallReceiver(target_name, receiver_name, argument_count)
 
 
-def _java_member_type_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
-    """*inner* with its ``Outer.Inner`` receiver, as the chain head ``Outer.Inner.m()`` writes it."""
+def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
+    """*inner* with the receiver java.scm captures for the same call outside a chain.
+
+    ``Outer.Inner.m()``, ``new Foo().m()``, ``((Foo) x).m()``, ``this.field.m()``
+    and ``a.b.m()``. Either way the call is marked as one on an expression.
+    """
     obj = node.child_by_field_name("object")
-    if obj is None or obj.type != "field_access":
+    if obj is None:
         return inner
-    path = "".join(_node_text(obj, src).split())
-    if not _JAVA_MEMBER_TYPE_PATH.fullmatch(path):
-        return inner
-    return replace(inner, receiver_name=path)
+    name = None
+    if obj.type == "field_access":
+        path = "".join(_node_text(obj, src).split())
+        own_field = _JAVA_OWN_FIELD.fullmatch(path)
+        if own_field:
+            name = own_field.group(1)
+        elif _JAVA_MEMBER_TYPE_PATH.fullmatch(path) or _JAVA_FIELD_PATH.fullmatch(path):
+            name = path
+    else:
+        name = _java_written_object_type(obj, src)
+    return replace(inner, receiver_name=name, unnamed_object=True)
+
+
+def _java_written_object_type(obj: Node, src: str) -> str | None:
+    """The class ``new Foo<T>()``, ``new Outer.Inner()`` or ``((Foo) x)`` writes, as a receiver name."""
+    if obj.type == "parenthesized_expression" and obj.named_children:
+        obj = obj.named_children[0]
+        if obj.type != "cast_expression" or len(obj.children_by_field_name("type")) != 1:
+            return None
+    elif obj.type != "object_creation_expression":
+        return None
+    written = obj.child_by_field_name("type")
+    if written is not None and written.type == "generic_type":
+        written = written.named_children[0]
+    if written is None:
+        return None
+    name = "".join(_node_text(written, src).split())
+    if written.type == "type_identifier" or _JAVA_MEMBER_TYPE_PATH.fullmatch(name):
+        return name
+    return None
 
 
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
@@ -304,10 +341,11 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
     names: a call, subscript or optional hop inside it types nothing, and
     dropping the site keeps it off the bare-call tiers.
     """
-    sibling = node.next_named_sibling
-    if language == "java" and node.type != "super" and getattr(sibling, "type", None) == "super":
-        # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
-        return None
+    if language == "java" and node.type != "super":
+        sibling = node.next_named_sibling
+        if sibling is not None and sibling.type == "super":
+            # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
+            return None
     if language == "kotlin" and node.type in _KOTLIN_STRING_LITERALS:
         return STRING_LITERAL_RECEIVER
     if language == "kotlin" and node.type == "super_expression":
@@ -321,18 +359,6 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
         # ``a.b!!.c`` and ``a?.b`` name the same fields as ``a.b.c`` and ``a.b``.
         path = path.replace("!!", "").replace("?.", ".")
     return path if _DOTTED_PATH.fullmatch(path) else None
-
-
-def _normalize_php_receiver(text: str) -> str:
-    """Spell PHP's receiver the way the resolver's strategies expect.
-
-    `self::` and `static::` are the same dispatch as `$this`, and the self/this
-    strategy tests `in ("self", "this")` — so without this the whole implicit-
-    receiver population misses. `parent::` needs the heritage walk and is left
-    to miss rather than guessed at.
-    """
-    name = text.lstrip("$")
-    return "this" if name in ("self", "static") else name
 
 
 def _objc_call_target(
@@ -446,19 +472,47 @@ def _extract_calls(
     call_builtins = get_builtin_calls(file_info.language)
 
     symbol_ranges = sorted(
-        [(s.start_line, s.end_line, s.id) for s in symbols],
+        # The body of a class in a function runs as part of that function.
+        [
+            (s.start_line, s.end_line, s.id)
+            for s in symbols
+            if s.kind != "class" or not is_local_definition(s)
+        ],
         key=lambda t: (t[0], -t[1]),
     )
+    nested = [(s.start_line, s.end_line) for s in symbols if is_local_definition(s)]
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
+    scopes = _Scopes(symbol_ranges, _innermost_by_line(symbol_ranges), nested)
     for capture_dict in matches:
+        if "call.site" not in capture_dict:
+            continue
         found = _call_from_match(
-            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges
+            capture_dict, config, file_info.language, src, call_builtins, scopes
         )
         if found is not None:
             calls.append(found)
     return _dedupe_calls(_fold_receiverless_twins(calls))
+
+
+class _Scopes(NamedTuple):
+    """The symbols of a file by their lines, to find the one a call is made in."""
+
+    ranges: list[tuple[int, int, str]]
+    #: The innermost symbol of each line.
+    innermost: list[str | None]
+    #: The lines of the Python functions and classes inside a function.
+    nested: list[tuple[int, int]]
+
+    def caller_of(self, site_node: Node) -> str | None:
+        line = site_node.start_point[0] + 1
+        if any(start <= line <= end for start, end in self.nested):
+            defining = definition_time_scopes(site_node)
+            if defining:
+                spans = [span for span in self.ranges if span[:2] not in defining]
+                return _find_enclosing_symbol(line, spans)
+        return self.innermost[line] if line < len(self.innermost) else None
 
 
 def _call_from_match(
@@ -467,7 +521,7 @@ def _call_from_match(
     language: str,
     src: str,
     call_builtins: frozenset[str],
-    symbol_ranges: list[tuple[int, int, str]],
+    scopes: _Scopes,
 ) -> tuple[tuple[int, int, str], CallSite] | None:
     """One call match as ``(site key, CallSite)``, or None to drop it."""
     site_nodes = capture_dict.get("call.site", [])
@@ -511,29 +565,32 @@ def _call_from_match(
         _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
-        receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
+        receiver_call = _java_chain_receiver(receiver_call_nodes[0], receiver_call, src)
     if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
+    has_object = _OBJECT_TESTS.get(language)
+    # A Rust chain whose inner call has no name to give (``f()().m()``) has an object too.
+    chained = receiver_call is not None if language == "rust" else bool(receiver_call_nodes)
     on_unnamed_object = (
-        language == "java"
+        has_object is not None
         and receiver_name is None
-        and not receiver_call_nodes
-        and _java_object_is_unnamed(site_node)
+        and not chained
+        and has_object(site_node)
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
-        caller_symbol_id=_find_enclosing_symbol(line, symbol_ranges),
+        caller_symbol_id=scopes.caller_of(site_node),
         line=line,
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        argument_types=_argument_literal_types(arguments, src, language),
-        argument_names=_argument_names(arguments, src),
+        argument_types=_argument_literal_types(arguments, src, language) if arguments else None,
+        argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
@@ -629,6 +686,42 @@ def _java_object_is_unnamed(site_node: Node) -> bool:
     return field is None or field.type != "this"
 
 
+def _csharp_call_has_object(site_node: Node) -> bool:
+    """Is this C# call written on an object (``x.M()``, ``x?.M()``), whatever it is?
+
+    As for Java, asked only of a match with no receiver.
+    """
+    function = site_node.child_by_field_name("function")
+    return function is not None and function.type in (
+        "member_access_expression",
+        "conditional_access_expression",
+    )
+
+
+def _rust_call_has_object(site_node: Node) -> bool:
+    """Is this Rust call written on something (``a()?.m()``), whatever it is?
+
+    As for Java, asked only of a match with no receiver. In macro tokens the ``.`` or
+    ``::`` before the name says there is an object.
+    """
+    if site_node.type == "identifier":
+        before = site_node.prev_sibling
+        return before is not None and before.type in (".", "::")
+    function = site_node.child_by_field_name("function")
+    if function is not None and function.type == "generic_function":
+        function = function.child_by_field_name("function")
+    return function is not None and function.type == "field_expression"
+
+
+#: Whether a call is written on an object, by the languages whose query also matches
+#: a call on one it gives no receiver for.
+_OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
+    "java": _java_object_is_unnamed,
+    "csharp": _csharp_call_has_object,
+    "rust": _rust_call_has_object,
+}
+
+
 # Words before a name a macro declares, or a type it spells, in its tokens.
 _RUST_ITEM_WORDS = frozenset(
     {"fn", "struct", "enum", "trait", "impl", "type", "mod", "static", "const", "union", "dyn"}
@@ -646,7 +739,7 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
     The name must be followed by a ``(...)`` group, not ``[...]``, ``!`` or
     ``{...}``. Before it, nothing is a bare call, ``a::b::`` a path and
     ``self.`` or ``x.`` a receiver. Any other shape (a chained receiver, a
-    turbofish) is dropped rather than read as a bare call, and so are a macro
+    turbofish) is a call on an object without a name. Dropped are a macro
     definition's body, a template rather than code that runs, an attribute
     (``#[cfg(all(unix))]``), which calls nothing, and a name the tokens
     declare (``fn foo(``, ``struct S(``) or a closure type (``dyn Fn(i32)``).
@@ -662,8 +755,7 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
         return None
     if before is None or before.type not in (".", "::"):
         return target_name, None
-    receiver = _rust_token_receiver(before)
-    return None if receiver is None else (target_name, receiver)
+    return target_name, _rust_token_receiver(before)
 
 
 def _rust_tokens_run(node: Node) -> bool:
@@ -734,7 +826,12 @@ def _call_names(
     # ``loader.all()``) is the receiver's own: only a receiver-less call can
     # mean the builtin. Ceiling: other languages still drop it, until each
     # one's builtin list is checked against its member calls.
-    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
+    # Rust's builtins are all macros, so only ``name!`` can mean one.
+    if (
+        target_name in call_builtins
+        and not (language in ("perl", "python") and receiver_nodes)
+        and not (language == "rust" and site_node.type != "macro_invocation")
+    ):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function
@@ -752,6 +849,4 @@ def _call_names(
         )
         if receiver_name is None:
             return None
-    if receiver_name and language == "php":
-        receiver_name = _normalize_php_receiver(receiver_name)
     return target_name, receiver_name

@@ -72,8 +72,8 @@ class TestABuiltinMethodNameIsNotAnswered:
         )
         assert not [e for e in _edges(parsed, tmp_path) if e[1] == "src/geo.js::map"]
 
-    def test_a_name_left_off_the_list_still_answers(self, tmp_path: Path) -> None:
-        """Control: a chained call to a repo-only name keeps its 0.50 lead."""
+    def test_a_chain_on_an_unknown_value_is_not_guessed_at(self, tmp_path: Path) -> None:
+        """Nothing says what ``ctx.children()`` is, though one class has a ``first``."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -84,9 +84,7 @@ class TestABuiltinMethodNameIsNotAnswered:
                 "pkg/rule.py": ("python", "def run(ctx):\n    return ctx.children().first()\n"),
             },
         )
-        assert ("pkg/rule.py::run", "pkg/segments.py::Segments::first", "global_unique") in (
-            _edges(parsed, tmp_path)
-        )
+        assert _edges(parsed, tmp_path) == []
 
     def test_a_python_star_import_still_binds_the_name(self, tmp_path: Path) -> None:
         """``from m import *`` puts m's ``update`` in scope: that bare call is m's."""
@@ -104,10 +102,10 @@ class TestABuiltinMethodNameIsNotAnswered:
         edges = _edges_with_imports(
             parsed, tmp_path, {"pkg/main.py": {"pkg/utils.py"}, "pkg/utils.py": set()}
         )
-        assert ("pkg/main.py::run", "pkg/utils.py::update", "import_merged") in edges
+        assert ("pkg/main.py::run", "pkg/utils.py::update", "type_engine") in edges
 
-    def test_two_star_imports_keep_the_merged_choice(self, tmp_path: Path) -> None:
-        """The star-import exception keeps the edge the merged tier chose, not a re-pick."""
+    def test_the_last_of_two_star_imports_binds_the_name(self, tmp_path: Path) -> None:
+        """Each star import binds the name again, as an assignment would."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -128,7 +126,7 @@ class TestABuiltinMethodNameIsNotAnswered:
             {"pkg/main.py": {"pkg/aaa.py", "pkg/zzz.py"}, "pkg/aaa.py": set(), "pkg/zzz.py": set()},
         )
         assert [e for e in edges if e[0] == "pkg/main.py::run"] == [
-            ("pkg/main.py::run", "pkg/aaa.py::update", "import_merged")
+            ("pkg/main.py::run", "pkg/aaa.py::update", "type_engine")
         ]
 
 

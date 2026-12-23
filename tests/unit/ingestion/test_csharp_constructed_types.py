@@ -46,19 +46,19 @@ def _calls_from_m(
 class TestOneVisibleType:
     def test_one_direct_using_keeps_the_constructor_edge(self, tmp_path: Path) -> None:
         files = {"R.cs": R_IN_AB, "C.cs": USES_AB_DIRECT}
-        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "import_merged")}
+        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "type_engine")}
 
     def test_a_parent_namespace_sees_its_child_s_type_unique_in_the_repo(
         self, tmp_path: Path
     ) -> None:
         """The issue's repro: no ``using``, one ``R`` in the repository."""
         assert _calls_from_m(tmp_path, {"R.cs": R_IN_AB, "C.cs": CALLER}) == {
-            ("R.cs::R::R", "global_unique")
+            ("R.cs::R::R", "type_engine")
         }
 
     def test_the_caller_s_own_namespace(self, tmp_path: Path) -> None:
         files = {"R.cs": R_IN_AB.replace("A.B", "A"), "R2.cs": R_IN_AD, "C.cs": CALLER}
-        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "same_package")}
+        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "type_engine")}
 
     def test_a_namespace_around_the_caller_s(self, tmp_path: Path) -> None:
         files = {
@@ -66,11 +66,11 @@ class TestOneVisibleType:
             "R2.cs": R_IN_AD,
             "C.cs": CALLER.replace("namespace A;", "namespace A.X.Y;"),
         }
-        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "same_package")}
+        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "type_engine")}
 
     def test_a_csproj_using_item(self, tmp_path: Path) -> None:
         files = {"P.csproj": USES_AB, "R.cs": R_IN_AB, "R2.cs": R_IN_AD, "C.cs": CALLER}
-        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "import_merged")}
+        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "type_engine")}
 
     def test_a_global_using_in_another_file_of_the_project(self, tmp_path: Path) -> None:
         files = {
@@ -80,10 +80,10 @@ class TestOneVisibleType:
             "R2.cs": R_IN_AD,
             "C.cs": CALLER,
         }
-        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "import_merged")}
+        assert _calls_from_m(tmp_path, files) == {("R.cs::R::R", "type_engine")}
 
     @pytest.mark.parametrize(
-        ("value", "expected"), [("true", {("R.cs::R::R", "import_merged")}), ("false", set())]
+        ("value", "expected"), [("true", {("R.cs::R::R", "type_engine")}), ("false", set())]
     )
     def test_a_directory_build_using_under_a_property_condition(
         self, tmp_path: Path, value: str, expected: set[tuple[str, str]]
@@ -103,14 +103,12 @@ class TestOneVisibleType:
         }
         assert _calls_from_m(tmp_path, files, "src/C.cs::C::M") == expected
 
-    def test_constructors_split_across_partial_fragments_answer_with_the_type(
+    def test_constructors_split_across_partial_fragments_are_one_overload_set(
         self, tmp_path: Path
     ) -> None:
-        """Overloads are chosen within one file, so two fragments' constructors are left alone."""
         part = "namespace A.B;\npublic partial class R\n{{\n    public R({0} n) {{ }}\n}}\n"
         files = {"R1.cs": part.format("int"), "R2.cs": part.format("string"), "C.cs": CALLER}
-        calls = _calls_from_m(tmp_path, files)
-        assert calls in ({("R1.cs::R", "global_unique")}, {("R2.cs::R", "global_unique")})
+        assert _calls_from_m(tmp_path, files) == {("R1.cs::R::R", "type_engine")}
 
     @pytest.mark.parametrize(
         ("written", "expected"), [("new R(1)", "R.cs::R::R"), ("new R<int>(1)", "R.cs::R`1::R")]
@@ -123,7 +121,7 @@ class TestOneVisibleType:
             "public class R<T>\n{\n    public R(T n) { }\n}\n"
         )
         files = {"R.cs": both, "C.cs": CALLER.replace("new R(1)", written)}
-        assert _calls_from_m(tmp_path, files) == {(expected, "global_unique")}
+        assert _calls_from_m(tmp_path, files) == {(expected, "type_engine")}
 
 
 class TestRefusals:
@@ -187,7 +185,7 @@ class TestRefusals:
         )
         caller = CALLER.replace("new R(1)", "new Pair<Dictionary<string, int>, string>(1)")
         assert _calls_from_m(tmp_path, {"Pair.cs": pair, "C.cs": caller}) == {
-            ("Pair.cs::Pair`2::Pair", "global_unique")
+            ("Pair.cs::Pair`2::Pair", "type_engine")
         }
 
 

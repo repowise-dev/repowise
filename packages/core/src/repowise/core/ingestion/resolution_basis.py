@@ -1,14 +1,18 @@
 """How much of a language's call graph rests on a guess.
 
-One rule, read two ways: the MCP tools attach it beside an empty callers
-list (from stored edges), and dead code reads it off the in-memory graph
-before calling a finding deletion-ready.
+Dead code reads it off the in-memory graph before calling a finding deletion-ready, the
+MCP tools attach it beside an empty callers list from the stored edges. A call without an
+edge is not in it: :mod:`.open_calls` says what those could run.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+
+#: Guessed origins no resolver writes any more. An index built before that holds them
+#: until its files are resolved again. They can go when no such index can be opened.
+RETIRED_GUESSES: frozenset[str] = frozenset({"import_elsewhere", "receiver_framework_global"})
 
 # Resolution origins the vocabulary in ``models.ResolutionOrigin`` annotates at
 # or below 0.75 confidence. Each binds a name to a symbol that merely exists
@@ -18,19 +22,18 @@ from typing import Any
 GUESSED_ORIGINS: frozenset[str] = frozenset(
     {
         "global_unique",
-        "import_elsewhere",
         "receiver_global",
         "receiver_extension_global",
         "receiver_typed_global",
         "receiver_field_global",
-        "receiver_framework_global",
         "return_type_global",
+        *RETIRED_GUESSES,
     }
 )
 
 
 def guessed_share(origins: Mapping[str | None, int]) -> float | None:
-    """Share of call edges from a guessed origin, or None with no call edge."""
+    """Share of calls that are guessed, or None with no call."""
     total = sum(origins.values())
     if not total:
         return None

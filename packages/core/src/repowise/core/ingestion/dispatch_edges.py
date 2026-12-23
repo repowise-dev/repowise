@@ -41,6 +41,7 @@ from collections import defaultdict
 import structlog
 
 from .heritage_resolver import heritage_ancestors
+from .lang_helpers.python import is_local
 from .languages.go_interface_satisfaction import GO_METHOD_SET_HINT
 from .symbol_identity import id_segment_name, symbol_id_arity
 from .type_names import bare_type_name
@@ -54,7 +55,7 @@ log = structlog.get_logger(__name__)
 # class-scoped boilerplate macro is extracted as a method every subtype
 # "overrides".
 DISPATCH_LANGUAGES: frozenset[str] = frozenset(
-    {"java", "csharp", "kotlin", "swift", "python", "pascal", "go", "rust"}
+    {"java", "csharp", "kotlin", "swift", "python", "pascal", "go", "rust", "gdscript"}
 )
 
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
@@ -67,7 +68,8 @@ _MAX_EXPAND_DEPTH = 3
 # too broad to say anything useful about — every implementation would gain an
 # incoming edge from it and the base would gain the out-degree of a hub it is
 # not. Refused whole rather than truncated, so the cap cannot be mistaken for
-# a complete answer.
+# a complete answer. Classes local to a Python function do not count: only that
+# function can name them, so they never cost the base its other implementations.
 _MAX_IMPLEMENTATIONS = 24
 
 # Name-matched, no signature compared, so the relation is a possible dispatch
@@ -79,6 +81,8 @@ _DISPATCH_CONFIDENCE = 0.75
 # Python spells it; the C family names it after the class, which is the same
 # rule `_rivals_a_class_method` encodes in the resolver.
 _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "constructor"})
+# GDScript's own spelling, an ordinary private name anywhere else.
+_GDSCRIPT_CONSTRUCTOR = "_init"
 
 # Languages where `private` is enforced and therefore excludes a member from
 # dispatch entirely: a private base is not virtual and a private member of a
@@ -164,7 +168,9 @@ def _answers_for(graph, impl: str, ancestor: str) -> bool:
     return bool(written) and bare_type_name(written) == graph.nodes[ancestor].get("name")
 
 
-def _is_constructor(name: str, type_id: str) -> bool:
+def _is_constructor(name: str, type_id: str, language: str | None) -> bool:
+    if language == "gdscript" and name == _GDSCRIPT_CONSTRUCTOR:
+        return True
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
 
 
@@ -177,6 +183,60 @@ def _same_overload(base: str, impl: str) -> bool:
     base_arity = symbol_id_arity(base)
     impl_arity = symbol_id_arity(impl)
     return base_arity is None or impl_arity is None or base_arity == impl_arity
+
+
+def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
+    """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*."""
+    node = graph.nodes[impl]
+    return (
+        impl != base
+        and not _is_constructor(node["name"], ancestor, node.get("language"))
+        and _same_overload(base, impl)
+        and _answers_for(graph, impl, ancestor)
+    )
+
+
+def overridden_members(graph, member: str) -> list[str]:
+    """The base methods a call of which may run *member*, however many others answer too.
+
+    An edge says so for most. A base with more implementations than
+    :data:`_MAX_IMPLEMENTATIONS` has none, and a reader that takes a missing edge for
+    "called by nobody" has to ask here. Not for Go, whose methods can sit in another
+    file than their type.
+    """
+    node = graph.nodes[member]
+    if node.get("language") not in DISPATCH_LANGUAGES - {"go"}:
+        return []
+    name = node.get("name")
+    found: list[str] = []
+    for owner, _, data in graph.in_edges(member, data=True):
+        if data.get("edge_type") != "has_method":
+            continue
+        if member not in _methods_by_name(graph, owner).get(name, ()):
+            continue
+        ancestors = heritage_ancestors(
+            owner, lambda t: _parents_of(graph, t), max_expand_depth=_MAX_EXPAND_DEPTH
+        )
+        for ancestor in sorted(ancestors - {owner}):
+            bases = _methods_by_name(graph, ancestor).get(name, ())
+            found += [base for base in bases if _may_run(graph, base, member, ancestor)]
+    return found
+
+
+def _parents_of(graph, type_id: str) -> list[str]:
+    return sorted(
+        parent
+        for _, parent, data in graph.out_edges(type_id, data=True)
+        if graph.nodes[parent].get("node_type") == "symbol"
+        and _is_parent_edge(graph, type_id, parent, data)
+    )
+
+
+def _within_cap(graph, impls: set[str], cap: int) -> set[str]:
+    """*impls*, those left without the classes local to a function, or none over *cap*."""
+    if len(impls) > cap:
+        impls = {impl for impl in impls if not is_local(graph.nodes[impl])}
+    return impls if len(impls) <= cap else set()
 
 
 def resolve_override_dispatch(
@@ -236,23 +296,19 @@ def resolve_override_dispatch(
                 continue
             for name, bases in methods_of(ancestor).items():
                 impls = child_methods.get(name)
-                if impls is None or _is_constructor(name, ancestor):
+                if impls is None:
                     continue
                 for base in bases:
                     candidates[base].update(
-                        impl
-                        for impl in impls
-                        if impl != base
-                        and _same_overload(base, impl)
-                        and _answers_for(graph, impl, ancestor)
+                        impl for impl in impls if _may_run(graph, base, impl, ancestor)
                     )
 
     added = 0
     refused = 0
     for base in sorted(candidates):
-        impls = candidates[base]
-        if len(impls) > max_implementations:
-            refused += 1
+        impls = _within_cap(graph, candidates[base], max_implementations)
+        if not impls:
+            refused += bool(candidates[base])
             continue
         for impl in sorted(impls):
             if graph.has_edge(base, impl):

@@ -169,19 +169,19 @@ def test_a_class_a_package_re_exports_owns_its_method(tmp_path: Path) -> None:
     assert calls == {("pkg/clean.py::search", "pkg/models/users.py::User::all")}
 
 
-def test_an_instance_read_twice_or_rebound_or_lacking_the_method_binds_nothing(tmp_path: Path) -> None:
+def test_an_instance_is_the_one_its_name_holds_when_the_code_runs(tmp_path: Path) -> None:
     calls = _calls(
         tmp_path,
         {
             "pkg/__init__.py": "",
             "pkg/loader.py": LOADER + "plain = Other.__new__(Other)\nbare = PluginLoader()\n",
-            # Two imports of one local name: which one runs is not read.
+            # The second import never runs.
             "pkg/clean.py": (
                 "from pkg.loader import connection_loader as loader\n"
                 "if False:\n    from pkg.loader import filter_loader as loader\n"
                 "def twice():\n    loader.all()\n"
             ),
-            # A function may rebind the module's name through ``global``.
+            # A function may set the module's name to None, which has no ``all``.
             "pkg/clean_global.py": (
                 "from pkg.loader import connection_loader\n"
                 "def swap():\n    global connection_loader\n    connection_loader = None\n"
@@ -196,7 +196,10 @@ def test_an_instance_read_twice_or_rebound_or_lacking_the_method_binds_nothing(t
         },
     )
 
-    assert calls == set()
+    assert calls == {
+        ("pkg/clean.py::twice", "pkg/loader.py::PluginLoader::all"),
+        ("pkg/clean_global.py::use", "pkg/loader.py::PluginLoader::all"),
+    }
 
 
 def test_an_unread_instance_keeps_a_method_its_file_declares_once(tmp_path: Path) -> None:
@@ -220,7 +223,7 @@ def test_an_unread_instance_keeps_a_method_its_file_declares_once(tmp_path: Path
     assert calls == {("pkg/clean.py::cause", "pkg/display.py::Display::warning")}
 
 
-def test_an_ambiguous_or_rebound_import_never_takes_the_files_one_method(tmp_path: Path) -> None:
+def test_an_instance_a_function_made_is_typed_by_what_it_returns(tmp_path: Path) -> None:
     calls = _calls(
         tmp_path,
         {
@@ -244,7 +247,10 @@ def test_an_ambiguous_or_rebound_import_never_takes_the_files_one_method(tmp_pat
         },
     )
 
-    assert calls == set()
+    assert calls == {
+        ("pkg/clean.py::twice", "pkg/a.py::A::get"),
+        ("pkg/clean_global.py::use", "pkg/b.py::B::get"),
+    }
 
 
 def test_an_instance_of_a_private_class_or_a_class_alias_reaches_its_method(tmp_path: Path) -> None:
@@ -301,7 +307,7 @@ def test_a_capitalised_imported_value_reaches_its_class_or_ancestor_method(tmp_p
     }
 
 
-def test_an_assignment_that_is_not_the_class_alone_types_nothing(tmp_path: Path) -> None:
+def test_an_assignment_is_typed_by_every_value_it_may_give(tmp_path: Path) -> None:
     calls = _calls(
         tmp_path,
         {
@@ -322,4 +328,7 @@ def test_an_assignment_that_is_not_the_class_alone_types_nothing(tmp_path: Path)
         },
     )
 
-    assert calls == set()
+    assert calls == {
+        ("pkg/clean.py::use", "pkg/loader.py::_Loader::get"),
+        ("pkg/clean.py::use", "pkg/loader.py::Other::get"),
+    }

@@ -415,7 +415,7 @@ class TestRustMacroInvocations:
         retype.
         """
         (tmp_path / "mac.rs").write_text("macro_rules! only_here { () => {} }\n")
-        (tmp_path / "main.rs").write_text("fn run() {\n    only_here!();\n}\n")
+        (tmp_path / "main.rs").write_text("#[macro_use]\nmod mac;\nfn run() {\n    only_here!();\n}\n")
         graph = _build(tmp_path)
         assert _inbound(graph, "mac.rs::only_here", "references")
 

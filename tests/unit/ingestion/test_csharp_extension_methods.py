@@ -32,8 +32,8 @@ def _resolve(
     caller: str,
     imports: dict[str, set[str]] | None = None,
     heritage: dict[str, set[str]] | None = None,
-) -> dict[str, tuple[str, float]]:
-    """``{method name: (origin, confidence)}`` for every call the caller makes."""
+) -> dict[str, str]:
+    """``{method name: the class that declares it}`` for every call the caller makes."""
     for rel, text in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,10 +61,10 @@ def _resolve(
     )
     by_callee = {}
     for resolved in resolver.resolve_file(caller, parsed[caller].calls):
-        by_callee[resolved.callee_id.rpartition("::")[2]] = (
-            resolved.origin,
-            resolved.confidence,
-        )
+        if resolved.callee_id.count("::") < 2:
+            continue  # the construction of a type without a constructor
+        _, holder, name = resolved.callee_id.rsplit("::", 2)
+        by_callee[name] = holder
     return by_callee
 
 
@@ -98,7 +98,7 @@ class TestExtensionReceiver:
         assert csharp_extension_receiver(signature) == expected
 
 
-class TestTiers:
+class TestWhereTheExtensionIs:
     def test_same_file(self, tmp_path: Path) -> None:
         files = {
             "src/Order.cs": ORDER,
@@ -110,7 +110,7 @@ class TestTiers:
             ),
         }
         found = _resolve(tmp_path, files, "src/Ext.cs")
-        assert found["Net"] == ("receiver_extension_same_file", 0.93)
+        assert found["Net"] == "Ext"
 
     def test_imported(self, tmp_path: Path) -> None:
         files = {
@@ -126,10 +126,10 @@ class TestTiers:
         }
         imports = {"src/Consumer.cs": {"src/Order.cs", "src/Ext.cs"}}
         found = _resolve(tmp_path, files, "src/Consumer.cs", imports)
-        assert found["Net"] == ("receiver_extension_import", 0.88)
+        assert found["Net"] == "Ext"
 
     def test_global(self, tmp_path: Path) -> None:
-        """No import binds the holder, so only the repo-wide pair answers."""
+        """The holder's namespace is the caller's, though no import edge says so."""
         files = {
             "src/Order.cs": ORDER,
             "src/Ext.cs": (
@@ -142,7 +142,7 @@ class TestTiers:
             ),
         }
         found = _resolve(tmp_path, files, "src/Consumer.cs")
-        assert found["Net"] == ("receiver_extension_global", 0.75)
+        assert found["Net"] == "Ext"
 
     def test_an_extension_on_a_base_serves_a_derived_receiver(self, tmp_path: Path) -> None:
         files = {
@@ -159,7 +159,7 @@ class TestTiers:
         }
         heritage = {"src/Order.cs::Order": {"src/Base.cs::BaseOrder"}}
         found = _resolve(tmp_path, files, "src/Consumer.cs", heritage=heritage)
-        assert found["Net"] == ("receiver_extension_global", 0.75)
+        assert found["Net"] == "Ext"
 
     def test_an_instance_method_outranks_an_extension(self, tmp_path: Path) -> None:
         """C# dispatches to the instance method, so the extension must not answer."""
@@ -177,19 +177,12 @@ class TestTiers:
             ),
         }
         imports = {"src/Consumer.cs": {"src/Order.cs", "src/Ext.cs"}}
-        assert _resolve(tmp_path, files, "src/Consumer.cs")["Net"] == (
-            "receiver_typed_global",
-            0.75,
-        )
-        assert _resolve(tmp_path, files, "src/Consumer.cs", imports)["Net"] == (
-            "receiver_typed_import",
-            0.88,
-        )
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["Net"] == "Order"
+        assert _resolve(tmp_path, files, "src/Consumer.cs", imports)["Net"] == "Order"
 
 
 class TestRefusals:
-    def test_refuses_a_generic_type_parameter(self, tmp_path: Path) -> None:
-        """``this T source`` would otherwise bind every receiver in the repo."""
+    def test_an_extension_of_any_type_serves(self, tmp_path: Path) -> None:
         files = {
             "src/Order.cs": ORDER,
             "src/Ext.cs": (
@@ -201,10 +194,9 @@ class TestRefusals:
                 "  public void Run() { Order o = new Order(); var z = o.Pick(); }\n}\n"
             ),
         }
-        assert "Pick" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["Pick"] == "Ext"
 
-    def test_refuses_a_bcl_receiver(self, tmp_path: Path) -> None:
-        """A builtin receiver is not typed for this lookup, so its extensions stay out."""
+    def test_an_extension_of_a_builtin_type_serves(self, tmp_path: Path) -> None:
         files = {
             "src/Ext.cs": (
                 "namespace Acme;\npublic static class Ext {\n"
@@ -215,7 +207,7 @@ class TestRefusals:
                 '  public void Run() { string s = "x"; var z = s.Slug(); }\n}\n'
             ),
         }
-        assert "Slug" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["Slug"] == "Ext"
 
     def test_refuses_a_method_type_parameter_spelled_as_a_type(self, tmp_path: Path) -> None:
         """``this TBuilder b`` extends the method's own parameter, not a library ``TBuilder``."""
@@ -250,7 +242,7 @@ class TestRefusals:
         }
         heritage = {"src/Order.cs::Order": {"src/Base.cs::BaseOrder"}}
         found = _resolve(tmp_path, files, "src/Consumer.cs", heritage=heritage)
-        assert found["Net"] == ("receiver_typed_global", 0.75)
+        assert found["Net"] == "BaseOrder"
 
     def test_an_extension_serves_when_ancestor_member_has_different_arity(
         self, tmp_path: Path
@@ -272,7 +264,7 @@ class TestRefusals:
         }
         heritage = {"src/Order.cs::Order": {"src/Base.cs::BaseOrder"}}
         found = _resolve(tmp_path, files, "src/Consumer.cs", heritage=heritage)
-        assert found["Add"] == ("receiver_extension_global", 0.75)
+        assert found["Add"] == "Ext"
 
     def test_an_extension_serves_when_ancestor_overloads_differ_in_arity(
         self, tmp_path: Path
@@ -299,7 +291,7 @@ class TestRefusals:
         }
         heritage = {"src/Order.cs::Order": {"src/Base.cs::BaseOrder"}}
         found = _resolve(tmp_path, files, "src/Consumer.cs", heritage=heritage)
-        assert found["Add"] == ("receiver_extension_global", 0.75)
+        assert found["Add"] == "Ext"
 
     def test_a_default_value_is_not_a_parameter_list(self, tmp_path: Path) -> None:
         """A parenthesised string in a default value must not mint a pair."""
@@ -319,7 +311,7 @@ class TestRefusals:
     def test_a_type_of_that_name_in_another_language_does_not_count(
         self, tmp_path: Path
     ) -> None:
-        """The receiver must be declared in C#, not merely somewhere in the repo."""
+        """``Task`` is the framework's: a Go type of the name is not in scope."""
         files = {
             "src/task.go": "package main\n\ntype Task struct {}\n",
             "src/Ext.cs": (
@@ -331,7 +323,7 @@ class TestRefusals:
                 "  public void Run() { Task t = new Task(); t.Forget(); }\n}\n"
             ),
         }
-        assert "Forget" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["Forget"] == "Ext"
 
     def test_ambiguity_is_terminal(self, tmp_path: Path) -> None:
         """Two holders declaring one pair: C# picks by ``using`` scope, we cannot."""
@@ -416,7 +408,7 @@ class TestRefusals:
             ),
         }
         found = _resolve(tmp_path, files, "src/Consumer.cs")
-        assert found["Net#1"] == ("receiver_extension_global", 0.75)
+        assert found["Net#1"] == "Ext"
 
 
 class TestLibraryReceivers:
@@ -437,13 +429,10 @@ class TestLibraryReceivers:
             ),
             "src/Consumer.cs": self.CONSUMER,
         }
-        assert _resolve(tmp_path, files, "src/Consumer.cs")["GetMember"] == (
-            "receiver_extension_global",
-            0.75,
-        )
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["GetMember"] == "Ext"
 
-    def test_abstains_when_two_extensions_take_the_name_and_arity(self, tmp_path: Path) -> None:
-        """Another library type of the name may be the receiver's base: abstain."""
+    def test_the_nearer_of_two_extensions_answers(self, tmp_path: Path) -> None:
+        """``Expression<T>`` derives from ``LambdaExpression``: its own extension is nearer."""
         files = {
             "src/Ext.cs": (
                 "namespace Acme;\npublic static class Ext {\n"
@@ -456,7 +445,7 @@ class TestLibraryReceivers:
             ),
             "src/Consumer.cs": self.CONSUMER,
         }
-        assert "GetMember" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["GetMember"] == "Ext"
 
     def test_an_extension_of_another_arity_does_not_compete(self, tmp_path: Path) -> None:
         files = {
@@ -474,8 +463,8 @@ class TestLibraryReceivers:
         }
         assert "GetMember" in _resolve(tmp_path, files, "src/Consumer.cs")
 
-    def test_refuses_when_the_one_taker_is_on_another_type(self, tmp_path: Path) -> None:
-        """The key's extension cannot take the arity; the one that can extends another type."""
+    def test_an_extension_of_a_library_base_serves(self, tmp_path: Path) -> None:
+        """The extension of the type cannot take the call, the one of its base can."""
         files = {
             "src/Ext.cs": (
                 "namespace Acme;\npublic static class Ext {\n"
@@ -488,7 +477,7 @@ class TestLibraryReceivers:
             ),
             "src/Consumer.cs": self.CONSUMER,
         }
-        assert "GetMember" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["GetMember"] == "Other"
 
     def test_overloads_bind_when_the_arguments_pick_one(self, tmp_path: Path) -> None:
         files = {
@@ -536,8 +525,7 @@ class TestLibraryReceivers:
         found = _resolve(tmp_path, files, "src/Consumer.cs")
         assert not any(name.startswith("Tag") for name in found)
 
-    def test_an_array_extension_competes(self, tmp_path: Path) -> None:
-        """``this Foo[]`` has no key, but its name and arity still make the call ambiguous."""
+    def test_an_array_extension_does_not_compete(self, tmp_path: Path) -> None:
         files = {
             "src/Ext.cs": (
                 "namespace Acme;\npublic static class Ext {\n"
@@ -552,7 +540,7 @@ class TestLibraryReceivers:
                 "  public void Run(IFoo f) { f.Tag(); }\n}\n"
             ),
         }
-        assert "Tag" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["Tag"] == "Ext"
 
     def test_abstains_when_narrowing_would_pick_a_member_that_cannot_take_it(
         self, tmp_path: Path
@@ -572,8 +560,9 @@ class TestLibraryReceivers:
         found = _resolve(tmp_path, files, "src/Consumer.cs")
         assert set(found) <= {"Tag#2(IFoo,int[])"}
 
-    def test_a_repo_type_of_another_arity_does_not_skip_the_guard(self, tmp_path: Path) -> None:
-        """A repo ``List`` is not ``List<T>``: the library rule still judges ``List`1``."""
+    def test_a_repo_type_of_another_arity_is_another_type(self, tmp_path: Path) -> None:
+        """A repo ``List`` is not ``List<T>``, whose own extension is nearer than one of
+        ``IList<T>``."""
         files = {
             "src/List.cs": "namespace Other;\npublic class List { }\n",
             "src/Ext.cs": (
@@ -589,7 +578,7 @@ class TestLibraryReceivers:
                 "  public void Run(List<int> l) { l.Tag(); }\n}\n"
             ),
         }
-        assert "Tag" not in _resolve(tmp_path, files, "src/Consumer.cs")
+        assert _resolve(tmp_path, files, "src/Consumer.cs")["Tag"] == "Ext"
 
 
 LOADER = 'namespace Acme;\npublic class AssetLoader { public string Root() { return ""; } }\n'
@@ -623,8 +612,8 @@ class TestStaticExtensionMembers:
             ),
         }
         found = _resolve(tmp_path, files, "App/ConsoleService.cs")
-        assert found["ReadAllText"] == ("receiver_extension_global", 0.75)
-        assert found["ReadHeader"] == ("receiver_extension_global", 0.75)
+        assert found["ReadAllText"] == "AssetLoaderExtensions"
+        assert found["ReadHeader"] == "LoaderInstanceExtensions"
 
     def test_the_signature_keeps_no_receiver(self, tmp_path: Path) -> None:
         parsed = ASTParser().parse_file(
@@ -659,8 +648,7 @@ class TestStaticExtensionMembers:
             ),
         }
         found = _resolve(tmp_path, files, "App/ConsoleService.cs")
-        assert found["ReadAllText"][0] != "receiver_extension_global"
-        assert found["ReadAllText"][0].startswith("receiver_")
+        assert found["ReadAllText"] == "AssetLoader"
 
     def test_a_name_two_blocks_add_to_one_type_is_refused(self, tmp_path: Path) -> None:
         other = self.STATIC_BLOCK.replace("AssetLoaderExtensions", "MoreLoaderExtensions")

@@ -178,90 +178,6 @@ class TestCsharpShapes:
         assert fields(source, "csharp", []) == {}
 
 
-class TestPythonShapes:
-    """Python annotates after the name and constructs without a keyword.
-
-    Neither shape is ``T name``, so nothing the C family matches applies here.
-    """
-
-    def test_annotated_parameter(self) -> None:
-        body = "def run(self, crawler: Crawler):\n    crawler.stop()"
-        assert declared_types(body, "python")["crawler"] == "Crawler"
-
-    def test_annotated_assignment(self) -> None:
-        body = "def run():\n    record: LogRecord = caplog.records[0]"
-        assert declared_types(body, "python")["record"] == "LogRecord"
-
-    def test_construction(self) -> None:
-        body = "def run():\n    graph = DependencyGraph()\n    graph.add_arc(x)"
-        assert declared_types(body, "python")["graph"] == "DependencyGraph"
-
-    def test_a_parameter_in_a_multi_line_signature(self) -> None:
-        body = "def run(\n    self,\n    jar: CookieJar,\n): ..."
-        assert declared_types(body, "python")["jar"] == "CookieJar"
-
-
-class TestPythonRefusals:
-    """Prose is the false-positive source the C-family shape never had."""
-
-    def test_a_docstring_is_not_a_declaration(self) -> None:
-        """``context: The caller`` reads as an annotation until docstrings go."""
-        body = '''def run():
-    """Do the thing.
-
-    Args:
-        context: Crawler that owns this run.
-    """
-    context.stop()'''
-        assert "context" not in declared_types(body, "python")
-
-    def test_a_hash_comment_is_not_a_declaration(self) -> None:
-        body = "def run():\n    # loader: SpiderLoader once lived here\n    pass"
-        assert declared_types(body, "python") == {}
-
-    def test_a_generic_annotation_is_refused(self) -> None:
-        """``x: Optional[Crawler]`` is an Optional, not a Crawler.
-
-        Unwrapping the payload would type ``x`` as something it provably is
-        not, and the validator would happily accept the result.
-        """
-        body = "def run(a: Optional[Crawler], b: list[Spider]):\n    a.stop()"
-        types = declared_types(body, "python")
-        assert "a" not in types
-        assert "b" not in types
-
-    def test_a_factory_call_is_not_a_construction(self) -> None:
-        """``x = Foo.bar()`` calls a class; it does not build a ``Foo``."""
-        body = "def run():\n    result = GroupResult.restore(id)\n    result.get()"
-        assert "result" not in declared_types(body, "python")
-
-    def test_a_keyword_argument_is_not_a_construction(self) -> None:
-        """``f(logger=Emitter())`` binds a parameter of ``f``, not a local.
-
-        Read as a declaration it answers for a ``logger`` that came from
-        somewhere else, which is a wrong edge rather than a missed one. The C
-        family never had this shape because its equivalent needs ``var``.
-        """
-        body = "def run():\n    logger = get_logger()\n    dispatch(logger=Emitter())"
-        assert declared_types(body, "python") == {}
-
-    def test_a_lowercase_callee_is_not_a_construction(self) -> None:
-        body = "def run():\n    spider = build_spider()\n    spider.crawl()"
-        assert declared_types(body, "python") == {}
-
-    def test_two_types_for_one_name_yields_neither(self) -> None:
-        body = "def run():\n    thing = Crawler()\n    thing = SpiderLoader()"
-        assert declared_types(body, "python") == {"thing": None}
-
-    def test_python_never_reaches_class_scope(self) -> None:
-        """A Python field is written ``self.foo``, so no bare receiver names one.
-
-        The declaration is still found — it is the resolver that declines to
-        ask class scope for a language whose fields are always qualified.
-        """
-        assert "python" not in IMPLICIT_FIELD_LANGUAGES
-
-
 class TestRefusals:
     def test_a_member_type_of_a_builtin_is_refused(self) -> None:
         """``Map.Entry`` bare-names to ``Entry``, which some repo class has.
@@ -424,8 +340,7 @@ class TestKotlinRefusals:
     def test_a_chained_construction_types_nothing(self) -> None:
         """``val x = Builder().build()`` makes ``x`` whatever ``build()``
         returns, so typing it as a ``Builder`` is a wrong answer rather than a
-        missing one. ``_PY_CONSTRUCTED`` still has this shape; moving Python is
-        its own measured change."""
+        missing one."""
         body = "fun f() {\n    val x = Builder().build()\n}"
         assert declared_types(body, "kotlin") == {}
 
@@ -933,25 +848,6 @@ class TestGoCallAssignments:
         assert scan_call_assignments("x := f()\n", "java") == ()
 
 
-class TestPythonCallAssignments:
-    """``x = f(..)``: a whole-statement call, awaited or not."""
-
-    def test_a_dotted_call_and_an_awaited_one(self) -> None:
-        body = "def f():\n    r = self.client.get(\n        ')'\n    )\n    s = await g()\n"
-        assert scan_call_assignments(body, "python") == (
-            CallAssignment(2, "r", "self.client", "get"),
-            CallAssignment(5, "s", None, "g", awaited=True),
-        )
-
-    def test_a_comparison_a_chain_and_a_target_list_are_refused(self) -> None:
-        body = "def f():\n    x == g()\n    y = g().h()\n    a, b = g()\n    c = g() or d\n"
-        assert scan_call_assignments(body, "python") == ()
-
-    def test_a_statement_after_a_semicolon_is_refused(self) -> None:
-        """``u = f(); u = 3`` rebinds where no binding scan looks."""
-        assert scan_call_assignments("def f():\n    u = g(); u = 3\n", "python") == ()
-
-
 class TestKotlinSwiftDartCallAssignments:
     """``val x = f(..)``, ``let x = try f(..)``, ``final x = await f(..);``."""
 
@@ -988,6 +884,7 @@ class TestKotlinSwiftDartCallAssignments:
             ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
+            ("java", "var r = make()\n    .other();"),
         ],
     )
     def test_a_call_continued_on_the_next_line_is_refused(
@@ -1103,8 +1000,6 @@ def test_the_language_set_is_what_the_patterns_declare() -> None:
         "java",
         "kotlin",
         "pascal",
-        "python",
-        "rust",
         "swift",
         "typescript",
     }
@@ -1302,89 +1197,6 @@ def test_c_has_no_shapes_of_its_own() -> None:
     """
     assert "c" not in RECEIVER_TYPE_LANGUAGES
     assert scan_declarations("Widget* w;", "c") == ()
-
-
-class TestRustShapes:
-    """Rust annotates after the name, and a constructor is an associated fn."""
-
-    def test_a_parameter(self) -> None:
-        assert declared_types("fn run(searcher: Searcher) {}", "rust") == {"searcher": "Searcher"}
-
-    def test_a_borrowed_parameter_is_its_referent(self) -> None:
-        body = "fn run(a: &Searcher, b: &mut Printer, c: &'a mut Sink<'a>) {}"
-        assert declared_types(body, "rust") == {"a": "Searcher", "b": "Printer", "c": "Sink"}
-
-    def test_a_boxed_parameter_is_its_contents(self) -> None:
-        assert declared_types("fn run(m: Box<Matcher>) {}", "rust") == {"m": "Matcher"}
-
-    def test_a_typed_let_and_a_closure_parameter(self) -> None:
-        body = "fn run() {\n    let w: Walker = make();\n    let f = |p: Printer| p.go();\n}"
-        assert declared_types(body, "rust") == {"w": "Walker", "p": "Printer"}
-
-    def test_a_constructor_local(self) -> None:
-        body = (
-            "fn run() {\n    let b = IgnoreBuilder::new();\n"
-            "    let mut e = PartialErrorBuilder::default();\n"
-            "    let g = GlobSet::from(x)?;\n    let v = Buf::with_capacity(8);\n}"
-        )
-        assert declared_types(body, "rust") == {
-            "b": "IgnoreBuilder",
-            "e": "PartialErrorBuilder",
-            "g": "GlobSet",
-            "v": "Buf",
-        }
-
-    def test_a_crate_relative_path_is_kept(self) -> None:
-        assert declared_types("fn run(m: crate::walk::Walker) {}", "rust") == {"m": "Walker"}
-
-
-class TestRustRefusals:
-    def test_a_path_from_outside_the_crate_is_refused(self) -> None:
-        """``std::process::Child`` would bare to a ``Child`` the repo may declare."""
-        body = "fn run(c: &mut std::process::Child) {\n    let p = io::Path::new(x);\n}"
-        assert declared_types(body, "rust") == {}
-
-    def test_a_trait_object_or_impl_type_is_read_as_its_trait(self) -> None:
-        """A method call on ``dyn T`` / ``impl T`` names ``T``'s method."""
-        body = (
-            "use crate::sink::{Matcher, Sink};\ntrait Task {}\n"
-            "fn run(w: &mut dyn Sink, b: Box<dyn Sink + Send + 'static>, i: impl Matcher,"
-            " a: Arc<dyn Task>) {}"
-        )
-        assert declared_types(body, "rust") == {
-            "w": "Sink",
-            "b": "Sink",
-            "i": "Matcher",
-            "a": "Task",
-        }
-
-    def test_a_standard_unnamed_or_pathed_trait_object_is_refused(self) -> None:
-        """A glob or the prelude binds ``Write``; a path is not looked up by its tail."""
-        body = (
-            "use std::io::*;\nuse std::io::Write;\n"
-            "fn run(w: &mut dyn Write, i: impl Iterator<Item = u32>, s: &dyn std::io::Write,"
-            " t: &dyn crate::other::Task, g: &dyn Globbed) {}"
-        )
-        assert declared_types(body, "rust") == {}
-
-    def test_builtins_and_type_parameters_are_refused(self) -> None:
-        body = "fn run<M>(v: Vec<Foo>, s: String, m: M, me: Self) {\n    let x = Self::new();\n}"
-        assert declared_types(body, "rust") == {}
-
-    def test_a_chained_constructor_types_nothing(self) -> None:
-        body = "fn run() {\n    let w = WalkBuilder::new(p).hidden(false).build();\n}"
-        assert declared_types(body, "rust") == {}
-
-    def test_an_associated_fn_not_named_as_a_constructor_types_nothing(self) -> None:
-        """``Glob::compile(..)`` may return anything; only constructor names are read."""
-        assert declared_types("fn run() {\n    let g = Glob::compile(p);\n}", "rust") == {}
-
-    def test_a_declaration_in_a_comment_is_ignored(self) -> None:
-        assert declared_types("fn run() {\n    // let w: Walker = x;\n}", "rust") == {}
-
-    def test_rust_is_not_a_field_language(self) -> None:
-        """A field is read through ``self.``, a dotted receiver not walked yet."""
-        assert "rust" not in IMPLICIT_FIELD_LANGUAGES
 
 
 def test_kotlin_plain_constructor_parameter_used_in_property_initializer(tmp_path: Path) -> None:

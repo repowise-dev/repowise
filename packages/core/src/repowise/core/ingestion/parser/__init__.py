@@ -50,14 +50,22 @@ from ..extractors.imports.rust import (
 from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
+from ..lang_helpers.jvm_header import jvm_module_name
 from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
+from ..lang_helpers.python import is_local_definition
 from ..language_configs import LANGUAGE_CONFIGS, LanguageConfig
 from ..models import FileInfo, Import, ParsedFile, Symbol, compute_content_hash
 from ..parser_helpers import _collect_error_nodes, _run_query
-from ..python_local_refs import local_refs_from_tree, parse_python_module
+from ..python_local_refs import (
+    LocalDefinition,
+    local_ref_key,
+    local_refs_from_tree,
+    parse_python_module,
+)
 from ..python_registrars import registering_functions
 from ..salesforce_soql import apex_schema_refs
 from ..sfc_source import component_call_sites, prepare_source, scan
+from ..source_mask import drop_jvm_comments
 from ..special_handlers import SPECIAL_HANDLER_LANGUAGES, parse_special
 
 if TYPE_CHECKING:
@@ -74,10 +82,10 @@ from .calls import (
     _fold_receiverless_twins,
     _is_bare,
     _jsx_supplied_props,
-    _normalize_php_receiver,
     _objc_call_target,
     _receiver_text,
 )
+from .flow import flow_facts
 from .grammars import (
     _LANGUAGE_REGISTRY,
     _MISSING_GRAMMAR_REPORTED,
@@ -300,6 +308,8 @@ class ASTParser:
         local_refs, registrars = (
             _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
         )
+        flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
+        calls.extend(lowered_calls)
         calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)
         _warn_symbol_bloat(file_info, symbols)
 
@@ -308,7 +318,7 @@ class ASTParser:
             symbols=symbols,
             imports=imports,
             exports=_derive_exports(symbols),
-            module_name=_go_package_name(root) if lang == "go" else None,
+            module_name=_module_name(lang, file_info.path, root, src),
             export_aliases=ts_export_aliases(src) if lang in _TS_JS_LANGUAGES else {},
             calls=calls,
             heritage=extract_heritage(matches, config, file_info, src),
@@ -323,7 +333,17 @@ class ASTParser:
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
             schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
             grammar_tag=grammar_tag,
+            flow=flow,
         )
+
+
+def _module_name(lang: str, path: str, root: Any, src: str) -> str | None:
+    """What the file's header names it to other files, in the languages that have one."""
+    if lang == "go":
+        return _go_package_name(root)
+    if lang in ("java", "kotlin", "scala"):
+        return jvm_module_name(path, drop_jvm_comments(src)) or None
+    return None
 
 
 def _go_package_name(root: Any) -> str | None:
@@ -448,12 +468,29 @@ def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str
     if tree is None:
         return frozenset(), frozenset()
     nested_classes = {
-        (s.parent_name, s.name) for s in symbols if s.kind == "class" and s.parent_name
+        (s.parent_name, s.name)
+        for s in symbols
+        if s.kind == "class" and s.parent_name and not is_local_definition(s)
     }
     return (
-        local_refs_from_tree(tree, top_level_names, nested_classes),
+        local_refs_from_tree(tree, top_level_names, nested_classes, _local_definitions(symbols)),
         registering_functions(tree),
     )
+
+
+def _local_definitions(symbols: list[Symbol]) -> list[LocalDefinition]:
+    """What the functions of a Python file define, methods of local classes aside."""
+    found: list[LocalDefinition] = []
+    scope = (0, 0)
+    for symbol in sorted(symbols, key=lambda s: (s.start_line, -s.end_line)):
+        lines = (symbol.start_line, symbol.end_line)
+        if not is_local_definition(symbol):
+            if symbol.kind in ("function", "method"):
+                scope = lines
+        elif symbol.kind != "method":
+            key = local_ref_key(symbol.parent_name, symbol.name)
+            found.append(LocalDefinition(key, symbol.name, lines, scope))
+    return found
 
 
 def parse_file(file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS) -> ParsedFile:

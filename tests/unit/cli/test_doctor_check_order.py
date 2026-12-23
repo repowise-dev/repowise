@@ -98,7 +98,7 @@ async def _build(
         session.add_all(code_rows(repo.id))
         await session.commit()
 
-    index = FullTextSearch(engine)
+    index = FullTextSearch(engine, repository_id=repo.id)
     await index.ensure_index()
     for page_id in fts:
         await index.index(page_id, "File", "Body.", summary="", target_path="x.py")

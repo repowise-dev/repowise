@@ -68,10 +68,9 @@ class StepRecorder:
     def fts_class(self) -> type:
         rec = self
 
-        class _FTS:
-            def __init__(self, _engine: Any) -> None:
-                pass
+        from repowise.core.persistence.search import FullTextSearch
 
+        class _FTS(FullTextSearch):
             async def ensure_index(self) -> None:
                 rec._record("fts.ensure_index", (), {}, None)
 

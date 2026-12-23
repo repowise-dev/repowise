@@ -29,8 +29,8 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
+from ...ingestion.lang_helpers.jvm_header import PACKAGE_RE
 from ...ingestion.languages.jvm_same_package import _IMPORT_LINE_RE
-from ...ingestion.resolvers.jvm_workspace import _PACKAGE_RE
 
 #: Keywords that declare a type. ``message`` is a protobuf declaration, whose
 #: generated class shares the message's name.
@@ -128,7 +128,7 @@ class JvmNameScope:
     def _package(self, path: str) -> str:
         package = self._packages.get(path)
         if package is None:
-            match = _PACKAGE_RE.search(self._text(path))
+            match = PACKAGE_RE.search(self._text(path))
             package = self._packages[path] = match.group(1) if match else ""
         return package
 

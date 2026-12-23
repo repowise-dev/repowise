@@ -141,7 +141,9 @@ Findings are the observations behind the score: the dashboard Findings tab lists
 dimension and severity, and `get_health(targets=[...])` per file. Each has a stable id
 that survives edits above it. Mark one `acknowledged`, `false_positive` or `resolved` in
 the dashboard, over REST or with the opt-in `set_finding_status` MCP tool; triage
-survives re-indexing, and a re-detected `resolved` finding reopens.
+survives re-indexing, and a re-detected `resolved` finding reopens. When a file leaves the
+index (a branch switch, a revert, an exclude), its triaged findings and its coverage are
+hidden, and they are back when the file is. They also follow a rename.
 
 ### Detector families
 

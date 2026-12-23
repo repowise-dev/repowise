@@ -198,24 +198,35 @@ async def test_a_failed_build_is_built_again(ctx, monkeypatch):
 @pytest.mark.asyncio
 async def test_a_build_failing_after_its_caller_timed_out_is_built_again(ctx, monkeypatch):
     import asyncio
-    import time
+    import threading
 
     from repowise.server.mcp_server import _name_documents
 
     real = _name_documents.build_name_index
     calls = []
+    started, may_fail = threading.Event(), threading.Event()
 
     def flaky(paths, rows):
         calls.append(1)
         if len(calls) == 1:
-            time.sleep(0.2)
+            started.set()
+            may_fail.wait(10)
             raise RuntimeError("transient")
         return real(paths, rows)
 
+    builds = {}
+    monkeypatch.setattr(_name_documents, "_BUILDS", builds)
     monkeypatch.setattr(_name_documents, "build_name_index", flaky)
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(name_document_pages(ctx, _QUESTION, max_files=8), timeout=0.05)
-    await asyncio.sleep(0.4)
+    question = asyncio.create_task(name_document_pages(ctx, _QUESTION, max_files=8))
+    assert await asyncio.to_thread(started.wait, 10)
+    question.cancel()  # what a timeout does to its caller
+    with pytest.raises(asyncio.CancelledError):
+        await question
+    assert builds  # the build goes on without it
+    may_fail.set()
+    async with asyncio.timeout(10):
+        while builds:
+            await asyncio.sleep(0.01)
     assert (await _paths(ctx))[0] == (_TARGET, "file")
     assert len(calls) == 2
 

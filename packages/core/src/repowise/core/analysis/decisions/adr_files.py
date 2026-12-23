@@ -42,7 +42,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from repowise.core.analysis.decisions.markers import strip_code_blocks
-from repowise.core.analysis.decisions.rule_check import _code_shaped, cited_identifiers
+from repowise.core.analysis.decisions.rule_check import cited_identifiers, code_shaped
 from repowise.core.analysis.decisions.scope import bind_scope_files
 from repowise.core.analysis.doc_drift.extractor import extract as extract_references
 from repowise.core.analysis.doc_drift.models import DriftKind
@@ -173,7 +173,7 @@ class AdrFileBinder:
             return None  # a qualified owner may be another package's
         if owner:
             files = self._members.get((owner, member), set())
-        elif _code_shaped(name):
+        elif code_shaped(name):
             files = self._defined.get(name, set())
         else:
             return None
