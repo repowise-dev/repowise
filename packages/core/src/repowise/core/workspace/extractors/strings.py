@@ -653,6 +653,35 @@ class ClassFields:
         return self.static_fields if static else self.fields
 
 
+_BRACKET_RE = re.compile(r"[()\[\]{}]")
+_OPENER = {")": "(", "]": "[", "}": "{"}
+
+
+def _pairs_up(code: str) -> bool:
+    """Whether every bracket of *code* closes the one opened last."""
+    opened: list[str] = []
+    for m in _BRACKET_RE.finditer(code):
+        bracket = m.group()
+        if bracket not in _OPENER:
+            opened.append(bracket)
+        elif not opened or opened.pop() != _OPENER[bracket]:
+            return False
+    return not opened
+
+
+@lru_cache(maxsize=16)
+def _bracket_text(content: str) -> str:
+    """JS *content* to match brackets in: comments, strings and regexes blanked, offsets kept.
+
+    A division read as a regex, or ``//`` in JSX text, makes the mask blank real
+    code. Its brackets then rarely pair up, and *content* itself is returned.
+    """
+    from repowise.core.ingestion.source_mask import mask_source
+
+    code = mask_source(content, ".js", strings=True)
+    return code if _pairs_up(code) else content
+
+
 def js_class_fields(content: str) -> list[ClassFields]:
     """The fields each class in *content* sets exactly once, per class body.
 
@@ -662,12 +691,18 @@ def js_class_fields(content: str) -> list[ClassFields]:
     constant, nor one set to a bare name (``this.base = base``), usually a
     constructor parameter shadowing any constant of that name. Innermost
     classes come first.
+
+    Classes and their brackets are found in :func:`_bracket_text`, so neither an
+    apostrophe in a comment nor a quote in a regex ends a body early.
     """
+    if _CLASS_OPEN_RE.search(content) is None:
+        return []
+    code = _bracket_text(content)
     spans: list[tuple[int, int]] = []
     names: dict[tuple[int, int], str] = {}
     bases: dict[tuple[int, int], str] = {}
-    for c in _CLASS_OPEN_RE.finditer(content):
-        close = match_paren(content, c.end() - 1, len(content), closer="}")
+    for c in _CLASS_OPEN_RE.finditer(code):
+        close = match_paren(code, c.end() - 1, len(content), closer="}")
         if close > 0:
             spans.append((c.end(), close))
             names[spans[-1]] = c.group("name")
@@ -676,12 +711,12 @@ def js_class_fields(content: str) -> list[ClassFields]:
     out: list[ClassFields] = []
     for start, end in sorted(spans, key=lambda s: s[1] - s[0]):
         inner = [s for s in spans if start < s[0] and s[1] < end]
-        statics = _static_spans(content, start, end)
+        statics = _static_spans(code, start, end)
         seen: dict[str, str | None] = {}
         seen_static: dict[str, str | None] = {}
         depth, at = 0, start
         for m in _FIELD_DECL_RE.finditer(content, start, end):
-            depth += content.count("{", at, m.start()) - content.count("}", at, m.start())
+            depth += code.count("{", at, m.start()) - code.count("}", at, m.start())
             at = m.start()
             if depth == 0:
                 _record(seen_static if "static" in m.group("mods") else seen, content, m)
@@ -706,20 +741,20 @@ def js_class_fields(content: str) -> list[ClassFields]:
     return out
 
 
-def _static_spans(content: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
-    """The bodies of the static members directly in the class body ``content[start:end]``."""
+def _static_spans(code: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
+    """The bodies of the static members directly in the class body ``code[start:end]``."""
     out: list[tuple[int, int]] = []
-    for m in _STATIC_MEMBER_RE.finditer(content, start, end):
-        if content.count("{", start, m.start()) != content.count("}", start, m.start()):
+    for m in _STATIC_MEMBER_RE.finditer(code, start, end):
+        if code.count("{", start, m.start()) != code.count("}", start, m.start()):
             continue  # inside a member, not directly in the class body
         brace = m.start("open")
         if m.group("open") == "(":
-            close = match_paren(content, brace)
-            body = _JS_BODY_RE.match(content, close + 1) if close > 0 else None
+            close = match_paren(code, brace)
+            body = _JS_BODY_RE.match(code, close + 1) if close > 0 else None
             if body is None or body.group("arrow") or not body.group("open"):
                 continue
             brace = body.start("open")
-        close = match_paren(content, brace, closer="}")
+        close = match_paren(code, brace, closer="}")
         if close > 0:
             out.append((brace, close))
     return tuple(out)
