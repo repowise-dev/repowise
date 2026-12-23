@@ -20,9 +20,8 @@ import pytest
 from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
-from tests.unit._graph_parity import PatchedRepo, parse_in_process
+from tests.unit._graph_parity import PatchedRepo, parse_in_process, snapshot
 from tests.unit._graph_parity import graph_of as _graph
-from tests.unit._graph_parity import snapshot
 from tests.unit._graph_parity import write_files as _write
 
 
