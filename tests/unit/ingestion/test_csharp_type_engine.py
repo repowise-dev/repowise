@@ -6,6 +6,7 @@ from __future__ import annotations
 import random
 import re
 from datetime import datetime
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import walk
+from repowise.core.ingestion.type_engine.index import Index
 
 _MARK = re.compile(r"/\*(\w+)\*/")
 
@@ -440,6 +442,28 @@ def test_an_expression_nested_too_deep_costs_its_own_calls_alone(deep: int) -> N
     expected = {"before": ["S.F@2"], "after": ["S.F@2"], "other": ["S.F@2"]}
     assert _one(text) == expected
     assert below(600) == expected
+
+
+@pytest.mark.parametrize("declared", ["", "class Box<T> {}"])
+def test_a_deeply_nested_type_is_resolved_once_per_level(
+    monkeypatch: pytest.MonkeyPatch, declared: str
+) -> None:
+    deep, asked = 200, 0
+    resolve = Index.resolve
+
+    def counted(self: Index, ref: Any, at: Any) -> Any:
+        nonlocal asked
+        asked += 1
+        # Stops a doubling per level, which would not end.
+        assert asked < 50 * deep
+        return resolve(self, ref, at)
+
+    monkeypatch.setattr(Index, "resolve", counted)
+    nested = "Box<" * deep + "int" + ">" * deep
+    text = f"""using Vendor; {declared} public class S {{
+  void Go({nested} b) {{ var c = new {nested}(); /*n*/Go(b); }}
+}}"""
+    assert _one(text) == {"n": ["S.Go@2"]}
 
 
 def test_a_body_with_too_many_steps_loses_what_comes_after(monkeypatch: pytest.MonkeyPatch) -> None:

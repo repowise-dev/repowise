@@ -7,6 +7,7 @@ builds one per file from the resolver's indexes.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -305,6 +306,7 @@ class CSharpScopes:
                         parsed.symbols,
                         frozenset(h.child_name for h in parsed.heritage),
                         self._dotnet_is_namespace,
+                        self._dotnet_is_module,
                         marks_static=parsed.file_info.language == "vbnet",
                     ),
                 )
@@ -321,6 +323,18 @@ class CSharpScopes:
         lines = self._lines_of(self._symbol_paths_by_id[symbol.id])
         text = lines[symbol.start_line - 1] if symbol.start_line <= len(lines) else ""
         return text.lstrip().startswith("namespace")
+
+    def _dotnet_is_module(self, symbol: Symbol) -> bool:
+        """Whether a type is a module of F# or VB.NET. The VB parser calls both a module
+        and a class ``class``."""
+        if symbol.kind != "class" or symbol.language != "vbnet":
+            return symbol.kind == "module"
+        lines = self._lines_of(self._symbol_paths_by_id[symbol.id])
+        text = "\n".join(lines[symbol.start_line - 1 : symbol.end_line])
+        # Attributes, modifiers and the keyword in front of the name.
+        head = r"(?im)^[ \t]*(?:<.*>[ \t]*)?(?:\w+[ \t]+)*(class|module)[ \t]+\[?"
+        written = re.search(rf"{head}{re.escape(symbol.name)}\b", text)
+        return written is not None and written[1].lower() == "module"
 
     def _csharp_home(self, file_path: str) -> str:
         """The directory of the file's project, which keeps two projects' types of one

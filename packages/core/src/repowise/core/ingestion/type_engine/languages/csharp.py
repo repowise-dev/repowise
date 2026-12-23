@@ -114,18 +114,28 @@ class CSharp:
         return TypeName(t) if t is not None else None
 
     def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
-        meaning = self._meaning(ref, at, index)
+        name = ref[1]
+        targs = self._arguments(ref, at, index)
+        meaning = self._meant(ref, targs, at, index)
         if isinstance(meaning, TypeName):
             return meaning.type
-        name, written = ref[1], ref[2]
-        if meaning is not None or any(not t.library for t in index.declared(name, len(written))):
+        if meaning is not None or any(not t.library for t in index.declared(name, len(targs))):
             return None
         # Nobody in the repo declares it: a type of some package, by its written name.
-        return ("x", name, tuple(index.resolve(arg, at) for arg in written))
+        return ("x", name, targs)
 
     def _meaning(self, ref: tuple[Any, ...], at: Place, index: Index) -> Value:
-        _, name, written, qualifier = ref
-        targs = tuple(index.resolve(arg, at) for arg in written)
+        return self._meant(ref, self._arguments(ref, at, index), at, index)
+
+    @staticmethod
+    def _arguments(ref: tuple[Any, ...], at: Place, index: Index) -> tuple[Type, ...]:
+        return tuple(index.resolve(arg, at) for arg in ref[2])
+
+    def _meant(
+        self, ref: tuple[Any, ...], targs: tuple[Type, ...], at: Place, index: Index
+    ) -> Value:
+        """What *ref* means with the type arguments *targs*."""
+        _, name, _, qualifier = ref
         if qualifier is None:
             return self.lookup(name, targs, at, index)
         around = self._meaning(qualifier, at, index) if qualifier[0] == "n" else None

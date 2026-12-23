@@ -39,11 +39,12 @@ def neighbour_header(
     symbols: Iterable[Symbol],
     derived: frozenset[str],
     is_namespace: Callable[[Symbol], bool],
+    is_module: Callable[[Symbol], bool],
     *,
     marks_static: bool,
 ) -> Header:
     """The types among *symbols*, one file's, and what they declare. *derived* names those
-    that have a base. A ``module`` symbol that is no namespace is a class of statics.
+    that have a base. *is_module*: a type whose members are all static.
     *marks_static*: a method without a modifier is known to be an instance's."""
     made: list[TypeDecl] = []
     members: list[list[Member]] = []
@@ -59,7 +60,7 @@ def neighbour_header(
             # The first module of a file may be written with its namespace.
             before, _, name = symbol.name.rpartition(".")
             space = ".".join(filter(None, (space, before)))
-            around.append(_Around(symbol.end_line, space, len(made), symbol.kind == "module"))
+            around.append(_Around(symbol.end_line, space, len(made), is_module(symbol)))
             made.append(
                 TypeDecl(
                     name,

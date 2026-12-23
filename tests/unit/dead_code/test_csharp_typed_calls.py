@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
@@ -158,6 +160,36 @@ def test_what_follows_a_nested_vb_namespace_is_outside_of_it(tmp_path: Path) -> 
         "  public void Go(A.B.In1 one, After<int> two) { one.M(); two.N(); }\n}\n"
     )
     assert _calls(tmp_path, "vb", library, use) == {"In1::M", "After::N"}
+
+
+@pytest.mark.parametrize(
+    ("call", "called"),
+    [
+        ("Utils.Twice(1);", {"Utils::Twice"}),
+        ("LibN.Utils.Twice(1);", {"Utils::Twice"}),
+        ("Twice(1);", {"Utils::Twice"}),
+        ("Utils.Shout(s);", {"Utils::Shout"}),
+        # An instance's method is not called on the type.
+        ("Plain.Shown();", set()),
+    ],
+)
+@pytest.mark.parametrize(
+    "before", ["", '<Obsolete("Class Utils")> ', '<Obsolete("Class Utils")>\n']
+)
+def test_the_members_of_a_vb_module_are_static(
+    tmp_path: Path, call: str, called: set[str], before: str
+) -> None:
+    library = (
+        f"Namespace LibN\n{before}Public Module Utils\n"
+        "  Public Function Twice(a As Integer) As Integer\n    Return a\n  End Function\n"
+        "  <Extension>\n  Public Sub Shout(s As String)\n  End Sub\nEnd Module\n"
+        "Public Class Plain\n  Public Sub Shown()\n  End Sub\nEnd Class\nEnd Namespace\n"
+    )
+    use = (
+        "using LibN;\nusing static LibN.Utils;\nnamespace App;\n"
+        f"public class Use {{\n  public void Go(string s) {{ {call} }}\n}}\n"
+    )
+    assert _calls(tmp_path, "vb", library, use) == called
 
 
 def test_a_call_of_an_unknown_receiver_counts_when_the_repo_has_the_name(tmp_path: Path) -> None:
