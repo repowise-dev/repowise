@@ -51,6 +51,8 @@ _QUALIFIED_REFERENCE_KINDS = frozenset({"function", "method", "class"})
 #: ``{ id }``, ``typeof x``). Ceiling: other languages keep functions and
 #: classes only until their read positions and shadow scan are checked the same way.
 _BINDING_REFERENCE_LANGUAGES = frozenset({"typescript", "javascript"})
+# Languages where a bare name reaches the methods of the class around it as values.
+_BARE_METHOD_LANGUAGES = frozenset({"gdscript"})
 _BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
 
 #: Languages that share the MSBuild project graph, so the namespace and
@@ -974,6 +976,8 @@ class ResolveMixin:
         bare_kinds = (
             _BINDING_REFERENCE_KINDS
             if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
+            else _QUALIFIED_REFERENCE_KINDS
+            if parsed.file_info.language in _BARE_METHOD_LANGUAGES
             else _BARE_REFERENCE_KINDS
         )
         batches = (

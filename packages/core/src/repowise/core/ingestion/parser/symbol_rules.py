@@ -437,7 +437,7 @@ def _declared_modifiers(def_node: Node, node_types: frozenset[str], src: str) ->
         if node.child_count == 0:
             text = _node_text(node, src).strip()
             keyword = not node.is_named or "modifier" in node.type
-            if keyword and text.isalpha():
+            if keyword and text.isidentifier():
                 words.append(sys.intern(text.lower()))
             continue
         stack.extend(reversed(node.children))

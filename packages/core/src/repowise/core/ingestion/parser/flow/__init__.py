@@ -19,6 +19,7 @@ from ...type_engine.facts import FlowFacts, Header, pack
 from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
+from .gdscript import lower_gdscript
 from .python import lower_python
 from .symbols import SymbolIds
 
@@ -28,6 +29,7 @@ _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "csharp": lower_csharp,
+    "gdscript": lower_gdscript,
     "python": lower_python,
 }
 
