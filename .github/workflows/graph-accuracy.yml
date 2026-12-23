@@ -11,6 +11,7 @@ on:
       # GRAPH_SOURCES in ingestion/graph_fingerprint.py; a test keeps the two equal.
       - "packages/core/src/repowise/core/ingestion/**"
       - "packages/core/src/repowise/core/ingestion/resolvers/dotnet/_data/types.json.gz"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/csharp.cs"
       - "packages/core/src/repowise/core/pipeline/incremental/**"
       - "packages/core/src/repowise/core/pipeline/phases/ingestion.py"
       - "packages/core/src/repowise/core/analysis/doc_drift/**"
