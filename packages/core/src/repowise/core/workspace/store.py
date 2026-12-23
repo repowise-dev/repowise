@@ -35,7 +35,7 @@ _log = logging.getLogger("repowise.workspace.store")
 
 STORE_FILENAME = "workspace.db"
 #: Bump on any table change; a file with another version is rebuilt.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 2
 _BUSY_TIMEOUT_MS = 5000
 #: Change summaries kept per repo, newest first. Ceiling: older changes stay
 #: in the repo's own ``changes`` table; raise this when a reader needs more.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.workspace.config import ConformanceRule, ContractConfig, WorkspaceConfig
 from repowise.core.workspace.conformance import check_conformance
 from repowise.core.workspace.contracts import Contract, ContractLink, _build_manual_links
@@ -12,7 +13,6 @@ from repowise.core.workspace.cross_repo import (
     CrossRepoOverlay,
     CrossRepoPackageDep,
 )
-from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
 from repowise.core.workspace.system_graph import (
     SYSTEM_GRAPH_FILENAME,
     SystemGraph,
@@ -89,7 +89,7 @@ def test_empty_graph():
 
 def test_repo_without_boundary_collapses_to_one_node():
     contracts = [_provider("api", "http::GET::/users", file="app/routes.py")]
-    graph = build_system_graph(contracts, [], CrossRepoOverlay(), {"api": []})
+    graph = build_system_graph(contracts, [], CrossRepoOverlay(), {"api": NO_SERVICES})
     nodes = _nodes_by_id(graph)
     assert set(nodes) == {"api"}
     assert nodes["api"].service_path is None
@@ -98,17 +98,14 @@ def test_repo_without_boundary_collapses_to_one_node():
 
 
 def test_monorepo_yields_multiple_service_nodes():
-    boundaries = {
-        "mono": [
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-            ServiceBoundary(service_path="services/billing", service_name="billing"),
-        ]
+    services = {
+        "mono": RepoServices.from_paths(["services/auth", "services/billing"])
     }
     contracts = [
         _provider("mono", "http::GET::/login", file="services/auth/handler.py"),
         _provider("mono", "http::POST::/charge", file="services/billing/handler.py"),
     ]
-    graph = build_system_graph(contracts, [], CrossRepoOverlay(), boundaries)
+    graph = build_system_graph(contracts, [], CrossRepoOverlay(), services)
     nodes = _nodes_by_id(graph)
     assert set(nodes) == {"mono::services/auth", "mono::services/billing"}
     assert nodes["mono::services/auth"].name == "auth"

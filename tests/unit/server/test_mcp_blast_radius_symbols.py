@@ -19,9 +19,9 @@ from repowise.server.mcp_server.tool_blast_radius import (
 )
 
 
-def _enricher(tmp_path: Path, contracts, links, boundaries=None) -> CrossRepoEnricher:
+def _enricher(tmp_path: Path, contracts, links, services=None) -> CrossRepoEnricher:
     graph = build_system_graph(
-        contracts, links, CrossRepoOverlay(), boundaries or {}, generated_at="t"
+        contracts, links, CrossRepoOverlay(), services or {}, generated_at="t"
     )
     (tmp_path / "system_graph.json").write_text(json.dumps(graph.to_dict()), encoding="utf-8")
     (tmp_path / "contracts.json").write_text(
@@ -163,16 +163,16 @@ async def test_symbol_consumers_are_capped_and_counted(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_a_service_scoped_symbol_resolves_to_its_service_node(tmp_path: Path):
-    """Graph nodes come from service boundaries, not from ``Contract.service``."""
-    from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
+    """Graph nodes come from service services, not from ``Contract.service``."""
+    from repowise.core.build_units.services import RepoServices
 
     provider = _provider(file_path="packages/types/src/types.ts", service="packages/types")
     consumer = _consumer(file_path="app/src/api.ts", service="app")
-    boundaries = {
-        "backend": [ServiceBoundary(service_path="packages/types", service_name="types")],
-        "frontend": [ServiceBoundary(service_path="app", service_name="app")],
+    services = {
+        "backend": RepoServices.from_paths(["packages/types"]),
+        "frontend": RepoServices.from_paths(["app"]),
     }
-    enricher = _enricher(tmp_path, [provider, consumer], [_link(provider, consumer)], boundaries)
+    enricher = _enricher(tmp_path, [provider, consumer], [_link(provider, consumer)], services)
     with _in_workspace(enricher):
         result = await get_blast_radius(["packages/types/src/types.ts::Order"])
     assert result["symbol_targets"][0]["nodes"] == ["backend::packages/types"]

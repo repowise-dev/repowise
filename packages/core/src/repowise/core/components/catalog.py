@@ -171,7 +171,7 @@ def read_catalog(repo_root: Path | str) -> Catalog:
 
 #: How components are derived with no catalog. Bump it when derivation changes
 #: (``components.resolve``), so kept change evidence is resolved again.
-DERIVATION = "build-units-1"
+DERIVATION = "build-units-2"
 
 
 def catalog_digest(repo_root: Path | str) -> str:

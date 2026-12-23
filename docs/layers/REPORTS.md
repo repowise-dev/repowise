@@ -58,7 +58,7 @@ spec:
   lifecycle: production
 ```
 
-With no file, components are derived from workspace services, then build units,
+With no file, components are derived from build units,
 then module pages or top-level directories. Build units are the projects and modules
 build files declare (a `.csproj`, a Gradle or Maven module, a `package.json` workspace
 package, a Go module, a Python package), plus each folder that keeps its members in

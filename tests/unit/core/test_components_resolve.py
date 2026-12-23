@@ -12,12 +12,10 @@ from repowise.core.components.resolve import (
     derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
-    derive_from_services,
     repo_wide_when_flat,
     resolve_components,
 )
 from repowise.core.components.rollup import rollup_component
-from repowise.core.components.store import services_from_system_graph
 
 FILES = [
     "README.md",
@@ -192,21 +190,6 @@ def test_derived_names_depend_only_on_the_set_of_roots():
     grown = _names([*roots, "e/f/core"])
     assert grown["e/f/core"] == "core-f"
     assert {r: grown[r] for r in roots} == names
-
-
-def test_services_come_from_the_repo_s_own_system_graph_nodes():
-    graph = {
-        "nodes": [
-            {"repo": "shop", "service_path": "services/cart", "name": "cart"},
-            {"repo": "shop", "service_path": None, "name": "shop"},
-            {"repo": "other", "service_path": "svc", "name": "svc"},
-        ]
-    }
-    services = services_from_system_graph(graph, "shop")
-    assert services == [("cart", "services/cart")]
-    (comp,) = derive_from_services(services)
-    assert (comp.name, comp.source, comp.root) == ("cart", "service", "services/cart")
-    assert services_from_system_graph(None, "shop") == []
 
 
 def test_declared_paths_claim_first_and_derived_keep_the_rest():
