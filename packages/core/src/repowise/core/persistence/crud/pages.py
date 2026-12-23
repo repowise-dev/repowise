@@ -704,7 +704,8 @@ async def backfill_related_pages(
         )
 
     attach_related_pages(
-        shims,  # type: ignore[arg-type]  # duck-typed GeneratedPage view
+        # A link to a document opens its first section, so sections go in document order.
+        sorted(shims, key=lambda s: s.metadata.get("start_line") or 0),  # type: ignore[arg-type]  # duck-typed GeneratedPage view
         import_edges=import_edges,
         git_meta_map=git_meta_map,
         pagerank=pagerank,
