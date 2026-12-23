@@ -108,10 +108,12 @@ class SyntaxReader:
     # -- Types ---------------------------------------------------------------
 
     def borrowed(self, node: Any) -> str | None:
-        """``&`` or ``&mut`` for a type written as a reference, which :meth:`type` leaves
-        out. Told where a type and a reference to it may each have an impl."""
-        if node is None or node.type != "reference_type":
+        """``&`` or ``&mut`` for a type written as a reference and ``*`` for a pointer,
+        which :meth:`type` leaves out. Each may have an impl beside the type's own."""
+        if node is None or node.type not in ("reference_type", "pointer_type"):
             return None
+        if node.type == "pointer_type":
+            return "*"
         return "&mut" if any(c.type == "mutable_specifier" for c in node.children) else "&"
 
     def type(self, node: Any) -> TRef:

@@ -72,10 +72,15 @@ class _Env:
         return VALUE
 
 
-#: The form of what is no reference. The others are ``&`` and ``&mut``.
-VALUE = ""
+#: The form of what is no reference. The others are ``&``, ``&mut`` and ``*``, a pointer.
+VALUE, POINTER = "", "*"
 #: Where a method is looked for next, by the form of what it is called on.
-_NEXT_FORMS = {VALUE: (VALUE, "&", "&mut"), "&": ("&", VALUE, "&mut"), "&mut": ("&mut", VALUE, "&")}
+_NEXT_FORMS = {
+    VALUE: (VALUE, "&", "&mut"),
+    "&": ("&", VALUE, "&mut"),
+    "&mut": ("&mut", VALUE, "&"),
+    POINTER: (POINTER,),
+}
 
 
 @dataclass(slots=True)
@@ -696,12 +701,12 @@ class RustReader:
         _, value, name, targs, site = callee
         on = self._infer.known(self._read(value, env))
         picks, ended = self._traits.methods(on, name)
+        if len({_owner_form(p) for p in picks} | {VALUE}) > 1:
+            picks = _of_form(picks, self._form(value, env))
         if not picks:
             self._answers[site] = OUTSIDE if ended else Answer(unknown="receiver")
             self._each(args, env)
             return None
-        if len(picks) > 1:
-            picks = _of_form(picks, self._form(value, env))
         picks = self._traits.in_scope(picks, self._modules.scope_of(env.at))
         found = self._called(picks, targs, env)
         found.params = found.params[1:]
@@ -772,13 +777,13 @@ class RustReader:
     # -- Forms -------------------------------------------------------------
 
     def _form(self, expr: Any, env: _Env) -> str | None:
-        """Whether *expr*, read already, is a reference: :data:`VALUE`, ``&`` or ``&mut``.
-        Types leave it out. None where it is not known."""
+        """Whether *expr*, read already, is a reference or a pointer, which its type leaves
+        out: a key of :data:`_NEXT_FORMS`. None where it is not known."""
         if expr is None:
             return None
         match expr[0]:
             case "unary":
-                return expr[1] if expr[1] in _NEXT_FORMS else VALUE
+                return expr[1] if expr[1] in ("&", "&mut") else None if expr[1] == "*" else VALUE
             case "name":
                 return env.form(expr[1])
             case "call" | "member":
@@ -937,14 +942,20 @@ class RustReader:
 
 def _form_of(mods: Iterable[str]) -> str:
     """The form of a type written with *mods*."""
-    return next((m for m in ("&mut", "&") if m in mods), VALUE)
+    return next((m for m in ("&mut", "&", POINTER) if m in mods), VALUE)
+
+
+def _owner_form(pick: Pick) -> str:
+    """The form of the type the impl of *pick* is written for."""
+    return _form_of(pick.member.owner.mods if pick.member.owner is not None else ())
 
 
 def _of_form(picks: tuple[Pick, ...], form: str | None) -> tuple[Pick, ...]:
     """Those of *picks* a call on a value of this *form* finds first, where a type and a
-    reference to it each have an impl. All where the *form* is not known."""
-    owners = [_form_of(p.member.owner.mods if p.member.owner else ()) for p in picks]
-    if form is None or len(set(owners)) < 2:
-        return picks
-    first = next(f for f in _NEXT_FORMS[form] if f in owners)
-    return tuple(p for p, owner in zip(picks, owners, strict=True) if owner == first)
+    reference to it each have an impl. Where the *form* is not known, all but those for a
+    pointer, which nothing turns into by itself."""
+    if form is None:
+        return tuple(p for p in picks if _owner_form(p) != POINTER)
+    held = {_owner_form(p) for p in picks}
+    first = next((f for f in _NEXT_FORMS[form] if f in held), None)
+    return tuple(p for p in picks if _owner_form(p) == first)

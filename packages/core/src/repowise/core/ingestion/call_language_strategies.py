@@ -452,7 +452,7 @@ class LanguageStrategiesMixin:
             for crate in ws.crates:
                 for import_name in crate.import_names:
                     # First crate wins, as CargoWorkspaceIndex.lookup does.
-                    self._rust_crate_src.setdefault(import_name, crate.src_dir)
+                    self._rust_crate_src.setdefault(import_name, crate.source_dir)
         return self._rust_crate_src
 
     def _get_go_index(self) -> Any:

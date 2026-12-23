@@ -494,3 +494,34 @@ fn run(n: u32) { (1..n)./*open*/par(); (1..=n)./*closed*/par(); }
 """)
     assert found["open"].endswith("@3")
     assert found["closed"].endswith("@4")
+
+
+def test_an_impl_for_a_pointer_answers_only_a_pointer(asked: Asked) -> None:
+    found = asked("""pub trait Address { fn address(self) -> usize; }
+impl<T> Address for *const T { fn address(self) -> usize { 0 } }
+pub struct Id;
+fn run(at: *const Id, id: Id, near: &Id) {
+    at./*pointer*/address();
+    id./*value*/address();
+    near./*lent*/address();
+}
+""")
+    assert found["pointer"].endswith("@2")
+    assert found["value"].startswith("?") or found["value"] == "outside"
+    assert found["lent"] == found["value"]
+
+
+def test_a_library_may_stand_beside_its_manifest(asked: Asked) -> None:
+    found = asked(
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["app", "helper"]\n',
+            "app/Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+            "app/src/lib.rs": "use helper_kit::Runner;\n"
+            "fn run() { Runner::/*new*/new()./*go*/go(); }\n",
+            "helper/Cargo.toml": '[package]\nname = "helper-kit"\nversion = "0.1.0"\n'
+            '[lib]\npath = "lib.rs"\n',
+            "helper/lib.rs": "pub struct Runner;\nimpl Runner {\n"
+            "    pub fn new() -> Self { Runner }\n    pub fn go(&self) {}\n}\n",
+        }
+    )
+    assert found == {"new": "helper/lib.rs::Runner::new@3", "go": "helper/lib.rs::Runner::go@4"}

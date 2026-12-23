@@ -16,6 +16,7 @@ The index is built lazily on first access via
 
 from __future__ import annotations
 
+import posixpath
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,14 @@ class CargoCrate:
     # rather than by the package name (``lev-core`` with ``name = "leviathan"``
     # is ``use leviathan::...``).
     lib_name: str | None = None
+    #: The directory of ``[lib] path``, when set.
+    lib_dir: str | None = None
+
+    @property
+    def source_dir(self) -> str:
+        """The directory of the library's root file. Ceiling: a root file that
+        ``[lib] path`` names neither ``lib.rs`` nor ``main.rs`` is not found there."""
+        return self.src_dir if self.lib_dir is None else self.lib_dir
 
     @property
     def import_names(self) -> tuple[str, ...]:
@@ -77,7 +86,7 @@ class CargoWorkspaceIndex:
         """Find the src/ dir for a crate referenced as ``import_prefix::...``."""
         for crate in self.crates:
             if import_prefix in crate.import_names:
-                return crate.src_dir
+                return crate.source_dir
         return None
 
     def lookup_crate_for_file(self, file_path: str) -> CargoCrate | None:
@@ -187,6 +196,15 @@ def _parse_target_table(
     return tuple(paths)
 
 
+def _lib_dir(cargo_data: dict, member_rel: str) -> str | None:
+    """The directory of the file ``[lib] path`` names, or ``None``."""
+    lib_section = cargo_data.get("lib")
+    path = lib_section.get("path") if isinstance(lib_section, dict) else None
+    if not isinstance(path, str) or not path:
+        return None
+    return posixpath.dirname(posixpath.normpath(posixpath.join(member_rel, path)))
+
+
 def _lib_name(cargo_data: dict) -> str | None:
     """The ``[lib] name`` a manifest sets, or ``None``."""
     lib_section = cargo_data.get("lib")
@@ -252,6 +270,7 @@ def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
             dependencies=root_deps, bin_paths=root_bins,
             reachability_root_paths=root_roots,
             lib_name=_lib_name(root_data),
+            lib_dir=_lib_dir(root_data, ""),
         ))
 
     # Parse workspace-level shared dependencies
@@ -321,6 +340,7 @@ def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
                 bin_paths=bin_paths,
                 reachability_root_paths=root_paths,
                 lib_name=_lib_name(member_data),
+                lib_dir=_lib_dir(member_data, member_rel),
             ))
 
     crates.extend(_discover_isolated_crates(ctx, repo, tuple(crates)))
@@ -401,5 +421,6 @@ def _discover_isolated_crates(
             bin_paths=bin_paths,
             reachability_root_paths=root_paths,
             lib_name=_lib_name(data),
+            lib_dir=_lib_dir(data, member_rel),
         ))
     return crates
