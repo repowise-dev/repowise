@@ -335,11 +335,22 @@ class OpenCodeProvider(AgentCliProvider):
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
         return _opencode_model_options(self._executable)
 
+    def _cli_model(self) -> str | None:
+        """The model as OpenCode names it, always ``provider/model``.
+
+        A name without a provider is one of OpenCode's own models: the
+        ``opencode/`` of ``opencode/big-pickle`` was taken for our prefix.
+        """
+        if self._model and "/" not in self._model:
+            return f"opencode/{self._model}"
+        return self._model
+
     def supported_reasoning_modes(self) -> tuple[ReasoningMode, ...]:
-        if not self._model:
+        model = self._cli_model()
+        if not model:
             return ("auto",)
         variants = _load_opencode_variants(self._executable) or {}
-        return ("auto", *_variant_modes(variants.get(self._model, ())))
+        return ("auto", *_variant_modes(variants.get(model, ())))
 
     def _model_selector(self, reasoning: ReasoningMode) -> str | None:
         """``provider/model``, plus ``#variant`` for a mode the model has.
@@ -349,16 +360,17 @@ class OpenCodeProvider(AgentCliProvider):
         belongs to a named model. When the variants could not be read the mode
         is sent, since only OpenCode's own list can rule it out.
         """
+        model = self._cli_model()
         mode = normalize_reasoning(reasoning)
         if mode == "auto":
-            return self._model
-        variants = _load_opencode_variants(self._executable) if self._model else {}
-        if variants is None or mode in _variant_modes(variants.get(self._model or "", ())):
-            return f"{self._model}#{'none' if mode == 'off' else mode}"
+            return model
+        variants = _load_opencode_variants(self._executable) if model else {}
+        if variants is None or mode in _variant_modes(variants.get(model or "", ())):
+            return f"{model}#{'none' if mode == 'off' else mode}"
         log.warning(
             "opencode.reasoning.unsupported", model=self.model_name, requested=mode, using="auto"
         )
-        return self._model
+        return model
 
     @contextlib.contextmanager
     def working_dir(self) -> Iterator[str]:

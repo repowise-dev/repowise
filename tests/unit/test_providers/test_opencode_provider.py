@@ -576,6 +576,25 @@ def test_model_options_list_variants_as_modes(_variants, monkeypatch, tmp_path):
     assert options[1].reasoning_modes == ("auto", "off", "none", "low", "high")
 
 
+def test_opencodes_own_models_run_as_the_list_offers_them(monkeypatch, tmp_path):
+    """``opencode/big-pickle`` starts with our own prefix; the CLI needs it kept."""
+    module = "repowise.core.providers.llm.opencode"
+    monkeypatch.setattr("shutil.which", lambda _cmd: "opencode")
+    monkeypatch.setattr(f"{module}._load_opencode_model_catalog", lambda _cmd: ["opencode/pickle"])
+    monkeypatch.setattr(
+        f"{module}._load_opencode_variants", lambda _cmd: {"opencode/pickle": ("high",)}
+    )
+
+    listed = OpenCodeProvider(repo_path=tmp_path).available_model_options()[1]
+    provider = OpenCodeProvider(model=listed.model, repo_path=tmp_path)
+
+    assert provider.model_name == listed.model
+    assert provider.supported_reasoning_modes() == listed.reasoning_modes == ("auto", "high")
+    for reasoning, sent in (("auto", "opencode/pickle"), ("high", "opencode/pickle#high")):
+        cmd = provider.build_command("sys", reasoning)
+        assert cmd[cmd.index("--model") + 1] == sent
+
+
 def test_a_failed_variant_read_keeps_the_mode(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda _cmd: "opencode")
     monkeypatch.setattr(
