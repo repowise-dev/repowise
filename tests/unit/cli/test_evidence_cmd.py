@@ -27,7 +27,7 @@ from repowise.core.persistence.models import (
     WikiSymbol,
 )
 from tests.unit._cli_runner import split_runner
-from tests.unit.evidence.test_profile_formats import _pprof
+from tests.unit.evidence.test_profile_formats import _STACKPROF, _pprof
 
 
 def _git_repo(root: Path) -> str:
@@ -529,6 +529,41 @@ def test_entries_in_files_edited_since_the_commit_are_skipped(indexed) -> None:
     payload = _json(result)
     assert payload["dirty"] is True
     assert payload["skipped"]["dirty_file"] == 1
+
+
+@pytest.mark.parametrize("problem", ["object", "missing", "truncated"])
+@pytest.mark.parametrize("options", [(), ("--input-format", "stackprof")])
+def test_stackprof_refuses_unusable_profiles_before_storage(indexed, problem, options) -> None:
+    root, head = indexed
+    doc = _STACKPROF.copy()
+    if problem == "missing":
+        del doc["raw"]
+    elif problem == "object":
+        doc["mode"] = "object"
+    else:
+        doc["raw"] = [2, 10, 20]
+    path = root / "report.json"
+    path.write_text(json.dumps(doc))
+    result = _add(str(path), *options, "--workload", "cart", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code != 0
+    payload = _json(result)
+    assert payload["error"] == "invalid_evidence"
+    expected = {"object": "allocations", "missing": "raw: true", "truncated": "truncated"}
+    assert expected[problem] in result.output
+    assert _stored(root) == ([], [])
+
+
+def test_stackprof_unmatched_repo_frames_store_nothing(indexed) -> None:
+    root, head = indexed
+    path = root / "report.json"
+    path.write_text(json.dumps(_STACKPROF))
+    result = _add(str(path), "--workload", "cart", "--class", "entry_point", "--runtime-root",
+                  "/app", "--commit", head, "--format", "json")
+    payload = _json(result)
+    assert payload["input_format"] == "stackprof"
+    assert payload["reason"] == "nothing_matched"
+    assert _stored(root) == ([], [])
 
 
 def _frames_profile(root: Path, frames: list[tuple[str, str, int]]) -> Path:

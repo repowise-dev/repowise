@@ -106,6 +106,136 @@ def _entries(conversion) -> dict[str, dict]:
     return {e["function"]: e for e in conversion.document["symbols"]}
 
 
+# -- StackProf -----------------------------------------------------------------
+
+_STACKPROF_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "evidence" / "stackprof"
+_STACKPROF = {
+    "version": 1.2, "mode": "cpu", "interval": 1000, "samples": 5,
+    "gc_samples": 0, "missed_samples": 0,
+    "frames": {
+        "10": {"name": "Cart.empty", "file": "/app/lib/cart.rb", "line": 18},
+        "20": {"name": "Cart#initialize", "file": "/app/lib/cart.rb", "line": 2},
+    },
+    "raw": [2, 10, 20, 3, 1, 10, 2],
+}
+
+
+def _stackprof(**changes) -> ProfileRun:
+    return profile_formats.get("stackprof").read(_bytes({**_STACKPROF, **changes}))
+
+
+def test_stackprof_sniffs_the_header_before_the_frame_table() -> None:
+    large = {**_STACKPROF, "frames": {"10": {"name": "x" * 8000}}}
+    head = b"\xef\xbb\xbf \n" + _bytes(large)[:4096]
+    assert b'"raw"' not in head
+    assert detect_profile_format(head) == "stackprof"
+    for other in (PYSPY, PYINSTRUMENT, {"nodes": [], "samples": []}, {"format": "repowise-evidence-v1"},
+                  {"metadata": _STACKPROF}, {"message": json.dumps(_STACKPROF)},
+                  {"mode": "cpu", "frames": {}, "raw": []}):
+        assert not profile_formats.get("stackprof").sniff(_bytes(other))
+
+
+@pytest.mark.parametrize(("filename", "expected"), [
+    ("pytest_benchmark.json", "pytest-benchmark"),
+    ("vitest_bench.json", "vitest-bench"),
+    ("errors/otlp/logs_java.json", "otlp-json"),
+    ("benchmarkdotnet-report-full.json", "benchmarkdotnet"),
+])
+def test_stackprof_leaves_other_json_reports_to_their_readers(filename, expected) -> None:
+    head = (_STACKPROF_DIR.parent / filename).read_bytes()[:4096]
+    assert not profile_formats.get("stackprof").sniff(head)
+    assert detect_profile_format(head) == expected
+
+
+@pytest.mark.parametrize("mode", ["cpu", "wall"])
+def test_stackprof_keeps_root_first_runs_and_counts(mode) -> None:
+    run = _stackprof(mode=mode)
+    assert (run.tool_name, run.tool_version) == ("stackprof", None)
+    assert (run.value_kind, run.unit) == (mode, "us")
+    assert [(f.function, f.line, f.language) for f in run.frames] == [
+        ("Cart.empty", 18, "ruby"), ("Cart#initialize", 2, "ruby"),
+    ]
+    assert run.stacks == (Stack((0, 1), 3000, 3), Stack((0,), 2000, 2))
+    assert run.skipped == {}
+
+
+def test_stackprof_merges_runs_without_collapsing_recursion() -> None:
+    run = _stackprof(interval=250, raw=[2, 10, 10, 3, 1, 20, 1, 2, 10, 10, 1])
+    assert run.stacks == (Stack((0, 0), 1000, 4), Stack((1,), 250, 1))
+
+
+@pytest.mark.parametrize("bad", [
+    [2, 10, 999, 100], [1, "10", 2], [1, True, 2], [1, 10, False],
+    [1, 10, 0], [1, 10, -1], [1, 10, 1.5],
+])
+def test_stackprof_skips_a_whole_bad_run_without_charging_its_caller(bad) -> None:
+    run = _stackprof(raw=[*bad, 1, 10, 2])
+    assert run.skipped == {"bad_sample": 1}
+    assert run.stacks == (Stack((0,), 2000, 2),)
+
+
+@pytest.mark.parametrize("raw", [
+    [], None, {}, [1, 10], [2, 10, 20], [1, 10, 1, 2], [0, 1], [-1], [True, 10, 1],
+    [1.0, 10, 1], [10**100], [1, 10, 10**400], [1, 999, 1],
+])
+def test_stackprof_refuses_broken_or_unusable_stacks(raw) -> None:
+    with pytest.raises(EvidenceFormatError):
+        _stackprof(raw=raw)
+
+
+@pytest.mark.parametrize("interval", [None, 0, -1, True, 1.25, "1000"])
+def test_stackprof_refuses_invalid_intervals(interval) -> None:
+    with pytest.raises(EvidenceFormatError, match="interval"):
+        _stackprof(interval=interval)
+
+
+@pytest.mark.parametrize("data", [b"[]", b"{", b"\xff", b"null"])
+def test_stackprof_refuses_invalid_documents(data) -> None:
+    with pytest.raises(EvidenceFormatError):
+        profile_formats.get("stackprof").read(data)
+
+
+def test_stackprof_requires_time_and_raw_stacks() -> None:
+    with pytest.raises(EvidenceFormatError, match="allocations"):
+        _stackprof(mode="object")
+    with pytest.raises(EvidenceFormatError, match="cpu or wall"):
+        _stackprof(mode="custom")
+    summary = _STACKPROF.copy()
+    del summary["raw"]
+    with pytest.raises(EvidenceFormatError) as exc:
+        profile_formats.get("stackprof").read(_bytes(summary))
+    assert "raw: true" in exc.value.hint
+    for frames in ([], {}, None, {"10": None}):
+        with pytest.raises(EvidenceFormatError):
+            _stackprof(frames=frames)
+
+
+def test_stackprof_preserves_missing_locations_and_large_ids() -> None:
+    key = 2**53 + 1
+    run = _stackprof(frames={str(key): {"name": "Shop::Cart#add", "samples": 99}},
+                     raw=[1, key, 2])
+    assert (run.frames[0].path, run.frames[0].line, run.frames[0].function) == ("", 0, "Shop::Cart#add")
+    assert run.stacks == (Stack((0,), 2000, 2),)
+
+
+# Capture command and original root in tests/fixtures/evidence/stackprof/README.md.
+@pytest.mark.parametrize(("mode", "samples", "add", "total"), [("cpu", 42, 22, 9), ("wall", 82, 12, 44)])
+def test_stackprof_real_cart_stacks(mode, samples, add, total) -> None:
+    data = (_STACKPROF_DIR / f"cart.{mode}.stackprof.json").read_bytes()
+    assert detect_profile_format(data) == "stackprof"
+    run = profile_formats.get("stackprof").read(data)
+    assert run.value_kind == mode
+    assert run.skipped == {}
+    assert sum(s.samples for s in run.stacks) == samples
+    assert sum(s.weight for s in run.stacks) == samples * 1000
+    counts = Counter()
+    for stack in run.stacks:
+        for i in set(stack.frames):
+            counts[run.frames[i].function] += stack.samples
+    assert counts["Cart#add"] == add
+    assert counts["Cart#total"] == total
+
+
 def test_speedscope_and_collapsed_are_sniffed_by_content() -> None:
     assert detect_profile_format(_bytes(PYSPY)) == "speedscope"
     assert detect_profile_format(b"main (/r/a.py:3);f (/r/a.py:9) 12\n") == "collapsed"
