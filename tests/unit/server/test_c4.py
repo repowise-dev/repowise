@@ -252,10 +252,10 @@ async def _components(client: AsyncClient, app, files: list[str]) -> dict[str, d
 
 async def test_a_container_inside_another_keeps_its_files(client: AsyncClient, app) -> None:
     """Each level gives a file to the deepest container, so none is lost between two."""
-    files = ["apps/package.json", "apps/lib/x.ts", "apps/web/package.json", "apps/web/ui/y.ts"]
+    files = ["apps/package.json", "apps/api/x.ts", "apps/web/package.json", "apps/web/ui/y.ts"]
     found = await _components(client, app, files)
     assert {c: set(paths.values()) for c, paths in found.items()} == {
-        "apps": {"apps", "apps/lib"},
+        "apps": {"apps", "apps/api"},
         "apps/web": {"apps/web", "apps/web/ui"},
     }
 
