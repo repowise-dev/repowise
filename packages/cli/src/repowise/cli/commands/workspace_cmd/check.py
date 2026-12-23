@@ -54,6 +54,7 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     """
     from repowise.core.workspace.conformance import (
         build_conformance_report,
+        rule_matchers,
         tags_by_repo_from_config,
     )
 
@@ -82,6 +83,9 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
         return
 
     _print_check_scope(ws_root, ws_config, graph, report)
+    tags = tags_by_repo_from_config(ws_config)
+    for line in rule_matchers(graph, ws_config.conformance.rules, tags).lines():
+        console.print(f"[yellow]Warning:[/yellow] {escape(line)}")
     _print_violations(report)
     _print_cycles(report)
     _print_breaking_changes(breaking_changes, bc_report)

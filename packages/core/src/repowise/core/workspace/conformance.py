@@ -40,6 +40,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
+from repowise.core.empty_matchers import Matcher, MatcherCheck, check_matchers
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -208,6 +209,9 @@ class ConformanceReport:
     #: :func:`.graph_evidence.graph_evidence` of the checked graph, as a dict.
     #: None on a report written before evidence was recorded.
     evidence: dict[str, Any] | None = None
+    #: The rule matchers that cover no service, as a dict. None on a report written
+    #: before they were looked for.
+    matchers: dict[str, Any] | None = None
 
     @property
     def cycles_determined(self) -> bool | None:
@@ -250,6 +254,7 @@ class ConformanceReport:
             "violating_repos": self.violating_repos,
             "cycles_determined": self.cycles_determined,
             "evidence": self.evidence,
+            **(self.matchers or {"empty_matchers": None, "matchers_not_checked": None}),
         }
 
     @classmethod
@@ -267,6 +272,9 @@ class ConformanceReport:
             total_cycles=data.get("total_cycles", len(cycles)),
             total_capped=bool(data.get("total_capped", False)),
             evidence=data.get("evidence"),
+            matchers=None
+            if data.get("empty_matchers") is None
+            else {k: data.get(k) for k in ("empty_matchers", "matchers_not_checked")},
         )
 
 
@@ -348,6 +356,39 @@ def check_conformance(
     return violations
 
 
+def rule_matchers(
+    graph: SystemGraph,
+    rules: list[ConformanceRule],
+    tags_by_repo: dict[str, list[str]] | None = None,
+) -> MatcherCheck:
+    """The matchers of *rules* that cover no service of *graph*. None is named while a repo
+    of the workspace is unread: the service could be in it."""
+    tags_by_repo = tags_by_repo or {}
+    # A repo no link was found for has no node. It exists, so a rule may name it.
+    alone = set(tags_by_repo) - {n.repo for n in graph.nodes}
+    nodes = [
+        *graph.nodes,
+        *(SystemNode(id=r, repo=r, service_path=None, name=r) for r in sorted(alone)),
+    ]
+    names = {text for n in nodes for text in (n.id, n.repo, n.name)}
+    tags = {f"tag:{tag}" for n in nodes for tag in tags_by_repo.get(n.repo, ())}
+
+    def matcher(rule: ConformanceRule, side: str) -> Matcher[SystemNode]:
+        text = getattr(rule, side).strip()
+        covers = compile_matcher(getattr(rule, side))
+        return Matcher(
+            f"Rule {rule.source} {'->' if rule.allow else '!->'} {rule.target}",
+            text,
+            lambda node: covers(node, tags_by_repo),
+            tags if text.startswith("tag:") else names,
+        )
+
+    matchers = [matcher(rule, side) for rule in rules for side in ("source", "target")]
+    unread = sorted(alone - set(graph.repo_provenance))
+    missing = f"the last workspace update did not read {', '.join(unread)}" if unread else None
+    return check_matchers(matchers, nodes, noun="service in the system graph", missing=missing)
+
+
 def build_conformance_report(
     graph: SystemGraph,
     rules: list[ConformanceRule],
@@ -370,6 +411,7 @@ def build_conformance_report(
         total_cycles=total_cycles,
         total_capped=total_capped,
         evidence=graph_evidence(graph).to_dict(),
+        matchers=rule_matchers(graph, rules, tags_by_repo).to_dict(),
     )
 
 

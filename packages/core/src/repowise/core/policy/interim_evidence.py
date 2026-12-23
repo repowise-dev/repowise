@@ -52,7 +52,7 @@ async def gather_evidence(
     changed = sorted({*change.files, *change.deleted})
     indexed = session is not None and repo_id is not None
     items = [
-        await _components(root, changed, session, repo_id) if indexed else _declared(root, changed),
+        *(await _components(root, changed, session, repo_id) if indexed else _declared(root, changed)),
         await asyncio.to_thread(_provenance, root, change),
     ]
     if indexed:
@@ -87,19 +87,45 @@ def _component_row(comp: Any, files: list[str], bus_factor: int | None = None) -
     }
 
 
-def _declared(root: Path, changed: list[str]) -> dict[str, Any]:
+def _known_components(components: list[Any], catalog: Any, missing: str | None) -> dict[str, Any]:
+    """Every component there is. *missing*, or a catalog entry that did not load, makes it unknown."""
+    rows: list[dict[str, Any]] = [
+        {"name": c.name, "criticality": c.criticality, "tags": list(c.tags)} for c in components
+    ]
+    # An entity that loaded with an error, or is no component, hides no name.
+    loaded = {f"Component:{c.name}" for c in catalog.components}
+    broken = "; ".join(
+        f"{i.source or 'catalog'}: {i.message}"
+        for i in catalog.errors
+        if i.entity not in loaded and not (i.entity or "").startswith(("System:", "Group:"))
+    )
+    why = missing or broken
+    if why:
+        rows.append({"reason": why})
+    return _item(
+        "components_known", "Components known", "unknown" if why else "ok",
+        "unresolved" if why else "measured", len(components), rows,
+        ", ".join(catalog.sources) or "derived components",
+    )
+
+
+def _declared(root: Path, changed: list[str]) -> list[dict[str, Any]]:
     from repowise.core.components import read_catalog, resolve_components
 
     catalog = read_catalog(root)
     resolved = resolve_components(catalog.components, [], changed)
     rows = [_component_row(c, resolved.files[c.name]) for c in resolved.components if resolved.files[c.name]]
-    return _item(
+    touched = _item(
         "components_touched", "Components touched", "ok", "declared", len(rows), rows,
         ", ".join(catalog.sources) or "no catalog file",
     )
+    why = "no index, so only the components a catalog file declares are known"
+    return [touched, _known_components(resolved.components, catalog, why)]
 
 
-async def _components(root: Path, changed: list[str], session: Any, repo_id: str) -> dict[str, Any]:
+async def _components(
+    root: Path, changed: list[str], session: Any, repo_id: str
+) -> list[dict[str, Any]]:
     from repowise.core.components.store import (
         component_rollups,
         load_repo_components,
@@ -120,10 +146,11 @@ async def _components(root: Path, changed: list[str], session: Any, repo_id: str
         value = bus.get("value") if bus.get("basis") == "measured" else None
         rows.append(_component_row(c, sorted(wanted & set(repo.resolved.files[c.name])), value))
     # Files no component claims do not count as touching a component.
-    return _item(
+    item = _item(
         "components_touched", "Components touched", "ok", "measured", len(rows), rows,
         "index and " + (", ".join(repo.catalog.sources) or "derived components"),
     )
+    return [item, _known_components(repo.resolved.components, repo.catalog, None)]
 
 
 def _provenance(root: Path, change: Any) -> dict[str, Any]:
