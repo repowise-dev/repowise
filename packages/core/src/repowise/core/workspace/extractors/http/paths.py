@@ -289,6 +289,26 @@ def loopback_port(url: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+# `user${domain}/x`: one literal label, one hole up to the port or the path.
+_HOST_PREFIX_RE = re.compile(r"([a-z0-9][\w-]*)\$?\{[^{}]*\}(?=[:/]|$)(?![^/]*@)", re.I)
+
+
+def host_prefix(url: str) -> str | None:
+    """The lower-cased start of a host whose end the code sets at run time, else ``None``.
+
+    ``http://user${domain}/cards`` -> ``user``, the service whatever the DNS
+    suffix is. ``None`` when :func:`absolute_host` reads the host, and when
+    literal text follows the hole (``api${env}.example.com``): that host may be
+    anyone's. Ceiling: a hole that ends the name itself (``order${kind}`` for
+    ``orders``) reads as ``order`` when a service has that name too.
+    """
+    after = _after_authority(url)
+    if after is None or absolute_host(url) is not None:
+        return None
+    m = _HOST_PREFIX_RE.match(after)
+    return m.group(1).lower() if m else None
+
+
 def names_a_target(host: str | None, base_token: str, bound_bases: Collection[str] = ()) -> bool:
     """True when a consumer URL carries something that can place it on a service.
 
@@ -312,6 +332,7 @@ def consumer_meta(
     base_token: str = "",
     host: str | None = None,
     port: int | None = None,
+    host_prefix: str | None = None,
 ) -> dict:
     """Build a consumer contract's ``meta`` dict.
 
@@ -319,6 +340,7 @@ def consumer_meta(
     the matcher resolves the call's target service from the suffix; ``host``
     records a literal absolute host so the matcher can exclude third-party APIs,
     and ``port`` the one written after a loopback host (:func:`loopback_port`).
+    ``host_prefix`` stands in for a host whose end is a hole (:func:`host_prefix`).
     """
     meta: dict = {"method": method, "path": norm_path, "client": client}
     if base_token:
@@ -330,4 +352,6 @@ def consumer_meta(
         meta["host"] = host
     if port is not None:
         meta["port"] = port
+    if host_prefix:
+        meta["host_prefix"] = host_prefix
     return meta

@@ -406,6 +406,63 @@ def test_a_mapped_host_narrows_a_shared_path_and_names_the_rule() -> None:
     assert state.service_links == []
 
 
+def test_the_known_start_of_a_host_places_the_call() -> None:
+    """``http://user${domain}``: the exact name is known, its DNS suffix is not."""
+    contracts = [
+        _http("user", "provider", "/cards"),
+        _http("shop", "provider", "/cards"),
+        _http("web", "consumer", "/cards", host_prefix="user"),
+        _http("web", "consumer", "/cards/{param}", "DELETE", host_prefix="user"),
+    ]
+    annotate_consumer_targets(contracts, {}, _names(user="user"))
+    state = run_matching(contracts)
+    assert [(lk.provider_repo, lk.strategy) for lk in state.links] == [
+        ("user", LinkStrategy.SERVICE_MAPPED)
+    ]
+    [svc] = state.service_links
+    assert (svc.provider_repo, svc.strategy) == ("user", LinkStrategy.HOST_ONLY)
+    assert svc.provider_symbol == "user (compose)"
+
+
+def test_an_unknown_start_of_a_host_places_nothing() -> None:
+    contracts = [
+        _http("users", "provider", "/cards"),
+        _http("web", "consumer", "/cards", host_prefix="user"),
+        _http("web", "consumer", "/nowhere", host_prefix="user"),
+    ]
+    annotate_consumer_targets(contracts, {}, _names(users="users"))
+    assert not {"target_repo", "external"} & contracts[1].meta.keys()
+    state = run_matching(contracts)
+    assert [(lk.provider_repo, lk.strategy) for lk in state.links] == [
+        ("users", LinkStrategy.EXACT_ID)
+    ]
+    assert state.service_links == []
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_only_a_known_start_of_a_host_leaves_the_pages_own_origin(known: bool) -> None:
+    """An unknown name changes nothing: the own service serves the ``fetch``, as before."""
+    contracts = [
+        _http("web", "provider", "/cards"),
+        _http("user", "provider", "/cards"),
+        _http("web", "consumer", "/cards", host_prefix="user" if known else "nope", client="fetch"),
+    ]
+    annotate_consumer_targets(contracts, {}, _names(user="user"))
+    links = [lk.provider_repo for lk in run_matching(contracts).links]
+    assert links == (["user"] if known else [])
+
+
+def test_service_bases_place_the_start_of_a_host() -> None:
+    contracts = [
+        _http("a", "provider", "/x"),
+        _http("b", "provider", "/x"),
+        _http("web", "consumer", "/x", host_prefix="api"),
+    ]
+    annotate_consumer_targets(contracts, {"api": "b"}, _names(api="a"))
+    [link] = run_matching(contracts).links
+    assert link.provider_repo == "b"
+
+
 def test_service_bases_win_over_the_map() -> None:
     contracts = [
         _http("a", "provider", "/x"),
