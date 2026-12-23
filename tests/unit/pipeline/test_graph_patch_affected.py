@@ -51,6 +51,7 @@ def _seed(graph_builder: Any) -> dict[str, list]:
         graph_builder._parsed_files.values(),
         graph_builder.import_resolutions,
         graph_builder._source_map,
+        engine_reads=graph_builder.engine_reads,
     )
     g = graph_builder.graph()
     return {

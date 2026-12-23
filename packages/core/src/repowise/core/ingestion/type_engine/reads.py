@@ -21,6 +21,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("supers", type)``               a type with its ancestors, an answer
 ``("members", type, name)``        the members of a type and its ancestors, an answer
 ``("ext", name)``                  the extension members of that name
+``("file", path)``                 whether the repo has that file
 =================================  ======================================================
 """
 
@@ -28,6 +29,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any
+
+from .frontend import LIBRARY
 
 Key = tuple[Any, ...]
 #: A file's path, or the key of a cached answer.
@@ -67,3 +70,21 @@ class ReadLog:
                     seen.add(reader)
                     pending.append(reader)
         return files
+
+    def leaves(self, file: str) -> frozenset[Key]:
+        """The declarations the answers of *file* rest on, through every cached answer.
+        The library's own are left out: they only change with the engine."""
+        # Answers can need each other in a circle, so each file follows them afresh.
+        seen: set[Key] = set()
+        found: list[Key] = []
+        pending: list[Reader] = [file]
+        while pending:
+            for key in self.reads.get(pending.pop(), ()):
+                if key in seen:
+                    continue
+                seen.add(key)
+                if key in self.reads:
+                    pending.append(key)
+                elif not str(key[1]).startswith(LIBRARY):
+                    found.append(key)
+        return frozenset(found)

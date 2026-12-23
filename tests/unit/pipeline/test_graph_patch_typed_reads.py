@@ -1,0 +1,226 @@
+"""An edit reaches the files whose typed calls rest on what it changed, and only those.
+
+In a chain of calls the file at the end spells no name of the edit: the saved reads of
+the last build are the only way to them (``ingestion/type_engine/stored_reads.py``).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion.type_engine.reads import ReadLog
+from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, pack_rows, unpack_rows
+from repowise.core.pipeline.incremental.resolution_cache import load_cache
+from repowise.core.pipeline.incremental.surface import SURFACE_PATCH_LANGUAGES
+from tests.unit._graph_edits import _files
+from tests.unit._graph_parity import PatchedRepo, parse_in_process
+
+_CHAIN = _files("""
+=== app/__init__.py
+=== app/types.py
+class Foo:
+    def run(self):
+        return 1
+
+class Bar:
+    def run(self):
+        return 2
+=== app/deep.py
+from app.types import Bar, Foo
+
+LIMIT = Foo()
+
+class Holder:
+    def fill(self):
+        self.item = Foo()
+
+def deepest():
+    made = Foo()
+    return made
+=== app/middle.py
+from app import deep
+
+def middle():
+    return deep.deepest()
+
+def limit():
+    return deep.LIMIT
+
+def held():
+    return deep.Holder().item
+=== app/near.py
+from app import middle
+
+def near():
+    return middle.middle()
+
+def nearest_limit():
+    return middle.limit()
+
+def nearest_held():
+    return middle.held()
+=== app/use.py
+from app.near import near, nearest_held, nearest_limit
+
+def use():
+    near().run()
+
+def use_limit():
+    nearest_limit().run()
+
+def use_held():
+    nearest_held().run()
+=== app/apart.py
+def apart(text):
+    return text
+""")
+
+_MISSES = _files("""
+=== app/__init__.py
+=== app/base.py
+class Base:
+    def save(self):
+        return 1
+=== app/mixin.py
+class Mixin:
+    pass
+=== app/child.py
+from app.base import Base
+from app.mixin import Mixin
+
+class Child(Mixin, Base):
+    pass
+=== app/first.py
+def ping():
+    return 1
+=== app/second.py
+def pong():
+    return 2
+=== app/both.py
+from app.first import *
+from app.second import *
+=== app/pkg/__init__.py
+=== app/use.py
+from app import pkg
+from app.both import ping
+from app.child import Child
+
+def use_child():
+    Child().save()
+
+def use_star():
+    ping()
+
+def use_package():
+    pkg.extra.shout()
+
+def use_missing():
+    pkg.late()
+""")
+
+
+@pytest.fixture(autouse=True)
+def _no_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    parse_in_process(monkeypatch)
+
+
+def _check(tmp_path: Path, files: dict[str, str], edits: dict[str, str]) -> set[str]:
+    """The files the update redid, once it equals the full build and patched."""
+    repo = PatchedRepo(tmp_path, files)
+    plan, wrong, moved = repo.update({**files, **edits})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "app/use.py" in moved, "the edit must move a file it does not touch"
+    return set(plan.scope)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param("made = Foo()", "made = Bar()", id="what a function returns"),
+        pytest.param("LIMIT = Foo()", "LIMIT = Bar()", id="what a module name holds"),
+        pytest.param("self.item = Foo()", "self.item = Bar()", id="what a method assigns"),
+    ],
+)
+def test_a_body_reaches_a_caller_three_files_away(tmp_path: Path, old: str, new: str) -> None:
+    edited = {"app/deep.py": _CHAIN["app/deep.py"].replace(old, new)}
+    assert "app/apart.py" not in _check(tmp_path, _CHAIN, edited)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        pytest.param(
+            {"app/mixin.py": "class Mixin:\n    def save(self):\n        return 3\n"},
+            id="a nearer class declares the method",
+        ),
+        pytest.param(
+            {"app/second.py": _MISSES["app/second.py"] + "\ndef ping():\n    return 3\n"},
+            id="a later star import binds the name",
+        ),
+        pytest.param({"app/pkg/extra.py": "def shout():\n    return 1\n"}, id="a package gains a module"),
+        pytest.param(
+            {"app/pkg/__init__.py": "def late():\n    return 1\n"}, id="a package declares the name"
+        ),
+    ],
+)
+def test_what_was_looked_for_in_vain_is_found_once_it_is_there(
+    tmp_path: Path, edits: dict[str, str]
+) -> None:
+    _check(tmp_path, _MISSES, edits)
+
+
+def test_a_row_follows_answers_that_need_each_other() -> None:
+    log = ReadLog()
+    for reader, asked in {
+        "a.py": {("value", "a.py", "x")},
+        "b.py": {("value", "a.py", "y")},
+        ("value", "a.py", "x"): {("value", "a.py", "y"), ("export", "a.py", "x")},
+        ("value", "a.py", "y"): {("value", "a.py", "x"), ("export", "a.py", "y"), ("scope", "~typing")},
+    }.items():
+        log.reads[reader] = asked
+    both = {("export", "a.py", "x"), ("export", "a.py", "y")}
+    assert log.leaves("a.py") == log.leaves("b.py") == both
+
+
+def test_rows_survive_packing() -> None:
+    rows = {"a.py": frozenset({("type", "A"), ("member", "a.py|A", "x")}), "b.py": frozenset()}
+    assert unpack_rows(pack_rows(rows)) == rows
+
+
+def test_a_patch_replaces_the_rows_of_what_it_redid(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _CHAIN)
+    before = unpack_rows(load_cache(tmp_path / "patched" / ".repowise").engine_reads or b"")
+    text = _CHAIN["app/use.py"] + "\nfrom app.apart import apart\n\ndef more():\n    apart(1)\n"
+    repo.update({**_CHAIN, "app/use.py": text})
+    after = unpack_rows(load_cache(tmp_path / "patched" / ".repowise").engine_reads or b"")
+
+    assert ("export", "app/apart.py", "apart") in after["app/use.py"] - before["app/use.py"]
+    assert {p: row for p, row in after.items() if p != "app/use.py"} == {
+        p: row for p, row in before.items() if p != "app/use.py"
+    }
+
+
+def test_no_record_of_the_reads_means_a_full_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = PatchedRepo(tmp_path, _CHAIN)
+    cache = load_cache
+    monkeypatch.setattr(
+        "repowise.core.pipeline.incremental.resolution_cache.load_cache",
+        lambda index_dir: cache(index_dir)._replace(engine_reads=None),
+    )
+    text = _CHAIN["app/deep.py"].replace("made = Foo()", "made = Bar()")
+    plan, wrong, _ = repo.update({**_CHAIN, "app/deep.py": text})
+    assert not plan.eligible
+    assert "typed calls" in (plan.reason or "")
+    assert not wrong
+
+
+def test_rows_are_kept_where_changed_declarations_are_patched() -> None:
+    from repowise.core.ingestion.call_language_strategies import _LANGUAGE_CALL_STRATEGIES
+
+    engines = {name for name, held in _LANGUAGE_CALL_STRATEGIES.items() if held.engine}
+    assert engines & SURFACE_PATCH_LANGUAGES == READS_KEPT

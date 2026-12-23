@@ -35,6 +35,7 @@ from .resolvers.jvm_gradle import (
 from .resolvers.perl import is_perl_pragma
 from .source_text import source_bytes
 from .symbol_identity import outer_scope
+from .type_engine.stored_reads import READS_KEPT
 from .type_names import bare_type_name, dotted_type_segments
 
 
@@ -52,6 +53,10 @@ class CallEngine(Protocol):
     def undecided(self, file_path: str, call: CallSite) -> bool:
         """Whether *call* may reach the repo and the engine could not say where, for want
         of a certain choice or because the code is too large."""
+        ...
+
+    def rests_on(self, file_path: str) -> frozenset[tuple[Any, ...]]:
+        """The keys of the declarations what was answered for the file rests on."""
         ...
 
 
@@ -505,6 +510,13 @@ class LanguageStrategiesMixin:
         if name not in self._engines:
             self._engines[name] = getattr(self, name)()
         return self._engines[name]
+
+    def engine_reads(self, file_path: str) -> frozenset[tuple[Any, ...]] | None:
+        """What a file resolved here rests on, None where no update reads that."""
+        if self._parsed_files[file_path].file_info.language not in READS_KEPT:
+            return None
+        engine = self._engine_for(file_path)
+        return engine.rests_on(file_path) if engine is not None else None
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""

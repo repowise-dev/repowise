@@ -236,6 +236,9 @@ class GraphBuilder(
         # {path: the targets each of its imports resolved to, in order}. A
         # patch compares these to decide which files an edit re-routes.
         self.import_resolutions: dict[str, list[tuple[str, ...]]] = {}
+        # {path: what its typed calls rest on}, for the files the last build()
+        # resolved whose language keeps that (``type_engine.stored_reads``).
+        self.engine_reads: dict[str, frozenset[tuple[Any, ...]]] = {}
         # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
         self.macro_reparsed_paths: frozenset[str] = frozenset()
         # Files a resolution pass skipped this build (``resolution_containment``).
@@ -561,6 +564,7 @@ class GraphBuilder(
         # Set again by the call pass; a build that stops before it writes none.
         self.external_call_sites, self.external_call_scope = None, None
         self.resolve_failures = []
+        self.engine_reads = {}
         self._qualify_python_symbols()
         # Apex and Pascal names are case-insensitive; every resolver keys on
         # the declared spelling.

@@ -28,6 +28,8 @@ class Modules:
         self._library = library
         self._imports = imports
         self._tables: dict[str, dict[tuple[str, str | None], tuple[str | None, str | None]]] = {}
+        #: Told which files are looked for.
+        self.ask: Callable[[tuple[str, str]], None] = lambda _key: None
         #: Where a special form is a plain name.
         self.typing = frozenset({f"{LIBRARY}typing", f"{LIBRARY}builtins"})
 
@@ -104,7 +106,11 @@ class Modules:
         return source, source[1]
 
     def _file_of(self, base: str) -> str | None:
-        return next((p for p in (f"{base}/__init__.py", f"{base}.py") if p in self._files), None)
+        for path in (f"{base}/__init__.py", f"{base}.py"):
+            self.ask(("file", path))
+            if path in self._files:
+                return path
+        return None
 
     def inside(self, path: str, name: str) -> Type:
         """The module *name* of the package *path* is."""

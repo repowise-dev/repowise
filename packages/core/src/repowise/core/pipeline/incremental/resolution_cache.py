@@ -21,6 +21,10 @@ reaches every file that spells the field. A Go named container type's
 container and its package variables are recorded beside them. A C/C++ file's record also holds
 the other facts resolving another file reads from its source
 (:mod:`repowise.core.ingestion.cpp_cross_file_facts`).
+
+Beside the files it keeps what the typed calls of each file rest on
+(:mod:`repowise.core.ingestion.type_engine.stored_reads`), which is only true
+of the import targets of the same build.
 """
 
 from __future__ import annotations
@@ -28,16 +32,17 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Collection, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.ingestion.type_engine.stored_reads import Rows, pack_rows, unpack_rows
 
 log = structlog.get_logger(__name__)
 
 _FILENAME = "resolved_imports.pkl"
-_VERSION = 6
+_VERSION = 7
 
 _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 
@@ -92,6 +97,17 @@ def cpp_facts(parsed: Any, source: bytes | None) -> Any:
     return cpp_cross_file_facts(parsed, _resolver_text(source))
 
 
+class SavedBuild(NamedTuple):
+    """What the last build left for the next patch; ``None`` where unrecorded."""
+
+    #: Per file, its content hash, resolved imports, field types and C/C++ facts.
+    resolutions: dict[str, tuple] | None = None
+    #: What it read from its manifests.
+    config_inputs: dict[str, Any] | None = None
+    #: Per file of an engine's language, what its typed calls rest on, packed.
+    engine_reads: bytes | None = None
+
+
 def _snapshot(
     parsed: Any, targets: list[tuple[str, ...]], record: tuple[FieldTypes | None, Any]
 ) -> tuple[str, list[_Entry], FieldTypes | None, Any]:
@@ -122,12 +138,16 @@ def save_resolutions(
     import_targets: dict[str, list[tuple[str, ...]]],
     source_map: dict[str, bytes] | None = None,
     config_inputs: dict[str, Any] | None = None,
+    engine_reads: Rows | None = None,
 ) -> None:
     """Write the resolved imports and class field types of every built file. Best effort.
 
     *config_inputs* is what the build read from its manifests
     (:func:`~.config_inputs.record_inputs`), saved with the rest so the two
     always describe the same build.
+
+    *engine_reads* are the rows of the files this build resolved; an unchanged
+    file it did not resolve keeps the row it had.
 
     *import_targets* is the build's ``{path: targets of each import}``; a
     file missing from it is left out, so the next patch falls back for it.
@@ -137,7 +157,8 @@ def save_resolutions(
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     try:
-        previous = load_resolutions(Path(index_dir))
+        last = load_cache(Path(index_dir))
+        previous = last.resolutions
         files = {}
         for pf in parsed_files:
             targets = import_targets.get(pf.file_info.path)
@@ -149,6 +170,7 @@ def save_resolutions(
             "fingerprint": graph_fingerprint(),
             "files": files,
             "config_inputs": config_inputs,
+            "engine_reads": pack_rows(_merged_rows(engine_reads or {}, last, files)),
         }
         dump_sealed_pickle(Path(index_dir) / _FILENAME, payload, domain=_FILENAME)
     except Exception as exc:
@@ -156,6 +178,17 @@ def save_resolutions(
         # An older payload would pair its record with this build's snapshot.
         with contextlib.suppress(OSError):
             (Path(index_dir) / _FILENAME).unlink(missing_ok=True)
+
+
+def _merged_rows(fresh: Rows, last: SavedBuild, files: dict[str, tuple]) -> Rows:
+    """*fresh* with the rows of *last* for the files whose content is the same."""
+    before = last.resolutions or {}
+    kept = {
+        path: row
+        for path, row in (unpack_rows(last.engine_reads) if last.engine_reads else {}).items()
+        if path not in fresh and path in files and path in before and files[path][0] == before[path][0]
+    }
+    return {**kept, **fresh}
 
 
 def _load_payload(index_dir: Path) -> dict[str, Any] | None:
@@ -178,15 +211,17 @@ def load_resolutions(index_dir: Path) -> dict[str, tuple] | None:
 
 def load_config_inputs(index_dir: Path) -> dict[str, Any] | None:
     """What the last build read from its manifests, or ``None`` when unrecorded."""
-    return load_cache(index_dir)[1]
+    return load_cache(index_dir).config_inputs
 
 
-def load_cache(index_dir: Path) -> tuple[dict[str, tuple] | None, dict[str, Any] | None]:
-    """``(resolutions, config inputs)`` from one read of the saved payload."""
+def load_cache(index_dir: Path) -> SavedBuild:
+    """Everything the last build saved, from one read of the payload."""
     payload = _load_payload(index_dir)
     if payload is None:
-        return None, None
-    return payload.get("files"), payload.get("config_inputs")
+        return SavedBuild()
+    return SavedBuild(
+        payload.get("files"), payload.get("config_inputs"), payload.get("engine_reads")
+    )
 
 
 def covers(saved: dict[str, tuple] | None, parsed_files: Iterable[Any], skip: Collection[str]) -> bool:

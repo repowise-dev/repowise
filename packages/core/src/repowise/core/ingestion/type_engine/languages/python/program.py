@@ -73,6 +73,7 @@ class Program:
     def __init__(self, index: Index, modules: Modules, evaluate: Callable[..., Type]) -> None:
         self.index = index
         self.modules = modules
+        modules.ask = index.log.ask
         #: ``(path, expression)`` to its value, in a frame of its own.
         self.evaluate = evaluate
 

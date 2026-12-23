@@ -16,7 +16,7 @@ from .facts import Body, Header, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
 from .limits import make_room
-from .reads import ReadLog
+from .reads import Key, ReadLog
 
 log = structlog.get_logger(__name__)
 
@@ -79,6 +79,10 @@ class TypeEngine:
     def _names(self) -> frozenset[str]:
         """The names of what the repo's own code can call."""
         return self.index.own_names()
+
+    def rests_on(self, file_path: str) -> frozenset[Key]:
+        """The declarations what was answered for the file rests on (:mod:`.stored_reads`)."""
+        return self.reads.leaves(file_path)
 
     def answers(self, file_path: str) -> dict[int, Answer]:
         """What each called name of the file runs."""
