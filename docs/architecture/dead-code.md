@@ -27,6 +27,7 @@ a path says otherwise.
 | `published_api.py` | Packaged .NET projects: public symbols held at `0.30`. |
 | `c_name_uses.py`, `cpp_reachability.py` | C/C++ name uses outside declarations; directory-granular reachability. |
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
+| `godot_scripts.py` | Functions the engine calls on a script that is run (`SceneTree`, `EditorScript`), and Godot projects that load a computed path. |
 | `csharp_reachability.py` | Name-granular reachability for C# (namespaces, not files). |
 | `go_reachability.py`, `go_name_uses.py` | Package-granular reachability and package-qualified name uses for Go. |
 | `jvm_reachability.py`, `jvm_name_scope.py` | Package-granular reachability and bare-name scope for Java, Kotlin and Scala. |

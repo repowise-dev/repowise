@@ -663,6 +663,8 @@ Two directions, deliberately separate:
   *possible* dispatch target, not a proven override. `method_implements` could
   not be reused, it runs implementor → interface, and this edge has to point the
   other way for a traversal starting at the base to reach the implementation.
+  A base with more than 24 implementations gets no edges; dead code still counts each
+  of them as used when the base method is (`overridden_members`).
 
 ---
 
@@ -1093,13 +1095,18 @@ a function that writes no return type, a member another object's code assigns.
 
 A class whose script a scene, a resource, an autoload or a `preload` names is linked
 to it, and dead code counts a call on something of unknown type as a possible use of
-every function with that name.
+every function with that name. A function is also used where the engine calls it:
+`_ready` and its kind on any class, `_initialize` and `_finalize` in a script that
+extends `SceneTree` or `MainLoop`, `_run` in an `EditorScript`. A script that loads a
+path it computes (`load(DIR + name)`) could load any script of its project, so nothing
+there is reported above 0.4 as an unreachable file or unused public name.
 
 A `[connection ... to="Player" method="_on_hit"]` binds to the method symbol by
 resolving the `to` node path to the script attached to that node or to its
-nearest scripted ancestor. It is refused, with no edge, when the node is absent,
-when nothing on that chain carries a script, when the script would come from
-another scene's `instance=ExtResource(...)`, or when the resolved script declares
+nearest scripted ancestor. A node that is an `instance=ExtResource(...)` of another
+scene runs the script of that scene's root. The connection is refused, with no edge, when the node is absent,
+when nothing on that chain carries a script, when a node above it is an instance of
+another scene, or when the resolved script declares
 no such function. It is never matched on the method name alone.
 
 A `uid://` reference resolves through the `.uid` sidecar Godot writes for
