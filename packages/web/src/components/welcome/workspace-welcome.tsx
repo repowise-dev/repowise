@@ -199,16 +199,21 @@ export function WorkspaceWelcomeDialog({
 function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   const [polling, setPolling] = useState(false);
   const [missing, setMissing] = useState(false);
-  const { data: loaded } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
+  const { data: loaded, mutate: rereadSetup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
     revalidateOnFocus: false,
     shouldRetryOnError: false,
     refreshInterval: polling && missing ? FIRST_CALL_POLL_MS : 0,
   });
-  // A failed answer reads as "no call yet": SWR stops an interval on an error.
+  // SWR stops an interval on an error, so a failed answer is asked for again.
   const { data: calls } = useSWR(
     open ? ["workspace-first-calls", "welcome"] : null,
-    () => getWorkspaceFirstCalls().catch((): Record<string, string> => ({})),
-    { revalidateOnFocus: false, dedupingInterval: 0, refreshInterval: polling ? FIRST_CALL_POLL_MS : 0 },
+    getWorkspaceFirstCalls,
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 0,
+      refreshInterval: polling ? FIRST_CALL_POLL_MS : 0,
+      onErrorRetry: (_error, _key, _config, ask, opts) => void setTimeout(() => void ask(opts), FIRST_CALL_POLL_MS),
+    },
   );
   const setup = useMemo(
     () =>
@@ -219,9 +224,11 @@ function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   );
   const firstCall = firstWorkspaceCall(setup);
   useEffect(() => {
+    // The call that ends the wait: the rows still missing get one last look.
+    if (polling && missing && watching && firstCall) void rereadSetup();
     setPolling(watching && Boolean(setup) && !firstCall);
     setMissing(Boolean(setup?.repos.some((r) => r.status !== "available")));
-  }, [watching, setup, firstCall]);
+  }, [watching, setup, firstCall, polling, missing, rereadSetup]);
   return { setup: setup ?? null, firstCall };
 }
 

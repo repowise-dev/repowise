@@ -227,6 +227,39 @@ describe("WorkspaceWelcomeDialog", () => {
     }
   });
 
+  it("looks once more for the missing rows when another member's call ends the wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const setup = (status: "available" | "unavailable") => ({
+        repos: [member("payments-api", null), { ...member("web-checkout", null), status }],
+        essentials_done: 0,
+        open: 0,
+      });
+      mocks.getWorkspaceSetup.mockResolvedValue(setup("unavailable"));
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 60_000 }}>
+          <WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />
+        </SWRConfig>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      const wait = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await wait(10);
+      expect(screen.queryByText("web-checkout")).toBeNull();
+      mocks.getWorkspaceSetup.mockResolvedValue(setup("available"));
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
+      await wait(FIRST_CALL_POLL_MS + 50);
+      await wait(50);
+      expect(screen.getByText("web-checkout")).toBeTruthy();
+      await wait(FIRST_CALL_POLL_MS * 10);
+      expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps asking after a failed answer, at its own pace under the app's request sharing", async () => {
     vi.useFakeTimers();
     try {
