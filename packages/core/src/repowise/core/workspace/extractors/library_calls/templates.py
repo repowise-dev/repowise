@@ -14,7 +14,7 @@ _SLOT_RE = {"%": re.compile(r"%[sdr]"), "format": re.compile(r"\{[^{}]*\}")}
 FORMATS = frozenset(_SLOT_RE)
 _AT_START = frozenset({"lstrip", "removeprefix"})
 #: Text operations that cut something off one end.
-TRIMS = _AT_START | {"rstrip", "removesuffix"}
+TRIMS = _AT_START | {"strip", "rstrip", "removesuffix"}
 
 
 @dataclass(frozen=True)
@@ -99,15 +99,19 @@ def _host(base: Template) -> Template:
     return base[: 2 if host else 1]
 
 
-def trimmed(template: Template, operation: str, what: str) -> Template:
+def trimmed(template: Template, operation: str, what: Template) -> Template:
     """*template* after ``template.rstrip(what)`` or another of :data:`TRIMS`."""
+    if operation == "strip":
+        return trimmed(trimmed(template, "lstrip", what), "rstrip", what)
     if not template:
         return template
     first = operation in _AT_START
     end = template[0 if first else -1]
     if not isinstance(end, str):
         return template
-    cut: str = getattr(end, operation)(what)
+    if not all(isinstance(piece, str) for piece in what):
+        return (UNSETTLED,)
+    cut: str = getattr(end, operation)("".join(map(str, what)))
     return (cut, *template[1:]) if first else (*template[:-1], cut)
 
 

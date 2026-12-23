@@ -94,7 +94,7 @@ _CLIENTS = {f"{lib.module}.{name}" for lib in PYTHON_HTTP_LIBRARIES for name in 
 _SETTING_RE = re.compile(r"[A-Z][A-Z0-9_]{2,}")
 # Calls that give back the text of their first argument, or of their receiver.
 _SAME_ARGUMENT = frozenset({"str", "URL", "HttpUrl"})
-_SAME_RECEIVER = frozenset({"strip", "encode", "decode", "geturl"})
+_SAME_RECEIVER = frozenset({"encode", "decode", "geturl"})
 
 
 def text_of(value: Value) -> Template:
@@ -353,12 +353,11 @@ class Values:
         if call.name in _SAME_RECEIVER:
             return self._of(receiver, frame, depth)
         match call.args:
-            case (Text(text=what),) if call.name in TRIMS:
-                return [
-                    trimmed(t, call.name, what) for t in self._templates(receiver, frame, depth)
-                ]
-            case _ if call.name in TRIMS:
+            case () if call.name in TRIMS:
                 return self._templates(receiver, frame, depth)
+            case (what,) if call.name in TRIMS:
+                texts, cuts = (self._templates(x, frame, depth) for x in (receiver, what))
+                return [trimmed(t, call.name, cut) for t, cut in product(texts, cuts)]
             case (old, new) if call.name == "replace":
                 texts = self._templates(new, frame, depth)
                 put = texts[0] if len(texts) == 1 else (UNSETTLED,)

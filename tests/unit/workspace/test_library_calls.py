@@ -37,6 +37,8 @@ from urllib.parse import urljoin
 from app import config
 from app.config import API, ENV_URL, USERS
 
+SUFFIX = "/users"
+
 
 def names(user_id):
     requests.get(USERS)  # -> GET /v2/users
@@ -67,6 +69,12 @@ def _rest(*USERS):
 
 def rest():
     requests.get(_rest())  # -> ?
+
+
+def trimmed(unknown):
+    requests.get(USERS.removesuffix(SUFFIX))  # -> GET /v2
+    requests.get(API + "/" + "/teams/".strip("/"))  # -> GET /v2/teams
+    requests.get(USERS.rstrip(unknown))  # -> ?
 
 
 def branches(kind, body):
