@@ -201,3 +201,15 @@ def test_a_c_construct_split_by_an_if_keeps_the_functions_after_it(tmp_path: Pat
         },
     )
     assert _callees(graph, "num.c::num") == {"num.c::h"}
+
+
+def test_a_template_construction_names_the_class(tmp_path: Path) -> None:
+    """A specialization may declare other constructors than the ones the template shows."""
+    graph = _graph(
+        tmp_path,
+        {
+            "buf.h": "template <class T> class Buf {\n public:\n  Buf(T a);\n  Buf(T a, int n);\n};\n",
+            "run.cpp": '#include "buf.h"\nvoid run() { auto b = Buf<char>(1, 2); }\n',
+        },
+    )
+    assert _callees(graph, "run.cpp::run") == {"buf.h::Buf"}

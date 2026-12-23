@@ -1095,9 +1095,10 @@ class OverloadSelectionMixin:
         language = self._language_of(file_path)
         if language == "cpp":
             # A class with one constructor or none: an implicit copy may still be what runs.
-            if call.target_name in self._overloaded_names or call.target_name in (
-                self._cpp_repo_type_names()
-            ):
+            names_type = call.target_name in self._cpp_repo_type_names()
+            if names_type and call.argument_types == ():
+                return call  # ``T<int>(x)`` names the class, whatever it is given.
+            if names_type or call.target_name in self._overloaded_names:
                 return replace(call, argument_types=self._cpp_arguments(file_path, call))
             return call
         if call.target_name not in self._overloaded_names:

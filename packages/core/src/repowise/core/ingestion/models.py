@@ -473,6 +473,7 @@ class CallSite:
     # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
     # ``"null"``), a class literal (``"Class"``), a String concatenation or a
     # lambda (``"->0:value"``), else None; None overall when no argument is one.
+    # Empty where a C++ call writes template arguments, which choose before the others do.
     argument_types: tuple[str | None, ...] | None = None
     # Java: each argument that is a bare name (``start``), else None; None overall
     # when no argument is one.
