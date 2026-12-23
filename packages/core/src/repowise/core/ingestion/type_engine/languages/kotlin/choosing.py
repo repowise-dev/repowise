@@ -112,7 +112,9 @@ class Chooser:
     def _fit(self, target: Target, args: Sequence[Given], targs: tuple[Type, ...]) -> Fit | None:
         member, own = target.member, target.owner
         params = member.decl.params[1:] if target.extends else member.decl.params
-        placed = place(params, args, lenient=not _REPEATS.isdisjoint(member.decl.mods))
+        placed = place(params, args)
+        if placed is None and not _REPEATS.isdisjoint(member.decl.mods):
+            placed = place(self._defaulted(member, params), args)
         if placed is None:
             return None
         declared: Sequence[Type] = self._index.signature(member).params
@@ -153,6 +155,20 @@ class Chooser:
             any(params[i].mode == REST for i in placed),
         )
 
+    def _defaulted(self, member: MemberInfo, params: Sequence[Param]) -> list[Param]:
+        """*params* with the defaults of the function *member* overrides or is the
+        ``actual`` of, which it does not repeat."""
+
+        def compute() -> tuple[bool, ...]:
+            return tuple(map(any, zip(*self._lang.repeated(member, self._index), strict=False)))
+
+        held = self._index.answer(("kt defaults", member.id), compute, ())
+        extra = len(member.decl.params) - len(params)
+        return [
+            p._replace(default=_DEFAULT) if given else p
+            for p, given in zip(params, held[extra:] or (False,) * len(params), strict=True)
+        ]
+
     def _scores(
         self,
         params: Sequence[Param],
@@ -173,16 +189,29 @@ class Chooser:
             to = substitute(wanted[i], bound)
             if arg.open is not None:
                 score = SAME if self._takes_function(arg.open, to) else None
+            elif arg.mode == SPREAD and params[placed[i]].mode != REST:
+                return None
             elif arg.mode == SPREAD or arg.type is None or to is None:
                 score = FREE
             elif arg.literal and to in _LITERALS:
                 score = SAME if to == INT else 1
             else:
                 score = self._relate.converts(arg.type, to)
+            if score is None and self._widened(wanted[i], arg.type, bound, own):
+                score = self._relate.converts(arg.type, substitute(wanted[i], bound))
             if score is None:
                 return None
             scores.append(score)
         return scores
+
+    def _widened(self, wanted: Type, given: Type, bound: Bindings, own: str) -> bool:
+        """Binds what *wanted* mentions to a type an earlier argument and *given* share."""
+        said: Bindings = {}
+        self._relate.unify(wanted, given, own, said)
+        changed = {p: t for p, t in said.items() if bound.get(p) != t}
+        for p, t in changed.items():
+            bound[p] = common(self._relate, bound.get(p), t)
+        return bool(changed)
 
     def _takes_function(self, value: Deferred, wanted: Type) -> bool:
         """Whether a parameter of the type *wanted* takes a lambda of this shape."""
@@ -203,6 +232,9 @@ class Chooser:
             if t is None or param is None:
                 continue
             for limit in self._index.bounds(param):
+                if limit is not None and limit[0] == "v":
+                    # What an argument bound it to may be narrower than what is meant.
+                    continue
                 to = substitute(substitute(limit, target.hit.bindings), bound)
                 if self._relate.converts(t, to) is None:
                     return False
@@ -295,12 +327,29 @@ class Chooser:
         return (near < far) - (near > far) if up == down == FREE else 0
 
 
+def common(relations: Relations, a: Type, b: Type) -> Type:
+    """The nearest type both *a* and *b* are, None where nobody can say."""
+    if a is None or b is None or a == b:
+        return a if a == b else None
+    if relations.converts(a, b) not in (None, FREE):
+        return b
+    if relations.converts(b, a) not in (None, FREE):
+        return a
+    for found, info, _ in relations.index.ancestors(a).chain[1:]:
+        if info is None or found == ANY:
+            continue
+        if relations.converts(b, found) not in (None, FREE):
+            return found
+    return None
+
+
+#: Stands for a default another declaration writes.
+_DEFAULT = ("null",)
 _LITERALS = frozenset({*NUMBERS, *UNSIGNED})
 
 
-def place(params: Sequence[Param], args: Sequence[Given], *, lenient: bool) -> list[int] | None:
-    """The parameter each argument goes to, None where the count or a name does not fit.
-    *lenient*: an override or an ``actual`` does not repeat the defaults of the other."""
+def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
+    """The parameter each argument goes to, None where the count or a name does not fit."""
     last, at = len(params) - 1, 0
     placed: list[int] = []
     filled: set[int] = set()
@@ -322,10 +371,9 @@ def place(params: Sequence[Param], args: Sequence[Given], *, lenient: bool) -> l
             at += params[at].mode != REST
         placed.append(to)
         filled.add(to)
-    if not lenient:
-        for i, param in enumerate(params):
-            if i not in filled and param.default is None and param.mode != REST:
-                return None
+    for i, param in enumerate(params):
+        if i not in filled and param.default is None and param.mode != REST:
+            return None
     return placed
 
 

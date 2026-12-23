@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ...engine import TypeEngine
@@ -12,7 +12,21 @@ from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...relate import FREE, SAME, TO_ROOT
 from ...types import NULL, Type, agrees
 from ...values import Value
-from .known import ANY, ARRAY, BOOLEAN, FINAL, ITERABLE, MAP, NOTHING, UNIT, UNIVERSAL, library_key
+from .known import (
+    ANY,
+    ARRAY,
+    BOOLEAN,
+    FINAL,
+    INT,
+    ITERABLE,
+    MAP,
+    NOTHING,
+    NUMBERS,
+    UNIT,
+    UNIVERSAL,
+    UNSIGNED,
+    library_key,
+)
 from .names import Names, Rank, is_neighbour
 from .reading import KotlinReader
 
@@ -164,6 +178,30 @@ class Kotlin:
 
     def taken_apart(self, t: Type, count: int, index: Index) -> tuple[Type, ...] | None:
         return None
+
+    def repeated(self, member: MemberInfo, index: Index) -> Iterator[tuple[bool, ...]]:
+        """Which parameters have a default, in each declaration *member* overrides or is
+        the ``actual`` of. One of something unread may have any."""
+        name, owner = member.decl.name, member.owner
+        others: list[MemberInfo] = []
+        count = len(member.decl.params)
+        if owner is None:
+            return
+        if "actual" in member.decl.mods or "actual" in owner.mods:
+            others = self.names.expected(member, index)
+        if "override" in member.decl.mods:
+            chain = index.ancestors(index.instance(owner))
+            if chain.unseen:
+                yield (True,) * count
+            others = others + [
+                m
+                for _, info, _ in chain.chain[1:]
+                if info is not None
+                for m in index.own(info, name)
+            ]
+        for other in others:
+            if len(other.decl.params) == count:
+                yield tuple(p.default is not None for p in other.decl.params)
 
     def captured(self, member: MemberInfo, index: Index) -> Mapping[str, Type]:
         """The parameters of the class's own header, which only what runs while an
@@ -321,15 +359,20 @@ class Kotlin:
         return FREE if outside and wanted.library and p[1] not in FINAL else None
 
 
+#: What an integer written out goes as.
+_FROM_INT = frozenset({*NUMBERS, *UNSIGNED})
+
+
 def _types(chain: Iterable[Ancestor]) -> set[Type]:
     return {ancestor.type for ancestor in chain}
 
 
 def _arguments_fit(a: tuple[Any, ...], p: tuple[Any, ...], relations: Relations) -> bool:
     """Whether the type arguments may go together. A projection (``out T``) is not kept,
-    so one that converts either way is let through."""
+    so one that converts either way is let through, as is one number for another:
+    ``listOf(1)`` holds what its place asks for."""
     for given, wanted in zip(a[2], p[2], strict=False):
-        if agrees(given, wanted):
+        if agrees(given, wanted) or (given == INT and wanted in _FROM_INT):
             continue
         if relations.converts(given, wanted) is None and relations.converts(wanted, given) is None:
             return False

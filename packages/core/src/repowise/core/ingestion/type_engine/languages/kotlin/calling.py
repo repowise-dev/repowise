@@ -151,15 +151,18 @@ class Caller(Evaluator):
                     yield from self.constructed(info, env)
             else:
                 yield self._scoped(self.index.members(r, name).hits, env)
-        yield from self._member_extensions(name, values, env)
-        for level in self.kt.names.levels(name, env.at, self.index):
-            if None in receivers:
-                # A lambda with a receiver nobody could type: an extension beside a plain
-                # function of its name is there for it.
-                yield self._extending([Hit(m, {}, 0) for m in level.members], None, env)
-            yield from self._made(level, env)
-            for r in values:
+        # Any extension may be written for a receiver nobody could type.
+        untyped = [None] * (None in receivers)
+        yield from self._member_extensions(name, values + untyped, env)
+        levels = self.kt.names.levels(name, env.at, self.index)
+        # What a receiver in scope is given comes before a function without one.
+        for r in values:
+            for level in levels:
                 yield self._extending([Hit(m, {}, 0) for m in level.members], r, env)
+        for level in levels:
+            for r in untyped:
+                yield self._extending([Hit(m, {}, 0) for m in level.members], r, env)
+            yield from self._made(level, env)
 
     def _made(self, level: Level, env: Env) -> Iterator[Scoped]:
         """The functions without a receiver and the constructors of one *level*."""
@@ -179,18 +182,23 @@ class Caller(Evaluator):
         found, local = env.find(name)
         if found and isinstance(local, Group):
             yield self._extending(local.hits, t, env)
+        elif found and _extends(self.type_of(local)):
+            yield Scoped(values=(self.type_of(local),))
         values = [r for r in env.at.receivers if r is not None and r[0] != "o"]
         for r in env.at.receivers:
             if r is not None and r[0] == "o":
                 yield self._extending(self.statics(r, name)[0], t, env)
         for r in values:
-            yield self._extending(self.index.members(r, name).hits, t, env)
+            hits = self.index.members(r, name).hits
+            held = [self.held(h) for h in hits if h.member.is_value]
+            yield self._extending(hits, t, env)._replace(values=[*filter(_extends, held)])
         for level in self.kt.names.levels(name, env.at, self.index):
-            yield self._extending([Hit(m, {}, 0) for m in level.members], t, env)
+            scoped = self._extending([Hit(m, {}, 0) for m in level.members], t, env)
+            yield scoped._replace(outside=level.outside)
 
     def _member_extensions(self, name: str, values: list[Any], env: Env) -> Iterator[Scoped]:
         for holder in values:
-            hits = self.index.members(holder, name).hits
+            hits = self.index.members(holder, name).hits if holder is not None else ()
             if any(h.member.decl.receiver is not None for h in hits):
                 for r in values:
                     yield self._extending(hits, r, env)
@@ -277,10 +285,15 @@ class Caller(Evaluator):
         targs: tuple[Type, ...],
         env: Env,
         wanted: Type = None,
+        *,
+        strict: bool = False,
     ) -> tuple[bool, Type]:
         """Answers the call with the first of *scopes* that takes *args*: whether one
-        did, and what it gives."""
+        did, and what it gives. *strict*: something nobody read may have the name too, so
+        a lone function that does not take them is not what is meant."""
         misfits: dict[str | None, Target] = {}
+        #: Whether a value of the name has a type nobody could say.
+        unread = False
         for scope in scopes:
             if scope.targets:
                 self.spend(len(scope.targets))
@@ -294,6 +307,9 @@ class Caller(Evaluator):
                     if not t.member.library and not t.extends
                 )
             for t in scope.values:
+                if t is None:
+                    unread = True
+                    continue
                 done, given = self.invoked(t, site, args, env, wanted)
                 if done:
                     return True, given
@@ -304,7 +320,9 @@ class Caller(Evaluator):
                 self.settle(args)
                 is_type = scope.outside.rpartition(".")[2][:1].isupper()
                 return True, ("x", scope.outside, ()) if is_type else None
-        if not misfits:
+        if unread:
+            return self.invoked(None, site, args, env)
+        if not misfits or strict:
             return False, None
         self.settle(args)
         symbols = tuple(s for s in misfits if s is not None)
@@ -514,6 +532,11 @@ class Caller(Evaluator):
             return self.run(self.on(t, name, env), None, given, (), env)[1]
         finally:
             self._recording = recording
+
+
+def _extends(t: Type) -> bool:
+    """Whether *t* is a function type with a receiver, whose values go as extensions."""
+    return t is not None and t[0] == "f" and bool(t[3])
 
 
 def is_function(t: Type) -> bool:

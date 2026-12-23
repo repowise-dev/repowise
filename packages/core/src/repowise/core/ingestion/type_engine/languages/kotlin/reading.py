@@ -19,10 +19,9 @@ from ...relate import FREE
 from ...types import NULL, Type, substitute
 from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
 from ...walk import Env
-from .calling import Caller
-from .choosing import Given
+from .calling import Caller, Scoped
+from .choosing import Given, common
 from .known import (
-    ANY,
     ARRAY,
     BOOLEAN,
     CHAR,
@@ -235,29 +234,10 @@ class KotlinReader(Caller):
         known = [t for t in arms if t not in (NULL, NOTHING)]
         if not known:
             return NULL if NULL in arms else NOTHING if arms else None
-        if None in known:
-            return wanted
         held = known[0]
         for t in known[1:]:
-            if t == held:
-                continue
-            up = self.relations.converts(held, t)
-            if up is not None and up != FREE:
-                held = t
-            elif self.relations.converts(t, held) in (None, FREE):
-                held = self._above(held, t)
-                if held is None:
-                    return wanted
-        return held
-
-    def _above(self, a: Type, b: Type) -> Type:
-        """The nearest type both *a* and *b* are."""
-        for found, info, _ in self.index.ancestors(a).chain[1:]:
-            if info is None or found == ANY:
-                continue
-            if self.relations.converts(b, found) not in (None, FREE):
-                return found
-        return None
+            held = common(self.relations, held, t)
+        return held if held is not None else wanted
 
     # -- Tests -------------------------------------------------------------
 
@@ -643,7 +623,10 @@ class KotlinReader(Caller):
             return self._call_member(callee, written, env, wanted)
         held = self.value(callee, env)
         args = self.arguments_of(written, env)
-        return self.invoked(held, None, args, env, wanted)[1]
+        done, t = self.invoked(held, None, args, env, wanted)
+        if not done:
+            self.settle(args)
+        return t
 
     def _call_name(self, callee: Any, written: Any, env: Env, wanted: Type) -> Type:
         _, name, targs, site = callee
@@ -657,11 +640,16 @@ class KotlinReader(Caller):
                 info = self.index.info(local.type)
                 scopes = self.constructed(info, env) if info is not None else ()
                 done, t = self.run(scopes, site, args, given, env, wanted)
+            elif (t := self.type_of(local)) is not None:
+                done, t = self.invoked(t, site, args, env, wanted)
             else:
-                done, t = self.invoked(self.type_of(local), site, args, env, wanted)
+                # A function of the name is more likely than a value of an unread type.
+                done, t = self._after_value(self.free(name, env), site, args, given, env, wanted)
             if done:
                 return t
-        done, t = self.run(self.free(name, env), site, args, given, env, wanted)
+        unread = any(r is None or r[0] == "x" for r in env.at.receivers)
+        scopes = self.free(name, env)
+        done, t = self.run(scopes, site, args, given, env, wanted, strict=unread)
         if not done:
             self.settle(args)
             made = next((r for r in env.at.receivers if r is None or r[0] != "o"), None)
@@ -669,6 +657,10 @@ class KotlinReader(Caller):
         elif name in _CHECKS and written:
             self._hold(written[0][2], True, env)
         return t
+
+    def _after_value(self, scopes: Iterable[Scoped], *call: Any) -> tuple[bool, Type]:
+        """A call where a value nobody could type has the name."""
+        return self.run([*scopes, Scoped(values=(None,))], *call)
 
     def _local(self, group: Group, env: Env) -> Iterable[Any]:
         yield self._scoped(group.hits, env)
@@ -688,9 +680,7 @@ class KotlinReader(Caller):
         if isinstance(held, TypeName):
             t = held.type
             if t is None or t[0] != "c":
-                self.settle(args)
-                self.answer(site, OUTSIDE if t is not None else Answer(unknown="receiver"))
-                return None
+                return self._call_on(t, name, site, args, given, env, wanted)
             done, made = self._call_static(t, name, site, args, given, env, wanted)
             if done:
                 return made
@@ -806,21 +796,38 @@ class KotlinReader(Caller):
         env: Env,
         wanted: Type,
     ) -> Type:
-        """A call on something nobody could type. An extension the file imports by name is
-        what it runs, where that name is no other's."""
+        """A call on something nobody could type: an extension in sight is what it runs,
+        where the library has none of that name."""
         values = [r for r in env.at.receivers if r is not None and r[0] != "o"]
-        scopes = [self._extending(self.index.members(r, name).hits, None, env) for r in values]
+        scopes = [
+            self._of_unread(self._extending(self.index.members(r, name).hits, None, env))
+            for r in values
+        ]
         for level in self.kt.names.levels(name, env.at, self.index):
             if level.outside is not None:
                 break
-            scopes.append(self._extending([Hit(m, {}, 0) for m in level.members], None, env))
-        for scope in scopes:
-            if len({target.symbol for target in scope.targets}) == 1:
-                done, t = self.run((scope,), site, args, targs, env, wanted)
-                if done:
-                    return t
+            scope = self._extending([Hit(m, {}, 0) for m in level.members], None, env)
+            scopes.append(scope if level.explicit else self._of_unread(scope))
+        library = [t for scope in scopes for t in scope.targets if t.member.library]
+        if all(_takes_anything(t.member, self.index) for t in library):
+            done, t = self.run(scopes, site, args, targs, env, wanted)
+            if done:
+                return t
         self.settle(args)
         return self._unwritten(None, name, site, len(args))
+
+    def _of_unread(self, scope: Scoped) -> Scoped:
+        """Without the extensions of what the library declares, unless they are the file's
+        own: a value of a ``String`` or a ``List`` would most often have been typed."""
+        kept = []
+        for target in scope.targets:
+            first = self.index.signature(target.member).params[0]
+            info = self.index.info(first)
+            owner = target.member.owner
+            own = target.member.place.path == self.path and owner and owner.kind == "package"
+            if own or target.member.library or info is None or not info.library:
+                kept.append(target)
+        return scope._replace(targets=kept)
 
     def _read_super(self, expr: Any, env: Any, _wanted: Type) -> Value:
         """The constructor of the base class, run by the header or a constructor."""
@@ -852,6 +859,12 @@ class KotlinReader(Caller):
         outside = t is not None and t[0] == "x"
         self.answer(site, OUTSIDE if outside else Answer(unknown="name"))
         return t
+
+
+def _takes_anything(member: MemberInfo, index: Index) -> bool:
+    """Whether *member* extends every type there is (``let``, ``apply``)."""
+    first = index.signature(member).params[0]
+    return first is not None and first[0] == "v" and not any(index.bounds(first))
 
 
 def _path(expr: Expr) -> str | None:

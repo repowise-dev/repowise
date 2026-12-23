@@ -166,6 +166,23 @@ class Names:
             seen.append(it)
         return self.nearest(seen, path)
 
+    def expected(self, member: MemberInfo, index: Index) -> list[MemberInfo]:
+        """The ``expect`` declarations of the function *member*."""
+        owner, name = member.owner, member.decl.name
+        if owner is None:
+            return []
+        if owner.kind == "package":
+            held = self.declared(name, index).get(owner.space, ())
+            return [it for it in held if isinstance(it, MemberInfo) and "expect" in it.decl.mods]
+        index.log.ask(("type", owner.name))
+        full = full_name(owner)
+        return [
+            m
+            for info in self._types(index).get(owner.name, ())
+            if info is not owner and full_name(info) == full
+            for m in index.own(info, name)
+        ]
+
     def rank(self, path: str, it: MemberInfo | TypeInfo) -> int | None:
         other = path_of(it)
         return -1 if other == path or it.library else self._rank(path, other, is_expect(it))

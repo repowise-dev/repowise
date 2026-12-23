@@ -376,3 +376,40 @@ fun Collection<Int>.toIntArray(): IntArray
 fun Collection<Long>.toLongArray(): LongArray
 fun Collection<Float>.toFloatArray(): FloatArray
 fun Collection<Double>.toDoubleArray(): DoubleArray
+fun <T> Array<T>.toList(): List<T>
+fun <T> Array<T>.toMutableList(): MutableList<T>
+fun <T> Array<T>.toSet(): Set<T>
+fun <T> Array<T>.withIndex(): Iterable<IndexedValue<T>>
+fun <T, R> Array<T>.map(transform: (T) -> R): List<R>
+fun <T, R> Array<T>.mapIndexed(transform: (Int, T) -> R): List<R>
+fun <T, R> Array<T>.mapNotNull(transform: (T) -> R?): List<R>
+fun <T> Array<T>.filter(predicate: (T) -> Boolean): List<T>
+fun <T> Array<T>.forEach(action: (T) -> Unit)
+fun <T> Array<T>.forEachIndexed(action: (Int, T) -> Unit)
+fun <T> Array<T>.any(predicate: (T) -> Boolean): Boolean
+fun <T> Array<T>.all(predicate: (T) -> Boolean): Boolean
+fun <T> Array<T>.none(predicate: (T) -> Boolean): Boolean
+fun <T> Array<T>.count(predicate: (T) -> Boolean): Int
+fun <T> Array<T>.contains(element: T): Boolean
+fun <T> Array<T>.indexOf(element: T): Int
+fun <T> Array<T>.first(): T
+fun <T> Array<T>.first(predicate: (T) -> Boolean): T
+fun <T> Array<T>.firstOrNull(): T?
+fun <T> Array<T>.firstOrNull(predicate: (T) -> Boolean): T?
+fun <T> Array<T>.find(predicate: (T) -> Boolean): T?
+fun <T> Array<T>.last(): T
+fun <T> Array<T>.lastOrNull(): T?
+fun <T> Array<T>.single(): T
+fun <T> Array<T>.single(predicate: (T) -> Boolean): T
+fun <T> Array<T>.joinToString(separator: CharSequence = "", prefix: CharSequence = "", postfix: CharSequence = "", limit: Int = 0, truncated: CharSequence = "", transform: ((T) -> CharSequence)? = null): String
+fun <T, K> Array<T>.associateBy(keySelector: (T) -> K): Map<K, T>
+fun <T, K, V> Array<T>.associate(transform: (T) -> Pair<K, V>): Map<K, V>
+fun <T, K> Array<T>.groupBy(keySelector: (T) -> K): Map<K, List<T>>
+fun <T, R> Array<T>.flatMap(transform: (T) -> Iterable<R>): List<R>
+fun <T, R> Array<T>.fold(initial: R, operation: (R, T) -> R): R
+fun <K, V> Array<Pair<K, V>>.toMap(): Map<K, V>
+fun <K, V> Pair<K, V>.toMap(): Map<K, V>
+fun <T, K, M> Iterable<T>.associateByTo(destination: M, keySelector: (T) -> K): M
+fun <T, M> Iterable<T>.associateTo(destination: M, transform: (T) -> Any?): M
+operator fun <K, V> MutableMap<K, V>.set(key: K, value: V)
+fun <T> MutableList<T>.sortDescending()

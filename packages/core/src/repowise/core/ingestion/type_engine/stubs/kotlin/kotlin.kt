@@ -290,3 +290,12 @@ fun <E> enumValueOf(name: String): E
 fun Throwable.stackTraceToString(): String
 fun Throwable.printStackTrace()
 val Throwable.suppressedExceptions: List<Throwable>
+
+fun Number.toUInt(): UInt
+fun Number.toULong(): ULong
+fun Number.toUShort(): UShort
+fun Number.toUByte(): UByte
+fun Double.isNaN(): Boolean
+fun Double.isInfinite(): Boolean
+fun Double.isFinite(): Boolean
+fun Float.isNaN(): Boolean
