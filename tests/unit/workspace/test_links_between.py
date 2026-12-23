@@ -214,3 +214,48 @@ def test_a_pairs_rows_add_up_to_its_edge_weights():
             if t["kind"] == edge["kind"] and t["direction"] == direction
         )
         assert count == edge["weight"], edge["id"]
+
+
+def test_rows_carry_the_line_of_their_own_end():
+    route = "http::GET::/orders"
+
+    def contract(role: str, line: int, service: str, file: str) -> dict:
+        return {
+            "role": role,
+            "repo": "shop",
+            "service": service,
+            "file_path": file,
+            "contract_id": route,
+            "line": line,
+        }
+
+    link = {
+        "contract_id": route,
+        "contract_type": "http",
+        "provider_repo": "shop",
+        "provider_service": "orders",
+        "provider_file": "orders/api.py",
+        "consumer_repo": "shop",
+        "consumer_service": "cart",
+        "consumer_file": "cart/client.py",
+    }
+    nodes = [
+        {"id": f"shop::{s}", "repo": "shop", "service_path": s, "name": s}
+        for s in ("cart", "orders")
+    ]
+    contracts = [
+        contract("provider", 7, "orders", "orders/api.py"),
+        # The same id declared by another service of the repo is not this end.
+        contract("provider", 99, "billing", "billing/api.py"),
+        contract("consumer", 12, "cart", "cart/client.py"),
+    ]
+
+    def lines(rows: list[dict]) -> tuple:
+        index = build_links_index({"nodes": nodes}, {"contracts": rows, "contract_links": [link]})
+        (row,) = links_between(index, a="shop::cart", b="shop::orders")["links"]
+        return row["provider_line"], row["consumer_line"]
+
+    assert lines(contracts) == (7, 12)
+    # Two call sites in one file: neither line is the link's.
+    assert lines([*contracts, contract("consumer", 40, "cart", "cart/client.py")]) == (7, None)
+    assert lines([]) == (None, None)

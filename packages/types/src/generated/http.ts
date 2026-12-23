@@ -6965,6 +6965,8 @@ export interface WorkspaceServiceLinkEntry {
   link?: WorkspaceContractLinkEntry | null;
   provider_origin?: string | null;
   consumer_origin?: string | null;
+  provider_line?: number | null;
+  consumer_line?: number | null;
   package_dep?: WorkspacePackageDepEntry | null;
   co_change?: WorkspaceCoChangeEntry | null;
 }

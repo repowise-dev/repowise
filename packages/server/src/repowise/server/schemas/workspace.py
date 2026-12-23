@@ -239,6 +239,10 @@ class WorkspaceServiceLinkEntry(BaseModel):
     #: when that end has no stored contract row or predates origins.
     provider_origin: str | None = None
     consumer_origin: str | None = None
+    #: The line of each end's contract. None when it was not recorded, or when
+    #: the file holds the contract on more than one line.
+    provider_line: int | None = None
+    consumer_line: int | None = None
     package_dep: WorkspacePackageDepEntry | None = None
     co_change: WorkspaceCoChangeEntry | None = None
 
