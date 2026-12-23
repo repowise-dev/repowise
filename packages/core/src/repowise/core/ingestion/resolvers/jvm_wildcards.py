@@ -53,18 +53,7 @@ def wildcard_files(
         read.update(paths)
         if name in names:
             used.update(paths)
-    return tuple(
-        p for p in package.files if p in used or p not in read or _kotlin_facade(p) in names
-    )
-
-
-def _kotlin_facade(path: str) -> str | None:
-    """``UtilKt``, the class Java calls the functions of ``Util.kt`` and ``util.kt`` through.
-
-    Ceiling: a file that renames its class with ``@file:JvmName`` is not known by that name.
-    """
-    stem, dot, extension = path.rpartition("/")[2].rpartition(".")
-    return f"{stem[:1].upper()}{stem[1:]}Kt" if dot and extension == "kt" else None
+    return tuple(p for p in package.files if p in used or p not in read)
 
 
 def _written_names(path: str, ctx: ResolverContext) -> frozenset[str] | None:

@@ -7,10 +7,12 @@ escaping the CRUD layer uses.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import String, literal
+from sqlalchemy import Connection, String, literal, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
@@ -19,6 +21,32 @@ from sqlalchemy.sql.functions import FunctionElement
 #: character, so it has to be declared on the call for the escaping below to
 #: mean anything.
 LIKE_ESCAPE = "\\"
+
+#: PostgreSQL advisory lock key held while a transaction changes core tables or indexes.
+_PG_SCHEMA_LOCK_KEY = 0x7277_7363_6865_6D61  # "rwschema"
+
+
+def lock_schema(connection: Connection) -> None:
+    """On PostgreSQL, serialize schema DDL across processes until the transaction ends.
+
+    ``CREATE TABLE`` checks for the table first, so two processes opening one
+    empty database at once (a server and a worker starting together) both see
+    it missing and the second fails on ``pg_type_typname_nsp_index``. Holding
+    this lock makes the second wait, then find the tables the first committed.
+    On SQLite this does nothing, and each DDL statement there commits on its
+    own: a step that reads the schema and then changes it must take the write
+    lock itself, or accept that another opener was first.
+    """
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_SCHEMA_LOCK_KEY}
+        )
+
+
+def file_is_read_only(exc: DBAPIError) -> bool:
+    """Whether SQLite refused a write because the file is read-only, not because it is locked."""
+    # The low byte is the primary code; the rest says why the file is read-only.
+    return getattr(exc.orig, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_READONLY
 
 
 def escape_like(value: str) -> str:

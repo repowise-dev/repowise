@@ -202,11 +202,13 @@ def _note_statement(state: Any) -> None:
 
 
 def _pending_inputs(session: Session) -> set[_Write]:
-    # ``__dict__``: reading an expired attribute would query, and this also
-    # runs outside a flush.
+    # ``dirty`` also lists a row whose attributes were set to the values they
+    # had, which writes nothing. ``__dict__``: reading an expired attribute
+    # would query, and this also runs outside a flush.
+    changed = (obj for obj in session.dirty if session.is_modified(obj))
     writes = {
         (getattr(obj, "__tablename__", ""), obj.__dict__.get("repository_id"))
-        for obj in (*session.new, *session.dirty, *session.deleted)
+        for obj in (*session.new, *changed, *session.deleted)
     }
     return {write for write in writes if write[0] not in UNRELATED_TABLES}
 

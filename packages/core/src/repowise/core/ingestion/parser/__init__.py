@@ -50,6 +50,7 @@ from ..extractors.imports.rust import (
 from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
+from ..lang_helpers.jvm_header import jvm_module_name
 from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
 from ..lang_helpers.python import is_local_definition
 from ..language_configs import LANGUAGE_CONFIGS, LanguageConfig
@@ -64,6 +65,7 @@ from ..python_local_refs import (
 from ..python_registrars import registering_functions
 from ..salesforce_soql import apex_schema_refs
 from ..sfc_source import component_call_sites, prepare_source, scan
+from ..source_mask import drop_jvm_comments
 from ..special_handlers import SPECIAL_HANDLER_LANGUAGES, parse_special
 
 if TYPE_CHECKING:
@@ -315,7 +317,7 @@ class ASTParser:
             symbols=symbols,
             imports=imports,
             exports=_derive_exports(symbols),
-            module_name=_go_package_name(root) if lang == "go" else None,
+            module_name=_module_name(lang, file_info.path, root, src),
             export_aliases=ts_export_aliases(src) if lang in _TS_JS_LANGUAGES else {},
             calls=calls,
             heritage=extract_heritage(matches, config, file_info, src),
@@ -332,6 +334,15 @@ class ASTParser:
             grammar_tag=grammar_tag,
             flow=flow_facts(lang, file_info.path, root, source, symbols, dropped),
         )
+
+
+def _module_name(lang: str, path: str, root: Any, src: str) -> str | None:
+    """What the file's header names it to other files, in the languages that have one."""
+    if lang == "go":
+        return _go_package_name(root)
+    if lang in ("java", "kotlin", "scala"):
+        return jvm_module_name(path, drop_jvm_comments(src)) or None
+    return None
 
 
 def _go_package_name(root: Any) -> str | None:

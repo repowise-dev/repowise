@@ -924,8 +924,9 @@ class ParsedFile:
     symbols: list[Symbol]
     imports: list[Import]
     exports: list[str]  # names exported by this file
-    # Go's package clause affects the names callers use after importing a
-    # directory, but it is not a Symbol. Store it for incremental surface checks.
+    # What the header names the file to others, which is not a Symbol: Go's
+    # package clause, a JVM file's package and a Kotlin file's class. Store it
+    # for incremental surface checks.
     module_name: str | None = None
     # ``{exported name: local name}`` where a TS/JS module publishes a symbol
     # it declares under a different name (``export { stringType as string }``).

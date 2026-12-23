@@ -811,6 +811,8 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # callee's file imports as `pkg`; its tail comes from the shared helper. The
     # second `go.py` site walks a go receiver (`v.f.g`) the same way, hop by hop.
     _PREFIX + "call_resolver.py": 3,
+    # A Kotlin `fun` declaration's head, up to its parameters: the function's name.
+    _PREFIX + "lang_helpers/jvm_header.py": 1,
     # Symbol IDs: a type node's file and name, and a method's enclosing class.
     _PREFIX + "call_inheritance.py": 3,
     _PREFIX + "call_receiver_typing/__init__.py": 3,
@@ -2008,9 +2010,10 @@ class TestRuntimeSetupAsksTheOwners:
 #
 # One store can hold several repositories, and a page id does not name its own.
 # ``crud/pages.py`` owns the read by id; a query of another shape filters on
-# ``Page.repository_id`` itself.
+# ``Page.repository_id`` itself. Its ``page_owners`` alone asks which
+# repositories hold an id.
 
-_PAGES_HOME = _CORE + "persistence/crud/pages.py"
+_PAGE_OWNERS = (_CORE + "persistence/crud/pages.py", "page_owners")
 
 
 def _is_page(node: ast.AST) -> bool:
@@ -2036,11 +2039,11 @@ def _matches_page_id(node: ast.AST) -> bool:
 
 
 def _unscoped_page_lookups(tree: ast.AST) -> list[int]:
-    """Lines of ``<session>.get(Page, ...)`` and of ``where`` calls that match a page
-    id and no repository.
+    """Lines of ``<session>.get(Page, <id>)``, of ``where`` calls that match a page id
+    and no repository, and of ``rows_in``/``scalars_in`` over ``Page.id`` likewise.
 
-    Ceiling: one call at a time and the model by its own name, so a clause built
-    apart from its query and raw SQL pass.
+    Ceiling: one call at a time and the model by its own name, so a clause or query
+    built apart from its call and raw SQL pass.
     """
     found = []
     for node in ast.walk(tree):
@@ -2048,7 +2051,16 @@ def _unscoped_page_lookups(tree: ast.AST) -> list[int]:
             continue
         callee = _callee_name(node.func)
         if callee == "get" and node.args and _is_page(node.args[0]):
-            found.append(node.lineno)
+            if not (len(node.args) > 1 and isinstance(node.args[1], ast.Tuple)):
+                found.append(node.lineno)
+        elif callee in ("rows_in", "scalars_in") and len(node.args) > 2:
+            query, column = node.args[1:3]
+            if (
+                _is_page_column(column, "id")
+                and isinstance(query, ast.Call)
+                and not any(_is_page_column(n, "repository_id") for n in ast.walk(query))
+            ):
+                found.append(node.lineno)
         elif callee == "where":
             clauses = [n for arg in node.args for n in ast.walk(arg)]
             if any(map(_matches_page_id, clauses)) and not any(
@@ -2060,12 +2072,21 @@ def _unscoped_page_lookups(tree: ast.AST) -> list[int]:
 
 class TestPagesAreReadByRepository:
     def test_no_page_lookup_by_id_alone(self) -> None:
-        found = [
-            f"{src.rel}:{line}"
-            for src in _parsed()
-            if "/src/repowise/" in src.rel and src.rel != _PAGES_HOME
-            for line in _unscoped_page_lookups(src.tree)
-        ]
+        home, owners = _PAGE_OWNERS
+        found = []
+        for src in _parsed():
+            if "/src/repowise/" not in src.rel:
+                continue
+            allowed = [
+                range(n.lineno, (n.end_lineno or n.lineno) + 1)
+                for n in ast.walk(src.tree)
+                if src.rel == home and isinstance(n, ast.AsyncFunctionDef) and n.name == owners
+            ]
+            found += [
+                f"{src.rel}:{line}"
+                for line in _unscoped_page_lookups(src.tree)
+                if not any(line in lines for lines in allowed)
+            ]
         assert not found, (
             "A page looked up by id without its repository:\n  "
             + "\n  ".join(found)
@@ -2078,11 +2099,19 @@ class TestPagesAreReadByRepository:
             "page = await session.get(Page, page_id)",
             "q = select(Page).where(Page.id == page_id)",
             "q = delete(Page).where(Page.id.in_(ids), Page.page_type == kind)",
+            "held = await scalars_in(session, select(Page.id), Page.id, ids)",
         ],
     )
     def test_the_guard_sees_a_lookup(self, snippet: str) -> None:
         assert _unscoped_page_lookups(ast.parse(snippet))
 
-    def test_the_guard_passes_a_scoped_lookup(self) -> None:
-        snippet = "q = select(Page).where(Page.repository_id == repo_id, Page.id.in_(ids))"
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "q = select(Page).where(Page.repository_id == repo_id, Page.id.in_(ids))",
+            "page = await session.get(Page, (repo_id, page_id))",
+            "rows = await rows_in(s, select(Page).where(Page.repository_id == r), Page.id, ids)",
+        ],
+    )
+    def test_the_guard_passes_a_scoped_lookup(self, snippet: str) -> None:
         assert not _unscoped_page_lookups(ast.parse(snippet))
