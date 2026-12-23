@@ -862,7 +862,8 @@
         "receiver_call": {
           "target_name": "matcher",
           "receiver_name": "p",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 2421,
         "scope_name": null,

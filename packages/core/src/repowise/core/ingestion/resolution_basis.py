@@ -11,6 +11,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+#: Guessed origins no resolver writes any more. An index built before that holds them
+#: until its files are resolved again. They can go when no such index can be opened.
+RETIRED_GUESSES: frozenset[str] = frozenset({"import_elsewhere", "receiver_framework_global"})
+
 # Resolution origins the vocabulary in ``models.ResolutionOrigin`` annotates at
 # or below 0.75 confidence. Each binds a name to a symbol that merely exists
 # somewhere in the repo, so the edge is a guess, not a fact. NULL is not in
@@ -24,6 +28,7 @@ GUESSED_ORIGINS: frozenset[str] = frozenset(
         "receiver_typed_global",
         "receiver_field_global",
         "return_type_global",
+        *RETIRED_GUESSES,
     }
 )
 

@@ -5,13 +5,14 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Callable, Collection, Iterable
 
+from ...frontend import LIBRARY
 from ...types import Type
+from .values import A_MODULE
 
 #: ``(module as written, resolved file, ((name in the source module or None, source
 #: file), ...))`` of one import statement.
 PythonImport = tuple[str, str | None, tuple[tuple[str | None, str | None], ...]]
 
-LIBRARY = "~"
 _EXTERNAL = "external:"
 #: Modules that declare what a bundled one does.
 _SAME = {"typing_extensions": "typing", "collections.abc": "typing", "types": "typing"}
@@ -22,6 +23,17 @@ def spellings(module: str) -> tuple[str, ...]:
     return (module, *(name for name, same in _SAME.items() if same == module))
 
 
+def _folders(files: Collection[str]) -> frozenset[str]:
+    """The folders with a file of the repo anywhere below."""
+    found: set[str] = set()
+    for path in files:
+        folder = posixpath.dirname(path)
+        while folder and folder not in found:
+            found.add(folder)
+            folder = posixpath.dirname(folder)
+    return frozenset(found)
+
+
 class Modules:
     def __init__(
         self,
@@ -30,6 +42,7 @@ class Modules:
         imports: Callable[[str], Iterable[PythonImport]],
     ) -> None:
         self._files = files
+        self._folders = _folders(files)
         self._library = library
         self._imports = imports
         self._tables: dict[str, dict[tuple[str, str | None], tuple[str | None, str | None]]] = {}
@@ -54,7 +67,7 @@ class Modules:
         if source.startswith(_EXTERNAL):
             name = source[len(_EXTERNAL) :]
             name = _SAME.get(name, name)
-            return ("m", LIBRARY + name) if LIBRARY + name in self._library else ("x", name, ())
+            return ("m", LIBRARY + name) if LIBRARY + name in self._library else ("x", name, A_MODULE)
         return ("m", source)
 
     def _library_module(self, module: str) -> Type:
@@ -91,13 +104,10 @@ class Modules:
             return held, held[1] if held is not None and held[0] == "m" else None
         table = self._table(path)
         found = table.get((module, name))
-        if found is None and not module.strip("."):
-            # ``from . import name`` is kept as an import of the module ``.name``.
-            found = table.get((module + name, name))
-            if found is not None:
-                return self._module(found[0]), None
         if found is None:
-            return None, None
+            # ``from . import name`` is kept as an import of the module ``.name``.
+            beside = None if module.strip(".") else table.get((module + name, name))
+            return (None, None) if beside is None else self._beside(path, module, beside[0])
         source = self._module(found[0])
         if source is None or source[0] == "x":
             return source, None
@@ -109,6 +119,18 @@ class Modules:
             # The name is a module, unless the package itself binds it to something else.
             return source, self._file_of(posixpath.dirname(at))
         return source, source[1]
+
+    def _beside(self, path: str, dots: str, target: str | None) -> tuple[Type, str | None]:
+        """What ``from . import name`` reads, *target* being the module ``.name``."""
+        folder = path
+        for _ in dots:
+            folder = posixpath.dirname(folder)
+        own = self._file_of(f"{folder}/__init__".lstrip("/"))
+        inner = self._module(target)
+        if own is None or own == path:
+            return inner, None
+        # What the package itself binds comes before a file of that name.
+        return inner or ("m", own), own
 
     def _file_of(self, base: str) -> str | None:
         for path in (f"{base}/__init__.py", f"{base}.py"):
@@ -124,5 +146,9 @@ class Modules:
             return ("m", inner) if inner in self._library else None
         if not path.endswith("/__init__.py") and not path.endswith("/"):
             return None
-        found = self._file_of(posixpath.join(posixpath.dirname(path), name))
+        whole = posixpath.join(posixpath.dirname(path), name)
+        found = self._file_of(whole)
+        if found is None:
+            self.ask(("file", f"{whole}/"))
+            found = f"{whole}/" if whole in self._folders else None
         return ("m", found) if found is not None else None

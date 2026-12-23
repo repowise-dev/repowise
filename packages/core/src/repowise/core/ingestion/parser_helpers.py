@@ -448,7 +448,8 @@ def python_load_time_names(root: Node, src: str) -> frozenset[str]:
                 if kind in ("function_definition", "lambda")
                 else None
             )
-            stack.extend(c for c in node.children if body is None or c != body)
+            inner = node.named_children
+            stack += inner if body is None else [c for c in inner if c != body]
     return frozenset(names)
 
 
@@ -724,14 +725,26 @@ def _explicit_interface(def_node: Node, language: str) -> str | None:
             if child.type == "explicit_interface_specifier" and child.named_children:
                 return child.named_children[0].text.decode("utf-8", "replace")
         return None
-    if language == "rust" and def_node.type == "function_item":
-        body = def_node.parent
-        impl = body.parent if body is not None and body.type == "declaration_list" else None
-        if impl is not None and impl.type == "impl_item":
-            trait = impl.child_by_field_name("trait")
-            if trait is not None:
-                return trait.text.decode("utf-8", "replace")
+    if language == "rust":
+        return _rust_impl_text(def_node, "trait")
     return None
+
+
+def _rust_implementing_type(def_node: Node) -> str | None:
+    """``Repo<Mem>`` for a ``fn`` written directly in ``impl Store for Repo<Mem>``."""
+    if _rust_impl_text(def_node, "trait") is None:
+        return None
+    return _rust_impl_text(def_node, "type")
+
+
+def _rust_impl_text(def_node: Node, field: str) -> str | None:
+    """The *field* of the ``impl`` block a Rust ``fn`` is written directly in, as written."""
+    body = def_node.parent if def_node.type == "function_item" else None
+    impl = body.parent if body is not None and body.type == "declaration_list" else None
+    if impl is None or impl.type != "impl_item":
+        return None
+    written = impl.child_by_field_name(field)
+    return written.text.decode("utf-8", "replace") if written is not None else None
 
 
 # Nodes between a C++ declaration's ``@symbol.def`` node and the template head over it.

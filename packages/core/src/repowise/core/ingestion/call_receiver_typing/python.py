@@ -25,5 +25,5 @@ class PythonTypes:
 
     def _python_imports(self, path: str) -> Iterator[PythonImport]:
         for held in self._parsed_files[path].imports:  # type: ignore[attr-defined]
-            names = tuple((b.exported_name, b.source_file) for b in held.bindings)
+            names = tuple((b.exported_name, b.source_file) for b in held.bindings if b.local_name != "*")
             yield held.module_path, held.resolved_file, names

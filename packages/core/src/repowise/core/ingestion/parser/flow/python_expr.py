@@ -37,14 +37,17 @@ _HANDED_OVER = frozenset(
 _TYPE_TEXT = re.compile(r"[A-Za-z_][\w.]*(\s*[\[|].*)?", re.DOTALL)
 
 
-#: A string up to this long may pick an overload (``Literal["rb"]``), so its text is kept.
+#: The text of a string is kept where it may pick an overload (``Literal["rb"]``) or name
+#: something (``__all__``). Any other, a message or a docstring, is None: left out.
 _SHORT_TEXT = 24
+_NAME_TEXT = re.compile(rb"[\w.-]{1,200}")
 #: No index into a tuple has more digits.
 _MAX_DIGITS = 9
 
 
 def text(node: Any) -> str:
-    return str(node.text.decode("utf-8", "replace"))
+    written: str = node.text.decode("utf-8", "replace")
+    return written
 
 
 def named(node: Any) -> list[Any]:
@@ -192,14 +195,18 @@ class ExpressionReader:
             digits = text(node)
             return ("lit", "int", int(digits)) if digits.isdecimal() and len(digits) <= _MAX_DIGITS else ("lit", "int")
         if kind in ("string", "concatenated_string"):
-            for child in node.named_children:
-                self.read(child)
-            head = text(node)[:3].lower().split('"')[0].split("'")[0]
-            if "b" in head:
+            children = node.named_children
+            for child in children:
+                if child.type in ("interpolation", "string"):
+                    self.read(child)
+            head = node.text[:3].lower().partition(b'"')[0].partition(b"'")[0]
+            if b"b" in head:
                 return ("lit", "bytes")
-            body = [c for c in node.children if c.type == "string_content"]
-            short = len(body) == 1 and len(body[0].text) <= _SHORT_TEXT and "f" not in head
-            return ("lit", "str", text(body[0])) if short else ("lit", "str")
+            if b"f" in head or kind == "concatenated_string":
+                return ("lit", "str")
+            body = b"".join(c.text for c in children if c.type == "string_content")
+            keeps = len(body) <= _SHORT_TEXT or _NAME_TEXT.fullmatch(body)
+            return ("lit", "str", body.decode("utf-8", "replace") if keeps else None)
         return ("lit", _LITERALS[kind], kind == "true") if kind != "float" else ("lit", "float")
 
     def _read_interpolation(self, node: Any) -> Expr:
@@ -320,12 +327,13 @@ class ExpressionReader:
         body = [c for c in node.children if c.type == "string_content"]
         written = text(body[0]).strip() if len(body) == 1 else ""
         if not _TYPE_TEXT.fullmatch(written):
-            return ("lit", "str")
+            return self.read(node)
         parsed = Parser(_get_language("python")).parse(written.encode()).root_node
         inner = named(parsed)
         if parsed.has_error or [n.type for n in inner] != ["expression_statement"]:
-            return ("lit", "str")
-        return ("quoted", self._quiet().type_text(named(inner[0])[0]))
+            return self.read(node)
+        # ``Literal["csv"]`` means the text, and not a type of that name.
+        return ("quoted", self._quiet().type_text(named(inner[0])[0]), written)
 
     def _quiet(self) -> ExpressionReader:
         """A reader whose positions are not the file's, so that it records none."""
@@ -515,7 +523,26 @@ class ExpressionReader:
             return self._assume_both(test, truth).copy()
         if test.type == "call":
             return self._assume_call(test, truth)
+        if test.type == "comparison_operator" and truth:
+            return self._assume_exact(test)
         return self.state.copy()
+
+    def _assume_exact(self, test: Any) -> State:
+        """The state where ``type(x) is A`` holds. Where it does not, *x* may be of a
+        class below ``A``."""
+        after = self.state.copy()
+        sides = named(test)
+        sign = "".join(c.type for c in test.children if not c.is_named)
+        if len(sides) != 2 or sign not in ("is", "==") or sides[0].type != "call":
+            return after
+        args = sides[0].child_by_field_name("arguments")
+        given = named(args) if args.type == "argument_list" else []
+        path = path_of(given[0]) if len(given) == 1 else None
+        if path is not None and text(sides[0].child_by_field_name("function")) == "type":
+            tested = ("isinstance", self.read(sides[1]))
+            number = self.unit.define(("narrow", self.read(given[0]), tested, True))
+            after.bind(path, (number,))
+        return after
 
     def _assume_both(self, test: Any, truth: bool) -> State:
         """:meth:`assume` for ``and`` and ``or``, made once however often it is asked."""

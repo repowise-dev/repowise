@@ -1508,7 +1508,7 @@ class LanguageStrategiesMixin:
             return None
         type_id = self._java_written_type(file_path, caller_id, receiver)
         if type_id is None:
-            return self._resolve_one(file_path, replace(call, receiver_name=None))
+            return self._free_call_tiers(file_path, replace(call, receiver_name=None), caller_id)
         found = self._java_member_target(file_path, call, caller_id, type_id)
         if found is None:
             return None

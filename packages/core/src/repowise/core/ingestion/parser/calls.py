@@ -27,6 +27,9 @@ from ..python_tasks import is_fire_and_forget
 
 _node_text = node_text
 
+# ``this.field`` and ``a.b.c``, a path of names the resolver walks field by field.
+_JAVA_OWN_FIELD = re.compile(r"(?:this|super)\.([A-Za-z_$][\w$]*)")
+_JAVA_FIELD_PATH = re.compile(r"[a-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
 # ``Outer.Inner``: capitalised names, each after the first holding a lower-case
 # letter, so ``X.CONST`` is not one. Same shape as the java.scm member-type pattern.
 _JAVA_MEMBER_TYPE_PATH = re.compile(
@@ -79,15 +82,45 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     return CallReceiver(target_name, receiver_name, argument_count)
 
 
-def _java_member_type_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
-    """*inner* with its ``Outer.Inner`` receiver, as the chain head ``Outer.Inner.m()`` writes it."""
+def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
+    """*inner* with the receiver java.scm captures for the same call outside a chain.
+
+    ``Outer.Inner.m()``, ``new Foo().m()``, ``((Foo) x).m()``, ``this.field.m()``
+    and ``a.b.m()``. Either way the call is marked as one on an expression.
+    """
     obj = node.child_by_field_name("object")
-    if obj is None or obj.type != "field_access":
+    if obj is None:
         return inner
-    path = "".join(_node_text(obj, src).split())
-    if not _JAVA_MEMBER_TYPE_PATH.fullmatch(path):
-        return inner
-    return replace(inner, receiver_name=path)
+    name = None
+    if obj.type == "field_access":
+        path = "".join(_node_text(obj, src).split())
+        own_field = _JAVA_OWN_FIELD.fullmatch(path)
+        if own_field:
+            name = own_field.group(1)
+        elif _JAVA_MEMBER_TYPE_PATH.fullmatch(path) or _JAVA_FIELD_PATH.fullmatch(path):
+            name = path
+    else:
+        name = _java_written_object_type(obj, src)
+    return replace(inner, receiver_name=name, unnamed_object=True)
+
+
+def _java_written_object_type(obj: Node, src: str) -> str | None:
+    """The class ``new Foo<T>()``, ``new Outer.Inner()`` or ``((Foo) x)`` writes, as a receiver name."""
+    if obj.type == "parenthesized_expression" and obj.named_children:
+        obj = obj.named_children[0]
+        if obj.type != "cast_expression" or len(obj.children_by_field_name("type")) != 1:
+            return None
+    elif obj.type != "object_creation_expression":
+        return None
+    written = obj.child_by_field_name("type")
+    if written is not None and written.type == "generic_type":
+        written = written.named_children[0]
+    if written is None:
+        return None
+    name = "".join(_node_text(written, src).split())
+    if written.type == "type_identifier" or _JAVA_MEMBER_TYPE_PATH.fullmatch(name):
+        return name
+    return None
 
 
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
@@ -444,6 +477,7 @@ def _extract_calls(
         ],
         key=lambda t: (t[0], -t[1]),
     )
+    nested = [(s.start_line, s.end_line) for s in symbols if is_local_definition(s)]
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
@@ -451,7 +485,7 @@ def _extract_calls(
         if "call.site" not in capture_dict:
             continue
         found = _call_from_match(
-            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges
+            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges, nested
         )
         if found is not None:
             calls.append(found)
@@ -465,8 +499,10 @@ def _call_from_match(
     src: str,
     call_builtins: frozenset[str],
     symbol_ranges: list[tuple[int, int, str]],
+    nested: list[tuple[int, int]],
 ) -> tuple[tuple[int, int, str], CallSite] | None:
-    """One call match as ``(site key, CallSite)``, or None to drop it."""
+    """One call match as ``(site key, CallSite)``, or None to drop it. *nested* has the
+    lines of the Python functions and classes inside a function."""
     site_nodes = capture_dict.get("call.site", [])
     target_nodes = capture_dict.get("call.target", [])
     if not site_nodes or not target_nodes:
@@ -508,13 +544,13 @@ def _call_from_match(
         _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
-        receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
+        receiver_call = _java_chain_receiver(receiver_call_nodes[0], receiver_call, src)
     if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
-    if language == "python":
+    if any(start <= line <= end for start, end in nested):
         defining = definition_time_scopes(site_node)
         if defining:
             symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]

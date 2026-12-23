@@ -396,14 +396,39 @@ def request_principal(request: Request) -> Principal | None:
     return getattr(request.state, "principal", None)
 
 
+def repo_checked_principal(request: Request) -> Principal | None:
+    """The request's principal when repo checks run for it; None for an
+    unrestricted caller."""
+    principal = request_principal(request)
+    return principal if principal is not None and checks_repo_access(principal) else None
+
+
 def scoped_repo_id(request: Request) -> str | None:
     """The repo a repo-restricted principal was authorised for on this request;
-    None for unrestricted callers. Routes that load an object by its own id
-    check it belongs to this repo."""
-    principal = request_principal(request)
-    if principal is None or not checks_repo_access(principal):
-        return None
-    return _route_repo_id(request)
+    None for unrestricted callers and for routes that name no repo."""
+    return _route_repo_id(request) if repo_checked_principal(request) is not None else None
+
+
+async def may_reach_object_repo(
+    request: Request, session: AsyncSession, repository_id: str
+) -> bool:
+    """Whether the caller may do this request's action in the repo that owns an
+    object the route loaded by the object's own id.
+
+    ``verify_api_key`` runs before that repo is known, so the handler asks here.
+    A ``repo_id`` the request names has to be the owner too.
+    """
+    from repowise.core.persistence import crud
+
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return True
+    repo = await crud.get_repository(session, repository_id)
+    identifiers = await repo_identifiers(session, repo) if repo is not None else (repository_id,)
+    named = _route_repo_id(request)
+    if named is not None and named not in identifiers:
+        return False
+    return authorize_repo(principal, identifiers, request_action(request))
 
 
 async def verify_api_key(

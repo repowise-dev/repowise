@@ -87,6 +87,9 @@ class _File:
         self.taken: dict[str, int] = {}
         #: Module names that functions assign (``global x``).
         self.assigned: dict[str, list[tuple[Unit, int]]] = {}
+        #: Attributes set on an object that is not ``self``: ``.x``, and ``app.x`` as well
+        #: for one with a name.
+        self.set_elsewhere: set[str] = set()
         self._waiting: list[Any] = []
 
     def place(self, name: str) -> str:
@@ -156,6 +159,9 @@ class _File:
             yield Member(name, "name", value=value)
         for module in dict.fromkeys(self.stars):
             yield Member("*", "star", value=("import", module, "*"))
+        for name in sorted(self.set_elsewhere):
+            # The dot keeps it apart from the names the module exports.
+            yield Member(name, "attribute", receiver=())
 
 
 #: The value a name already had, in what it is given.
@@ -247,6 +253,13 @@ class DefinitionReader(BodyReader):
         held = self._own_class(owner) if owner.type == "identifier" else None
         if held is not None:
             held.assigned.setdefault(name, []).append((self.unit, number))
+        else:
+            self.file.set_elsewhere.add(f".{name}")
+            if owner.type == "identifier":
+                self.file.set_elsewhere.add(f"{text(owner)}.{name}")
+
+    def symbol_of(self, target: Any, name: str) -> str | None:
+        return self.file.ids.at(target, name)
 
     def declared_attribute(self, target: Any, written: Expr) -> None:
         held = self._own_class(target)

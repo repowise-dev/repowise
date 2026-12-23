@@ -185,6 +185,10 @@ def _is_type_alias_annotation(expr: ast.expr) -> bool:
     return False
 
 
+#: The nodes :func:`_type_expressions_of` has an answer for.
+_CARRIES_TYPES = (ast.stmt, ast.arg)
+
+
 def _type_expressions_of(node: ast.AST) -> list[ast.expr]:
     """Return type or annotation expressions carried by *node*."""
     type_alias_cls = getattr(ast, "TypeAlias", None)
@@ -312,12 +316,27 @@ def _loaded_refs(node: ast.AST) -> Iterator[tuple[ast.AST, int]]:
     """Each loaded name or attribute with its line, quoted annotations included.
 
     ``Store`` and ``Del`` names are definitions, not uses."""
-    for sub in ast.walk(node):
-        if isinstance(sub, (ast.Name, ast.Attribute)) and isinstance(sub.ctx, ast.Load):
-            yield sub, sub.lineno
+    # ``ast.walk`` also looks into names, constants, operators and contexts.
+    pending = [node]
+    while pending:
+        sub = pending.pop()
+        kind = type(sub)
+        if kind is ast.Constant:
             continue
-        for expr in _type_expressions_of(sub):
-            yield from _forward_ref_nodes(expr)
+        if kind is ast.Name or kind is ast.Attribute:
+            if type(sub.ctx) is ast.Load:
+                yield sub, sub.lineno
+            if kind is ast.Name:
+                continue
+        elif isinstance(sub, _CARRIES_TYPES):
+            for expr in _type_expressions_of(sub):
+                yield from _forward_ref_nodes(expr)
+        for name in sub._fields:
+            held = getattr(sub, name, None)
+            if type(held) is list:
+                pending += [one for one in held if isinstance(one, ast.AST)]
+            elif isinstance(held, ast.AST) and name not in ("ctx", "op"):
+                pending.append(held)
 
 
 def _names_nested(ref: ast.AST, outer: str, inner: str, in_outer: bool) -> bool:

@@ -18,6 +18,8 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("bases", type key)``            the type's written bases, and the answer made of them
 ``("bounds", owner)``              the bounds of its type parameters
 ``("member", type key, name)``     the members of that name the type itself declares
+``("declaring", name)``             the types of the repo that declare a member of that name
+``("callable", name)``              whether the repo has a function or type of that name
 ``("sig", member id)``             a member's resolved signature, an answer
 ``("param", member id, position)`` one parameter's type, an answer
 ``("written", member id)``         its written return type, an answer
@@ -25,7 +27,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("members", type, name)``        the members of a type and its ancestors, an answer
 ``("ext", name)``                  the extension members of that name
 ``("import", path, module)``       where that import of the file leads
-``("file", path)``                 whether the repo has that file
+``("file", path)``                 whether the repo has that file, or a folder (``a/b/``)
 =================================  ======================================================
 """
 

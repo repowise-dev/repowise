@@ -7,6 +7,7 @@ the last build are the only way to them (``ingestion/type_engine/stored_reads.py
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,10 @@ from repowise.core.ingestion.type_engine.stored_reads import (
     unpack_rows,
 )
 from repowise.core.pipeline.incremental.resolution_cache import load_cache
-from repowise.core.pipeline.incremental.surface import SURFACE_PATCH_LANGUAGES
+from repowise.core.pipeline.incremental.surface import (
+    SURFACE_PATCH_LANGUAGES,
+    _changed_declarations,
+)
 from tests.unit._graph_edits import _files
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
@@ -309,3 +313,42 @@ def test_rows_are_kept_where_changed_declarations_are_patched() -> None:
 
     engines = {name for name, held in _LANGUAGE_CALL_STRATEGIES.items() if held.engine}
     assert engines & SURFACE_PATCH_LANGUAGES == READS_KEPT
+
+
+def test_an_attribute_set_in_another_file_reopens_what_was_the_librarys(tmp_path: Path) -> None:
+    files = _files("""
+=== app/__init__.py
+=== app/cams.py
+class Cams:
+    def scan(self):
+        return 1
+=== app/start.py
+def start(app):
+    return app
+=== app/use.py
+from web import Request
+
+def use(request: Request):
+    request.scan()
+""")
+    setting = {
+        "app/start.py": """
+from app.cams import Cams
+
+def start(app):
+    app.scan = Cams().scan
+    return app
+"""
+    }
+    repo = PatchedRepo(tmp_path, files)
+    before = repo.full
+    plan, wrong, _ = repo.update({**files, **setting})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "app/use.py" in plan.scope
+    assert before != repo.full
+
+
+def test_a_file_that_could_not_be_lowered_is_one_the_engine_does_not_have() -> None:
+    unread = SimpleNamespace(flow=None, file_info=SimpleNamespace(language="python"))
+    assert ("file", "a.py") in _changed_declarations({"a.py": (unread, unread)})

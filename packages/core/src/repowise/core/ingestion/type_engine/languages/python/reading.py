@@ -18,14 +18,15 @@ from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
 from .modules import spellings
 from .operations import Argument, Operations, as_class, over
-from .program import Program, from_library, produced, rest_of
-from .values import MISSING, SOME_CLASS, builtin, known_union
+from .program import Program, from_library, function_name, produced, rest_of
+from .values import MISSING, OFF_OBJECT, SOME_CLASS, builtin, known_union
 
 #: More functions than this and a call may run anything.
 _MAX_TARGETS = 4
 CAST = "~typing::cast()#0"
 
 _FORMS = "typing."
+_INTERFACES = "~typing|"
 _FIRST_OF = frozenset({"Annotated", "Final", "ClassVar", "Required", "NotRequired", "ReadOnly"})
 _SPECIAL_CALLS = frozenset({CAST, "~builtins|type"})
 
@@ -85,7 +86,11 @@ class PythonReader(Definitions):
         form = t[0]
         if form == "b":
             function = self._program.member(t[1])
-            return () if from_library(function.place.path) else _symbol(function.decl.symbol_id)
+            if not from_library(function.place.path):
+                return _symbol(function.decl.symbol_id)
+            # A class of the repo may stand behind an interface (``Mapping``).
+            behind = t[2] is not None and t[2][0] == "c" and t[2][1].startswith(_INTERFACES)
+            return None if behind and self._program.may_give(t[2], function_name(function)) else ()
         if form == "f":
             return _symbol(t[4])
         if form == "y":
@@ -156,6 +161,7 @@ class PythonReader(Definitions):
         if mode in ("*", "**"):
             return rest_of(mode, t)
         if t is None and default is not None and (len(expr) < 4 or expr[3] is None):
+            # Mostly there to hold on to a value of the function around: ``_x=x``.
             given = self.read(default, env)
             return None if given == NULL else given
         return t
@@ -180,6 +186,18 @@ class PythonReader(Definitions):
     def _read_assigned(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         given = self.read(expr[2], env)
         return given if given is not None else self.read(expr[1], env)
+
+    def _read_titled(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
+        """A lambda that a variable is given: a call of it runs what the variable names."""
+        t = self.read(expr[1], env)
+        return (*t[:4], expr[2]) if t is not None and t[0] == "f" else t
+
+    def _read_checked(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
+        """A name bound under ``if TYPE_CHECKING:`` and in its ``else``: what runs, where
+        that is code of the repo, and what the type checker sees elsewhere."""
+        runs = self.read(expr[2], env)
+        ours = [bool(self._runs(arm, False)) for arm in arms(runs)]
+        return runs if all(ours) and runs != NEVER else self.read(expr[1], env)
 
     def _read_decorated(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         t = self.read(expr[1], env)
@@ -334,7 +352,7 @@ class PythonReader(Definitions):
 
         if expr is not None and expr[0] == "lambda":
             return Argument(label, read=read, gives=lambda given: self._lambda(expr, given, env))
-        constant = expr[2] if expr is not None and expr[0] == "lit" and len(expr) > 2 else None
+        constant = _constant(expr) if expr is not None and expr[0] == "lit" else None
         return Argument(label, read=read, constant=constant)
 
     def _read_await(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
@@ -432,7 +450,7 @@ class PythonReader(Definitions):
             return None
         if held[0] in ("y", "x"):
             return self._written(held, key, env)
-        index = key[2] if key is not None and key[0] == "lit" and len(key) > 2 else None
+        index = _constant(key) if key is not None and key[0] == "lit" else None
         return self._ops.item(held, self.read(key, env), index)
 
     def _written(self, held: Any, key: Any, env: Frame) -> Type:
@@ -473,18 +491,25 @@ class PythonReader(Definitions):
         if name in _FIRST_OF:
             return ("y", self.annotation(keys[0], env))
         if name == "Literal":
-            values = tuple(k[2] for k in keys if k is not None and k[0] == "lit" and len(k) > 2)
-            plain = join([self.read(key, env) for key in keys])
-            return ("y", ("l", plain, values)) if len(values) == len(keys) else ("y", plain)
+            plain = join([_TEXT if key and key[0] == "quoted" else self.read(key, env) for key in keys])
+            # None among them for one that was not read: it may be any.
+            return ("y", ("l", plain, tuple(dict.fromkeys(map(_constant, keys)))))
         if name in ("Callable",):
             listed = keys[0] is not None and keys[0][0] == "list"
             params = tuple(self._annotations(keys[0][1], env)) if listed else None
             return ("y", ("f", params, self.annotation(keys[-1], env), False, None))
         if name in ("TypeGuard", "TypeIs"):
             return ("y", ("x", held[1], (self.annotation(keys[0], env),)))
-        return None if name else held  # type: ignore[no-any-return]
+        # A class with type arguments, or an item of a value: only its use tells.
+        return None if name else ("x", held[1], OFF_OBJECT)
 
 
+def _constant(key: Expr) -> Any:
+    """The value an item of ``Literal[...]`` writes out."""
+    return key[2] if key is not None and key[0] in ("lit", "quoted") and len(key) > 2 else None
+
+
+_TEXT = builtin("builtins.str")
 _MAPPING = builtin("typing.Mapping")[1]
 
 

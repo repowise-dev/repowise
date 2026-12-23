@@ -487,7 +487,7 @@ Registered today:
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
 | Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
-| Python / Swift | — | — | typed receiver |
+| Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
@@ -557,12 +557,21 @@ things. The call then gets an edge to each function it may run, up to four. A va
 nobody can type (an argument without an annotation, an attribute set from outside,
 a class with an unread base) gives no edge.
 
+A call on an object of an installed package counts as known to run nothing of the
+repo. It is left undecided instead where the repo itself may supply the member: code
+sets that attribute on an object that is not `self`, or a class of the repo that
+derives from the receiver's class declares it.
+
 PHP works the same way. It reads a written type and its PHPDoc together and takes the
-one that says more. Two classes with one full name are not chosen between, and
-`$object->$name()` gives no edge. A Laravel facade reaches the class behind it only
-through the `@method` lines of its docblock, which name no symbol, so a facade call has
-no edge. For PHP the lowering also records the calls themselves, so `queries/php.scm`
-has no call patterns.
+one that says more, but a docblock that contradicts the written type loses. Of several
+classes with one full name, the one in the calling file is meant. Failing that, code of the
+application gets the only one that is no test code. In every other case none is chosen, and
+`$object->$name()` gives no edge either. Laravel's global helpers (`app()`, `with()`) are
+known only where a `composer.json` of the repo names Laravel. A Laravel facade reaches the
+class behind it only through the `@method` lines of its docblock, which name no symbol, so a
+facade call has no edge. It is left undecided where the repo declares a member of that name.
+For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
+patterns.
 
 ### Receiver typing
 
@@ -588,23 +597,17 @@ Pattern families today:
 | Kotlin | Kotlin | `name: Type`, `= Type(...)` |
 | Swift | Swift | `name: Type`, `= Type(...)` |
 | Dart | Dart | `Type name`, `Type? name`, `final name = Type(...)` |
-| Python | Python | annotations, `name = Type(...)`, target lists |
 
 Two further sets gate the harder half:
 
-- **`IMPLICIT_FIELD_LANGUAGES`** = `{csharp, dart, java, kotlin, swift}`. Only these
+- **`IMPLICIT_FIELD_LANGUAGES`** =
+  `{apex, cpp, csharp, dart, java, kotlin, pascal, swift}`. Only these
   look up an unbound receiver among the *enclosing class's fields*. Go is
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{kotlin, python, typescript, swift, csharp}`,
+- **`_INHERITED_LANGUAGES`** = `{java, kotlin, typescript, swift, apex, pascal}`,
   see below.
-
-A distinct table, `_FRAMEWORK_DECORATOR_TYPES`, records the type a framework
-decorator turns its target into (`@shared_task def add` makes `add` a `Task`, so
-`add.s()` is `Task::s`). It is a per-language tuple of `(pattern, type)` pairs,
-and its ceiling is stated in the source: an entry only holds for the framework as
-an application imports it, not as a vendored fork might redefine it.
 
 ### Inherited dispatch
 
@@ -615,9 +618,6 @@ Two directions, deliberately separate:
   below the two same-class origins because the walk compares no signature and
   reads no visibility, so it can reach a method the language would not actually
   dispatch to. Gated on `_INHERITED_LANGUAGES`.
-  Python's `super().m()` walks the caller's C3 MRO instead and also emits
-  `self_inherited`; a base the repository does not declare ends the walk
-  unresolved, since it may declare `m` itself.
 - **Forward**: `dispatches_to`, a base method → an implementation that can
   answer for it. Named for what it asserts rather than for a heritage relation:
   the pass matches by method name and compares no signature, so it is a

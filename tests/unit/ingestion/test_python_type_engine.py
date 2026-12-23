@@ -929,8 +929,12 @@ class Open(models.Model):
 @pytest.mark.parametrize(
     ("call", "runs"),
     [
-        ("Doc.objects.«2»filter()", "outside"),
         ("d.«2»delete()", "outside"),
+        ("Doc.objects.«2»filter()", "outside"),
+        ("Doc.objects.«2»label()", "outside"),
+        # Whoever set an attribute of an object there decides what it is.
+        ("d.owner.group.«2»label()", "?receiver"),
+        ("d.owner.group.«2»rename()", "outside"),
         ("d.«2»save()", "Doc.save"),
         # A class behind the outside one has the name too: either may answer.
         ("d.«2»label()", "?receiver"),
@@ -941,6 +945,34 @@ class Open(models.Model):
 def test_what_only_a_class_outside_the_repo_can_have(one, call: str, runs: str) -> None:
     found = one(_MODELS + f"def run(d: Doc, o: Open):\n    {call}\n")
     assert found == {"1": "outside", "2": runs}
+
+
+def test_what_a_class_of_the_repo_below_may_have(tmp_path: Path) -> None:
+    files = {
+        "view.py": """import web
+from web import View as Shown
+
+class Page(Shown):
+    def go(self):
+        self.«hook»part()
+        self.«theirs»render()
+        super().«above»part()
+
+class Other(Shown):
+    def render(self): ...
+    def run(self):
+        self.«sibling»part()
+
+def show(v: web.View, w: web.Window):
+    v.«base»part()
+    w.«apart»part()
+""",
+        "home.py": "from view import Page as P\nclass Home(P):\n    def part(self): ...\n",
+    }
+    assert _ask(tmp_path, files) == {
+        "hook": "?receiver", "theirs": "outside", "above": "outside",
+        "sibling": "outside", "base": "?receiver", "apart": "outside",
+    }
 
 
 def test_loops_that_wait_for_each_other(one) -> None:
@@ -965,3 +997,268 @@ def test_loops_that_wait_for_each_other(one) -> None:
         "after": "Node.name",
         "after_b": "Node.name",
     }
+
+
+def test_what_the_repo_sets_on_a_library_object_is_not_the_librarys(tmp_path: Path) -> None:
+    files = {
+        "cams.py": "class Cams:\n    def scan(self): ...\n    def get(self): ...\n",
+        "start.py": "from cams import Cams\ndef start(app):\n    app.cams = Cams()\n",
+        "use.py": """import web
+from web import Request
+
+def use(request: Request):
+    request.«set»cams()
+    request.«unset»scan()
+    request.app.other.«further»scan()
+    web.«function»get()
+
+class Own(Request):
+    def run(self):
+        self.«inherited»cams()
+""",
+    }
+    found = _ask(tmp_path, files)
+    assert found == {
+        "set": "?receiver", "unset": "outside", "further": "?receiver", "function": "outside",
+        "inherited": "?receiver",
+    }
+
+
+def test_an_attribute_set_on_an_object_is_no_name_of_the_module(tmp_path: Path) -> None:
+    files = {
+        "a.py": "class A:\n    def go(self): ...\ndef f(x):\n    x.made = A()\n",
+        "b.py": "import a\nfrom a import *\na.made.«read»go()\nmade.«star»go()\n",
+    }
+    assert "A.go" not in _ask(tmp_path, files).values()
+
+
+_PAIR = """class A:
+    def go(self): ...
+class B:
+    def go(self): ...
+"""
+
+
+def test_an_object_another_package_keeps_is_not_known(tmp_path: Path) -> None:
+    files = {
+        "keeper.py": "from shelf import Keeper\nclass Mine(Keeper):\n    def needed(self): ...\n",
+        "use.py": "from shelf import current\ndef use():\n    current.keeper.«kept»needed()\n"
+        "    current.«own»needed()\n",
+    }
+    assert _ask(tmp_path, files) == {"kept": "?receiver", "own": "outside"}
+
+
+def test_a_class_beside_an_outside_base_may_have_the_name(one) -> None:
+    assert one("""
+from web import View
+class First(View):
+    def run(self):
+        self.«beside»build()
+        self.«nobody»render()
+        super().«behind»go()
+class Second(View):
+    def build(self): ...
+    def go(self): ...
+class Both(First, Second): ...
+""") == {"beside": "?receiver", "nobody": "outside", "behind": "?receiver"}
+
+
+def test_an_interface_may_hide_a_class_of_the_repo(one) -> None:
+    assert one("""
+from collections.abc import Mapping
+class Own(Mapping):
+    def get(self, key): ...
+def use(m: Mapping, d: dict):
+    m.«interface»get(1)
+    m.«left_alone»keys()
+    d.«builtin»get(1)
+""") == {"interface": "?receiver", "left_alone": "outside", "builtin": "outside"}
+
+
+def test_a_factory_gives_what_its_meta_names(one) -> None:
+    assert one(_PAIR + """
+import maker
+class Made(maker.Factory):
+    class Meta:
+        model = A
+Made().«model»go()
+Made().«package»build()
+""") == {"model": "?receiver", "package": "outside"}
+
+
+@pytest.mark.parametrize("given", ['"csv"', '"r+b"', '"a much longer text than others"', "True", "3"])
+def test_a_literal_picks_its_overload(one, given: str) -> None:
+    found = one(_PAIR + f"""
+from typing import Literal, overload
+@overload
+def made(kind: Literal["other"]) -> A: ...
+@overload
+def made(kind: Literal[{given}]) -> B: ...
+def made(kind): return kind
+made({given}).«written»go()
+def use(kind):
+    made(kind).«unknown»go()
+""")
+    # The text of a long one is not kept.
+    assert found == {"written": "A.go B.go" if len(given) > 26 else "B.go", "unknown": "A.go B.go"}
+
+
+@pytest.mark.parametrize("name", ["Short", "A" + "b" * 40])
+def test_all_limits_a_star_however_long_its_names(tmp_path: Path, name: str) -> None:
+    files = {
+        "shop.py": "class Item: ...\nfrom extra import *\n",
+        "extra.py": f"from base import Item\n__all__ = ['{name}', '_hidden']\nclass {name}: ...\n"
+        "def _hidden(): ...\ndef _left(): ...\n",
+        "base.py": "class Item: ...\nclass Other: ...\n",
+        "use.py": "import shop\nshop.«own»Item()\nshop.«listed»_hidden()\nshop.«private»_left()\n",
+    }
+    resolver = _resolver(_parsed(tmp_path, files))
+    assert resolver._engine_for("use.py").answers("use.py")[17].symbols == ("shop.py::Item",)
+    found = _ask(tmp_path, files)
+    assert found == {"own": "Item", "listed": "_hidden", "private": "?receiver"}
+
+
+def test_a_package_gives_its_own_names_to_the_files_in_it(tmp_path: Path) -> None:
+    files = {
+        "pkg/__init__.py": "from .deep import run\nfrom .part import part\nclass Base:\n    def go(self): ...\nbase = Base()\n",
+        "pkg/deep.py": "def run(): ...\n",
+        "pkg/part.py": "def part(): ...\n",
+        "pkg/use.py": """from . import Base, base, deep, part, run
+class Own(Base):
+    def more(self):
+        self.«inherited»go()
+        super().«above»go()
+base.«value»go()
+«exported»run()
+«shadowed»part()
+deep.«module»run()
+""",
+        "pkg/sub/__init__.py": "",
+        "pkg/sub/use.py": "from .. import run\n«up»run()\n",
+    }
+    assert _ask(tmp_path, files) == {
+        "inherited": "Base.go", "above": "Base.go", "value": "Base.go", "exported": "run",
+        "shadowed": "part", "module": "run", "up": "run",
+    }
+
+
+def test_a_package_that_stars_the_file_which_imports_from_it(tmp_path: Path) -> None:
+    files = {
+        "pkg/__init__.py": "from .use import *\n",
+        "pkg/use.py": "from . import tool\ndef use():\n    tool.«1»run()\n",
+        "pkg/tool/__init__.py": "from .deep import run\n",
+        "pkg/tool/deep.py": "def run(): ...\n",
+    }
+    assert _ask(tmp_path, files) == {"1": "run"}
+
+
+def test_a_module_imported_beside_its_star(tmp_path: Path) -> None:
+    files = {
+        "tools.py": "def run(): ...\n",
+        "use.py": "from tools import *\nimport tools\nimport tools as t\n"
+        "tools.«whole»run()\nt.«renamed»run()\n«bare»run()\n",
+    }
+    assert _ask(tmp_path, files) == {"whole": "run", "renamed": "run", "bare": "run"}
+
+
+def test_folders_without_an_init_are_packages(tmp_path: Path) -> None:
+    files = {"top/mid/low.py": "def run(): ...\n", "use.py": "import top.mid.low\ntop.mid.low.«1»run()\n"}
+    assert _ask(tmp_path, files) == {"1": "run"}
+
+
+def test_what_runs_comes_before_what_only_the_type_checker_sees(one) -> None:
+    assert one("""
+from __future__ import annotations
+from typing import TYPE_CHECKING
+class Real:
+    def go(self): ...
+class Seen:
+    def go(self): ...
+if TYPE_CHECKING:
+    Kind = Seen
+    def load() -> int: ...
+else:
+    Kind = Real
+    def load(): return «inside»helper()
+    def helper(): ...
+if not TYPE_CHECKING:
+    Turned = Real
+else:
+    Turned = Seen
+if TYPE_CHECKING:
+    Named = Seen
+else:
+    Named = object
+Kind().«kind»go()
+Turned().«turned»go()
+def use(named: Named):
+    named.«annotated»go()
+""") == {
+        "inside": "helper", "kind": "Real.go", "turned": "Real.go", "annotated": "Seen.go",
+    }
+
+
+def test_tests_that_leave_one_class(one) -> None:
+    assert one(_PAIR + """
+def use(a: A | B, b: A | B, c: A | B):
+    if type(a) is A:
+        a.«exact»go()
+    match b:
+        case A(): return
+    b.«left»go()
+    match c:
+        case A() if c.go(): return
+    c.«guarded»go()
+""") == {"exact": "A.go", "left": "B.go", "guarded": "A.go B.go"}
+
+
+def test_a_block_that_suppresses_may_end_anywhere(one) -> None:
+    assert one(_PAIR + """
+from contextlib import suppress
+def use():
+    x = A()
+    with suppress(ValueError):
+        int("a")
+        x = B()
+    x.«1»go()
+""") == {"1": "A.go B.go"}
+
+
+def test_a_default_is_one_possibility(one) -> None:
+    assert one(_PAIR + """
+def use(x=A(), run=use_it, size=""):
+    x.«object»go()
+    «function»run()
+    size.«text»strip()
+def use_it(): ...
+""") == {"object": "?receiver", "function": "?receiver", "text": "outside"}
+
+
+def test_a_class_whose_call_gives_another(one) -> None:
+    assert one(_PAIR + """
+class Meta(type):
+    def __call__(cls): return B()
+class ByMeta(A, metaclass=Meta): ...
+class ByNew(A):
+    def __new__(cls): return B()
+class Plain(A):
+    def __new__(cls): return super().__new__(cls)
+class Base:
+    @property
+    def held(self) -> A: ...
+class Changed(Base):
+    @Base.held.getter
+    def held(self) -> B: ...
+ByMeta().«meta»go()
+ByNew().«new»go()
+Plain().«plain»go()
+Changed().held.«getter»go()
+""") == {"meta": "B.go", "new": "B.go", "plain": "A.go", "getter": "B.go"}
+
+
+def test_a_call_of_a_lambda_runs_its_variable(one) -> None:
+    assert one("""
+short = lambda x: x
+def use():
+    «1»short(1)
+""") == {"1": "short"}

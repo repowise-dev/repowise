@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -54,8 +55,15 @@ class Python:
     def receiver(self, t: Type, _name: str) -> Type:
         return t
 
+    def visible(self, _extension: MemberInfo, _at: Place, _index: Index) -> bool:
+        """An attribute set on an object is there for every file."""
+        return True
+
     def called(self, name: str) -> str:
         return source_name(name)
+
+    def spelled(self, info: TypeInfo) -> str:
+        return re.split(r"[.|]", info.name)[-1]
 
     def undeclared(self, _t: Type, _name: str, _index: Index) -> None:
         """``__getattr__`` needs the receiver bound, so the reader asks for it."""
