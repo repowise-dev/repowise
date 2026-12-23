@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from ...resolvers.dotnet.global_usings import is_implicit_using
@@ -101,7 +102,8 @@ class CSharp:
         homes_seen_from: Callable[[str], Iterable[str]],
     ) -> None:
         self._scope_of = scope_of
-        self._home_of = home_of
+        #: One answer per file, asked for most names.
+        self._home_of = cache(home_of)
         self._homes_seen_from = homes_seen_from
         self._heads: dict[tuple[str, int, str], Any] = {}
         self._namespaces: dict[tuple[str, int], frozenset[str]] = {}
