@@ -1,0 +1,71 @@
+# The repositories the contract scoreboard reads, each at a pinned commit.
+# A new or moved pin needs its labels read again (README.md). Repositories that
+# share the part before "/" are one system: links are drawn across them.
+
+[apollo]
+url = "https://github.com/apolloconfig/apollo"
+commit = "3e4d1524fc13e8edd4cb34ec2eb3d6294fa2907f"
+
+[bank-of-anthos]
+url = "https://github.com/GoogleCloudPlatform/bank-of-anthos"
+commit = "f9ae0bf6e63dec647fda4fc8ea0d1e28d3c9bf99"
+
+[cbioportal]
+url = "https://github.com/cBioPortal/cbioportal"
+commit = "eff228ce7536215efdbcfb59584d27bab3a76382"
+
+[eShop]
+url = "https://github.com/dotnet/eShop"
+commit = "f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd"
+
+[flagsmith]
+url = "https://github.com/Flagsmith/flagsmith"
+commit = "6bcd09ce8b7cb2995b08843cf46e3d388c53db31"
+
+[Kavita]
+url = "https://github.com/Kareadita/Kavita"
+commit = "40032ff080376b316b4f21ad019b046e1f7efad4"
+
+[mealie]
+url = "https://github.com/mealie-recipes/mealie"
+commit = "0a33f31f87c353c7cb55c4295c664684522dea66"
+
+[open-webui]
+url = "https://github.com/open-webui/open-webui"
+commit = "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4"
+
+[openlmis-requisition]
+url = "https://github.com/OpenLMIS/openlmis-requisition"
+commit = "f1dbb997ac51c6307f862a7255025fc03c06fd47"
+
+["sockshop/carts"]
+url = "https://github.com/microservices-demo/carts"
+commit = "f4e80051668c6a83359c41b03a27baefa590adc8"
+
+["sockshop/catalogue"]
+url = "https://github.com/microservices-demo/catalogue"
+commit = "925e08ee17c28b94b87160e1ae5e03da7f61cf84"
+
+["sockshop/front-end"]
+url = "https://github.com/microservices-demo/front-end"
+commit = "52dee656f4423be041619bbb090205f912e00113"
+
+["sockshop/orders"]
+url = "https://github.com/microservices-demo/orders"
+commit = "546a10c92d1ff9998c21f3849f5b95a0f14430a0"
+
+["sockshop/payment"]
+url = "https://github.com/microservices-demo/payment"
+commit = "384e33447dda5334187517dda09566c9a17fd6af"
+
+["sockshop/queue-master"]
+url = "https://github.com/microservices-demo/queue-master"
+commit = "7dc33721c765e5af415c9d244d84637ff2d510cd"
+
+["sockshop/shipping"]
+url = "https://github.com/microservices-demo/shipping"
+commit = "9c0fbfa31895dd029d44d3434de93f64cd71f87b"
+
+["sockshop/user"]
+url = "https://github.com/microservices-demo/user"
+commit = "e1a79e77860734cacc3f64cabff1487e22a442a4"
