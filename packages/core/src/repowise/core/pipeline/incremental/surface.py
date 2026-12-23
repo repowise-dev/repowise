@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any
 
 from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.call_java_scope import members_of_shared_names
 from repowise.core.ingestion.models import Symbol
 from repowise.core.ingestion.type_engine.facts import visible_digest
 
@@ -211,6 +212,8 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        # Java tells two classes of one name in a file apart by their lines.
+        members_of_shared_names(parsed.symbols) if parsed.file_info.language == "java" else (),
         # What the type engine reads of a file: more than its symbols (operators,
         # bounds, whether a parameter may be left out).
         visible_digest(parsed.flow) if parsed.flow is not None else None,

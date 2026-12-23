@@ -367,7 +367,7 @@ class HeritageResolver:
         local = self._import_maps.local_binding(file_path, parent_name, rel.line)
 
         # Tier 1: same-file, unless the function around the child imports the name.
-        own = self._same_file_parent(file_path, parent_name, child_id)
+        own = self._same_file_parent(file_path, rel)
         if own is not None and (local is None or local[1]):
             return own, 0.95
 
@@ -393,14 +393,25 @@ class HeritageResolver:
             return None, 0.0  # reject cross-language Tier 3 match
         return candidates[0], 0.50
 
-    def _same_file_parent(self, file_path: str, name: str, child_id: str) -> str | None:
-        """The type *file_path* declares as *name*; in Java not a member of the child itself.
+    def _same_file_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
+        """The type *file_path* declares as *rel*'s parent; in Java not one in the child's body.
 
-        A class's members are not in scope in its own heading (JLS 6.3).
+        A class's members are not in scope in its own heading (JLS 6.3). Read off the
+        lines: a nested type's id holds only the type right around it.
         """
-        own = self._file_types.get(file_path, {}).get(name)
-        inside = own is not None and own.startswith(f"{child_id}::")
-        return None if inside and self._is_java(file_path) else own
+        own_id = self._file_types.get(file_path, {}).get(rel.parent_name)
+        if own_id is None or not self._is_java(file_path):
+            return own_id
+        symbols = self._parsed_files[file_path].symbols
+        own = next(s for s in symbols if s.id == own_id)
+        inside = any(
+            s.name == rel.child_name
+            and s.start_line <= rel.line <= own.start_line
+            and own.end_line <= s.end_line
+            for s in symbols
+            if s.kind in _PARENT_KINDS and s.id != own_id
+        )
+        return None if inside else own_id
 
     def _is_java(self, file_path: str) -> bool:
         parsed = self._parsed_files.get(file_path)

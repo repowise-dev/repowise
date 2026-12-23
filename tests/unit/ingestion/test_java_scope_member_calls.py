@@ -384,3 +384,46 @@ def test_a_chained_argument_still_picks_the_overload(tmp_path: Path) -> None:
         ),
     }
     assert "When.java::When::read#1(Era)" in _calls(tmp_path, files, "When.java::When::make")
+
+
+def test_a_nested_class_extends_past_its_own_member_type(tmp_path: Path) -> None:
+    files = {
+        "Bar.java": "package p;\nclass Bar {\n  void bf() {}\n}\n",
+        "Work.java": (
+            "package p;\nclass Work {\n  static class Kid extends Bar {\n"
+            "    void g() { bf(); }\n    static class Bar {}\n  }\n}\n"
+        ),
+    }
+    assert _calls(tmp_path, files, "Work.java::Kid::g") == {"Bar.java::Bar::bf"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mid extends Base {}\n    class Loc extends Mid {\n      void run() { millis(); }\n    }",
+        "class Mid extends Base {}\n    new Mid() {{ millis(); }};",
+        "new @Deprecated Base() {{ millis(); }};",
+    ],
+)
+def test_a_local_class_may_inherit_through_another(tmp_path: Path, body: str) -> None:
+    files = {
+        "Base.java": _BASE,
+        "When.java": f"package p;\nclass When {{\n  void make() {{\n    {body}\n  }}\n}}\n",
+    }
+    assert "Base.java::Base::millis" in _calls(tmp_path, files, "When.java::When::make")
+
+
+@pytest.mark.parametrize(
+    ("imports", "expected"),
+    [("", {"Far.java::Far::zed"}), ("import lib.GenBase;\n", set())],
+)
+def test_a_supertype_the_index_lacks_keeps_the_match_by_name(
+    tmp_path: Path, imports: str, expected: set[str]
+) -> None:
+    files = {
+        "Far.java": "package p;\nclass Far {\n  void zed() {}\n}\n",
+        "Work.java": (
+            f"package p;\n{imports}class Work extends GenBase {{\n  void go() {{ zed(); }}\n}}\n"
+        ),
+    }
+    assert _calls(tmp_path, files, "Work.java::Work::go") == expected

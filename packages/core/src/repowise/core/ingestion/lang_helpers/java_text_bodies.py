@@ -15,8 +15,8 @@ _COMMENT_OR_LITERAL = re.compile(
     re.S,
 )
 _PUNCTUATION = re.compile(r"[(){};]")
-# What stands before the argument list of ``new p.Base<T>(..) {``.
-_CONSTRUCTED = re.compile(r"\bnew\s+([\w$.\s]+?)\s*(?:<[^;{}()]*>)?\s*$")
+# What stands before the argument list of ``new @A p.Base<T>(..) {``.
+_CONSTRUCTED = re.compile(r"\bnew\s+(?:@[\w.]+\s+)*([\w$.\s]+?)\s*(?:<[^;{}()]*>)?\s*$")
 # How far back from the arguments the ``new`` is looked for.
 _LONGEST_TYPE = 300
 _CLASS_HEADING = re.compile(

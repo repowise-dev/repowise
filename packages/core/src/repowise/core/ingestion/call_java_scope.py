@@ -18,13 +18,17 @@ from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody, class_bodies
 from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
-from .resolvers.java import _is_static
+from .resolvers.java import _is_static, java_package_of
+from .resolvers.jvm_workspace import JAVA_LANG_IMPLICIT_TYPES
 from .symbol_identity import file_of_symbol
 from .type_names import bare_type_name
 
 # The tiers that match a bare name on a file, a package or the repository,
 # with no look at whose member it is.
 _NAME_ONLY_ORIGINS = frozenset({"same_file", "import_merged", "global_unique", "same_package"})
+
+# A type no file of the index declares and no import places outside: it may derive from any.
+_UNKNOWN_TYPE = "?"
 
 # ``Comparator$2``, the second anonymous ``Comparator`` one declaration holds.
 _ANONYMOUS_ORDINAL = re.compile(r"\$\d+$")
@@ -127,7 +131,7 @@ class JavaClassScopeMixin:
         if self._java_statically_imported(file_path, owner, callee.name):
             return True
         return inheritable and any(
-            owner in self._java_possible_types(type_id)
+            self._java_may_be(type_id, owner)
             for type_id in self._java_types_around(file_path, bodies, call, caller_id)
         )
 
@@ -161,7 +165,20 @@ class JavaClassScopeMixin:
             return f"{caller.parent_name}::".startswith(f"{body.scope}::")
         if line not in (body.start, body.end) or is_anonymous_member(caller):
             return True
-        return f"{self._java_owner(caller_id)}::".startswith(f"{body.scope}::")
+        return self._java_encloses(body.scope, self._java_owner(caller_id))
+
+    def _java_encloses(self, outer_id: str, type_id: str | None) -> bool:
+        """Is *type_id* the type *outer_id*, or one its body holds?
+
+        A nested type's id holds only the type right around it, so the lines tell.
+        """
+        outer, inner = self._symbols_by_id.get(outer_id), self._symbols_by_id.get(type_id or "")
+        if outer is None or inner is None or outer is inner:
+            return outer is not None and outer is inner
+        span, held = (outer.start_line, outer.end_line), (inner.start_line, inner.end_line)
+        if span == held:
+            return inner.parent_name == outer.name
+        return span[0] <= held[0] and held[1] <= span[1]
 
     def _java_owner(self, method_id: str) -> str | None:
         """The id of the type that declares *method_id*, None where its file leaves it open."""
@@ -248,11 +265,7 @@ class JavaClassScopeMixin:
         return found
 
     def _java_possible_types(self, type_id: str) -> frozenset[str]:
-        """*type_id* and all it may derive from.
-
-        A supertype that did not resolve counts as every repository type of
-        its name, unless the file imports the name from outside.
-        """
+        """*type_id* and all it may derive from, an unresolved supertype read by its name."""
         found = self._java_possible.get(type_id)
         if found is None:
             seen, stack = {type_id}, [type_id]
@@ -264,6 +277,11 @@ class JavaClassScopeMixin:
             found = self._java_possible[type_id] = frozenset(seen)
         return found
 
+    def _java_may_be(self, type_id: str, owner: str) -> bool:
+        """May *type_id* be *owner* or derive from it?"""
+        possible = self._java_possible_types(type_id)
+        return owner in possible or _UNKNOWN_TYPE in possible
+
     def _java_open_parents(self, type_id: str) -> Iterator[str]:
         """The repository types an unresolved supertype of *type_id* may be."""
         symbol, path = self._symbols_by_id.get(type_id), file_of_symbol(type_id)
@@ -273,17 +291,31 @@ class JavaClassScopeMixin:
         resolved = {self._symbols_by_id[p].name for p in self._followed_parents(type_id)}
         for relation in parsed.heritage:
             if relation.child_name == symbol.name and relation.parent_name not in resolved:
-                yield from self._java_types_spelled(path, relation.parent_name)
+                yield from self._java_types_spelled(path, relation.written or relation.parent_name)
 
-    def _java_types_spelled(self, file_path: str, name: str) -> list[str]:
-        """The repository types *name*, which resolved to none, may still mean in *file_path*."""
-        if name in self._externally_bound_names(file_path):
+    def _java_types_spelled(self, file_path: str, written: str) -> list[str]:
+        """What *written*, which resolved to no type, may still mean in *file_path*.
+
+        The repository types of its name, else a type the index lacks (generated,
+        excluded, local to a method). Nothing where the package, an import or
+        ``java.lang`` puts it outside the repository.
+        """
+        package, name = java_package_of(written), bare_type_name(written)
+        head = written[len(package) :].lstrip(".").partition(".")[0]
+        if package:
+            index = self._get_jvm_index()
+            if index is None or package not in index.packages:
+                return []
+        elif head in self._externally_bound_names(file_path):
             return []
-        return [
+        found = [
             sym_id
             for sym_id in self._global_symbols.get(name, ())
             if self._symbols_by_id[sym_id].kind in _TYPE_KINDS
+            and (not package or index.package_for_file(file_of_symbol(sym_id)) == package)
         ]
+        outside = not package and (head in JAVA_LANG_IMPLICIT_TYPES)
+        return found or ([] if outside else [_UNKNOWN_TYPE])
 
     def _java_statically_imported(self, file_path: str, owner: str, name: str) -> bool:
         """Does an ``import static`` of *file_path* bring in *name* from *owner* or an heir of it?
@@ -296,22 +328,10 @@ class JavaClassScopeMixin:
             if member not in ("*", name) or not _is_static(imp):
                 continue
             opened = self._java_written_type(file_path, file_path, written)
-            types = [opened] if opened else self._java_types_at(file_path, written)
-            if any(owner in self._java_possible_types(type_id) for type_id in types):
+            types = [opened] if opened else self._java_types_spelled(file_path, written)
+            if any(self._java_may_be(type_id, owner) for type_id in types):
                 return True
         return False
-
-    def _java_types_at(self, file_path: str, written: str) -> list[str]:
-        """The repository types *written*, a qualified name, may mean by name and package."""
-        return [
-            type_id
-            for type_id in self._java_types_spelled(file_path, bare_type_name(written))
-            if written.startswith(f"{self._jvm_package_of(file_of_symbol(type_id))}.")
-        ]
-
-    def _jvm_package_of(self, file_path: str) -> str | None:
-        index = self._get_jvm_index()
-        return index.package_for_file(file_path) if index is not None else None
 
     def _java_types_around(
         self, file_path: str, bodies: list[_TypeBody], call: CallSite, caller_id: str
@@ -327,7 +347,7 @@ class JavaClassScopeMixin:
             if found is not None:
                 yield found[1]
             else:
-                yield from self._java_types_spelled(file_path, bare_type_name(name))
+                yield from self._java_types_spelled(file_path, name)
 
     def _java_text_supertypes(self, file_path: str, call: CallSite) -> set[str]:
         """The supertypes written in the headings of the class bodies open at *call*."""
@@ -377,6 +397,25 @@ def _file_types(symbols: Iterable[Symbol]) -> _FileTypes:
         bodies, key=lambda b: (-b.start, b.end, not b.anonymous, -b.scope.count("::"), b.scope)
     )
     return _FileTypes(ordered, owners, members)
+
+
+def members_of_shared_names(symbols: Iterable[Symbol]) -> tuple[tuple[str, str | None], ...]:
+    """``(id, declaring type)``, in source order, for what types that share a name declare.
+
+    Empty in the usual file, whose ids already say it: another file's calls depend
+    on the owner, and moving a method between two ``Builder`` classes keeps its id.
+    """
+    symbols = list(symbols)
+    types: dict[str, list[Symbol]] = {}
+    for symbol in symbols:
+        if symbol.kind in _TYPE_KINDS:
+            types.setdefault(symbol.name, []).append(symbol)
+    shared = {name: found for name, found in types.items() if len(found) > 1}
+    return tuple(
+        (s.id, None if s.kind in _TYPE_KINDS else _owner_of(s, shared[s.parent_name or ""]))
+        for s in sorted(symbols, key=lambda s: (s.start_line, s.end_line, s.id))
+        if (s.name if s.kind in _TYPE_KINDS else s.parent_name) in shared
+    )
 
 
 def _owner_of(method: Symbol, types: Iterable[Symbol]) -> str | None:
