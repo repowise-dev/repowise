@@ -35,9 +35,13 @@ if TYPE_CHECKING:
 
 _CALLABLE_KINDS = frozenset({"function", "method"})
 #: Each ``#define`` of a source text, by the macro it names.
-MACRO_DEFINITION = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+_MACRO_DEFINITION = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+# What hides C code: a comment, or a string, which hides a comment's marks.
+_HIDDEN_TEXT = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"', re.DOTALL)
+_LIBRARY_INCLUDE = re.compile(r"^[ \t]*#[ \t]*include[ \t]*<", re.MULTILINE)
 _DEFINE_LINE = re.compile(rb"[ \t]*#[ \t]*define\b")
 _UNSET_GUARD = re.compile(rb"\s*#[ \t]*if(?:ndef[ \t]+|[ \t]*![ \t]*defined[ \t]*\(?[ \t]*)(\w+)")
+_WORD = re.compile(r"[A-Za-z_]\w*")
 _HEAD_COMMENT = re.compile(rb"/\*.*?\*/|//[^\n]*")
 
 
@@ -62,6 +66,20 @@ def _groups(source: bytes) -> list[_Group]:
     return scan.groups
 
 
+def macro_definitions(text: str) -> list[str]:
+    """The macro each ``#define`` of *text* names, those inside a comment left out."""
+    found = list(_MACRO_DEFINITION.finditer(text))
+    if not found or "/*" not in text:
+        return [m.group(1) for m in found]
+    comments = [m.span() for m in _HIDDEN_TEXT.finditer(text) if m.group().startswith("/*")]
+    starts = [start for start, _end in comments]
+    return [
+        m.group(1)
+        for m in found
+        if not (n := bisect_right(starts, m.start())) or comments[n - 1][1] <= m.start()
+    ]
+
+
 def macro_calls_itself(lines: list[str], symbol: Symbol) -> bool:
     """Is *symbol*, declared in *lines*, a function macro whose replacement calls its own name?"""
     written = lines[symbol.start_line - 1 : symbol.end_line]
@@ -69,7 +87,34 @@ def macro_calls_itself(lines: list[str], symbol: Symbol) -> bool:
         return False
     last = next((i for i, line in enumerate(written) if not line.endswith("\\")), len(written))
     _head, _, body = "\n".join(written[: last + 1]).partition(")")
-    return re.search(rf"(?<![\w.>]){re.escape(symbol.name)}\s*\(", body) is not None
+    code = _HIDDEN_TEXT.sub(" ", body)
+    return re.search(rf"(?<![\w.>:]){re.escape(symbol.name)}\s*\(", code) is not None
+
+
+def macros_an_include_replaces(text: str) -> frozenset[str]:
+    """The macros of *text* that another arm of their ``#if`` leaves to a library's header.
+
+    ``#include <pthread.h>`` in one arm and ``#define pthread_mutex_lock(m)`` in
+    the other: a build of the first arm calls the library, not the macro.
+    """
+    if not _LIBRARY_INCLUDE.search(text):
+        return frozenset()
+    source = text.encode()
+    found: set[str] = set()
+    for group in _groups(source):
+        if len(group.arms) < 2:
+            continue
+        bodies = [
+            source[arm.body_start : arm.body_end].decode()
+            for arm in group.arms
+            if not _is_dead(arm.head)
+        ]
+        for i, body in enumerate(bodies):
+            if _LIBRARY_INCLUDE.search(body):
+                written = set(_WORD.findall(body))
+                for other in bodies[:i] + bodies[i + 1 :]:
+                    found.update(set(macro_definitions(other)) - written)
+    return frozenset(found)
 
 
 def defined_under_condition(source: bytes, line: int, name: str) -> bool:

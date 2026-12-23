@@ -99,7 +99,7 @@ from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
-from .lang_helpers.preproc_twins import MACRO_DEFINITION, macro_calls_itself
+from .lang_helpers.preproc_twins import macro_calls_itself, macro_definitions
 from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
@@ -455,7 +455,7 @@ class CallResolver(
         self._cpp_context_closures: dict[str, frozenset[str]] = {}
         self._cpp_includer_map: dict[str, list[str]] | None = None
         self._cpp_included_aliases: dict[tuple[str, str, bool], tuple[str, str] | None] = {}
-        self._cpp_namespace_directives: dict[tuple[str, frozenset[str]], bool] = {}
+        self._cpp_namespace_directives: dict[tuple[str, str], bool] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
         self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}
@@ -566,6 +566,13 @@ class CallResolver(
         self._c_include_closure: dict[str, set[str]] = {}
         self._c_macro_files: dict[str, list[str]] | None = None
         self._c_conditional_macros: dict[str, bool] = {}
+        self._c_include_macros: dict[str, frozenset[str]] = {}
+        # What a C or C++ file's includes answer, by the name called: every call
+        # of a name asks again, and the name may have thousands of definitions.
+        self._cpp_reachable: dict[tuple[str, str, str | None], dict[str, str]] = {}
+        self._cpp_declared_in_includes: dict[tuple[str, str], bool] = {}
+        self._c_prototype_bodies: dict[tuple[str, bool], tuple[str, ...]] = {}
+        self._test_paths: dict[str, bool] = {}
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -1097,7 +1104,10 @@ class CallResolver(
         return found
 
     def _is_test_code(self, path: str) -> bool:
-        return is_test_code(path, self._parsed_files.get(path))
+        found = self._test_paths.get(path)
+        if found is None:
+            found = self._test_paths[path] = is_test_code(path, self._parsed_files.get(path))
+        return found
 
     def _cpp_includers(self) -> dict[str, list[str]]:
         """``{file: the repository files whose import targets hold it}``, built once."""
@@ -1373,9 +1383,13 @@ class CallResolver(
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
         if settled is not None:
-            competing = self._competing_definitions(settled.callee_id)
-            if competing:
-                return None, Undecided("unresolved", competing)
+            bodies = self._competing_definitions(file_path, settled.callee_id)
+            if len(bodies) > 1:
+                return None, Undecided("unresolved", bodies)
+            if bodies:
+                settled = replace(settled, callee_id=bodies[0])
+            if self._c_left_to_an_include(file_path, settled.callee_id):
+                return None, Undecided("unresolved", (settled.callee_id,))
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
         return None, Undecided("unresolved", self._undecided_among(file_path, call))
@@ -2663,8 +2677,8 @@ class CallResolver(
                     text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
                 except OSError:
                     continue
-                for match in MACRO_DEFINITION.finditer(text):
-                    found[match.group(1)].append(path)
+                for name in macro_definitions(text):
+                    found[name].append(path)
             self._c_macro_files = found
         return self._c_macro_files
 

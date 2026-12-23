@@ -310,11 +310,12 @@ _CPP_HEAD_WORDS = rb"(?:static|inline|constexpr|consteval|virtual|explicit|exter
 _CPP_FUNCTION_HEAD_MACRO_RE = re.compile(
     rb"^[ \t]*(?:template[ \t]*<[^;{}()\r\n]*>[ \t]*)?(?:" + _CPP_HEAD_WORDS + rb"[ \t]+)*"
     rb"(?:((?:[A-Z][A-Z0-9_]+[ \t]+)+)"
-    rb"|(?<=[a-z][ \t])((?:[A-Z][A-Z0-9_]+(?:\([^()\r\n]*\))?[ \t]*(?:[ \t]|\r?\n)[ \t]*)+))"
+    rb"|(?<=[a-z][ \t])((?:[A-Z][A-Z0-9_]+(?:\([^()\r\n]*\))?(?:[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*))+))"
     rb"(?:(?:" + _CPP_HEAD_WORDS + rb"|const|volatile|unsigned|signed|typename)[ \t]+)*"
     rb"(?:explicit[ \t]+"
     rb"|(?!(?:return|else|case|goto|throw|new|delete|co_return|const|volatile|operator"
-    rb"|and|or|not|xor|bitand|bitor|compl|and_eq|or_eq|xor_eq|not_eq)\b)"
+    rb"|and|or|not|xor|bitand|bitor|compl|and_eq|or_eq|xor_eq|not_eq)\b"
+    rb"|" + _CPP_HEAD_WORDS + rb"\b)"
     rb"(?:[A-Z]\b|(?!__)(?=\w*[a-z])[A-Za-z_]\w*)(?:::\w+)*(?:<[^;{}()\r\n]*>)?"
     rb"(?:[ \t]*[*&]+[ \t]*|[ \t]+)(?:\r?\n)?)"
     rb"(?:\w+::)*(?:operator[ \t]*(?:\(\)|\[\]|[^\w\s()]+)|~?[A-Za-z_]\w*(?:::~?\w+)*)[ \t]*\(",
@@ -567,11 +568,13 @@ def prepare_c_source(source: bytes) -> bytes:
     """Blank what C's grammar cannot read past without the preprocessor: the
     losing arms of ``#if`` groups that do not balance their braces or that
     split one construct (:mod:`.preproc_arms`),
-    export macros ahead of a definition's type (:func:`_c_head_macro_spans`)
+    macros ahead of a function's type (:func:`_c_head_macro_spans`,
+    :func:`_function_head_macro_spans`)
     and restrict macros in its parameters. Spans are blanked in place, so
     offsets and line numbers are unchanged."""
     source = blank_unbalanced_preproc_arms(source, split_constructs=True)
-    return _blank_spans(source, _c_head_macro_spans(source) + _restrict_macro_spans(source))
+    spans = _c_head_macro_spans(source) + _function_head_macro_spans(source)
+    return _blank_spans(source, spans + _restrict_macro_spans(source))
 
 
 def _restrict_macro_spans(source: bytes) -> list[tuple[int, int]]:

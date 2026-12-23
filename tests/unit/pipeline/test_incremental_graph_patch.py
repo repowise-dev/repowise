@@ -1790,6 +1790,16 @@ _MID, _DEEP = _REACH_TREE["mid.h"], _REACH_TREE["deep.h"]
             "wrap.c::warn",
             id="macro-stops-calling-itself",
         ),
+        pytest.param(
+            "mid.h", _MID + "/*\n#define twice(x) x\n*/\n", "deep.h::twice", None, id="commented-define-added"
+        ),
+        pytest.param(
+            "deep.h",
+            "#ifdef LIB\n#include <lib.h>\n#else\n" + _DEEP + "#endif\n",
+            None,
+            "deep.h::twice",
+            id="library-arm-added",
+        ),
     ],
 )
 def test_an_answer_read_through_far_includes_follows_an_edit_there(
