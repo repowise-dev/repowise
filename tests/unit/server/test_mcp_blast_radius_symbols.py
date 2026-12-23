@@ -290,9 +290,9 @@ async def test_a_caller_supplies_the_test_join(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("registered", [0, 1, 2])
 async def test_a_registering_function_keeps_its_routes_and_consumers(
-    tmp_path: Path, bound: bool
+    tmp_path: Path, registered: int
 ) -> None:
     """The same answer whether the routes are bound to it or only name it as registering them."""
     target = "api/transport.go::MakeHTTPHandler"
@@ -301,16 +301,15 @@ async def test_a_registering_function_keeps_its_routes_and_consumers(
         for n in ("list", "create")
     ]
     consumers = [_consumer(contract_id=p.contract_id) for p in providers]
-    if not bound:
-        for provider in providers:
-            provider.symbol_id, provider.meta = None, {"registered_in": target}
+    for provider in providers[:registered]:
+        provider.symbol_id, provider.meta = None, {"registered_in": target}
     links = [_link(p, c) for p, c in zip(providers, consumers, strict=True)]
     with _in_workspace(_enricher(tmp_path, [*providers, *consumers], links)):
         result = await get_blast_radius([target])
     [block] = result["symbol_targets"]
     assert block["contract_ids"] == ["code::create", "code::list"]
-    assert [c["contract_id"] for c in block["consumers"]] == ["code::list", "code::create"]
-    assert block.get("relation") == (None if bound else "registers")
+    assert {c["contract_id"] for c in block["consumers"]} == {"code::list", "code::create"}
+    assert block.get("relation") == ("registers" if registered else None)
     assert not result.get("unresolved_targets")
 
 

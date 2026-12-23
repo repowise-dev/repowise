@@ -347,8 +347,8 @@ async def _resolve_symbol_targets(
             "consumer_count": len(links),
             "consumers_truncated": max(0, len(links) - len(consumers)),
         }
-        # It registers these routes; what handles them has no symbol.
-        if not any(c.get("symbol_id") for c in contracts):
+        # A contract listed here without a symbol is a route it registers.
+        if any(not c.get("symbol_id") for c in contracts):
             block["relation"] = "registers"
         if any("tests" in row for row in consumers):
             block["tests_summary"] = (

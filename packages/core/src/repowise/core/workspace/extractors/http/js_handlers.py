@@ -21,7 +21,7 @@ _FUNCTION_RE = re.compile(r"(?:async\b\s*)?(?:function\b|[\w$]+\s*=>)")
 _TYPE_ARGUMENTS = r"(?:<[^()]*>\s*)?"
 _PARAMETERS_RE = re.compile(rf"(?:async\b\s*)?{_TYPE_ARGUMENTS}\(")
 _ARROW_RE = re.compile(r"\s*(?::[^;]*?)?=>")
-_WRAPPER_RE = re.compile(rf"[\w$.]+\s*{_TYPE_ARGUMENTS}\(\s*")
+_WRAPPER_RE = re.compile(rf"[\w$.]+\s*{_TYPE_ARGUMENTS}\(")
 
 
 class WrittenHandler(NamedTuple):
@@ -32,18 +32,29 @@ class WrittenHandler(NamedTuple):
 
 
 def _is_function(code: str) -> bool:
-    """Whether *code* opens with a function: ``(req, res) => ...``, ``async function (...) {...}``,
-    or either one in a wrapper (``asyncHandler(async (req, res) => {...})``)."""
-    while _FUNCTION_RE.match(code) is None:
+    """Whether *code* opens with a function: ``(req, res) => ...``, ``async function (...) {...}``, or
+    either one as the first or last argument of a wrapper (``validated(schema, (req, res) => {...})``)."""
+    pending = [code]
+    while pending:
+        code = pending.pop()
+        if _FUNCTION_RE.match(code):
+            return True
         params = _PARAMETERS_RE.match(code)
         if params is not None:
             close = match_paren(code, params.end() - 1)
-            return close > 0 and _ARROW_RE.match(code, close + 1) is not None
+            if close > 0 and _ARROW_RE.match(code, close + 1):
+                return True
+            continue
         wrapper = _WRAPPER_RE.match(code)
-        if wrapper is None:
-            return False
-        code = code[wrapper.end() :]
-    return True
+        close = match_paren(code, wrapper.end() - 1) if wrapper else -1
+        if wrapper is None or close < 0:
+            continue
+        arguments = code[wrapper.end() : close].strip().removesuffix(",")
+        pending.append(arguments)
+        last = split_top_level(arguments, ",")[-1].strip()
+        if last != arguments:
+            pending.append(last)
+    return False
 
 
 def written_handler(ctx: ScanContext, paren: int) -> WrittenHandler:

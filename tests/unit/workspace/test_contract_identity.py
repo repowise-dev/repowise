@@ -457,6 +457,8 @@ async def test_a_node_handler_from_another_module_is_not_guessed(tmp_path: Path)
         ("app.get('/x', (req, res) => {\n  a();\n  b();\n});", [2, 5]),
         ("app.get('/x', auth, async function (req, res) {\n  a();\n});", [2, 4]),
         ("app.get('/x', wrap(async (req, res) => {\n  a();\n}));", [2, 4]),
+        ("app.get('/x', check(schema, async (req, res) => {\n  a();\n}));", [2, 4]),
+        ("app.get('/x', check(schema, listUsers));", None),
         ("app.get(\n  '/x',\n  (req, res) => a(),\n);", [4, 4]),
         ("app.route('/x').get(auth, (req, res) => {\n  a();\n});", [2, 4]),
         ("app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);", [4, 5]),
