@@ -32,7 +32,7 @@ FILES = {
         "class Base:\n    def save(self):\n        pass\n\n"
         "class Child(Base):\n    def save(self):\n        pass\n"
     ),
-    "app.py": "def go(box):\n    box.save()\n    box.load()\n",
+    "app.py": "import requests\n\ndef go(box):\n    box.save()\n    box.load()\n",
     "gone.py": "def old(box):\n    box.save()\n",
     "Shop.cs": (
         "public class Shop {\n  public virtual void Run(int n) { }\n"

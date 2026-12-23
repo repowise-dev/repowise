@@ -90,7 +90,10 @@ async def load_open_calls(session: AsyncSession, repository_id: str) -> StoredOp
     graph = nx.DiGraph()
     files = await session.execute(
         select(GraphNode.node_id, GraphNode.language, GraphNode.has_error).where(
-            GraphNode.repository_id == repository_id, GraphNode.node_type == "file"
+            GraphNode.repository_id == repository_id,
+            GraphNode.node_type == "file",
+            # A package from outside is stored as a file too, and has no calls to read.
+            GraphNode.language != "external",
         )
     )
     for path, language, has_error in files:
