@@ -133,7 +133,7 @@ async def test_a_rust_method_of_several_trait_impls_is_found_by_its_name(
     symbol = json.dumps(await get_symbol(target))
     [card] = (await get_context([target]))["targets"].values()
     assert card["docs"]["match_note"].startswith("2 symbols match")
-    assert [c["symbol_id"] for c in card["docs"]["candidates"]][0] in _RUST_FROM
+    assert card["docs"]["candidates"][0]["symbol_id"] in _RUST_FROM
     found = await search_codebase(target, mode="symbol", limit=10)
     listed = [r.get("symbol_id") for r in found["results"]]
     for symbol_id in _RUST_FROM:
