@@ -448,11 +448,13 @@ async def open_repo_index(alias: str, repo_path: Path) -> RepoIndex | None:
 async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, RepoServices]:
     """The services of each repo in *repo_paths* (alias to checkout), from its stored build units.
 
-    A repo with no index is one service. One whose index could not be read is
-    left out, so a caller does not take a locked file for a repo that lost its
-    services (:func:`services_or_last`).
+    A repo with no index is one service. One whose index could not be read, or
+    is from before units were stored, is left out, so a caller does not take it
+    for a repo that lost its services (:func:`services_or_last`).
     """
     from repowise.core.build_units.services import NO_SERVICES, load_repo_services
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.persistence.crud.build_units import has_build_units
 
     from .registry import open_repo_db, repo_db_path
 
@@ -464,7 +466,14 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
             session = session_factory()
             try:
                 repo = await checkout_repository(session, repo_path)
-                return await load_repo_services(session, repo.id) if repo else NO_SERVICES
+                if repo is None:
+                    return NO_SERVICES
+                # Only an index this build wrote can say that the repo has none.
+                current = repo.graph_edges_parser_fingerprint == graph_fingerprint()
+                if not current and not await has_build_units(session, repo.id):
+                    _log.info("'%s' keeps its services until it is indexed again", alias)
+                    return None
+                return await load_repo_services(session, repo.id)
             finally:
                 await _close_index_db(session, engine)
         except Exception:

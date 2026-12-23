@@ -47,6 +47,26 @@ def test_each_package_below_the_root_is_a_service(tmp_path):
     assert services.service_of("README.md") is None
 
 
+@pytest.mark.parametrize(
+    ("module", "folder", "name"),
+    [
+        ("github.com/acme/shop/cart/v2", "store", "cart"),
+        ("github.com/acme/store", "store", "store/go.mod"),  # the folder has that name
+    ],
+)
+def test_a_second_package_in_a_folder_has_a_short_name_of_its_own(tmp_path, module, folder, name):
+    services = _services(tmp_path, {
+        f"{folder}/composer.json": '{"name": "acme/store"}',
+        f"{folder}/index.php": "<?php\n",
+        f"{folder}/go.mod": f"module {module}\n",
+        f"{folder}/main.go": "package main\n",
+    })  # fmt: skip
+    assert services.paths == (folder, f"{folder}/go.mod")
+    assert services.name_of(folder) == folder
+    assert services.name_of(f"{folder}/go.mod") == name
+    assert services.name_of(f"{folder}/go.mod", repo=name) == f"{folder}/go.mod"
+
+
 def test_the_deepest_folder_wins():
     services = RepoServices.from_paths(["services", "services/auth"])
     assert services.service_of("services/auth/handler.ts") == "services/auth"

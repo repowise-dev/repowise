@@ -222,6 +222,12 @@ async def _read_units(
     }
 
 
+async def has_build_units(session: AsyncSession, repository_id: str) -> bool:
+    """Whether any unit is stored for the repository."""
+    rows = select(BuildUnitRow.unit_id).where(BuildUnitRow.repository_id == repository_id)
+    return await session.scalar(rows.limit(1)) is not None
+
+
 async def load_build_unit_rows(session: AsyncSession, repository_id: str) -> list[BuildUnit]:
     """The repository's stored units alone, for a reader that needs no file owners."""
     units = await _read_units(session, repository_id)

@@ -411,7 +411,7 @@ class _GraphBuilder:
                 id=nid,
                 repo=repo,
                 service_path=service,
-                name=self._services[repo].name_of(service) if service else repo,
+                name=self._services[repo].name_of(service, repo) if service else repo,
             )
         return nid
 
