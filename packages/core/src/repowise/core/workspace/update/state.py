@@ -200,6 +200,12 @@ def _refresh_entry_from_disk(entry: Any, abs_path: Path) -> bool:
     return moved
 
 
+def needs_working_tree_update(repo_path: Path, state: dict[str, Any]) -> bool:
+    from ...ingestion.change_detector import has_working_tree_changes
+
+    return bool(state.get("working_tree_paths")) or has_working_tree_changes(repo_path)
+
+
 def check_repo_staleness(
     repo_path: Path,
     last_commit: str | None,
@@ -287,7 +293,9 @@ def restamp_changed_sync_commit(repo_path: Path, previous: str | None, current: 
     else:
         # Ceiling: callers must be off-loop; skipped here, the resolver still
         # reads the ancestor pair this leaves correctly.
-        _log.warning("Skipped the repository row restamp for %s: called on an event loop", repo_path)
+        _log.warning(
+            "Skipped the repository row restamp for %s: called on an event loop", repo_path
+        )
         return
     try:
         asyncio.run(reconcile_repo_head_commit(repo_path, current))

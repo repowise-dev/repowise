@@ -88,7 +88,7 @@ def test_uncommitted_rename_is_indexed_with_working_tree(tmp_path: Path) -> None
 def test_workspace_update_indexes_uncommitted_work_with_working_tree(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from repowise.cli.helpers import save_state
+    from repowise.cli.helpers import load_state, save_state
     from tests.unit.cli.test_workspace_docs_pointer import _make_workspace
 
     repo = _make_workspace(tmp_path)
@@ -111,10 +111,33 @@ def test_workspace_update_indexes_uncommitted_work_with_working_tree(
     assert plain.exit_code == 0, plain.output
     assert "All repos are up to date" in plain.output
 
-    result = CliRunner().invoke(cli, ["update", "--workspace", "--working-tree"])
+    scratch = repo / "scratch.py"
+    scratch.write_text("def temporary():\n    return 2\n")
+    args = ["update", "--workspace", "--working-tree"]
+    result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     nodes, _ = asyncio.run(_symbols_and_call_edges(repo))
     assert "a.py::alpha_renamed" in nodes
+    assert "scratch.py::temporary" in nodes
+
+    _git(repo, "restore", "a.py")
+    scratch.unlink()
+    plain = CliRunner().invoke(cli, ["update", "--workspace"])
+    assert plain.exit_code == 0, plain.output
+    assert "All repos are up to date" in plain.output
+    assert load_state(repo)["working_tree_paths"] == ["a.py", "scratch.py"]
+
+    restored = CliRunner().invoke(cli, args)
+    assert restored.exit_code == 0, restored.output
+    nodes, edges = asyncio.run(_symbols_and_call_edges(repo))
+    assert "a.py::alpha_renamed" not in nodes
+    assert "scratch.py::temporary" not in nodes
+    assert ("b.py::beta", "a.py::alpha") in edges
+    assert load_state(repo)["working_tree_paths"] == []
+
+    clean = CliRunner().invoke(cli, args)
+    assert clean.exit_code == 0, clean.output
+    assert "All repos are up to date" in clean.output
 
 
 _EDITED_A = (

@@ -33,7 +33,6 @@ from repowise.core.update_lock import (
 from ...analysis.health import health_analyzer_changed
 from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
-from ...ingestion.change_detector import has_working_tree_changes
 from ...ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
@@ -50,6 +49,7 @@ from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_rep
 from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
+    needs_working_tree_update,
     read_repo_state,
     reconcile_repo_head_commit,
     stamp_workspace_entry,
@@ -267,7 +267,7 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     # A watched repo's changes are uncommitted by definition, so the
     # commit-to-commit staleness check above says "up to date" for exactly
     # the work the watcher woke up for.
-    if not is_stale and include_working_tree and has_working_tree_changes(abs_path):
+    if not is_stale and include_working_tree and needs_working_tree_update(abs_path, state):
         is_stale = True
     # A held prune re-tries every pass until a clean prune or a fresh init clears it.
     return is_stale or PRUNE_REFUSED_AT in state, current_head
@@ -395,8 +395,7 @@ def _defer_in_flight_repo(
     age = _lock_age_seconds(existing)
     target_short = (existing.get("target_commit") or "")[:8]
     _log.info(
-        "workspace_update: skipping %s — update already in flight "
-        "(pid=%s target=%s elapsed=%ss)",
+        "workspace_update: skipping %s — update already in flight (pid=%s target=%s elapsed=%ss)",
         alias,
         existing.get("pid"),
         target_short,

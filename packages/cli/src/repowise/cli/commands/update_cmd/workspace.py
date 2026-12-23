@@ -244,9 +244,9 @@ def _repo_staleness(
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
-    from repowise.core.ingestion.change_detector import has_working_tree_changes
     from repowise.core.repo_config import config_fingerprint
     from repowise.core.workspace import check_repo_staleness
+    from repowise.core.workspace.update.state import needs_working_tree_update
 
     is_stale, head, behind = check_repo_staleness(abs_path, stored)
     indexed = (abs_path / ".repowise").is_dir()
@@ -261,7 +261,10 @@ def _repo_staleness(
     prune_held = PRUNE_REFUSED_AT in repo_state
     is_stale = is_stale or config_stale or prune_held
     dirty = bool(
-        indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
+        indexed
+        and not is_stale
+        and include_working_tree
+        and needs_working_tree_update(abs_path, repo_state)
     )
     is_stale = is_stale or dirty
     status = _staleness_label(
@@ -294,7 +297,7 @@ def _staleness_label(
     if config_stale and not behind:
         return "[yellow]config changed[/yellow]"
     if dirty:
-        return "[yellow]uncommitted changes[/yellow]"
+        return "[yellow]working tree changed[/yellow]"
     if behind:
         return f"[yellow]{behind} new commit(s)[/yellow]"
     if is_stale:
@@ -711,7 +714,9 @@ def _print_docs_update_summary(
     console.print()
     # "Complete" would overclaim while the real regeneration runs elsewhere.
     if docs.prune_held or any(getattr(r, "prune_refused", False) for r in core_results):
-        console.print(f"[yellow]Workspace update incomplete: deleted-file prune unresolved[/yellow]: {summary}.")
+        console.print(
+            f"[yellow]Workspace update incomplete: deleted-file prune unresolved[/yellow]: {summary}."
+        )
     elif deferred and not (docs.updated or core_updated):
         console.print(
             f"[yellow]Workspace update deferred[/yellow]: {summary}. "
