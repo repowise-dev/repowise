@@ -264,6 +264,7 @@ async def persist_skipped_generated_placeholders(
         delete(HealthFinding).where(
             HealthFinding.repository_id == repo_id,
             HealthFinding.file_path.in_(metric_paths),
+            HealthFinding.status == "open",
         )
     )
     await session.flush()

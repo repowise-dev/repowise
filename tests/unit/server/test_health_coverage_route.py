@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.persistence.crud import save_coverage_files, save_health_metrics
+from repowise.core.persistence.crud import save_health_metrics
+from tests.unit.persistence.helpers import save_indexed_coverage
 
 from .conftest import create_test_repo
 
@@ -50,7 +51,7 @@ def _metric(path: str, score: float, nloc: int) -> dict:
 @pytest.fixture
 async def seeded(client, session, tmp_path):
     repo = await create_test_repo(client, tmp_path)
-    await save_coverage_files(session, repo["id"], _FILES, source_format="lcov")
+    await save_indexed_coverage(session, repo["id"], _FILES, source_format="lcov")
     await save_health_metrics(
         session,
         repo["id"],
@@ -172,7 +173,7 @@ async def test_a_file_with_no_health_metric_still_returns_its_coverage(
 ) -> None:
     """A scoped metrics read must not turn a miss into a dropped row."""
     repo = await create_test_repo(client, tmp_path)
-    await save_coverage_files(session, repo["id"], _FILES, source_format="lcov")
+    await save_indexed_coverage(session, repo["id"], _FILES, source_format="lcov")
     await save_health_metrics(session, repo["id"], [_metric("lib/b.py", 6.0, 200)])
     await session.commit()
 
@@ -204,7 +205,7 @@ async def test_summary_says_whether_coverage_was_measured_at_the_indexed_commit(
     from repowise.core.persistence.models import Repository
 
     repo = await create_test_repo(client, tmp_path)
-    await save_coverage_files(
+    await save_indexed_coverage(
         session, repo["id"], _FILES, source_format="lcov", ingested_commit_sha="aaa"
     )
     row = await session.get(Repository, repo["id"])
@@ -227,7 +228,7 @@ async def test_history_carries_one_point_per_report_oldest_first(
     repo = await create_test_repo(client, tmp_path)
     for minute, commit in enumerate(("aaa", "bbb")):
         files = _FILES if commit == "aaa" else _FILES[1:]
-        await save_coverage_files(
+        await save_indexed_coverage(
             session,
             repo["id"],
             files,

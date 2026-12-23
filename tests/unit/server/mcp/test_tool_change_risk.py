@@ -452,10 +452,11 @@ async def test_patch_coverage_is_the_gate_computation_on_stored_coverage(
 ):
     from repowise.core import git_refs
     from repowise.core.analysis.health.coverage import file_coverage
-    from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+    from repowise.core.persistence.crud import upsert_repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("a.py", [1], [1, 2])],
@@ -542,13 +543,14 @@ async def test_patch_coverage_compares_the_ingest_at_the_change_base(
 ):
     from repowise.core import git_refs
     from repowise.core.analysis.health.coverage import parse_lcov, resolve_reports
-    from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+    from repowise.core.persistence.crud import upsert_repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
     for commit, hits in (("base0", "1"), ("abc", "0")):
         lcov = f"SF:a.py\nDA:1,1\nDA:2,{hits}\nend_of_record\n"
         resolved = resolve_reports([parse_lcov(lcov)], {"a.py"})
-        await save_coverage_files(
+        await save_indexed_coverage(
             session,
             repo.id,
             resolved.files,
@@ -594,13 +596,13 @@ async def test_patch_coverage_rows_carry_their_files_risk(monkeypatch, factory, 
     from repowise.core import git_refs
     from repowise.core.analysis.health.coverage import file_coverage
     from repowise.core.persistence.crud import (
-        save_coverage_files,
         upsert_git_metadata,
         upsert_repository,
     )
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("a.py", [], [1]), file_coverage("hot.py", [], [1])],
@@ -678,10 +680,11 @@ async def test_patch_coverage_files_are_capped_to_what_needs_attention(
 
 async def _stored_repo(monkeypatch, session, tmp_path, **save_kwargs):
     from repowise.core.analysis.health.coverage import file_coverage
-    from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+    from repowise.core.persistence.crud import upsert_repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("a.py", [1], [1, 2])],
