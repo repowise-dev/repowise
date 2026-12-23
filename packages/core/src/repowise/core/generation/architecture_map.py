@@ -4,7 +4,7 @@ The map a newcomer reads first shows a handful of boxes in tiers: who uses the
 system, the ways in, shared libraries, the server, the engine, and the data
 store. Structure alone picks them, so the same index always draws the same map:
 
-* Boxes start as the C4 containers (manifest roots). A repository with too few
+* Boxes start as the C4 containers (the services). A repository with too few
   of them is opened one directory level at a time, largest first, and then
   gets a smaller box budget, since a single package reads best in a few parts.
 * A re-export file (it imports, but defines no symbol, route or entry point of
@@ -34,6 +34,7 @@ A model may rename boxes and verbs later; it never adds or removes one.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -479,9 +480,8 @@ def _units(
     owner = assign_containers(services, files)
     units: dict[str, list[str]] = defaultdict(list)
     for path in sorted(files):
-        # A file no manifest claims belongs to the repository root. Dropping it
-        # lost whole codebases whose manifest is not a parsed file (a Go
-        # module's go.mod), leaving the map to a side package's few scripts.
+        # A file in no container belongs to the repository root: dropping it
+        # would leave the map to a side package's few scripts.
         units[owner.get(path, "")].append(path)
     opened = False
     while len(units) < _MIN_UNITS:
@@ -492,7 +492,9 @@ def _units(
         # Opening a unit can overshoot the node budget; the ranking trims it.
         largest = max(splittable, key=lambda u: (len(units[u]), _weight(units[u], weights), u))
         del units[largest]
-        units.update(splits[largest])
+        # Two packages in one folder can hold files of the same directory.
+        for child, part in splits[largest].items():
+            units[child] = sorted({*units.get(child, ()), *part})
         opened = True
     kept = {u: m for u, m in units.items() if not set(m) <= barrels}
     return kept, opened
@@ -507,7 +509,9 @@ def _split(root: str, members: list[str]) -> dict[str, list[str]]:
     a box per loose file drew single files (a lone script, one module) as if
     each were a part of the system.
     """
-    base = root
+    # A second package in a folder is named by its manifest.
+    folder = posixpath.dirname(root) if REGISTRY.is_package_manifest(root) else root
+    base = folder
     while True:
         rel = [_rel(p, base) for p in members]
         heads = {r.split("/", 1)[0] for r in rel}
@@ -518,7 +522,10 @@ def _split(root: str, members: list[str]) -> dict[str, list[str]]:
     parts: dict[str, list[str]] = defaultdict(list)
     for path, r in zip(members, rel, strict=True):
         head = r.split("/", 1)[0]
-        child = base if "/" not in r else (f"{base}/{head}" if base else head)
+        if "/" in r:
+            child = f"{base}/{head}" if base else head
+        else:
+            child = root if base == folder else base
         parts[child].append(path)
     return dict(parts)
 

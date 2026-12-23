@@ -6,7 +6,8 @@ import re
 
 import pytest
 
-from repowise.core.generation.architecture_map import MAX_NODES, build_system_map
+from repowise.core.build_units.services import RepoServices
+from repowise.core.generation.architecture_map import MAX_NODES, _units, build_system_map
 from repowise.core.generation.architecture_mermaid import (
     HEADING,
     apply_names,
@@ -597,3 +598,23 @@ class TestEmbed:
     def test_no_map_removes_a_stale_one(self):
         page = embed_system_map("## A\n\nx\n\n## B\n", system_map_section(_monorepo(), "demo"))
         assert HEADING not in embed_system_map(page, None)
+
+
+def test_two_packages_in_one_folder_are_opened_by_directory() -> None:
+    """The second is named by its manifest, which is not a directory to cut paths by."""
+    files = {
+        "client/app.ts": "typescript",
+        "shared/a.ts": "typescript",
+        "server/api.py": "python",
+        "shared/b.py": "python",
+        "manage.py": "python",
+    }
+    manifests = {"": "package.json", "pyproject.toml": "pyproject.toml"}
+    units, opened = _units(files, RepoServices(("pyproject.toml",), {}, manifests), {}, set())
+    assert opened
+    assert units == {
+        "client": ["client/app.ts"],
+        "pyproject.toml": ["manage.py"],
+        "server": ["server/api.py"],
+        "shared": ["shared/a.ts", "shared/b.py"],
+    }
