@@ -212,18 +212,10 @@ def test_a_failed_blame_rollup_leaves_the_history_to_be_walked_again(
     assert _git_table_rows(repo)["git_function_blame"] == expected["git_function_blame"]
 
 
-def test_history_rewalk_drops_the_rows_of_a_file_that_has_none_now(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from repowise.core.analysis.health import function_blame_rollup
-
+def test_history_rewalk_drops_the_rows_of_a_file_without_functions_now(tmp_path: Path) -> None:
     repo, _ = _indexed_functions(tmp_path)
-    build = function_blame_rollup.build_function_blame_rows
-    monkeypatch.setattr(
-        function_blame_rollup,
-        "build_function_blame_rows",
-        lambda *a, **k: [row for row in build(*a, **k) if row["file_path"] != "b.py"],
-    )
+    (repo / "b.py").write_text("VALUE = 2\n")
+    subprocess.run(["git", "commit", "-am", "drop b"], cwd=repo, check=True, capture_output=True)
     _current(repo, **{GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION - 1})
 
     _invoke_update(repo)

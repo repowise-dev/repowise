@@ -275,24 +275,31 @@ def test_a_failed_blame_rollup_keeps_the_health_report(monkeypatch) -> None:
     assert str(report.full_function_blame.error) == "boom"
 
 
-def test_a_file_that_could_not_be_walked_is_not_reported_as_blamed(monkeypatch) -> None:
-    """A failed walk reads as no functions, and must not cost the file its rows."""
+def test_only_a_file_that_could_not_be_read_is_left_out_of_the_blamed_ones(
+    monkeypatch, tmp_path
+) -> None:
+    """All three walks are empty, but an unread file must not lose its stored rows."""
     from types import SimpleNamespace
 
-    from repowise.core.analysis.health import HealthAnalyzer, function_blame_rollup
+    from repowise.core.analysis.health import HealthAnalyzer, engine, function_blame_rollup
 
+    (tmp_path / "emptied.py").write_text("VALUE = 1\n")
+    (tmp_path / "no_grammar.go").write_text("package main\n")
     files = [
-        SimpleNamespace(file_info=SimpleNamespace(path=path, abs_path=path))
-        for path in ("read.py", "unread.py")
+        SimpleNamespace(
+            file_info=SimpleNamespace(
+                path=name, abs_path=str(tmp_path / name), language=language, is_test=False
+            )
+        )
+        for name, language in (
+            ("emptied.py", "python"),
+            ("missing.py", "python"),
+            ("no_grammar.go", "go"),
+        )
     ]
-    walked = [
-        (files[0], SimpleNamespace(functions=[object()])),
-        (files[1], SimpleNamespace(functions=[])),
-    ]
+    monkeypatch.setattr(engine, "grammar_failed", lambda grammar: grammar == "go")
     monkeypatch.setattr(function_blame_rollup, "has_blame_index", lambda _meta: True)
-    monkeypatch.setattr(function_blame_rollup, "build_function_blame_rows", lambda *_a: [])
     monkeypatch.setattr(HealthAnalyzer, "_target_files", lambda self, _changed: files)
-    monkeypatch.setattr(HealthAnalyzer, "_walk_files", lambda self, *_a, **_k: walked)
 
     blame = HealthAnalyzer(None, parsed_files=files).analyze_function_blame()
-    assert (blame.rows, blame.paths) == ([], {"read.py"})
+    assert (blame.rows, blame.paths) == ([], {"emptied.py"})
