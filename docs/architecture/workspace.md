@@ -103,7 +103,10 @@ it is handed every gated file, then names its contracts once.
 
 After the dialects, `code_api.py` adds published-package contracts,
 `merge_openapi_providers` folds an OpenAPI operation into the code route it
-describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index,
+describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index
+(a Go or Node route whose handler has no symbol of its own stays unbound:
+`meta.registered_in` names the function that registers it, and
+`meta.handler_lines` holds the lines of a handler written inside a Node router call),
 and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP

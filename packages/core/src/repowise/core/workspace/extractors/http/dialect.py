@@ -86,6 +86,7 @@ def build_provider_contract(
     line: int | None = None,
     origin: ContractOrigin = ContractOrigin.ROUTE_REGISTRATION,
     handler: str | None = None,
+    handler_lines: tuple[int, int] | None = None,
 ) -> Contract | None:
     """Build a provider contract, or ``None`` if the path is unusable.
 
@@ -98,6 +99,9 @@ def build_provider_contract(
     declare a route away from its handler (an ASP.NET minimal API). It is what
     lets :func:`.contracts.bind_symbol_ids` reach the handler rather than the
     registration site; without it the line lookup binds to ``Program.cs``.
+
+    *handler_lines* are the first and last line of a handler written inside the
+    registration. It has no symbol, so its lines are what a reader joins calls on.
     """
     if not path_raw.strip():
         return None
@@ -116,6 +120,7 @@ def build_provider_contract(
             "path": norm_path,
             "framework": framework,
             **({"handler": handler} if handler else {}),
+            **({"handler_lines": list(handler_lines)} if handler_lines else {}),
         },
     )
 
