@@ -11,6 +11,8 @@ workspace, a program is one :class:`DeployedUnit`:
   units. Copies that start the same command of the same image are one.
 - A Dockerfile no deploy file starts is a unit only in a repo with no deploy file.
 - A name that fits two places is not placed, and an image from elsewhere is not ours.
+- A workload whose image is a variable or a template is one more start of the unit or
+  store with its name, or is only counted.
 
 Read from the stored map and the stored services: no file is opened.
 """
@@ -21,7 +23,7 @@ import posixpath
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from repowise.core.build_units.services import NO_SERVICES, RepoServices
 
@@ -79,6 +81,8 @@ class Deployment:
     not_placed: tuple[DeployedWorkload, ...] = ()
     #: Workloads on the code of several units that do not say which one they start.
     unmatched: tuple[DeployedWorkload, ...] = ()
+    #: How many workloads have an image nobody can read and no name that is known here.
+    unread: int = 0
 
 
 @dataclass(frozen=True)
@@ -244,6 +248,28 @@ def _undeployed(
             )
 
 
+def _joined_by_name(
+    units: list[DeployedUnit], outside: list[OutsideImage], templated: list[DeployedWorkload]
+) -> tuple[list[DeployedUnit], list[OutsideImage], int]:
+    """*units* and *outside* with the *templated* workloads that name one of them, and how
+    many name none or several."""
+    known: list[DeployedUnit | OutsideImage] = [*units, *outside]
+    by_name: dict[str, set[int]] = defaultdict(set)
+    for at, found in enumerate(known):
+        for name in {found.name, *(w.name for w in found.workloads)}:
+            by_name[name].add(at)
+    joined: dict[int, list[DeployedWorkload]] = defaultdict(list)
+    for workload in templated:
+        if len(match := by_name.get(workload.name, set())) == 1:
+            joined[min(match)].append(workload)
+    rows = [replace(k, workloads=(*k.workloads, *joined[at])) for at, k in enumerate(known)]
+    return (
+        [r for r in rows if isinstance(r, DeployedUnit)],
+        [r for r in rows if isinstance(r, OutsideImage)],
+        len(templated) - sum(map(len, joined.values())),
+    )
+
+
 def deployed_units(
     names: ServiceNameMap, services_by_repo: Mapping[str, RepoServices]
 ) -> Deployment:
@@ -255,10 +281,13 @@ def deployed_units(
     )
     outside: dict[str, list[DeployedWorkload]] = defaultdict(list)
     not_placed: list[DeployedWorkload] = []
+    templated: list[DeployedWorkload] = []
     for workload in names.workloads:
         place = places.of(workload)
-        name = known_image_name(workload.image) or workload.name
-        if place is not None:
+        name = known_image_name(workload.image)
+        if place is None and not name and workload.folder is None:
+            templated.append(workload)
+        elif place is not None:
             placed[(place, workload.once, bool(workload.schedule))].append((workload, place))
         elif name in IMAGE_KINDS:
             outside[name].append(workload)
@@ -279,13 +308,19 @@ def deployed_units(
         _unit(place, name, services_by_repo, images=images)
         for place, name, images in _undeployed(names, with_deploys)
     ]
+    # A chart's ``mysql`` is that store, unless something here is called so already.
+    called = {w.name for found in outside.values() for w in found}
+    called |= {name for u in units for name in (u.name, *(w.name for w in u.workloads))}
+    for name in {w.name for w in templated} & IMAGE_KINDS.keys() - called:
+        outside.setdefault(name, [])
+    stores = [OutsideImage(n, IMAGE_KINDS[n], tuple(w)) for n, w in sorted(outside.items())]
+    units, stores, unread = _joined_by_name(units, stores, templated)
     return Deployment(
         units=tuple(sorted(units, key=lambda u: (u.repo, u.folder, u.name))),
-        outside=tuple(
-            OutsideImage(n, IMAGE_KINDS[n], tuple(w)) for n, w in sorted(outside.items())
-        ),
+        outside=tuple(stores),
         not_placed=tuple(not_placed),
         unmatched=tuple(unmatched),
+        unread=unread,
     )
 
 

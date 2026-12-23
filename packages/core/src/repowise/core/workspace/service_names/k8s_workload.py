@@ -74,11 +74,14 @@ def _settings(container: dict[str, Any]) -> Iterator[tuple[str, str]]:
 
 
 def _names(doc: dict[str, Any], container: dict[str, Any]) -> tuple[str, str]:
-    """The workload's name and image. A container's name (``main``) says nothing by itself."""
+    """The workload's name and image, either ``""`` when a template fills it in.
+
+    A container's name (``main``) says nothing without an image.
+    """
     image = _known_image(str(container.get("image") or ""))
     name = _known(str(_dict(doc.get("metadata")).get("name") or ""))
     if image and not name:
-        name = _known(str(container.get("name") or ""))
+        name = _known(str(container.get("name") or "")) or known_image_name(image)
     return name, image
 
 
@@ -90,7 +93,7 @@ def _workload(doc: dict[str, Any]) -> Workload | None:
         spec = _dict(_dict(spec.get("jobTemplate")).get("spec"))
     main = _main_container(spec)
     name, image = _names(doc, main)
-    if not main or not name:
+    if not main:
         return None
     return Workload(
         name=name,

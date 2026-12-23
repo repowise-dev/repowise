@@ -273,7 +273,7 @@ class ServiceNameMap:
 
 def _given(row: DeployedWorkload | BuiltImage) -> dict[str, Any]:
     """*row* without what the file does not say: most workloads set few of the keys."""
-    return {k: v for k, v in asdict(row).items() if v or k in ("folder", "base")}
+    return {k: v for k, v in asdict(row).items() if v or k in ("name", "folder", "base")}
 
 
 def _tuples(row: dict[str, Any]) -> dict[str, Any]:

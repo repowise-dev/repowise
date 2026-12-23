@@ -124,7 +124,7 @@ def test_a_value_from_a_variable_is_not_known(tmp_path: Path) -> None:
         ),
     }
     unset = _deployment(tmp_path / "unset", files)
-    assert unset.units == () and {w.name for w in unset.not_placed} == {"api"}
+    assert (unset.units, unset.not_placed, unset.unread) == ((), (), 2)
 
     # Compose fills these from the .env beside it. A command keeps its variable.
     env = "API_FILE=api/Dockerfile\nAPI_PORT=7000\nAPI_IMAGE=x\nTOKEN=secret\n"
@@ -268,7 +268,9 @@ def test_a_name_with_an_unknown_part_is_not_placed(tmp_path: Path) -> None:
         "          args: [--port={{ .Values.port }}]\n"
     )
     files = {"api/a.py": "x = 1\n", "charts/x/templates/x.yaml": chart}
-    [left] = _deployment(tmp_path, files, "shop").not_placed
+    found = _deployment(tmp_path, files, "shop")
+    assert (found.units, found.not_placed, found.unread) == ((), (), 1)
+    [left] = build_service_name_map({"shop": tmp_path / "shop"}).workloads
     assert (left.name, left.command) == ("x", "--port=$value")
 
 
@@ -304,25 +306,57 @@ def test_an_image_a_build_names_is_that_build(tmp_path: Path) -> None:
     assert [w.name for w in found.not_placed] == ["pay"]
 
 
-def test_a_templated_image_gives_no_name(tmp_path: Path) -> None:
-    def chart(name: str, image: str) -> str:
-        return (
-            f"kind: Deployment\nmetadata:\n  name: {name}\nspec:\n  template:\n    spec:\n"
-            f"      containers:\n        - name: main\n          image: {image}\n"
-        )
+def _chart(name: str, image: str = "{{ .Values.image }}") -> str:
+    return (
+        f"kind: Deployment\nmetadata:\n  name: {name}\nspec:\n  template:\n    spec:\n"
+        f"      containers:\n        - name: main\n          image: {image}\n"
+        "          ports: [{containerPort: 9100}]\n"
+    )
 
+
+def test_a_templated_image_joins_the_one_unit_or_store_with_its_name(tmp_path: Path) -> None:
+    found = _deployment(
+        tmp_path,
+        {
+            "cart/x.py": "x = 1\n",
+            "a/x.py": "x = 1\n",
+            "b/x.py": "x = 1\n",
+            "compose.yml": (
+                "services:\n"
+                "  cart: {build: cart, ports: ['80']}\n"
+                "  cart-db: {image: 'mongo:7'}\n"
+                "  twin: {build: a}\n"
+            ),
+            "compose.b.yml": "services:\n  twin: {build: b}\n",
+            "charts/x/templates/cart.yaml": _chart("cart"),
+            "charts/x/templates/db.yaml": _chart("cart-db"),
+            "charts/x/templates/twin.yaml": _chart("twin"),
+            "charts/x/templates/new.yaml": _chart("new"),
+            "charts/x/templates/mysql.yaml": _chart("mysql"),
+            "charts/x/templates/none.yaml": _chart("{{ .Values.name }}"),
+        },
+    )
+    assert [(u.folder, len(u.workloads), u.ports) for u in found.units] == [
+        ("a", 1, ()),
+        ("b", 1, ()),
+        ("cart", 2, (80, 9100)),
+    ]
+    assert [(o.name, [w.name for w in o.workloads]) for o in found.outside] == [
+        ("mongo", ["cart-db", "cart-db"]),
+        ("mysql", ["mysql"]),
+    ]
+    # ``twin`` names two units, ``new`` none, and the last has no name.
+    assert (found.not_placed, found.unread) == ((), 3)
+
+
+def test_a_templated_registry_or_tag_leaves_the_image_name(tmp_path: Path) -> None:
     files = {
-        "charts/x/templates/a.yaml": chart(
-            "a", "{{ .Values.repo }}/{{ .Values.name }}:{{ .Values.tag }}"
-        ),
-        "charts/x/templates/b.yaml": chart("b", '"{{ .Values.repo }}/rs-b:{{ .Values.tag }}"'),
+        "charts/x/templates/b.yaml": _chart("b", '"{{ .Values.repo }}/rs-b:{{ .Values.tag }}"'),
         # Only the container has a written name here.
-        "charts/x/templates/c.yaml": chart("{{ .Values.name }}", "{{ .Values.image }}"),
-        "charts/x/templates/d.yaml": chart("{{ .Values.name }}", "org/rs-d:1"),
+        "charts/x/templates/d.yaml": _chart("{{ .Values.name }}", "org/rs-d:1"),
     }
     found = _deployment(tmp_path, files)
     assert [(w.name, w.image) for w in found.not_placed] == [
-        ("a", ""),
         ("b", "rs-b"),
         ("main", "org/rs-d:1"),
     ]
