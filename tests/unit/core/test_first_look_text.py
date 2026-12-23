@@ -382,6 +382,11 @@ def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
     assert "`repowise health --file 'src/my page.py'`" in spaced
 
 
+def test_a_low_scoring_files_size_is_code_lines_not_its_length() -> None:
+    text = item_text(_item("health", "lowest_health_file", "src/big.py"))
+    assert "over 300 code lines" in text
+
+
 def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:
     from repowise.core.report.first_look.model import section_cap
     from repowise.core.report.first_look.prompts import render_report_prompt
