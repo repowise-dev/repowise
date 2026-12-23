@@ -141,6 +141,19 @@ def test_the_neighbours_section_replaces_the_model_paragraph():
     assert embed_section(page, "How it connects", None).count("How it connects") == 0
 
 
+def test_embed_section_ignores_headings_inside_code_fences() -> None:
+    page = (
+        "# T\n\n## Parts\n\nold\n\n```bash\n## not a heading\nmake\n```\n\n"
+        "after fence\n\n## Next\n\nkeep\n"
+    )
+    out = embed_section(page, "Parts", "NEW")
+    assert out == "# T\n\n## Parts\n\nNEW\n\n## Next\n\nkeep\n"
+    tilde = page.replace("```", "~~~")
+    assert embed_section(tilde, "Parts", "NEW") == out
+    removed = embed_section(page, "Parts", None)
+    assert "not a heading" not in removed and "after fence" not in removed
+
+
 # ---------------------------------------------------------------------------
 # Which flow a page draws
 # ---------------------------------------------------------------------------
