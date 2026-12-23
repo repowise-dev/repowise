@@ -1101,6 +1101,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .lang_helpers.source_prep import prepare_kotlin_source
 
         return prepare_kotlin_source(source)
+    if language == "swift" and source:
+        from .lang_helpers.source_prep import prepare_swift_source
+
+        return prepare_swift_source(source)
     if language == "cobol" and source:
         from .cobol import prepare_cobol_source
 

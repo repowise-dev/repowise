@@ -366,3 +366,64 @@ def local_refs(symbols: Iterable[Symbol], src: str) -> frozenset[str]:
         if word.search(src, 0, starts[symbol.start_line - 1]) or word.search(src, end):
             found.add(local_ref_key(symbol.parent_name, symbol.name))
     return frozenset(found)
+
+
+_DIRECTIVE_RE = re.compile(rb"^[ \t]*#(if|elseif|else|endif)\b([^\r\n]*)", re.MULTILINE)
+# What a build with a current compiler, for a full system of 64 bits, answers.
+_SETTLED = (
+    (re.compile(r"(?:compiler|swift)\(>=[\d.]+\)|_pointerBitWidth\(_64\)"), "true"),
+    (re.compile(r"(?:compiler|swift)\(<[\d.]+\)|_pointerBitWidth\(_32\)"), "false"),
+    (re.compile(r"\$Embedded|hasFeature\(Embedded\)"), "false"),
+)
+
+
+def _condition(written: str) -> bool | None:
+    """Whether an ``#if`` condition holds, None where the build decides."""
+    text = written.partition("//")[0]
+    for pattern, value in _SETTLED:
+        text = pattern.sub(value, text)
+    if "(" in text:
+        return None
+    either: bool | None = False
+    for part in text.split("||"):
+        values = [_atom(atom.strip()) for atom in part.split("&&")]
+        both = False if False in values else None if None in values else True
+        if both:
+            return True
+        either = None if both is None else either
+    return either
+
+
+def _atom(text: str) -> bool | None:
+    if text.startswith("!"):
+        inner = _atom(text[1:].strip())
+        return None if inner is None else not inner
+    return {"true": True, "false": False}.get(text)
+
+
+def arms_left_out(source: bytes) -> list[range]:
+    """The lines of the ``#if`` arms that no usual build compiles."""
+    left: list[range] = []
+    # Per open ``#if``: whether an arm before was taken, whether this one is out, its line.
+    around: list[tuple[bool | None, bool, int]] = []
+    line, at = 1, 0
+    for found in _DIRECTIVE_RE.finditer(source):
+        line += source.count(b"\n", at, found.start())
+        at = found.start()
+        word = found[1]
+        if word == b"if":
+            taken: bool | None = False
+        elif not around:
+            continue
+        else:
+            taken, is_out, start = around.pop()
+            if is_out:
+                left.append(range(start, line))
+            if word == b"endif":
+                continue
+        holds = True if word == b"else" else _condition(found[2].decode("utf-8", "replace"))
+        is_out = taken is True or holds is False
+        if holds is not False and taken is not True:
+            taken = True if holds else None
+        around.append((taken, is_out, line))
+    return left

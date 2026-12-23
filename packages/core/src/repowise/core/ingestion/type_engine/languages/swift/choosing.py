@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ....parser.flow.swift import INOUT, VARIADIC
+from ....parser.flow.swift import INOUT, LEFT_OUT, VARIADIC
 from ....parser.flow.swift_body import BY_REFERENCE, TRAILING
 from ...facts import Param
 from ...index import MemberInfo
@@ -78,8 +78,11 @@ class Chooser:
     ) -> list[Fit]:
         """Those of *hits* that take *args*. *made*: the key of the type a constructor
         makes, whose type parameters the call fixes too."""
+        built = [h for h in hits if LEFT_OUT not in h.member.decl.mods]
         return [
-            fit for hit in hits if (fit := self._fit(hit, args, targs, wanted, made)) is not None
+            fit
+            for hit in built or hits
+            if (fit := self._fit(hit, args, targs, wanted, made)) is not None
         ]
 
     # -- Does it take the arguments ----------------------------------------
@@ -261,17 +264,7 @@ class Chooser:
         left = left or fits
         if len(left) > 1:
             left = [f for f in left if ("async" in f.member.decl.mods) == waits] or left
-        if len(left) > 1 and len({self._written(f) for f in left}) == 1:
-            # The arms of an ``#if``: the last one asks for nothing special.
-            return left[-1:]
         return left
-
-    @staticmethod
-    def _written(fit: Fit) -> Any:
-        decl, owner = fit.member.decl, fit.member.owner
-        around = owner.fragments[0].decl if owner is not None else None
-        where = (around.name if around.kind != "impl" else around.target) if around else None
-        return fit.member.place.path, where, decl.params, decl.ret, decl.bounds
 
     @staticmethod
     def _not_overridden(fits: list[Fit]) -> list[Fit]:

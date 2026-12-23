@@ -59,6 +59,8 @@ TYPE_NODES = frozenset(
     }
 )
 _STRINGS = ("line_string_literal", "multi_line_string_literal", "raw_string_literal")
+#: The nodes of a chain. Each holds the part before it first.
+_LINKS = frozenset({"navigation_expression", "call_expression", "postfix_expression"})
 _WAITING = frozenset({"try_expression", "await_expression", "consume_expression", "unsafe_expression"})
 #: The nodes that may hold statements beside their own where the grammar lost a brace.
 _HOLDING = frozenset({"lambda_literal", "switch_statement", "if_statement", "for_statement"})
@@ -237,6 +239,8 @@ class SwiftBody:
         self._depth = 0
         #: The highest ``$n`` in each closure around, -1 for none.
         self._numbered: list[int] = []
+        #: The operators whose last operand a chain is read on, see :meth:`_on_last`.
+        self._opened: set[int] = set()
 
     def site(self, name: Any, receiver: Any, count: int) -> int:
         """The number of the call of the node *name*, which is recorded as a call."""
@@ -367,7 +371,20 @@ class SwiftBody:
         """What *apply* makes of the operand in *node* that is written in front of a
         ``.name`` or an argument list: the grammar lets ``!a.f`` and ``a + b`` take
         what stands behind their last operand alone."""
-        last = node.child_by_field_name("rhs") or node.child_by_field_name("if_nil")
+        operator = self._operator_under(node)
+        if operator is not None:
+
+            def whole(held: Any) -> Expr:
+                at = operator
+                while at.id != held.id:
+                    self._opened.add(at.id)
+                    at = _last_operand(at)
+                return apply(node)
+
+            return self._on_last(operator, whole)
+        if node.id in self._opened:
+            return self._on_last(_last_operand(node), apply)
+        last = _last_field(node)
         if last is not None and node.type != "tuple_expression":
             left = self.read(node.child_by_field_name("lhs") or node.child_by_field_name("value"))
             return self._operation(node, left, self._on_last(last, apply))
@@ -381,6 +398,15 @@ class SwiftBody:
         if node.type in _WAITING:
             return self._on_last(node.children[-1], apply)
         return apply(node)
+
+    def _operator_under(self, node: Any) -> Any:
+        """The operator at the start of the chain *node*, ``!a`` in ``!a.f().g()``, unless
+        the chain is read as what stands behind its last operand already."""
+        if node.type not in _LINKS:
+            return None
+        while node.type in _LINKS:
+            node = node.children[0]
+        return node if _is_operator(node) and node.id not in self._opened else None
 
     def _receiver(self, node: Any) -> Expr:
         """What stands in front of a dot, which may be a type."""
@@ -1029,6 +1055,26 @@ def _count(suffix: Any) -> int:
     listed = child(suffix, "value_arguments")
     inside = sum(c.type == "value_argument" for c in listed.children) if listed is not None else 0
     return inside + sum(c.type == "lambda_literal" for c in suffix.children)
+
+
+def _is_operator(node: Any) -> bool:
+    if node.type == "prefix_expression":
+        return bool(node.children[0].type != ".")
+    return (
+        node.type in _WAITING
+        or node.type == "ternary_expression"
+        or (node.type != "tuple_expression" and _last_field(node) is not None)
+    )
+
+
+def _last_field(node: Any) -> Any:
+    return node.child_by_field_name("rhs") or node.child_by_field_name("if_nil")
+
+
+def _last_operand(node: Any) -> Any:
+    if node.type == "ternary_expression":
+        return named(node)[2]
+    return _last_field(node) or node.children[-1]
 
 
 def _written_receiver(node: Any) -> tuple[str | None, CallReceiver | None]:

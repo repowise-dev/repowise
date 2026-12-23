@@ -1,4 +1,4 @@
-"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++ and GDScript."""
+"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++, Swift and GDScript."""
 
 from __future__ import annotations
 
@@ -742,6 +742,16 @@ def prepare_cpp_source(source: bytes) -> bytes:
     ]
     spans += _restrict_macro_spans(source)
     return _blank_spans(source, spans)
+
+
+_SWIFT_OWNERSHIP_RE = re.compile(rb"\b__(?:owned|shared)\b(?=\s)")
+
+
+def prepare_swift_source(source: bytes) -> bytes:
+    """Blank ``__owned`` and ``__shared``, which the grammar reads as the type of the parameter."""
+    if b"__owned" not in source and b"__shared" not in source:
+        return source
+    return _blank_matches(source, _SWIFT_OWNERSHIP_RE)
 
 
 def prepare_gdscript_source(source: bytes) -> bytes:

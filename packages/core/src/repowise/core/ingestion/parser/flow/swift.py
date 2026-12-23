@@ -10,10 +10,10 @@ property whose type is not written holds the expression that says it as its ``va
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
-from ...lang_helpers.swift import is_displaced
+from ...lang_helpers.swift import arms_left_out, is_displaced
 from ...models import CallSite
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
 from .swift_body import (
@@ -36,6 +36,8 @@ from .symbols import SymbolIds
 FILE = "<file>"
 INIT = "init"
 SUBSCRIPT = "subscript"
+#: The mark of a declaration in an ``#if`` arm that a usual build does not compile.
+LEFT_OUT = "left out"
 #: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
 VARIADIC = "..."
 INOUT = "inout"
@@ -57,8 +59,8 @@ _TYPES = frozenset({"class_declaration", "protocol_declaration", "typealias_decl
 _SELF: TRef = ("n", "Self", (), None)
 
 
-def lower_swift(root: Any, _source: bytes, ids: SymbolIds) -> FlowFacts:
-    file = SwiftFile(ids)
+def lower_swift(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
+    file = SwiftFile(ids, arms_left_out(source) if b"#if" in source else ())
     try:
         file.read(root)
     finally:
@@ -87,8 +89,9 @@ class _Open:
 
 
 class SwiftFile:
-    def __init__(self, ids: SymbolIds) -> None:
+    def __init__(self, ids: SymbolIds, left_out: Sequence[range] = ()) -> None:
         self.ids = ids
+        self.left_out = left_out
         self.types: list[_Open] = []
         self.bodies: list[Body] = []
         self.empty: int | None = None
@@ -233,6 +236,8 @@ class SwiftFile:
                 self.empty = len(self.bodies)
                 self.bodies.append(Body(None))
             member = member._replace(body=self.empty)
+        if any(member.line in arm for arm in self.left_out):
+            member = member._replace(mods=(*member.mods, LEFT_OUT))
         held.members.append(member)
 
     def function(self, node: Any) -> Member:
