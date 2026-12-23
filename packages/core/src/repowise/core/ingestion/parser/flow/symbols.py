@@ -29,3 +29,8 @@ class SymbolIds:
         """Whether *node* lies outside every declaration the parser left out."""
         line = node.start_point[0] + 1
         return not any(start <= line <= end for start, end in self._dropped)
+
+    def on(self, line: int, name: str) -> str | None:
+        """The symbol *name* declared on *line*, for a node of a part parsed on its own."""
+        ids = self._ids.get((line, name))
+        return ids[0] if ids else None

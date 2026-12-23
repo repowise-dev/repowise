@@ -1,0 +1,400 @@
+"""Rust items as type-engine facts. Bodies are read by :mod:`.rust_body`.
+
+What a module declares or brings in by name is a :class:`~...type_engine.facts.Member`
+of it, whatever its kind; the file's own module is the header itself, and any other one
+(``mod name { }``, a block that declares items) a ``TypeDecl`` of kind ``module``:
+
+=============  =====================================================================
+kind           what the member holds
+=============  =====================================================================
+``function``   the patterns of its parameters stand in its body
+``const``      ``ret``, the written type of a constant or a static
+``type``       ``value``: ``(name, arity)`` of a struct, enum or trait declared beside
+``alias``      ``ret``, with its own type parameters
+``use``        ``value``: the path, ``*`` as name for a glob; ``pub`` in ``mods``
+``mod``        a child module in a file of its own
+``module``     ``value``: ``(name, 0)`` of an inline one
+``macro``
+=============  =====================================================================
+
+An ``impl`` is a ``TypeDecl`` with what it is written for as ``target`` and its trait as
+base. The associated types of a trait are its last type parameters, in the order of its
+members of kind ``assoc``, so that ``Iterator<Item = T>`` is a type with one argument.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
+from .rust_body import ITEMS, BodyReader
+from .rust_syntax import UNIT, future, named
+from .symbols import SymbolIds
+
+_STRUCTS = {"struct_item": "struct", "union_item": "struct"}
+
+
+def lower_rust(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
+    file = _File(ids)
+    file.items(BodyReader(source, file.block), named(root), file.root)
+    return file.facts()
+
+
+class _Module:
+    """A module or a block while its items are read."""
+
+    def __init__(self, number: int | None) -> None:
+        #: Its place among the types, None for the file's own.
+        self.number = number
+        self.members: list[Member] = []
+        self._used: dict[str, int] = {}
+
+    def unique(self, name: str) -> str:
+        """*name* with a number that no other declaration here has."""
+        count = self._used[name] = self._used.get(name, 0) + 1
+        return f"{name}#{count}"
+
+
+class _File:
+    def __init__(self, ids: SymbolIds) -> None:
+        self._ids = ids
+        self.root = _Module(None)
+        self._inside = self.root
+        #: The function being read, which names the blocks in it.
+        self._function = ""
+        self._types: list[TypeDecl] = []
+        self._modules: dict[int, _Module] = {}
+        self._bodies: list[Body] = []
+
+    def facts(self) -> FlowFacts:
+        types = [
+            t._replace(members=tuple(self._modules[i].members)) if i in self._modules else t
+            for i, t in enumerate(self._types)
+        ]
+        return FlowFacts(Header(tuple(types), tuple(self.root.members)), tuple(self._bodies))
+
+    # -- Modules -----------------------------------------------------------
+
+    def _open(self, name: str, module: _Module) -> _Module:
+        self._types.append(TypeDecl(name, "module", outer=module.number))
+        made = self._modules[len(self._types) - 1] = _Module(len(self._types) - 1)
+        return made
+
+    def block(self, reader: BodyReader, items: list[Any]) -> str:
+        """Declares the *items* of a block in a scope of its own and gives its name."""
+        around = self._inside
+        name = around.unique(f"{{{self._function}}}")
+        self.items(reader, items, self._open(name, around))
+        return name
+
+    def items(self, reader: BodyReader, nodes: list[Any], module: _Module) -> None:
+        outer, self._inside = self._inside, module
+        try:
+            for node in nodes:
+                if node.type in ITEMS:
+                    if reader.base or self._ids.keeps(node):
+                        self._item(reader, node, module)
+                elif node.type in ("macro_invocation", "expression_statement"):
+                    self._declaring_macro(reader, node, module)
+        finally:
+            self._inside = outer
+
+    def _declaring_macro(self, reader: BodyReader, node: Any, module: _Module) -> None:
+        """The items in a macro's braces: ``cfg_if! { if #[cfg(unix)] { ... } }``."""
+        if node.type == "expression_statement":
+            node = next(iter(named(node)), None)
+        if node is None or node.type != "macro_invocation":
+            return
+        trees = [c for c in node.children if c.type == "token_tree"]
+        if reader.text(node.child_by_field_name("macro")).endswith("cfg_if"):
+            trees = [c for tree in trees for c in tree.children if c.type == "token_tree"]
+        for tree in trees:
+            opened = tree.children[0]
+            if opened.type != "{" or len(tree.children) < 3:
+                continue
+            with reader.parsed(b"", opened.end_byte, tree.children[-1].start_byte, b"") as root:
+                if root is not None:
+                    self.items(reader, named(root), module)
+
+    # -- Items -------------------------------------------------------------
+
+    def _item(self, reader: BodyReader, node: Any, module: _Module) -> None:
+        field = node.child_by_field_name
+        name = reader.text(field("name"))
+        public = any(c.type == "visibility_modifier" for c in node.children)
+        mods = ("pub",) if public else ()
+        match node.type:
+            case "use_declaration":
+                self._use(reader, field("argument"), (), module, mods)
+            case "extern_crate_declaration":
+                local = reader.text(field("alias")) or name
+                module.members.append(Member(local, "use", value=("::", name), mods=mods))
+            case "function_item" | "function_signature_item":
+                module.members.append(self._function_of(reader, node, "function", mods))
+            case "const_item" | "static_item":
+                module.members.append(self._constant(reader, node, mods))
+            case "struct_item" | "union_item" | "enum_item" | "trait_item":
+                self._type(reader, node, name, module, mods)
+            case "type_item":
+                names, bounds = reader.generics(node)
+                target = reader.type(field("type"))
+                module.members.append(
+                    Member(name, "alias", tparams=names, bounds=bounds, ret=target, mods=mods)
+                )
+            case "impl_item":
+                self._impl(reader, node, module)
+            case "macro_definition":
+                symbol = self._symbol(reader, node, name)
+                module.members.append(Member(name, "macro", symbol_id=symbol))
+            case "foreign_mod_item":
+                body = field("body")
+                self.items(reader, named(body) if body is not None else [], module)
+            case "mod_item":
+                body = field("body")
+                if body is None:
+                    module.members.append(Member(name, "mod", mods=mods))
+                    return
+                module.members.append(Member(name, "module", value=(name, 0), mods=mods))
+                self.items(reader, named(body), self._open(name, module))
+
+    def _symbol(self, reader: BodyReader, node: Any, name: str) -> str | None:
+        return self._ids.at(node, name) if not reader.base else self._ids.on(reader.line(node), name)
+
+    def _use(
+        self, reader: BodyReader, node: Any, prefix: tuple[str, ...], module: _Module, mods: Any
+    ) -> None:
+        """One member per name a ``use`` tree brings in."""
+        if node is None:
+            return
+        field = node.child_by_field_name
+
+        def path(written: Any) -> tuple[str, ...]:
+            return prefix + tuple(name for name, _ in reader.path(written)) if written else prefix
+
+        match node.type:
+            case "use_list":
+                for child in named(node):
+                    self._use(reader, child, prefix, module, mods)
+            case "scoped_use_list":
+                self._use(reader, field("list"), path(field("path")), module, mods)
+            case "use_wildcard":
+                inside = next(iter(named(node)), None)
+                module.members.append(Member("*", "use", value=path(inside), mods=mods))
+            case _:
+                alias = field("alias") if node.type == "use_as_clause" else None
+                full = path(field("path") if alias is not None else node)
+                # ``use a::{self}`` brings in the module ``a`` and nothing else named so.
+                whole = len(full) > 1 and full[-1] == "self"
+                full = full[:-1] if whole else full
+                if full:
+                    local = reader.text(alias) if alias is not None else full[-1]
+                    kept = (*mods, "module") if whole else mods
+                    module.members.append(Member(local, "use", value=full, mods=kept))
+
+    # -- Functions and constants -------------------------------------------
+
+    def _body(self, reader: BodyReader, read: Any) -> int | None:
+        """The number of the body *read* makes. None for no body, and for one nested too
+        deeply to read."""
+        sites, reader.sites = reader.sites, []
+        try:
+            root = read()
+            if root is None:
+                return None
+            self._bodies.append(Body(root, tuple(reader.sites)))
+            return len(self._bodies) - 1
+        except RecursionError:
+            return None
+        finally:
+            reader.sites = sites
+
+    def _function_of(
+        self, reader: BodyReader, node: Any, kind: str, mods: tuple[str, ...] = ()
+    ) -> Member:
+        field = node.child_by_field_name
+        name = reader.text(field("name"))
+        names, bounds = reader.generics(node)
+        hidden, reader._hidden = reader._hidden, []
+        params: list[Param] = []
+        patterns: list[Any] = []
+        for child in named(field("parameters")):
+            pattern = child.child_by_field_name("pattern")
+            if child.type == "self_parameter" or (pattern is not None and pattern.type == "self"):
+                written = reader.type(child.child_by_field_name("type"))
+                params.append(Param("self", written or ("n", "Self", (), None)))
+                patterns.append(("bind", "self", None))
+                mods = (*mods, "self")
+            elif child.type == "parameter":
+                params.append(Param("_", reader.type(child.child_by_field_name("type"))))
+                patterns.append(reader.pattern(pattern))
+        made, reader._hidden = reader._hidden, hidden
+        names += tuple(f"impl#{i}" for i in range(len(made)))
+        bounds += tuple(Bound(f"impl#{i}", t) for i, held in enumerate(made) for t in held)
+        returned: TRef = reader.type(field("return_type")) if field("return_type") else UNIT
+        modifiers = next((c for c in node.children if c.type == "function_modifiers"), None)
+        if modifiers is not None and any(c.type == "async" for c in modifiers.children):
+            returned, mods = future(returned), (*mods, "async")
+        outer, self._function = self._function, name
+        body = field("body")
+        number = self._body(
+            reader, lambda: ("fn", tuple(patterns), reader.read(body)) if body is not None else None
+        )
+        self._function = outer
+        symbol = self._symbol(reader, node, name)
+        return Member(
+            name,
+            kind,
+            tuple(params),
+            names,
+            bounds,
+            returned,
+            mods,
+            symbol_id=symbol,
+            line=reader.line(node),
+            body=number,
+        )
+
+    def _constant(self, reader: BodyReader, node: Any, mods: tuple[str, ...] = ()) -> Member:
+        field = node.child_by_field_name
+        name, value = reader.text(field("name")), field("value")
+
+        def body() -> Expr:
+            return ("fn", (), reader.read(value)) if value is not None else None
+
+        outer, self._function = self._function, name
+        number = self._body(reader, body)
+        self._function = outer
+        return Member(
+            name,
+            "const",
+            ret=reader.type(field("type")),
+            mods=mods,
+            symbol_id=self._symbol(reader, node, name),
+            line=reader.line(node),
+            body=number,
+        )
+
+    # -- Types -------------------------------------------------------------
+
+    def _type(
+        self, reader: BodyReader, node: Any, name: str, module: _Module, mods: tuple[str, ...]
+    ) -> None:
+        names, bounds = reader.generics(node)
+        symbol = self._symbol(reader, node, name)
+        body = node.child_by_field_name("body")
+        kind = _STRUCTS.get(node.type, "enum" if node.type == "enum_item" else "trait")
+        bases: tuple[TRef, ...] = ()
+        if kind == "trait":
+            written = node.child_by_field_name("bounds")
+            bases = reader.traits(named(written)) if written is not None else ()
+            members, extra = self._members(reader, body, module)
+            names += tuple(m.name for m in members if m.kind == "assoc")
+            bounds += extra
+        elif kind == "enum":
+            members = self._variants(reader, body)
+        else:
+            fields = self._fields(reader, body)
+            members = tuple(Member(p.name, "field", ret=p.type) for p in fields)
+            mods = (*mods, _shape(body))
+        made = TypeDecl(
+            name,
+            kind,
+            tparams=names,
+            bounds=bounds,
+            bases=bases,
+            outer=module.number,
+            members=members,
+            mods=mods,
+            symbol_id=symbol,
+            line=reader.line(node),
+        )
+        self._types.append(made)
+        module.members.append(
+            Member(name, "type", value=(name, len(names)), mods=mods, symbol_id=symbol)
+        )
+
+    def _fields(self, reader: BodyReader, body: Any) -> tuple[Param, ...]:
+        """The fields of a struct or a variant, those without a name by their number."""
+        if body is None:
+            return ()
+        if body.type == "ordered_field_declaration_list":
+            types = [c for c in named(body) if c.type != "visibility_modifier"]
+            return tuple(Param(str(i), reader.type(t)) for i, t in enumerate(types))
+        return tuple(
+            Param(
+                reader.text(c.child_by_field_name("name")),
+                reader.type(c.child_by_field_name("type")),
+            )
+            for c in named(body)
+            if c.type == "field_declaration"
+        )
+
+    def _variants(self, reader: BodyReader, body: Any) -> tuple[Member, ...]:
+        read = []
+        for node in named(body) if body is not None else ():
+            if node.type != "enum_variant":
+                continue
+            name = reader.text(node.child_by_field_name("name"))
+            held = node.child_by_field_name("body")
+            read.append(
+                Member(
+                    name,
+                    "variant",
+                    self._fields(reader, held),
+                    mods=(_shape(held),),
+                    symbol_id=self._symbol(reader, node, name),
+                    line=reader.line(node),
+                )
+            )
+        return tuple(read)
+
+    def _members(
+        self, reader: BodyReader, body: Any, module: _Module
+    ) -> tuple[tuple[Member, ...], tuple[Bound, ...]]:
+        """What a trait or an impl declares, and the bounds of its associated types."""
+        read: list[Member] = []
+        bounds: list[Bound] = []
+        for node in named(body) if body is not None else ():
+            name = reader.text(node.child_by_field_name("name"))
+            if node.type in ("function_item", "function_signature_item"):
+                if self._ids.keeps(node):
+                    read.append(self._function_of(reader, node, "method"))
+            elif node.type == "const_item":
+                read.append(self._constant(reader, node))
+            elif node.type in ("associated_type", "type_item"):
+                names, _ = reader.generics(node)
+                target = reader.type(node.child_by_field_name("type"))
+                read.append(Member(name, "assoc", tparams=names, ret=target))
+                written = node.child_by_field_name("bounds")
+                if written is not None:
+                    bounds += [Bound(name, t) for t in reader.traits(named(written))]
+        return tuple(read), tuple(bounds)
+
+    def _impl(self, reader: BodyReader, node: Any, module: _Module) -> None:
+        if any(c.type == "!" for c in node.children):
+            return
+        names, bounds = reader.generics(node)
+        target = reader.type(node.child_by_field_name("type"))
+        trait = node.child_by_field_name("trait")
+        head = str(target[1]) if target is not None and target[0] == "n" else "*"
+        members, _ = self._members(reader, node.child_by_field_name("body"), module)
+        self._types.append(
+            TypeDecl(
+                module.unique(f"impl {head}"),
+                "impl",
+                tparams=names,
+                bounds=bounds,
+                bases=(reader.type(trait),) if trait is not None else (),
+                outer=module.number,
+                members=members,
+                line=reader.line(node),
+                target=target,
+            )
+        )
+
+
+def _shape(body: Any) -> str:
+    """How a struct or a variant with this *body* is built."""
+    if body is None:
+        return "unit"
+    return "tuple" if body.type == "ordered_field_declaration_list" else "fields"

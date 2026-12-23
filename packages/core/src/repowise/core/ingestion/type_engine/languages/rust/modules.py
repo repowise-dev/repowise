@@ -1,0 +1,368 @@
+"""What a Rust name or path means where it is written: modules, ``use``, the prelude.
+
+A *scope* is ``(file, key)``: the file's own module, or the inline module or block that
+*key* names. A name means an *item*::
+
+    ("module", file, key)      ("type", key)            a struct, enum or trait
+    ("alias", id)              ("function", id)         ("const", id)
+    ("variant", id)            ("macro", id)            ("outside", path)
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any, Protocol
+
+from ...frontend import LIBRARY, Place
+from ...index import Index, MemberInfo
+
+Scope = tuple[str, str | None]
+Item = tuple[Any, ...] | None
+
+TYPES, VALUES, MACROS = "types", "values", "macros"
+#: What the members of each kind are called in, beside ``use``.
+_SPACES = {
+    "type": (TYPES, VALUES),
+    "alias": (TYPES,),
+    "mod": (TYPES,),
+    "module": (TYPES,),
+    "function": (VALUES,),
+    "const": (VALUES,),
+    "macro": (MACROS,),
+}
+_STANDARD = frozenset({"std", "core", "alloc"})
+
+
+class Crates(Protocol):
+    """How files make up crates, as the build's import resolver decided."""
+
+    def child(self, path: str, name: str) -> str | None:
+        """The file of the module *name* that the file *path* declares."""
+
+    def parent(self, path: str) -> str | None:
+        """The file that declares the module *path* is, None for the root of a crate."""
+
+    def crate(self, name: str) -> str | None:
+        """The root file of the crate of the repo that code calls *name*."""
+
+
+class Modules:
+    def __init__(self, index: Index, crates: Crates) -> None:
+        self._index = index
+        self._crates = crates
+
+    # -- Scopes ------------------------------------------------------------
+
+    @staticmethod
+    def scope_of(at: Place) -> Scope:
+        """The scope of what is written at *at*: ``space`` holds a block's inside a body."""
+        if at.space:
+            return at.path, at.space
+        around = at.owner
+        while around is not None and around.kind != "module":
+            around = around.outer
+        return at.path, around.key if around is not None else None
+
+    def _is_block(self, scope: Scope) -> bool:
+        return scope[1] is not None and self._index.types[scope[1]].name.startswith("{")
+
+    def _around(self, scope: Scope) -> Scope | None:
+        """The scope *scope* stands in, inside its file."""
+        if scope[1] is None:
+            return None
+        outer = self._index.types[scope[1]].outer
+        return scope[0], outer.key if outer is not None else None
+
+    def _module(self, scope: Scope) -> Scope:
+        """The module a block stands in, or *scope* itself."""
+        while self._is_block(scope):
+            scope = self._around(scope) or (scope[0], None)
+        return scope
+
+    def _parent(self, scope: Scope) -> Scope | None:
+        scope = self._module(scope)
+        around = self._around(scope)
+        if around is not None:
+            return self._module(around)
+        self._index.log.ask(("parent", scope[0]))
+        path = self._crates.parent(scope[0]) if scope[0] != LIBRARY else None
+        return (path, None) if path is not None else None
+
+    def _root(self, path: str) -> Scope:
+        """The root module of the crate *path* belongs to."""
+        seen = {path}
+        while (above := self._parent((path, None))) is not None and above[0] not in seen:
+            path = above[0]
+            seen.add(path)
+        return path, None
+
+    # -- Names -------------------------------------------------------------
+
+    def _members(self, scope: Scope, name: str) -> Any:
+        if scope[1] is None:
+            return self._index.exported(scope[0], name)
+        return self._index.own(self._index.types[scope[1]], name)
+
+    def named(self, scope: Scope, name: str, space: str) -> Item:
+        """What a bare *name* means in *scope*."""
+        key = ("named", *scope, name, space)
+        return self._index.answer(key, lambda: self._find(scope, name, space), None)
+
+    def _find(self, scope: Scope, name: str, space: str) -> Item:
+        found = self._declared(scope, name, space) or self._through_globs(scope, name, space)
+        if found is None and scope[1] is not None:
+            if scope[0] == LIBRARY:
+                return self.named((LIBRARY, None), name, space)
+            if self._is_block(scope):
+                around = self._around(scope)
+                return self.named(around, name, space) if around is not None else None
+        return found
+
+    def _declared(self, scope: Scope, name: str, space: str, public: bool = False) -> Item:
+        """What *scope* itself declares or brings in as *name*. *public*: seen from
+        elsewhere, where only a ``pub use`` counts."""
+        members = self._members(scope, name)
+        for member in members:
+            if space in _SPACES.get(member.decl.kind, ()):
+                found = self._item(scope, member, space)
+                if found is not None:
+                    return found
+        for member in members:
+            decl = member.decl
+            if decl.kind != "use" or (public and "pub" not in decl.mods):
+                continue
+            if "module" in decl.mods and space != TYPES:
+                continue
+            found = self._used(scope, name, decl.value, space)
+            if found is not None:
+                return found
+        return None
+
+    def _item(self, scope: Scope, member: MemberInfo, space: str) -> Item:
+        decl = member.decl
+        if decl.kind in ("type", "module"):
+            assert decl.value is not None
+            name, arity = decl.value
+            around = f"{scope[1]}." if scope[1] is not None else f"{scope[0]}|"
+            key = f"{around}{name}" + (f"`{arity}" if arity else "")
+            if decl.kind == "module":
+                return ("module", scope[0], key)
+            # A struct with named fields and an enum are no value.
+            built = space == TYPES or not {"tuple", "unit"}.isdisjoint(decl.mods)
+            return ("type", key) if built else None
+        if decl.kind == "mod":
+            self._index.log.ask(("scope", scope[0]))
+            path = self._crates.child(scope[0], decl.name)
+            return ("module", path, None) if path is not None else None
+        return (decl.kind, member.id)
+
+    def _used(self, scope: Scope, name: str, path: Any, space: str) -> Item:
+        """What a ``use`` of *path* as *name* brings in."""
+        if path[0] != name:
+            return self.path(path, scope, space, use=True)
+        # ``use a::a``: the first ``a`` is a crate or a module declared here, not this.
+        first = next(
+            (
+                found
+                for member in self._members(scope, name)
+                if member.decl.kind in ("mod", "module")
+                and (found := self._item(scope, member, TYPES)) is not None
+            ),
+            None,
+        )
+        if first is None:
+            return self.path(("::", *path), scope, space, use=True)
+        return self._walk(first, path[1:], space, path)
+
+    def _globs(self, scope: Scope) -> tuple[tuple[Item, bool], ...]:
+        """What each ``use a::*`` of *scope* names, and whether it is public."""
+
+        def compute() -> tuple[tuple[Item, bool], ...]:
+            return tuple(
+                (self.path(member.decl.value or (), scope, TYPES, use=True), "pub" in member.decl.mods)
+                for member in self._members(scope, "*")
+            )
+
+        return self._index.answer(("globs", *scope), compute, ())
+
+    def _through_globs(self, scope: Scope, name: str, space: str) -> Item:
+        above = set(self._ancestors(scope))
+        seen: set[Item] = {("module", *scope)}
+        pending = [target for target, _ in self._globs(scope)]
+        while pending:
+            target = pending.pop(0)
+            if target is None or target in seen:
+                continue
+            seen.add(target)
+            if target[0] == "type":
+                found = self._variant(target[1], name)
+                if found is not None and space != MACROS:
+                    return found
+            elif target[0] == "module":
+                inside: Scope = target[1:]  # type: ignore[assignment]
+                private = inside in above
+                found = self._declared(inside, name, space, public=not private)
+                if found is not None:
+                    return found
+                pending += [t for t, public in self._globs(inside) if public or private]
+        return None
+
+    def _ancestors(self, scope: Scope) -> Iterator[Scope]:
+        """The modules around *scope*, whose private names it sees."""
+        seen: set[Scope] = set()
+        at: Scope | None = self._module(scope)
+        while at is not None and at not in seen:
+            seen.add(at)
+            yield at
+            at = self._parent(at)
+
+    def _variant(self, key: str, name: str) -> Item:
+        info = self._index.types.get(key)
+        if info is None or info.kind != "enum":
+            return None
+        held = next((m for m in self._index.own(info, name) if m.decl.kind == "variant"), None)
+        return ("variant", held.id) if held is not None else None
+
+    # -- Paths -------------------------------------------------------------
+
+    def path(self, path: tuple[str, ...], scope: Scope, space: str, use: bool = False) -> Item:
+        """What *path* names. *use*: written in a ``use``, where a crate comes before the
+        prelude and what is not found is outside."""
+        if not path:
+            return None
+        first, rest = path[0], path[1:]
+        inside = TYPES if rest else space
+        found: Item
+        if first in ("crate", "$crate"):
+            found = ("module", *self._root(scope[0]))
+        elif first == "self":
+            found = ("module", *self._module(scope))
+        elif first == "super":
+            above = self._parent(scope)
+            found = ("module", *above) if above is not None else None
+        elif first == "::":
+            return self._from_crate(rest, space)
+        else:
+            found = self.named(scope, first, inside)
+            if found is None and (rest or use):
+                found = self._crate(first)
+                if found is None and (use or first in _STANDARD):
+                    return self._from_crate(path, space)
+            if found is None and not rest:
+                return self._prelude(first, space)
+            if found is None:
+                found = self._prelude(first, TYPES)
+            if found is None and first.islower():
+                return ("outside", "::".join(path))
+        return self._walk(found, rest, space, path)
+
+    def _crate(self, name: str) -> Item:
+        self._index.log.ask(("crate", name))
+        root = self._crates.crate(name)
+        return ("module", root, None) if root is not None else None
+
+    def _from_crate(self, path: tuple[str, ...], space: str) -> Item:
+        if not path:
+            return None
+        if path[0] in _STANDARD:
+            return self._standard(path[1:], space) or ("outside", "::".join(path))
+        root = self._crate(path[0])
+        if root is None:
+            return ("outside", "::".join(path))
+        return self._walk(root, path[1:], space, path)
+
+    def _walk(self, found: Item, rest: tuple[str, ...], space: str, path: tuple[str, ...]) -> Item:
+        for at, name in enumerate(rest):
+            if found is None:
+                return None
+            inside = TYPES if at < len(rest) - 1 else space
+            if found[0] == "module":
+                scope: Scope = found[1:]  # type: ignore[assignment]
+                if name == "super":
+                    above = self._parent(scope)
+                    found = ("module", *above) if above is not None else None
+                elif name != "self":
+                    found = self.named(scope, name, inside)
+            elif found[0] == "type":
+                found = self._variant(found[1], name) if inside == space else None
+            elif found[0] == "outside":
+                return ("outside", "::".join(path))
+            else:
+                return None
+        return found
+
+    def _prelude(self, name: str, space: str) -> Item:
+        return self._declared((LIBRARY, None), name, space, public=True) if self._exports(name) else None
+
+    def _exports(self, name: str) -> bool:
+        """Whether the standard library puts *name* in scope everywhere."""
+        return any("pub" in m.decl.mods for m in self._index.exported(LIBRARY, name))
+
+    def _standard(self, path: tuple[str, ...], space: str) -> Item:
+        """An item of the bundled signatures. They leave out the modules that no two items
+        of one name need."""
+        scope: Scope = (LIBRARY, None)
+        for name in path[:-1]:
+            found = self._declared(scope, name, TYPES) if name != "prelude" else None
+            if found is not None and found[0] == "module":
+                scope = found[1:]  # type: ignore[assignment]
+            elif found is not None and found[0] == "type":
+                return self._variant(found[1], path[-1])
+        if not path:
+            return ("module", LIBRARY, None)
+        if path[-1] == "*":
+            return ("module", *scope)
+        return self.named(scope, path[-1], space)
+
+    # -- Macros ------------------------------------------------------------
+
+    def macro(self, path: tuple[str, ...], scope: Scope) -> Item:
+        """The macro *path* calls, None for one of the standard library or outside."""
+        name = path[-1]
+        if len(path) > 1:
+            root = path[0] if path[0] not in ("crate", "$crate") else None
+            if root is None:
+                return self._exported_macro(self._root(scope[0]), name)
+            held = self._crate(root)
+            return self._exported_macro(held[1:], name) if held else None  # type: ignore[arg-type]
+        at: Scope | None = scope
+        while at is not None:
+            found = self._declared(at, name, MACROS)
+            if found is not None:
+                return found if found[0] == "macro" else None
+            at = self._around(at) or self._parent(at)
+        return self._exported_macro(self._root(scope[0]), name)
+
+    def _exported_macro(self, root: Scope, name: str) -> Item:
+        """The one macro *name* of a crate: ``#[macro_use]`` and ``#[macro_export]`` lift
+        it out of the module it is written in."""
+
+        def compute() -> Item:
+            found: set[Item] = set()
+            pending, seen = [root], {root}
+            while pending:
+                scope = pending.pop()
+                found.update(
+                    ("macro", m.id) for m in self._members(scope, name) if m.decl.kind == "macro"
+                )
+                for inner in self._children(scope):
+                    if inner not in seen:
+                        seen.add(inner)
+                        pending.append(inner)
+            return next(iter(found)) if len(found) == 1 else None
+
+        return self._index.answer(("macro", *root, name), compute, None)
+
+    def _children(self, scope: Scope) -> tuple[Scope, ...]:
+        """The modules declared directly in *scope*, those in blocks left out."""
+
+        def compute() -> tuple[Scope, ...]:
+            if scope[1] is None:
+                held = self._index.module_members(scope[0])
+            else:
+                members = self._index.types[scope[1]].members
+                held = [m for same in members.values() for m in same]
+            items = (self._item(scope, m, TYPES) for m in held if m.decl.kind in ("mod", "module"))
+            return tuple(item[1:] for item in items if item is not None)  # type: ignore[misc]
+
+        return self._index.answer(("children", *scope), compute, ())

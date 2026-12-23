@@ -1,0 +1,525 @@
+"""Rust bodies as expression forms of :mod:`...type_engine.facts`.
+
+One method per grammar node that carries a value or binds a name; any other node is read
+for what is inside it. The forms Rust has of its own (a *path* as in
+:mod:`.rust_syntax`, a *site* None where nothing is called or handed over)::
+
+    ("name", name, targs, site)            ("path", path, site)
+    ("member", expr, name, targs, site)    ("call", callee, exprs)
+    ("struct", path, ((field, expr), ...), rest)
+    ("closure", ((pattern, TRef), ...), TRef, body)
+    ("try", expr)      ("await", expr)     ("async", block)
+    ("item", expr, index, is a range)      ("range", from, to, inclusive)
+    ("operator", op, left, right)          ("unary", op, expr)
+    ("block", statements, value, scope)    *scope* names the items the block declares
+    ("let", pattern, TRef, value, else)    ("test", pattern, expr)      ("all", tests)
+    ("if", test, then, else)               ("match", expr, ((pattern, guard, value), ...))
+    ("while", test, body)                  ("for", pattern, expr, body) ("loop", body)
+    ("return", expr)   ("break", expr)     ("macro", path, site, exprs)
+
+A pattern::
+
+    ("bind", name, pattern or None)        ("or", patterns)     ("slice", patterns)
+    ("row", path or None, patterns, rest)  a tuple, or a tuple struct; *rest*: where ``..``
+                                           stands, None without one
+    ("fields", path, ((field, pattern), ...))                   None binds nothing
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from tree_sitter import Parser
+
+from ...type_engine.facts import Expr, TRef
+from ...type_engine.limits import MAX_NESTING
+from ..grammars import _get_language
+from .rust_syntax import SKIPPED, SyntaxReader, named
+
+Pattern = tuple[Any, ...] | None
+
+_LITERALS: dict[str, TRef] = {
+    "string_literal": ("n", "str", (), None),
+    "raw_string_literal": ("n", "str", (), None),
+    "char_literal": ("n", "char", (), None),
+    "boolean_literal": ("n", "bool", (), None),
+}
+_NUMBERS = ("usize", "isize", "u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128")
+#: Reads as nothing: no name, no call and no value anybody uses.
+_NOTHING: tuple[Expr, ...] = (None, ("seq", ()))
+ITEMS = frozenset(
+    {
+        "associated_type",
+        "const_item",
+        "enum_item",
+        "extern_crate_declaration",
+        "foreign_mod_item",
+        "function_item",
+        "function_signature_item",
+        "impl_item",
+        "macro_definition",
+        "mod_item",
+        "static_item",
+        "struct_item",
+        "trait_item",
+        "type_item",
+        "union_item",
+        "use_declaration",
+    }
+)
+#: Tokens a call written out in a macro's arguments is made of.
+_CHAIN = frozenset(
+    {"identifier", "self", "super", "crate", ".", "::", "?", "token_tree", "integer_literal"}
+)
+#: Macros whose value is made of what they are given.
+_KEEPS_VALUE = frozenset({"vec", "dbg"})
+
+
+class BodyReader(SyntaxReader):
+    """Reads the expressions of one member. *declare* takes the block nodes that hold
+    items and gives the name of their scope."""
+
+    def __init__(self, source: bytes, declare: Callable[[BodyReader, list[Any]], Any]) -> None:
+        super().__init__(source)
+        self.sites: list[tuple[int, int]] = []
+        self._declare = declare
+        self._depth = 0
+
+    def _site(self, name: Any) -> int:
+        self.sites.append((name.start_byte + self.base, self.line(name)))
+        return len(self.sites) - 1
+
+    def read(self, node: Any) -> Expr:
+        if node is None or self._depth >= MAX_NESTING:
+            return None
+        self._depth += 1
+        try:
+            return self._form(node)
+        finally:
+            self._depth -= 1
+
+    def _form(self, node: Any) -> Expr:
+        reader: Callable[[Any], Expr] | None = getattr(self, f"_{node.type}", None)
+        if reader is not None:
+            return reader(node)
+        if node.type in _LITERALS:
+            return ("lit", _LITERALS[node.type])
+        return ("seq", tuple(e for e in map(self.read, named(node)) if e not in _NOTHING))
+
+    def _all(self, nodes: list[Any]) -> tuple[Expr, ...]:
+        return tuple(map(self.read, nodes))
+
+    # -- Names -------------------------------------------------------------
+
+    def _identifier(self, node: Any) -> Expr:
+        return ("name", self.text(node), (), None)
+
+    _self = _identifier
+
+    def _scoped_identifier(self, node: Any) -> Expr:
+        return ("path", self.path(node), None)
+
+    def _handed(self, node: Any) -> Expr:
+        """A value given away, which may be a function."""
+        if node.type == "identifier":
+            return ("name", self.text(node), (), self._site(node))
+        if node.type == "scoped_identifier":
+            return ("path", self.path(node), self._site(node.child_by_field_name("name")))
+        return self.read(node)
+
+    def _field_expression(self, node: Any, targs: tuple[TRef, ...] = (), called: bool = False) -> Expr:
+        name = node.child_by_field_name("field")
+        value = self.read(node.child_by_field_name("value"))
+        return ("member", value, self.text(name), targs, self._site(name) if called else None)
+
+    def _generic_function(self, node: Any) -> Expr:
+        return self._callee(node, called=False)
+
+    # -- Calls -------------------------------------------------------------
+
+    def _callee(self, node: Any, called: bool = True) -> Expr:
+        targs: tuple[TRef, ...] = ()
+        if node.type == "generic_function":
+            targs = self.arguments(node.child_by_field_name("type_arguments"))
+            node = node.child_by_field_name("function")
+        if node.type == "field_expression":
+            return self._field_expression(node, targs, called)
+        if node.type == "identifier":
+            return ("name", self.text(node), targs, self._site(node) if called else None)
+        if node.type == "scoped_identifier":
+            path = self.path(node)
+            if targs and path:
+                path = (*path[:-1], (path[-1][0], targs))
+            name = node.child_by_field_name("name")
+            return ("path", path, self._site(name) if called else None)
+        return self.read(node)
+
+    def _call_expression(self, node: Any) -> Expr:
+        callee = self._callee(node.child_by_field_name("function"))
+        given = tuple(map(self._handed, named(node.child_by_field_name("arguments"))))
+        return ("call", callee, given)
+
+    def _struct_expression(self, node: Any) -> Expr:
+        fields: list[tuple[str, Expr]] = []
+        rest: Expr = None
+        for child in named(node.child_by_field_name("body")):
+            if child.type == "field_initializer":
+                name = self.text(child.child_by_field_name("field"))
+                fields.append((name, self._handed(child.child_by_field_name("value"))))
+            elif child.type == "shorthand_field_initializer":
+                name = self.text(named(child)[-1])
+                fields.append((name, ("name", name, (), None)))
+            elif child.type == "base_field_initializer":
+                rest = self.read(next(iter(named(child)), None))
+        return ("struct", self.path(node.child_by_field_name("name")), tuple(fields), rest)
+
+    def _closure_expression(self, node: Any) -> Expr:
+        params: list[tuple[Pattern, TRef]] = []
+        for child in named(node.child_by_field_name("parameters")):
+            written = None
+            if child.type == "parameter":
+                written = self.type(child.child_by_field_name("type"))
+                child = child.child_by_field_name("pattern")
+            params.append((self.pattern(child), written))
+        returned = self.type(node.child_by_field_name("return_type"))
+        body = self.read(node.child_by_field_name("body"))
+        if any(c.type == "async" for c in node.children):
+            body = ("async", body)
+        return ("closure", tuple(params), returned, body)
+
+    # -- Values ------------------------------------------------------------
+
+    def _integer_literal(self, node: Any) -> Expr:
+        written = self.text(node)
+        kind = next((n for n in _NUMBERS if written.endswith(n)), None)
+        return ("lit", ("n", kind, (), None)) if kind is not None else ("number",)
+
+    def _float_literal(self, _node: Any) -> Expr:
+        return ("number",)
+
+    def _unit_expression(self, _node: Any) -> Expr:
+        return ("tuple", (), ())
+
+    def _parenthesized_expression(self, node: Any) -> Expr:
+        inside = named(node)
+        return self.read(inside[0]) if inside else None
+
+    def _reference_expression(self, node: Any) -> Expr:
+        return self._handed(node.child_by_field_name("value"))
+
+    def _unary_expression(self, node: Any) -> Expr:
+        return ("unary", node.children[0].type, self.read(named(node)[-1]))
+
+    def _try_expression(self, node: Any) -> Expr:
+        return ("try", self.read(named(node)[0]))
+
+    def _await_expression(self, node: Any) -> Expr:
+        return ("await", self.read(named(node)[0]))
+
+    def _index_expression(self, node: Any) -> Expr:
+        value, index = named(node)[:2]
+        return ("item", self.read(value), self.read(index), index.type == "range_expression")
+
+    def _range_expression(self, node: Any) -> Expr:
+        inside = [c for c in node.children if c.type not in SKIPPED]
+        ends = [None if c.type in ("..", "..=") else self.read(c) for c in inside]
+        starts = inside[0].type not in ("..", "..=")
+        stops = inside[-1].type not in ("..", "..=")
+        inclusive = any(c.type == "..=" for c in inside)
+        return ("range", ends[0] if starts else None, ends[-1] if stops else None, inclusive)
+
+    def _binary_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("operator", self.text(field("operator")), self.read(field("left")), self.read(field("right")))
+
+    def _assignment_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("assign", self.read(field("left")), self.read(field("right")))
+
+    def _compound_assignment_expr(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        inside = (self.read(field("left")), self.read(field("right")))
+        return ("block", (("seq", inside),), None, None)
+
+    def _tuple_expression(self, node: Any) -> Expr:
+        read = tuple(map(self._handed, named(node)))
+        return ("tuple", read, (None,) * len(read))
+
+    def _array_expression(self, node: Any) -> Expr:
+        length = node.child_by_field_name("length")
+        return ("array", None, tuple(map(self._handed, [c for c in named(node) if c != length])))
+
+    def _type_cast_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("cast", self.type(field("type")), self.read(field("value")))
+
+    # -- Blocks and statements ---------------------------------------------
+
+    def _block(self, node: Any) -> Expr:
+        inside = named(node)
+        items = [c for c in inside if c.type in ITEMS]
+        scope = self._declare(self, items) if items else None
+        statements: list[Expr] = []
+        value: Expr = None
+        for at, child in enumerate(inside):
+            if child.type in ITEMS or child.type == "empty_statement":
+                value = None
+                continue
+            ended = False
+            if child.type == "expression_statement":
+                ended = child.children[-1].type == ";"
+                child = next(iter(named(child)), None)
+            read = self.read(child)
+            if at == len(inside) - 1 and not ended and (child is None or child.type != "let_declaration"):
+                value = read if read is not None else ("seq", ())
+            elif read not in _NOTHING:
+                statements.append(read)
+        return ("block", tuple(statements), value, scope)
+
+    def _inner_block(self, node: Any) -> Expr:
+        return self.read(next((c for c in node.children if c.type == "block"), None))
+
+    _unsafe_block = _const_block = _inner_block
+
+    def _async_block(self, node: Any) -> Expr:
+        return ("async", self._inner_block(node))
+
+    def _expression_statement(self, node: Any) -> Expr:
+        return self.read(next(iter(named(node)), None))
+
+    def _let_declaration(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        # The names are bound after the value and the ``else`` are read.
+        value, other = self.read(field("value")), self.read(field("alternative"))
+        return ("let", self.pattern(field("pattern")), self.type(field("type")), value, other)
+
+    def _let_condition(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        value = self.read(field("value"))
+        return ("test", self.pattern(field("pattern")), value)
+
+    def _let_chain(self, node: Any) -> Expr:
+        return ("all", self._all(named(node)))
+
+    def _if_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        other = field("alternative")
+        last = named(other)[-1] if other is not None else None
+        return ("if", self.read(field("condition")), self.read(field("consequence")), self.read(last))
+
+    def _match_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        value = self.read(field("value"))
+        return ("match", value, self._arms(field("body")))
+
+    def _arms(self, node: Any) -> tuple[Any, ...]:
+        arms = []
+        for arm in node.named_children:
+            if arm.type != "match_arm":
+                continue
+            held = arm.child_by_field_name("pattern")
+            pattern = self.pattern(next(iter(named(held)), None))
+            guard = self.read(held.child_by_field_name("condition"))
+            arms.append((pattern, guard, self.read(arm.child_by_field_name("value"))))
+        return tuple(arms)
+
+    def _while_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        return ("while", self.read(field("condition")), self.read(field("body")))
+
+    def _for_expression(self, node: Any) -> Expr:
+        field = node.child_by_field_name
+        over = self.read(field("value"))
+        return ("for", self.pattern(field("pattern")), over, self.read(field("body")))
+
+    def _loop_expression(self, node: Any) -> Expr:
+        return ("loop", self.read(node.child_by_field_name("body")))
+
+    def _return_expression(self, node: Any) -> Expr:
+        return ("return", self.read(next(iter(named(node)), None)))
+
+    def _break_expression(self, node: Any) -> Expr:
+        return ("break", self.read(next(iter(named(node)), None)))
+
+    def _continue_expression(self, _node: Any) -> Expr:
+        return ("break", None)
+
+    # -- Patterns ----------------------------------------------------------
+
+    def pattern(self, node: Any) -> Pattern:
+        """What *node* binds, None for nothing."""
+        if node is None:
+            return None
+        match node.type:
+            case "identifier" | "shorthand_field_identifier" | "self":
+                return ("bind", self.text(node), None)
+            case "mut_pattern" | "ref_pattern" | "reference_pattern" | "match_pattern":
+                inside = [c for c in named(node) if c.type != "mutable_specifier"]
+                return self.pattern(inside[-1]) if inside else None
+            case "captured_pattern":
+                inside = named(node)
+                return ("bind", self.text(inside[0]), self.pattern(inside[-1]))
+            case "or_pattern":
+                return ("or", tuple(map(self.pattern, named(node))))
+            case "slice_pattern":
+                return ("slice", tuple(map(self.pattern, named(node))))
+            case "tuple_pattern":
+                return self._row(None, named(node))
+            case "tuple_struct_pattern":
+                written = node.child_by_field_name("type")
+                return self._row(self.path(written), [c for c in named(node) if c != written])
+            case "struct_pattern":
+                return self._field_patterns(node)
+        return None
+
+    def _row(self, path: Any, nodes: list[Any]) -> Pattern:
+        rest = next((i for i, c in enumerate(nodes) if c.type == "remaining_field_pattern"), None)
+        return ("row", path, tuple(map(self.pattern, nodes)), rest)
+
+    def _field_patterns(self, node: Any) -> Pattern:
+        held = []
+        for child in named(node):
+            if child.type == "field_pattern":
+                name = self.text(child.child_by_field_name("name"))
+                inner = child.child_by_field_name("pattern")
+                held.append((name, self.pattern(inner) if inner else ("bind", name, None)))
+        return ("fields", self.path(node.child_by_field_name("type")), tuple(held))
+
+    # -- Macros ------------------------------------------------------------
+
+    def _macro_invocation(self, node: Any) -> Expr:
+        written = node.child_by_field_name("macro")
+        name = written.child_by_field_name("name") if written.type == "scoped_identifier" else written
+        site = self._site(name)
+        path = self.path(written)
+        tree = next((c for c in node.children if c.type == "token_tree"), None)
+        if tree is None:
+            return ("macro", path, site, ())
+        called = self.text(name)
+        if called == "matches":
+            return ("macro", path, site, self._matches(tree))
+        return ("macro", path, site, self._macro_arguments(tree, called in _KEEPS_VALUE))
+
+    def _macro_arguments(self, tree: Any, keep: bool) -> tuple[Expr, ...]:
+        """The arguments of a macro that parse as expressions, in order."""
+        read: list[Expr] = []
+        for part in _separated(tree.children[1:-1]):
+            if len(part) == 1 and part[0].type != "token_tree":
+                if part[0].type != "string_literal":
+                    read.append(self.read(part[0]))
+            elif keep or any(c.type == "token_tree" for c in part):
+                read += self._argument(part)
+        return tuple(e for e in read if e not in _NOTHING)
+
+    def _argument(self, tokens: list[Any]) -> list[Expr]:
+        found: list[Expr] = []
+        start, end = tokens[0].start_byte, tokens[-1].end_byte
+        with self.parsed(b"", start, end, b";") as root:
+            if root is not None:
+                for child in named(root):
+                    if child.type == "expression_statement":
+                        child = next(iter(named(child)), None)
+                    if child is not None and child.type == "assignment_expression":
+                        # ``name = value`` names a hole of the format string.
+                        child = child.child_by_field_name("right")
+                    if child is not None and child.type not in ITEMS:
+                        found.append(self.read(child))
+                return found
+        return self._loose(tokens)
+
+    def _loose(self, tokens: list[Any]) -> list[Expr]:
+        """The calls among *tokens* that are no expression as a whole."""
+        found: list[Expr] = []
+        at = 0
+        while at < len(tokens):
+            stop = at
+            while stop < len(tokens) and tokens[stop].type in _CHAIN:
+                stop += 1
+            chain = tokens[at:stop]
+            if len(chain) > 1 and chain[-1].type == "token_tree" and self._is_call(chain):
+                with self.parsed(b"", chain[0].start_byte, chain[-1].end_byte, b";") as root:
+                    if root is not None:
+                        found += [self.read(child) for child in named(root)]
+                        at = stop
+                        continue
+            for token in chain or tokens[at : at + 1]:
+                if token.type == "token_tree":
+                    found += self._macro_arguments(token, keep=False)
+            at = max(stop, at + 1)
+        return found
+
+    def _is_call(self, chain: list[Any]) -> bool:
+        return self.text(chain[-1]).startswith("(")
+
+    def _matches(self, tree: Any) -> tuple[Expr, ...]:
+        """``matches!(value, pattern if guard)`` as the ``match`` it stands for."""
+        inside = tree.children[1:-1]
+        comma = next((i for i, c in enumerate(inside) if c.type == ","), None)
+        if comma is None or comma == len(inside) - 1:
+            return ()
+        if inside[-1].type == ",":
+            inside = inside[:-1]
+        start, end = inside[0].start_byte, inside[-1].end_byte
+        with self.parsed(b"match ", start, end, b"=>()}", inside[comma].start_byte) as root:
+            if root is not None:
+                return (self.read(named(root)[0]),)
+        return tuple(self._loose(inside))
+
+    @contextmanager
+    def parsed(
+        self, before: bytes, start: int, end: int, after: bytes, brace: int | None = None
+    ) -> Iterator[Any]:
+        """The tree of a part of the source with *before* and *after* around it, None
+        where it has an error. While it lasts, nodes of that tree are read. *brace* is
+        the byte to read as ``{``."""
+        part = self.source[start:end]
+        if brace is not None:
+            part = part[: brace - start] + b"{" + part[brace - start + 1 :]
+        written = before + part + after
+        root = _parser().parse(written).root_node
+        if root.has_error or not root.named_child_count:
+            yield None
+            return
+        outer = self.source, self.base, self.row
+        self.row += self.source.count(b"\n", 0, start)
+        self.base += start - len(before)
+        self.source = written
+        try:
+            yield root
+        finally:
+            self.source, self.base, self.row = outer
+
+
+_PARSERS: list[Parser] = []
+
+
+def _parser() -> Parser:
+    if not _PARSERS:
+        language = _get_language("rust")
+        assert language is not None  # the tree being lowered came from it
+        _PARSERS.append(Parser(language))
+    return _PARSERS[0]
+
+
+def _separated(tokens: list[Any]) -> Iterator[list[Any]]:
+    """*tokens* split at commas and semicolons, those between closure bars left alone."""
+    part: list[Any] = []
+    in_bars = False
+    before = None
+    for token in tokens:
+        kind = token.type
+        if kind == "|" and (in_bars or before in (None, "=", "=>", "move", "{", "(")):
+            in_bars = not in_bars
+        if kind in (",", ";") and not in_bars:
+            if part:
+                yield part
+            part, before = [], None
+            continue
+        if kind not in SKIPPED:
+            part.append(token)
+            before = kind
+    if part:
+        yield part
+
