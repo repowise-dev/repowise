@@ -154,7 +154,7 @@ class RustScopes:
         """The engine that answers every Rust call (``_LanguageCallStrategies.engine``)."""
         files: Mapping[str, ParsedFile] = self._parsed_files  # type: ignore[attr-defined]
         return rust_engine(
-            library_header("rust", "rs"),
+            library_header("rust", "rust.rs"),
             (
                 (path, parsed.flow)
                 for path, parsed in files.items()
