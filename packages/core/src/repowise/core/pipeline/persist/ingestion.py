@@ -76,7 +76,8 @@ async def persist_open_calls(session: Any, repo_id: str, graph_builder: Any) -> 
 
     Skipped when no build ran in this process: a graph read back from SQL carries no
     records, which is not the same as calls nobody read. A failed write drops the stored
-    records, so they never answer for a newer graph, and the next update writes them again.
+    records, so they never answer for a newer graph: the calls read as not read until the
+    next update that has work to do.
     """
     if getattr(graph_builder, "external_call_sites", None) is None:
         return

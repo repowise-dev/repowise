@@ -9,15 +9,20 @@ from typing import Any
 import pytest
 from sqlalchemy import select, update
 
+from repowise.cli.commands.update_cmd.full_persist import FULL_UPDATE_STEPS
 from repowise.core.ingestion.open_calls import OPEN_CALLS_ATTR, OpenCalls
 from repowise.core.persistence.crud import (
     batch_upsert_graph_edges,
     load_open_calls,
-    replace_open_calls,
 )
 from repowise.core.persistence.models import GraphNode, OpenCallsRow
 from repowise.core.pipeline.incremental import build_repo_graph
-from repowise.core.pipeline.persist import persist_graph_nodes, persist_open_calls
+from repowise.core.pipeline.incremental.persist_index import INCREMENTAL_STEPS, OPEN_CALLS_STEP
+from repowise.core.pipeline.persist import (
+    persist_graph_nodes,
+    persist_ingestion,
+    persist_open_calls,
+)
 from repowise.core.pipeline.persist.graph import _edge_row
 from tests.unit._graph_parity import parse_in_process, snapshot, write_files
 from tests.unit.persistence.helpers import insert_repo
@@ -98,12 +103,23 @@ async def test_an_index_without_the_record_was_not_read(async_session, tmp_path:
     assert (stored.recorded, stored.unread_files) == (True, {"app.py", "gone.py"})
 
 
+async def _full_index(session: Any, repo_id: str, builder: Any) -> None:
+    result = SimpleNamespace(
+        parsed_files=list(builder._parsed_files.values()),
+        graph_builder=builder,
+        external_systems=[],
+        execution_flow_report=None,
+        source_map={},
+    )
+    await persist_ingestion(result, session, repo_id)
+
+
 async def test_an_update_stores_what_a_full_index_stores(async_session, tmp_path: Path) -> None:
     patched, full = tmp_path / "patched", tmp_path / "full"
     write_files(patched, FILES)
     first = _built(patched)
     repo = await insert_repo(async_session)
-    await persist_open_calls(async_session, repo.id, first)
+    await _full_index(async_session, repo.id, first)
     before = await _records(async_session, repo.id)
 
     # The last open call of one file goes, another file is new, a third is deleted.
@@ -117,10 +133,14 @@ async def test_an_update_stores_what_a_full_index_stores(async_session, tmp_path
         presence_changed={"new.py", "gone.py"},
     )
     assert updated.patch_plan.eligible
-    assert await replace_open_calls(async_session, repo.id, updated.graph()) == 3
+    # The one step of both update writers.
+    assert OPEN_CALLS_STEP in INCREMENTAL_STEPS and OPEN_CALLS_STEP in FULL_UPDATE_STEPS
+    await OPEN_CALLS_STEP.run(
+        SimpleNamespace(session=async_session, repo_id=repo.id, graph_builder=updated, timings=None)
+    )
     write_files(full, {**{p: t for p, t in FILES.items() if p != "gone.py"}, **edits})
     other = await insert_repo(async_session, local_path=str(full))
-    await persist_open_calls(async_session, other.id, _built(full))
+    await _full_index(async_session, other.id, _built(full))
 
     after = await _records(async_session, repo.id)
     assert after == await _records(async_session, other.id)
