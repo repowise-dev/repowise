@@ -737,8 +737,11 @@ async def test_page_lookup_outside_scope_is_404(client, session_factory, tokens_
     url = f"/api/pages/lookup?page_id=file_page:b.py&repo_id={alpha}"
     scoped = await client.get(url, headers={"Authorization": f"Bearer {SCOPED}"})
     assert scoped.status_code == 404
-    # Unrestricted callers are unchanged.
-    assert (await client.get(url, headers={"Authorization": "Bearer ops-token"})).status_code == 200
+    # ``repo_id`` picks the row for every caller, and alpha holds no such page.
+    ops_headers = {"Authorization": "Bearer ops-token"}
+    assert (await client.get(url, headers=ops_headers)).status_code == 404
+    own = url.replace(alpha, beta)
+    assert (await client.get(own, headers=ops_headers)).status_code == 200
 
 
 async def test_page_path_versions_and_notes_outside_scope_are_404(
@@ -773,11 +776,14 @@ async def test_page_path_versions_and_notes_outside_scope_are_404(
 
     path_url = f"/api/pages/file_page:b.py?repo_id={alpha}"
     assert (await client.get(path_url, headers=scoped_headers)).status_code == 404
-    assert (await client.get(path_url, headers=ops_headers)).status_code == 200
+    assert (await client.get(path_url, headers=ops_headers)).status_code == 404
+    own_path = path_url.replace(alpha, beta)
+    assert (await client.get(own_path, headers=ops_headers)).status_code == 200
 
     versions_url = f"/api/pages/lookup/versions?page_id=file_page:b.py&repo_id={alpha}"
     assert (await client.get(versions_url, headers=scoped_headers)).status_code == 404
-    ops_versions = await client.get(versions_url, headers=ops_headers)
+    assert (await client.get(versions_url, headers=ops_headers)).json() == []
+    ops_versions = await client.get(versions_url.replace(alpha, beta), headers=ops_headers)
     assert ops_versions.status_code == 200
     assert len(ops_versions.json()) >= 1
 
@@ -787,12 +793,14 @@ async def test_page_path_versions_and_notes_outside_scope_are_404(
     )
     assert scoped_patch.status_code == 404
     async with session_factory() as session:
-        page = await crud.get_page(session, "file_page:b.py")
+        page = await crud.get_page(session, beta, "file_page:b.py")
         assert page is not None
         assert page.human_notes is None
-    assert (
-        await client.patch(notes_url, headers=ops_headers, json={"human_notes": "ok"})
-    ).status_code == 200
+    for repo_id, status in ((alpha, 404), (beta, 200)):
+        patched = await client.patch(
+            notes_url.replace(alpha, repo_id), headers=ops_headers, json={"human_notes": "ok"}
+        )
+        assert patched.status_code == status
 
 
 async def test_page_endpoints_allow_name_scoped_in_scope_repo(

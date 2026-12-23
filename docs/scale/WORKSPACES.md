@@ -140,7 +140,7 @@ A thin wrapper is a JS or TS function, or a member of an object literal, whose o
 
 | Type | Providers | Consumers |
 |------|-----------|-----------|
-| gRPC | `.proto` service definitions, plus Go, Java, Python, C#, TypeScript and NestJS `@GrpcMethod` servers | gRPC client stubs |
+| gRPC | `.proto` service definitions, plus Go, Java, Python, C#, TypeScript and NestJS `@GrpcMethod` servers | gRPC client stubs (Go: `NewXServiceClient(...)`, or any `NewXClient(...)` in a file that imports gRPC, Connect or a generated package) |
 | Topics | Kafka (Spring, kafka-clients, kafkajs, kafka-python, aiokafka, confluent-kafka, sarama, kafka-go, franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib, Go amqp), NATS, Redis pub/sub and streams, BullMQ / Bull, Temporal task queues, SQS and SNS, NestJS `ClientProxy`, MassTransit, Laravel job dispatch | The matching workers, listeners and subscribers, plus RabbitMQ queue bindings |
 | Topics: C# integration events | Publishing an `IntegrationEvent` subclass the repo declares | `AddSubscription<T, TH>()`, `Subscribe<T, TH>()`, `IIntegrationEventHandler<T>` |
 | Topics: JMS | Spring `JmsTemplate` / `JmsMessagingTemplate` sends | `@JmsListener`, `receive` / `receiveAndConvert`, `DefaultMessageListenerContainer` |
@@ -324,7 +324,7 @@ The breaking-change guard answers **did a provider contract change incompatibly?
 
 | Kind | Severity | Fires when |
 |------|----------|-----------|
-| `removed_endpoint` | breaking | A provider route / gRPC method / topic that existed before is gone |
+| `removed_endpoint` | breaking | A service no longer provides a route or gRPC method it had, even when another repo serves the same path. A topic or table counts once no repo declares it |
 | `removed_field` | breaking (response) / warning (request) | A request or response field disappeared |
 | `field_type_changed` | breaking | A field's type changed (e.g. `string -> int64`) |
 | `field_number_changed` | breaking | A proto field's wire number changed |
@@ -335,6 +335,8 @@ The breaking-change guard answers **did a provider contract change incompatibly?
 | `schema_comparison_uncertain` | warning | The schema source or the selected response changed, so fields were not compared |
 
 Field-level comparison covers proto, signatures and a supported subset of OpenAPI `3.0.x` to `3.2.x`. Anything outside it becomes a `schema_comparison_uncertain` warning, never a false removal. The boundary is in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md#openapi-comparison-boundary).
+
+Only repos read in both runs are compared. A member whose index is missing or cannot be opened is left out with a warning in the log, not reported as removed.
 
 Compatible changes stay quiet, such as an optional request field, a widened request enum, an extra response field, or a new endpoint. A rename reads as a removal plus an addition.
 
@@ -477,7 +479,7 @@ Workspace init registers the MCP server with your editors (skip with `--no-edito
 
 ### One database for every repo (PostgreSQL)
 
-On a server, every repo can be indexed into one database. With `REPOWISE_DB_URL` set, the workspace MCP server reads every member from that database instead of each repo's `.repowise/wiki.db`, matched by checkout path. A member not indexed yet answers "not indexed" until its first index lands, with no restart.
+On a server, every repo can be indexed into one database. With `REPOWISE_DB_URL` set, the workspace MCP server reads every member from that database instead of each repo's `.repowise/wiki.db`, matched by checkout path. A member not indexed yet answers "not indexed" until its first index lands, with no restart. Repositories with the same file paths each keep their own pages, versions and notes.
 
 Put the workspace file in a directory above the checkouts, index each checkout with the same `REPOWISE_DB_URL`, and start the server in the default repo:
 

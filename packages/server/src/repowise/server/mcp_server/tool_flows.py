@@ -69,6 +69,7 @@ async def _entry_node(
                 kind=r.kind,
                 path=r.file_path,
                 language=r.language,
+                parent_name=r.parent_name,
             ),
         )
     for row in filter_rows_by_attr(rows, "file_path", exclude_spec):

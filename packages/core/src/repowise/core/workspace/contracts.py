@@ -53,6 +53,9 @@ _log = logging.getLogger("repowise.workspace.contracts")
 
 CONTRACTS_FILENAME = "contracts.json"
 
+#: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
+INDEXED_KEY = "indexed"
+
 #: Artifact schema version. Bumped to 2 when contracts gained ``symbol_id``,
 #: to 3 when providers gained a signature-derived ``schema``, to 4 when a
 #: package surface became a ``code`` contract, and to 5 when ASP.NET minimal
@@ -130,7 +133,11 @@ CONTRACTS_FILENAME = "contracts.json"
 # the workspace repo whose routes its calls hit (#7549); ignores Python client
 # names inside other receivers (#7363) and reads explicit methods on aiohttp
 # route decorators (#7366).
-CONTRACTS_VERSION = 20
+# Version 21 keeps a ``.proto`` service whose options hold ``/*`` in a string,
+# reads a Go ``NewXClient(`` as gRPC only for an ``XService`` or in a file that
+# imports gRPC or a generated package, and names the queue of a two-argument Spring
+# ``convertAndSend``.
+CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
@@ -319,7 +326,8 @@ class ContractStore:
     #: contract count has no denominator, and 26 consumers looks like 26
     #: consumers rather than 26 out of 130.
     extraction_stats: dict[str, dict[str, int]] = field(default_factory=dict)
-    #: Per-repo-alias provenance: ``{"head": <sha>, "extracted_at": <iso>}``.
+    #: Per-repo-alias provenance: ``{"head": <sha>, "extracted_at": <iso>}``,
+    #: plus :data:`INDEXED_KEY`.
     #: What makes an incremental run auditable — ``generated_at`` says when the
     #: artifact was written, this says which commit each repo's rows describe.
     #: A repo absent from here has never been extracted by a provenance-aware
@@ -775,7 +783,7 @@ async def run_contract_extraction(
 
     now_iso = datetime.now(UTC).isoformat()
     all_contracts, extraction_stats, provenance = _merge_repo_results(
-        repo_paths, fresh, prior, heads, config_fp, now_iso
+        repo_paths, fresh, prior, heads, config_fp, now_iso, workspace_index
     )
 
     # Resolve each consumer's target service / third-party host, then match.
@@ -941,14 +949,19 @@ class _RepoExtraction:
     message_types: MessageTypeIndex
     boundaries_by_repo: dict[str, list[ServiceBoundary]] | None
     workspace_index: WorkspaceIndex | None
+    # The caller keeps the HTTP routes alone: no client call is read or counted.
+    routes_only: bool = False
+    # Every file an index of the repo just walked, with its bytes: read instead of a walk.
+    held: Mapping[str, bytes | None] | None = None
 
 
-def _enabled_extractors(contract_config: Any) -> list[Any]:
+def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list[Any]:
     """The extractors the contract config turns on, in run order."""
     from .extractors import (
         DataExtractor,
         GrpcExtractor,
         HttpExtractor,
+        HttpRouteExtractor,
         MassTransitExtractor,
         OpenApiExtractor,
         SocketExtractor,
@@ -957,7 +970,7 @@ def _enabled_extractors(contract_config: Any) -> list[Any]:
 
     extractors: list[Any] = []
     if contract_config.detect_http:
-        extractors.append(HttpExtractor())
+        extractors.append(HttpRouteExtractor() if routes_only else HttpExtractor())
         extractors.append(OpenApiExtractor())
     if contract_config.detect_grpc:
         extractors.append(GrpcExtractor())
@@ -1059,7 +1072,7 @@ async def _extract_one_repo(
     travel with the contracts.
     """
     from .extractors import assign_service, detect_service_boundaries, merge_openapi_providers
-    from .extractors.base import iter_source_files
+    from .extractors.base import held_source_files, iter_source_files
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -1070,7 +1083,7 @@ async def _extract_one_repo(
     else:
         boundaries = await asyncio.to_thread(detect_service_boundaries, repo_path)
 
-    extractors = _enabled_extractors(extraction.contract_config)
+    extractors = _enabled_extractors(extraction.contract_config, extraction.routes_only)
     code_rows = code_surface.for_repo(alias)
     if not extractors and not code_rows:
         return contracts, dict(code_surface.stats.get(alias, {}))
@@ -1080,8 +1093,13 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
+    held = extraction.held
     files = await asyncio.to_thread(
-        lambda: list(iter_source_files(repo_path, wanted, exclude, sql_contracts=True))
+        lambda: list(
+            iter_source_files(repo_path, wanted, exclude, sql_contracts=True)
+            if held is None
+            else held_source_files(repo_path, held, wanted, exclude)
+        )
     )
 
     # The symbols ingestion persisted for this repo; None leaves the regex
@@ -1132,11 +1150,12 @@ async def _extract_one_repo(
     stats.update(attach_signature_schemas(contracts, repo_index))
 
     # The calls no dialect read, the miss half of any coverage figure.
-    stats.update(
-        await asyncio.to_thread(
-            _probe_misses, files, read, extraction.contract_config.detect_topics
+    if not extraction.routes_only:
+        stats.update(
+            await asyncio.to_thread(
+                _probe_misses, files, read, extraction.contract_config.detect_topics
+            )
         )
-    )
 
     unresolved = stats.get("http_consumer_unresolved", 0)
     if unresolved:
@@ -1178,6 +1197,7 @@ def _merge_repo_results(
     heads: dict[str, str | None],
     config_fp: str,
     now_iso: str,
+    workspace_index: WorkspaceIndex | None,
 ) -> tuple[list[Contract], dict[str, dict[str, int]], dict[str, dict[str, str]]]:
     """Merge fresh and carried-forward repos into ``(contracts, stats, provenance)``.
 
@@ -1195,6 +1215,7 @@ def _merge_repo_results(
                 "head": head or "",
                 "extracted_at": now_iso,
                 "config_fp": config_fp,
+                INDEXED_KEY: "1" if workspace_index and workspace_index.get(alias) else "",
             }
         else:
             # Rows, counters and stamp move as one unit, so the coverage ratio

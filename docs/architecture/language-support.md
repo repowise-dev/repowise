@@ -33,7 +33,7 @@ new language needs one only when it hits the same kind of wall.
 - [The edge vocabulary](#the-edge-vocabulary)
 - [Multi-language files (the SFC pattern)](#multi-language-files-the-sfc-pattern)
 - [Extensions and import resolution](#extensions-and-import-resolution)
-- [Per-language mechanics](#per-language-mechanics) · [Elixir](#elixir) · [F#](#f) · [Objective-C](#objective-c) · [GDScript / Godot](#gdscript--godot) · [VB.NET](#vbnet) · [QML](#qml) · [Flutter widget trees](#flutter-widget-trees) · [Salesforce](#salesforce)
+- [Per-language mechanics](#per-language-mechanics) · [Elixir](#elixir) · [F#](#f) · [Objective-C](#objective-c) · [GDScript / Godot](#gdscript--godot) · [Unity](#unity) · [VB.NET](#vbnet) · [QML](#qml) · [Flutter widget trees](#flutter-widget-trees) · [Salesforce](#salesforce)
 - [Known gaps per language](#known-gaps-per-language)
 - [Optional language-specific passes](#optional-language-specific-passes)
 - [The three code-health dialect registries](#the-three-code-health-dialect-registries) · [test-quality markers per language](#test-quality-markers-per-language)
@@ -486,9 +486,15 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
-| C# / Python / Swift | — | — | typed receiver |
+| Java | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
+| Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
+
+Swift asks two questions before these tiers, in `call_swift.py`. A bare or `self`
+call goes to a function declared in a body around the caller, then to a member of
+the type around it, in whatever file an extension declares that. The argument
+labels of the call, trailing closures included, pick the overload. A call that only
+argument types or a `where` clause could settle gets no edge.
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
 language, and gating it per-language would drop crate-name receivers in mixed
@@ -508,26 +514,118 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `receiver_framework_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file` | The receiver or returned type names a class in this file, every chained field stays in this file, or the call names its class directly |
-| 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `receiver_framework_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
-| 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_framework_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
+| 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
+| 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
-| 0.75 | `receiver_global`, `receiver_typed_global`, `receiver_field_global`, `receiver_framework_global`, `receiver_extension_global`, `return_type_global` | The `(class, method)` pair exists somewhere in the repo |
-| 0.50 | `global_unique`, `import_elsewhere` | The name is unique repo-wide, or (Python) imported only inside another function of the file. **A guess** |
+| 0.75 | `receiver_global`, `receiver_typed_global`, `receiver_field_global`, `receiver_extension_global`, `return_type_global` | The `(class, method)` pair exists somewhere in the repo |
+| 0.50 | `global_unique` | The name is unique repo-wide. **A guess** |
 
-The typed variants come in three parallel families of four, one per *scope*,
-because they are three different scans over three different scopes:
+The typed variants come in two parallel families of four, one per *scope*,
+because they are two different scans over two different scopes:
 
 - `receiver_typed_*`: the type was read from the **calling body** (a local or a
   parameter declaration)
 - `receiver_field_*`: the type was read from the **enclosing class's fields**
-- `receiver_framework_*`: the type came from a **framework decorator table**
 
 They deliberately share their untyped twin's confidence: the inferred type had to
 declare the method before an edge was emitted, so the evidence is no weaker. What
 differs is *how the receiver was named*, and that is precisely what an origin is
-for. Keeping the three families apart is what makes each one separately
+for. Keeping the two families apart is what makes each one separately
 auditable: an origin that cannot separate them cannot be measured.
+
+### The type engine
+
+A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript, Rust,
+Kotlin, TypeScript and JavaScript have one. The
+parser lowers each file to compact facts while the tree is open
+(`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
+
+| Part | What it does |
+|---|---|
+| `facts.py` | The shapes a file is stored as: its header (types, members, imports) and its bodies |
+| `index.py` | The declared types of the repo, their bases, members and signatures, read on demand |
+| `overloads.py`, `relate.py` | Which member the arguments fit, by the language's conversions and tie-break rules |
+| `walk.py` | Types every expression of a C# body and answers each call in it |
+| `languages/csharp.py` | What only C# does: name lookup, `await`, `foreach`, tuples, target typing |
+| `languages/rust/` | What only Rust does: modules and crates (`modules.py`), impls and traits (`traits.py`), types that later code decides (`inference.py`), and its own reading of a body (`reading.py`) |
+| `stubs/csharp.cs`, `stubs/rust.rs` | Signatures of the library types whose results repo code calls on |
+| `definitions.py` | Reads a body whose lowering already says which assignments reach each use of a name |
+| `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
+| `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
+| `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
+| `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
+| `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
+| `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
+| `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
+| `languages/typescript/` | What only TypeScript and JavaScript do: modules and re-exports, structural and computed types (`Pick`, mapped, conditional), generics solved from the arguments, type guards, declaration merging |
+| `stubs/typescript/` | Signatures of the built-in objects and of React's hooks |
+
+A call the engine cannot settle has no edge, and never falls back to a name
+match.
+
+Python has no overloads to choose between, but a name can hold one of several
+things. The call then gets an edge to each function it may run, up to four. A value
+nobody can type (an argument without an annotation, an attribute set from outside,
+a class with an unread base) gives no edge.
+
+TypeScript and JavaScript are one program, as each imports the other's files. A
+JavaScript file's types are read from its JSDoc comments. An overloaded function has one
+body, so the call gets an edge to that body. A constant that holds the result of a
+package's function (`const run = promisify(exec)`) is the target of its own calls. A
+`.vue`, `.svelte`, `.astro` or `.ets` file still goes through the tiers.
+
+A class loaded by its name (`Cart = get_class("shop.cart", "Cart")`) is followed where
+the function hands back what `import_module`, Django's or Werkzeug's `import_string`,
+or Django's `apps.get_model` gives it, directly or through other functions of the
+repo, and the text names one class of the repo. A name built at run time, or one that
+fits two classes, gives no edge.
+
+A call on an object of an installed package counts as known to run nothing of the
+repo. It is left undecided instead where the repo itself may supply the member: code
+sets that attribute on an object that is not `self`, or a class of the repo that
+derives from the receiver's class declares it.
+
+PHP works the same way. It reads a written type and its PHPDoc together and takes the
+one that says more, but a docblock that contradicts the written type loses. Of several
+classes with one full name, the one in the calling file is meant. Failing that, code of the
+application gets the only one that is no test code. In every other case none is chosen, and
+`$object->$name()` gives no edge either. Laravel's global helpers (`app()`, `with()`) are
+known only where a `composer.json` of the repo names Laravel. A Laravel facade reaches the
+class behind it only through the `@method` lines of its docblock, which name no symbol, so a
+facade call has no edge. It is left undecided where the repo declares a member of that name.
+For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
+patterns. The same holds for Kotlin.
+
+In Kotlin a bare name is looked for in every scope around the call, innermost first: the
+locals, the receiver of each lambda, the class and its companion, then the imports, the
+package and the default imports. A member hides an extension. Inside a lambda handed to a
+function nobody can read, the receiver may supply any name, so the call is left undecided
+unless a nearer scope answers. A Java class is read by the names and the number of
+parameters of its methods, not by what they return, so `java.make().run()` is undecided. An
+operator (`a + b`, `a[i]`) types a value but is not recorded as a call. Overloads that
+differ only in whether a type is nullable are left undecided.
+
+### Open calls
+
+Every call ends as one of three things: an edge that is no guess, a call into a
+package, or an open call. This holds for every language, with or without an engine.
+`ingestion/open_calls.py` keeps the open ones on the node of their file: the name,
+the caller, the first line, why there is no answer, and what the call may run where that is
+known. A guessed edge has an open call too. A file whose calls were not read has no
+record, which is not the same as having no open call.
+
+`OpenCalls(graph).reaching(symbol)` lists the open calls that could run a symbol. Dead
+code withholds `safe_to_delete` where there is one, and does not report a member that a
+refused overload may run. It also withholds what a file declares whose own calls could
+not all be read, one that does not parse in full for example. An open call is a reason to
+hold back, never proof of use. In GDScript most values write no type, so there dead code
+does not report a function that an open call names, and a function handed over by name
+(`connect(enemy.hit)`) is recorded like a call.
+
+It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
+code the parser gives no call sites (macro bodies, templates), or for a default import
+used under a name of its own.
 
 ### Receiver typing
 
@@ -553,23 +651,17 @@ Pattern families today:
 | Kotlin | Kotlin | `name: Type`, `= Type(...)` |
 | Swift | Swift | `name: Type`, `= Type(...)` |
 | Dart | Dart | `Type name`, `Type? name`, `final name = Type(...)` |
-| Python | Python | annotations, `name = Type(...)`, target lists |
 
 Two further sets gate the harder half:
 
-- **`IMPLICIT_FIELD_LANGUAGES`** = `{csharp, dart, java, kotlin, swift}`. Only these
+- **`IMPLICIT_FIELD_LANGUAGES`** =
+  `{apex, cpp, csharp, dart, java, kotlin, pascal, swift}`. Only these
   look up an unbound receiver among the *enclosing class's fields*. Go is
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{kotlin, python, typescript, swift, csharp}`,
+- **`_INHERITED_LANGUAGES`** = `{java, swift, apex, pascal}`,
   see below.
-
-A distinct table, `_FRAMEWORK_DECORATOR_TYPES`, records the type a framework
-decorator turns its target into (`@shared_task def add` makes `add` a `Task`, so
-`add.s()` is `Task::s`). It is a per-language tuple of `(pattern, type)` pairs,
-and its ceiling is stated in the source: an entry only holds for the framework as
-an application imports it, not as a vendored fork might redefine it.
 
 ### Inherited dispatch
 
@@ -580,15 +672,14 @@ Two directions, deliberately separate:
   below the two same-class origins because the walk compares no signature and
   reads no visibility, so it can reach a method the language would not actually
   dispatch to. Gated on `_INHERITED_LANGUAGES`.
-  Python's `super().m()` walks the caller's C3 MRO instead and also emits
-  `self_inherited`; a base the repository does not declare ends the walk
-  unresolved, since it may declare `m` itself.
 - **Forward**: `dispatches_to`, a base method → an implementation that can
   answer for it. Named for what it asserts rather than for a heritage relation:
   the pass matches by method name and compares no signature, so it is a
   *possible* dispatch target, not a proven override. `method_implements` could
   not be reused, it runs implementor → interface, and this edge has to point the
   other way for a traversal starting at the base to reach the implementation.
+  A base with more than 24 implementations gets no edges; dead code still counts each
+  of them as used when the base method is (`overridden_members`).
 
 ---
 
@@ -1003,11 +1094,34 @@ sub-scene path becomes an import edge, `[autoload]`, `[application]
 run/main_scene` and a plugin's `script=` become entry points, and a `class_name`
 used by name in another script becomes a framework edge.
 
+A script is a class. Its functions belong to its `class_name` symbol, or to the
+file's module symbol when it has none, and `extends` by name or by path links it
+to its base, so a base function points at the functions that override it. A name
+declared in two scripts of one project is left unresolved.
+
+Calls are answered by the [type engine](#the-type-engine). It follows a
+`class_name`, a variable, parameter or loop variable with a written or `:=` type, a
+typed return, `as`, `is`, typed arrays and dictionaries, `self`, `super`, an
+autoload, and a script or scene that is preloaded. A scene stands for the script its
+root node runs. A function handed over by name (`pressed.connect(_on_pressed)`,
+`set = _set_hp`) gets a `references` edge. No edge is drawn where the type is not
+known: `$Path` and `%Name` without `as` or a written type, a parameter without a type,
+a function that writes no return type, a member another object's code assigns.
+
+A class whose script a scene, a resource, an autoload or a `preload` names is linked
+to it, and dead code counts a call on something of unknown type as a possible use of
+every function with that name. A function is also used where the engine calls it:
+`_ready` and its kind on any class, `_initialize` and `_finalize` in a script that
+extends `SceneTree` or `MainLoop`, `_run` in an `EditorScript`. A script that loads a
+path it computes (`load(DIR + name)`) could load any script of its project, so nothing
+there is reported above 0.4 as an unreachable file or unused public name.
+
 A `[connection ... to="Player" method="_on_hit"]` binds to the method symbol by
 resolving the `to` node path to the script attached to that node or to its
-nearest scripted ancestor. It is refused, with no edge, when the node is absent,
-when nothing on that chain carries a script, when the script would come from
-another scene's `instance=ExtResource(...)`, or when the resolved script declares
+nearest scripted ancestor. A node that is an `instance=ExtResource(...)` of another
+scene runs the script of that scene's root. The connection is refused, with no edge, when the node is absent,
+when nothing on that chain carries a script, when a node above it is an instance of
+another scene, or when the resolved script declares
 no such function. It is never matched on the method name alone.
 
 A `uid://` reference resolves through the `.uid` sidecar Godot writes for
@@ -1021,6 +1135,35 @@ separate node-path forms, so the pair fails), and a bare call to a function name
 `export` or `onready` (`export()`), which the grammar still reserves at statement
 position for the GDScript 3 declaration forms. Error recovery keeps both to the
 enclosing statement.
+
+### Unity
+
+Unity attaches a script through the GUID in its `.meta` file, so no C# file ever
+names it. `framework_edges/unity.py` reads that link. It runs only when a `.cs`
+file sits under the `Assets/` or `Packages/` folder of a real Unity project, and
+draws a `framework` edge from each scene, prefab, `.asset`, `.controller`,
+`.playable` or `.preset` file to every script under those folders it uses. The edge names
+the class called like the file, which is the one Unity attaches, so other types in
+the file are still judged on their own. A script no asset and no code uses is
+reported as before: there is no exemption for `MonoBehaviour`.
+
+Assets are not indexed files. An asset node has the id
+`framework:unity:<repo path>` and the node type `asset`, so it gets no page, no
+health row, and no place in file counts, communities or centrality. Dead-code
+reachability, `get_risk` and `get_context` are the readers that use it.
+
+The scan looks for script pointers byte by byte and parses no YAML. A binary asset
+is read from the reference table in its header. Results are kept per git blob;
+`.meta` files are read on every run. A Git LFS pointer or an asset that cannot be
+read leaves the uses unknown: the unlinked scripts of that project that have a
+base class then drop to 0.3 confidence, below the default report.
+
+Editor entry points are gated on their Unity namespace in `dotnet_roots.py`:
+`[MenuItem]`, `[CustomEditor]`, `[CustomPropertyDrawer]`, `[InitializeOnLoad]`,
+`[InitializeOnLoadMethod]`, `[RuntimeInitializeOnLoadMethod]`,
+`[SettingsProvider]`, `[ScriptedImporter]`, `AssetPostprocessor` and the build
+callbacks. Methods named by a `UnityEvent` or an animation event, scripts loaded
+by reflection and types named in `.uxml` files are not linked.
 
 ### VB.NET
 
@@ -1251,8 +1394,8 @@ inheritance.
 - **COBOL dynamic `CALL` targets stay silent.**
 - **Razor has no import edges**, because every directive is blanked by the
   projection.
-- **GDScript string dispatch is unresolved**, and a script without `class_name`
-  gets no class symbol.
+- **GDScript string dispatch is unresolved** (`call("jump")`, Godot 3's
+  `connect("hit", self, "_on_hit")`), and so is a call on `$Path` without a type.
 - **VB.NET leaves a few constructs unparsed**, XML and tuple literals among them.
 - **C has no performance risk support.** Extract Method reuses the C++
   def/use dialect; C carries none of the C++-only nodes, so the same plan

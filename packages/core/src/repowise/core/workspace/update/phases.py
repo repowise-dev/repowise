@@ -264,10 +264,11 @@ async def _analysis_and_extraction_phases(
 ) -> tuple[CrossRepoOverlay, ContractStore, bool]:
     """Run cross-repo analysis and contract extraction together.
 
-    Returns ``(overlay, store, extraction_ok)``; a failed phase yields an
-    empty result.
+    Returns ``(overlay, store, extraction_ok)``. A failed analysis yields an
+    empty overlay; a failed extraction yields *previous_store*, so the system
+    graph keeps the contracts still on disk.
     """
-    from ..contracts import ContractStore, run_contract_extraction
+    from ..contracts import run_contract_extraction
     from ..cross_repo import CrossRepoOverlay, run_cross_repo_analysis
 
     # Phases 1 and 2 are independent: they read disjoint inputs (git history and
@@ -318,7 +319,7 @@ async def _analysis_and_extraction_phases(
     else:
         overlay = overlay_result
 
-    store = ContractStore()
+    store = previous_store
     extraction_ok = not isinstance(store_result, Exception)
     if isinstance(store_result, Exception):
         _log.warning("Contract extraction failed", exc_info=store_result)
@@ -391,18 +392,14 @@ def _breaking_change_phase(
 ) -> None:
     """Diff the previous (on-disk) contracts against the fresh set and persist the report.
 
-    Gated on the SHAPE of the result, not on whether an exception escaped.
-    Diffing a populated baseline against an empty set reports every contract
-    in the workspace as removed, and extraction has more than one way to hand
-    back nothing: it raises, or it returns an empty store early because fewer
-    than two repos are currently indexed (a repo unmounted, renamed, or having
-    just lost its .repowise/). Both would publish themselves as the largest
-    breaking change the workspace has ever seen. An empty result is only
-    trustworthy when the baseline is empty too.
+    Skipped when extraction read no repo at all: it raised, or it returned an
+    empty store because fewer than two repos are indexed. That says nothing
+    about the baseline, so the last report stands. A single repo that was not
+    read is left out by the comparison itself.
     """
     from ..breaking_change import run_breaking_change_detection
 
-    if extraction_ok and (store.contracts or not previous_store.contracts):
+    if extraction_ok and (store.repo_provenance or not previous_store.contracts):
         report = None
         timings.on_phase_start("breaking_change", None)
         try:
@@ -417,9 +414,8 @@ def _breaking_change_phase(
         )
     else:
         _log.warning(
-            "Skipping breaking-change detection: extraction produced no contracts "
-            "(ok=%s) while the previous artifact holds %d — diffing these would "
-            "report the whole workspace as removed",
+            "Skipping breaking-change detection: extraction read no repo "
+            "(ok=%s) while the previous artifact holds %d contract(s)",
             extraction_ok,
             len(previous_store.contracts),
         )

@@ -1030,3 +1030,17 @@ if (count < limit) {
         assert len(parse_errors) > 0
         assert grammar_tag == "javascript"
         assert lang_obj == js_lang
+
+
+def test_only_what_is_exported_is_public(parser: ASTParser) -> None:
+    source = b"""
+class Kept {}
+export class Shown {}
+class Later {}
+export { Later };
+export default () => 1;
+"""
+    found = parser.parse_file(_make_file_info("a.ts", "typescript"), source).symbols
+    assert {s.name: s.visibility for s in found if s.kind != "module"} == {
+        "Kept": "private", "Shown": "public", "Later": "public", "default": "public",
+    }  # fmt: skip

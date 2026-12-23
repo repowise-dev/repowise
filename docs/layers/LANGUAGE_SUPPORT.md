@@ -143,14 +143,14 @@ reported as unreachable.
 | Python | Django, FastAPI, Flask, Celery, pytest fixtures |
 | Ruby | Rails (Zeitwerk constant references, routes to controllers with `namespace`, `scope module:` and nested resources, `config/` and initializers, ActionCable, helpers, cron-scheduled jobs, Pundit policies, ActionMailbox routing, `prepend_mod_with` overlays), RSpec mirror edges |
 | Java / Kotlin | Spring, Jakarta / JPA, Quarkus, Micronaut, Android manifest |
-| C# | ASP.NET (attribute and minimal API), EF Core, gRPC-dotnet, host-builder extensions, CommunityToolkit MVVM |
+| C# | ASP.NET (attribute and minimal API), EF Core, gRPC-dotnet, host-builder extensions, CommunityToolkit MVVM, Unity (scenes, prefabs and assets to the scripts they use, editor attributes) |
 | Go | net/http, gin, echo, chi, fiber, gorilla/mux, gRPC server registration |
 | Rust | Axum, Actix |
 | JS / TS / Svelte | Next.js App Router, Hono / Fastify / Koa / Elysia, Remix / SvelteKit / Astro, React Router framework mode, tRPC, Express / NestJS, Angular |
 | C++ | GoogleTest, Catch2, Boost.Test, doctest, Google Benchmark, libFuzzer |
 | PHP | Laravel, TYPO3 |
 | Dart | Flutter route tables, `runApp()` and widget trees |
-| GDScript | Godot scenes, autoloads, signal connections, `class_name` |
+| GDScript | Godot scenes, autoloads, signal connections, `class_name`, scripts attached to scenes |
 | Apex (Salesforce) | Lightning Web Components, Aura, Visualforce, flows, Lightning pages and quick actions as entry points, object and field metadata, Apex REST resources |
 
 Two bridges cross languages. A C# P/Invoke method (`[DllImport]`,
@@ -351,47 +351,43 @@ vocabulary, and every origin has exactly one confidence:
 | Origin | Confidence | What it means |
 |--------|:---:|---|
 | `same_file` | 0.95 | Defined in the calling file. A certainty |
-| `self_scope` | 0.95 | `self` / `this`, or `cls` in a Python classmethod, a method on the caller's own class |
+| `self_scope` | 0.95 | `self` / `this`, a method on the caller's own class |
 | `enclosing_class` | 0.95 | A bare call bound to the caller's own class |
 | `receiver_same_file` | 0.93 | The receiver names a class in the calling file |
 | `receiver_typed_same_file` | 0.93 | The receiver's declared type is a class in this file |
 | `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
-| `receiver_framework_same_file` | 0.93 | A framework decorator retyped the receiver to a class in this file |
 | `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
-| `receiver_extension_same_file` | 0.93 | An extension method in this file extends the receiver's type |
+| `receiver_extension_same_file` | 0.93 | Dart, Pascal: an extension in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
+| `type_engine` | 0.93 | C# and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. A Rust module with a file per build gets one in each. Python, TypeScript and JavaScript: the value called on has a known type, or one of a few, and this is the function its class, object or module holds under that name. PHP: the same, from written types and PHPDoc. GDScript: the same, for a script and what it extends. Kotlin: the receiver, the lambdas around the call and the arguments leave this one function |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
 | `receiver_typed_same_package` | 0.90 | The receiver's declared type is a class in the same package |
 | `receiver_field_same_package` | 0.90 | The receiver is a field whose type is a class in the same package |
-| `receiver_framework_same_package` | 0.90 | A framework decorator retyped the receiver to a class in the same package |
 | `return_type_same_package` | 0.90 | The inner call's declared return type is a class in the same package |
-| `self_inherited` | 0.90 | `self` / `this`, Python `cls` or `super()` names a method declared by exactly one ancestor, or in Python the first class in the MRO that declares it (a def under `if TYPE_CHECKING:` passed over) |
+| `self_inherited` | 0.90 | `self` / `this` names a method declared by exactly one ancestor |
 | `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
 | `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
-| `module_alias` | 0.88 | The receiver is an imported module, or a Rust module path (`crate::index::open_ro()`, `super::f()`, a `mod` the file declares) walked down the module tree, with no `use` needed |
+| `module_alias` | 0.88 | The receiver is an imported module |
 | `crate_root` | 0.88 | The reference is scoped to its Rust crate |
 | `receiver_import` | 0.88 | The receiver's class was found in an imported file |
-| `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file; or a Python local holds the module object a call returned |
+| `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file |
 | `receiver_field_import` | 0.88 | The receiver is a field whose type was found in an imported file |
-| `receiver_framework_import` | 0.88 | A framework decorator retyped the receiver to a class in an imported file |
-| `receiver_extension_import` | 0.88 | An imported file extends the receiver's type with this method |
+| `receiver_extension_import` | 0.88 | Dart, Pascal: an extension in an imported file extends the receiver's type |
 | `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
-| `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file; or a Python inner call returns an imported module object |
+| `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file |
 | `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
 | `same_target` | 0.85 | C/C++: the target is a sibling translation unit in the same build target |
 | `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo |
 | `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
 | `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
-| `receiver_framework_global` | 0.75 | The framework type and method pair exists somewhere in the repo |
-| `receiver_extension_global` | 0.75 | One extension method in the repo extends this type with this name |
+| `receiver_extension_global` | 0.75 | Dart, Pascal: one extension in the repo extends this type with this name |
 | `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
 | `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
-| `import_elsewhere` | 0.50 | Python: the name is imported only inside another function of the file, and that one import is read here. **A guess** |
 
-That is the complete vocabulary of 40. You can filter a graph by confidence, and
+That is the complete vocabulary of 36. You can filter a graph by confidence, and
 both the MCP tools and the web UI surface which origin produced an edge, so an
 agent reading an execution flow can tell a fact from an inference. How an
 agent should read each confidence band, receiver typing, execution-flow

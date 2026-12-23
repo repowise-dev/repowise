@@ -18,10 +18,10 @@ from repowise.core.persistence import (
 )
 from repowise.core.persistence.crud import (
     get_repository_by_path,
-    save_coverage_files,
 )
 from repowise.core.persistence.database import init_db, resolve_db_url
 from repowise.core.pipeline.incremental import load_stored_coverage_map
+from tests.unit.persistence.helpers import save_indexed_coverage
 
 
 def _git(cwd: Any, *args: str, when: str | None = None) -> str:
@@ -49,7 +49,7 @@ async def _seed(repo_path, files: list[dict], *, ingested_at: datetime | None = 
                     url="https://example.test/coverage",
                 )
                 await session.commit()
-            await save_coverage_files(
+            await save_indexed_coverage(
                 session, repo.id, files, source_format="lcov", ingested_at=ingested_at
             )
             await session.commit()

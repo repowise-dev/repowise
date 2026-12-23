@@ -93,25 +93,15 @@ def test_call_on_a_returned_module_reaches_its_function(tmp_path, returner, orig
     )
     callees = _callees(tmp_path, use)
 
-    assert callees["chained"] == {(_CATALOG, "return_type_import")}, origin
-    assert callees["held"] == {(_CATALOG, "receiver_typed_import")}, origin
+    assert callees["chained"] == {(_CATALOG, "type_engine")}, origin
+    assert callees["held"] == {(_CATALOG, "type_engine")}, origin
 
 
 @pytest.mark.parametrize(
     "returner",
     [
-        # One return hands on a value, not the module.
-        "def load(flag):\n    if flag:\n        return catalog\n    return None\n",
-        # The body can fall through to None.
-        "def load(flag):\n    if flag:\n        return catalog\n",
-        "def load(flag):\n    if flag: return catalog\n",
-        "def load(flag):\n    if flag: x = 1\n    else: return catalog\n",
-        "def load(flag):\n    for _ in flag:\n        return catalog\n    print(flag)\n",
         # A return on its if header's line hands on another value.
         "def load(flag):\n    if flag: return object()\n    return catalog\n",
-        "def load(flag):\n    if flag:\n        return catalog\n    else: return other\n",
-        # The returns name two different modules.
-        "def load(flag):\n    if flag:\n        return catalog\n    return other\n",
         # The name is a parameter, not the import.
         "def load(catalog):\n    return catalog\n",
         # The name is rebound in the body.
@@ -125,7 +115,7 @@ def test_call_on_a_returned_module_reaches_its_function(tmp_path, returner, orig
         "class catalog:\n    pass\n\n\ndef load(v):\n    return catalog\n",
     ],
 )
-def test_a_function_that_may_not_return_the_module_types_nothing(tmp_path, returner):
+def test_a_function_that_hands_on_something_else_types_nothing(tmp_path, returner):
     use = (
         _HEAD
         + returner
@@ -136,8 +126,25 @@ def test_a_function_that_may_not_return_the_module_types_nothing(tmp_path, retur
     callees = _callees(tmp_path, use)
 
     for caller in ("chained", "held"):
-        assert (_CATALOG, "return_type_import") not in callees.get(caller, set())
-        assert (_CATALOG, "receiver_typed_import") not in callees.get(caller, set())
+        assert (_CATALOG, "type_engine") not in callees.get(caller, set())
+
+
+@pytest.mark.parametrize(
+    ("body", "targets"),
+    [
+        # None has no functions, so a call that runs anything runs the module's.
+        ("    if flag:\n        return catalog\n    return None\n", {_CATALOG}),
+        ("    if flag:\n        return catalog\n", {_CATALOG}),
+        ("    if flag: return catalog\n", {_CATALOG}),
+        ("    if flag: x = 1\n    else: return catalog\n", {_CATALOG}),
+        ("    for _ in flag:\n        return catalog\n    print(flag)\n", {_CATALOG}),
+        ("    if flag:\n        return catalog\n    else: return other\n", {_CATALOG, _OTHER}),
+        ("    if flag:\n        return catalog\n    return other\n", {_CATALOG, _OTHER}),
+    ],
+)
+def test_every_module_a_function_may_return_is_reached(tmp_path, body, targets):
+    use = _HEAD + "def load(flag):\n" + body + "\n\ndef held(v):\n    m = load(v)\n    m.backend_of(2)\n"
+    assert {t for t, _ in _callees(tmp_path, use)["held"]} == targets
 
 
 def test_a_symbol_named_like_its_module_is_a_value_not_the_module(tmp_path):
@@ -153,14 +160,14 @@ def test_a_symbol_named_like_its_module_is_a_value_not_the_module(tmp_path):
 
     callees = _callees(tmp_path, use, library)
 
-    assert (_CATALOG, "receiver_typed_import") not in callees.get("held", set())
+    assert (_CATALOG, "type_engine") not in callees.get("held", set())
 
 
 def test_the_returned_module_wins_over_a_same_named_function_elsewhere(tmp_path):
     use = _HEAD + "def load():\n    return other\n\n\ndef held():\n    m = load()\n"
     use += "    return m.backend_of(2)\n"
 
-    assert _callees(tmp_path, use)["held"] == {(_OTHER, "receiver_typed_import")}
+    assert _callees(tmp_path, use)["held"] == {(_OTHER, "type_engine")}
 
 
 def test_an_awaited_coroutine_or_a_method_returning_the_module_types_its_call(tmp_path):
@@ -173,8 +180,8 @@ def test_an_awaited_coroutine_or_a_method_returning_the_module_types_its_call(tm
 
     callees = _callees(tmp_path, use)
 
-    assert callees["held"] == {(_CATALOG, "receiver_typed_import")}
-    assert (_CATALOG, "return_type_import") in callees["chained"]
+    assert callees["held"] == {(_CATALOG, "type_engine")}
+    assert (_CATALOG, "type_engine") in callees["chained"]
 
 
 def test_a_return_after_an_async_header_on_its_line_is_read(tmp_path):
@@ -185,13 +192,10 @@ def test_a_return_after_an_async_header_on_its_line_is_read(tmp_path):
 
     callees = _callees(tmp_path, use)
 
-    assert (_CATALOG, "receiver_typed_import") not in callees.get("held", set())
+    assert (_CATALOG, "type_engine") not in callees.get("held", set())
 
 
-def test_a_name_rebound_to_another_module_later_in_the_body_types_nothing(tmp_path):
-    # Typing ``q`` types the whole body, which asks what ``m`` holds at
-    # ``m.first`` while the body's map is half built. The later rebinding makes
-    # ``m`` ambiguous, so ``m.backend_of`` must not reach either module.
+def test_a_name_rebound_to_another_module_later_in_the_body_is_the_later_one(tmp_path):
     library = {
         **_LIBRARY,
         "pkg/catalog.py": (
@@ -208,4 +212,5 @@ def test_a_name_rebound_to_another_module_later_in_the_body_types_nothing(tmp_pa
     )
     targets = {callee for callee, _ in _callees(tmp_path, use, library).get("run", set())}
     assert "pkg/catalog.py::trigger" in targets
-    assert _CATALOG not in targets and _OTHER not in targets
+    assert "pkg/catalog.py::first" in targets
+    assert _OTHER in targets and _CATALOG not in targets

@@ -55,7 +55,7 @@ from itertools import combinations
 from typing import Any
 
 from repowise.core.analysis.execution_graph import is_reliable_call_edge
-from repowise.core.ingestion.symbol_identity import make_symbol_id
+from repowise.core.ingestion.nested_identity import owning_type_id
 
 from ....code_origin import is_migration_path, is_vendored_or_generated_path
 from ....ingestion.lang_helpers.anonymous_classes import is_anonymous_scope
@@ -723,10 +723,10 @@ class SplitFileDetector(RefactoringDetector):
             parent = data.get("parent_name")
             if not parent:
                 return cur
+            pid = owning_type_id(cur, parent)
             if is_anonymous_scope(data.get("language"), parent):
-                while parent and make_symbol_id(file_path, parent) not in defined:
-                    parent = outer_scope(parent)
-            pid = make_symbol_id(file_path, parent)
+                while pid != file_path and pid not in defined:
+                    pid = outer_scope(pid)
             if pid not in defined or pid == cur:
                 return cur
             cur = pid

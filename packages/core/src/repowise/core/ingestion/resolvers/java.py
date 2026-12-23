@@ -5,7 +5,7 @@ Resolves Java imports to repo-relative file paths using the
 
 Handles:
 - ``import com.foo.Bar`` → file(s) defining ``Bar`` in package ``com.foo``
-- ``import com.foo.*`` → all files in package ``com.foo``
+- ``import com.foo.*`` → the files of package ``com.foo`` whose names the importer writes
 - ``import static com.foo.Bar.*`` → file(s) defining ``Bar``
 - ``java.lang.*`` filtering (no edges for builtin types)
 - Cross-language resolution (Java importing Kotlin and vice versa)
@@ -22,6 +22,7 @@ from ..external_calls import BoundType
 from ..models import Import
 from ..type_names import dotted_type_segments
 from .jvm_gradle import resolve_via_jvm_gradle_index
+from .jvm_wildcards import wildcard_files
 from .jvm_workspace import JAVA_LANG_IMPLICIT_TYPES, classify_jvm_import, get_or_build_jvm_index
 
 if TYPE_CHECKING:
@@ -68,9 +69,9 @@ def resolve_java_import_all(
         pkg_fqn = ".".join(parts[:-1])
         if not pkg_fqn:
             return ()
-        files = jvm_index.wildcard_expand(pkg_fqn)
-        if files:
-            return files
+        used = wildcard_files(pkg_fqn, importer_path, jvm_index, ctx)
+        if used is not None:
+            return used
         # ``import static com.foo.Bar.*`` — the prefix is a type, not a
         # package: resolve the declaring file(s) of Bar.
         files = jvm_index.files_for_fqn(pkg_fqn) or jvm_index.files_for_member_fqn(pkg_fqn)

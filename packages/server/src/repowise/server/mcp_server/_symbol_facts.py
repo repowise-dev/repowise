@@ -56,14 +56,14 @@ STRONG_CALL_ORIGINS = frozenset(
         "receiver_typed_import",
         "module_alias",
         "return_type_import",
+        "type_engine",
     }
 )
 
 #: Java's same-package forms of the import-scoped origins above. Inside a
 #: package no import is needed, so the binding is as exact as its import form.
 #: Counted for Java callers only: ``same_package`` is also written for Kotlin,
-#: Go, C# and Apex, which were not measured. ``receiver_framework_same_package``
-#: is absent because it rests on a framework rule, not a declaration.
+#: Go, C# and Apex, which were not measured.
 JAVA_SAME_PACKAGE_ORIGINS = frozenset(
     {
         "same_package",

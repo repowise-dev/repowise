@@ -929,6 +929,8 @@ class TestGrpcExtractor:
 
     def test_go_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "client.go", """
+            import pb "example.com/shop/genproto"
+
             client := pb.NewPaymentClient(conn)
         """)
         contracts = GrpcExtractor().extract(tmp_path, "gateway")

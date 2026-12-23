@@ -48,7 +48,7 @@ A socket endpoint is identified by its path (`socket::/hubs/game`), and a messag
 
 A topic, queue or exchange name links when it is a literal or a constant the same file assigns once. A name built at runtime is skipped, not guessed. An SQS queue URL is named by its last path segment and an SNS topic ARN by its last field. A pattern subscription (NATS `orders.*` / `orders.>`, Redis `psubscribe`, Kafka `topicPattern`) links to every publisher whose name it matches.
 
-RabbitMQ publishers name an exchange and a routing key while consumers name a queue, so a queue binding anywhere in the workspace connects them (`*` and `#` follow topic-exchange rules). Such a link carries the exchange as its `contract_id` and the queue as `consumer_contract_id`. A publish to the default exchange (`publish('', 'jobs')`) is a publish to the queue `jobs`.
+RabbitMQ publishers name an exchange and a routing key while consumers name a queue, so a queue binding anywhere in the workspace connects them (`*` and `#` follow topic-exchange rules). Such a link carries the exchange as its `contract_id` and the queue as `consumer_contract_id`. A publish to the default exchange (`publish('', 'jobs')`, or Spring's two-argument `convertAndSend("jobs", message)`) is a publish to the queue `jobs`.
 
 A Laravel job dispatched without a queue runs on the queue its class declares. A job left on the connection's default queue is not recorded.
 

@@ -124,6 +124,20 @@ def _report_reason(exc: BaseException) -> None:
         telemetry.add_command_outcome(failure_reason=reason)
 
 
+def _unlistable_folder_stop(exc: BaseException) -> click.ClickException | None:
+    """The message alone for a walk that stopped at a folder it could not list, else ``None``.
+
+    The message says what to do; a traceback would bury it.
+    """
+    # Imported here: only a failed run pays for loading them.
+    from repowise.cli.errors import reasoned_error
+    from repowise.core.fs_walk import UnlistableDirectoryError
+
+    if not isinstance(exc, UnlistableDirectoryError):
+        return None
+    return reasoned_error(str(exc), reason="unlistable_folder")
+
+
 def _option_names(cmd: click.Command | None) -> set[str]:
     """Every option name *cmd* declares, both halves of a ``--x/--no-x`` pair."""
     return {
@@ -356,6 +370,10 @@ class InstrumentedGroup(click.Group):
             # task group is covered and an interrupt - handled above, and not a
             # failure - never lands in the failure dimension.
             _record_group_leaves(exc)
+            stop = _unlistable_folder_stop(exc)
+            if stop is not None:
+                _report_reason(stop)
+                raise stop from exc
             raise
         finally:
             # ``invoked_subcommand`` is only populated once ``super().invoke``

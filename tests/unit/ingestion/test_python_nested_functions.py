@@ -323,9 +323,7 @@ def test_decorated_closure_is_emitted_once_with_its_metadata(tmp_path):
     assert inner.signature == "async def inner(value)"
 
 
-def test_local_class_and_javascript_callback_symbols_stay_unchanged(tmp_path):
-    python = _parse(tmp_path, "def factory():\n    class Local:\n        def method(self): pass\n")
-    assert [s.name for s in python.symbols] == ["factory"]
+def test_javascript_callback_symbols_stay_unchanged(tmp_path):
     javascript = _parse(tmp_path, "function outer() { function inner() { target(); } inner(); }",
                         "sample.js", "javascript")
     assert [s.name for s in javascript.symbols] == ["outer"]

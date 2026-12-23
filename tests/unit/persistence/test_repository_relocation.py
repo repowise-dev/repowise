@@ -102,9 +102,10 @@ async def _seed_repo_level_pages(db_dir: Path, repo_id: str, name: str) -> None:
 def _seed_fts(db_dir: Path, page_id: str, target: str) -> None:
     with closing(sqlite3.connect(db_dir / ".repowise" / "wiki.db")) as conn:
         conn.execute(
-            "INSERT INTO page_fts(page_id, title, content, summary, target_path, vocabulary, digest)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (page_id, "Overview", "text", "summary", target, "", ""),
+            "INSERT INTO page_fts(page_id, title, content, summary, target_path, repository_id)"
+            " SELECT id, 'Overview', 'text', 'summary', ?, repository_id FROM wiki_pages"
+            " WHERE id = ?",
+            (target, page_id),
         )
         conn.commit()
 

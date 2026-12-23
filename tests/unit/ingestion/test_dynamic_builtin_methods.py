@@ -72,8 +72,8 @@ class TestABuiltinMethodNameIsNotAnswered:
         )
         assert not [e for e in _edges(parsed, tmp_path) if e[1] == "src/geo.js::map"]
 
-    def test_a_name_left_off_the_list_still_answers(self, tmp_path: Path) -> None:
-        """Control: a chained call to a repo-only name keeps its 0.50 lead."""
+    def test_a_chain_on_an_unknown_value_is_not_guessed_at(self, tmp_path: Path) -> None:
+        """Nothing says what ``ctx.children()`` is, though one class has a ``first``."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -84,9 +84,7 @@ class TestABuiltinMethodNameIsNotAnswered:
                 "pkg/rule.py": ("python", "def run(ctx):\n    return ctx.children().first()\n"),
             },
         )
-        assert ("pkg/rule.py::run", "pkg/segments.py::Segments::first", "global_unique") in (
-            _edges(parsed, tmp_path)
-        )
+        assert _edges(parsed, tmp_path) == []
 
     def test_a_python_star_import_still_binds_the_name(self, tmp_path: Path) -> None:
         """``from m import *`` puts m's ``update`` in scope: that bare call is m's."""
@@ -104,10 +102,10 @@ class TestABuiltinMethodNameIsNotAnswered:
         edges = _edges_with_imports(
             parsed, tmp_path, {"pkg/main.py": {"pkg/utils.py"}, "pkg/utils.py": set()}
         )
-        assert ("pkg/main.py::run", "pkg/utils.py::update", "import_merged") in edges
+        assert ("pkg/main.py::run", "pkg/utils.py::update", "type_engine") in edges
 
-    def test_two_star_imports_keep_the_merged_choice(self, tmp_path: Path) -> None:
-        """The star-import exception keeps the edge the merged tier chose, not a re-pick."""
+    def test_the_last_of_two_star_imports_binds_the_name(self, tmp_path: Path) -> None:
+        """Each star import binds the name again, as an assignment would."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -128,35 +126,35 @@ class TestABuiltinMethodNameIsNotAnswered:
             {"pkg/main.py": {"pkg/aaa.py", "pkg/zzz.py"}, "pkg/aaa.py": set(), "pkg/zzz.py": set()},
         )
         assert [e for e in edges if e[0] == "pkg/main.py::run"] == [
-            ("pkg/main.py::run", "pkg/aaa.py::update", "import_merged")
+            ("pkg/main.py::run", "pkg/aaa.py::update", "type_engine")
         ]
 
 
 class TestProductionCodeDoesNotGuessIntoTests:
     _FILES: ClassVar[dict[str, tuple[str, str]]] = {
-        "client/cypress/integration/choropleth.spec.ts": (
-            "typescript",
-            "export function renderChoropleth(x: any) { return x; }\n",
+        "spec/integration/choropleth_spec.rb": (
+            "ruby",
+            "def render_choropleth(row)\n  row\nend\n",
         ),
-        "src/renderer.ts": (
-            "typescript",
-            "export function draw(row: any) { return renderChoropleth(row); }\n",
+        "src/renderer.rb": (
+            "ruby",
+            "def draw(row)\n  render_choropleth(row)\nend\n",
         ),
-        "tests/helper.spec.ts": (
-            "typescript",
-            "export function check(row: any) { return renderChoropleth(row); }\n",
+        "tests/helper_spec.rb": (
+            "ruby",
+            "def check(row)\n  render_choropleth(row)\nend\n",
         ),
     }
 
     def test_a_production_caller_gets_no_edge_into_a_test_file(self, tmp_path: Path) -> None:
         edges = _edges(_parse_all(tmp_path, self._FILES), tmp_path)
-        assert not [e for e in edges if e[0] == "src/renderer.ts::draw"]
+        assert not [e for e in edges if e[0] == "src/renderer.rb::draw"]
 
     def test_a_test_caller_still_gets_its_lead(self, tmp_path: Path) -> None:
         edges = _edges(_parse_all(tmp_path, self._FILES), tmp_path)
         assert (
-            "tests/helper.spec.ts::check",
-            "client/cypress/integration/choropleth.spec.ts::renderChoropleth",
+            "tests/helper_spec.rb::check",
+            "spec/integration/choropleth_spec.rb::render_choropleth",
             "global_unique",
         ) in edges
 
@@ -164,14 +162,14 @@ class TestProductionCodeDoesNotGuessIntoTests:
         parsed = _parse_all(
             tmp_path,
             {
-                "src/geo.ts": ("typescript", "export function project(x: any) { return x; }\n"),
-                "src/renderer.ts": (
-                    "typescript",
-                    "export function draw(row: any) { return project(row); }\n",
+                "src/geo.rb": ("ruby", "def project(row)\n  row\nend\n"),
+                "src/renderer.rb": (
+                    "ruby",
+                    "def draw(row)\n  project(row)\nend\n",
                 ),
             },
         )
-        assert ("src/renderer.ts::draw", "src/geo.ts::project", "global_unique") in (
+        assert ("src/renderer.rb::draw", "src/geo.rb::project", "global_unique") in (
             _edges(parsed, tmp_path)
         )
 

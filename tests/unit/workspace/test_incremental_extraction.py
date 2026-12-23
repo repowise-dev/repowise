@@ -18,7 +18,9 @@ under. Every way of disagreeing resolves toward re-extraction.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,14 @@ import pytest
 from repowise.core.workspace import contracts as contracts_mod
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
-from repowise.core.workspace.update.phases import analysis_config_changed, stamp_analysis_config
+from repowise.core.workspace.system_graph import load_system_graph
+from repowise.core.workspace.update.phases import (
+    analysis_config_changed,
+    run_cross_repo_hooks,
+    stamp_analysis_config,
+)
+
+from ._repo_index import make_repo_index
 
 REPO_SOURCE = {
     "svc/api.py": ('router = APIRouter(prefix="/api")\n\n\n@router.get("/users")\ndef users(): ...\n'),
@@ -347,6 +356,59 @@ async def test_unindexed_repo_leaves_no_phantom_rows(
 
     assert second.rows_for_repo("beta") == []
     assert "beta" not in second.repo_provenance
+
+
+async def test_a_folder_that_cannot_be_listed_keeps_the_system_graph(
+    workspace: WorkspaceConfig, tmp_path: Path, deny_listing: Callable
+) -> None:
+    """Extraction stops there; the graph is rebuilt from the contracts still on disk."""
+
+    def ends() -> tuple[int, int]:
+        """The contract ends on the graph's nodes."""
+        graph = load_system_graph(tmp_path)
+        assert graph is not None
+        return sum(n.provider_count for n in graph.nodes), sum(
+            n.consumer_count for n in graph.nodes
+        )
+
+    await run_cross_repo_hooks(workspace, tmp_path, ["alpha", "beta"])
+    before = ends()
+    assert all(before)
+
+    deny_listing(tmp_path / "alpha" / "svc")
+    await run_cross_repo_hooks(workspace, tmp_path, ["alpha"])
+
+    assert ends() == before
+
+
+@pytest.mark.parametrize("damage", ["wiki.db cannot be read", "no .repowise folder"])
+async def test_a_member_whose_index_is_lost_is_not_a_breaking_change(
+    tmp_path: Path, damage: str
+) -> None:
+    from repowise.core.workspace.breaking_change import load_breaking_change_report
+
+    aliases = ("alpha", "beta", "gamma")
+    for alias in aliases:
+        repo = _make_git_repo(tmp_path / alias, alias)
+        index = await make_repo_index(repo, {}, alias=alias)
+        await index.close()
+    config = WorkspaceConfig(repos=[RepoEntry(path=a, alias=a) for a in aliases])
+    await run_cross_repo_hooks(config, tmp_path, list(aliases))
+
+    index_dir = tmp_path / "beta" / ".repowise"
+    if damage == "no .repowise folder":
+        shutil.rmtree(index_dir)
+    else:
+        (index_dir / "wiki.db").write_text("not a database", encoding="utf-8")
+        # Stands in for the rows only the index can give.
+        (tmp_path / "beta" / "svc" / "api.py").unlink()
+    (tmp_path / "gamma" / "svc" / "api.py").unlink()
+    await run_cross_repo_hooks(config, tmp_path, list(aliases))
+
+    report = load_breaking_change_report(tmp_path)
+    assert report is not None and report.ran
+    # gamma was read both times, so the route it dropped is still reported.
+    assert {c.provider_repo for c in report.changes} == {"gamma"}
 
 
 # ---------------------------------------------------------------------------

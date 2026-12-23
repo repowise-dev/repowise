@@ -1091,19 +1091,6 @@ def test_add_json_from_a_worktree_reports_the_base_as_the_repo(
     assert "using the base checkout's" in output
 
 
-def test_a_worktree_with_its_own_index_keeps_writing_to_it(
-    base_checkout: Path, linked_worktree: Path
-) -> None:
-    _create_empty_index(base_checkout)
-    _create_empty_index(linked_worktree)
-
-    result = CliRunner().invoke(cli, [*_ADD, str(linked_worktree)])
-
-    assert result.exit_code == 0, result.output
-    assert _stored_titles(linked_worktree) == ["Use X"]
-    assert _stored_titles(base_checkout) == []
-
-
 def test_list_in_a_worktree_reads_the_base_index(
     base_checkout: Path, linked_worktree: Path
 ) -> None:

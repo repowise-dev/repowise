@@ -103,7 +103,7 @@ async def session(engine):
 
 @pytest.fixture
 async def fts(engine):
-    f = FullTextSearch(engine)
+    f = FullTextSearch(engine, repository_id="repo1")
     await f.ensure_index()
     return f
 
