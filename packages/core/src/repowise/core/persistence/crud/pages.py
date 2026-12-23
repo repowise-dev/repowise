@@ -764,9 +764,7 @@ async def backfill_related_pages(
 
 async def get_page(session: AsyncSession, repository_id: str, page_id: str) -> Page | None:
     """Return *repository_id*'s page with this id, or None."""
-    page = await session.get(Page, page_id)
-    # The id is the whole primary key, so the row can be another repository's.
-    return page if page is not None and page.repository_id == repository_id else None
+    return await session.get(Page, (repository_id, page_id))
 
 
 async def get_pages(

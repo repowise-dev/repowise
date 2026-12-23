@@ -102,8 +102,8 @@ async def rekey_repo_level_pages(
     """Move *repository_id*'s repo-level pages to the ids *new_name* builds.
 
     No-op when the name is unchanged or empty. The store's connections run
-    with ``foreign_keys=ON`` and ``wiki_page_versions.page_id`` references
-    ``wiki_pages.id``, so neither side of the swap can move first: the
+    with ``foreign_keys=ON`` and ``wiki_page_versions`` references
+    ``wiki_pages``, so neither side of the swap can move first: the
     constraints are deferred to commit, where every pair has landed.
     """
     if not old_name or old_name == new_name:

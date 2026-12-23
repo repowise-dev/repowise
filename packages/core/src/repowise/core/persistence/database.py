@@ -39,6 +39,8 @@ from . import (
     read_snapshots,  # noqa: F401  (a write to a view's input drops the stored view)
 )
 from .models import Base
+from .page_key import pages_keyed_by_repository, rekey_pages
+from .sql import lock_schema
 
 log = structlog.get_logger(__name__)
 
@@ -828,7 +830,8 @@ _RECONCILE_LOGIC_VERSION = 1
 def _model_signature() -> str:
     """What ``create_all`` and ``_reconcile_schema`` act on, as text.
 
-    Tables, column names, types, lengths and nullability, and index names.
+    Tables, primary keys, column names, types, lengths and nullability, and
+    index names.
     """
     parts = [f"logic={_RECONCILE_LOGIC_VERSION}"]
     for name in sorted(Base.metadata.tables):
@@ -838,7 +841,8 @@ def _model_signature() -> str:
             for c in table.columns
         )
         indexes = sorted(str(i.name) for i in table.indexes)
-        parts.append(f"{name}|{columns}|{indexes}")
+        key = [c.name for c in table.primary_key.columns]
+        parts.append(f"{name}|{key}|{columns}|{indexes}")
     return "\n".join(parts)
 
 
@@ -868,23 +872,30 @@ async def _sqlite_stamp_state(conn: Any) -> tuple[int, int]:
     return int(user_version or 0), int(cookie or 0)
 
 
-#: PostgreSQL advisory lock key held while a transaction creates core tables or indexes.
-_PG_SCHEMA_LOCK_KEY = 0x7277_7363_6865_6D61  # "rwschema"
-
-
 async def hold_schema_lock(conn: Any) -> None:
-    """On PostgreSQL, serialize schema DDL across processes until *conn*'s transaction ends.
+    """Hold :func:`~repowise.core.persistence.sql.lock_schema` for *conn*'s transaction."""
+    await conn.run_sync(lock_schema)
 
-    ``CREATE TABLE`` checks for the table first, so two processes opening one
-    empty database at once (a server and a worker starting together) both see
-    it missing and the second fails on ``pg_type_typname_nsp_index``. Holding
-    this lock makes the second wait, then find the tables the first committed.
-    SQLite needs nothing: its writer lock already serializes DDL.
-    """
-    if conn.dialect.name == "postgresql":
-        await conn.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_SCHEMA_LOCK_KEY}
-        )
+
+async def _move_page_key(engine: AsyncEngine) -> None:
+    """Key pages by repository, in one transaction (see ``page_key``)."""
+    sqlite = engine.dialect.name == "sqlite"
+    async with engine.connect() as conn:
+        if await conn.run_sync(pages_keyed_by_repository):
+            return
+        enforced = 0
+        if sqlite:
+            # Off while the tables are rebuilt, so a row that already broke a
+            # foreign key is kept. SQLite ignores the switch inside a transaction.
+            enforced = (await conn.exec_driver_sql("PRAGMA foreign_keys")).scalar() or 0
+            await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+        await conn.rollback()
+        try:
+            async with conn.begin():
+                await conn.run_sync(rekey_pages)
+        finally:
+            if sqlite:
+                await conn.exec_driver_sql(f"PRAGMA foreign_keys = {int(enforced)}")
 
 
 async def init_db(engine: AsyncEngine) -> None:
@@ -895,7 +906,8 @@ async def init_db(engine: AsyncEngine) -> None:
     missing columns/indexes back-filled in place rather than hitting a
     cryptic ``no such column`` error from the ORM.
 
-    Then applies pending plugin storage revisions, after loading plugins so the
+    Then keys pages by repository on a store that predates that key, and
+    applies pending plugin storage revisions, after loading plugins so the
     stamp covers every registered revision.
 
     On SQLite a complete pass records :func:`schema_stamp` in
@@ -938,6 +950,8 @@ async def init_db(engine: AsyncEngine) -> None:
             from repowise.core.persistence.search import PAGE_FTS_DDL
 
             await conn.execute(text(PAGE_FTS_DDL))
+
+    await _move_page_key(engine)
 
     # After the core schema, each revision in its own transaction.
     complete = await storage_migrations.apply_pending(engine)
