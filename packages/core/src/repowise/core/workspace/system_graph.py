@@ -68,6 +68,7 @@ _log = logging.getLogger("repowise.workspace.system_graph")
 # ---------------------------------------------------------------------------
 
 SYSTEM_GRAPH_FILENAME = "system_graph.json"
+SYSTEM_GRAPH_VERSION = 2
 
 #: Maps a contract's ``contract_type`` to the system-graph edge ``kind``. New
 #: contract transports add one line here, never an ``if/elif`` branch downstream.
@@ -270,7 +271,7 @@ class SystemEdge:
 class SystemGraph:
     """The versioned cross-repo structure: nodes, typed edges, diagnostics."""
 
-    version: int = 2
+    version: int = SYSTEM_GRAPH_VERSION
     generated_at: str = ""
     nodes: list[SystemNode] = field(default_factory=list)
     edges: list[SystemEdge] = field(default_factory=list)
@@ -513,7 +514,7 @@ def build_system_graph(
     services_by_repo: dict[str, RepoServices],
     diagnostics: ExtractionDiagnostics | None = None,
     *,
-    version: int = 2,
+    version: int = SYSTEM_GRAPH_VERSION,
     generated_at: str = "",
     repo_provenance: dict[str, dict[str, str]] | None = None,
     service_links: list[ContractLink] | None = None,
