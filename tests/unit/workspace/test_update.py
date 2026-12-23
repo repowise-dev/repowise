@@ -13,7 +13,7 @@ import pytest
 from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
-from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+from repowise.core.workspace.config import WORKSPACE_DATA_DIR, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.update import (
     RepoUpdateResult,
     _collect_update_results,
@@ -1511,6 +1511,92 @@ class TestAnalysisConfigChange:
         ):
             asyncio.run(run_cross_repo_hooks(ws_config, tmp_path, []))
         assert not analysis_config_changed(ws_config, tmp_path)
+
+    def test_an_upgrade_reads_an_up_to_date_workspace_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A release that raised a format's version is work to do, with no commit in any repo."""
+        import asyncio
+
+        from repowise.core.workspace import contracts
+        from repowise.core.workspace.update import analysis_config_changed, phases
+
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="api", alias="api"), RepoEntry(path="web", alias="web")]
+        )
+        for repo in ws_config.repos:
+            (tmp_path / repo.path / ".repowise").mkdir(parents=True)
+            (tmp_path / repo.path / "main.go").write_text("package main\n", encoding="utf-8")
+        routes = AsyncMock(return_value=True)
+        monkeypatch.setattr(phases, "_refresh_member_routes", routes)
+        contracts_file = tmp_path / WORKSPACE_DATA_DIR / contracts.CONTRACTS_FILENAME
+
+        def run() -> None:
+            asyncio.run(run_cross_repo_hooks(ws_config, tmp_path, ["web"]))
+
+        def stored_version() -> int:
+            return json.loads(contracts_file.read_text(encoding="utf-8"))["version"]
+
+        run()
+        # As the release before left it: rows of the older format, and a stamp without formats.
+        stored = json.loads(contracts_file.read_text(encoding="utf-8"))
+        stored["version"] = contracts.CONTRACTS_VERSION - 1
+        contracts_file.write_text(json.dumps(stored), encoding="utf-8")
+        fingerprint = ws_config.analysis_fingerprint(tmp_path)
+        phases._stamp_path(tmp_path).write_text(json.dumps({"fingerprint": fingerprint}))
+        assert analysis_config_changed(ws_config, tmp_path)
+
+        with patch(
+            "repowise.core.workspace.contracts.run_contract_extraction",
+            AsyncMock(side_effect=RuntimeError),
+        ):
+            run()
+        assert analysis_config_changed(ws_config, tmp_path), "a failed run is tried again"
+
+        for failing in (
+            "repowise.core.workspace.cross_repo.run_cross_repo_analysis",
+            "repowise.core.workspace.store.refresh_workspace_store",
+        ):
+            with patch(failing, AsyncMock(side_effect=RuntimeError)):
+                run()
+            assert analysis_config_changed(ws_config, tmp_path), failing
+        routes.return_value = False
+        run()
+        assert analysis_config_changed(ws_config, tmp_path)
+
+        routes.reset_mock()
+        routes.return_value = True
+        run()
+        assert stored_version() == contracts.CONTRACTS_VERSION
+        assert not analysis_config_changed(ws_config, tmp_path)
+        # ``web`` was updated itself, which reads its routes.
+        assert [call.args[0].name for call in routes.await_args_list] == ["api"]
+        routes.reset_mock()
+        run()
+        routes.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "constant",
+        [
+            "breaking_change.BREAKING_CHANGES_VERSION",
+            "contracts.CONTRACTS_VERSION",
+            "repo_routes.ROUTE_TABLE_VERSION",
+            "store.SCHEMA_VERSION",
+            "system_graph.SYSTEM_GRAPH_VERSION",
+        ],
+    )
+    def test_each_format_is_read_where_it_is_defined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constant: str
+    ) -> None:
+        from repowise.core.workspace.update import analysis_config_changed, phases
+
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="api", alias="api"), RepoEntry(path="web", alias="web")]
+        )
+        phases.stamp_analysis_config(ws_config, tmp_path)
+        assert not analysis_config_changed(ws_config, tmp_path)
+        monkeypatch.setattr(f"repowise.core.workspace.{constant}", 99)
+        assert analysis_config_changed(ws_config, tmp_path)
 
     def test_failed_analysis_is_not_stamped(self, tmp_path: Path) -> None:
         """A failed extraction is retried on the next update, not settled."""
