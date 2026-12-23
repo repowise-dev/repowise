@@ -104,21 +104,10 @@ class Modules:
             return held, held[1] if held is not None and held[0] == "m" else None
         table = self._table(path)
         found = table.get((module, name))
-        if found is None and not module.strip("."):
-            # ``from . import name`` is kept as an import of the module ``.name``.
-            found = table.get((module + name, name))
-            if found is not None:
-                folder = path
-                for _ in module:
-                    folder = posixpath.dirname(folder)
-                own = self._file_of(f"{folder}/__init__".lstrip("/"))
-                inner = self._module(found[0])
-                if own == path:
-                    return inner, None
-                # What the package itself binds comes before a file of that name.
-                return (inner or (("m", own) if own is not None else None)), own
         if found is None:
-            return None, None
+            # ``from . import name`` is kept as an import of the module ``.name``.
+            beside = None if module.strip(".") else table.get((module + name, name))
+            return (None, None) if beside is None else self._beside(path, module, beside[0])
         source = self._module(found[0])
         if source is None or source[0] == "x":
             return source, None
@@ -130,6 +119,18 @@ class Modules:
             # The name is a module, unless the package itself binds it to something else.
             return source, self._file_of(posixpath.dirname(at))
         return source, source[1]
+
+    def _beside(self, path: str, dots: str, target: str | None) -> tuple[Type, str | None]:
+        """What ``from . import name`` reads, *target* being the module ``.name``."""
+        folder = path
+        for _ in dots:
+            folder = posixpath.dirname(folder)
+        own = self._file_of(f"{folder}/__init__".lstrip("/"))
+        inner = self._module(target)
+        if own is None or own == path:
+            return inner, None
+        # What the package itself binds comes before a file of that name.
+        return inner or ("m", own), own
 
     def _file_of(self, base: str) -> str | None:
         for path in (f"{base}/__init__.py", f"{base}.py"):

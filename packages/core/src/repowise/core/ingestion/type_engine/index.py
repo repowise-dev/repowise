@@ -136,22 +136,33 @@ _LAST_NAME = {"global": 1, "class": 1, "attr": 2, "import": 2}
 _WRAPPED = {"item": 1, "quoted": 1, "decorated": 1}
 
 
+def _core(ref: TRef) -> TRef:
+    """*ref* without what only wraps it, a name of the slice it is in followed."""
+    defs: Sequence[TRef] = ()
+    while ref is not None:
+        if ref[0] in _WRAPPED:
+            ref = ref[_WRAPPED[ref[0]]]
+        elif ref[0] == "slice":
+            defs, ref = ref[1], ref[2]
+        elif ref[0] == "use":
+            first = ref[1][0] if ref[1] and defs else 0
+            ref, defs = defs[first] if ref[1] and defs else None, defs[:first]
+        else:
+            break
+    return ref
+
+
 def head(ref: TRef, tparams: Sequence[str] = ()) -> str:
     """The name a written type is found by: its own, ``[]`` for an array, ``*`` for one of
     *tparams* and for a form that names no type."""
-    defs: Sequence[TRef] = ()
-    while ref is not None and (ref[0] in _WRAPPED or ref[0] in ("slice", "use")):
-        if ref[0] == "slice":
-            defs, ref = ref[1], ref[2]
-        elif ref[0] == "use":
-            ref, defs = defs[ref[1][0]] if ref[1] and defs else None, defs[: ref[1][0]] if ref[1] else ()
-        else:
-            ref = ref[_WRAPPED[ref[0]]]
-    if ref is not None and ref[0] in _LAST_NAME:
+    ref = _core(ref)
+    if ref is None:
+        return "*"
+    if ref[0] in _LAST_NAME:
         return str(ref[_LAST_NAME[ref[0]]]).rpartition(".")[2]
-    if ref is not None and ref[0] == "n" and ref[1] not in tparams:
+    if ref[0] == "n" and ref[1] not in tparams:
         return str(ref[1])
-    return "[]" if ref is not None and ref[0] == "arr" else "*"
+    return "[]" if ref[0] == "arr" else "*"
 
 
 class Index:
