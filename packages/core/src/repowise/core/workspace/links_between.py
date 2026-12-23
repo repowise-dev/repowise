@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from repowise.core.workspace.contracts import normalize_contract_id
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
 from repowise.core.workspace.reads import _consumer_id, _link_haystack, _matches_terms, link_row
 from repowise.core.workspace.system_graph import (
     boundaries_from_nodes,
@@ -55,6 +57,11 @@ _CO_CHANGE_FIELDS = (
 )
 
 
+#: Contracts stored per call site. Topic, socket and table contracts keep only a
+#: file's first site, so their line cannot rule out another.
+_LINED_KINDS = ("http::", "grpc::")
+
+
 @dataclass(frozen=True)
 class _Entry:
     source: str
@@ -79,6 +86,10 @@ class LinksIndex:
     pairs: dict[tuple[str, str], list[_Entry]] = field(default_factory=dict)
     #: ``(role, repo, file, contract_id) -> origin``; first contract row wins.
     origins: dict[tuple, str | None] = field(default_factory=dict)
+    #: :func:`_end_key` -> line, for the kinds in ``_LINED_KINDS``. None when
+    #: the end's contract has several lines, or a row that may not name them
+    #: all: no single line is known to be the link's.
+    lines: dict[tuple, int | None] = field(default_factory=dict)
     #: The graph and the contracts come from different builds, so some links
     #: may resolve to services the graph no longer has and drop out.
     stale_graph: bool = False
@@ -158,6 +169,13 @@ def build_links_index(graph: dict, store: dict, overlay: dict | None = None) -> 
     for c in store.get("contracts", []):
         key = (c.get("role"), c.get("repo"), c.get("file_path"), c.get("contract_id"))
         index.origins.setdefault(key, c.get("origin"))
+        if str(c.get("contract_id")).startswith(_LINED_KINDS):
+            # A route read through the symbol index has its repeats in the file
+            # dropped before it is stored, so its line may not be the only one.
+            by_index = (c.get("meta") or {}).get(EXTRACTION_LAYER_KEY) == LAYER_INDEX
+            line = None if by_index else c.get("line")
+            end = _end_key(c["contract_id"], key[0], key[1], c.get("service"), key[2])
+            index.lines[end] = line if index.lines.get(end, line) == line else None
     return index
 
 
@@ -176,8 +194,8 @@ def links_between(
     Every row carries its edge ``kind``, its ``direction`` (:data:`A_TO_B` when
     *a* is the consumer or dependent, :data:`BOTH` for a co-change) and its
     ``evidence``: a ``contract`` row holds the contract-link row
-    (:func:`.reads.link_row`) and both ends' contract origins, a ``package``
-    row the manifest dependency, a ``co_change`` row the file pair.
+    (:func:`.reads.link_row`) and both ends' contract origins and lines, a
+    ``package`` row the manifest dependency, a ``co_change`` row the file pair.
 
     ``q`` keeps rows where every whitespace-separated term matches, ``kind``
     keeps one edge kind. ``total`` counts the filtered rows the page is cut
@@ -207,7 +225,7 @@ def links_between(
         "a": a,
         "b": b,
         "stale_graph": index.stale_graph,
-        "links": [_row(e, d, index.origins) for d, e in rows[offset : offset + limit]],
+        "links": [_row(e, d, index) for d, e in rows[offset : offset + limit]],
         "total": len(rows),
         "totals": [{"kind": k, "direction": d, "count": n} for (k, d), n in sorted(totals.items())],
     }
@@ -232,7 +250,12 @@ def _order(row: dict, *fields: str) -> tuple[str, ...]:
     return tuple(str(row.get(f) or "") for f in fields)
 
 
-def _row(entry: _Entry, direction: str, origins: dict[tuple, str | None]) -> dict[str, Any]:
+def _end_key(contract_id: str, *end: str | None) -> tuple:
+    """One end of a link; two spellings the matcher takes for one contract share it."""
+    return (normalize_contract_id(contract_id), *end)
+
+
+def _row(entry: _Entry, direction: str, index: LinksIndex) -> dict[str, Any]:
     out: dict[str, Any] = {
         "kind": entry.kind,
         "direction": direction,
@@ -240,18 +263,23 @@ def _row(entry: _Entry, direction: str, origins: dict[tuple, str | None]) -> dic
         "link": None,
         "provider_origin": None,
         "consumer_origin": None,
+        "provider_line": None,
+        "consumer_line": None,
         "package_dep": None,
         "co_change": None,
     }
     raw = entry.raw
     if entry.evidence == "contract":
         out["link"] = link_row(raw)
-        out["provider_origin"] = origins.get(
-            ("provider", raw.get("provider_repo"), raw.get("provider_file"), raw.get("contract_id"))
-        )
-        out["consumer_origin"] = origins.get(
-            ("consumer", raw.get("consumer_repo"), raw.get("consumer_file"), _consumer_id(raw))
-        )
+        for role, contract_id in (
+            ("provider", raw.get("contract_id")),
+            ("consumer", _consumer_id(raw)),
+        ):
+            repo, file_path = raw.get(f"{role}_repo"), raw.get(f"{role}_file")
+            service = raw.get(f"{role}_service")
+            out[f"{role}_origin"] = index.origins.get((role, repo, file_path, contract_id))
+            end = _end_key(contract_id or "", role, repo, service, file_path)
+            out[f"{role}_line"] = index.lines.get(end)
     elif entry.evidence == "package":
         out["package_dep"] = {f: raw[f] for f in _PACKAGE_DEP_FIELDS if raw.get(f) is not None}
     else:

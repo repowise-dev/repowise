@@ -239,6 +239,11 @@ class WorkspaceServiceLinkEntry(BaseModel):
     #: when that end has no stored contract row or predates origins.
     provider_origin: str | None = None
     consumer_origin: str | None = None
+    #: The one line of each end's HTTP or gRPC contract. None when the file
+    #: holds it on more than one line or may do so, when the line was not
+    #: recorded, and for other kinds, which keep only a file's first site.
+    provider_line: int | None = None
+    consumer_line: int | None = None
     package_dep: WorkspacePackageDepEntry | None = None
     co_change: WorkspaceCoChangeEntry | None = None
 
