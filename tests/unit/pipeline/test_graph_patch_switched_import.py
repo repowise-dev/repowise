@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.pipeline.incremental.written_imports import declared_through, imports_spelled
+from repowise.core.pipeline.incremental.written_imports import declared_through
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
 _ITEM = "class Item:\n    def run(self):\n        return 1\n\nclass Other:\n    def run(self):\n        return 2\n"
@@ -148,25 +148,95 @@ def test_a_switched_typescript_import_patches_to_the_full_graph(
         assert plan.eligible, plan.reason
 
 
-@pytest.mark.parametrize("name", ["Item", "$Item", "$", "_"])
-def test_a_name_is_read_whole_from_a_written_type(name: str) -> None:
-    binding = SimpleNamespace(local_name=name, exported_name=name)
-    imports = [SimpleNamespace(module_path="./util", bindings=[binding])]
-    assert imports_spelled(f"pt: {name}.Kind", imports) == (f"./util:{name}",)
-    assert imports_spelled(f"pt: a{name}", imports) == ()
+_PLAIN = _hold("from pkg.v1.util import Item")
 
-    parsed = SimpleNamespace(symbols=[], heritage=[])
-    recorded = {"Holder": {"pt": f"util.{name}"}}
-    assert declared_through([], [name], parsed, recorded) == {"pt"}
+#: ``{case: (hold.py before, hold.py after)}``, none of which moves a type.
+_SAME_TYPES = {
+    "an import no declaration uses": (_PLAIN, "import os\nfrom pkg.v2 import util\n" + _PLAIN),
+    "a name added beside one in use": (_PLAIN, _PLAIN.replace("import Item", "import Item, Other")),
+    "a package outside the repository": (
+        _hold("from typing import Callable", "    cb: Callable"),
+        _hold("from collections.abc import Callable", "    cb: Callable"),
+    ),
+    "a parameter named like the import": (
+        _hold("import os", "    def run(self, util, *, Other=1):\n        return 1"),
+        _hold(
+            "import os\nfrom pkg.v1 import util\nfrom pkg.v1.util import Other",
+            "    def run(self, util, *, Other=1):\n        return 1",
+        ),
+    ),
+}
 
 
-def test_an_import_no_declaration_uses_reaches_no_other_file(tmp_path: Path) -> None:
-    before = {**_REPO, "hold.py": _hold("from pkg.v1.util import Item")}
-    repo = PatchedRepo(tmp_path, before)
-    after = "import os\nfrom pkg.v2 import util\n" + before["hold.py"]
-    plan, wrong, _ = repo.update({**before, "hold.py": after})
+@pytest.mark.parametrize("case", _SAME_TYPES)
+def test_an_import_that_moves_no_type_reaches_no_other_file(case: str, tmp_path: Path) -> None:
+    before, after = _SAME_TYPES[case]
+    repo = PatchedRepo(tmp_path, {**_REPO, "use.py": _USE + "    h.run()\n", "hold.py": before})
+    plan, wrong, _ = repo.update({**_REPO, "use.py": _USE + "    h.run()\n", "hold.py": after})
     assert not wrong
+    assert plan.eligible, plan.reason
     assert plan.scope == ("hold.py",)
+
+
+def test_a_star_import_of_other_names_widens_through_what_it_passes_on(tmp_path: Path) -> None:
+    before = {**_REPO, "hold.py": _hold("import os", "    cb: os.PathLike")}
+    repo = PatchedRepo(tmp_path, before)
+    after = before["hold.py"].replace("import os\n", "import os\nfrom pkg.v1.util import *\n")
+    plan, wrong, _ = repo.update({**before, "hold.py": after, "far.py": "cb = 1\n"})
+    assert not wrong
+    assert plan.eligible, plan.reason
+    assert plan.scope == ("far.py", "hold.py", "use.py")
+
+
+def test_an_import_that_hides_a_repository_class_patches_to_the_full_graph(tmp_path: Path) -> None:
+    before = {**_REPO, "hold.py": _PLAIN}
+    repo = PatchedRepo(tmp_path, before)
+    for files in ({**before, "hold.py": _PLAIN.replace("pkg.v1.util", "vendor")}, before):
+        plan, wrong, moved = repo.update(files)
+        assert not wrong, (plan.scope, wrong)
+        assert "use.py" in moved
+        assert plan.eligible, plan.reason
+
+
+@pytest.mark.parametrize(
+    ("language", "signature", "names", "members", "through"),
+    [
+        ("typescript", "run(pt: $Item): void", ["$Item"], [], True),
+        ("typescript", "run(pt: $.Item): void", ["$"], [], True),
+        ("typescript", "run(pt: a$): void", ["$"], [], False),
+        ("typescript", "run(config, other?: string): void", ["config", "other"], [], False),
+        ("typescript", "constructor(private config: Config)", ["config"], [], False),
+        ("typescript", "constructor(private config: Config)", ["Config"], [], True),
+        ("typescript", "const run = (config) => void", ["config"], [], False),
+        ("typescript", "const run = wrap(config)", ["config"], [], True),
+        ("typescript", "run<T extends (Item)>(a: T): void", ["Item"], [], True),
+        (
+            "python",
+            "def run(self, config, *args, item: Item = None) -> Out",
+            ["config", "item"],
+            [],
+            False,
+        ),
+        ("python", "def run(self, a: Callable[[Item], Out])", ["Item"], [], True),
+        ("python", "def run(self, config) -> Out", ["Out"], [], True),
+        ("python", "def run(self) -> mod.Item", [], ["Item"], True),
+        ("rust", "fn run(config: Config)", ["config"], [], False),
+        ("rust", "fn run(config: config::Config)", ["config"], [], True),
+        ("java", "Item run(Item config)", ["Item"], [], True),
+        ("java", "void run(Item)", ["Item"], [], True),
+        ("go", "func run(util int) string", ["util"], [], False),
+        ("go", "func run(a *util.Item) string", ["util"], [], True),
+    ],
+)
+def test_only_a_written_type_goes_through_an_import(
+    language: str, signature: str, names: list[str], members: list[str], through: bool
+) -> None:
+    parsed = SimpleNamespace(
+        file_info=SimpleNamespace(language=language),
+        symbols=[SimpleNamespace(name="run", kind="method", signature=signature)],
+        heritage=[],
+    )
+    assert declared_through(names, members, parsed, {}) == ({"run"} if through else set())
 
 
 def test_a_switched_include_patches_to_the_full_graph(tmp_path: Path) -> None:
