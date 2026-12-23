@@ -241,6 +241,9 @@ _MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("constants", frozenset({"constant", "variable"})),
 )
 
+#: What the coverage line says of a language whose methods the method pass judges.
+_JUDGED_METHODS: dict[str, str] = {"csharp": "C# methods outside Unity projects"}
+
 #: The languages a coverage line names: code that is imported, not run (a shell
 #: script is entered by whatever runs it) nor entered by a runtime the graph
 #: cannot see; ``external:`` package nodes carry no code language at all.
@@ -302,20 +305,32 @@ def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
     return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
 
 
+def _unjudged_members(judged: list[str]) -> list[str]:
+    """Each member group no pass judges, with its languages when only some skip it."""
+    groups = []
+    for word, kinds in _MEMBER_GROUPS:
+        methods_pass = _JUDGED_METHODS if word == "methods" else ()
+        langs = [
+            lang
+            for lang in judged
+            if kinds & _non_importable_kinds(lang) and lang not in methods_pass
+        ]
+        if langs:
+            labels = ", ".join(language_label(lang) for lang in langs)
+            groups.append(word if len(langs) == len(judged) else f"{word} ({labels})")
+    return groups
+
+
 def _judged_sentence(judged: list[str], private_listed: bool, private_opt_in: str | None) -> str:
     named = ", ".join(language_label(lang) for lang in judged[:_COVERAGE_LANGUAGES_SHOWN])
     if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
         named += f" and {extra} more"
-    groups = []
-    for word, kinds in _MEMBER_GROUPS:
-        langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
-        if langs:
-            labels = ", ".join(language_label(lang) for lang in langs)
-            groups.append(word if len(langs) == len(judged) else f"{word} ({labels})")
+    groups = _unjudged_members(judged)
     members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
     private = _private_clause(judged, private_listed, private_opt_in)
+    methods = "".join(f", {_JUDGED_METHODS[lang]}" for lang in judged if lang in _JUDGED_METHODS)
     return (
-        f"Judged for {named}: unreachable files, unused exports, zombie packages. "
+        f"Judged for {named}: unreachable files, unused exports, zombie packages{methods}. "
         f"Not judged: {members}" + (f"; {private}." if private else ".")
     )
 
@@ -791,7 +806,7 @@ def cross_repo_cut(
     if lookup is None or not alias:
         return None
     if contract_repos := _contract_consumers(lookup, alias, file_path):
-        noun = "export" if kind == "unused_export" else "file"
+        noun = {"unused_export": "export", "unused_method": "method"}.get(kind, "file")
         return CrossRepoCut(
             _CONTRACT_FACTOR,
             f"This {noun} may be consumed by: {', '.join(sorted(contract_repos))}. "

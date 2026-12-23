@@ -96,7 +96,7 @@ A value outside a closed vocabulary is dropped, so the response is the one you w
 "ignored_arguments": [
   { "argument": "kind",
     "values": ["unused_exports"],
-    "valid": ["unreachable_file", "unused_export", "unused_internal", "zombie_package"] }
+    "valid": ["unreachable_file", "unused_export", "unused_internal", "unused_method", "zombie_package"] }
 ]
 ```
 

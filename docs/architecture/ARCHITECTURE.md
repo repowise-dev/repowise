@@ -944,6 +944,7 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `unreachable_file`: file with `in_degree == 0`, not an entry point, test, or config
 - `unused_export`: public symbol with no incoming edges (but file IS imported)
 - `unused_internal`: private symbol with no `calls` edges from same file; a COBOL paragraph is judged from the program's source text instead
+- `unused_method`: C# method whose every user is itself unused, with no undecided call or unexplained mention of its name
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
@@ -1697,6 +1698,7 @@ dead_code:
   detect_unreachable_files: true
   detect_unused_exports: true
   detect_unused_internals: false   # off by default, higher false positive rate
+  detect_unused_methods: true      # C# only
   detect_zombie_packages: true
   min_confidence: 0.4
   safe_to_delete_threshold: 0.7
