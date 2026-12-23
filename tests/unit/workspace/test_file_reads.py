@@ -18,6 +18,7 @@ from repowise.core.workspace.extractors.http.file_reads import (
     ROUTE_SOURCES,
     RouteReads,
 )
+from repowise.core.workspace.extractors.http.flask import FlaskDialect
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
 _CORE = Path(repowise.core.__file__).parent
@@ -230,6 +231,18 @@ def test_a_new_file_answers_a_question_that_had_no_answer(tmp_path: Path) -> Non
         route_reads=RouteReads(root / ".repowise"),
     )
     assert [c.contract_id for c in found] == ["http::GET::/admin/stats"]
+
+
+def test_a_file_a_dialect_failed_on_is_read_again(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as broken:
+        broken.setattr(FlaskDialect, "extract", lambda _self, _ctx: 1 / 0)
+        _keep_routes(repo)
+        short = _read(repo, _index(repo))
+    whole = _read(repo, _index(repo))
+    assert short != whole
+    assert _read(repo, _index(repo), RouteReads(repo / ".repowise")) == whole
 
 
 def test_a_store_copied_with_its_checkout_names_the_new_repo(repo: Path) -> None:

@@ -311,6 +311,8 @@ class RouteReads(FileFacts[FileRoutes]):
         found = extract(world.listening(ctx, asked))
         if asked.lost:
             found = extract(ctx)
+        # A failure may pass (no memory, a locked file): read again next time.
+        asked.lost = asked.lost or ctx.failed
         entry = kept if kept is not None else self._fresh[key]
         from_parse, declared = copy.deepcopy(found)
         self._fresh[key] = replace(entry, from_parse=from_parse, declared=declared, asked=asked)
