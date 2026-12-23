@@ -67,6 +67,8 @@ class KotlinReader(Caller):
         self._narrowed: set[str] = set()
 
     def walk(self, body: Body) -> dict[int, Answer]:
+        if not body.sites:
+            return {}
         with suppress(LimitError):
             self.read(body.root, self._start())
         for site in range(len(body.sites)):

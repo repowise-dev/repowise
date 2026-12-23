@@ -132,6 +132,37 @@ def test_a_receiver_is_typed_through_the_code_that_made_it(body: str, expected: 
     assert _one(_SHOP + f"fun f(s: Shelf) {{ {body} }}") == {"1": expected}
 
 
+@pytest.mark.parametrize(
+    ("made", "expected"),
+    [
+        ("make(1)", "Made.go"),
+        ('make(1) { x -> println(")}") }', "Made.go"),
+        ("make(1) {\n        x()\n    }", "Made.go"),
+        ("make(1) { }.other()", "Other.go"),
+        ("make(1)\n        .other()", "Other.go"),
+        ("make(1)\n        ?.other()", "Other.go"),
+        ("Holder.none\n        ?: Other()", "Other.go"),
+        ("make(1)\n        as Other", "Other.go"),
+        ("make(1)\n        == Other()", "?member"),
+    ],
+)
+def test_a_local_has_the_type_of_its_whole_statement(made: str, expected: str) -> None:
+    declared = """
+class Made {
+    fun go() {}
+    fun other(): Other = Other()
+}
+class Other {
+    fun go() {}
+}
+object Holder {
+    val none: Other? = null
+}
+fun make(n: Int, then: (Int) -> Unit = {}): Made = Made()
+"""
+    assert _one(declared + f"fun f() {{\n    val r = {made}\n    r.«1»go()\n}}") == {"1": expected}
+
+
 def test_the_nearest_extension_answers_and_a_member_hides_it() -> None:
     found = _one(
         _SHOP
@@ -184,6 +215,22 @@ class V(val x: Int) {
 }
 """
     assert _one(declared + f"fun f(a: V, b: V) {{\n    {value}.«1»go()\n}}") == {"1": "V.go"}
+
+
+@pytest.mark.parametrize(
+    ("bound", "expected"),
+    [
+        ("made: (Int) -> Unit", "outside"),
+        ("made: @Composable (Int) -> Unit", "outside"),
+        ("made: suspend Bare.(Int) -> Unit", "outside"),
+        ("made: ((Int) -> Unit)? = null", "outside"),
+        ("made: Int", "made"),
+        ("made: Bare", "made"),
+    ],
+)
+def test_a_parameter_hides_a_function_only_when_it_can_be_called(bound: str, expected: str) -> None:
+    text = f"class Bare\nfun made(n: Int) {{}}\nfun f({bound}) {{\n    «1»made(1)\n}}\n"
+    assert _one(text) == {"1": expected}
 
 
 def test_only_an_operator_is_called_like_a_function() -> None:
@@ -272,3 +319,14 @@ def test_a_type_outside_the_repo_is_not_a_namesake_and_an_unread_base_decides_no
         }
     )
     assert found == {"1": "outside", "2": "Sub.own", "3": "outside", "4": "?member"}
+
+
+def test_a_class_the_grammar_gives_up_in_keeps_what_was_read_and_may_have_more() -> None:
+    files = {
+        "app/r.kt": "package app\nclass Reader {\n    fun next(): Int = 1\n    val s: Int\n"
+        "        field = \n    fun late() {\n}\n",
+        "app/m.kt": "package app\nfun f(r: Reader) {\n    r.«1»next()\n    r.«2»late()\n}\n",
+    }
+    found = _ask(files)
+    assert found["1"].endswith("next")
+    assert found["2"].startswith("?")

@@ -93,6 +93,7 @@ class KotlinFile:
         self.space = ""
         self.types: list[_Open] = []
         self.bodies: list[Body] = []
+        self.empty: int | None = None
         self.calls: list[CallSite] = []
         self.imports: list[Member] = []
 
@@ -139,6 +140,8 @@ class KotlinFile:
                     self._import(part)
                 case "ERROR":
                     self._declarations(part, held, statements)
+                case "class" | "interface" | "object":
+                    held = self._unread_type(part, held)
                 case "package_header" | "import_list" | "getter" | "setter" | "shebang":
                     pass
                 case _:
@@ -184,6 +187,16 @@ class KotlinFile:
         if reader is not None and given is None:
             around.parts.append((name, -1, ("local", name, None, tuple(held.parts)), None))
         return held
+
+    def _unread_type(self, keyword: Any, around: _Open) -> _Open:
+        """The type whose *keyword* stands alone, as the grammar gave up inside it: what
+        follows is its own, and its unread base says that there may be more."""
+        at = keyword.next_named_sibling
+        if at is None or at.type != "identifier":
+            return around
+        outer = None if around.number == 0 else around.number
+        decl = TypeDecl(simple(at), keyword.type, self.space, bases=(None,), outer=outer)
+        return self._open(decl._replace(line=at.start_point[0] + 1), around.reader)
 
     @staticmethod
     def _has_own_constructor(primary: Any, body: Any) -> bool:
@@ -334,9 +347,16 @@ class KotlinFile:
         reader.owner = around
         return reader, root
 
+    def _no_calls(self) -> int:
+        """The body of every member of the file that calls nothing."""
+        if self.empty is None:
+            self.empty = len(self.bodies)
+            self.bodies.append(Body(None))
+        return self.empty
+
     def _place(self, held: _Open, member: Member, root: Expr, reader: KotlinBody) -> None:
         """Add *member*, whose body *root* was read by *reader*. One that calls nothing
-        is not kept."""
+        has the empty body, so an edit of a body alone never changes what other files see."""
         if held.reader is not None:
             if root is not None:
                 place = sum(m.name == member.name for m in held.members)
@@ -346,6 +366,8 @@ class KotlinFile:
         elif root is not None and reader.sites:
             self.bodies.append(Body(root, tuple(reader.sites)))
             member = member._replace(body=len(self.bodies) - 1)
+        else:
+            member = member._replace(body=self._no_calls())
         held.members.append(member)
 
     def function(self, node: Any) -> Member:

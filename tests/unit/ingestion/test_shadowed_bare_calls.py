@@ -361,15 +361,6 @@ class TestBindingScan:
         names = {n for _, n in scan_bindings("const f = (x, y) => x;", "javascript")}
         assert {"f", "x", "y"} <= names
 
-    def test_kotlin_shadows_only_with_invokable_bindings(self) -> None:
-        text = (
-            "fun f(a: (Int) -> Unit, b: Int, c: @Composable () -> Unit,\n"
-            "      d: suspend Call.() -> T, e: ((Int) -> Unit)? = null) {\n"
-            "    val g = { 1 }\n    val h = 2\n}\n"
-        )
-        names = {n for _, n in scan_call_shadows(text, "kotlin")}
-        assert names == {"a", "c", "d", "e", "g"}
-
     def test_swift_parameters_bind_their_inner_names(self) -> None:
         text = "func f(_ a: Int, with b: @escaping () -> Void) {}\ninit(c: Int) {}\nfoo(d: 1)\n"
         assert {n for _, n in scan_call_shadows(text, "swift")} == {"a", "b", "c"}

@@ -30,6 +30,7 @@ GRAPH_SOURCES = (
     "ingestion/type_engine/stubs/kotlin/coroutines_test.kt",
     "ingestion/type_engine/stubs/kotlin/flow.kt",
     "ingestion/type_engine/stubs/kotlin/io.kt",
+    "ingestion/type_engine/stubs/kotlin/jvm.kt",
     "ingestion/type_engine/stubs/kotlin/kotlin.kt",
     "ingestion/type_engine/stubs/kotlin/ranges.kt",
     "ingestion/type_engine/stubs/kotlin/reflect.kt",
