@@ -42,7 +42,7 @@ def _repository(tmp_path: Path):
 
 
 def _render(tmp_path: Path, prior: dict, *, budget: int, changed=(), stats=None, cap=None,
-            git_meta=None, template_changed=False):
+            git_meta=None, template_changed=False, **options):
     parsed, source, builder, structure = _repository(tmp_path)
     config = GenerationConfig(deterministic=True, max_concurrency=1, enable_onboarding=False,
                               max_file_pages=cap)
@@ -52,7 +52,7 @@ def _render(tmp_path: Path, prior: dict, *, budget: int, changed=(), stats=None,
     return run_async(generator.generate_all(
         parsed, source, builder, structure, tmp_path.name,
         render_budget=budget, changed_paths=set(changed), render_stats=stats,
-        git_meta_map=git_meta, template_changed=template_changed,
+        git_meta_map=git_meta, template_changed=template_changed, **options,
     ))
 
 
@@ -135,6 +135,43 @@ def test_budget_prioritizes_changed_sources_and_resumes_without_repeating(tmp_pa
             break
     assert stats["render_backlog"] == 0
     assert _render(tmp_path, prior, budget=1) == []
+
+
+def test_the_generator_refuses_a_budget_below_one(tmp_path):
+    with pytest.raises(ValueError, match="positive deterministic page budget"):
+        _render(tmp_path, {}, budget=0)
+
+
+def test_a_finished_batch_completes_its_job(tmp_path):
+    from repowise.core.generation.job_system import JobSystem
+
+    jobs = JobSystem(tmp_path / ".repowise" / "jobs")
+    pages = _render(tmp_path, {}, budget=1, job_system=jobs)
+    [job] = jobs.list_jobs()
+    assert job.status == "completed"
+    assert job.completed_page_ids == [page.page_id for page in pages]
+
+
+def test_a_stub_standing_in_for_a_failed_page_is_not_committed(tmp_path, monkeypatch):
+    from repowise.core.generation.models import STUB_FALLBACK_ERROR
+    from repowise.core.generation.page_generator.orchestrate import _GenerationRun
+
+    original = _GenerationRun.run_level
+
+    async def fall_back(run, named_coros, level):
+        async def stub(coro):
+            page = await coro
+            page.metadata[STUB_FALLBACK_ERROR] = "renderer unavailable"
+            return page
+
+        return await original(run, [(pid, stub(coro)) for pid, coro in named_coros], level)
+
+    monkeypatch.setattr(_GenerationRun, "run_level", fall_back)
+    committed, warnings = [], []
+    pages = _render(tmp_path, {}, budget=1, on_page_ready=committed.append,
+                    on_warning=warnings.append)
+    assert pages == committed == []
+    assert any("renderer unavailable" in warning for warning in warnings)
 
 
 def test_saved_file_cap_still_applies(tmp_path):
@@ -603,6 +640,33 @@ def test_checkpoint_failure_keeps_old_rows_stale(tmp_path, monkeypatch):
         row = db.execute("SELECT metadata_json, freshness_status FROM wiki_pages").fetchone()
     assert row[1] == "stale"
     assert '"render_revision"' not in row[0]
+
+
+def test_a_checkpoint_that_never_opened_leaves_the_whole_plan_pending(tmp_path, monkeypatch):
+    from repowise.cli.commands.update_cmd.persistence import PageCheckpointer
+
+    from .test_update_reconciles_stale_pages import _seed
+
+    (tmp_path / ".repowise").mkdir()
+    run_async(_seed(tmp_path, {"a.py": "stale"}))
+
+    async def fail_start(self):
+        self.failure = "checkpoint disk unavailable"
+
+    monkeypatch.setattr(PageCheckpointer, "start", fail_start)
+    parsed, source, builder, structure = _repository(tmp_path)
+    degraded, stats = [], {}
+    pages = deterministic.regenerate_deterministic_pages(
+        repo_path=tmp_path, parsed_files=parsed, source_map=source,
+        graph_builder=builder, repo_structure=structure, git_meta_map={},
+        regenerate_paths=list(source), cfg={"embedder": "mock"}, concurrency=1,
+        degraded=degraded, full_scope=True, render_budget=1, stats_out=stats,
+        prior_page_ids=deterministic.load_prior_page_ids(tmp_path, load_revisions=True),
+        only_page_ids={"file_page:a.py"},
+    )
+    assert pages == []
+    assert stats["render_stale_ids"] == {"file_page:a.py"}
+    assert any("Page checkpoint failed: checkpoint disk unavailable" in d for d in degraded)
 
 
 def test_checkpoint_survives_cancel_before_the_next_page(tmp_path, monkeypatch):

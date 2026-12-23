@@ -2267,11 +2267,6 @@ class _TemplatePages:
 def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """Index-only: re-render a template wiki (no model), persist, and finish."""
     docs_mode = resolve_docs_mode(run.state)
-    if opts.render_budget is not None and (docs_mode != "deterministic" or opts.defer_docs):
-        raise reasoned_error(
-            "--render-budget requires documentation built from code without --defer-docs.",
-            reason="render_budget_needs_template_wiki",
-        )
     pages = _TemplatePages(
         docs_mode=docs_mode,
         renderer_render_ok=docs_mode != "llm" and not opts.defer_docs,

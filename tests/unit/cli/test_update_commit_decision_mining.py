@@ -362,3 +362,17 @@ def test_a_retry_over_only_empty_commits_advances_the_source(stubbed, repo, monk
     assert ledger["last_success_commit"] == head
     assert ledger["last_status"] == "ok"
     assert "Decision mining (pr)" not in " ".join(run.degraded)
+
+
+@pytest.mark.parametrize(("base_ref", "runs"), [(None, 0), ("aaaa1111", 1)])
+def test_evolution_needs_a_base_commit(monkeypatch, tmp_path, base_ref, runs):
+    calls = []
+    monkeypatch.setattr(
+        decision_passes, "_run_decision_evolution", lambda *_a, **_kw: calls.append(1)
+    )
+    run = SimpleNamespace(
+        repo_path=tmp_path, base_ref=base_ref, head="bbbb2222", file_diffs=[], git_meta_map={}
+    )
+    docs = SimpleNamespace(cost_tracker=None, config=SimpleNamespace(max_concurrency=1))
+    decision_passes._evolve_decisions(SimpleNamespace(verbose=False), run, docs, None)
+    assert len(calls) == runs
