@@ -7,14 +7,25 @@ so where candidates differ there the choice is refused, not guessed.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
 from .facts import REST, Param
 from .index import MemberInfo
 from .relate import FREE, SAME, Bindings, Relations
-from .types import NULL, Type, agrees, erase, is_open, mentions, parameters_in, substitute
+from .types import (
+    NULL,
+    Type,
+    agrees,
+    erase,
+    is_open,
+    mentions,
+    paired,
+    parameters_in,
+    substitute,
+    takes,
+)
 from .values import Deferred, Group, Hit, Value, value_type
 
 
@@ -268,7 +279,7 @@ class Overloads:
         function = self._index.function_type(wanted)
         if function is None:
             return 99
-        return sum(mentions(substitute(p, bound), own) for p in function[1])
+        return sum(mentions(substitute(p, bound), own) for p in takes(function, 0))
 
     def _keeps_bounds(
         self,
@@ -314,7 +325,7 @@ class Overloads:
                 # gives it says, unless it only throws.
                 params = value.expr[1]
                 writes = any(param[1] is not None for param in params or ())
-                said.update(v for p in function[1] if writes for v in parameters_in(p))
+                said.update(v for p in takes(function, 0) if writes for v in parameters_in(p))
                 t = None if _only_throws(value) else function[2]
             said.update(parameters_in(t))
         return said.issuperset(member.params)
@@ -344,14 +355,15 @@ class Overloads:
         infer: bool,
     ) -> Score | None:
         params = value.expr[1]
-        if params is not None and len(params) != len(function[1]):
+        given = takes(function, len(params or ()))
+        if params is not None and len(params) != len(given):
             return None
         if infer:
-            self._unify_written(value, function[1], own, bound)
+            self._unify_written(value, given, own, bound)
         returns = substitute(function[2], bound)
         if not self._lang.fits_lambda(value.expr, returns):
             return None
-        inputs = tuple(erase(substitute(p, bound), own) for p in function[1])
+        inputs = tuple(erase(substitute(p, bound), own) for p in given)
         known = None if mentions(returns, own) else returns
         result, has_value = self._reader.lambda_result(value, inputs, known)
         waits, ends = value.expr[4:6]
@@ -385,36 +397,52 @@ class Overloads:
     ) -> Score | None:
         if not group.hits:
             return Score(FREE, open=True)
+        fits = self._fitting(group, function, bound, infer)
+        first = next(fits, None)
+        if first is None:
+            return None
+        params, id_, gives = first
+        if function[1] is None and any(other[-1] != gives for other in fits):
+            # Any of them may be the one that is meant.
+            return Score(1, open=True)
+        if infer:
+            self._relate.unify(function[2], gives, own, bound)
+            for wanted, taken in zip(takes(function, len(params)), params, strict=True):
+                self._relate.unify(wanted, erase(taken, id_), own, bound)
+        return Score(1, gives, is_open(gives))
+
+    def _fitting(
+        self, group: Group, function: tuple[Any, ...], bound: Bindings, infer: bool
+    ) -> Iterator[tuple[list[Type], str, Type]]:
+        """The functions of *group* that go as *function*: what each takes, its id, and
+        what it gives."""
         returns, void = substitute(function[2], bound), self._lang.void
-        inputs = [substitute(p, bound) for p in function[1]]
         for hit in group.hits:
-            params = self._taken_by(hit, group, inputs)
-            if params is None:
+            params = self._own_params(hit, group)
+            given = [substitute(p, bound) for p in takes(function, len(params))]
+            if not self._can_take(hit, params, given):
                 continue
             gives = substitute(self._index.open_return(hit.member), hit.bindings)
             if gives is not None and returns is not None and gives == void and returns != void:
                 continue
-            if infer:
-                self._relate.unify(function[2], gives, own, bound)
-                for wanted, taken in zip(function[1], params, strict=True):
-                    self._relate.unify(wanted, erase(taken, hit.member.id), own, bound)
-            elif returns != void and self._relate.converts(gives, returns) is None:
+            if not infer and returns != void and self._relate.converts(gives, returns) is None:
                 continue
-            return Score(1, gives, is_open(gives))
-        return None
+            yield params, hit.member.id, gives
 
-    def _taken_by(self, hit: Hit, group: Group, inputs: list[Type]) -> list[Type] | None:
-        """The parameters of *hit* where it takes *inputs*, else None."""
+    def _own_params(self, hit: Hit, group: Group) -> list[Type]:
+        """The parameters of *hit* a caller of *group* passes something for."""
         params = [substitute(t, hit.bindings) for t in self._index.signature(hit.member).params]
-        if hit.member.decl.receiver is not None and value_type(group.receiver) is not None:
-            params = params[1:]
+        bound = hit.member.decl.receiver is not None and value_type(group.receiver) is not None
+        return params[1:] if bound else params
+
+    def _can_take(self, hit: Hit, params: list[Type], inputs: list[Type]) -> bool:
+        """Whether *hit*, whose parameters are *params*, can be called with *inputs*."""
         if len(params) != len(inputs):
-            return None
-        if hit.member.decl.tparams:
-            return params
+            return False
         pairs = zip(inputs, params, strict=True)
-        fits = all(self._relate.converts(given, taken) is not None for given, taken in pairs)
-        return params if fits else None
+        return bool(hit.member.decl.tparams) or all(
+            self._relate.converts(given, taken) is not None for given, taken in pairs
+        )
 
     # -- Which is better ---------------------------------------------------
 
@@ -479,7 +507,7 @@ class Overloads:
             if self._beats_any(f, q, a):
                 return 1
             return -1 if f is not None or g is not None else 0
-        if len(f[1]) != len(g[1]) or f[2] == g[2]:
+        if paired(f, g) is None or f[2] == g[2]:
             return 0
         return -1 if a.open or b.open else self._better_result(f[2], g[2], a.gives)
 

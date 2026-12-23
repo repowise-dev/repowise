@@ -9,9 +9,11 @@
 ``("u", members)``                      a union: flat, sorted, at most :data:`MAX_UNION`
 ``("a", elem)``                         an array
 ``("t", elems, names)``                 a tuple; a name is None where the element has none
-``("f", params, ret, receiver, decl)``  a function value, *params* None where they are
-                                        not known. *receiver*: its first parameter
-                                        is one. *decl*: the function it came from, or None
+``("f", params, ret, receiver, decl)``  a function value. *params* None: nothing is known
+                                        of them, not even that any would do, so it fits
+                                        many and is never the certain choice. *receiver*:
+                                        its first parameter is one. *decl*: the function
+                                        it came from, or None
 ``("y", type)``                         the class object of *type*, a value like any other
 ``("b", id, receiver, gives)``          a declared function, read through *receiver*.
                                         *gives*: what a decorator made it return, or None
@@ -57,6 +59,19 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
 }
 
 
+def takes(function: tuple[Any, ...], count: int) -> tuple[Type, ...]:
+    """The parameter types of a function type, *count* unknown ones where they are not
+    known, so that it goes with a function of any number of them."""
+    return (None,) * count if function[1] is None else function[1]
+
+
+def paired(f: tuple[Any, ...], g: tuple[Any, ...]) -> list[tuple[Type, Type]] | None:
+    """The parameters of two function types beside each other, None where they take a
+    different number."""
+    first, second = takes(f, len(g[1] or ())), takes(g, len(f[1] or ()))
+    return list(zip(first, second, strict=True)) if len(first) == len(second) else None
+
+
 def parts(t: Type) -> Iterator[Type]:
     """The types *t* is made of."""
     if t is None:
@@ -86,7 +101,7 @@ def bounded(t: Type) -> Type:
     return t
 
 
-def _rebuild(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
+def rebuilt(t: tuple[Any, ...], change: Callable[[Type], Type]) -> Type:
     new = list(t)
     for index, many in _PARTS.get(t[0], ()):
         if not many:
@@ -112,7 +127,7 @@ def _substituted(t: Type, bindings: Mapping[Any, Type]) -> Type:
         return t
     if t[0] == "v":
         return bindings.get(t, t)
-    return _rebuild(t, lambda part: _substituted(part, bindings))
+    return rebuilt(t, lambda part: _substituted(part, bindings))
 
 
 def mentions(t: Type, owner: str) -> bool:
@@ -139,12 +154,14 @@ def erase(t: Type, owner: str) -> Type:
         return t
     if t[0] == "v":
         return None
-    return _rebuild(t, lambda part: erase(part, owner))
+    return rebuilt(t, lambda part: erase(part, owner))
 
 
 def is_open(t: Type) -> bool:
     """Whether *t* or a part of it is unknown."""
-    return t is None or (not _is_fixed(t) and any(map(is_open, parts(t))))
+    if t is None or (t[0] == "f" and t[1] is None):
+        return True
+    return not _is_fixed(t) and any(map(is_open, parts(t)))
 
 
 def agrees(a: Type, b: Type) -> bool:
@@ -155,6 +172,9 @@ def agrees(a: Type, b: Type) -> bool:
         return False
     if a[0] in ("c", "o", "x") and a[1] != b[1]:
         return False
+    if a[0] == "f":
+        pairs = paired(a, b)
+        return pairs is not None and all(agrees(x, y) for x, y in (*pairs, (a[2], b[2])))
     left, right = tuple(parts(a)), tuple(parts(b))
     return len(left) == len(right) and all(map(agrees, left, right))
 
