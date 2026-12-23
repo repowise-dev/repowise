@@ -23,6 +23,7 @@ from repowise.core.ingestion.type_engine.relate import Relations
 from repowise.core.ingestion.type_engine.types import NULL, Type, union
 from repowise.core.ingestion.type_engine.values import (
     Group,
+    Hit,
     Several,
     TypeName,
     entered,
@@ -261,3 +262,52 @@ def test_the_names_the_repo_can_call_are_those_a_call_writes() -> None:
     index = _index(members=(Member("Save()", "function"),))
     index.lang.called = lambda name: name.removesuffix("()").lower()  # type: ignore[method-assign]
     assert index.own_names() == {"save"}
+
+
+def test_a_function_whose_parameters_are_not_known_goes_by_what_it_gives() -> None:
+    index = _index(_type("A"), _type("B", bases=("A",)), _type("C"))
+    a, b, c = (_of(index, name) for name in "ABC")
+    relations = Relations(index, ())
+
+    def function(params: tuple[Type, ...] | None, gives: Type) -> Type:
+        return ("f", params, gives, False, None)
+
+    for one, other in ((None, (a,)), ((a,), None), (None, None), (None, ())):
+        assert relations.converts(function(one, b), function(other, a)) == 1
+        assert relations.converts(function(one, c), function(other, a)) is None
+        bound: dict[Any, Type] = {}
+        parameter = ("v", "f", "T")
+        relations.unify(function(one, parameter), function(other, b), "f", bound)
+        assert bound == {parameter: b}
+    assert relations.converts(function((a,), a), function((a, a), a)) is None
+
+
+class _AnyCall(_ByName):
+    """``("call_giving", name)`` is a function type that says only what it gives."""
+
+    def type_of(self, ref: Any, at: Place, index: Index) -> Type:
+        return ("f", None, self.type_named(("n", ref[1], (), None), at, index), False, None)
+
+
+class _LambdaReader(_Reader):
+    def lambda_result(self, lambda_: Any, params: Any, returns: Type) -> tuple[Type, bool]:
+        return _of(self.index, "A"), True
+
+
+def test_a_function_and_a_lambda_are_passed_where_the_parameters_are_not_known() -> None:
+    def take(gives: str) -> Member:
+        return Member("take", "function", (Param("f", ("call_giving", gives)),))
+
+    index = Index(_AnyCall(), ReadLog())
+    two = (Param("x", _named("A")), Param("y", _named("A")))
+    members = (*_MAIN, take("A"), take("C"), Member("two", "function", two, ret=_named("A")))
+    index.add_file("a.x", Header((_type("A"), _type("C")), members), "")
+    takers = tuple(Hit(m, {}, 0) for m in index.exported("a.x", "take"))
+    passed = Group("two", tuple(Hit(m, {}, 0) for m in index.exported("a.x", "two")))
+    reader = _LambdaReader(index, f=passed)
+    lambda_ = ("lambda", (("p", None),), None, False, False, "value")
+    for value in (("name", "f", (), None), lambda_):
+        args = reader._arguments([(None, None, value)], _Scope())
+        choice = reader.choose(takers, args, Group("take", takers))
+        assert choice is not None
+        assert [m.id for m in choice.members] == ["a.x::take#0"]

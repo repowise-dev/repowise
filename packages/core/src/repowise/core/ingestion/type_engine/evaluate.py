@@ -16,7 +16,7 @@ from .facts import Expr
 from .index import Index, MemberInfo, TypeInfo
 from .overloads import Argument, Choice, Overloads
 from .relate import FREE, Relations, same_name
-from .types import NULL, Type, bounded, union
+from .types import NULL, Type, bounded, takes, union
 from .values import (
     Deferred,
     Either,
@@ -491,7 +491,9 @@ class Evaluator:
     def _read_open(self, value: Deferred, wanted: Type) -> None:
         if value.expr[0] == "lambda":
             function = self.index.function_type(wanted)
-            inputs, returns = (function[1], function[2]) if function is not None else ((), None)
+            inputs, returns = (
+                (takes(function, 0), function[2]) if function is not None else ((), None)
+            )
             self.lambda_result(value, inputs, returns)
         else:
             self.given(value.expr, value.env, wanted)
@@ -535,7 +537,7 @@ class Evaluator:
         function = self.index.function_type(held.type)
         args = self._arguments(written, env)
         if function is not None:
-            self._settle(args, function[1])
+            self._settle(args, takes(function, 0))
             if held.member is not None:
                 self._answer_members(site, (held.member,))
             else:

@@ -54,6 +54,19 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
 }
 
 
+def takes(function: tuple[Any, ...], count: int) -> tuple[Type, ...]:
+    """The parameter types of a function type, *count* unknown ones where they are not
+    known, so that it goes with a function of any number of them."""
+    return (None,) * count if function[1] is None else function[1]
+
+
+def paired(f: tuple[Any, ...], g: tuple[Any, ...]) -> list[tuple[Type, Type]] | None:
+    """The parameters of two function types beside each other, None where they take a
+    different number."""
+    first, second = takes(f, len(g[1] or ())), takes(g, len(f[1] or ()))
+    return list(zip(first, second, strict=True)) if len(first) == len(second) else None
+
+
 def parts(t: Type) -> Iterator[Type]:
     """The types *t* is made of."""
     if t is None:
