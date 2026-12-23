@@ -8,7 +8,7 @@ The arguments of a trait are its type parameters and then its associated types, 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from ....parser.flow.rust import ALIAS, EXTENDED
 from ...index import Index, MemberInfo, TypeInfo
@@ -251,6 +251,12 @@ class Traits:
             return self.match(held, t, "", found)
         if is_variable(pattern) or is_variable(t) or pattern[0] == "p" or t[0] == "p":
             return True
+        return self._same_form(pattern, t, owner, found)
+
+    def _same_form(
+        self, pattern: tuple[Any, ...], t: tuple[Any, ...], owner: str, found: Bindings
+    ) -> bool:
+        """``match`` for two types that are both known."""
         if pattern[0] != t[0]:
             return False
         if t == NUMBER:
@@ -398,6 +404,11 @@ class Traits:
                 return found
         if base[0] in ("v", "p"):
             return ("p", base, trait, name)
+        return self._projected(base, trait, name)
+
+    def _projected(self, base: Type, trait: Type, name: str) -> Type:
+        """The associated type *name* that the impls for *base* agree on."""
+        key = trait[1] if trait is not None and trait[0] == "c" else None
         ways = self._having(base, key) if key is not None else self._impls(base).held
         known: Type = None
         first: Impl | None = None

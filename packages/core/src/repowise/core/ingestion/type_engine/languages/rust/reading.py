@@ -697,6 +697,17 @@ class RustReader:
     def _put(self, t: Type, fixed: Mapping[Any, Type]) -> Type:
         return self._traits.settled(substitute(t, fixed))
 
+    def _called(self, callee: Any, env: _Env) -> tuple[_Callee | Type, Any]:
+        """What a call that is no method call runs, and its site where it has a name."""
+        if callee[0] == "name" and not env.find(callee[1])[0]:
+            return self._callee(((callee[1], callee[2] or None),), env), callee[3]
+        if callee[0] == "path":
+            return self._callee(callee[1], env), callee[2]
+        t = self._infer.known(self._read(callee, env))
+        # ``Box<dyn Fn()>`` is called as what it holds.
+        held = (s for s in self._traits.steps(t) if s is not None and s[0] == "f")
+        return next(held, None) or self._infer.function(t), None
+
     def _read_call(self, expr: Any, env: _Env, wanted: Type) -> Type:
         _, callee, args = expr
         if callee is None:
@@ -704,17 +715,7 @@ class RustReader:
             return None
         if callee[0] == "member" and callee[4] is not None:
             return self._method_call(callee, args, env, wanted)
-        site = None
-        found: _Callee | Type
-        if callee[0] == "name" and not env.find(callee[1])[0]:
-            found, site = self._callee(((callee[1], callee[2] or None),), env), callee[3]
-        elif callee[0] == "path":
-            found, site = self._callee(callee[1], env), callee[2]
-        else:
-            t = self._infer.known(self._read(callee, env))
-            # ``Box<dyn Fn()>`` is called as what it holds.
-            held = (s for s in self._traits.steps(t) if s is not None and s[0] == "f")
-            found = next(held, None) or self._infer.function(t)
+        found, site = self._called(callee, env)
         if isinstance(found, _Callee):
             if found.picks:
                 self._ran[id(callee)] = found.picks[0].member

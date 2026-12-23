@@ -505,6 +505,21 @@ def _extract_calls(
     return _dedupe_calls(_fold_receiverless_twins(calls))
 
 
+def _caller_of(
+    site_node: Node,
+    language: str,
+    symbol_ranges: list[tuple[int, int, str]],
+    innermost: list[str | None],
+) -> str | None:
+    """The symbol a call is made in. *innermost* holds the answer by line."""
+    line = site_node.start_point[0] + 1
+    defining = definition_time_scopes(site_node) if language == "python" else None
+    if defining:
+        spans = [span for span in symbol_ranges if span[:2] not in defining]
+        return _find_enclosing_symbol(line, spans)
+    return innermost[line] if line < len(innermost) else None
+
+
 def _call_from_match(
     capture_dict: dict,
     config: LanguageConfig,
@@ -562,12 +577,6 @@ def _call_from_match(
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
-    defining = definition_time_scopes(site_node) if language == "python" else None
-    caller = innermost[line] if line < len(innermost) else None
-    if defining:
-        caller = _find_enclosing_symbol(
-            line, [span for span in symbol_ranges if span[:2] not in defining]
-        )
     has_object = _OBJECT_TESTS.get(language)
     # A Rust chain whose inner call has no name to give (``f()().m()``) has an object too.
     chained = receiver_call is not None if language == "rust" else bool(receiver_call_nodes)
@@ -581,7 +590,7 @@ def _call_from_match(
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
-        caller_symbol_id=caller,
+        caller_symbol_id=_caller_of(site_node, language, symbol_ranges, innermost),
         line=line,
         argument_count=argument_count,
         receiver_call=receiver_call,

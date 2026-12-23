@@ -183,20 +183,11 @@ class _File:
             return
         if node is None or node.type != "macro_invocation":
             return
-        declares = False
         trees = [c for c in node.children if c.type == "token_tree"]
         called = reader.text(node.child_by_field_name("macro")).rpartition("::")[2]
         if called in _BRANCHES:
             trees = [c for tree in trees for c in tree.children if c.type == "token_tree"]
-        for tree in trees:
-            opened = tree.children[0]
-            if opened.type != "{" or len(tree.children) < 3:
-                continue
-            start, end, row = opened.end_byte, tree.children[-1].start_byte, opened.end_point[0]
-            with reader.parsed(b"", start, end, b"", row) as root:
-                if root is not None:
-                    declares = True
-                    self.items(reader, named(root), module)
+        declares = any([self._items_in_braces(reader, tree, module) for tree in trees])
         module.members.append(self._called_macro(reader, node, declares))
         if not declares and called not in _PLAIN_MACROS:
             written = dict.fromkeys(name for tree in trees for name in _identifiers(tree))
@@ -204,6 +195,18 @@ class _File:
                 if name[:1].isupper():
                     self._extended(name, reader.line(node), module)
         self._written_types(reader, [c for tree in trees for c in tree.children], module)
+
+    def _items_in_braces(self, reader: BodyReader, tree: Any, module: _Module) -> bool:
+        """Read the items of ``{ .. }`` in a macro call. False where it holds none."""
+        opened = tree.children[0]
+        if opened.type != "{" or len(tree.children) < 3:
+            return False
+        start, end, row = opened.end_byte, tree.children[-1].start_byte, opened.end_point[0]
+        with reader.parsed(b"", start, end, b"", row) as root:
+            if root is None:
+                return False
+            self.items(reader, named(root), module)
+            return True
 
     def _extended(self, name: str, line: int, module: _Module) -> None:
         """Something at *line* may add to the type *name* what the source does not show."""
