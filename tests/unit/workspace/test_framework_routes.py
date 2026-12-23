@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion.framework_edges import add_framework_edges
 from repowise.core.ingestion.framework_routes import (
@@ -964,3 +965,82 @@ def test_spring_routes_survive_char_literals_and_raw_strings() -> None:
     kotlin = 'class A { val s = BLOCK@GetMapping("/no")BLOCK\n @GetMapping("/yes") fun a() = 1 }'
     assert paths(java.replace("BLOCK", block)) == ["/yes"]
     assert paths(kotlin.replace("BLOCK", block)) == ["/yes"]
+
+
+def _functional_routes(tmp_path: Path, body: str, package: str = "web.servlet.function") -> set[str]:
+    (tmp_path / "Routes.java").write_text(
+        f"import static org.springframework.{package}.RouterFunctions.route;\n"
+        f"class Routes {{\n{body}\n}}\n"
+    )
+    return {
+        c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"
+    }
+
+
+@pytest.mark.parametrize("package", ["web.servlet.function", "web.reactive.function.server"])
+def test_spring_functional_routes(tmp_path: Path, package: str) -> None:
+    body = """
+    RouterFunction<ServerResponse> routes(Handler h) {
+        return route().GET("/fn/orders", h::list)
+            // .DELETE("/commented", h::gone)
+            .POST("/fn/orders", accept(JSON), h::create).build();
+    }"""
+    assert _functional_routes(tmp_path, body, package) == {
+        "http::GET::/fn/orders",
+        "http::POST::/fn/orders",
+    }
+
+
+def test_spring_functional_routes_compose_nested_paths(tmp_path: Path) -> None:
+    body = """
+    Object routes = route()
+        .path("/api", b1 -> b1
+            .GET("/{id}", h::one)
+            .nest(accept(JSON), b2 -> b2.GET(h::list))
+            .path("/deep", b2 -> { b2.PUT("/x", h::x); b2.DELETE("/y", h::y); }))
+        .path("/sup", () -> route().GET("/s", h::s).build())
+        .GET("/after", h::after)
+        .build();
+    Object nested = RouterFunctions.nest(path("/static"), route().GET("/n", h::n).build());"""
+    assert _functional_routes(tmp_path, body) == {
+        "http::GET::/api/{param}",
+        "http::GET::/api",
+        "http::PUT::/api/deep/x",
+        "http::DELETE::/api/deep/y",
+        "http::GET::/sup/s",
+        "http::GET::/after",
+        "http::GET::/static/n",
+    }
+
+
+def test_spring_functional_routes_skip_what_they_cannot_read(tmp_path: Path) -> None:
+    body = """
+    Object routes = route()
+        .GET(Paths.ORDERS, h::list)
+        .GET(h::anyPath)
+        .path(Paths.API, b -> b.GET("/below", h::below))
+        .nest(custom(), b -> b.GET("/custom", h::custom))
+        .path("/api", this::orders)
+        .add(users())
+        .build();
+    RouterFunction<ServerResponse> orders() { return route().GET("/orders", h::x).build(); }
+    RouterFunction<ServerResponse> users() { return route().GET("/users", h::x).build(); }"""
+    assert _functional_routes(tmp_path, body) == {"http::GET::/users"}
+
+
+def test_spring_functional_routes_need_the_spring_import(tmp_path: Path) -> None:
+    body = 'Object routes = route().GET("/x", h::x).build();'
+    assert _functional_routes(tmp_path, body, "elsewhere") == set()
+
+
+def test_spring_functional_routes_in_kotlin(tmp_path: Path) -> None:
+    (tmp_path / "Routes.kt").write_text(
+        "import org.springframework.web.servlet.function.RouterFunctions\n"
+        "fun routes() = RouterFunctions.route()\n"
+        '    .GET("/a") { ServerResponse.ok().build() }\n'
+        '    .path("/api") { b -> b.GET("/b") { ok() } }\n'
+        '    .path("/it") { it.POST("/c") { ok() } }\n'
+        "    .build()\n"
+    )
+    got = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+    assert got == {"http::GET::/a", "http::GET::/api/b", "http::POST::/it/c"}

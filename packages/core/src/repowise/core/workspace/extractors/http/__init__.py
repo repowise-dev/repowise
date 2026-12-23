@@ -59,6 +59,7 @@ from .rust_axum import RustAxumDialect
 from .rust_clients import RustClientsDialect
 from .sinatra import SinatraDialect
 from .spring import SpringDialect
+from .spring_functional import SpringFunctionalDialect
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -76,6 +77,7 @@ PROVIDER_DIALECTS: tuple[ContractDialect, ...] = (
     FastApiDialect(),
     FlaskDialect(),
     SpringDialect(),
+    SpringFunctionalDialect(),
     LaravelDialect(),
     GoDialect(),
     AspNetDialect(),
