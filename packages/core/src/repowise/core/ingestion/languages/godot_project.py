@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 from ..models import ParsedFile, Symbol
 from ..symbol_identity import module_symbol_id
+from ..type_names import dotted_type_segments
 
 #: The local name of the import a scene's root node runs or is made from
 #: (:mod:`..lightweight_imports.godot`).
@@ -134,7 +135,7 @@ class GodotProjects:
         if written.startswith(("'", '"')):
             kind, script = self.resource(path, written.strip("\"'"))
             return script_symbol_id(self._files[script]) if kind == "script" and script else None
-        first, *rest = written.split(".")
+        first, *rest = dotted_type_segments(written)
         own = self._inner(path, first) if child is not None else None
         if own is not None and own.id != getattr(child, "id", None):
             return own.id if not rest else None

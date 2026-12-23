@@ -87,7 +87,7 @@ class BodyReader:
         """The statements of *node*. Its locals end with it."""
         if node is None:
             return
-        before = self.state.names
+        before = set(self.state.names)
         for statement in named(node):
             self.statement(statement)
         self.state = _within(self.state, before)

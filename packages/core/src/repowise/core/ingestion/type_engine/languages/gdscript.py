@@ -191,12 +191,13 @@ class GDScript:
         own = index.instance(info)
         for base in index.bases(info):
             if base is None or base[0] != "c":
-                return self.attribute(base, name, index)
+                break
             found = self.declared(base, name, index)
             if found is not None:
                 return found[0]
-            return None if index.ancestors(own).unknown else _engine(f".{name}", base)
-        return _engine(f".{name}", _engine("RefCounted"))
+            break
+        # No script above declares it, so what runs is known to be the engine's.
+        return None if index.ancestors(own).unknown else _engine(name)
 
 
 class GDScriptReader(Definitions):

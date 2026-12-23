@@ -43,13 +43,13 @@ Attached scripts
 
 A scene, a resource, an autoload or a ``preload`` names a script by its path, and the
 engine makes objects of its class: ``script = ExtResource("1")`` is how most classes of
-a game are used. The file edge is there already, and the second handler adds the one to
+a game are used. The file edge is there already, and the last handler adds the one to
 the ``class_name`` symbol, which would otherwise read as a class nobody uses.
 
 Scene signal connections
 ------------------------
 
-The third handler here closes the symbol-level half for the case that
+The second handler here closes the symbol-level half for the case that
 dominates the residue. A ``.tscn`` records the editor's signal wiring as::
 
     [connection signal="pressed" from="StartButton" to="." method="_on_start"]
@@ -291,6 +291,6 @@ class _GodotSceneConnectionHandler:
 
 HANDLERS: list[FrameworkHandler] = [
     _GodotClassNameHandler(),
-    _GodotAttachedClassHandler(),
     _GodotSceneConnectionHandler(),
+    _GodotAttachedClassHandler(),
 ]
