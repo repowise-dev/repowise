@@ -244,6 +244,30 @@ def test_code_nothing_deploys_can_run_when_it_serves(tmp_path: Path) -> None:
     assert [n["code"] for n in view["notes"]] == ["no_deploy_files", "no_deploy_files"]
 
 
+def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path: Path) -> None:
+    chart = (
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata: {{name: {name}}}\n"
+        "spec:\n  template:\n    spec:\n      containers:\n"
+        "        - name: main\n          image: '{{{{ .Values.image }}}}'\n"
+    )
+    files = {
+        **CODE,
+        "shop/compose.yml": COMPOSE,
+        "shop/chart/Chart.yaml": "name: shop\n",
+        "shop/chart/templates/a.yaml": chart.format(name="ledger"),
+        "shop/chart/templates/b.yaml": chart.format(name="billing"),
+        "shop/chart/templates/c.yaml": chart.format(name="orders"),
+    }
+    view = _view(tmp_path, files, SHOP)
+    assert {"main", "ledger", "billing"}.isdisjoint(_nodes(view))
+    assert any("c.yaml" in e["file"] for e in _nodes(view)["orders"]["evidence"])
+    text = (
+        "2 entries of the deploy files not matched to a program: the file does not name its image"
+    )
+    assert view["notes"] == [{"repo": None, "code": "unread_images", "text": text}]
+    assert visible_run_view({**view, "repos": ["shop", "x"]}, ["shop"])["notes"] == []
+
+
 def test_two_programs_on_one_store_are_connected(tmp_path: Path) -> None:
     files = {
         **CODE,

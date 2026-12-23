@@ -5424,7 +5424,7 @@ export interface RunViewNode {
 }
 
 export interface RunViewNote {
-  repo: string;
+  repo: string | null;
   code: string;
   text: string;
 }

@@ -260,6 +260,7 @@ What it leaves out:
 - A call in code that programs of several folders ship, such as a shared library. Nothing says which of them makes it.
 - Hosts that are only set outside the repository, such as in a secret store.
 - Programs that run once and end, such as a migration.
+- Entries of a deploy file that do not name their image, as in a Helm chart that takes it from its values, unless their own name is that of a listed program. `notes` says how many.
 
 One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`. It needs [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block).
 

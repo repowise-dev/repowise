@@ -594,13 +594,25 @@ class _Builder:
             **edge.evidence.to_dict(),
         }
 
-    def _notes(self) -> list[dict[str, str]]:
+    def _notes(self) -> list[dict[str, str | None]]:
+        """What the view leaves out. Without a repo, it is about files of any of them."""
         shown = {n.repo for n in self.nodes.values() if n.repo}
         deployed = {n.repo for n in self.nodes.values() if n.basis == "deploy_file"}
-        return [
+        notes: list[dict[str, str | None]] = [
             {"repo": r, "code": "no_deploy_files", "text": f"No deploy file found in {r}"}
             for r in sorted(shown - deployed)
         ]
+        left_out = (
+            ("unread_images", self._deployment.unread, "the file does not name its image"),
+            ("unmatched", len(self._deployment.unmatched), "several programs run its code"),
+        )
+        for code, count, why in left_out:
+            if count:
+                # It may be another file's entry for a program that is listed.
+                entries = "1 entry" if count == 1 else f"{count} entries"
+                text = f"{entries} of the deploy files not matched to a program: {why}"
+                notes.append({"repo": None, "code": code, "text": text})
+        return notes
 
 
 def _around(units: list[tuple[DeployedUnit, _Node]], file: str) -> list[tuple[DeployedUnit, _Node]]:

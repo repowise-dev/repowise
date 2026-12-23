@@ -66,7 +66,8 @@ class RunViewServicesFirst(BaseModel):
 
 
 class RunViewNote(BaseModel):
-    repo: str
+    #: None for a note on the files of any repo.
+    repo: str | None
     code: str
     text: str
 
