@@ -21,7 +21,7 @@ from repowise.core.ingestion.type_engine.index import Index, TypeInfo
 from repowise.core.ingestion.type_engine.languages.csharp import CSharp
 from repowise.core.ingestion.type_engine.reads import ReadLog
 from repowise.core.ingestion.type_engine.relate import Relations
-from repowise.core.ingestion.type_engine.types import NULL, Type, union
+from repowise.core.ingestion.type_engine.types import NULL, Type, agrees, is_open, union
 from repowise.core.ingestion.type_engine.values import (
     Group,
     Hit,
@@ -257,6 +257,8 @@ def test_what_extends_a_type_is_found_by_the_name_it_writes() -> None:
     assert not index.impls("Base")
     assert [info.name for info in index.derived("Base")] == ["Order"]
     assert [info.name for info in index.derived("Show")] == ["impl Order"]
+    short = TypeDecl("Short", "type", bases=(_named("Base"),))
+    assert [info.name for info in _index(short).derived("Base")] == ["Short"]
 
 
 def test_the_names_the_repo_can_call_are_those_a_call_writes() -> None:
@@ -324,3 +326,39 @@ def test_a_lambda_is_read_where_the_parameters_of_what_is_called_are_not_known()
     with patch.object(reader, "lambda_result", wraps=reader.lambda_result) as read:
         assert reader.value(call, _Scope()) == a
     assert read.call_count == 1
+
+
+def test_an_unknown_list_of_parameters_makes_no_choice_certain() -> None:
+    a = ("c", "|A", ())
+    anything: Type = ("f", None, a, False, None)
+    one, none = (("f", params, a, False, None) for params in ((a,), ()))
+    assert is_open(anything)
+    assert not is_open(none)
+    assert agrees(anything, one)
+    assert agrees(none, anything)
+    assert not agrees(one, none)
+    assert not agrees(anything, ("f", None, ("c", "|B", ()), False, None))
+
+
+def test_a_passed_function_with_several_fitting_overloads_binds_nothing() -> None:
+    index = Index(_AnyCall(), ReadLog())
+    a, c = _named("A"), _named("C")
+    take = Member("take", "function", (Param("f", ("call_giving", "A")),), ret=a)
+    first = Member("g", "function", (Param("x", a),), ret=a)
+    second = Member("g", "function", (Param("x", a), Param("y", c)), ret=c)
+    same = Member("h", "function", (Param("x", a), Param("y", c)), ret=a)
+    members = (*_MAIN, take, first, second, first._replace(name="h"), same)
+    index.add_file("a.x", Header((_type("A"), _type("C")), members), "")
+    parameter = ("v", "f", "T")
+    wanted = ("f", None, parameter, False, None)
+    overloads = _Reader(index)._overloads
+
+    def passed(name: str) -> tuple[Any, Any]:
+        bound: dict[Any, Type] = {}
+        group = Group(name, tuple(Hit(m, {}, 0) for m in index.exported("a.x", name)))
+        return overloads._group_fits(group, wanted, "f", bound, True), bound
+
+    score, bound = passed("g")
+    assert (score.open, score.gives, bound) == (True, None, {})
+    score, bound = passed("h")
+    assert (score.open, bound) == (False, {parameter: _of(index, "A")})
