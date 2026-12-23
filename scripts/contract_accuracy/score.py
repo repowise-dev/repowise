@@ -59,6 +59,7 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
 
     repo = repo.resolve()
     parser = ASTParser()
+    files = list(FileTraverser(repo).traverse())
     symbols = {
         s.id: IndexedSymbol(
             symbol_id=s.id,
@@ -72,7 +73,7 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
             visibility=s.visibility,
             language=s.language,
         )
-        for info in FileTraverser(repo).traverse()
+        for info in files
         for s in parser.parse_file(info, Path(info.abs_path).read_bytes()).symbols
     }
     index = RepoIndex.from_symbols(name, symbols.values(), repo_id=name)
@@ -85,11 +86,28 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
         message_types=build_message_type_index(
             {name: repo}, exclude, config.contract_project_pattern
         ),
-        boundaries_by_repo=None,
+        services_by_repo={name: services_of(repo, {info.path for info in files})},
         workspace_index=WorkspaceIndex({name: index}),
     )
     found, _stats = asyncio.run(contracts._extract_one_repo(extraction, name, repo))
     return found
+
+
+def services_of(repo: Path, paths: set[str]) -> Any:
+    """The services an index of *repo* would store, from the build units of its files."""
+    import networkx as nx
+    from repowise.core.build_units.collect import collect_build_units
+    from repowise.core.build_units.services import services_from_units
+    from repowise.core.ingestion.resolvers.context import ResolverContext
+
+    units = collect_build_units(
+        ResolverContext(path_set=paths, stem_map={}, graph=nx.DiGraph(), repo_path=repo)
+    )
+    owned: dict[str, list[str]] = defaultdict(list)
+    for path, unit_ids in units.file_owners.items():
+        for unit_id in unit_ids:
+            owned[unit_id].append(path)
+    return services_from_units(units.units.values(), owned, paths)
 
 
 def draw_links(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) -> list[Any]:
