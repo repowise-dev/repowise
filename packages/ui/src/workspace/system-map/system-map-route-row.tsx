@@ -12,8 +12,7 @@ import type { ElementType } from "react";
 import type { ServiceLinkEntry } from "@repowise-dev/types/workspace";
 import { FilePath } from "../../shared/file-path";
 import { linkStrategyCopy, strategyNeedsCheck } from "../link-provenance";
-import { routeTitle } from "./routes-between";
-import type { ContractRef } from "./system-map-drawer";
+import { routeTitle, type ContractRef } from "./link-evidence";
 import { formatNumber } from "../../lib/format";
 
 export interface RouteRowProps {

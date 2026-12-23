@@ -1,15 +1,14 @@
 /**
  * Routes between two services, as plain data for the rail: which kinds the
  * map's active families keep (the server's totals count every kind), how many
- * rows each kind holds per direction, what is left out and why, the lede
- * sentences, and one line of text per row. Pure, no React, no I/O; the rows
- * come from the host's `loadLinksBetween`.
+ * rows each kind holds per direction, what is left out and why, and the lede
+ * sentences. Pure, no React, no I/O; the rows come from the host's
+ * `loadLinksBetween`.
  */
 
 import type {
   ServiceLinkDirection,
   ServiceLinkEntry,
-  ServiceLinksBetween,
   ServiceLinksTotal,
 } from "@repowise-dev/types/workspace";
 import { kindMixText } from "./aggregate-facts";
@@ -18,17 +17,6 @@ import { EDGE_FAMILY_ORDER, edgeFamily, type EdgeFamily } from "./edge-families"
 import { EDGE_KIND_ORDER, edgeKindStyle } from "./edge-kinds";
 import type { LinkSummary } from "./level-types";
 import { plural } from "./system-map-model";
-
-/** Options a host's loader takes; mirrors `GET /api/workspace/system-graph/links`. */
-export interface LinksBetweenOptions {
-  kind?: string;
-  q?: string;
-  limit?: number;
-  offset?: number;
-}
-
-/** The host's loader: one page of rows between `a` and `b`. */
-export type LoadLinksBetween = (a: string, b: string, opts: LinksBetweenOptions) => Promise<ServiceLinksBetween>;
 
 /** Rows per request in the routes panel. */
 export const ROUTES_PAGE = 50;
@@ -142,31 +130,4 @@ export function hiddenRoutesSentence(hidden: readonly HiddenFamily[], copy: Reco
   if (hidden.length === 0) return null;
   const parts = hidden.map((h) => `${plural(h.rows, `${copy[h.family].label} row`, `${copy[h.family].label} rows`)} (${copy[h.family].meaning})`);
   return `Not listed, because the map hides their family: ${parts.join(", ")}.`;
-}
-
-/** A row's one-line name: the route, the package, or the file pair. */
-export function routeTitle(row: ServiceLinkEntry): string {
-  if (row.link) return row.link.contract_id;
-  if (row.package_dep) {
-    const d = row.package_dep;
-    return d.requested_version ? `${d.target_package} ${d.requested_version}` : d.target_package;
-  }
-  if (row.co_change) return `${row.co_change.source_file} with ${row.co_change.target_file}`;
-  return edgeKindStyle(row.kind).label;
-}
-
-/** A stable key for a row: its evidence and both ends. */
-export function routeKey(row: ServiceLinkEntry): string {
-  const l = row.link;
-  if (l) return `c|${row.direction}|${l.contract_id}|${l.provider_repo}/${l.provider_file}|${l.consumer_repo}/${l.consumer_file}`;
-  const d = row.package_dep;
-  if (d) return `p|${row.direction}|${d.source_repo}/${d.source_manifest}|${d.target_package}`;
-  const c = row.co_change;
-  if (c) return `h|${c.source_repo}/${c.source_file}|${c.target_repo}/${c.target_file}`;
-  return `${row.kind}|${row.direction}`;
-}
-
-/** True when a response carries the graph-older-than-contracts flag. */
-export function isStale(page: Pick<ServiceLinksBetween, "stale_graph"> | null | undefined): boolean {
-  return page?.stale_graph === true;
 }

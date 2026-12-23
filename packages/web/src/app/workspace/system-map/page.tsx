@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Waypoints } from "lucide-react";
 import {
@@ -40,6 +39,7 @@ import {
   useWorkspaceConformance,
   useWorkspaceArchitecture,
 } from "@/lib/hooks/use-workspace";
+import { useUrlParams } from "@/lib/hooks/use-url-params";
 import { markSystemMap, useSystemMapPerfMarks } from "@/lib/system-map-perf";
 import { mapLede, mapRibbon, useListJoin, type Translator } from "./map-summary";
 import { useRepoContracts } from "./use-repo-contracts";
@@ -65,8 +65,7 @@ export default function SystemMapPage() {
   const tLinks = useTranslations("linkCoverage");
   const navCopy = useSystemMapNavCopy();
   const join = useListJoin();
-  const router = useRouter();
-  const searchParams = useSearchParams();
+  const { searchParams, replaceParams } = useUrlParams("/workspace/system-map");
 
   // One wave above the fold: the map's lean graph, repo health, and the three
   // small reports the lede, the lens counts and "Needs attention" all read.
@@ -117,24 +116,6 @@ export default function SystemMapPage() {
       ? lensParam
       : "none";
   const blastTarget = lens === "blast" ? searchParams.get("from") : null;
-
-  // The query last written but not yet rendered: a second edit in the same
-  // tick builds on it, so neither edit is lost.
-  const pendingQuery = useRef<string | null>(null);
-  useEffect(() => {
-    pendingQuery.current = null;
-  }, [searchParams]);
-  const replaceParams = useCallback(
-    (edit: (p: URLSearchParams) => void) => {
-      const params = new URLSearchParams(pendingQuery.current ?? searchParams.toString());
-      edit(params);
-      const query = params.toString();
-      pendingQuery.current = query;
-      // `replace`, not `push`: exploring a diagram should not fill the back button.
-      router.replace(query ? `?${query}` : "/workspace/system-map", { scroll: false });
-    },
-    [router, searchParams],
-  );
 
   const onSelectionChange = useCallback(
     (next: SystemMapSelection) =>
