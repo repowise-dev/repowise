@@ -56,6 +56,7 @@ def test_a_named_call(contract, verdict) -> None:
 def test_a_call_with_no_readable_path_must_stay_unnamed() -> None:
     assert _verdicts([(10, "GET ?")]) == ["refused"]
     assert _verdicts([(10, "GET ?")], _http(11, "GET::/x")) == ["guessed"]
+    assert _verdicts([(10, "GET ?")], _http(11, "GET::/")) == ["guessed"]
 
 
 def test_one_http_contract_answers_one_label() -> None:

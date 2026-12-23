@@ -171,13 +171,18 @@ def parse_args() -> argparse.Namespace:
     return ap.parse_args()
 
 
+def pick(specs: Iterable[str], wanted: set[str]) -> list[str]:
+    """The repositories *wanted* names, by themselves or by their system; all when it is empty."""
+    names = [n for n in specs if not wanted or wanted & {n, n.partition("/")[0]}]
+    if unknown := wanted - {part for n in names for part in (n, n.partition("/")[0])}:
+        raise SystemExit(f"not in the pinned list: {', '.join(sorted(unknown))}")
+    return names
+
+
 def main() -> int:
     args = parse_args()
     specs = tomllib.loads(args.repos.read_text(encoding="utf-8"))
-    wanted = set(args.names)
-    names = [n for n in specs if not wanted or wanted & {n, n.partition("/")[0]}]
-    if unknown := wanted - {part for n in names for part in (n, n.partition("/")[0])}:
-        raise SystemExit(f"not in {args.repos.name}: {', '.join(sorted(unknown))}")
+    names = pick(specs, set(args.names))
     labels = parse_labels(args.labels.read_text(encoding="utf-8"))
     before = json.loads(args.baseline.read_text("utf-8")) if args.baseline.exists() else {}
 

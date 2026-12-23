@@ -80,7 +80,7 @@ def normal_path(path: str) -> str:
 
 def names(label: Label, contract: Found) -> bool:
     """Whether *contract* is the call *label* describes, its line aside."""
-    if (label.file, label.type) != (contract.file, contract.type):
+    if label.unnamed or (label.file, label.type) != (contract.file, contract.type):
         return False
     name = contract.contract_id.partition("::")[2]
     if label.type == "http":
@@ -101,33 +101,39 @@ def names(label: Label, contract: Found) -> bool:
 def grade(labels: Iterable[Label], contracts: Iterable[Found]) -> dict[str, str]:
     """The verdict of each of one repository's *labels*, by its key."""
     labels, free = list(labels), set(contracts)
+    answered = _answer(labels, free)
+    return {
+        label.key: FOUND if label.key in answered else _unanswered(label, free) for label in labels
+    }
+
+
+def _answer(labels: list[Label], free: set[Found]) -> set[str]:
+    """The keys of the *labels* a contract names; an HTTP one that does leaves *free*."""
     pairs = sorted(
         (abs(label.line - c.line), at, c)
         for at, label in enumerate(labels)
-        if not label.unnamed
         for c in free
         if names(label, c)
     )
-    verdicts: dict[str, str] = {}
+    answered: set[str] = set()
     for _, at, contract in pairs:
-        if contract in free and labels[at].key not in verdicts:
-            verdicts[labels[at].key] = FOUND
+        if contract in free and labels[at].key not in answered:
+            answered.add(labels[at].key)
             if contract.type == "http":
                 free.remove(contract)
-    for label in labels:
-        if label.key in verdicts:
-            continue
-        guess = label.type == "http" and any(
-            c.file == label.file
-            and (c.type, c.role) == ("http", "consumer")
-            and abs(c.line - label.line) <= NEAR_LINES
-            for c in free
-        )
-        if label.unnamed:
-            verdicts[label.key] = GUESSED if guess else REFUSED
-        else:
-            verdicts[label.key] = WRONG if guess else MISSED
-    return verdicts
+    return answered
+
+
+def _unanswered(label: Label, free: set[Found]) -> str:
+    """The verdict of a *label* nothing names, by the HTTP calls read near it."""
+    guess = label.type == "http" and any(
+        (c.file, c.type, c.role) == (label.file, "http", "consumer")
+        and abs(c.line - label.line) <= NEAR_LINES
+        for c in free
+    )
+    if label.unnamed:
+        return GUESSED if guess else REFUSED
+    return WRONG if guess else MISSED
 
 
 def moves(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[list[str], list[str]]:
