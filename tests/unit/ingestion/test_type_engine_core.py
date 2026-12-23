@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from repowise.core.ingestion.type_engine.evaluate import Evaluator
 from repowise.core.ingestion.type_engine.facts import (
@@ -20,9 +21,10 @@ from repowise.core.ingestion.type_engine.index import Index, TypeInfo
 from repowise.core.ingestion.type_engine.languages.csharp import CSharp
 from repowise.core.ingestion.type_engine.reads import ReadLog
 from repowise.core.ingestion.type_engine.relate import Relations
-from repowise.core.ingestion.type_engine.types import NULL, Type, union
+from repowise.core.ingestion.type_engine.types import NULL, Type, agrees, is_open, union
 from repowise.core.ingestion.type_engine.values import (
     Group,
+    Hit,
     Several,
     TypeName,
     entered,
@@ -255,9 +257,108 @@ def test_what_extends_a_type_is_found_by_the_name_it_writes() -> None:
     assert not index.impls("Base")
     assert [info.name for info in index.derived("Base")] == ["Order"]
     assert [info.name for info in index.derived("Show")] == ["impl Order"]
+    short = TypeDecl("Short", "type", bases=(_named("Base"),))
+    assert [info.name for info in _index(short).derived("Base")] == ["Short"]
 
 
 def test_the_names_the_repo_can_call_are_those_a_call_writes() -> None:
     index = _index(members=(Member("Save()", "function"),))
     index.lang.called = lambda name: name.removesuffix("()").lower()  # type: ignore[method-assign]
     assert index.own_names() == {"save"}
+
+
+def test_a_function_whose_parameters_are_not_known_goes_by_what_it_gives() -> None:
+    index = _index(_type("A"), _type("B", bases=("A",)), _type("C"))
+    a, b, c = (_of(index, name) for name in "ABC")
+    relations = Relations(index, ())
+
+    def function(params: tuple[Type, ...] | None, gives: Type) -> Type:
+        return ("f", params, gives, False, None)
+
+    for one, other in ((None, (a,)), ((a,), None), (None, None), (None, ())):
+        assert relations.converts(function(one, b), function(other, a)) == 1
+        assert relations.converts(function(one, c), function(other, a)) is None
+        bound: dict[Any, Type] = {}
+        parameter = ("v", "f", "T")
+        relations.unify(function(one, parameter), function(other, b), "f", bound)
+        assert bound == {parameter: b}
+    assert relations.converts(function((a,), a), function((a, a), a)) is None
+
+
+class _AnyCall(_ByName):
+    """``("call_giving", name)`` is a function type that says only what it gives."""
+
+    def type_of(self, ref: Any, at: Place, index: Index) -> Type:
+        return ("f", None, self.type_named(("n", ref[1], (), None), at, index), False, None)
+
+
+class _LambdaReader(_Reader):
+    def lambda_result(self, lambda_: Any, params: Any, returns: Type) -> tuple[Type, bool]:
+        return _of(self.index, "A"), True
+
+
+def test_a_function_and_a_lambda_are_passed_where_the_parameters_are_not_known() -> None:
+    def take(gives: str) -> Member:
+        return Member("take", "function", (Param("f", ("call_giving", gives)),))
+
+    index = Index(_AnyCall(), ReadLog())
+    two = (Param("x", _named("A")), Param("y", _named("A")))
+    members = (*_MAIN, take("A"), take("C"), Member("two", "function", two, ret=_named("A")))
+    index.add_file("a.x", Header((_type("A"), _type("C")), members), "")
+    takers = tuple(Hit(m, {}, 0) for m in index.exported("a.x", "take"))
+    passed = Group("two", tuple(Hit(m, {}, 0) for m in index.exported("a.x", "two")))
+    reader = _LambdaReader(index, f=passed)
+    lambda_ = ("lambda", (("p", None),), None, False, False, "value")
+    for value in (("name", "f", (), None), lambda_):
+        args = reader._arguments([(None, None, value)], _Scope())
+        choice = reader.choose(takers, args, Group("take", takers))
+        assert choice is not None
+        assert [m.id for m in choice.members] == ["a.x::take#0"]
+
+
+def test_a_lambda_is_read_where_the_parameters_of_what_is_called_are_not_known() -> None:
+    index = Index(_AnyCall(), ReadLog())
+    index.add_file("a.x", Header((_type("A", _run("A")),), _MAIN), "")
+    a = _of(index, "A")
+    reader = _LambdaReader(index, f=("f", None, a, False, None))
+    lambda_ = ("lambda", (("p", None),), None, False, False, "value")
+    call = ("call", ("name", "f", (), 0), ((None, None, lambda_),))
+    with patch.object(reader, "lambda_result", wraps=reader.lambda_result) as read:
+        assert reader.value(call, _Scope()) == a
+    assert read.call_count == 1
+
+
+def test_an_unknown_list_of_parameters_makes_no_choice_certain() -> None:
+    a = ("c", "|A", ())
+    anything: Type = ("f", None, a, False, None)
+    one, none = (("f", params, a, False, None) for params in ((a,), ()))
+    assert is_open(anything)
+    assert not is_open(none)
+    assert agrees(anything, one)
+    assert agrees(none, anything)
+    assert not agrees(one, none)
+    assert not agrees(anything, ("f", None, ("c", "|B", ()), False, None))
+
+
+def test_a_passed_function_with_several_fitting_overloads_binds_nothing() -> None:
+    index = Index(_AnyCall(), ReadLog())
+    a, c = _named("A"), _named("C")
+    take = Member("take", "function", (Param("f", ("call_giving", "A")),), ret=a)
+    first = Member("g", "function", (Param("x", a),), ret=a)
+    second = Member("g", "function", (Param("x", a), Param("y", c)), ret=c)
+    same = Member("h", "function", (Param("x", a), Param("y", c)), ret=a)
+    members = (*_MAIN, take, first, second, first._replace(name="h"), same)
+    index.add_file("a.x", Header((_type("A"), _type("C")), members), "")
+    parameter = ("v", "f", "T")
+    wanted = ("f", None, parameter, False, None)
+    overloads = _Reader(index)._overloads
+
+    def passed(name: str) -> tuple[Any, Any]:
+        bound: dict[Any, Type] = {}
+        group = Group(name, tuple(Hit(m, {}, 0) for m in index.exported("a.x", name)))
+        return overloads._group_fits(group, wanted, "f", bound, True), bound
+
+    score, bound = passed("g")
+    assert (score.open, score.gives, bound) == (True, None, {})
+    score, bound = passed("h")
+    assert (score.open, bound) == (False, {parameter: _of(index, "A")})

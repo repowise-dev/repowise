@@ -189,10 +189,13 @@ def _type_of(row: tuple[Any, ...]) -> TypeDecl:
 
 def _once(value: Any, known: dict[Any, Any]) -> Any:
     """The one held value that is equal to *value* in type and all its parts."""
+    if isinstance(value, str):
+        return known.setdefault(value, value)
     if not isinstance(value, tuple):
+        # ``1`` equals ``True``.
         return known.setdefault((type(value), value), value)
     # Its parts are held by now, so their ids stand for them.
-    value = tuple([_once(v, known) for v in value])
+    value = tuple([v if v is None else _once(v, known) for v in value])
     return known.setdefault(tuple(map(id, value)), value)
 
 
