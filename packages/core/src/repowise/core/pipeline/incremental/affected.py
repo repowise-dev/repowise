@@ -26,6 +26,8 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE_TYPES
+
 from ._common import logger
 
 # Above this share of the repository's resolvable files, a patch saves too
@@ -36,7 +38,7 @@ _MAX_SCOPE_SHARE = 0.2
 _SCOPE_FLOOR = 8
 
 # Edges that are not one file resolving another: containment, and git history.
-_NON_RESOLUTION_EDGES = frozenset({"defines", "has_method", "co_changes"})
+_NON_RESOLUTION_EDGES = CONTAINMENT_EDGE_TYPES | TEMPORAL_EDGE_TYPES
 
 # Files that read a C/C++ declaration through includes and source text, not
 # only by a site's name.

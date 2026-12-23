@@ -20,29 +20,9 @@ import pytest
 from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
-
-
-def _write(root: Path, files: dict[str, str]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
+from tests.unit._graph_parity import PatchedRepo, parse_in_process, snapshot
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import write_files as _write
 
 
 def _seed(graph_builder: Any) -> dict[str, list]:
@@ -52,11 +32,7 @@ def _seed(graph_builder: Any) -> dict[str, list]:
         graph_builder.import_resolutions,
         graph_builder._source_map,
     )
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
+    return snapshot(graph_builder)
 
 
 def _index(tmp_path: Path, files: dict[str, str]) -> tuple[Path, dict[str, list]]:
@@ -759,3 +735,115 @@ def test_a_planner_failure_falls_back_to_the_full_build(
     assert not patched.patch_plan.eligible
     assert "patch planning failed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path)
+
+
+def test_a_go_interface_assertion_re_resolves_no_other_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    head = "package app\n\ntype Named interface{ Name() string }\n\ntype T struct{}\n\nfunc (T) Name() string { return \"\" }\n\ntype Other interface{ Name() string }\n\n"
+    loop = "package app\n\nfunc Sum{0}(xs []int) int {{\n\tn := 0\n\tfor _, x := range xs {{\n\t\tn += len(xs) + weigh{0}(x)\n\t}}\n\treturn n\n}}\n\nfunc weigh{0}(x int) int {{ return x }}\n"
+    files = {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "t.go": head + "var _ Named = T{}\n",
+        **{f"sum{i}.go": loop.format(i) for i in range(12)},
+    }
+    repo = PatchedRepo(tmp_path, files)
+
+    plan, wrong, _ = repo.update({**files, "t.go": head + "var _ Other = T{}\n"})
+
+    assert plan.eligible, plan.reason
+    assert list(plan.scope) == ["t.go"]
+    assert not wrong
+
+
+#: ``{language: (files, edited file)}``: the edited file calls through a member
+#: its base class declares, whose type a third file of the package defines. ``@``
+#: is where the body edit goes.
+_SAME_PACKAGE = {
+    "csharp": (
+        {
+            "App.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+            "IConfig.cs": "namespace App;\npublic interface IConfig { void Build(); }\n",
+            "Base.cs": "namespace App;\npublic abstract class Base {\n    protected IConfig Config => null;\n}\n",
+            "Plan.cs": "namespace App;\npublic class Plan : Base {\n    public void Run() { @Config.Build(); }\n}\n",
+        },
+        "Plan.cs",
+    ),
+    "java": (
+        {
+            "src/app/Config.java": "package app;\npublic class Config { public void build() {} }\n",
+            "src/app/Base.java": "package app;\npublic abstract class Base {\n    protected Config config = null;\n}\n",
+            "src/app/Plan.java": "package app;\npublic class Plan extends Base {\n    public void run() { @config.build(); }\n}\n",
+        },
+        "src/app/Plan.java",
+    ),
+    "kotlin": (
+        {
+            "src/app/Config.kt": "package app\n\nclass Config {\n    fun build() {}\n}\n",
+            "src/app/Base.kt": "package app\n\nabstract class Base {\n    protected val config: Config = Config()\n}\n",
+            "src/app/Plan.kt": "package app\n\nclass Plan : Base() {\n    fun run() { @config.build() }\n}\n",
+        },
+        "src/app/Plan.kt",
+    ),
+    "scala": (
+        {
+            "src/app/Config.scala": "package app\n\nclass Config {\n  def build(): Unit = {}\n}\n",
+            "src/app/Base.scala": "package app\n\nabstract class Base {\n  protected val config: Config = new Config()\n}\n",
+            "src/app/Plan.scala": "package app\n\nclass Plan extends Base {\n  def run(): Unit = { @config.build() }\n}\n",
+        },
+        "src/app/Plan.scala",
+    ),
+    "swift": (
+        {
+            "Package.swift": '// swift-tools-version:5.5\nimport PackageDescription\nlet package = Package(name: "App", targets: [.target(name: "App")])\n',
+            "Sources/App/Config.swift": "class Config {\n    func build() {}\n}\n",
+            "Sources/App/Base.swift": "class Base {\n    let config: Config = Config()\n}\n",
+            "Sources/App/Plan.swift": "class Plan: Base {\n    func run() { @config.build() }\n}\n",
+        },
+        "Sources/App/Plan.swift",
+    ),
+    "php": (
+        {
+            "src/Config.php": "<?php\nnamespace App;\nclass Config { public function build() {} }\n",
+            "src/Base.php": "<?php\nnamespace App;\nabstract class Base {\n    protected Config $config;\n}\n",
+            "src/Plan.php": "<?php\nnamespace App;\nclass Plan extends Base {\n    public function run() { @$this->config->build(); }\n}\n",
+        },
+        "src/Plan.php",
+    ),
+    "go": (
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "config.go": "package app\n\ntype Config struct{}\n\nfunc (c *Config) Build() {}\n",
+            "base.go": "package app\n\ntype Base struct {\n\tconfig *Config\n}\n",
+            "plan.go": "package app\n\ntype Plan struct{ Base }\n\nfunc (p *Plan) Run() { @p.config.Build() }\n",
+        },
+        "plan.go",
+    ),
+}
+#: One statement per language that calls nothing.
+_BODY_EDIT = {
+    "java": "int n = 1; ",
+    "csharp": "int n = 1; ",
+    "php": "$n = 1; ",
+    "go": "n := 1; _ = n; ",
+    "swift": "let n = 1; ",
+}
+
+
+@pytest.mark.parametrize("language", _SAME_PACKAGE)
+def test_a_patch_reads_the_import_targets_a_full_build_does(
+    language: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A same-package edge is drawn after imports are read, so no resolver may count it as one."""
+    parse_in_process(monkeypatch)
+    files, edited = _SAME_PACKAGE[language]
+    first = {path: text.replace("@", "") for path, text in files.items()}
+    repo = PatchedRepo(tmp_path, first)
+
+    edit = files[edited].replace("@", _BODY_EDIT.get(language, "val n = 1; "))
+    plan, wrong, _ = repo.update({**first, edited: edit})
+
+    assert plan.eligible, plan.reason
+    assert not wrong
+    assert any("build" in target.lower() and source != target.partition("::")[0] for source, target in repo.full[1])
