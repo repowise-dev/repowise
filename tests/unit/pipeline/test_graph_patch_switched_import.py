@@ -278,3 +278,16 @@ def test_a_switched_include_patches_to_the_full_graph(tmp_path: Path) -> None:
         _, wrong, moved = repo.update(files)
         assert not wrong
         assert "use.cpp" in moved
+
+
+def test_a_switched_import_of_a_java_parent_moves_the_parent(tmp_path: Path) -> None:
+    child = "package t;\nimport lib.Api;\nclass C implements Api {}\n"
+    before = {
+        "m/Api.java": "package m;\npublic interface Api {}\n",
+        "t/C.java": child,
+    }
+    repo = PatchedRepo(tmp_path, before)
+    for files, own in (({**before, "t/C.java": child.replace("lib", "m")}, True), (before, False)):
+        _, wrong, _ = repo.update(files)
+        assert not wrong
+        assert (("t/C.java::C", "m/Api.java::Api") in repo.full[1]) is own

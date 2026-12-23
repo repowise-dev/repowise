@@ -6,13 +6,21 @@ TRAIT_IMPL edges with confidence scores.
 
 Resolution tiers (checked in order, first match wins):
 
-    A Java parent written with its package (confidence 0.95 in the child's file, else 0.90)
-        The one type of the repository that the JVM index gives for the full
-        name, or no edge: the tiers below do not run. Ceilings: a lowercase
+    A Java parent known by its full name (confidence 0.95 in the child's file, else 0.90)
+        Written with its package, or named by a single-type import of a type
+        outside the repository that no member type of a class around the child
+        hides. The one type of the repository that the JVM index gives for the
+        full name, or no edge: the tiers below do not run. Ceilings: a lowercase
         type in scope (``a.B``) reads as a package; a member type nested two
         deep or inherited, a full name two files declare, and a child its file
-        declares twice get no edge; a name with an annotation or a comment
-        inside reads by its simple name. A graph built with no repository path
+        declares twice get no edge; a name or an import with an annotation or a
+        comment inside reads by its simple name, and so does a parent that a
+        static import, a lowercase import or such a member type names. The
+        classes around the child and their parents are read by name and line, so
+        a member type of another class of the name, a private one, or one of a
+        type on the heading's line counts too; one that a class outside the
+        repository hands down, or a parent with an annotation or a comment
+        inside its qualified name, does not. A graph built with no repository path
         has an empty JVM index, so no such parent gets an edge.
 
     Tier 1 — Same-file exact match (confidence 0.95)
@@ -44,12 +52,13 @@ from typing import Any, NamedTuple, TypeVar
 
 import structlog
 
+from .external_calls import BoundType
 from .lang_helpers.python import is_local_definition, parameter_names
 from .languages.godot_project import CLASS_NAME, GodotProjects
 from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
-from .resolvers.java import java_package_of
-from .symbol_identity import make_symbol_id, outer_scope
-from .type_names import dotted_type_segments
+from .resolvers.java import JavaImports, bind_java_type_name, java_imports
+from .symbol_identity import local_symbol_id, make_symbol_id, outer_scope
+from .type_names import bare_type_name, dotted_type_segments, scoped_type_segments
 
 log = structlog.get_logger(__name__)
 
@@ -207,6 +216,11 @@ class HeritageResolver:
         self._apex_namespaces: Any = None
         # The one Apex file whose heritage clauses are being read.
         self._apex_texts: dict[str, str] = {}
+        # The one Java file whose heritage clauses are being read.
+        self._java_imports: dict[str, JavaImports] = {}
+        self._java_types: dict[str, Any] = {}
+        # What the types of each name extend, in any file.
+        self._parent_names: dict[str, set[str]] = defaultdict(set)
 
         self._build_indices(parsed_files)
 
@@ -230,6 +244,9 @@ class HeritageResolver:
                     self._global_types[sym.name].append(sym.id)
 
             self._file_types[path] = file_types
+            for rel in parsed.heritage:
+                parent_name = bare_type_name(rel.written) or rel.parent_name
+                self._parent_names[rel.child_name].add(parent_name)
             if local:
                 self._local_types[path] = _LocalTypes.of(
                     local, [sym for sym in parsed.symbols if sym.kind in ("function", "method")]
@@ -330,9 +347,9 @@ class HeritageResolver:
         if self._is_apex(file_path):
             return True, self._apex_parent(file_path, rel)
         if self._is_java(file_path):
-            package = java_package_of(rel.written)
-            if package not in ("", rel.written):
-                return True, self._java_parent(file_path, rel, package)
+            named = self._java_full_name(file_path, rel)
+            if named is not None:
+                return True, self._java_parent(file_path, rel, named)
         if self._parsed_files[file_path].file_info.language == "gdscript":
             return True, self._gdscript_parent(file_path, rel)
         return False, None
@@ -368,16 +385,57 @@ class HeritageResolver:
         } - {None}
         return found.pop() if len(found) == 1 else None
 
-    def _java_parent(self, file_path: str, rel: HeritageRelation, package: str) -> str | None:
-        """A Java parent written with its package is that type of the repository, or none:
+    def _java_full_name(self, file_path: str, rel: HeritageRelation) -> BoundType | None:
+        if file_path not in self._java_imports:
+            self._java_imports = {file_path: java_imports(self._parsed_files[file_path].imports)}
+        imports = self._java_imports[file_path]
+        named = bind_java_type_name(rel.written, imports)
+        if named is None or named.binding == "qualified":
+            return named
+        head = dotted_type_segments(rel.written)[0]
+        if head not in imports.types or self._java_member_type_around(file_path, rel, head):
+            return None
+        return named
+
+    def _java_member_type_around(self, file_path: str, rel: HeritageRelation, name: str) -> bool:
+        # Such a member type hides an import of the name (JLS 6.4.1). Parents
+        # are followed by name: their edges do not exist yet.
+        from .call_java_scope import _ANONYMOUS_ORDINAL, _file_types
+
+        scopes = {outer_scope(type_id) for type_id in self._global_types.get(name, ())}
+        holders = {bare_type_name(local_symbol_id(scope)) for scope in scopes} - {""}
+        if not holders:
+            return False
+        if file_path not in self._java_types:
+            self._java_types = {file_path: _file_types(self._parsed_files[file_path].symbols)}
+        # An anonymous class with no method has a place in its members' scope only.
+        # The child's own members are out of scope in its heading (JLS 6.3). An
+        # anonymous class around it goes by its parent's name, maybe the child's too.
+        fresh = {
+            name
+            for body in self._java_types[file_path].bodies
+            if body.start <= rel.line <= body.end
+            for scope in [scoped_type_segments(body.scope)[1:]]
+            for holder in scope
+            if holder != rel.child_name or holder in scope[1:-1]
+            for name in (holder, _ANONYMOUS_ORDINAL.sub("", holder))
+        }
+        seen: set[str] = set()
+        while fresh:
+            seen |= fresh
+            fresh = {up for each in fresh for up in self._parent_names.get(each, ())} - seen
+        return not holders.isdisjoint(seen)
+
+    def _java_parent(self, file_path: str, rel: HeritageRelation, named: BoundType) -> str | None:
+        """A Java parent known by its full name is that type of the repository, or none:
         never a type of its simple name, which may be the child."""
         index = self._jvm_index
         # A file that declares the child's name twice cannot tell which one the
         # relation belongs to, and a member type's parent would go to the other.
         if index is None or rel.child_name in self._file_ambiguous_types.get(file_path, ()):
             return None
-        path = dotted_type_segments(rel.written[len(package) + 1 :])
-        return index.type_id_in_package(package, *path)
+        path = dotted_type_segments(named.fqn.removeprefix(f"{named.package}."))
+        return index.type_id_in_package(named.package, *path)
 
     def _parent_by_name(
         self, file_path: str, rel: HeritageRelation, child_id: str

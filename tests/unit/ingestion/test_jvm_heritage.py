@@ -1,5 +1,5 @@
-"""Unit tests for Java heritage (sealed/permits, a parent written with its package) and JPMS
-provides scanning."""
+"""Unit tests for Java heritage (sealed/permits, a parent written with its package or named by an
+import) and JPMS provides scanning."""
 
 from __future__ import annotations
 
@@ -184,6 +184,95 @@ def test_a_parent_written_with_its_package_is_the_type_its_full_name_names(
     tmp_path: Path, files: dict[str, str], expected: set[tuple[str, str]]
 ) -> None:
     assert set(_heritage(tmp_path, files)) == expected
+
+
+_STATUS = {"m/Status.java": _java("m", "public class Status { public interface Api {} }")}
+_IMPORT = "import lib.Api;\nimport m.*;\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(
+            {
+                "t/One.java": "import lib.Api;\nclass One implements Api {}",
+                "t/Two.java": _IMPORT + "class Two implements Api {}",
+                "t/Jdk.java": "import java.x.Api;\nclass Jdk implements Api {}",
+                "t/Loop.java": _IMPORT + "class Loop extends lib.Loop {\nclass X implements Api {}\n}",
+            },
+            set(),
+            id="the-one-type-of-the-name-is-another",
+        ),
+        pytest.param(
+            {
+                "t/Api.java": "import lib.Client;\nclass Api implements Client.Api {}",
+                "t/Base.java": _SUPER + "class Base {}",
+                "t/C.java": "import lib.Base;\n" + _SUPER + "class C extends Base {}",
+            },
+            set(),
+            id="an-outer-type-as-for-the-builder-of-a-superbuilder-child",
+        ),
+        pytest.param(
+            {
+                "javax/x/Api.java": "public interface Api {}",
+                "t/C.java": "import javax.x.Api;\nclass C implements Api {}",
+            },
+            {("t/C.java::C", "javax/x/Api.java::Api")},
+            id="the-repository-declares-the-imported-type",
+        ),
+        pytest.param(
+            {
+                "t/F.java": _IMPORT + "class F { class Own implements Api { interface Api {} } }",
+                "t/C.java": _IMPORT
+                + "class C {\nclass X { interface Api {} }\nclass Y implements Api {}\n}",
+            },
+            set(),
+            id="a-member-type-out-of-scope",
+        ),
+        pytest.param(
+            {
+                "m/Mid.java": "public class Mid extends /* c */ Status {}",
+                "t/C.java": _IMPORT + "class C extends Mid {\nclass D implements Api {}\n}",
+                "t/F.java": "import lib.Own;\n"
+                + "class F {\ninterface Own {}\nclass G {\nclass E implements Own {}\n}\n}",
+            },
+            {
+                ("t/C.java::C", "m/Mid.java::Mid"),
+                ("t/C.java::C::D", "m/Status.java::Status::Api"),
+                ("t/F.java::G::E", "t/F.java::F::Own"),
+            },
+            id="a-member-type-around-the-child-inherited-or-further-out",
+        ),
+        pytest.param(
+            {
+                "t/C.java": _IMPORT
+                + "class C {\nObject[] o = { new Status() { class X { class Status implements Api {} } },\n"
+                "new Status() { class E implements Api {} } };\n}",
+                "t/D.java": "import lib.Own;\nclass D {\nObject[] o = { new Object() {},\n"
+                "new Object() { interface Own {} class E implements Own {} } };\n}",
+            },
+            {
+                ("t/C.java::X::Status", "m/Status.java::Status::Api"),
+                ("t/C.java::C::o::Status$2::E", "m/Status.java::Status::Api"),
+                ("t/D.java::D::o::Object$2::E", "t/D.java::D::o::Object$2::Own"),
+            },
+            id="a-member-type-of-an-anonymous-class",
+        ),
+        pytest.param(
+            {
+                "t/Api.java": "public interface Api {}",
+                "t/C.java": "import static lib.Dsl.Api;\nclass C implements Api {}",
+            },
+            {("t/C.java::C", "t/Api.java::Api")},
+            id="a-static-import-may-name-a-method",
+        ),
+    ],
+)
+def test_a_parent_imported_from_outside_is_no_repository_type_of_its_simple_name(
+    tmp_path: Path, files: dict[str, str], expected: set[tuple[str, str]]
+) -> None:
+    own = {rel: _java(".".join(Path(rel).parent.parts), body) for rel, body in files.items()}
+    assert set(_heritage(tmp_path, _STATUS | own)) == expected
 
 
 def test_a_written_parent_has_the_confidence_of_its_file(tmp_path: Path) -> None:
