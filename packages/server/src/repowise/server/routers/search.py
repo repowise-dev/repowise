@@ -73,10 +73,7 @@ async def search(
     if not repo_id and (reachable := await reachable_repo_ids(request)) is not None:
         found: list[SearchResultResponse] = []
         for rid in reachable:
-            try:
-                found += await search(request, query, search_type, limit, rid, fts, vector_store)
-            except Exception:  # one unreadable store must not fail the whole search
-                logging.getLogger(__name__).warning("repo_search_failed: %s", rid, exc_info=True)
+            found += await search(request, query, search_type, limit, rid, fts, vector_store)
         return sorted(found, key=lambda r: r.score, reverse=True)[:limit]
 
     if search_type == "fulltext" or not store_has_semantic_vectors(vector_store):
