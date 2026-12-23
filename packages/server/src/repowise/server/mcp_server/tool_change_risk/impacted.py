@@ -86,10 +86,11 @@ async def _select_committed(ctx: Any, revspec: str) -> None:
 
     try:
         owned = owned_patterns(await asyncio.to_thread(riskignore_patterns, str(ctx.path)))
+        ceiling = _selection_ceiling()
         change = await asyncio.to_thread(
-            partial(change_set, str(ctx.path), revspec, exclude_patterns=owned)
+            partial(change_set, str(ctx.path), revspec, exclude_patterns=owned, max_files=ceiling)
         )
-        if changed_file_count(change) > _selection_ceiling():
+        if changed_file_count(change) > ceiling:
             return  # the tests block answers "run every test" without selecting
         await _pkg.select_change_tests(ctx.path, ctx.session_factory, change)
     except Exception as exc:  # the tests block asks again and reports the failure
@@ -121,7 +122,8 @@ async def _impacted_tests_block(
     from repowise.core.persistence.database import get_session
 
     session_factory = getattr(ctx, "session_factory", None)
-    if session_factory is not None and changed_error is not None:
+    # A change too large to read lines for still gets the tests block's own count.
+    if session_factory is not None and changed_error and changed_error[0] != "too_large":
         return _empty_impacted(*changed_error)
     block, made = await change_tests_block(
         getattr(ctx, "path", None),

@@ -8,8 +8,8 @@ checks out, resets, or writes to the caller's tree.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -112,6 +112,10 @@ class RevisionPair:
         }
 
 
+#: Decides from the changed paths whether their hunks are read; ``None`` reads them.
+_WantsHunks = Callable[[list[FileChange]], bool] | None
+
+
 class RevisionSource(Protocol):
     """Reads revision content and change shape without mutating a checkout."""
 
@@ -149,12 +153,22 @@ class GitRevisionSource:
 
     # -- resolution ---------------------------------------------------------
 
-    def resolve(self, revspec: str | None) -> RevisionPair:
+    def resolve(
+        self,
+        revspec: str | None,
+        *,
+        wants_hunks: _WantsHunks = None,
+    ) -> RevisionPair:
+        """Both sides of *revspec* and the paths that differ, with their hunks.
+
+        *wants_hunks* sees the changed paths before the patch is read. When it
+        returns False the patch is never read and every ``diff`` is ``None``.
+        """
         if not revspec:
-            return self._resolve_working_tree()
+            return self._resolve_working_tree(wants_hunks)
         if (parts := split_revspec(revspec)) is not None:
-            return self._resolve_range(*parts)
-        return self._resolve_commit(revspec)
+            return self._resolve_range(*parts, wants_hunks)
+        return self._resolve_commit(revspec, wants_hunks)
 
     def commit_sha(self, ref: str) -> str:
         out = _git(
@@ -166,28 +180,20 @@ class GitRevisionSource:
             raise ValueError(f"Could not resolve {ref!r} to a commit.")
         return out
 
-    def _resolve_working_tree(self) -> RevisionPair:
+    def _resolve_working_tree(self, wants_hunks: _WantsHunks) -> RevisionPair:
         head = self.commit_sha("HEAD")
-        # Untracked files are part of the uncommitted change, as change risk
-        # and the changed lines count them.
-        if self.hunks:
-            untracked = untracked_diffs(self.repo_path)
-        else:
-            untracked = dict.fromkeys(untracked_paths(self.repo_path))
         return RevisionPair(
             "HEAD",
             "WORKTREE",
             head,
             "",
             True,
-            self._changes(["diff", f"-M{_RENAME_SIMILARITY}%", "HEAD"])
-            + [
-                FileChange(head_path=path, base_path=None, status="added", diff=diff)
-                for path, diff in untracked.items()
-            ],
+            self._changes(
+                ["diff", f"-M{_RENAME_SIMILARITY}%", "HEAD"], wants_hunks, untracked=True
+            ),
         )
 
-    def _resolve_commit(self, ref: str) -> RevisionPair:
+    def _resolve_commit(self, ref: str, wants_hunks: _WantsHunks) -> RevisionPair:
         head = self.commit_sha(ref)
         parent = _git(
             ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}^"],
@@ -205,10 +211,12 @@ class GitRevisionSource:
             base,
             head,
             False,
-            self._changes(["diff", f"-M{_RENAME_SIMILARITY}%", base, head]),
+            self._changes(["diff", f"-M{_RENAME_SIMILARITY}%", base, head], wants_hunks),
         )
 
-    def _resolve_range(self, base: str, sep: str, head: str) -> RevisionPair:
+    def _resolve_range(
+        self, base: str, sep: str, head: str, wants_hunks: _WantsHunks
+    ) -> RevisionPair:
         base_sha = self.commit_sha(base)
         head_sha = self.commit_sha(head)
         if sep == "...":
@@ -223,30 +231,39 @@ class GitRevisionSource:
             base_sha,
             head_sha,
             False,
-            self._changes(["diff", f"-M{_RENAME_SIMILARITY}%", base_sha, head_sha]),
+            self._changes(["diff", f"-M{_RENAME_SIMILARITY}%", base_sha, head_sha], wants_hunks),
         )
 
     # -- change shape -------------------------------------------------------
 
-    def _changes(self, diff_args: list[str]) -> list[FileChange]:
+    def _changes(
+        self, diff_args: list[str], wants_hunks: _WantsHunks, *, untracked: bool = False
+    ) -> list[FileChange]:
         name_status = _git([*diff_args, "--name-status", "-z"], self.repo_path)
-        diffs = (
-            parse_unified_diff(_git([*diff_args, "--unified=0", "--format="], self.repo_path))
-            if self.hunks
-            else {}
-        )
         changes: list[FileChange] = []
         for code, base_path, head_path in _iter_name_status(name_status):
             status = _status_word(code)
-            key = head_path or base_path
             changes.append(
                 FileChange(
                     head_path=None if status == "deleted" else head_path,
                     base_path=None if status == "added" else base_path,
                     status=status,
-                    diff=diffs.get(key) if key else None,
                 )
             )
+        # Untracked files are part of the uncommitted change, as change risk
+        # and the changed lines count them.
+        new = [
+            FileChange(head_path=path, base_path=None, status="added")
+            for path in (untracked_paths(self.repo_path) if untracked else [])
+        ]
+        if not self.hunks or (wants_hunks is not None and not wants_hunks(changes + new)):
+            return changes + new
+        diffs = parse_unified_diff(_git([*diff_args, "--unified=0", "--format="], self.repo_path))
+        changes = [replace(c, diff=diffs.get(c.path)) for c in changes]
+        if new:
+            # A file that cannot be read has no diff and is left out.
+            read = untracked_diffs(self.repo_path)
+            changes += [replace(c, diff=read[c.path]) for c in new if c.path in read]
         return changes
 
     # -- content ------------------------------------------------------------

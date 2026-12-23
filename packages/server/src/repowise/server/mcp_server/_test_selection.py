@@ -676,6 +676,7 @@ async def change_tests_block(
                 None if working_tree else revspec or "HEAD",
                 working_tree=working_tree,
                 exclude_patterns=owned_excludes,
+                max_files=max_files,
             )
         )
     except Exception:  # git refused the change, or could not run
