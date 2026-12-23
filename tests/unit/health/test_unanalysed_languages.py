@@ -18,6 +18,7 @@ from repowise.core.analysis.health.file_evaluator import FileEvaluator
 from repowise.core.analysis.health.grading import band_for, distribution, headline_band
 from repowise.core.analysis.health.models import HealthFileMetricData
 from repowise.core.analysis.health.ranking import worst_metric
+from repowise.core.analysis.health.rows import scored_rows, unscored_languages
 from repowise.core.analysis.health.scoring import (
     SCORE_FIELDS,
     compute_kpis,
@@ -29,13 +30,13 @@ from repowise.core.pipeline.incremental import _numbers_moved
 
 
 @pytest.mark.parametrize(
-    "language", ["python", "typescript", "csharp", "razor", "sql", "php", "swift"]
+    "language", ["python", "typescript", "csharp", "razor", "sql", "php", "swift", "elixir"]
 )
 def test_languages_health_walks_have_a_dialect(language: str) -> None:
     assert has_health_dialect(language)
 
 
-@pytest.mark.parametrize("language", ["lua", "elixir", "markdown", "", None])
+@pytest.mark.parametrize("language", ["lua", "haskell", "markdown", "", None])
 def test_languages_nothing_walks_have_none(language: str | None) -> None:
     assert not has_health_dialect(language)
 
@@ -73,9 +74,7 @@ def _evaluate(path: str, language: str, source: bytes, tmp_path) -> HealthFileMe
 
 
 def test_an_unsupported_language_file_is_stored_with_no_score_and_no_complexity(tmp_path) -> None:
-    metric = _evaluate(
-        "src/Big.ex", "elixir", b"defmodule Big do\ndef f(a), do: a\nend\n", tmp_path
-    )
+    metric = _evaluate("src/big.lua", "lua", b"local function f(a)\n  return a\nend\n", tmp_path)
     assert metric.score is None
     assert metric.max_ccn is None and metric.max_nesting is None
     assert all(getattr(metric, name) is None for name in SCORE_FIELDS)
@@ -105,14 +104,30 @@ def test_kpis_leave_unscored_files_out() -> None:
         _metric("a.py", 4.0, nloc=100),
         _metric("b.py", 8.0, nloc=100),
         # Huge and unscored: counted as 10.0 it would drag the average to ~9.
-        _metric("Big.ex", None, nloc=10_000),
+        _metric("Big.lua", None, nloc=10_000),
     ]
-    kpis = compute_kpis(rows, {"a.py", "Big.ex"})
+    kpis = compute_kpis(rows, {"a.py", "Big.lua"})
     assert kpis["average_health"] == 6.0
     assert kpis["hotspot_health"] == 4.0
     assert kpis["file_count"] == 2
     assert kpis["unanalysed_file_count"] == 1
     assert kpis["worst_performer_path"] == "a.py"
+
+
+def test_the_left_out_files_are_named_by_language_most_files_first() -> None:
+    rows = [
+        _metric("a.py", 9.0),
+        _metric("x/one.lua", None),
+        _metric("x/two.lua", None),
+        _metric("y/three.hs", None),
+        _metric("z/four.zz", None),
+    ]
+    languages = {"a.py": "python", "x/one.lua": "lua", "x/two.lua": "lua", "y/three.hs": "haskell"}
+    named = unscored_languages(rows, languages)
+    assert named == [("lua", 2), ("haskell", 1), ("unknown", 1)]
+    # Exactly the files the scored figures leave out, so the two cannot disagree.
+    assert sum(n for _, n in named) == len(rows) - len(scored_rows(rows))
+    assert unscored_languages([_metric("a.py", 9.0)], languages) == []
 
 
 def test_a_mostly_unanalysed_repo_carries_its_share_and_no_band() -> None:
@@ -178,7 +193,7 @@ def test_an_update_clears_a_stored_ten_for_an_unscored_file() -> None:
 
 def test_walk_of_an_unsupported_language_is_empty() -> None:
     """Why the score is meaningless: no function is ever measured."""
-    fcx = walk_file("/tmp/x.ex", "elixir", b"defmodule X do\ndef f, do: 1\nend\n")
+    fcx = walk_file("/tmp/x.lua", "lua", b"local function f()\n  return 1\nend\n")
     assert isinstance(fcx, FileComplexity)
     assert fcx.functions == []
 
@@ -215,7 +230,7 @@ def _refresh(language: str | None, stored_score: float | None):
 
 
 def test_the_history_refresh_nulls_a_language_with_no_dialect() -> None:
-    assert _refresh("elixir", 10.0).score is None
+    assert _refresh("lua", 10.0).score is None
 
 
 def test_a_file_with_no_graph_node_keeps_its_score() -> None:

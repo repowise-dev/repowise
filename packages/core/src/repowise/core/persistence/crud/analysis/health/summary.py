@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....analysis.health.grading import analysed_share
 from .....analysis.health.ranking import deduction_by_path, worst_kpis
-from .....analysis.health.rows import split_unscored
+from .....analysis.health.rows import split_unscored, unscored_languages
 from .....analysis.health.scoring import headline_split, nloc_weighted_attr
 from ....models import HealthFileMetric, HealthFinding
 from ..plain_rows import plain_rows
@@ -119,13 +119,18 @@ async def get_health_summary(
     if metrics is None:
         metrics = await get_health_metrics(session, repository_id)
     # A file in a language health has no dialect for is stored unscored. It is
-    # counted apart and left out of every figure below.
+    # counted apart and left out of every figure below, with its language named
+    # so the share beside ``average_health`` cannot read as full coverage of a
+    # repository it is not (the mirror of ``performance_unsupported_languages``).
+    lang_by_path = await get_file_language_map(session, repository_id)
+    unsupported = unscored_languages(metrics, lang_by_path)
     metrics, unanalysed = split_unscored(metrics)
     if not metrics:
         return {
             "file_count": 0,
             "unanalysed_file_count": unanalysed,
             "analysed_share": analysed_share(0, unanalysed),
+            "health_unsupported_languages": unsupported,
             "average_health": None,
             "worst_performer_path": None,
             "worst_performer_score": None,
@@ -187,7 +192,6 @@ async def get_health_summary(
     from .....analysis.health.perf.coverage import coverage_for_metrics
     from ..performance import performance_headline
 
-    lang_by_path = await get_file_language_map(session, repository_id)
     coverage = coverage_for_metrics(metrics, lang_by_path)
     causes = await performance_headline(
         session,
@@ -200,6 +204,7 @@ async def get_health_summary(
         "file_count": len(metrics),
         "unanalysed_file_count": unanalysed,
         "analysed_share": analysed_share(len(metrics), unanalysed),
+        "health_unsupported_languages": unsupported,
         "average_health": _rounded(avg),
         **worst,
         "open_findings": open_finding_count(findings),

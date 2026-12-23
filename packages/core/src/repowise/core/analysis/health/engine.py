@@ -128,9 +128,16 @@ log = structlog.get_logger(__name__)
 # unminified bundles as generated, a build included for its Gradle plugins as
 # tooling, and shared JVM and Robot Framework test helpers as test.
 #
+# v50: Elixir files are scored. Their definitions, branches and modules are
+# ``call`` nodes told apart by the target's text, ``def`` clauses of one
+# name/arity are one unit, every ``case`` / ``cond`` / ``receive`` / ``rescue``
+# clause is a path, as is each refutable ``with`` step and each ``for``
+# filter, ExUnit ``test`` blocks are test cases, and ``@doc`` text is not
+# code. Elixir files stored unscored before now carry a score.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 49
+HEALTH_ANALYZER_VERSION = 50
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:

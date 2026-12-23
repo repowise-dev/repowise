@@ -862,6 +862,11 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # trailing segment, which is the member — the opposite end, the same reason
     # `receiver_types.py` is exempt.
     _PREFIX + "framework_edges/aspnet.py": 1,
+    # Elixir module aliases, not types: `alias A.B` binds the last segment and
+    # `alias A.{B, C.D}` each part's last (Elixir's own rule), a written name's
+    # HEAD segment is what an alias expands, and the router tail index keys a
+    # module by every suffix of its segments.
+    _PREFIX + "framework_edges/elixir.py": 4,
     # Real copies, each held by a consumer no gate here measures: converting
     # them moves framework edges, C++ symbol parent names and Go
     # `method_implements` edges respectively. Removable once those are covered.
