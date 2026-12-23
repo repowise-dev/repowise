@@ -54,6 +54,7 @@ class Modules:
     def __init__(self, index: Index, crates: Crates) -> None:
         self._index = index
         self._crates = crates
+        self._parents: dict[str, str | None] = {}
 
     # -- Scopes ------------------------------------------------------------
 
@@ -88,9 +89,14 @@ class Modules:
         around = self._around(scope)
         if around is not None:
             return self._module(around)
-        self._index.log.ask(("parent", scope[0]))
-        path = self._crates.parent(scope[0]) if scope[0] != LIBRARY else None
+        path = self._declaring_file(scope[0])
         return (path, None) if path is not None else None
+
+    def _declaring_file(self, path: str) -> str | None:
+        """The file that declares the module *path* is."""
+        if path not in self._parents:
+            self._parents[path] = self._crates.parent(path) if path != LIBRARY else None
+        return self._parents[path]
 
     def _root(self, path: str) -> Scope:
         """The root module of the crate *path* belongs to."""

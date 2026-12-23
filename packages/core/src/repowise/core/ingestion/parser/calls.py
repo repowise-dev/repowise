@@ -19,6 +19,7 @@ from ..parser_helpers import (
     _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
+    _innermost_by_line,
     _objc_call_is_block_variable,
     _objc_message_selector,
     _overload_arguments,
@@ -491,9 +492,12 @@ def _extract_calls(
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
+    innermost = _innermost_by_line(symbol_ranges)
     for capture_dict in matches:
+        if "call.site" not in capture_dict:
+            continue
         found = _call_from_match(
-            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges
+            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges, innermost
         )
         if found is not None:
             calls.append(found)
@@ -507,6 +511,7 @@ def _call_from_match(
     src: str,
     call_builtins: frozenset[str],
     symbol_ranges: list[tuple[int, int, str]],
+    innermost: list[str | None],
 ) -> tuple[tuple[int, int, str], CallSite] | None:
     """One call match as ``(site key, CallSite)``, or None to drop it."""
     site_nodes = capture_dict.get("call.site", [])
@@ -556,10 +561,13 @@ def _call_from_match(
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
+    caller = innermost[line] if line < len(innermost) else None
     if language == "python":
         defining = definition_time_scopes(site_node)
         if defining:
-            symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]
+            caller = _find_enclosing_symbol(
+                line, [span for span in symbol_ranges if span[:2] not in defining]
+            )
     on_unnamed_object = (
         receiver_name is None
         and receiver_call is None
@@ -572,7 +580,7 @@ def _call_from_match(
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
-        caller_symbol_id=_find_enclosing_symbol(line, symbol_ranges),
+        caller_symbol_id=caller,
         line=line,
         argument_count=argument_count,
         receiver_call=receiver_call,

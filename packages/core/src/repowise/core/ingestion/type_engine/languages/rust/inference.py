@@ -160,7 +160,7 @@ class Inference:
         """A *given* goes where a *wanted* is asked for: as it is, as what it points to,
         or as a trait object."""
         given, wanted = self._shallow(given), self._shallow(wanted)
-        if given is None or wanted is None or given == NULL:
+        if given is None or wanted is None or given in (NULL, wanted):
             return
         if is_variable(given) or is_variable(wanted) or given[0] == wanted[0] == "f":
             self.unify(given, wanted)

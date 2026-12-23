@@ -653,6 +653,9 @@ class RustReader:
         if around is not None:
             for param in around.params:
                 fixed.setdefault(param, self._infer.fresh())
+        if not fixed:
+            plain = [self._traits.settled(t) for t in (*params, ret)]
+            return _Callee(tuple(plain[:-1]), plain[-1], picks)
         for param in (*own, *(around.params if around is not None else ())):
             for bound in self._index.bounds(param or ()):
                 self._infer.needs(fixed[param], self._put(bound, fixed))

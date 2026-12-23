@@ -291,6 +291,8 @@ def _extract_symbols(
     assigned_owners: dict[int, str] = {}
     # Rust: the type each trait method is written for, by ``id()`` of its symbol.
     for capture_dict in matches:
+        if "symbol.def" not in capture_dict:
+            continue
         built = _symbol_from_match(capture_dict, file)
         if built is None:
             continue

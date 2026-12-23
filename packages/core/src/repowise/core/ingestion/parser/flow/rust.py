@@ -149,7 +149,8 @@ class _File:
             opened = tree.children[0]
             if opened.type != "{" or len(tree.children) < 3:
                 continue
-            with reader.parsed(b"", opened.end_byte, tree.children[-1].start_byte, b"") as root:
+            start, end, row = opened.end_byte, tree.children[-1].start_byte, opened.end_point[0]
+            with reader.parsed(b"", start, end, b"", row) as root:
                 if root is not None:
                     declares = True
                     self.items(reader, named(root), module)

@@ -457,7 +457,7 @@ class BodyReader(SyntaxReader):
     def _argument(self, tokens: list[Any]) -> list[Expr]:
         found: list[Expr] = []
         start, end = tokens[0].start_byte, tokens[-1].end_byte
-        with self.parsed(b"", start, end, b";") as root:
+        with self.parsed(b"", start, end, b";", tokens[0].start_point[0]) as root:
             if root is not None:
                 for child in named(root):
                     if child.type == "expression_statement":
@@ -483,7 +483,8 @@ class BodyReader(SyntaxReader):
                 stop += 1
             chain = tokens[at:stop]
             if len(chain) > 1 and chain[-1].type == "token_tree" and self._is_call(chain):
-                with self.parsed(b"", chain[0].start_byte, chain[-1].end_byte, b";") as root:
+                row = chain[0].start_point[0]
+                with self.parsed(b"", chain[0].start_byte, chain[-1].end_byte, b";", row) as root:
                     if root is not None:
                         found += [self.read(child) for child in named(root)]
                         at = stop
@@ -506,18 +507,25 @@ class BodyReader(SyntaxReader):
         if inside[-1].type == ",":
             inside = inside[:-1]
         start, end = inside[0].start_byte, inside[-1].end_byte
-        with self.parsed(b"match ", start, end, b"=>()}", inside[comma].start_byte) as root:
+        row = inside[0].start_point[0]
+        with self.parsed(b"match ", start, end, b"=>()}", row, inside[comma].start_byte) as root:
             if root is not None:
                 return (self.read(named(root)[0]),)
         return tuple(self._loose(inside))
 
     @contextmanager
     def parsed(
-        self, before: bytes, start: int, end: int, after: bytes, brace: int | None = None
+        self,
+        before: bytes,
+        start: int,
+        end: int,
+        after: bytes,
+        row: int,
+        brace: int | None = None,
     ) -> Iterator[Any]:
-        """The tree of a part of the source with *before* and *after* around it, None
-        where it has an error. While it lasts, nodes of that tree are read. *brace* is
-        the byte to read as ``{``."""
+        """The tree of a part of the source, which starts on *row*, with *before* and
+        *after* around it, None where it has an error. While it lasts, nodes of that tree
+        are read. *brace* is the byte to read as ``{``."""
         part = self.source[start:end]
         if brace is not None:
             part = part[: brace - start] + b"{" + part[brace - start + 1 :]
@@ -527,7 +535,7 @@ class BodyReader(SyntaxReader):
             yield None
             return
         outer = self.source, self.base, self.row
-        self.row += self.source.count(b"\n", 0, start)
+        self.row += row
         self.base += start - len(before)
         self.source = written
         try:
