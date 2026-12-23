@@ -98,7 +98,7 @@ class Program:
     def starred(self, path: str, module: str, name: str) -> Type:
         """What ``from module import *`` in *path* binds *name* to, :data:`MISSING` where
         it leaves the name alone."""
-        self.index.log.ask(("scope", path))
+        self.index.log.ask(("import", path, module))
         source = self.modules.star(path, module)
         if source is None:
             return MISSING
@@ -118,9 +118,11 @@ class Program:
 
     def imported(self, path: str, module: str, name: str | None) -> Type:
         """What an import written in *path* binds."""
-        self.index.log.ask(("scope", path))
+        self.index.log.ask(("import", path, module))
         if name is None:
             return self.modules.whole(path, module)
+        if not module.strip("."):  # ``from . import name`` may name the module ``.name``
+            self.index.log.ask(("import", path, module + name))
         source, file = self.modules.named(path, module, name)
         if source is None:
             return None
@@ -135,7 +137,7 @@ class Program:
 
     def package(self, path: str, module: str) -> Type:
         """What ``import a.b`` binds in *path*."""
-        self.index.log.ask(("scope", path))
+        self.index.log.ask(("import", path, module))
         return self.modules.package(path, module)
 
     def of_module(self, path: str, name: str) -> Type:

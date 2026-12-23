@@ -27,8 +27,13 @@ class Foo:
 class Bar:
     def run(self):
         return 2
+=== app/types2.py
+class Foo:
+    def run(self):
+        return 3
 === app/deep.py
-from app.types import Bar, Foo
+from app.types import Bar
+from app.types import Foo
 
 LIMIT = Foo()
 
@@ -142,9 +147,10 @@ def _check(tmp_path: Path, files: dict[str, str], edits: dict[str, str]) -> set[
         pytest.param("made = Foo()", "made = Bar()", id="what a function returns"),
         pytest.param("LIMIT = Foo()", "LIMIT = Bar()", id="what a module name holds"),
         pytest.param("self.item = Foo()", "self.item = Bar()", id="what a method assigns"),
+        pytest.param("types import Foo", "types2 import Foo", id="where a name is imported from"),
     ],
 )
-def test_a_body_reaches_a_caller_three_files_away(tmp_path: Path, old: str, new: str) -> None:
+def test_an_edit_reaches_a_caller_three_files_away(tmp_path: Path, old: str, new: str) -> None:
     edited = {"app/deep.py": _CHAIN["app/deep.py"].replace(old, new)}
     assert "app/apart.py" not in _check(tmp_path, _CHAIN, edited)
 

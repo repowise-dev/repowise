@@ -546,22 +546,28 @@ def _files_resting_on(
     return readers(rows, changed) & asked if asked <= rows.keys() else None
 
 
-def _moved_scopes(
+def _moved_imports(
     plan: Any,
     rerouted: Collection[str],
     targets_of: Callable[[str], list[tuple[str, ...]]],
     resolutions: dict[str, tuple],
     parsed_files: dict[str, Any],
-) -> set[tuple[str, str]]:
-    """The keys of the files whose imports now bind something else."""
-    edited = {
-        path
-        for path in plan.scope
-        if path in parsed_files
-        and path in resolutions
-        and targets_of(path) != [found for _resolved, _sources, found in resolutions[path][1]]
+) -> set[tuple[str, str, str]]:
+    """The keys of the imports that lead elsewhere though their text is the same."""
+    moved = {
+        ("import", path, imp.module_path)
+        for path in rerouted
+        for imp, now, saved in zip(
+            parsed_files[path].imports, targets_of(path), resolutions[path][1], strict=True
+        )
+        if now != saved[2]
     }
-    return {("scope", path) for path in edited.union(rerouted)}
+    # An edited file's saved imports cannot be told apart by their text. They only lead
+    # elsewhere when files came or went.
+    if plan.removed or any(path not in resolutions for path in plan.scope):
+        edited = [parsed_files[path] for path in plan.scope if path in parsed_files]
+        moved |= {("import", pf.file_info.path, imp.module_path) for pf in edited for imp in pf.imports}
+    return moved
 
 
 def expand_scope(
@@ -611,7 +617,7 @@ def expand_scope(
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
-    changed = plan.declarations | _moved_scopes(plan, rerouted, targets_of, resolutions, parsed_files)
+    changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
     if resting is None:
         return PatchPlan(False, reason="no record of what typed calls were read from")

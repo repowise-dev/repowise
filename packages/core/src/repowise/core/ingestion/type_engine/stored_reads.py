@@ -71,11 +71,14 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
 
 
 def changed_keys(path: str, before: Header | None, after: Header | None) -> set[Key]:
-    """The keys of what an edit to *path* declares differently. None: no such file."""
+    """The keys of what an edit to *path* declares differently. None: no such file.
+
+    An import is a declaration too. That one leads elsewhere though nobody edited it is
+    for the caller to say (``("import", path, module)``)."""
     old, new = _declared(path, before), _declared(path, after)
     changed = {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
     if before is None or after is None:
-        changed |= {("file", path), ("scope", path)}
+        changed.add(("file", path))
     return changed
 
 

@@ -21,6 +21,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("supers", type)``               a type with its ancestors, an answer
 ``("members", type, name)``        the members of a type and its ancestors, an answer
 ``("ext", name)``                  the extension members of that name
+``("import", path, module)``       where that import of the file leads
 ``("file", path)``                 whether the repo has that file
 =================================  ======================================================
 """
