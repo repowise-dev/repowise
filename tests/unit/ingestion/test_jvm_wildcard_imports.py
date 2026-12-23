@@ -1,0 +1,114 @@
+"""``import p.*`` links the files of ``p`` whose names the importer writes, not the package."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+
+def _linked(repo: Path, files: dict[str, str], importer: str) -> set[str]:
+    for name, text in files.items():
+        path = repo / "src" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=repo)
+    for info in FileTraverser(repo).traverse():
+        builder.add_file(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+    return {
+        t.removeprefix("src/")
+        for _, t, d in builder.build().out_edges(f"src/{importer}", data=True)
+        if d.get("edge_type") in ("imports", "type_use")
+    }
+
+
+_PACKAGE = {
+    "com/shop/Order.java": "package com.shop;\npublic class Order {}\n",
+    "com/shop/Invoice.java": "package com.shop;\npublic class Invoice {}\n",
+    "com/shop/Refund.java": "package com.shop;\npublic class Refund {}\n",
+}
+
+
+def test_a_java_wildcard_links_the_types_the_file_names(tmp_path: Path) -> None:
+    files = _PACKAGE | {
+        "app/Main.java": (
+            "package app;\nimport com.shop.*;\n/** Never a Refund. */\n"
+            "class Main { Order order; } // nor an Invoice\n"
+        )
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Order.java"}
+
+
+def test_a_wildcard_no_name_of_which_is_used_links_nothing(tmp_path: Path) -> None:
+    files = _PACKAGE | {"app/Main.java": "package app;\nimport com.shop.*;\nclass Main {}\n"}
+    assert _linked(tmp_path, files, "app/Main.java") == set()
+
+
+def test_a_static_wildcard_still_links_the_type_it_opens(tmp_path: Path) -> None:
+    files = {
+        "com/shop/Rates.java": "package com.shop;\npublic class Rates { static int VAT = 20; }\n",
+        "app/Main.java": (
+            "package app;\nimport static com.shop.Rates.*;\nclass Main { int x = VAT; }\n"
+        ),
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Rates.java"}
+
+
+def test_a_kotlin_wildcard_links_types_functions_and_properties(tmp_path: Path) -> None:
+    files = {
+        "com/shop/Order.kt": "package com.shop\nclass Order\n",
+        "com/shop/Format.kt": 'package com.shop\nfun Order.pretty() = ""\n',
+        "com/shop/Limits.kt": "package com.shop\nval maxItems = 3\n",
+        "com/shop/Unused.kt": "package com.shop\nfun other() {}\n",
+        "app/Main.kt": (
+            "package app\nimport com.shop.*\n"
+            'fun main() { println("${Order().pretty()} $maxItems") }\n'
+        ),
+    }
+    assert _linked(tmp_path, files, "app/Main.kt") == {
+        "com/shop/Order.kt",
+        "com/shop/Format.kt",
+        "com/shop/Limits.kt",
+    }
+
+
+@pytest.mark.parametrize(
+    ("declared", "used"),
+    [
+        ("operator fun Int.plus(o: Any) = o", "1 + this"),
+        ("operator fun Any.getValue(a: Any?, b: Any) = 1", "val x by this"),
+        ("operator fun Any.component1() = 1", "val (x) = this"),
+    ],
+)
+def test_a_kotlin_operator_is_used_without_its_name(
+    tmp_path: Path, declared: str, used: str
+) -> None:
+    files = {
+        "com/shop/Ops.kt": f"package com.shop\n{declared}\n",
+        "app/Main.kt": f"package app\nimport com.shop.*\nfun Any.run() {{ {used} }}\n",
+    }
+    assert _linked(tmp_path, files, "app/Main.kt") == {"com/shop/Ops.kt"}
+
+
+def test_java_reaches_kotlin_functions_through_the_file_class(tmp_path: Path) -> None:
+    files = {
+        "com/shop/Format.kt": "package com.shop\nfun pretty() = 1\n",
+        "app/Main.java": (
+            "package app;\nimport com.shop.*;\nclass Main { int x = FormatKt.pretty(); }\n"
+        ),
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Format.kt"}
+
+
+def test_a_package_word_in_a_comment_does_not_name_the_package(tmp_path: Path) -> None:
+    files = {
+        "com/shop/Order.java": (
+            "/*\n * Licence.\n package private types only\n */\n"
+            "package com.shop;\npublic class Order {}\n"
+        ),
+        "app/Main.java": "package app;\nimport com.shop.*;\nclass Main { Order order; }\n",
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Order.java"}

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["can_mask", "mask_source"]
+__all__ = ["can_mask", "drop_jvm_comments", "mask_source"]
 
 _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs"})
 
@@ -34,6 +34,17 @@ _JS_STRING_RUN = re.compile(r"[^\\'\"`$\n]+")
 # A regex literal after its opening ``/``: up to its end, or to the end of the line.
 _JS_REGEX_REST = re.compile(r"(?:[^\\/\n]+|\\[\s\S]?)*/?")
 _NOT_NEWLINE = re.compile(r"[^\n]")
+
+
+# A string or a comment of Java, Kotlin or Scala, whichever opens first.
+_JVM_TOKEN = re.compile(
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
+)
+
+
+def drop_jvm_comments(text: str) -> str:
+    """Java, Kotlin or Scala *text* with a space for each comment; offsets move, strings stay."""
+    return _JVM_TOKEN.sub(lambda m: " " if m[0][0] == "/" else m[0], text)
 
 
 def _blanked(text: str, spans: list[tuple[int, int]]) -> str:

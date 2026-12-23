@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from repowise.core.fs_walk import glob_via
+from repowise.core.ingestion.source_mask import drop_jvm_comments
 from repowise.core.ingestion.source_text import decode_source
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
@@ -254,7 +255,7 @@ class JvmWorkspaceIndex:
     def type_id_in_package(self, package: str, *path: str) -> str:
         """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
         unless one file declares its top-level type. Ceiling: a type or a ``package``
-        line in a comment or a text block reads as a declaration."""
+        line in a text block reads as a declaration."""
         files = self.files_for_fqn(f"{package}.{path[0]}")
         return make_symbol_id(files[0], *path) if len(files) == 1 else ""
 
@@ -323,6 +324,7 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
     files, its non-private top-level ``fun`` / ``val`` / ``var`` names too —
     both are importable by ``package.name``. Cheap line scan — no AST.
     """
+    text = drop_jvm_comments(text)
     if abs_path.endswith(".scala"):
         package = _scala_package(text)
     else:
