@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any, Protocol
 
+from repowise.core.ids import UNREAD_USES_ATTR
+
 from ..models import CONTAINMENT_EDGE_TYPES
 from ..symbol_identity import module_symbol_id
 from ._passes import CO_CHANGES, LATE_IMPORT_HINTS, BuildMode, Reach, pass_of
@@ -26,6 +28,7 @@ _REBUILT_NODE_ATTRS = frozenset(
         "defined_by",
         "build_listed",
         "cpp_header_only_targets",
+        UNREAD_USES_ATTR,
     }
 )
 # Stamped on a re-resolved file's own nodes by the type-reference pass, which

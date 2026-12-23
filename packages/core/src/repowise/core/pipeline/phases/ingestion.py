@@ -219,6 +219,7 @@ def _skipped_source_line(skipped_source: Any) -> str:
 
 # Source files named on the console before the rest are left to the report.
 _SKIPPED_SOURCES_SHOWN = 20
+_UNLISTABLE_SHOWN = 3
 
 #: Every file left out on size or as generated, one per line, rewritten by each
 #: full walk. The console names a few; this names them all.
@@ -280,6 +281,16 @@ def _emit_traversal_summary(
     ]
     if skipped:
         progress.on_message("info", f"  Excluded: {', '.join(skipped)}")
+    if closed := getattr(stats, "unlistable_dirs", None):
+        shown = ", ".join(closed[:_UNLISTABLE_SHOWN])
+        more = f" and {len(closed) - _UNLISTABLE_SHOWN:,} more" * (len(closed) > _UNLISTABLE_SHOWN)
+        # A notice: a warning makes ``init`` exit as incomplete, and a service's
+        # private folder is there on every run.
+        progress.on_message(
+            "notice",
+            f"  Could not open {shown}{more}, so any files in there are not in the index. "
+            "Git tracks nothing there. After access is back, run `repowise init --force`.",
+        )
 
     # Name the skipped *source* files. The aggregate line above cannot carry
     # this: "39 oversized" reads as images and lockfiles, so a dropped entry

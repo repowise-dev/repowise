@@ -33,7 +33,7 @@ new language needs one only when it hits the same kind of wall.
 - [The edge vocabulary](#the-edge-vocabulary)
 - [Multi-language files (the SFC pattern)](#multi-language-files-the-sfc-pattern)
 - [Extensions and import resolution](#extensions-and-import-resolution)
-- [Per-language mechanics](#per-language-mechanics) · [Elixir](#elixir) · [F#](#f) · [Objective-C](#objective-c) · [GDScript / Godot](#gdscript--godot) · [VB.NET](#vbnet) · [QML](#qml) · [Flutter widget trees](#flutter-widget-trees) · [Salesforce](#salesforce)
+- [Per-language mechanics](#per-language-mechanics) · [Elixir](#elixir) · [F#](#f) · [Objective-C](#objective-c) · [GDScript / Godot](#gdscript--godot) · [Unity](#unity) · [VB.NET](#vbnet) · [QML](#qml) · [Flutter widget trees](#flutter-widget-trees) · [Salesforce](#salesforce)
 - [Known gaps per language](#known-gaps-per-language)
 - [Optional language-specific passes](#optional-language-specific-passes)
 - [The three code-health dialect registries](#the-three-code-health-dialect-registries) · [test-quality markers per language](#test-quality-markers-per-language)
@@ -1043,6 +1043,35 @@ separate node-path forms, so the pair fails), and a bare call to a function name
 `export` or `onready` (`export()`), which the grammar still reserves at statement
 position for the GDScript 3 declaration forms. Error recovery keeps both to the
 enclosing statement.
+
+### Unity
+
+Unity attaches a script through the GUID in its `.meta` file, so no C# file ever
+names it. `framework_edges/unity.py` reads that link. It runs only when a `.cs`
+file sits under the `Assets/` or `Packages/` folder of a real Unity project, and
+draws a `framework` edge from each scene, prefab, `.asset`, `.controller`,
+`.playable` or `.preset` file to every script under those folders it uses. The edge names
+the class called like the file, which is the one Unity attaches, so other types in
+the file are still judged on their own. A script no asset and no code uses is
+reported as before: there is no exemption for `MonoBehaviour`.
+
+Assets are not indexed files. An asset node has the id
+`framework:unity:<repo path>` and the node type `asset`, so it gets no page, no
+health row, and no place in file counts, communities or centrality. Dead-code
+reachability, `get_risk` and `get_context` are the readers that use it.
+
+The scan looks for script pointers byte by byte and parses no YAML. A binary asset
+is read from the reference table in its header. Results are kept per git blob;
+`.meta` files are read on every run. A Git LFS pointer or an asset that cannot be
+read leaves the uses unknown: the unlinked scripts of that project that have a
+base class then drop to 0.3 confidence, below the default report.
+
+Editor entry points are gated on their Unity namespace in `dotnet_roots.py`:
+`[MenuItem]`, `[CustomEditor]`, `[CustomPropertyDrawer]`, `[InitializeOnLoad]`,
+`[InitializeOnLoadMethod]`, `[RuntimeInitializeOnLoadMethod]`,
+`[SettingsProvider]`, `[ScriptedImporter]`, `AssetPostprocessor` and the build
+callbacks. Methods named by a `UnityEvent` or an animation event, scripts loaded
+by reflection and types named in `.uxml` files are not linked.
 
 ### VB.NET
 
