@@ -1541,7 +1541,7 @@
     "exports": [
       "PerfIoInLoop"
     ],
-    "module_name": null,
+    "module_name": "fixtures",
     "export_aliases": {},
     "calls": [
       {

@@ -73,7 +73,7 @@
       "testManyAsserts",
       "testFewAsserts"
     ],
-    "module_name": null,
+    "module_name": "AssertionsKt",
     "export_aliases": {},
     "calls": [
       {
@@ -1000,7 +1000,7 @@
       "shallow",
       "manyBranches"
     ],
-    "module_name": null,
+    "module_name": "NestedKt",
     "export_aliases": {},
     "calls": [],
     "heritage": [],
