@@ -11,8 +11,8 @@ import re
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 
-_NAME = re.compile(r"[^\W\d][\w$]*")
-_MEMBER = re.compile(r"\.\s*([^\W\d][\w$]*)")
+_NAME = re.compile(r"(?!\d)[\w$]+")
+_MEMBER = re.compile(r"\.\s*((?!\d)[\w$]+)")
 
 
 def imports_spelled(text: str | None, imports: Iterable[Any]) -> tuple[str, ...]:

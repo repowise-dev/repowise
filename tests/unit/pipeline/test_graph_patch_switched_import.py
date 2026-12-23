@@ -8,9 +8,11 @@ neither the class nor the import, yet that call moves. Each switch is also undon
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.pipeline.incremental.written_imports import declared_through, imports_spelled
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
 _ITEM = "class Item:\n    def run(self):\n        return 1\n\nclass Other:\n    def run(self):\n        return 2\n"
@@ -144,6 +146,18 @@ def test_a_switched_typescript_import_patches_to_the_full_graph(
         assert not wrong, (plan.scope, wrong)
         assert "use.ts" in moved
         assert plan.eligible, plan.reason
+
+
+@pytest.mark.parametrize("name", ["Item", "$Item", "$", "_"])
+def test_a_name_is_read_whole_from_a_written_type(name: str) -> None:
+    binding = SimpleNamespace(local_name=name, exported_name=name)
+    imports = [SimpleNamespace(module_path="./util", bindings=[binding])]
+    assert imports_spelled(f"pt: {name}.Kind", imports) == (f"./util:{name}",)
+    assert imports_spelled(f"pt: a{name}", imports) == ()
+
+    parsed = SimpleNamespace(symbols=[], heritage=[])
+    recorded = {"Holder": {"pt": f"util.{name}"}}
+    assert declared_through([], [name], parsed, recorded) == {"pt"}
 
 
 def test_an_import_no_declaration_uses_reaches_no_other_file(tmp_path: Path) -> None:
