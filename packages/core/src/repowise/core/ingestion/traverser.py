@@ -768,7 +768,8 @@ class FileTraverser:
         self._dir_skipped.clear()
         for dirpath, dirnames, filenames in os.walk(self.repo_root, onerror=self._on_unlistable):
             # Readable but not searchable: it lists, yet every stat below it fails.
-            if not os.access(dirpath, os.X_OK):
+            # A POSIX mode; on Windows the call is slow and does not answer for a folder.
+            if os.name == "posix" and not os.access(dirpath, os.X_OK):
                 self._on_unlistable(PermissionError(errno.EACCES, "Permission denied", dirpath))
                 dirnames.clear()
                 continue
