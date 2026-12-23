@@ -16,7 +16,7 @@ from repowise.core.persistence.models import Page, Repository
 from repowise.core.persistence.search import FullTextSearch, opens_unchanged
 from repowise.core.registry.storage_migrations import storage_migrations
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
-from repowise.core.workspace.registry import RepoContext, RepoRegistry
+from repowise.core.workspace.registry import RepoContext, RepoRegistry, open_repo_db
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -449,7 +449,13 @@ class TestReopen:
         assert _sql(member, "SELECT count(*) FROM page_fts") == [(0,)]
 
     async def test_a_pending_plugin_revision_opens_in_full(self, member, repairs, monkeypatch):
-        monkeypatch.setitem(storage_migrations._pending, ("store", "acme"), "pending")
+        engine, _ = await open_repo_db(member, init=False)
+        store = engine.url.render_as_string(hide_password=True)
+        await engine.dispose()
+        monkeypatch.setitem(storage_migrations._pending, ("another store", "acme"), "pending")
+        await self._hits(member)
+        assert repairs == []
+        monkeypatch.setitem(storage_migrations._pending, (store, "acme"), "pending")
         await self._hits(member)
         assert repairs == ["init_db", "ensure_index"]
 

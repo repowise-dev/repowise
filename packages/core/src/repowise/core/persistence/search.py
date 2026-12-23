@@ -389,12 +389,12 @@ def opens_unchanged(db_path: Path) -> bool:
     instead of the four those take, for a server that reopens many stores.
     Anything else, a store that cannot be read included, is False: open it in full.
     """
-    from repowise.core.persistence.database import schema_stamp
+    from repowise.core.persistence.database import get_db_url, schema_stamp
     from repowise.core.registry.plugins import load_plugins
     from repowise.core.registry.storage_migrations import storage_migrations
 
     load_plugins()  # the stamp covers every registered plugin revision
-    if storage_migrations.has_pending:
+    if storage_migrations.pending_on(get_db_url(f"sqlite:///{db_path.as_posix()}")):
         return False  # only a full open clears the mark
     try:
         uri = f"{db_path.resolve().as_uri()}?mode=ro"

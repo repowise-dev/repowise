@@ -481,7 +481,7 @@ async def own_store_repository(session: AsyncSession) -> Repository | None:
     if store_dir is None:
         return None
     rows = (await session.scalars(select(Repository).limit(2))).all()
-    return rows[0] if len(rows) == 1 and Path(rows[0].local_path) == store_dir else None
+    return rows[0] if len(rows) == 1 and _same_dir(rows[0].local_path, store_dir) else None
 
 
 async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repository | None:

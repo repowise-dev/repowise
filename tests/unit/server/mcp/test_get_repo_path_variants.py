@@ -115,6 +115,7 @@ async def _store_at(root: Path, *rows: str):
 @pytest.mark.parametrize(
     ("stored", "lookups"),
     [
+        (["sub/.."], 0),  # another spelling of it
         (["."], 0),  # its own checkout: the workspace root's path is never looked up
         (["moved-from"], 1),  # a row naming another directory still goes through the lookup
         ([".", "copy"], 1),  # a split store is told apart by path
@@ -123,7 +124,8 @@ async def _store_at(root: Path, *rows: str):
 async def test_a_members_only_row_needs_no_lookup_by_path(tmp_path, monkeypatch, stored, lookups):
     root = tmp_path.resolve() / "member"
     (root / ".repowise").mkdir(parents=True)
-    paths = [str(root if p == "." else root.parent / p) for p in stored]
+    spelled = {".": str(root), "sub/..": f"{root}/sub/.."}
+    paths = [spelled.get(p) or str(root.parent / p) for p in stored]
     engine, factory = await _store_at(root, *paths)
     asked: list[str] = []
 
