@@ -259,7 +259,8 @@ async def _walk(
             if target in reached or _runs_no_code(edge):
                 continue
             if left_out(target):
-                skipped.add(target)
+                if hops <= max_depth:
+                    skipped.add(target)
                 continue
             level = _weakest(edge, reached[edge.source_node_id][1])
             if level == "guess":
@@ -335,7 +336,8 @@ async def entry_effects(
     result.packages = Counter(package for package, caller in calls if caller in reached)
 
     nearest: dict[tuple[str, str], tuple[tuple[int, int, str, int], ReachedEffect]] = {}
-    places: Counter[tuple[str, str]] = Counter()
+    # A helper called with one table by several callers has a row for each, at one place.
+    places: dict[tuple[str, str], set[tuple[str, int]]] = defaultdict(set)
     contracts = (c for symbol in symbols for c in contracts_for(symbol))
     for found in call_effects(contracts, statements):
         if found.ref is None:
@@ -343,12 +345,12 @@ async def entry_effects(
             continue
         hops, level = reached[found.symbol_id]
         key = (found.effect, found.ref)
-        places[key] += 1
+        places[key].add((found.symbol_id, found.line))
         rank = (hops, _LEVEL_RANK[level] if level else 0, found.symbol_id, found.line)
         if key not in nearest or rank < nearest[key][0]:
             nearest[key] = (rank, ReachedEffect(found, hops, level))
     result.effects = [
-        ReachedEffect(row.effect, row.hops, row.level, places[key] - 1)
+        ReachedEffect(row.effect, row.hops, row.level, len(places[key]) - 1)
         for key, (_rank, row) in sorted(nearest.items(), key=lambda kv: kv[1][0])
     ]
     return result

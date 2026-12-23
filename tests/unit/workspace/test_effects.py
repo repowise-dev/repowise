@@ -192,6 +192,8 @@ async def test_the_walk_names_the_nearest_place_and_the_weakest_link(async_sessi
             _site(2, "b.py::store", "orders", "insert", repository_id=repo.id),
             _site(3, "b.py::store", None, "select", repository_id=repo.id),
             _site(4, "c.py::other", "secrets", "select", repository_id=repo.id),
+            # The same line again, for a second caller of the helper.
+            _site(5, "b.py::store", "orders", "insert", repository_id=repo.id),
         ]
     )
     await async_session.flush()
@@ -229,6 +231,9 @@ async def test_a_guess_a_test_and_an_excluded_file_are_not_walked(async_session,
         excluded=lambda node_id: node_id.startswith("old/"),
     )
     assert (found.functions, found.guessed, found.skipped) == (1, 1, 2)
+
+    found = await entry_effects(async_session, repo.id, "a.py::entry", lambda _s: [], max_depth=0)
+    assert found.skipped == 0  # past the limit, it was not met
 
 
 async def test_a_function_in_a_sample_reaches_its_own_callees(async_session, repo):
