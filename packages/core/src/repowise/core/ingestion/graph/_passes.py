@@ -269,8 +269,9 @@ _BY_TYPE: dict[str, GraphPass] = {
 }
 
 # Import edges drawn once every file's import targets are known, so no file's
-# targets hold them. Ceiling: the same-package passes share hints with import
-# resolution and still count; stamping the pass on the edge would lift it.
+# targets hold them. The same-package passes share hints with import resolution
+# and cannot be told apart here, so a file's own import targets come from its
+# saved resolutions (``_seed_import_targets``).
 LATE_IMPORT_HINTS: frozenset[str] = frozenset(
     p.hint for p in PASSES if p.hint and "imports" in p.edge_types
 )
