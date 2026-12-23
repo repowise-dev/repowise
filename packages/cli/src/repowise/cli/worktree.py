@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from repowise.cli.helpers import (
@@ -25,6 +26,7 @@ from repowise.cli.helpers import (
 )
 
 _SEED_TEMPDIR_STALENESS_SECS = 3600
+_SEED_FALLBACKS = frozenset({"config.yaml", ".gitignore", "health-rules.json"})
 
 
 def _git_output(args: list[str], cwd: Path) -> str:
@@ -140,6 +142,42 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         conn.commit()
 
 
+def _index_entries(names: list[str]) -> set[str]:
+    from repowise.core.pipeline.incremental.carried_files import (
+        CARRIED_DIRS,
+        CARRIED_FILES,
+        CARRIED_GLOBS,
+    )
+
+    artifacts = {*CARRIED_FILES, *CARRIED_DIRS, "wiki.db-wal", "wiki.db-shm", "wiki.db-journal"}
+    return {
+        name
+        for name in names
+        if name in artifacts or any(fnmatchcase(name, pattern) for pattern in CARRIED_GLOBS)
+    }
+
+
+def _stage_index(source: Path, staging: Path) -> None:
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        if Path(directory) != source:
+            return set()
+        return set(names) - _index_entries(names) - _SEED_FALLBACKS
+
+    shutil.copytree(source, staging, dirs_exist_ok=True, ignore=ignore)
+
+
+def _keep_worktree_files(backup: Path, staging: Path) -> None:
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        if Path(directory) != backup:
+            return set()
+        return _index_entries(names) | {UPDATE_LOCK_FILENAME, UPDATE_QUEUED_FILENAME}
+
+    for name in _SEED_FALLBACKS:
+        if (backup / name).exists() or (backup / name).is_symlink():
+            (staging / name).unlink(missing_ok=True)
+    shutil.copytree(backup, staging, dirs_exist_ok=True, symlinks=True, ignore=ignore)
+
+
 def seed_index_from_base(
     *,
     root: Path,
@@ -223,17 +261,7 @@ def seed_index_from_base(
             temp_dir = Path(tempfile.mkdtemp(prefix=".repowise-seed-", dir=r_path))
             temp_dirs.append((r_path, temp_dir))
 
-            # The base's update markers belong to the base: a copied lock
-            # would defer this checkout's update to a run that never covers it.
-            shutil.copytree(
-                src_repo / ".repowise",
-                temp_dir,
-                dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns(UPDATE_LOCK_FILENAME, UPDATE_QUEUED_FILENAME),
-            )
-
-            # Since config.yaml is copied atomically alongside state.json, the
-            # config_fingerprint remains valid.
+            _stage_index(src_repo / ".repowise", temp_dir)
             st_data = json.loads((temp_dir / "state.json").read_text(encoding="utf-8"))
 
             if include_submodules is not None:
@@ -266,12 +294,13 @@ def seed_index_from_base(
 
     try:
         # Pass 1: backup existing
-        for r_path, _ in temp_dirs:
+        for r_path, temp_dir in temp_dirs:
             target = r_path / ".repowise"
             if target.exists():
                 backup = r_path / f".repowise.bak.{uuid.uuid4().hex[:8]}"
                 target.rename(backup)
                 backups_created.append((target, backup))
+                _keep_worktree_files(backup, temp_dir)
 
         # Pass 2: rename temp to target
         for r_path, temp_dir in temp_dirs:
