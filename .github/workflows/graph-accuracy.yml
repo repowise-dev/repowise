@@ -15,6 +15,7 @@ on:
       - "packages/core/src/repowise/core/pipeline/incremental/**"
       - "packages/core/src/repowise/core/pipeline/phases/ingestion.py"
       - "packages/core/src/repowise/core/analysis/doc_drift/**"
+      - "packages/core/src/repowise/core/analysis/git_cli.py"
       - "packages/core/src/repowise/core/analysis/public_api.py"
       - "packages/core/src/repowise/core/analysis/published_packages.py"
       - "packages/core/src/repowise/core/analysis/security_scan.py"

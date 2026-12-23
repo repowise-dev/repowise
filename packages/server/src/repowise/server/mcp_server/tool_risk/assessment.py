@@ -16,6 +16,7 @@ from repowise.core.analysis.pr_blast import untested_files
 from repowise.core.analysis.security_scan import SYMBOL_NAME_KINDS, shown_snippet
 from repowise.core.co_change import confidence_ratio, parse_partners
 from repowise.core.code_origin import path_origin
+from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.git_indexer.co_change import windowed_partners
 from repowise.core.persistence.crud.issue_links import fix_issue_quotes
 from repowise.core.persistence.models import (
@@ -135,10 +136,11 @@ def _dependency_population(
         next_frontier: set[str] = set()
         for node in sorted(frontier):
             for dependent, edge_types in sorted(_reverse_neighbors(reverse_deps, node).items()):
+                file_path = framework_asset_path(dependent) or dependent
                 if (
                     dependent == target
                     or dependent in discovered
-                    or is_excluded(dependent, exclude_spec)
+                    or is_excluded(file_path, exclude_spec)
                 ):
                     continue
                 edge = {
@@ -150,7 +152,7 @@ def _dependency_population(
                 meta = node_meta.get(dependent)
                 row = {
                     "node_id": dependent,
-                    "file_path": dependent,
+                    "file_path": file_path,
                     "target": target,
                     "direction": "dependent_to_dependency",
                     "evidence_kind": "structural",

@@ -29,6 +29,7 @@ _SCANNER_SOURCES = (
     "ingestion/framework_edges/pytest_edges.py",
     "ingestion/framework_edges/alembic_runner.py",
     "ingestion/framework_edges/scan_cache.py",
+    "ingestion/framework_edges/unity.py",
     "ingestion/languages/python_strings.py",
     "ingestion/source_text.py",
     "pyparse.py",

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ...code_origin import code_origin
+from ...ids import UNREAD_USES_ATTR
 from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
@@ -445,6 +446,7 @@ class DeadCodeAnalyzer:
         # out entirely, rather than being reported at a number it no longer
         # deserves.
         findings = self._clamp_for_unindexed_importers(findings)
+        findings = self._clamp_for_unread_uses(findings)
         templates = [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
         findings = clamp_template_scripts(findings, templates, self.graph, self._source_map)
         # Before the name search: an ``expect``'s own ``actual`` files write its
@@ -710,6 +712,18 @@ class DeadCodeAnalyzer:
                 f"'{name}' appears in a file that was not indexed "
                 f"({tokens[name]}), so its references could not be checked"
             )
+        return findings
+
+    def _clamp_for_unread_uses(
+        self, findings: list[DeadCodeFindingData]
+    ) -> list[DeadCodeFindingData]:
+        """Lower findings on a file whose uses outside source could not be checked."""
+        for finding in findings:
+            reason = self.graph.nodes.get(finding.file_path, {}).get(UNREAD_USES_ATTR)
+            if reason and finding.kind is not DeadCodeKind.UNUSED_INTERNAL:
+                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
+                finding.safe_to_delete = False
+                finding.evidence.append(reason)
         return findings
 
     def _unindexed_path_import(self, path: str) -> str | None:
