@@ -116,7 +116,6 @@ def file_mix(file_nodes: Iterable[Row]) -> dict[str, Any]:
     :func:`module_label` axis, the one module health buckets on.
     """
     from repowise.core.analysis.health.aggregation import module_labels
-    from repowise.core.ingestion.languages.registry import REGISTRY
 
     code: Counter[str] = Counter()
     other: Counter[str] = Counter()
@@ -125,8 +124,7 @@ def file_mix(file_nodes: Iterable[Row]) -> dict[str, Any]:
         lang = node.get("language")
         if not lang or _is_import_target(node):
             continue
-        spec = REGISTRY.get(lang)
-        if spec is not None and spec.is_code:
+        if _is_code_language(lang):
             code[lang] += 1
             code_paths.append(str(node.get("node_id") or node.get("id") or ""))
         else:
@@ -139,7 +137,25 @@ def file_mix(file_nodes: Iterable[Row]) -> dict[str, Any]:
     }
 
 
-def _ranked_languages(counts: Counter[str]) -> list[dict[str, Any]]:
+def top_language(counts: Mapping[str, int]) -> str | None:
+    """The one language to name a file set by, from its files per language.
+
+    The first of :func:`file_mix`'s ``languages``, or of its
+    ``docs_config_languages`` when the set holds no code.
+    """
+    code = {lang: n for lang, n in counts.items() if _is_code_language(lang)}
+    ranked = _ranked_languages(code or counts)
+    return ranked[0]["language"] if ranked else None
+
+
+def _is_code_language(lang: str) -> bool:
+    from repowise.core.ingestion.languages.registry import REGISTRY
+
+    spec = REGISTRY.get(lang)
+    return spec is not None and spec.is_code
+
+
+def _ranked_languages(counts: Mapping[str, int]) -> list[dict[str, Any]]:
     """Busiest first; ties on the name so the order is stable across requests."""
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     return [{"language": lang, "file_count": n} for lang, n in ranked]
