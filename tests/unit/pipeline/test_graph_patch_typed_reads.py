@@ -178,6 +178,44 @@ def test_what_was_looked_for_in_vain_is_found_once_it_is_there(
     _check(tmp_path, _MISSES, edits)
 
 
+_ITEM = "class Item:\n    def run(self):\n        return 1\n"
+_SWITCHED = {
+    "pkg/__init__.py": "from .v1 import Item\n",
+    "pkg/v1/__init__.py": "from .util import *\n",
+    "pkg/v1/util.py": _ITEM,
+    "pkg/v1/near.py": "from .util import Item\n\nclass Near:\n    def __init__(self):\n        self.pt = Item()\n",
+    "pkg/v2/__init__.py": "",
+    "pkg/v2/util.py": _ITEM,
+    "app/hold.py": "from pkg import Item as It\n\nclass Holder:\n    pt: It\n",
+    "app/use.py": (
+        "from app.hold import Holder\nfrom pkg.v1.near import Near\n\n"
+        "def use(h: Holder, n: Near):\n    h.pt.run()\n    n.pt.run()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("edited", "old", "new"),
+    [
+        pytest.param("app/hold.py", "from pkg import", "from pkg.v2.util import", id="behind an alias"),
+        pytest.param("pkg/v1/near.py", "from .util", "from ..v2.util", id="relative"),
+        pytest.param("pkg/v1/__init__.py", ".util", "..v2.util", id="a star two packages away"),
+    ],
+)
+def test_a_switched_import_reaches_what_is_typed_through_it(
+    tmp_path: Path, edited: str, old: str, new: str
+) -> None:
+    _check(tmp_path, _SWITCHED, {edited: _SWITCHED[edited].replace(old, new)})
+
+
+def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _SWITCHED)
+    text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]
+    plan, wrong, _ = repo.update({**_SWITCHED, "app/hold.py": text})
+    assert not wrong
+    assert plan.scope == ("app/hold.py",)
+
+
 def test_a_row_follows_answers_that_need_each_other() -> None:
     log = ReadLog()
     for reader, asked in {
