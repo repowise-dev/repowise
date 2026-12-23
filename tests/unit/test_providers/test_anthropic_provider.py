@@ -71,7 +71,7 @@ def test_available_model_options_uses_models_endpoint(monkeypatch):
 
     captured: dict[str, object] = {}
 
-    def fake_get(url, *, headers, timeout):
+    def fake_get(url, *, headers, params, timeout):
         captured["url"] = url
         captured["headers"] = headers
         captured["timeout"] = timeout
@@ -341,3 +341,90 @@ async def test_stream_chat_marks_the_system_prompt_cacheable():
     assert provider._client.messages.stream.call_args.kwargs["system"] == [
         {"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}
     ]
+
+
+# ---------------------------------------------------------------------------
+# Effort
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _models_api(monkeypatch):
+    """A Models API with one effort model and one without; counts the reads."""
+    from repowise.core.providers.llm import anthropic as module
+
+    monkeypatch.setattr(module, "_ANTHROPIC_EFFORTS_BY_BASE", {})
+    reads: list[str] = []
+    on, off = {"supported": True}, {"supported": False}
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            effort = {"supported": True, "low": on, "medium": on, "high": on, "xhigh": off}
+            return {
+                "data": [
+                    {"id": "claude-opus-4-6", "capabilities": {"effort": effort}},
+                    {"id": "claude-haiku-4-5", "capabilities": {"effort": {"supported": False}}},
+                    {"id": "claude-opus-4-5-20251101", "capabilities": {"effort": effort}},
+                    {"id": "claude-old", "capabilities": None},
+                ]
+            }
+
+    def fake_get(url, **_kw):
+        reads.append(url)
+        return FakeResponse()
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    return reads
+
+
+def test_model_options_list_each_models_efforts(_models_api):
+    options = AnthropicProvider(api_key="k").available_model_options()
+
+    assert {o.model: o.reasoning_modes for o in options} == {
+        "claude-opus-4-6": ("auto", "low", "medium", "high"),
+        "claude-haiku-4-5": ("auto",),
+        "claude-opus-4-5-20251101": ("auto", "low", "medium", "high"),
+        "claude-old": ("auto",),
+    }
+
+
+async def _generate(model: str, reasoning: str, times: int = 1) -> AsyncMock:
+    provider = AnthropicProvider(api_key="k", model=model)
+    create = AsyncMock(return_value=_make_mock_response())
+    provider._client = MagicMock()
+    provider._client.messages.create = create
+    for _ in range(times):
+        await provider.generate("sys", "user", reasoning=reasoning)
+    return create
+
+
+async def test_generate_sends_a_supported_effort_and_lists_models_once(_models_api):
+    create = await _generate("claude-opus-4-6", "high", times=2)
+
+    assert create.call_args.kwargs["extra_body"] == {"output_config": {"effort": "high"}}
+    assert len(_models_api) == 1
+
+
+async def test_the_short_name_of_a_dated_model_takes_its_efforts(_models_api):
+    create = await _generate("claude-opus-4-5", "low")
+
+    assert create.call_args.kwargs["extra_body"] == {"output_config": {"effort": "low"}}
+
+
+async def test_auto_sends_no_effort_and_lists_no_models(_models_api):
+    create = await _generate("claude-opus-4-6", "auto")
+
+    assert "extra_body" not in create.call_args.kwargs
+    assert _models_api == []
+
+
+@pytest.mark.parametrize(
+    ("model", "reasoning"),
+    [("claude-opus-4-6", "xhigh"), ("claude-haiku-4-5", "low"), ("claude-unlisted", "low")],
+)
+async def test_an_effort_the_model_lacks_fails_before_the_call(_models_api, model, reasoning):
+    with pytest.raises(ProviderError, match=f"reasoning='{reasoning}' is not supported"):
+        await _generate(model, reasoning)
