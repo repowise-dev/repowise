@@ -69,7 +69,15 @@ def _groups(source: bytes) -> list[_Group]:
 def macro_definitions(text: str) -> list[str]:
     """The macro each ``#define`` of *text* names, those inside a comment left out."""
     found = list(_MACRO_DEFINITION.finditer(text))
-    if not found or "/*" not in text:
+    # Most files leave no ``/*`` open ahead of a ``#define`` and need no scan for comments.
+    opened = closed = at = 0
+    for m in found:
+        opened = max(opened, text.rfind("/*", at, m.start()))
+        closed = max(closed, text.rfind("*/", at, m.start()))
+        if opened > closed:
+            break
+        at = m.start()
+    else:
         return [m.group(1) for m in found]
     comments = [m.span() for m in _HIDDEN_TEXT.finditer(text) if m.group().startswith("/*")]
     starts = [start for start, _end in comments]

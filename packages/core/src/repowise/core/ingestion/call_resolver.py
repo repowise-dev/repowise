@@ -572,6 +572,7 @@ class CallResolver(
         self._cpp_reachable: dict[tuple[str, str, str | None], dict[str, str]] = {}
         self._cpp_declared_in_includes: dict[tuple[str, str], bool] = {}
         self._c_prototype_bodies: dict[tuple[str, bool], tuple[str, ...]] = {}
+        self._cpp_takes: dict[tuple[str, int], bool] = {}
         self._test_paths: dict[str, bool] = {}
 
         # Plain-name alias → the real symbol it stands for (``s`` in

@@ -1148,13 +1148,16 @@ class LanguageStrategiesMixin:
         """
         if argument_count is None:
             return True
-        members = self._overload_members.get(self._overload_rep.get(callee_id, callee_id)) or [
-            (callee_id, signature_parameter_range(self._symbols_by_id[callee_id].signature or "", "cpp"))
-        ]
-        return any(
-            admitted is None or _overload_phase(admitted, argument_count) is not None
-            for _, admitted in members
-        )
+        found = self._cpp_takes.get((callee_id, argument_count))
+        if found is None:
+            members = self._overload_members.get(self._overload_rep.get(callee_id, callee_id)) or [
+                (callee_id, signature_parameter_range(self._symbols_by_id[callee_id].signature or "", "cpp"))
+            ]
+            found = self._cpp_takes[callee_id, argument_count] = any(
+                admitted is None or _overload_phase(admitted, argument_count) is not None
+                for _, admitted in members
+            )
+        return found
 
     def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
         """Does a written ``#include`` lead *file_path* to a declaration of *name*?
@@ -1178,12 +1181,10 @@ class LanguageStrategiesMixin:
 
     def _names_c_library(self, file_path: str, call: CallSite) -> bool:
         """Is C or C++ *call* written with a name the language's own library has (``free(p)``)?"""
+        if not _is_unqualified(call):
+            return False
         language = self._language_of(file_path)
-        return (
-            language in ("c", "cpp")
-            and call.target_name in get_builtin_calls(language)
-            and _is_unqualified(call)
-        )
+        return language in ("c", "cpp") and call.target_name in get_builtin_calls(language)
 
     def _c_library_name_call(
         self, file_path: str, call: CallSite
