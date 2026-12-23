@@ -14,7 +14,7 @@ from ...index import Ancestors, Index, MemberInfo, TypeInfo
 from ...reads import ReadLog
 from ...types import Type
 from .modules import Modules, PythonImport
-from .program import Program
+from .program import Program, source_name
 from .reading import PythonReader
 from .values import builtin, known_union
 
@@ -53,6 +53,9 @@ class Python:
 
     def receiver(self, t: Type, _name: str) -> Type:
         return t
+
+    def called(self, name: str) -> str:
+        return source_name(name)
 
     def undeclared(self, _t: Type, _name: str, _index: Index) -> None:
         """``__getattr__`` needs the receiver bound, so the reader asks for it."""

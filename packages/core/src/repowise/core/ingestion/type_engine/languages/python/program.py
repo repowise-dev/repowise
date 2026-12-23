@@ -24,10 +24,14 @@ class Signature(NamedTuple):
     ret: Any
 
 
+def source_name(name: str) -> str:
+    """The name in the source: a lowering keeps the function ``save`` as ``save()``, and as
+    ``save#1()`` where the class defines it again."""
+    return name.removesuffix("()").partition("#")[0]
+
+
 def function_name(function: MemberInfo) -> str:
-    """The name in the source: a lowering keeps ``save`` as ``save()``, and ``save#1()``
-    where the class defines it again."""
-    return function.name[:-2].partition("#")[0]
+    return source_name(function.name)
 
 
 def from_library(path: str) -> bool:

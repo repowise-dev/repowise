@@ -170,12 +170,12 @@ def test_dotted_and_quoted_dotted_annotations_type_parameter(tmp_path: Path) -> 
         },
     )
     assert calls[("pkg/ops.py::use_imported", "pkg/script.py::ScriptDirectory::run_env")] == (
-        "receiver_typed_import",
-        0.88,
+        "type_engine",
+        0.93,
     )
     assert calls[("pkg/ops.py::use_quoted", "pkg/script.py::ScriptDirectory::run_env")] == (
-        "receiver_typed_import",
-        0.88,
+        "type_engine",
+        0.93,
     )
 
 
@@ -193,8 +193,8 @@ def test_from_import_module_follows_init_reexport(tmp_path: Path) -> None:
         {"pkg/ops.py": ("from . import util\n\ndef run():\n    util.warn('hi')\n")},
     )
     assert calls[("pkg/ops.py::run", "pkg/util/messaging.py::warn")] == (
-        "module_alias",
-        0.88,
+        "type_engine",
+        0.93,
     )
 
 
@@ -211,12 +211,12 @@ def test_classmethod_returning_only_cls_types_result(tmp_path: Path) -> None:
         },
     )
     assert calls[("pkg/command.py::current", "pkg/script.py::ScriptDirectory::run_env")] == (
-        "receiver_typed_import",
-        0.88,
+        "type_engine",
+        0.93,
     )
 
 
-def test_classmethod_mixed_returns_and_shadowed_cls_stay_untyped(tmp_path: Path) -> None:
+def test_a_classmethod_that_may_return_none_types_its_result(tmp_path: Path) -> None:
     calls = _pkg_calls(
         tmp_path,
         {
@@ -231,7 +231,7 @@ def test_classmethod_mixed_returns_and_shadowed_cls_stay_untyped(tmp_path: Path)
             )
         },
     )
-    assert ("pkg/command.py::mixed", "pkg/script.py::ScriptDirectory::run_env") not in calls
+    assert ("pkg/command.py::mixed", "pkg/script.py::ScriptDirectory::run_env") in calls
     assert ("pkg/command.py::shadowed", "pkg/script.py::ScriptDirectory::run_env") not in calls
 
 
@@ -286,13 +286,13 @@ def test_a_dotted_annotation_can_name_a_nested_class(tmp_path: Path) -> None:
         ('cls("(")', True),
         ('cls("#", ")")  # built', True),
         ("cls(\n            1,\n        )", True),
-        ('cls("(") if flag else None', False),
-        ('cls("#") if flag else None', False),
-        ("cls(\n            1,\n        ) if flag else None", False),
+        ('cls("(") if flag else None', True),
+        ('cls("#") if flag else None', True),
+        ("cls(\n            1,\n        ) if flag else None", True),
         ("cls(1).copy()", False),
     ],
 )
-def test_a_return_types_the_call_only_when_cls_call_is_all_of_it(
+def test_a_returned_cls_call_types_the_call(
     tmp_path: Path, returned: str, typed: bool
 ) -> None:
     calls = _pkg_calls(

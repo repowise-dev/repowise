@@ -31,7 +31,7 @@ from .php_body import BodyReader
 from .php_doc import Doc, read_doc
 from .php_expr import Function, named, returned, text, variable
 from .php_names import Names
-from .python_scope import Unit
+from .definitions import Unit
 from .symbols import SymbolIds
 
 #: The type that holds the functions of a namespace.

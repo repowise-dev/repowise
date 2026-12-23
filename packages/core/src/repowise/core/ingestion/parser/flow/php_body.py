@@ -7,7 +7,7 @@ from typing import Any
 
 from .php_doc import read_doc
 from .php_expr import ExpressionReader, named, path_of, text, variable
-from .python_scope import State, ref
+from .definitions import State, ref
 
 _CLASSES = frozenset(
     {"class_declaration", "interface_declaration", "trait_declaration", "enum_declaration"}
