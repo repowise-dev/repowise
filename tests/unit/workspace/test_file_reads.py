@@ -21,6 +21,9 @@ from repowise.core.workspace.extractors.http.file_reads import (
     ROUTE_SOURCES,
     CallReads,
     RouteReads,
+    World,
+    _Asked,
+    _Path,
 )
 from repowise.core.workspace.extractors.http.flask import FlaskDialect
 from repowise.core.workspace.extractors.http.python_clients import PythonClientsDialect
@@ -279,6 +282,7 @@ def test_what_was_read_without_an_index_is_read_again_with_one(tmp_path: Path) -
         "    return (await fetch(path)).json();\n"
         "  }\n"
         "  get() { return this.call<string>('/api/snapshots'); }\n"
+        "  any(u: string) { return this.call<string>(u); }\n"
         "}\n",
         encoding="utf-8",
     )
@@ -286,13 +290,59 @@ def test_what_was_read_without_an_index_is_read_again_with_one(tmp_path: Path) -
         IndexedSymbol(
             f"api.ts::{name}", name, f"Api.{name}", "method", name, "api.ts", start, end, "public"
         )
-        for name, start, end in (("call", 2, 4), ("get", 5, 5))
+        for name, start, end in (("call", 2, 4), ("get", 5, 5), ("any", 6, 6))
     ]
     kept = _kept(root)
     assert _read(root, None, kept) != _read(root, _index(root, symbols))
     for reads in kept:
         reads.save()
-    assert _read(root, _index(root, symbols), _kept(root)) == _read(root, _index(root, symbols))
+    fresh = _read(root, _index(root, symbols))
+    assert fresh[1]["http_consumer_unresolved"] == 1
+    kept = _kept(root)
+    assert _read(root, _index(root, symbols), kept) == fresh
+    for reads in kept:
+        reads.save()
+    # And the call it could not resolve is counted from the kept rows too.
+    kept = _kept(root)
+    assert _read(root, _index(root, symbols), kept) == fresh
+    assert [r.read for r in kept] == [0, 0]
+
+
+def test_a_caller_may_change_the_rows_it_gets(repo: Path) -> None:
+    _keep(repo)
+    for _ in range(2):  # rows read from the store, then rows saved again from it
+        routes, calls = kept = _kept(repo)
+        found = HttpExtractor().extract(
+            repo, "r", repo_index=_index(repo), route_reads=routes, call_reads=calls
+        )
+        for contract in found:
+            contract.service = "changed"
+            contract.meta["changed"] = "yes"
+        for reads in kept:
+            reads.save()
+    assert _read(repo, _index(repo), _kept(repo)) == _read(repo, _index(repo))
+
+
+def test_a_full_read_takes_nothing_from_the_store(repo: Path) -> None:
+    _keep(repo)
+    routes = RouteReads(repo / ".repowise", reuse=False)
+    HttpRouteExtractor().extract(repo, "r", repo_index=_index(repo), route_reads=routes)
+    assert routes.reused == 0
+    assert routes.read
+
+
+def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
+    """A file written between two questions: the rows and the digest are of one version."""
+    (tmp_path / "a.rb").write_bytes(b"old")
+    world = World(tmp_path, None)
+    asked, later = _Asked(False), _Asked(False)
+    assert (_Path(world, asked) / "a.rb").read_text() == "old"
+    assert world.still_says(asked, "all")
+    (tmp_path / "a.rb").write_bytes(b"new")
+    assert (_Path(world, later) / "a.rb").read_text() == "new"
+    assert asked.disk != later.disk
+    assert World(tmp_path, None).still_says(later, "all")
+    assert not World(tmp_path, None).still_says(asked, "all")
 
 
 def test_a_file_a_dialect_failed_on_is_read_again(
@@ -392,7 +442,7 @@ def test_a_question_that_cannot_be_asked_again_keeps_nothing(
 
 #: Modules that read the disk. Each must reach it through the ``repo_root`` of
 #: the context it was handed (or a root derived from it), and be covered by an
-#: edit above; ``apex_callouts`` reads client calls, which are never kept.
+#: edit above; a file ``apex_callouts`` finds by a glob is read each time.
 _DISK_READERS = {"apex_callouts", "fastapi", "flask_views", "go_register", "rails_routes"}
 _DISK_CALLS = {
     "exists", "glob", "is_dir", "is_file", "isdir", "isfile", "iter_glob", "iterdir",

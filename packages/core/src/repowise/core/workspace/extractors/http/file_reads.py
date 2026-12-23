@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -173,16 +174,21 @@ class _Path:
         return _Path(self._world, self._asked, rel)
 
     def is_file(self) -> bool:
-        return bool(self._ask("is_file"))
+        rel = str(self._rel)
+        answer = self._asked.disk["is_file", rel] = self._world.disk("is_file", rel)
+        return bool(answer)
 
     def read_text(self, encoding: str | None = None, errors: str | None = None) -> str:
-        self._ask("bytes")
-        return self._real().read_text(encoding=encoding, errors=errors)
-
-    def _ask(self, question: str) -> bool | bytes | None:
-        rel = str(self._rel)
-        answer = self._asked.disk[question, rel] = self._world.disk(question, rel)
-        return answer
+        # The answer is noted from the bytes handed over, so a write in between
+        # cannot leave one version's digest beside another's rows.
+        key = ("bytes", str(self._rel))
+        try:
+            raw = self._real().read_bytes()
+        except OSError:
+            self._asked.disk[key] = None
+            raise
+        self._asked.disk[key] = _digest(raw)
+        return io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, errors=errors).read()
 
     def _real(self) -> Path:
         return self._world.root / self._rel
