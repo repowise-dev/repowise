@@ -7,7 +7,7 @@ from typing import Any
 
 from .frontend import UNDECIDED
 from .index import Ancestor, Index
-from .types import Type, agrees, erase, mentions, union
+from .types import Type, agrees, erase, mentions, paired, union
 
 #: Scores of a conversion: 0 is the same type, a higher one is farther. ``FREE`` fits
 #: because nothing is known against it, and says nothing about the match.
@@ -56,7 +56,7 @@ class Relations:
         if a[0] == "f" or p[0] == "f":
             return self._functions(a, p)
         if a[0] == "t" and p[0] == "t":
-            return self._all(a[1], p[1]) if len(a[1]) == len(p[1]) else None
+            return self._all(zip(a[1], p[1], strict=True)) if len(a[1]) == len(p[1]) else None
         if p[0] == "x" and a[0] in ("t", "a"):
             return FREE
         if p[0] == "a":
@@ -68,13 +68,13 @@ class Relations:
     def _of_union(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
         """Every arm of *a* has to go, and it may go to any arm of *p*."""
         if a[0] == "u":
-            return self._all(a[1], (p,) * len(a[1]))
+            return self._all((arm, p) for arm in a[1])
         scores = [score for arm in p[1] if (score := self.converts(a, arm)) is not None]
         return min(scores) if scores else None
 
-    def _all(self, given: tuple[Type, ...], wanted: tuple[Type, ...]) -> int | None:
+    def _all(self, pairs: Iterable[tuple[Type, Type]]) -> int | None:
         worst = SAME
-        for a, p in zip(given, wanted, strict=True):
+        for a, p in pairs:
             score = self.converts(a, p)
             if score is None:
                 return None
@@ -94,9 +94,10 @@ class Relations:
             other = p if given is not None else a
             maybe = other is not None and other[0] == "x" and self.lang.may_be_function(other)
             return FREE if maybe else None
-        if len(given[1]) != len(wanted[1]):
+        pairs = paired(wanted, given)
+        if pairs is None:
             return None
-        takes, gives = self._all(wanted[1], given[1]), self.converts(given[2], wanted[2])
+        takes, gives = self._all(pairs), self.converts(given[2], wanted[2])
         return None if takes is None or gives is None else min(1, max(takes, gives))
 
     def _to_array(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
@@ -219,9 +220,10 @@ class Relations:
 
     def _unify_functions(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
         wanted, given = self.index.function_type(p), self.index.function_type(a)
-        if wanted is None or given is None or len(wanted[1]) != len(given[1]):
+        pairs = paired(wanted, given) if wanted is not None and given is not None else None
+        if wanted is None or given is None or pairs is None:
             return
-        for inner, outer in zip(wanted[1], given[1], strict=True):
+        for inner, outer in pairs:
             self.unify(inner, outer, owner, bound)
         self.unify(wanted[2], given[2], owner, bound)
 
