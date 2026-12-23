@@ -84,7 +84,10 @@ from ._shared import (
 from .callbacks import CallbackParameterTypes, _TypedCallback
 from .cpp import CppFieldOwners, _CppFacts
 from .csharp import CSharpTypeVisibility
+<<<<<<< HEAD
 from .gdscript import GDScriptTypes
+=======
+>>>>>>> origin/main
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
 from .python import PythonTypes
@@ -370,7 +373,10 @@ class ReceiverTypingMixin(
     CSharpTypeVisibility,
     JavaTypeVisibility,
     PythonTypes,
+<<<<<<< HEAD
     GDScriptTypes,
+=======
+>>>>>>> origin/main
     GoReturnTypes,
     RustReturnTypes,
     RangeVariableTypes,

@@ -507,7 +507,11 @@ Java, Go, Kotlin and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
+<<<<<<< HEAD
 language in place of the tiers. C#, Python and GDScript have one, the type engine
+=======
+language in place of the tiers. C# and Python have one, the type engine
+>>>>>>> origin/main
 (`ingestion/type_engine/`): it types every expression of a method body from the
 facts the parser stored for the file, applies the language's own lookup rules, and
 stamps its edges `type_engine`. Where C#'s overload rules leave several members it

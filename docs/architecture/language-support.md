@@ -530,7 +530,11 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
+<<<<<<< HEAD
 A language with an engine is not resolved by the tiers. C#, Python and GDScript have one. The
+=======
+A language with an engine is not resolved by the tiers. C# and Python have one. The
+>>>>>>> origin/main
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -545,7 +549,10 @@ parser lowers each file to compact facts while the tree is open
 | `definitions.py` | Reads a body whose lowering already says which assignments reach each use of a name |
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
+<<<<<<< HEAD
 | `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
+=======
+>>>>>>> origin/main
 
 A call the engine cannot settle has no edge, and never falls back to a name
 match. The members a refused overload was between are kept on the caller, so dead
