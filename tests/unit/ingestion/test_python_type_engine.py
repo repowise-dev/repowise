@@ -797,3 +797,115 @@ def go(h: Holder):
     assert found["shared"] == found["both"] == "A.run B.run"
     assert found["picked"] == found["only"] == "A.run"
     assert "run" not in found["far"]
+
+
+_SHAPES = """
+class Shape:
+    def draw(self): ...
+
+class Other:
+    def draw(self): ...
+
+"""
+
+
+class TestWhatAnnotatesAName:
+    """A colon, a comment or a keyword argument that only looks like a declaration."""
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "def run(s: Shape):\n    if s:\n        s.name = 1\n    s.«1»draw()",
+            "def run(s: Shape):\n    if s: s.name = 1\n    s.«1»draw()",
+            "def run(s: Shape):\n    with s:\n        s.«1»draw()",
+            "def run(self, s: Shape):\n    for a in s:\n        self.x = a\n    s.«1»draw()",
+            "def run(s: Shape, xs):\n    xs.sort(key=lambda s: s.name)\n    s.«1»draw()",
+            "def run(s: Shape, xs):\n    xs.sort(key=lambda a, s: s.name)\n    s.«1»draw()",
+            "def run(s: Shape, conf):\n    d = {s: conf.value, 1: 2}\n    s.«1»draw()",
+            "def run(s: Shape, conf):\n    d = {\n        s: conf.value,\n    }\n    s.«1»draw()",
+            'def run(s: Shape):\n    d = {s: "Name", 1: 2}\n    s.«1»draw()',
+            "def run(s: Shape, xs):\n    d = xs[s:xs.end]\n    s.«1»draw()",
+            "def run(s: Shape, xs):\n    d = xs[\n        s:xs.end\n    ]\n    s.«1»draw()",
+            "def run(s: Shape, key=lambda s: s.name):\n    s.«1»draw()",
+            "def run(s: Shape, xs=TABLE[s:conf.end]):\n    s.«1»draw()",
+            "def run():\n    s: Shape = caplog.records[0]\n    s.«1»draw()",
+            "def run():\n    s = Shape()\n    s.«1»draw()",
+            "def run(\n    self,\n    s: Shape,\n):\n    s.«1»draw()",
+        ],
+    )
+    def test_the_declared_type_stands(self, one, body: str) -> None:
+        assert one(_SHAPES + body + "\n") == {"1": "Shape.draw"}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "def run(s: shapes.Shape):\n    s.«1»draw()",
+            'async def run(\n    a=(1, ")"),\n    *,\n    s: shapes.Shape = None,\n):\n    s.«1»draw()',
+            "def run(key=lambda a: a.b, s: shapes.Shape = None):\n    s.«1»draw()",
+            "def run[T](s: shapes.Shape) -> T:\n    s.«1»draw()",
+            "def run():\n    s: shapes.Shape = make()\n    s.«1»draw()",
+        ],
+    )
+    def test_a_dotted_annotation(self, tmp_path: Path, body: str) -> None:
+        files = {"shapes.py": _SHAPES, "m.py": "import shapes\n\n" + body + "\n"}
+        assert _ask(tmp_path, files) == {"1": "Shape.draw"}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            'def run(s):\n    """Do it.\n\n    s: Shape that owns this run.\n    """\n    s.«1»draw()',
+            "def run(s):\n    # s: Shape once lived here\n    s.«1»draw()",
+            "def run(s):\n    dispatch(s=Shape())\n    s.«1»draw()",
+            "def run(b: list[Shape]):\n    b.«1»draw()",
+            "def run():\n    s = build_shape()\n    s.«1»draw()",
+        ],
+    )
+    def test_no_declaration_types_nothing(self, one, body: str) -> None:
+        assert not one(_SHAPES + body + "\n")["1"].endswith("draw")
+
+    def test_a_parameter_the_parser_could_not_read_types_nothing(self, one) -> None:
+        body = "x = broken(\n\ndef run(s: Shape):\n    s.«1»draw()\n"
+        assert one(_SHAPES + body) == {"1": "?receiver"}
+
+    def test_the_last_of_two_values_is_the_one_called(self, one) -> None:
+        body = "def run():\n    s = Shape()\n    s = Other()\n    s.«1»draw()\n"
+        assert one(_SHAPES + body) == {"1": "Other.draw"}
+
+    def test_an_optional_is_called_as_its_payload(self, one) -> None:
+        body = "from typing import Optional\n\ndef run(s: Optional[Shape]):\n    s.«1»draw()\n"
+        assert one(_SHAPES + body) == {"1": "Shape.draw"}
+
+    def test_annotations_and_defaults_bind_no_name(self, one) -> None:
+        body = "def make(): ...\n\ndef run(a: make, b=make):\n    «1»make()\n"
+        assert one(body) == {"1": "make"}
+
+
+class TestWhatACallAssigns:
+    """``x = f(..)`` as a statement, and the shapes that only look like it."""
+
+    _MAKERS = """
+class Client:
+    def get(self, end) -> Shape: ...
+
+async def later() -> Shape: ...
+
+def g() -> Shape: ...
+
+def pair() -> tuple[Shape, Other]: ...
+
+"""
+
+    @pytest.mark.parametrize(
+        ("body", "runs"),
+        [
+            ("r = c.get(\n        ')'\n    )\n    r.«1»draw()", "Shape.draw"),
+            ("r = await later()\n    r.«1»draw()", "Shape.draw"),
+            ("r = later()\n    r.«1»draw()", None),
+            ("r = Other()\n    r == g()\n    r.«1»draw()", "Other.draw"),
+            ("a, r = pair()\n    r.«1»draw()", "Other.draw"),
+            ("r = g(); r = Other()\n    r.«1»draw()", "Other.draw"),
+        ],
+    )
+    def test_a_call_types_the_name(self, one, body: str, runs: str | None) -> None:
+        found = one(_SHAPES + self._MAKERS + f"async def run(c: Client):\n    {body}\n")["1"]
+        assert found == runs if runs else not found.endswith("draw")
