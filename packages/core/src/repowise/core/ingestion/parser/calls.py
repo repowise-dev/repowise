@@ -802,6 +802,25 @@ def _rust_token_receiver(joint: Node) -> str | None:
     return "::".join(reversed(path)) or None
 
 
+def _cpp_reads_as_comparison(target_node: Node) -> bool:
+    """Is ``f<..>(x)`` written ``a < b > (c)`` or ``a < b && c > (d)``?
+
+    The grammar has no names to tell the two apart. A template's ``<`` follows its name.
+    """
+    named = target_node.parent
+    if named is None or named.type != "template_function":
+        return False
+    arguments = named.child_by_field_name("arguments")
+    if arguments is None or arguments.start_byte != target_node.end_byte:
+        return True
+    return any(
+        child.type == "binary_expression"
+        and (operator := child.child_by_field_name("operator")) is not None
+        and operator.type in ("&&", "||")
+        for child in arguments.named_children
+    )
+
+
 def _call_names(
     capture_dict: dict,
     site_node: Node,
@@ -831,7 +850,11 @@ def _call_names(
         target_name in call_builtins
         and not (language in ("perl", "python") and receiver_nodes)
         and not (language == "rust" and site_node.type != "macro_invocation")
+        # A header may define its own ``assert`` or ``free``; the resolver asks the includes.
+        and not (language in ("c", "cpp") and target_node.parent == site_node)
     ):
+        return None
+    if language == "cpp" and _cpp_reads_as_comparison(target_node):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function

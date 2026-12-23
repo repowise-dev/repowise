@@ -953,7 +953,8 @@ class CallResolver(
         C-family prototypes pair member by member (``_c_definition_of``).
         """
         redirects: dict[str, str] = {}
-        for decl_file, decl, decl_index in declarations:
+        wrappers = self._self_wrapping_macros(definitions)
+        for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:
                 target = self._c_definition_of(decl_file, decl, decl_index, rows)
@@ -968,6 +969,34 @@ class CallResolver(
             if defined is not None:
                 redirects[decl_index] = defined
         return redirects
+
+    def _self_wrapping_macros(self, definitions: _Definitions) -> _Declarations:
+        """The C and C++ macros that call the function they are named after, out of *definitions*.
+
+        ``#define error(...) (error(__VA_ARGS__), -1)`` is one more declaration
+        of ``error``: its call is never expanded again. Only a name that also
+        has a body is read, which keeps source reads off every other macro.
+        """
+        wrappers: _Declarations = []
+        for name, defined_in in self._c_macro_definitions().items():
+            rows = definitions.get((None, name), [])
+            if len(rows) < 2:
+                continue
+            for row in list(rows):
+                path, index_id, sym = row
+                if path in defined_in and self._wraps_itself(path, sym):
+                    wrappers.append((path, sym, index_id))
+                    rows.remove(row)
+        return wrappers
+
+    def _wraps_itself(self, path: str, sym: Symbol) -> bool:
+        """Is *sym* a function macro whose replacement calls its own name?"""
+        lines = self._lines_of(path)[sym.start_line - 1 : sym.end_line]
+        if not lines or not lines[0].lstrip().startswith("#"):
+            return False
+        last = next((i for i, line in enumerate(lines) if not line.endswith("\\")), len(lines))
+        _head, _, body = "\n".join(lines[: last + 1]).partition(")")
+        return re.search(rf"(?<![\w.>]){re.escape(sym.name)}\s*\(", body) is not None
 
     def _defining_set(
         self, decl_file: str, parent: str | None, candidates: list[tuple[str, str]]
@@ -1276,6 +1305,7 @@ class CallResolver(
             hits: tuple[ResolvedCall, ...]
             site: ExternalCallSite | None = None
             why: Undecided | None
+            library = False
             if engine is not None:
                 answered = engine.edges(file_path, call)
                 hits = tuple(
@@ -1289,11 +1319,15 @@ class CallResolver(
                 if answered and not hits:
                     why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:
-                call = self._typed_arguments(file_path, call)
-                hit, why = self._tiered_call(file_path, call)
+                library = self._names_c_library(file_path, call)
+                if library:
+                    hit, why = self._c_library_name_call(file_path, call), None
+                else:
+                    call = self._typed_arguments(file_path, call)
+                    hit, why = self._tiered_call(file_path, call)
                 hits = (hit,) if hit is not None else ()
 
-            if not hits and external is not None:
+            if not hits and external is not None and not library:
                 try:
                     site = self._external_call_site(file_path, call)
                 except Exception as exc:  # a derived record never fails the graph
@@ -1347,9 +1381,12 @@ class CallResolver(
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
         if settled is not None:
+            competing = self._competing_definitions(settled.callee_id)
+            if competing:
+                return None, Undecided("unresolved", competing)
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
-        return None, Undecided("unresolved")
+        return None, Undecided("unresolved", self._undecided_among(file_path, call))
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Carry *resolved* through prototypes, aliases and overload sets to its body.

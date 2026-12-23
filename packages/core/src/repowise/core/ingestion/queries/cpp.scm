@@ -398,11 +398,24 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple function call: foo(args)
+; Simple function call: foo(args), foo<T>(args)
 (call_expression
-  function: (identifier) @call.target
+  function: [
+    (identifier) @call.target
+    (template_function name: (identifier) @call.target)
+  ]
   arguments: (argument_list) @call.arguments
 ) @call.site
+
+; A loop macro with a block, ``list_for_each(p, head) { .. }``: a function with no
+; type is not C or C++ inside a body, so the grammar's definition is a call.
+(compound_statement
+  (function_definition
+    !type
+    declarator: (function_declarator
+      declarator: (identifier) @call.target
+      parameters: (parameter_list) @call.arguments)
+  ) @call.site)
 
 ; Method call: obj.method(args) or obj->method(args), and the two ``this``
 ; spellings. ``this->m()`` keeps ``this`` as the receiver, which the resolver
@@ -421,7 +434,10 @@
         argument: (this)
         field: (field_identifier) @call.receiver)
     ]
-    field: (field_identifier) @call.target
+    field: [
+      (field_identifier) @call.target
+      (template_method name: (field_identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -429,7 +445,10 @@
 ; Scoped call: ClassName::method(args) or namespace::function(args)
 (call_expression
   function: (qualified_identifier
-    name: (identifier) @call.target
+    name: [
+      (identifier) @call.target
+      (template_function name: (identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -442,7 +461,10 @@
 (call_expression
   function: (qualified_identifier
     scope: (_) @call.scope
-    name: (identifier) @call.target
+    name: [
+      (identifier) @call.target
+      (template_function name: (identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -460,7 +482,10 @@
   function: (qualified_identifier
     name: (qualified_identifier
       scope: (namespace_identifier) @call.scope
-      name: (identifier) @call.target
+      name: [
+        (identifier) @call.target
+        (template_function name: (identifier) @call.target)
+      ]
     )
   )
   arguments: (argument_list) @call.arguments
