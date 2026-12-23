@@ -1741,7 +1741,8 @@ class TestNarrowingShapes:
             "  public void f(int a, int b) { f(a); }\n"
             "}\n"
         )
-        edges = _edges(tmp_path, {"app/Base.java": ("java", base), "app/Derived.java": ("java", derived)})
+        graph = _graph({"app/Base.java": ("java", base), "app/Derived.java": ("java", derived)})
+        edges = {(s, t) for s, t, d in graph.edges(data=True) if d.get("edge_type") == "calls"}
         assert edges == {("app/Derived.java::Derived::f", "app/Base.java::Base::f")}
 
 

@@ -32,6 +32,7 @@ from ...batches import scalars_in
 from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
+from .index_presence import finding_in_index
 from .shown import gated_counts, shown, ungated
 
 
@@ -240,7 +241,8 @@ async def get_dead_code_findings(
     """Return dead code findings filtered by kind, confidence, and status.
 
     ``status=None`` reads every status, for a lookup by id that must still
-    answer once a finding was resolved, dismissed or acknowledged.
+    answer once a finding was resolved, dismissed or acknowledged, or its file
+    left the index.
 
     Kinds the finding-type registry withholds are left out unless
     ``include_withheld``; naming a provisional ``kind`` is an explicit request.
@@ -258,7 +260,7 @@ async def get_dead_code_findings(
         DeadCodeFinding.confidence >= min_confidence,
     )
     if status is not None:
-        q = q.where(DeadCodeFinding.status == status)
+        q = q.where(DeadCodeFinding.status == status, finding_in_index(DeadCodeFinding))
     if kind is not None:
         q = q.where(DeadCodeFinding.kind == kind)
     if not include_withheld:

@@ -530,6 +530,7 @@ SET churn_percentile = {prank},
             "high_commits_90d": HOTSPOT_HIGH_COMMITS_90D,
             "min_temporal_score": HOTSPOT_MIN_TEMPORAL_SCORE,
         },
+        execution_options={"repository_id": repository_id},
     )
     await session.flush()
     return row_count

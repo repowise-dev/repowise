@@ -99,6 +99,7 @@ from ...read_snapshots import (
 from ._notes import KEEP, next_note
 from .dead_code import finding_origins
 from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
+from .index_presence import on_indexed_file
 
 logger = logging.getLogger(__name__)
 
@@ -473,7 +474,7 @@ async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -
                 func.count(CoverageFile.id),
                 func.max(CoverageFile.ingested_at),
                 func.max(CoverageFile.ingested_commit_sha),
-            ).where(CoverageFile.repository_id == repo_id)
+            ).where(CoverageFile.repository_id == repo_id, on_indexed_file(CoverageFile))
         )
     ).one()
     partial = False
@@ -707,7 +708,8 @@ async def write_read_snapshots(
     # kind that failed may have left an older row, which the commit drops.
     if written:
         # ``fix_first`` writes its counts row beside it.
-        await mark_current(session, frozenset({kind for kind, _ in writers} | {COUNTS_KIND}))
+        kinds = frozenset({kind for kind, _ in writers} | {COUNTS_KIND})
+        await mark_current(session, repo_id, kinds)
     # The run's component snapshot and its events read the same final stores.
     try:
         from repowise.core.events.store import record_snapshot

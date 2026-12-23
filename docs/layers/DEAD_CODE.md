@@ -283,7 +283,8 @@ is built.
   overrides the individual toggles.
 - **Triage in the dashboard.** Each finding has a status: `open`,
   `acknowledged`, `resolved` or `false_positive`. Set it per row or in bulk. A
-  finding you have acted on is not re-opened by later `repowise update` runs.
+  finding you have acted on is not re-opened by later `repowise update` or full
+  runs, also when its file leaves the index for a while or is renamed.
 - **Excluding paths.** `.repowiseIgnore` files and `exclude_patterns` in
   `.repowise/config.yaml` remove paths from indexing (see
   [CONFIG.md](../reference/CONFIG.md)). An excluded file's own imports leave

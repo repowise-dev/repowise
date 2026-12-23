@@ -659,7 +659,7 @@ async def store_plan_ranks(
     ]
     statement = (
         update(table)
-        .where(table.c.id == bindparam("plan_id"))
+        .where(table.c.repository_id == repository_id, table.c.id == bindparam("plan_id"))
         .values(
             rank_position=bindparam("position"),
             blast_size=bindparam("surface"),
