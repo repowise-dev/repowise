@@ -547,7 +547,9 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
 
     assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
-    assert _graph_update(incremental)["metrics"] == "reused"
+    record = _graph_update(incremental)
+    assert record["metrics"] == "reused"
+    assert record["edited_files"] == 1 < record["indexed_files"]
     timings = _timings(incremental)
     assert "rebuild.metrics" not in timings
     assert "persist.graph_nodes.upsert" not in timings
