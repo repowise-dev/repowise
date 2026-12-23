@@ -20,6 +20,7 @@ from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .return_types import signature_parameter_range, signature_parameters
 from .symbol_identity import (
+    build_variant_set,
     erased_parameter_types,
     erased_type,
     file_of_symbol,
@@ -606,6 +607,7 @@ class OverloadSelectionMixin:
         """Record overload sets and Rust build variants for one parsed file."""
         members: dict[tuple[str, str | None], list[Symbol]] = defaultdict(list)
         variants: dict[str, list[Symbol]] = defaultdict(list)
+        owned: dict[str, list[Symbol]] = defaultdict(list)
         plain = {sym.id: sym for sym in parsed.symbols if split_symbol_id(sym.id)[1] is None}
 
         for sym in parsed.symbols:
@@ -619,7 +621,11 @@ class OverloadSelectionMixin:
             if payload[0].isdigit():
                 members[(base, sym.extension_receiver)].append(sym)
             else:
-                variants[base].append(sym)
+                variant_of = build_variant_set(sym.id)
+                if variant_of is not None:
+                    variants[variant_of].append(sym)
+                if variant_of != base:
+                    owned[base].append(sym)
 
         representatives: dict[str, str] = {}
 
@@ -648,6 +654,12 @@ class OverloadSelectionMixin:
             for sym_id in ids:
                 representatives[sym_id] = ids[0]
                 self._variant_siblings[sym_id] = ids
+
+        # A name looked up without its trait or enum answers with the member that
+        # keeps the plain id, else the first.
+        for base, group in owned.items():
+            first = plain.get(base) or min(variants.get(base) or group, key=lambda s: s.start_line)
+            representatives.update((sym.id, first.id) for sym in group)
 
         return representatives
 
