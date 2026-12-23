@@ -6,7 +6,7 @@ from typing import Any
 
 from repowise.core.ingestion.type_engine.evaluate import Evaluator
 from repowise.core.ingestion.type_engine.facts import (
-    FileFacts,
+    FlowFacts,
     Header,
     Member,
     Param,
@@ -155,8 +155,10 @@ def test_a_read_reaches_the_file_that_asked_even_where_nothing_was_found() -> No
     assert not index.exported("a.x", "g")
     info = index.info(_of(index, "A"))
     assert info is not None and not index.own(info, "Stop")
+    assert index.alias("c.x", "Gone") is None
     index.log.leave()
-    for key in (("export", "a.x", "g"), ("type", "A"), ("member", info.key, "Stop")):
+    asked = [("export", "a.x", "g"), ("type", "A"), ("member", info.key, "Stop")]
+    for key in (*asked, ("scope", "c.x")):
         assert index.log.reach([key]) == {"b.x"}
 
 
@@ -217,7 +219,7 @@ def test_equal_declarations_load_as_one_object_and_keep_their_types() -> None:
         return Member("field", name, value=("lit", None, constant))
 
     header = Header((), (made("a", 1), made("b", 1), made("c", True)))
-    first, second, third = unpack_header(pack(FileFacts(header, ()))).members
+    first, second, third = unpack_header(pack(FlowFacts(header, ())), {}).members
     assert first.value == ("lit", None, 1)
     assert first.value is second.value
     assert third.value[2] is True
@@ -226,3 +228,14 @@ def test_equal_declarations_load_as_one_object_and_keep_their_types() -> None:
 def test_the_names_the_repo_can_call_include_those_outside_any_type() -> None:
     index = _index(_type("Order", _run("Order")), members=(Member("tool", "function"),))
     assert index.own_names() == {"Order", "Run", "tool"}
+
+
+def test_an_alias_keeps_its_place_among_the_types_of_a_file() -> None:
+    index = _index(
+        TypeDecl("Short", "alias", bases=(_named("Outer"),)),
+        TypeDecl("Outer", "class", line=3),
+        TypeDecl("Inner", "class", outer=1, line=4),
+    )
+    inner = _info(index, "Inner")
+    assert inner.outer is _info(index, "Outer")
+    assert inner.fragments[0].line == 3

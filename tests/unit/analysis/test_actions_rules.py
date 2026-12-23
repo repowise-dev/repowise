@@ -17,7 +17,7 @@ from repowise.core.analysis.actions.facts import (
     DeadFacts,
     DecisionFacts,
     DriftFacts,
-    FileFacts,
+    FlowFacts,
     LeadFinding,
     RecentFinding,
     RuntimeState,
@@ -30,7 +30,7 @@ ANCHOR = datetime(2026, 9, 28, 12, 0)
 NOW = ANCHOR + timedelta(days=1)
 
 
-def _file(path: str, **kw) -> FileFacts:
+def _file(path: str, **kw) -> FlowFacts:
     base = dict(
         path=path,
         is_test=False,
@@ -50,10 +50,10 @@ def _file(path: str, **kw) -> FileFacts:
         tests_reaching=0,
     )
     base.update(kw)
-    return FileFacts(**base)
+    return FlowFacts(**base)
 
 
-def _facts(files: list[FileFacts] = (), **kw) -> RepoFacts:
+def _facts(files: list[FlowFacts] = (), **kw) -> RepoFacts:
     kw.setdefault("fix_commits_90d", sum(f.fix_commits_90d for f in files))
     return RepoFacts(anchor=kw.pop("anchor", ANCHOR), files={f.path: f for f in files}, **kw)
 
@@ -339,7 +339,7 @@ def _concentration_facts() -> RepoFacts:
         {"u6", "u7", "u8", "u9"},
         {"u0", "u2", "u5", "u9"},
     ]
-    files: list[FileFacts] = []
+    files: list[FlowFacts] = []
     fix_shas: dict[str, frozenset[str]] = {}
     for i, shas in enumerate(update_shas):
         p = f"pkg/cli/update/a{i}.py"
@@ -660,7 +660,7 @@ def test_dead_code_excludes_standalone_dirs() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _owned() -> FileFacts:
+def _owned() -> FlowFacts:
     return _file("src/a.py", owner_key="k", owner_name="Ada", owner_pct=0.9)
 
 
@@ -695,7 +695,7 @@ def test_stale_decision_needs_accepted_decisions() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _many_files(n: int = 25) -> list[FileFacts]:
+def _many_files(n: int = 25) -> list[FlowFacts]:
     return [_file(f"src/f{i}.py", fix_commits_90d=0, bug_magnet=False) for i in range(n)]
 
 

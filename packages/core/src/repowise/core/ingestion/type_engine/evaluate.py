@@ -290,7 +290,7 @@ class Evaluator:
     # -- Names and members ---------------------------------------------------
 
     def _targs(self, written: Iterable[Any], env: Scope) -> tuple[Type, ...]:
-        return tuple(self.index.resolve(ref, env.at) for ref in written)
+        return tuple([self.index.resolve(ref, env.at) for ref in written]) if written else ()
 
     def _read_name(self, expr: Any, env: Scope, _wanted: Type) -> Value:
         value = self._named(expr, env)

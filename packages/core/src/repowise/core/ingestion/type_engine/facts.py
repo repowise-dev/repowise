@@ -141,7 +141,7 @@ class Body(NamedTuple):
     sites: tuple[tuple[SiteKey, int], ...] = ()
 
 
-class FileFacts(NamedTuple):
+class FlowFacts(NamedTuple):
     header: Header
     bodies: tuple[Body, ...] = ()
 
@@ -154,18 +154,9 @@ def plain(value: Any) -> Any:
     return tuple([plain(v) if isinstance(v, tuple) else v for v in value])
 
 
-def _shared(value: tuple[Any, ...], held: dict[Any, tuple[Any, ...]]) -> tuple[Any, ...]:
-    """*value* as bare tuples, equal ones the same object: a pickle writes it once, and
-    it is one object again when it is read."""
-    made = tuple([_shared(v, held) if isinstance(v, tuple) else v for v in value])
-    # Parts are shared already, so their identity tells ``(1,)`` from ``(True,)``.
-    key = tuple([(type(v), id(v) if isinstance(v, tuple) else v) for v in made])
-    return held.setdefault(key, made)
-
-
-def pack(facts: FileFacts) -> bytes:
+def pack(facts: FlowFacts) -> bytes:
     """*facts* as bytes, the header readable without the bodies."""
-    header = zlib.compress(pickle.dumps(_shared(facts.header, {}), 5), 1)
+    header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)
     if len(raw) > MAX_BODY_BYTES:
         kept = [

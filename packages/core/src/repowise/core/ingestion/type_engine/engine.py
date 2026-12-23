@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-from collections import Counter
 from collections.abc import Callable, Iterable
 from functools import cached_property
 from typing import Any
@@ -55,13 +53,9 @@ class TypeEngine:
         }
         #: The answers of the file asked last, by the key of the called name.
         self._held: tuple[str, dict[SiteKey, Answer]] = ("", {})
-        #: How the calls asked for ended, for the build's timings.
-        self.outcomes: Counter[str] = Counter()
-        self.seconds = 0.0
 
     def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
         answer = self._answer(file_path, call)
-        self.outcomes[answer.unknown or ("declared" if answer.symbols else "outside")] += 1
         return tuple(
             ResolvedCall(call.caller_symbol_id or "", symbol, 0.93, call.line, origin="type_engine")
             for symbol in answer.symbols
@@ -100,9 +94,7 @@ class TypeEngine:
     def answers(self, file_path: str) -> dict[SiteKey, Answer]:
         """What each called name of the file runs."""
         if self._held[0] != file_path:
-            started = time.perf_counter()
             self._held = (file_path, self._read(file_path))
-            self.seconds += time.perf_counter() - started
         return self._held[1]
 
     def _read(self, path: str) -> dict[SiteKey, Answer]:

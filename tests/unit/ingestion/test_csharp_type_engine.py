@@ -16,7 +16,7 @@ from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
 from repowise.core.ingestion.type_engine.engine import TypeEngine
 from repowise.core.ingestion.type_engine.facts import (
-    FileFacts,
+    FlowFacts,
     Header,
     Member,
     Param,
@@ -329,7 +329,7 @@ class B : A { void Other() { /*3*/Own(); } }""")
 def test_headers_read_together_share_their_parts_and_change_none() -> None:
     text = ("n", "string", (), None)
     first, second = (
-        pack(FileFacts(Header((), (Member("F", "method", params=(Param("p", text, None, d),)),))))
+        pack(FlowFacts(Header((), (Member("F", "method", params=(Param("p", text, None, d),)),))))
         for d in (("lit", 0), ("lit", False))
     )
     known: dict[Any, Any] = {}

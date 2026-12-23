@@ -49,10 +49,13 @@ class TypeInfo:
     members: dict[str, list[MemberInfo]] = field(default_factory=dict)
     nested: dict[tuple[str, int], TypeInfo] = field(default_factory=dict)
     mods: frozenset[str] = frozenset()
+    library: bool = field(init=False)
+    #: The read of its declaration, see :mod:`.reads`.
+    asked: tuple[str, str] = field(init=False)
 
-    @property
-    def library(self) -> bool:
-        return self.home.startswith(LIBRARY)
+    def __post_init__(self) -> None:
+        self.library = self.home.startswith(LIBRARY)
+        self.asked = ("type", self.name)
 
     @property
     def symbol_id(self) -> str | None:
@@ -147,20 +150,19 @@ class Index:
 
     def add_file(self, path: str, header: Header, home: str) -> list[MemberInfo]:
         """Every member the file declares, those with a body in source order."""
-        held: list[TypeInfo] = []
-        lines: list[int] = []
+        #: By position in the header, where an alias has a place too.
+        held: dict[int, tuple[TypeInfo, int]] = {}
         added: list[MemberInfo] = []
-        for decl in header.types:
+        for position, decl in enumerate(header.types):
             if decl.kind == "alias":
                 self._aliases.setdefault((path, decl.name), set()).add(decl)
                 continue
-            outer = held[decl.outer] if decl.outer is not None else None
-            lines.append(lines[decl.outer] if decl.outer is not None else decl.line)
+            outer, line = held[decl.outer] if decl.outer is not None else (None, decl.line)
             info = self._declare(decl, outer, home)
-            held.append(info)
-            info.fragments.append(Fragment(path, lines[-1], decl))
+            held[position] = (info, line)
+            info.fragments.append(Fragment(path, line, decl))
             info.mods |= frozenset(decl.mods)
-            place = self._inside(info, path, lines[-1])
+            place = self._inside(info, path, line)
             if decl.bounds:
                 self._bounded[info.key] = (*self._bounded.get(info.key, ()), (decl.bounds, place))
             for member in decl.members:
@@ -244,11 +246,11 @@ class Index:
 
     def alias(self, path: str, name: str) -> Value:
         """What the alias *name* of one file stands for, None where it has several."""
+        self.log.ask(("scope", path))
         held = self._aliases.get((path, name), ())
         if len(held) != 1:
             return None
         (decl,) = held
-        self.log.ask(("scope", path))
         target = decl.target
         if target is None:
             return None
@@ -271,7 +273,7 @@ class Index:
         info = self.types.get(t[1]) if t is not None and t[0] in ("c", "o") else None
         if info is not None:
             # Its kind, modifiers, parameters and variance are in its declaration.
-            self.log.ask(("type", info.name))
+            self.log.ask(info.asked)
         return info
 
     def own(self, info: TypeInfo, name: str) -> Sequence[MemberInfo]:
@@ -323,6 +325,7 @@ class Index:
 
     def bases(self, info: TypeInfo) -> tuple[Type, ...]:
         def compute() -> tuple[Type, ...]:
+            self.log.ask(info.asked)
             read: list[Type] = []
             for path, line, decl in info.fragments:
                 # A base is written outside the type, where its parameters are known.

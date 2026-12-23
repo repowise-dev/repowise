@@ -92,7 +92,7 @@ from .facts import (
     DeadFacts,
     DecisionFacts,
     DriftFacts,
-    FileFacts,
+    FlowFacts,
     LeadFinding,
     RecentFinding,
     RepoFacts,
@@ -134,7 +134,7 @@ def _open(row: Any) -> bool:
     return (field(row, "status") or "open") == "open"
 
 
-def _is_test(path: str | None, files: Mapping[str, FileFacts]) -> bool:
+def _is_test(path: str | None, files: Mapping[str, FlowFacts]) -> bool:
     """The stored test flag, or the shared classifier for a file the index lacks."""
     f = files.get(path or "")
     if f is not None:
@@ -167,11 +167,11 @@ def build_files(
                 fix_shas[field(e, "file_path")].add(field(e, "fix_sha"))
                 all_fix.add(field(e, "fix_sha"))
     dependents = dependents or {}
-    files: dict[str, FileFacts] = {}
+    files: dict[str, FlowFacts] = {}
     for r in rows:
         path = field(r, "file_path")
         name, email = field(r, "primary_owner_name"), field(r, "primary_owner_email")
-        files[path] = FileFacts(
+        files[path] = FlowFacts(
             path=path,
             is_test=bool(field(r, "is_test")),
             score=field(r, "score"),
@@ -195,7 +195,7 @@ def build_files(
     }
 
 
-def lead_paths(files: Mapping[str, FileFacts]) -> list[str]:
+def lead_paths(files: Mapping[str, FlowFacts]) -> list[str]:
     """The files whose lead finding is worth a lookup."""
     return [
         p
@@ -207,7 +207,7 @@ def lead_paths(files: Mapping[str, FileFacts]) -> list[str]:
     ]
 
 
-def with_leads(files: Mapping[str, FileFacts], findings: Rows) -> dict[str, FileFacts]:
+def with_leads(files: Mapping[str, FlowFacts], findings: Rows) -> dict[str, FlowFacts]:
     """``files`` with each :func:`lead_paths` file's lead code-shape finding.
 
     History markers are context, never the thing to do.
@@ -239,7 +239,7 @@ def with_leads(files: Mapping[str, FileFacts], findings: Rows) -> dict[str, File
     return out
 
 
-def reach_paths(files: Mapping[str, FileFacts]) -> list[str]:
+def reach_paths(files: Mapping[str, FlowFacts]) -> list[str]:
     """The files whose test reach is worth a lookup: fragile, with no measured coverage.
 
     Only these can become "add tests", so the graph walk stays keyed to a few.
@@ -254,8 +254,8 @@ def reach_paths(files: Mapping[str, FileFacts]) -> list[str]:
 
 
 def with_test_reach(
-    files: Mapping[str, FileFacts], reaching: Mapping[str, Any]
-) -> dict[str, FileFacts]:
+    files: Mapping[str, FlowFacts], reaching: Mapping[str, Any]
+) -> dict[str, FlowFacts]:
     """``files`` with each :func:`reach_paths` file's reaching test files.
 
     ``reaching`` maps a path to a row with ``total`` and ``via``; a looked-up
@@ -343,7 +343,7 @@ def recent_kind(row: Any, hidden: frozenset[str]) -> str | None:
 
 
 def _recent_candidates(
-    rows: Rows, *, week: datetime | None, files: Mapping[str, FileFacts]
+    rows: Rows, *, week: datetime | None, files: Mapping[str, FlowFacts]
 ) -> list[tuple[Any, datetime, str]]:
     """Authored findings from commits since ``week``, with their :func:`recent_kind`."""
     if week is None:
@@ -378,7 +378,7 @@ def build_recent(
     *,
     week: datetime | None,
     open_findings: Rows,
-    files: Mapping[str, FileFacts],
+    files: Mapping[str, FlowFacts],
     performance: Rows = (),
 ) -> dict[str, Any]:
     """Findings a commit in the last week wrote that still count today.
@@ -465,7 +465,7 @@ def build_fix_first_store(rows: Mapping[str, Rows]) -> dict[str, Any]:
     return {"fix_first": queue.items[:FIX_FIRST_ACTIONS]}
 
 
-def build_secrets(rows: Rows, files: Mapping[str, FileFacts]) -> dict[str, Any]:
+def build_secrets(rows: Rows, files: Mapping[str, FlowFacts]) -> dict[str, Any]:
     """High-severity secrets in the working tree, outside tests."""
     kinds = {*SECRET_KINDS, PUBLIC_ENV_KIND}
     return {
@@ -504,7 +504,7 @@ def build_drift(rows: Rows, known_paths: Iterable[str]) -> dict[str, Any]:
     }
 
 
-def build_dead(rows: Rows, files: Mapping[str, FileFacts]) -> dict[str, Any]:
+def build_dead(rows: Rows, files: Mapping[str, FlowFacts]) -> dict[str, Any]:
     """Open, deletion-ready findings outside tests."""
     skipped = excluded_types() | REVIEW_ONLY_KINDS
     return {
@@ -630,7 +630,7 @@ def build_repo_facts(
     build("files", files, file_store)
     if "files" in values:
         build("test_map", test_map, lambda m: {"files": with_test_reach(values["files"], m)})
-    known_files: Mapping[str, FileFacts] = values.get("files") or {}
+    known_files: Mapping[str, FlowFacts] = values.get("files") or {}
     build("authors", authors, lambda rows: build_authors(rows, since=since))
     build(
         "commit_health",

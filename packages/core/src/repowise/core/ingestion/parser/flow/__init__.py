@@ -15,7 +15,7 @@ import structlog
 from tree_sitter import Parser
 
 from ...models import Symbol
-from ...type_engine.facts import FileFacts, Header, pack
+from ...type_engine.facts import FlowFacts, Header, pack
 from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
@@ -26,7 +26,7 @@ log = structlog.get_logger(__name__)
 
 _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 
-LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FileFacts]] = {
+LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "csharp": lower_csharp,
     "python": lower_python,
 }

@@ -328,7 +328,7 @@ def test_an_unscoped_query_takes_only_curated_import_names():
     ],
 )
 def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
-    from repowise.core.inventory.usage import FileFacts, _enrich
+    from repowise.core.inventory.usage import FlowFacts, _enrich
 
     (tmp_path / "A").write_text(
         "package app;\n\nimport org.apache.commons.text.StringSubstitutor;\n"
@@ -337,6 +337,6 @@ def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
         "use serde::{Deserialize};\nuse serde::Serialize;\n",
         encoding="utf-8",
     )
-    facts = FileFacts(repo_root=tmp_path, language={"A": language})
+    facts = FlowFacts(repo_root=tmp_path, language={"A": language})
     site = {"path": "A", "modules": [{"name": module, "mapping": "declared"}], "mapping": "declared"}
     assert _enrich(site, "some-artifact", facts).get("line") == line

@@ -40,20 +40,25 @@ Reader = str | Key
 
 class ReadLog:
     def __init__(self) -> None:
-        self.reads: dict[Reader, set[Key]] = {}
+        # Kept as tuples: a set takes three times the memory of one, or more.
+        self.reads: dict[Reader, tuple[Key, ...]] = {}
+        self._reader: Reader = ""
         self._reading: set[Key] = set()
-        self._outer: list[set[Key]] = []
+        self._outer: list[tuple[Reader, set[Key]]] = []
 
     def ask(self, key: Key) -> None:
         self._reading.add(key)
 
     def enter(self, reader: Reader) -> None:
         """What is asked from here on, *reader* asks; what it asked before is kept."""
-        self._outer.append(self._reading)
-        self._reading = self.reads.setdefault(reader, set())
+        self._outer.append((self._reader, self._reading))
+        self._reader, self._reading = reader, set()
 
     def leave(self) -> None:
-        self._reading = self._outer.pop()
+        # A reader that is asked again while it reads has left some already.
+        self._reading.update(self.reads.get(self._reader, ()))
+        self.reads[self._reader] = tuple(self._reading)
+        self._reader, self._reading = self._outer.pop()
 
     def reach(self, changed: Iterable[Key]) -> set[str]:
         """The files whose answers may differ once *changed* did."""

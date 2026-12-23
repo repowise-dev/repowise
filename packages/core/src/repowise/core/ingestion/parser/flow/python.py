@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from ...type_engine.facts import Body, Bound, Expr, FileFacts, Header, Member, Param, TypeDecl
+from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TypeDecl
 from .python_body import BodyReader
 from .python_expr import named, text
 from .python_scope import Scope, Unit, ref
@@ -27,7 +27,7 @@ _CLASS_METHODS = frozenset({"__new__", "__init_subclass__", "__class_getitem__"}
 _MODES = {"list_splat_pattern": "*", "dictionary_splat_pattern": "**"}
 
 
-def lower_python(root: Any, _source: bytes, ids: SymbolIds) -> FileFacts:
+def lower_python(root: Any, _source: bytes, ids: SymbolIds) -> FlowFacts:
     file = _File(ids)
     file.read(root)
     return file.facts()
@@ -129,7 +129,7 @@ class _File:
     def keep_function(self, member: Member, unit: Unit) -> None:
         self.functions.append(member._replace(body=self._keep(unit)))
 
-    def facts(self) -> FileFacts:
+    def facts(self) -> FlowFacts:
         held: dict[str, list[Member]] = {}
         for function in self.functions:
             owner, name = self.split(function.name)
@@ -140,7 +140,7 @@ class _File:
             types.append(decl._replace(members=(*decl.members, *held.get(place, ()))))
         module = Member("<module>", "function", body=self._module_body)
         members = (module, *held.get("", ()), *self._names())
-        return FileFacts(Header(tuple(types), members), tuple(self.bodies))
+        return FlowFacts(Header(tuple(types), members), tuple(self.bodies))
 
     def _names(self) -> Iterable[Member]:
         scope, unit = self._scope, self._module
