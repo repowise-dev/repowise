@@ -602,3 +602,33 @@ def test_mono_a_route_two_services_serve_breaks_when_one_drops_it() -> None:
     [brk] = change.breaking
     assert (brk.kind, brk.provider_service) == ("removed_endpoint", "api")
     assert [ic.service for ic in brk.impacted_consumers] == ["web"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (None, "src/Orders.API"),
+        ("examples/orders", None),
+        ("src", "src/Orders.API"),
+        ("src/Orders.API", "src/Orders.API/pyproject.toml"),
+    ],
+)
+def test_a_route_whose_service_was_renamed_is_not_removed(
+    before: str | None, after: str | None
+) -> None:
+    """The first update after services are read another way moves rows, not endpoints."""
+    kept, dropped = "http::GET::/orders", "http::GET::/old"
+
+    def store(service: str | None, *cids: str) -> ContractStore:
+        return _store(
+            [_provider(c, repo="mono", service=service) for c in cids],
+            [_provided_link(c, "mono", service=service) for c in cids],
+        )
+
+    report = detect_breaking_changes(store(before, kept), store(after, kept))
+    assert report.changes == []
+
+    # A route that really went is still found, with who called it.
+    [change] = detect_breaking_changes(store(before, kept, dropped), store(after, kept)).changes
+    assert (change.kind, change.contract_id) == ("removed_endpoint", dropped)
+    assert [ic.repo for ic in change.impacted_consumers] == ["web"]

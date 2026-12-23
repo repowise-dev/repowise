@@ -23,6 +23,7 @@ from .paths import (
     extract_path_from_url,
     flatten_interpolations,
     is_unusable_consumer_path,
+    loopback_port,
     names_a_target,
     normalize_http_path,
     strip_leading_base_expr,
@@ -86,6 +87,7 @@ def build_provider_contract(
     line: int | None = None,
     origin: ContractOrigin = ContractOrigin.ROUTE_REGISTRATION,
     handler: str | None = None,
+    handler_lines: tuple[int, int] | None = None,
 ) -> Contract | None:
     """Build a provider contract, or ``None`` if the path is unusable.
 
@@ -98,6 +100,9 @@ def build_provider_contract(
     declare a route away from its handler (an ASP.NET minimal API). It is what
     lets :func:`.contracts.bind_symbol_ids` reach the handler rather than the
     registration site; without it the line lookup binds to ``Program.cs``.
+
+    *handler_lines* are the first and last line of a handler written inside the
+    registration. It has no symbol, so its lines are what a reader joins calls on.
     """
     if not path_raw.strip():
         return None
@@ -116,6 +121,7 @@ def build_provider_contract(
             "path": norm_path,
             "framework": framework,
             **({"handler": handler} if handler else {}),
+            **({"handler_lines": list(handler_lines)} if handler_lines else {}),
         },
     )
 
@@ -173,5 +179,5 @@ def build_consumer_contract(
         symbol_name=f"{client}:{method} {url}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host),
+        meta=consumer_meta(method, norm_path, client, base_token, host, loopback_port(url)),
     )

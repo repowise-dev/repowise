@@ -110,7 +110,7 @@ def refresh_stale_routes(repo_path: Any) -> None:
     Every update outcome runs this, the "already up to date" one included, so
     an index written before the table (or by an older repowise) gets its routes
     without waiting for a commit that touches one. When the stamp matches it
-    costs one fingerprint and one primary-key read. Best-effort.
+    costs a read of the build units and one primary-key read. Best-effort.
     """
     from repowise.cli.helpers import repo_index_session
     from repowise.core.workspace.repo_routes import refresh_route_table

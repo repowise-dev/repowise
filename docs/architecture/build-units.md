@@ -27,7 +27,8 @@ units instead of reading a manifest. See
 | `build_units/collect.py` | `collect_build_units(ctx)`, the one entry point, and the `_ADAPTERS` registry |
 | `build_units/adapters/<ecosystem>.py` | One `units(ctx) -> Found` function per ecosystem |
 | `build_units/adapters/manifest_roots.py` | The fallback for every package root no adapter claimed |
-| `persistence/crud/build_units.py` | `replace_build_units` and `load_build_units` |
+| `build_units/services.py` | `RepoServices`: which units are services, and which service a file is in |
+| `persistence/crud/build_units.py` | `replace_build_units`, `load_build_units` and the narrower reads `load_build_unit_rows` and `load_owned_files` |
 
 Paths are relative to `packages/core/src/repowise/core/`.
 
@@ -222,6 +223,39 @@ local stores. Migration `0164_build_unit_facts` adds `build_units.facts_json`:
   from SQL carries its units without re-reading a manifest. It passes `None`
   for an empty index, so a store with no rows reads as "unknown", not as "no
   units".
+
+## Services
+
+The workspace reads (contracts, links, the system graph, the route table) place
+each file in a service. `load_repo_services` answers that from the stored
+units. A repo with no service below its root is one service.
+
+- A **package unit** below the repo root is a service, named by its folder. The
+  deepest folder holding a file wins, which is how the unit owning the file is
+  decided too.
+- **Two package units on one root** (a Python server and its npm client) are
+  told apart by the file's language. Of those with shipped code in their
+  languages, the first by manifest name keeps the folder, and another with other
+  languages is named by its manifest path, `pyproject.toml`, and shown under the
+  last part of its package name, or the manifest path when another box has that
+  name. A unit with no such code adds nothing.
+- A folder with a **`Dockerfile` and shipped code** outside every package is a
+  service.
+- A folder whose code is a test, an example, vendored or tooling
+  (`code_origin.NON_SERVING_ORIGINS`) is not a service.
+- A target of a build file (CMake, Bazel) is not a service: it is part of a
+  program, not a package root.
+
+A service's path is enough to place a file, so a stored system graph gives the
+same answer from its nodes alone. Rows that carry a service are stamped with
+`RepoServices.fingerprint()`: a manifest change that moves a service has them
+read again even when no source file changed. An index that could not be read, or
+that an older release wrote without units, says nothing about services: the repo
+keeps the ones its contracts and routes were placed in, under the names the last
+system graph had, until it is indexed again.
+
+Ceiling: a `package.json` or other manifest read only by the fallback shares its
+root's one unit, so its files are not told apart from another package's there.
 
 ## Declared versions
 

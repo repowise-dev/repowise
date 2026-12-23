@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import repowise.core
+from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace import repo_contracts, repo_routes
 from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtractor
 from repowise.core.workspace.extractors.http.file_reads import (
@@ -393,9 +394,7 @@ def _contracts(root: Path) -> dict:
     return json.loads(repo_contracts.repo_contracts_path(root).read_text(encoding="utf-8"))
 
 
-def test_a_manifest_moves_a_service_without_a_route_read(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A service is assigned and the OpenAPI document merged on every run, over kept rows."""
     (repo / "backend/openapi.yaml").write_text(_SPEC, encoding="utf-8")
     made: list[RouteReads] = []
@@ -405,8 +404,15 @@ def test_a_manifest_moves_a_service_without_a_route_read(
             super().__init__(*args, **kwargs)
             made.append(self)
 
+    from repowise.core.workspace import repo_index
     from repowise.core.workspace.extractors.http import file_reads
 
+    services: list[str] = []
+
+    async def stored(repos: dict[str, Path]) -> dict[str, RepoServices]:
+        return dict.fromkeys(repos, RepoServices.from_paths(services))
+
+    monkeypatch.setattr(repo_index, "load_services_by_repo", stored)
     monkeypatch.setattr(file_reads, "RouteReads", Spy)
 
     def provider() -> dict:
@@ -421,7 +427,7 @@ def test_a_manifest_moves_a_service_without_a_route_read(
     HttpRouteExtractor().extract(repo, "repo", route_reads=reads)
     reads.save()
     before = provider()
-    (repo / "backend/pyproject.toml").write_text('[project]\nname = "backend"\n', encoding="utf-8")
+    services.append("backend")
     after = provider()
     assert after.get("service") != before.get("service")
     assert after["service"] == "backend"

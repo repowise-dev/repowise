@@ -22,7 +22,7 @@ It reuses ingestion instead of re-deriving it:
 | Reused | From | Used for |
 |--------|------|----------|
 | `FileTraverser` | `ingestion/traverser.py` | The extraction walk, so the scanned set honours `.gitignore` and prunes nested repos like the repo's own index |
-| `walk_repo` | `fs_walk.py` | Service-boundary detection and the service-name walk |
+| `walk_repo` | `fs_walk.py` | The manifest index and the service-name walk |
 | The symbol table in `wiki.db` | `repo_index.py` (`RepoIndex`, `WorkspaceIndex`) | Index-backed routes and typed clients (`extractors/from_index.py`, `extractors/http/index_clients.py`), binding contracts to symbol ids, signature schemas |
 | `mask_source` | `ingestion/source_mask.py` | Comment masks for Python and JS/TS |
 | `mask_comments_and_strings` | `analysis/security/masking.py` | Comment masks for C-like languages, and the network probe |
@@ -42,7 +42,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `scanner.py` | Finds git repositories under a directory for `repowise init` |
 | `config.py` | `.repowise-workspace.yaml`: repos, `ContractConfig` (each field declares its stage), `ConformanceConfig`, `analysis_fingerprint` |
 | `update/` | The workspace update: stale-repo selection and per-repo updates (`workspace_pass.py`, `repo.py`), then the cross-repo phases (`phases.py`) |
-| `extractors/` | Contract dialects per type (`http/`, `grpc/`, `topic/`, `socket/`, `data/`), plus `openapi.py`, `masstransit.py`, `service_boundary.py`; layout in [language-support.md](language-support.md#workspace-contract-extraction) |
+| `extractors/` | Contract dialects per type (`http/`, `grpc/`, `topic/`, `socket/`, `data/`), plus `openapi.py`, `masstransit.py`; layout in [language-support.md](language-support.md#workspace-contract-extraction) |
 | `extractors/base.py`, `extractors/dialect.py` | The one walk, `ScanContext` (per-file gate memo and comment mask), `run_dialect`, `DialectExtractor` |
 | `code_api.py` | A library's published surface as a `code` contract |
 | `origins.py` | `ContractOrigin` and `LinkStrategy`, each with one confidence per value |
@@ -67,7 +67,7 @@ index take part.
 
 | Step | Code | Output |
 |------|------|--------|
-| 1. Service boundaries | `extractors/service_boundary.py`, from manifest markers in `manifests.ECOSYSTEMS` | Boundaries per repo, detected once and passed to extraction and the graph |
+| 1. Services | `repo_index.py::load_services_by_repo`, from each repo's stored [build units](build-units.md#services) | Services per repo, loaded once and passed to extraction and the graph |
 | 2a. Co-change and packages | `cross_repo.py::run_cross_repo_analysis` | `cross_repo_edges.json` |
 | 2b. Contract extraction and matching (runs alongside 2a) | `contracts.py::run_contract_extraction` | `contracts.json` |
 | 3. System graph | `system_graph.py::run_system_graph_build` | `system_graph.json`, diagnostics embedded |
@@ -103,7 +103,10 @@ it is handed every gated file, then names its contracts once.
 
 After the dialects, `code_api.py` adds published-package contracts,
 `merge_openapi_providers` folds an OpenAPI operation into the code route it
-describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index,
+describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index
+(a Go or Node route whose handler has no symbol of its own stays unbound:
+`meta.registered_in` names the function that registers it, and
+`meta.handler_lines` holds the lines of a handler written inside a Node router call),
 and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
@@ -313,7 +316,7 @@ Details the table compresses:
 | Network probe | `network_probe.py` `PROBE_ROWS`, sorted by language | `language`, `extensions`, `tokens`, `hash_comments` | `test_network_probe.py` |
 | Third-party services | `matching/third_party.py` `THIRD_PARTY_SERVICES`, sorted by name | `name`, `base_words`, `paths` | `test_third_party_services.py` |
 | Edge kinds | `system_graph.py` `_CONTRACT_TYPE_TO_EDGE_KIND` | Contract type to edge kind | `test_system_graph.py::test_contract_type_to_edge_kind` |
-| Package ecosystems | `manifests.py` `ECOSYSTEMS` | Service markers and an optional manifest scanner | `test_manifests.py` |
+| Package ecosystems | `manifests.py` `SCANNERS` | One function yielding cross-repo package edges | `test_manifests.py` |
 
 What the registry tests assert:
 

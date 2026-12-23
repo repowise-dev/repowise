@@ -220,7 +220,7 @@ This is a declared-dependency view. It does not resolve transitive dependencies 
 
 repowise folds contracts, package dependencies and co-changes into one **system graph** that every cross-repo view reads. It is rebuilt on every `repowise update --workspace` and saved to `.repowise-workspace/system_graph.json`.
 
-**Nodes are services, not repos.** A monorepo with three service boundaries (a sub-directory with its own `package.json`, `composer.json`, `go.mod` or `Cargo.toml`) shows three nodes, each carrying its repo. A repo with no sub-boundary is one node.
+**Nodes are services, not repos.** A monorepo with three services shows three nodes, each carrying its repo. A service is a package its build declares in a folder of its own (`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a folder with a `Dockerfile` and code but no package. Test, example, vendored and tooling folders are not services. When two packages share a folder, such as a Python server and its npm client, each file goes to the package of its language. A repo with none of these is one node.
 
 **Edges are typed.** Every edge carries:
 
@@ -418,6 +418,8 @@ conformance:
 | anything else | a glob over the node id, repo alias, and display name (`frontend`, `api::*`, `*-worker`) |
 
 `allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
+
+A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
 
 ### Dependency cycles
 

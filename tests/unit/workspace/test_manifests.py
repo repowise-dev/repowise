@@ -1,4 +1,4 @@
-"""The ecosystem table: package-name edges for npm, composer and Python, and service markers."""
+"""The ecosystem table: package-name edges for npm, composer and Python."""
 
 from __future__ import annotations
 
@@ -10,12 +10,7 @@ import pytest
 from repowise.core.workspace.config import ManualContractLink
 from repowise.core.workspace.contracts import _build_manual_links
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
-from repowise.core.workspace.extractors.service_boundary import detect_service_boundaries
-from repowise.core.workspace.manifests import (
-    ECOSYSTEMS,
-    SERVICE_MARKERS,
-    detect_package_dependencies,
-)
+from repowise.core.workspace.manifests import detect_package_dependencies
 from repowise.core.workspace.system_graph import build_system_graph
 
 
@@ -167,7 +162,6 @@ class TestCMakePaths:
         assert (edge.source, edge.target, edge.kind) == ("server", "shared", "package")
         assert (edge.weight, edge.match_type, edge.strategy) == (1, "exact", "manifest")
         assert edge.contract_refs == ["cmake_path:CMakeLists.txt"]
-        assert "CMakeLists.txt" not in SERVICE_MARKERS
 
         links = _build_manual_links([
             ManualContractLink("server", "shared", "package", "package::shared")
@@ -381,18 +375,4 @@ class TestPythonNames:
         _text(api / "requirements.txt", "lib\n")
         assert _deps({"lib": lib, "api": api}) == [
             ("api", "lib", "requirements.txt", "pip_package", "lib")
-        ]
-
-
-class TestServiceMarkers:
-    def test_markers_come_from_the_table(self) -> None:
-        assert {m for eco in ECOSYSTEMS for m in eco.markers} == SERVICE_MARKERS
-        assert "composer.json" in SERVICE_MARKERS
-
-    def test_a_composer_package_is_a_service_boundary(self, tmp_path: Path) -> None:
-        pkg = tmp_path / "services" / "billing"
-        _json(pkg / "composer.json", {"name": "acme/billing"})
-        (pkg / "Invoice.php").write_text("<?php\n", encoding="utf-8")
-        assert [b.service_path for b in detect_service_boundaries(tmp_path)] == [
-            "services/billing"
         ]
