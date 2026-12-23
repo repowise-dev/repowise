@@ -150,6 +150,7 @@ export * from './first';
 export * from './early';
 export * from './made';
 export * from './nested';
+export * from './later';
 === src/use.ts
 import { deep, hidden, Inside, late, make, nested } from './kit';
 export function useMake() { make().run(); }
@@ -166,6 +167,7 @@ _GIVES_BAR = "import { Bar } from '../types';\nexport function %s() { return new
     ("path", "old", "new"),
     [
         pytest.param("early", None, _GIVES_BAR % "late", id="a module declares the name"),
+        pytest.param("later", None, _GIVES_BAR % "late", id="the file of a star is there"),
         pytest.param("made", "function make", "function other", id="a module no longer declares it"),
         pytest.param("early", None, _GIVES_BAR % "make", id="a module before it declares the name too"),
         pytest.param("made", "function hidden", "export function hidden", id="a function is exported"),

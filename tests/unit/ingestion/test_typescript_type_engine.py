@@ -691,12 +691,13 @@ import { nothing } from './m0';
 def test_what_is_asked_of_a_barrel_grows_with_its_users(tmp_path: Path) -> None:
     def asked(size: int) -> int:
         files = {f"kit/m{i}.ts": f"export function f{i}() {{}}\n" for i in range(size)}
-        files["kit/index.ts"] = "".join(f"export * from './m{i}';\n" for i in range(size))
+        stars = [f"./m{i}" for i in range(size)] + [f"./absent{i}" for i in range(size)]
+        files["kit/index.ts"] = "".join(f"export * from '{star}';\n" for star in stars)
         for i in range(size):
-            files[f"use{i}.ts"] = f"import {{ f{i} }} from './kit';\nf{i}();\n"
+            files[f"use{i}.ts"] = f"import {{ f{i}, g{i} }} from './kit';\nf{i}();\ng{i}();\n"
         parsed = _parsed(tmp_path / str(size), files)
         engine = CallResolver(parsed, {path: set() for path in parsed})._engine_for("use0.ts")
-        assert engine.answers("use0.ts")[28].symbols
+        assert engine.answers("use0.ts")[32].symbols
         for path in files:
             engine.answers(path)
         return sum(map(len, engine.reads.reads.values()))

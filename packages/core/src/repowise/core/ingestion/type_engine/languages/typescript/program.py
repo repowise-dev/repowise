@@ -265,8 +265,8 @@ class Program:
         if held or name == "default" or not module:
             return None
         stars = self._stars(place)
-        ways = [stars.shown[at] for at in self._starred(stars, name) if self._held(at, name, exported=True)]
-        ways += [(around, written) for around, written, source in stars.outside if source is None]
+        # A star that leads to no module names nothing, so there is nothing to ask of it.
+        ways = (stars.shown[at] for at in self._starred(stars, name) if self._held(at, name, exported=True))
         shown = (
             self._named(around, ("import", written, name), told, foreign, hops + 1) for around, written in ways
         )
