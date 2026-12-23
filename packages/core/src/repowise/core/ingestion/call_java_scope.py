@@ -72,31 +72,35 @@ class JavaClassScopeMixin:
         A declared method that takes the arguments is left to the tiers, which
         know recursion and overloads.
         """
-        name, count = call.target_name, call.argument_count
-        if name not in self._global_symbols:
+        if call.target_name not in self._global_symbols:
             return None
         for body in self._java_bodies_around(file_path, call.line):
             if not self._java_body_holds(body, call.line, caller_id):
                 continue
-            declared = self._java_declared_methods(file_path, body, name)
-            if self._java_first_taking(declared, count):
-                return None
-            type_id = self._java_body_type(file_path, body, caller_id)
-            if type_id is None:
-                continue
-            groups = self._java_inherited_groups(type_id, name, file_path)
-            if body.anonymous:
-                groups.insert(0, self._java_members(type_id, name))
-            found = next(
-                (hit for group in groups if (hit := self._java_first_taking(group, count))), None
-            )
-            if found is None and not declared:
-                found = next((group[0] for group in groups if group), None)
+            has_name, found = self._java_member_seen_in(file_path, body, call, caller_id)
             if found is not None and found != caller_id:
                 return ResolvedCall(caller_id, found, 0.90, call.line, "enclosing_inherited")
-            if declared or any(groups):
+            if has_name:
                 return None
         return None
+
+    def _java_member_seen_in(
+        self, file_path: str, body: _TypeBody, call: CallSite, caller_id: str
+    ) -> tuple[bool, str | None]:
+        """Whether *body*'s type has a member of *call*'s name, and the inherited one it means."""
+        name, count = call.target_name, call.argument_count
+        declared = self._java_declared_methods(file_path, body, name)
+        type_id = self._java_body_type(file_path, body, caller_id)
+        if type_id is None or self._java_first_taking(declared, count):
+            return bool(declared), None
+        groups = self._java_inherited_groups(type_id, name, file_path)
+        if body.anonymous:
+            groups.insert(0, self._java_members(type_id, name))
+        inherited = [member for group in groups for member in group]
+        found = self._java_first_taking(inherited, count)
+        if found is None and not declared and inherited:
+            found = inherited[0]
+        return bool(declared or inherited), found
 
     def _java_reaches(
         self, file_path: str, call: CallSite, found: ResolvedCall, caller_id: str

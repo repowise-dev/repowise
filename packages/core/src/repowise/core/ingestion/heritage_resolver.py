@@ -367,9 +367,7 @@ class HeritageResolver:
         local = self._import_maps.local_binding(file_path, parent_name, rel.line)
 
         # Tier 1: same-file, unless the function around the child imports the name.
-        own = self._file_types.get(file_path, {}).get(parent_name)
-        if own is not None and own.startswith(f"{child_id}::") and self._is_java(file_path):
-            own = None  # a class's members are not in scope in its heading (JLS 6.3)
+        own = self._same_file_parent(file_path, parent_name, child_id)
         if own is not None and (local is None or local[1]):
             return own, 0.95
 
@@ -394,6 +392,15 @@ class HeritageResolver:
         if caller_lang and callee_lang and caller_lang != callee_lang:
             return None, 0.0  # reject cross-language Tier 3 match
         return candidates[0], 0.50
+
+    def _same_file_parent(self, file_path: str, name: str, child_id: str) -> str | None:
+        """The type *file_path* declares as *name*; in Java not a member of the child itself.
+
+        A class's members are not in scope in its own heading (JLS 6.3).
+        """
+        own = self._file_types.get(file_path, {}).get(name)
+        inside = own is not None and own.startswith(f"{child_id}::")
+        return None if inside and self._is_java(file_path) else own
 
     def _is_java(self, file_path: str) -> bool:
         parsed = self._parsed_files.get(file_path)
