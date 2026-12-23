@@ -228,7 +228,10 @@ local stores. Migration `0164_build_unit_facts` adds `build_units.facts_json`:
 
 The workspace reads (contracts, links, the system graph, the route table) place
 each file in a service. `load_repo_services` answers that from the stored
-units. A repo with no service below its root is one service.
+units. A repo with no service below its root is one service. The containers of
+the C4 view, the overview's system map and the Knowledge Graph are the same
+services (`analysis/c4/containers.py`). A repo with no package and no service, or
+whose index has no units yet, shows its top-level directories.
 
 - A **package unit** below the repo root is a service, named by its folder. The
   deepest folder holding a file wins, which is how the unit owning the file is

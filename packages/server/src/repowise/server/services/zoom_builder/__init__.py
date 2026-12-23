@@ -366,7 +366,7 @@ async def build_zoom_map(
         health=health,
         modules=modules,
         call_edges=call_edges,
-        services=await load_repo_services(session, repo_id),
+        services=await load_repo_services(session, repo_id) or NO_SERVICES,
         checkout=repo.local_path if repo else None,
     )
 

@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.c4.containers import assign_containers, container_name
 from repowise.core.analysis.kg_inputs import _dominant_language as _most_common_language
-from repowise.core.build_units.services import load_repo_services
+from repowise.core.build_units.services import NO_SERVICES, load_repo_services
 from repowise.core.ids import ContainerId, render
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.persistence import GraphNode
@@ -49,7 +49,7 @@ async def detect_containers(
     Stable ordering by ``path`` so the C4 diagram doesn't reshuffle between
     requests.
     """
-    services = await load_repo_services(session, repository_id)
+    services = await load_repo_services(session, repository_id) or NO_SERVICES
     file_nodes = await file_nodes_of(session, repository_id)
     owner = assign_containers(services, (n.node_id for n in file_nodes))
 
