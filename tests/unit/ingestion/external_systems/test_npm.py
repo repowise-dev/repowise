@@ -242,3 +242,14 @@ def test_alias_records_the_registry_package_and_classifies_by_it(tmp_path):
     assert by_name["errors"].category == "service"
     assert by_name["latest"].package == "pg"
     assert by_name["react"].package is None
+
+
+def test_one_unreadable_manifest_does_not_lose_the_others(tmp_path):
+    broken = tmp_path / "broken" / "package.json"
+    broken.parent.mkdir()
+    broken.write_bytes(b'{"name": "caf\xe9"}')
+    good = _write(tmp_path, "package.json", {"dependencies": {"react": "^19.0.0"}})
+
+    records = npm.parse_many([broken, good], tmp_path)
+
+    assert [r.name for r in records] == ["react"]
