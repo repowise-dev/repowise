@@ -219,7 +219,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
     assert (
-        frozenset({"apex", "cpp", "dart", "go", "java", "kotlin"})
+        frozenset({"apex", "cpp", "dart", "go", "java"})
         == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
     )
 
@@ -1071,6 +1071,11 @@ def _last_line_callees(tmp_path: Path, language: str, body: str) -> set[str]:
         ("kotlin", "val r = Factory.other()\nr.load()", "a.kt::Other::load"),
         ("kotlin", 'val r = build("a") { }\nr.load()', "a.kt::Repo::load"),
         ("kotlin", 'val r = build("a") {\n    println("x")\n}\nr.load()', "a.kt::Repo::load"),
+        ("kotlin", "val r = makeRepo()\n    .let { Other() }\nr.load()", "a.kt::Other::load"),
+        ("kotlin", "val r = makeRepo()\n    ?.let { Other() }\nr.load()", "a.kt::Other::load"),
+        ("kotlin", "val r = makeRepo()\n    as Other\nr.load()", "a.kt::Other::load"),
+        ("kotlin", 'val r = build("a") { }.let { Other() }\nr.load()', "a.kt::Other::load"),
+        ("kotlin", "val r = mk(1)\nr.load()", "a.kt::Repo::load"),
         ("swift", "let r = try makeRepo()\nr.load()", "a.swift::Repo::load"),
         ("swift", "let r = await Factory.other()\nr.load()", "a.swift::Other::load"),
         ("swift", "let r = try? makeRepo()\nr?.load()", "a.swift::Repo::load"),
@@ -1091,17 +1096,12 @@ def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
 @pytest.mark.parametrize(
     ("language", "body"),
     [
-        ("kotlin", "val r = makeRepo()\n    .let { Other() }"),
-        ("kotlin", "val r = makeRepo()\n    ?.let { Other() }"),
         ("swift", "var r = try makeRepo()\n    .other()"),
         ("kotlin", "val r = makeRepo()\n    ?: Other()"),
-        ("kotlin", "val r = makeRepo()\n    as Other"),
-        ("kotlin", 'val r = build("a") { }.let { Other() }'),
         ("kotlin", 'val r = build("a") { } ?: Other()'),
         ("swift", "let r = try makeRepo()\n    as! Other"),
         ("swift", "let r = makeRepo() { Other() }"),
         ("swift", "if case let .some(r) = findRepo() {"),
-        ("kotlin", "val r = mk(1)"),  # overloads of one arity that return different types
         ("swift", "let r = mk(a: 1)"),
         ("kotlin", "val r = gen()"),  # a type parameter is no class
     ],
@@ -1180,6 +1180,10 @@ def _kotlin_chain_callees(tmp_path: Path, body: str) -> set[str]:
             },
         ),
         ("Response.Builder().build()", {"a.kt::Response::Builder", "a.kt::Builder::build"}),
+        ("client.mk(1).send()", {"a.kt::Client::mk#1(Int)", "a.kt::Request::send"}),
+        ("client.request().let { it }.send()", {"a.kt::Client::request", "a.kt::Request::send"}),
+        ("client.request().apply { }.send()", {"a.kt::Client::request", "a.kt::Request::send"}),
+        ("client.request()!!.send()", {"a.kt::Client::request", "a.kt::Request::send"}),
     ],
 )
 def test_kotlin_call_chained_on_a_call_takes_the_type_the_inner_call_returns(
@@ -1237,10 +1241,7 @@ def test_kotlin_member_call_never_binds_a_property_of_the_name(
 @pytest.mark.parametrize(
     "body",
     [
-        "client.mk(1).send()",  # overloads of one arity that return different types
         "client.gen().send()",  # a type parameter is no class
-        "client.request().let { it }.send()",  # a scope function is external
-        "client.request().apply { }.send()",
         "remote.fetch().send()",  # the head is not declared in the repo
         "remote.fetch()?.send()",
     ],
@@ -1256,45 +1257,28 @@ def test_kotlin_chained_call_without_a_typed_inner_call_binds_nothing(
 @pytest.mark.parametrize(
     ("body", "inner"),
     [
-        ("client.request().send()", ("request", "client", 0)),
-        ("client.request()?.send()", ("request", "client", 0)),
-        ("client.mk(1).send()", ("mk", "client", 1)),
-        ("Response.Builder().build()", ("Builder", "Response", 0)),
-        ("this.request().send()", ("request", "this", 0)),
-        ("make().send()", ("make", None, 0)),
+        ("client.request().send()", "request"),
+        ("client.request()?.send()", "request"),
+        ("client.mk(1).send()", "mk"),
+        ("Response.Builder().build()", "Builder"),
+        ("this.request().send()", "request"),
+        ("make().send()", "make"),
+        ("a.b.request().send()", "request"),
+        ("client.request()!!.send()", "request"),
+        ("client.request().let { it }.send()", "let"),
+        ("client.request() { }.send()", "request"),
     ],
 )
-def test_kotlin_outer_call_of_a_chain_is_a_site_carrying_its_inner_call(
-    tmp_path: Path, body: str, inner: tuple[str, str | None, int]
+def test_kotlin_outer_call_of_a_chain_is_a_site_naming_its_inner_call(
+    tmp_path: Path, body: str, inner: str
 ) -> None:
     text = _KOTLIN_CHAINS.replace("{body}", body)
     parsed = _parse(tmp_path, "a.kt", "kotlin", text)
-    outer = next(c for c in parsed["a.kt"].calls if c.receiver_call and c.target_name != "extra")
+    outer = next(c for c in parsed["a.kt"].calls if c.target_name in ("send", "build"))
 
-    assert (
-        outer.receiver_name,
-        outer.receiver_call.target_name,
-        outer.receiver_call.receiver_name,
-        outer.receiver_call.argument_count,
-    ) == (None, *inner)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "a.b.request().send()",  # a dotted path is not a receiver the resolver can type
-        "client.request()!!.send()",
-        "client.request().let { it }.send()",
-        "client.request() { }.send()",
-    ],
-)
-def test_kotlin_chain_whose_inner_call_cannot_be_described_is_not_a_site(
-    tmp_path: Path, body: str
-) -> None:
-    text = _KOTLIN_CHAINS.replace("{body}", body)
-    parsed = _parse(tmp_path, "a.kt", "kotlin", text)
-
-    assert not [c for c in parsed["a.kt"].calls if c.target_name == "send"]
+    assert outer.receiver_name is None
+    assert outer.receiver_call is not None
+    assert outer.receiver_call.target_name == inner
 
 
 _DART_FIELD_REPO = (

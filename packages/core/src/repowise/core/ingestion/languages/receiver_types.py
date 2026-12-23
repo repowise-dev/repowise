@@ -403,9 +403,6 @@ EXTERNAL_TYPE_LANGUAGES = frozenset({"java"})
 # Pascal for Kotlin's reason: a ``record helper for string`` extends a builtin.
 _MARKED_BUILTIN_LANGUAGES = EXTERNAL_TYPE_LANGUAGES | {"kotlin", "apex", "pascal"}
 _EXTERNAL_TYPE = "external:"
-#: A Kotlin string literal receiver, typed as a declared ``String`` would be.
-STRING_LITERAL_TYPE = _EXTERNAL_TYPE + "String"
-
 _LOCAL_NAME = re.compile(r"(?<![\w.])[a-z_]\w*")
 
 def _named_bindings(patterns: Iterable[re.Pattern[str]], cleaned: str) -> set[tuple[int, str]]:
@@ -544,12 +541,12 @@ def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, st
 
 
 # Languages where a parameter or local hides a bare call of its name from every
-# repo symbol of that name. Kotlin, Swift and Dart read their own shapes below.
-CALL_SHADOW_LANGUAGES = frozenset({"dart", "kotlin", "swift"})
+# repo symbol of that name. Swift and Dart read their own shapes below.
+CALL_SHADOW_LANGUAGES = frozenset({"dart", "swift"})
 
-# Kotlin resolves `f()` past a binding that cannot be invoked, so only a
-# function-typed one hides `f`: `onClick: () -> Unit`, `r: Call.() -> T`,
-# `val f = { .. }`. Ceiling: a class type with `operator fun invoke` is missed.
+# Kotlin properties that hold a function: `onClick: () -> Unit`,
+# `r: Call.() -> T`, `val f = { .. }`. Ceiling: a class type with
+# `operator fun invoke` is missed.
 _KT_INVOKABLE = (
     re.compile(
         r"(?<![\w.@])(?P<name>[a-z_]\w*)\s*:\s*(?:@\w+(?:\([^()\n]*\))?\s+)*"
@@ -701,22 +698,18 @@ def _listed_parameters(
 def scan_call_shadows(text: str, language: str) -> tuple[tuple[int, str], ...]:
     """Every ``(line, name)`` binding in *text* that hides a bare call of that name.
 
-    Everything ``scan_bindings`` reads, but for Kotlin only invokable bindings,
-    and Swift and Dart add their declared parameters.
+    Everything ``scan_bindings`` reads; Swift and Dart add their declared parameters.
     """
     if language not in CALL_SHADOW_LANGUAGES:
         return ()
     cleaned = _without_comments(text, language)
-    if language == "kotlin":
-        found = _named_bindings(_KT_INVOKABLE, cleaned)
-    elif language == "swift":
+    if language == "swift":
         found = _listed_parameters(cleaned, _SWIFT_HEADER, _swift_parameter, body=False)
     else:
         found = _listed_parameters(cleaned, _DART_HEADER, _dart_parameter, body=True)
     starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
     lines = {(bisect_right(starts, offset), name) for offset, name in found}
-    if language != "kotlin":
-        lines.update(scan_bindings(text, language))
+    lines.update(scan_bindings(text, language))
     return tuple(sorted(lines))
 
 
@@ -1146,14 +1139,13 @@ class CallAssignment(NamedTuple):
     awaited: bool = False
 
 
-# The call a local is assigned from: ``[receiver.]target(``. A Kotlin, Swift or
+# The call a local is assigned from: ``[receiver.]target(``. A Swift or
 # Dart local annotated with its type is typed by its declaration instead.
 _CALL_HEAD = r"(?:(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.)?(?P<target>[A-Za-z_]\w*)\s*\("
 
-# ``val x = f(..)``, ``let x = try await obj.f(..)``, ``final x = await f(..);``.
+# ``let x = try await obj.f(..)``, ``final x = await f(..);``.
 # Swift's ``try?`` value still calls the callee type's methods. A Dart
 # ``await`` unwraps the ``Future`` the callee declares.
-_KT_CALL_ASSIGNMENT = re.compile(rf"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)\s*=\s*{_CALL_HEAD}")
 _SWIFT_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:let|var)\s+(?P<name>[a-z_]\w*)\s*=\s*(?:try[?!]?\s+)?(?:await\s+)?{_CALL_HEAD}"
 )
@@ -1179,7 +1171,6 @@ _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
     "java": _JAVA_CALL_ASSIGNMENT,
-    "kotlin": _KT_CALL_ASSIGNMENT,
     "swift": _SWIFT_CALL_ASSIGNMENT,
 }
 
@@ -1244,24 +1235,9 @@ def _lambda_end(text: str, index: int) -> int:
     return -1
 
 
-def _after_trailing_lambda(text: str, end: int) -> int:
-    """*end*, or past a Kotlin trailing lambda that starts on the same line.
-
-    ``f(a) { .. }`` is still the call ``f``: the lambda is its last argument.
-    """
-    brace = end
-    while brace < len(text) and text[brace] in " \t":
-        brace += 1
-    if brace < len(text) and text[brace] == "{":
-        return _lambda_end(text, brace)
-    return end
-
-
 def _call_ends_statement(cleaned: str, opened: int, language: str, start: int = 0) -> bool:
     """Does the call whose ``(`` ends just before *opened* end its statement?"""
     end = _call_end(cleaned, opened)
-    if end >= 0 and language == "kotlin":
-        end = _after_trailing_lambda(cleaned, end)
     return _ends_statement(cleaned, end, language, start)
 
 
@@ -1475,43 +1451,6 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
             )
         )
     return tuple(found)
-
-
-class Destructuring(NamedTuple):
-    """``val (a, b) = source`` at one line: ``names`` by position, ``None`` for ``_``."""
-
-    line: int
-    names: tuple[str | None, ...]
-    source: str
-
-
-# ``val (a, b) = p`` where the right-hand side is one bare name ending the
-# statement. A component with its own type (``val (a: Int, b) = p``) or a
-# generic one is not read, so the list holds names and ``_`` only.
-_KT_DESTRUCTURING = re.compile(
-    r"(?<![\w.])va[lr]\s*\(\s*(?P<names>(?:_|[a-z_]\w*)(?:\s*,\s*(?:_|[a-z_]\w*))*)\s*\)"
-    r"\s*=\s*(?P<source>[A-Za-z_]\w*)(?=[ \t]*(?:[;}]|$))",
-    re.MULTILINE,
-)
-
-
-def scan_destructurings(text: str, language: str) -> tuple[Destructuring, ...]:
-    """Every Kotlin destructuring declaration in *text* that reads one bare name."""
-    if language != "kotlin":
-        return ()
-    cleaned = _without_comments(text, language)
-    starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
-    return tuple(
-        Destructuring(
-            bisect_right(starts, match.start()),
-            tuple(
-                None if name == "_" else name
-                for name in re.split(r"\s*,\s*", match.group("names"))
-            ),
-            match.group("source"),
-        )
-        for match in _KT_DESTRUCTURING.finditer(cleaned)
-    )
 
 
 def record_type(types: dict[str, str | None], name: str, type_name: str) -> None:

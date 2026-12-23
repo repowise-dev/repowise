@@ -304,10 +304,11 @@ class TestKotlin:
         assert _callees(tmp_path, files, "kotlin", "TopicCard") == set()
 
     def test_a_parameter_it_cannot_invoke_does_not(self, tmp_path: Path, files) -> None:
-        # kotlinc resolves `onTopicClick("x")` past `onTopicClick: Int`.
-        assert _callees(tmp_path, files, "kotlin", "plain") == {
-            "util.kt::TopicsViewModel::onTopicClick"
-        }
+        # kotlinc resolves `onTopicClick("x")` past `onTopicClick: Int`, to a function in
+        # scope and never to a member of a class it is not in.
+        assert _callees(tmp_path, files, "kotlin", "plain") == set()
+        files["util.kt"] += "fun onTopicClick(id: String) {}\n"
+        assert _callees(tmp_path, files, "kotlin", "plain") == {"util.kt::onTopicClick"}
 
     def test_a_member_call_is_never_the_parameter(self, tmp_path: Path, files) -> None:
         assert "util.kt::TopicsViewModel::onTopicClick" in _callees(
@@ -330,15 +331,6 @@ class TestSwiftAndDart:
 
 
 class TestBindingScan:
-    def test_kotlin_shadows_only_with_invokable_bindings(self) -> None:
-        text = (
-            "fun f(a: (Int) -> Unit, b: Int, c: @Composable () -> Unit,\n"
-            "      d: suspend Call.() -> T, e: ((Int) -> Unit)? = null) {\n"
-            "    val g = { 1 }\n    val h = 2\n}\n"
-        )
-        names = {n for _, n in scan_call_shadows(text, "kotlin")}
-        assert names == {"a", "c", "d", "e", "g"}
-
     def test_swift_parameters_bind_their_inner_names(self) -> None:
         text = "func f(_ a: Int, with b: @escaping () -> Void) {}\ninit(c: Int) {}\nfoo(d: 1)\n"
         assert {n for _, n in scan_call_shadows(text, "swift")} == {"a", "b", "c"}

@@ -777,20 +777,7 @@ class TestGoFields:
 
 
 class TestKotlinTrailingLambda:
-    """A trailing lambda is the call's last argument, not more expression (#3761)."""
-
-    def test_a_call_with_a_trailing_lambda_is_a_call_assignment(self) -> None:
-        body = 'fun f() {\n    val n = build(1) { x -> println(")}") }\n    n.go()\n}'
-        assert scan_call_assignments(body, "kotlin") == (CallAssignment(2, "n", None, "build"),)
-
-    def test_a_lambda_across_lines_still_ends_the_statement(self) -> None:
-        body = 'fun f() {\n    val n = build("a") {\n        println("x")\n    }\n    n.go()\n}'
-        assert [a.name for a in scan_call_assignments(body, "kotlin")] == ["n"]
-
-    def test_a_chain_after_the_lambda_is_not_the_call(self) -> None:
-        for rest in ("{ }.bar()", "{ } ?: y", "{ }\n        .bar()"):
-            body = f"fun f() {{\n    val n = build(1) {rest}\n}}"
-            assert scan_call_assignments(body, "kotlin") == (), rest
+    """A property built by a constructor whose only argument is a lambda (#3761)."""
 
     def test_a_constructor_with_only_a_trailing_lambda(self) -> None:
         body = 'fun f() {\n    val c = Client {\n        println("}")\n    }\n    c.get()\n}'
@@ -848,13 +835,12 @@ class TestGoCallAssignments:
         assert scan_call_assignments("x := f()\n", "java") == ()
 
 
-class TestKotlinSwiftDartCallAssignments:
-    """``val x = f(..)``, ``let x = try f(..)``, ``final x = await f(..);``."""
+class TestSwiftDartCallAssignments:
+    """``let x = try f(..)``, ``final x = await f(..);``."""
 
     @pytest.mark.parametrize(
         ("language", "statement", "expected"),
         [
-            ("kotlin", "val r = repo.make(1)", CallAssignment(2, "r", "repo", "make")),
             ("swift", "let r = try await make()", CallAssignment(2, "r", None, "make")),
             ("swift", "var r = try? A.make()", CallAssignment(2, "r", "A", "make")),
             (
@@ -874,12 +860,6 @@ class TestKotlinSwiftDartCallAssignments:
     @pytest.mark.parametrize(
         ("language", "statement"),
         [
-            ("kotlin", "val r = make()\n    .other()"),
-            ("kotlin", "val r = make()\n    ?.other()"),
-            ("kotlin", "val r = make()\n    ?: Other()"),
-            ("kotlin", "val r = make()\n    as Other"),
-            ("kotlin", "val r = make()\n    && ok"),
-            ("kotlin", "val r: Repo = make()"),  # its declaration types it
             ("swift", "let r = make()\n    .other()"),
             ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
@@ -893,8 +873,8 @@ class TestKotlinSwiftDartCallAssignments:
         assert scan_call_assignments(f"f() {{\n  {statement}\n}}", language) == ()
 
     def test_a_new_statement_on_the_next_line_keeps_the_call(self) -> None:
-        body = "f() {\n  val r = make()\n  r.load()\n}"
-        assert scan_call_assignments(body, "kotlin") == (CallAssignment(2, "r", None, "make"),)
+        body = "f() {\n  let r = make()\n  r.load()\n}"
+        assert scan_call_assignments(body, "swift") == (CallAssignment(2, "r", None, "make"),)
 
     @pytest.mark.parametrize(
         ("statement", "expected"),
@@ -1245,19 +1225,6 @@ class PlainParamViewModel(
     )
     # Nested class property does NOT see outer constructor parameter
     assert "App.kt::Nested::nestedData" not in calls_by_caller
-
-
-def test_kotlin_class_header_ignores_nested_comments_and_quoted_braces() -> None:
-    from repowise.core.ingestion.call_receiver_typing import _kotlin_class_body_start
-
-    source = """class ViewModel(
-        /* don't treat /* nested { */ this as a body */
-        callback: () -> Unit = {},
-        param: Repo
-    ) /* don't count { */ {
-        val result = param.load()
-    }"""
-    assert _kotlin_class_body_start(source, 10, 16) == 14
 
 
 def test_kotlin_plain_constructor_parameter_after_default_lambda(tmp_path: Path) -> None:

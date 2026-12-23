@@ -104,7 +104,7 @@ class JavaTypeVisibility:
         """
         if bare in self._externally_bound_names(file_path):
             return None
-        declared = self._kotlin_platform_declaration(file_path, self._declared_types_named(bare))
+        declared = self._declared_types_named(bare)
         if len(declared) != 1 or bare in self._java_type_parameters(file_path, caller_id):
             return None
         type_file, (type_id, *_), _ = declared[0]
@@ -116,25 +116,6 @@ class JavaTypeVisibility:
         if hit is not None and self._is_expect(hit):
             hit = self._kotlin_platform_member(file_path, hit)
         return None if hit is None else (hit, "global")
-
-    def _kotlin_platform_declaration(
-        self, file_path: str, declared: list[tuple[str, tuple[str, ...], int]]
-    ) -> list[tuple[str, tuple[str, ...], int]]:
-        """*declared*, narrowed to the one a Kotlin Multiplatform caller compiles against.
-
-        An ``expect`` type and its ``actual`` twins are one type to the compiler,
-        so the caller's source set picks among them (see ``_most_visible``).
-        Any other set of same-named types is left as it is.
-        """
-        if len(declared) < 2 or self._language_of(file_path) != "kotlin":
-            return declared
-        expect = [ident[0] for _, ident, _ in declared if self._is_expect(ident[0])]
-        if len(expect) != 1 or not all(
-            self._platform_twin(expect[0], ident[0]) for _, ident, _ in declared
-        ):
-            return declared
-        chosen = self._most_visible(file_path, ((path, ident[0]) for path, ident, _ in declared))
-        return [entry for entry in declared if entry[1][0] == chosen]
 
     def _kotlin_platform_member(self, file_path: str, expect_id: str) -> str | None:
         """The twin of the ``expect`` member *expect_id* that *file_path*'s source set sees.
