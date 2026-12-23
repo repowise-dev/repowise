@@ -184,7 +184,7 @@ class Contract:
     file_path: str  # relative to repo root
     symbol_name: str  # handler name, service.method, etc. — display only
     confidence: float  # the origin's confidence, see :data:`.origins.ORIGIN_CONFIDENCE`
-    service: str | None = None  # service boundary path (monorepo)
+    service: str | None = None  # path of its service, None for the repo itself
     #: 1-indexed line of the declaration or call this contract was read from.
     #: The key :func:`bind_symbol_ids` binds against, and what says *where* a
     #: contract that failed to bind actually is.
@@ -708,12 +708,13 @@ async def run_contract_extraction(
     came from so that is auditable rather than implied.
 
     Reuse is **validated, never trusted**. A repo is carried forward only when
-    all four hold: its alias is absent from *changed_repos*; the provenance we
+    all five hold: its alias is absent from *changed_repos*; the provenance we
     persisted names the same HEAD it is at now; that provenance was written
-    under the same contract config; and its working tree is clean.
+    under the same contract config; its services, when known, are the ones its
+    rows were placed in; and its working tree is clean.
     ``changed_repos`` is computed upstream and can be wrong (a crashed run, a
     branch switch, a hook that fired on a partial set), so it is treated as a
-    hint and each of the other three is checked here against live state. HEAD
+    hint and each of the other four is checked here against live state. HEAD
     alone would not be enough: extraction reads the working tree, so uncommitted
     edits change the answer without moving the commit the stamp names. Every way
     of disagreeing resolves toward re-extraction, so the failure mode is a
