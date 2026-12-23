@@ -12,22 +12,61 @@ _CPP_PREFIX = re.compile(r"^(?:(?:const|volatile|typename|class|struct)\s+)+")
 _CPP_SUFFIX = re.compile(r"\s*(?:\*|&|&&)\s*$")
 
 
+def _matching_angle(signature: str, start: int) -> int | None:
+    """Index of the ``>`` that closes the ``<`` at ``start``, ignoring arrows."""
+    depth = 0
+    previous = ""
+    for index in range(start, len(signature)):
+        char = signature[index]
+        arrow = char == ">" and previous in ("-", "=")
+        if char == "<" and not arrow:
+            depth += 1
+        elif char == ">" and not arrow:
+            depth -= 1
+            if depth == 0:
+                return index
+        previous = char
+    return None
+
+
+def _parameter_list_start(signature: str, start: int = 0) -> int:
+    """The first ``(`` of the parameter list, skipping a generic ``<...>`` group."""
+    index = start
+    previous = signature[start - 1] if start else ""
+    while index < len(signature):
+        char = signature[index]
+        if char == "<" and previous not in ("-", "="):
+            close = _matching_angle(signature, index)
+            if close is not None:
+                index = close + 1
+                previous = ">"
+                continue
+        if char == "(":
+            return index
+        previous = char
+        index += 1
+    return -1
+
+
 def declared_return_type(signature: str) -> str | None:
     """Return the declared portion of a stored symbol signature, if present.
 
-    The arrow is the one after the first parameter list, so a function-typed
-    parameter (``f(cb: () -> Foo) -> Bar``) does not end the list early.
+    The parameter list follows any generic ``<...>`` group, and the arrow is
+    the one after that list, so a function-typed parameter or bound
+    (``f(cb: () -> Foo) -> Bar``) does not end the list early.
     """
 
-    opened = signature.find("(")
-    arrow = signature.find(" -> ")
-    if 0 <= opened < arrow:
+    opened = _parameter_list_start(signature)
+    if opened >= 0:
+        arrow = -1
         depth = 0
         for index in range(opened, len(signature)):
             depth += {"(": 1, ")": -1}.get(signature[index], 0)
             if depth == 0:
                 arrow = signature.find(" -> ", index)
                 break
+    else:
+        arrow = signature.find(" -> ")
     value = signature[arrow + 4 :].strip() if arrow >= 0 else ""
     return value or None
 
@@ -43,7 +82,7 @@ def signature_parameters(signature: str) -> list[str] | None:
     trailing comma (Kotlin, Swift, Dart, TypeScript) closes no parameter.
     """
     operator = signature.find("operator()")
-    start = signature.find("(", 0 if operator < 0 else operator + len("operator()"))
+    start = _parameter_list_start(signature, 0 if operator < 0 else operator + len("operator()"))
     if start < 0:
         return None
     pieces: list[str] = []
