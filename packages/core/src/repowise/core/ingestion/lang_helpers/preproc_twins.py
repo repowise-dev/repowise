@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from ..cpp_active_arms import ArmChooser, MacroFacts
 
 _CALLABLE_KINDS = frozenset({"function", "method"})
+#: Each ``#define`` of a source text, by the macro it names.
+MACRO_DEFINITION = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 _DEFINE_LINE = re.compile(rb"[ \t]*#[ \t]*define\b")
 _UNSET_GUARD = re.compile(rb"\s*#[ \t]*if(?:ndef[ \t]+|[ \t]*![ \t]*defined[ \t]*\(?[ \t]*)(\w+)")
 _HEAD_COMMENT = re.compile(rb"/\*.*?\*/|//[^\n]*")
@@ -58,6 +60,16 @@ def _groups(source: bytes) -> list[_Group]:
     for match in _TOKEN_RE.finditer(source):
         scan.token(match)
     return scan.groups
+
+
+def macro_calls_itself(lines: list[str], symbol: Symbol) -> bool:
+    """Is *symbol*, declared in *lines*, a function macro whose replacement calls its own name?"""
+    written = lines[symbol.start_line - 1 : symbol.end_line]
+    if not written or not written[0].lstrip().startswith("#"):
+        return False
+    last = next((i for i, line in enumerate(written) if not line.endswith("\\")), len(written))
+    _head, _, body = "\n".join(written[: last + 1]).partition(")")
+    return re.search(rf"(?<![\w.>]){re.escape(symbol.name)}\s*\(", body) is not None
 
 
 def defined_under_condition(source: bytes, line: int, name: str) -> bool:

@@ -1074,18 +1074,20 @@ class LanguageStrategiesMixin:
         scope = call.scope_name
         if _is_std_scope(scope or ""):
             return None
-        settled = self._cpp_reachable_named(file_path, call)
-        if len(settled) != 1 or caller_id in settled:
+        reachable = self._cpp_reachable_named(file_path, call)
+        if len(reachable) != 1 or caller_id in reachable:
             return None
-        sym_id = settled.pop()
-        if self._symbols_by_id[sym_id].kind != "function":
+        ((settled, sym_id),) = reachable.items()
+        if self._symbols_by_id[settled].kind != "function":
             return None
         if self._symbol_paths_by_id.get(sym_id) == file_path:
             return ResolvedCall(caller_id, sym_id, 0.95, call.line, "same_file")
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
 
-    def _cpp_reachable_named(self, file_path: str, call: CallSite) -> set[str]:
-        """What the caller's file or its includes declare that *call* can name, by definition.
+    def _cpp_reachable_named(self, file_path: str, call: CallSite) -> dict[str, str]:
+        """``{definition: its declaration in reach}`` of what *call* can name from its file.
+
+        The declaration holds the whole overload set, the definition only its own member.
 
         An object macro or a function pointer answers a call as a function does,
         so each counts as a rival of a function of that name.
@@ -1093,15 +1095,16 @@ class LanguageStrategiesMixin:
         name, scope = call.target_name, call.scope_name
         reach = self._cpp_include_closure(file_path)
         paths = {self._symbol_paths_by_id.get(s, "") for s in self._global_symbols.get(name, ())}
-        return self._collapse_declarations(
-            [
-                sym_id
-                for path in paths & reach
-                if (sym_id := self._file_top_level.get(path, {}).get(name))
-                and getattr(self._symbols_by_id.get(sym_id), "kind", None) in _CPP_CALLED_KINDS
-                and (not scope or self._cpp_in_namespace(sym_id, bare_type_name(scope)))
-            ]
-        )
+        found: dict[str, str] = {}
+        for path in sorted(paths & reach):
+            sym_id = self._file_top_level.get(path, {}).get(name)
+            if not sym_id or (scope and not self._cpp_in_namespace(sym_id, bare_type_name(scope))):
+                continue
+            (settled,) = self._collapse_declarations([sym_id])
+            # Read off the definition: ``struct buf`` and a prototype ``buf()`` beside it share an id.
+            if self._symbols_by_id[settled].kind in _CPP_CALLED_KINDS:
+                found.setdefault(settled, sym_id)
+        return found
 
     def _resolve_cpp_included_call(
         self, file_path: str, call: CallSite, caller_id: str

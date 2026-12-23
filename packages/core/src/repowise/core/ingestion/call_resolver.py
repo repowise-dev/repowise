@@ -99,6 +99,7 @@ from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
+from .lang_helpers.preproc_twins import MACRO_DEFINITION, macro_calls_itself
 from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
@@ -981,19 +982,10 @@ class CallResolver(
                 continue
             for row in list(rows):
                 path, index_id, sym = row
-                if path in defined_in and self._wraps_itself(path, sym):
+                if path in defined_in and macro_calls_itself(self._lines_of(path), sym):
                     wrappers.append((path, sym, index_id))
                     rows.remove(row)
         return wrappers
-
-    def _wraps_itself(self, path: str, sym: Symbol) -> bool:
-        """Is *sym* a function macro whose replacement calls its own name?"""
-        lines = self._lines_of(path)[sym.start_line - 1 : sym.end_line]
-        if not lines or not lines[0].lstrip().startswith("#"):
-            return False
-        last = next((i for i, line in enumerate(lines) if not line.endswith("\\")), len(lines))
-        _head, _, body = "\n".join(lines[: last + 1]).partition(")")
-        return re.search(rf"(?<![\w.>]){re.escape(sym.name)}\s*\(", body) is not None
 
     def _defining_set(
         self, decl_file: str, parent: str | None, candidates: list[tuple[str, str]]
@@ -1030,6 +1022,9 @@ class CallResolver(
         Platform variants defining one signature in two files stay unlinked. A
         generator's template (``lexer.in.cc``) beside its output is no candidate.
         """
+        # ``struct buf`` and ``buf()`` live in two C name spaces: only a function defines one.
+        is_function = decl.kind in _FUNCTION_KINDS
+        rows = [row for row in rows if (row[2].kind in _FUNCTION_KINDS) == is_function]
         # A same-file definition shares the prototype's id: already defined.
         if any(sym.id == decl.id for _f, _i, sym in rows):
             return None
@@ -2668,7 +2663,7 @@ class CallResolver(
                     text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
                 except OSError:
                     continue
-                for match in _C_DEFINE_LINE.finditer(text):
+                for match in MACRO_DEFINITION.finditer(text):
                     found[match.group(1)].append(path)
             self._c_macro_files = found
         return self._c_macro_files
@@ -3125,7 +3120,6 @@ def _declaration_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
 
 
-_C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.
