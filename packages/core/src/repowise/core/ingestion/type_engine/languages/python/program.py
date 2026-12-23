@@ -160,22 +160,13 @@ class Program:
             return ("x", f"{path[1:]}.{name}", ())
         return inner
 
-    def class_in(
-        self, module: str, name: str, package: str | None, app: bool, alone: bool = False
-    ) -> Type:
-        """The one class of the repo that code loading by name finds as *name* in *module*.
-        *package* is where a loader looks for modules by default. With *app*, *module* is
-        a Django app. *alone*: only a whole module path will do."""
-        if app:
-            files = self.modules.ending(f"{module}.models")
-        else:
-            files = self.modules.ending(f"{package}.{module}", whole=True) if package else []
-            files = files or self.modules.ending(module, whole=True)
-            files = files or ([] if alone else self.modules.ending(module))
+    def class_in(self, files: Sequence[str], name: str) -> Type:
+        """The one class of the repo that *name* is in the modules *files*."""
         found = {t for path in files if (t := self.exported(path, name)) != MISSING}
         one = found.pop() if len(found) == 1 else None
-        ours = one is not None and one[0] == "y" and one[1] is not None and one[1][0] == "c"
-        return one if ours and not from_library(one[1][1]) else None  # type: ignore[index]
+        if one is None or one[0] != "y" or one[1] is None or one[1][0] != "c":
+            return None
+        return None if from_library(one[1][1]) else one
 
     def value(self, path: str, held: Expr) -> Type:
         """What a header says a name holds: as annotated, or any of what it is given."""
