@@ -91,16 +91,16 @@ class TestFieldsAreNotCallable:
         parsed = _parse_all(
             tmp_path,
             {
-                "util.rs": ("rust", "pub fn only_one_of_these() -> u8 {\n    1\n}\n"),
-                "caller.rs": (
-                    "rust",
-                    "pub fn run() -> u8 {\n    only_one_of_these()\n}\n",
+                "util.swift": ("swift", "func onlyOneOfThese() -> Int {\n    1\n}\n"),
+                "caller.swift": (
+                    "swift",
+                    "func run() -> Int {\n    onlyOneOfThese()\n}\n",
                 ),
             },
         )
         assert (
-            "caller.rs::run",
-            "util.rs::only_one_of_these",
+            "caller.swift::run",
+            "util.swift::onlyOneOfThese",
             "global_unique",
         ) in _edges(parsed, tmp_path)
 
@@ -271,44 +271,42 @@ class TestTheImportMergedTierRefusesTheSame:
         parsed = _parse_all(
             tmp_path,
             {
-                "model.rs": (
-                    "rust",
-                    "pub struct Index {\n    pub map: Vec<usize>,\n}\n",
+                "model.swift": (
+                    "swift",
+                    "struct Index {\n    var map: [Int]\n}\n",
                 ),
-                "other.rs": (
-                    "rust",
-                    "pub struct Other {\n    pub map: Vec<u8>,\n}\n",
+                "other.swift": (
+                    "swift",
+                    "struct Other {\n    var map: [String]\n}\n",
                 ),
                 # A BARE call, not `v.map(..)`: a call with a receiver takes
                 # the member path and never reaches this tier.
-                "caller.rs": ("rust", "pub fn run(v: u64) -> u64 {\n    map(v)\n}\n"),
+                "caller.swift": ("swift", "func run(v: Int) -> Int {\n    map(v)\n}\n"),
             },
         )
-        assert _kinds(parsed, "map") == {"property"}
+        assert _kinds(parsed, "map") == {"variable"}
         edges = _edges_with_imports(
-            parsed, tmp_path, {"caller.rs": {"model.rs"}, "model.rs": set(), "other.rs": set()}
+            parsed, tmp_path, {"caller.swift": {"model.swift"}, "model.swift": set(), "other.swift": set()}
         )
-        assert not [e for e in edges if e[1] == "model.rs::map"]
+        assert not [e for e in edges if e[1] == "model.swift::map"]
 
     def test_an_imported_function_still_answers(self, tmp_path: Path) -> None:
         """Control: the tier is untouched where the answer really is callable."""
         parsed = _parse_all(
             tmp_path,
             {
-                "util.rs": ("rust", "pub fn render() -> u8 {\n    1\n}\n"),
-                "other.rs": ("rust", "pub fn render() -> u8 {\n    2\n}\n"),
-                "caller.rs": (
-                    "rust",
-                    "use crate::util::*;\npub fn run() -> u8 {\n    render()\n}\n",
+                "util.swift": ("swift", "func render() -> Int {\n    1\n}\n"),
+                "other.swift": ("swift", "func render() -> Int {\n    2\n}\n"),
+                "caller.swift": (
+                    "swift",
+                    "func run() -> Int {\n    render()\n}\n",
                 ),
             },
         )
-        # A Rust bare name reaches an imported file through a glob import only.
-        parsed["caller.rs"].imports[0].resolved_file = "util.rs"
         edges = _edges_with_imports(
-            parsed, tmp_path, {"caller.rs": {"util.rs"}, "util.rs": set(), "other.rs": set()}
+            parsed, tmp_path, {"caller.swift": {"util.swift"}, "util.swift": set(), "other.swift": set()}
         )
-        assert [e for e in edges if e[1] == "util.rs::render" and e[2] == "import_merged"]
+        assert [e for e in edges if e[1] == "util.swift::render" and e[2] == "import_merged"]
 
 
 class TestTheImportMergedTierRefusesAStdName:
@@ -328,75 +326,74 @@ class TestTheImportMergedTierRefusesAStdName:
     def test_an_imported_std_name_does_not_answer_a_bare_name(
         self, tmp_path: Path
     ) -> None:
-        """``unwrap`` is on Rust's list, so no repo symbol may answer it."""
+        """``URL`` is on Swift's list, so no repo symbol may answer it."""
         parsed = _parse_all(
             tmp_path,
             {
-                "parser.rs": ("rust", "pub fn unwrap() -> u8 {\n    1\n}\n"),
-                "other.rs": ("rust", "pub fn unwrap() -> u8 {\n    2\n}\n"),
-                "caller.rs": ("rust", "pub fn run() -> u8 {\n    unwrap()\n}\n"),
+                "parser.swift": ("swift", "func URL() -> Int {\n    1\n}\n"),
+                "other.swift": ("swift", "func URL() -> Int {\n    2\n}\n"),
+                "caller.swift": ("swift", "func run() -> Int {\n    URL()\n}\n"),
             },
         )
-        assert "unwrap" in get_builtin_methods("rust")
+        assert "URL" in get_builtin_methods("swift")
         edges = _edges_with_imports(
             parsed,
             tmp_path,
-            {"caller.rs": {"parser.rs"}, "parser.rs": set(), "other.rs": set()},
+            {"caller.swift": {"parser.swift"}, "parser.swift": set(), "other.swift": set()},
         )
-        assert not [e for e in edges if e[1] == "parser.rs::unwrap"]
+        assert not [e for e in edges if e[1] == "parser.swift::URL"]
 
     def test_a_name_left_off_the_list_still_answers(self, tmp_path: Path) -> None:
         """The narrowness is the point, not an accident.
 
-        ``next`` is a std method and is deliberately absent from Rust's list,
+        ``next`` is an iterator method and is deliberately absent from Swift's list,
         because a repo plausibly declares one. Widening the list to every std
         name would delete that edge, so pin the name that stays answerable.
         """
         parsed = _parse_all(
             tmp_path,
             {
-                "cursor.rs": ("rust", "pub fn next() -> u8 {\n    1\n}\n"),
-                "other.rs": ("rust", "pub fn next() -> u8 {\n    2\n}\n"),
-                "caller.rs": (
-                    "rust",
-                    "use crate::cursor::*;\npub fn run() -> u8 {\n    next()\n}\n",
+                "cursor.swift": ("swift", "func next() -> Int {\n    1\n}\n"),
+                "other.swift": ("swift", "func next() -> Int {\n    2\n}\n"),
+                "caller.swift": (
+                    "swift",
+                    "func run() -> Int {\n    next()\n}\n",
                 ),
             },
         )
-        parsed["caller.rs"].imports[0].resolved_file = "cursor.rs"
-        assert "next" not in get_builtin_methods("rust")
+        assert "next" not in get_builtin_methods("swift")
         edges = _edges_with_imports(
             parsed,
             tmp_path,
-            {"caller.rs": {"cursor.rs"}, "cursor.rs": set(), "other.rs": set()},
+            {"caller.swift": {"cursor.swift"}, "cursor.swift": set(), "other.swift": set()},
         )
         assert [
-            e for e in edges if e[1] == "cursor.rs::next" and e[2] == "import_merged"
+            e for e in edges if e[1] == "cursor.swift::next" and e[2] == "import_merged"
         ]
 
     def test_a_name_off_this_languages_list_is_untouched(self, tmp_path: Path) -> None:
         """The refusal is the language spec's, not a hardcoded set of names.
 
-        Python's ``builtin_methods`` does not hold ``unwrap``, so the very name
-        Rust refuses must still resolve there.
+        Python's ``builtin_methods`` does not hold ``URL``, so the very name
+        Swift refuses must still resolve there.
         """
         parsed = _parse_all(
             tmp_path,
             {
-                "parser.py": ("python", "def unwrap():\n    return 1\n"),
-                "other.py": ("python", "def unwrap():\n    return 2\n"),
-                "caller.py": ("python", "from parser import *\n\ndef run():\n    return unwrap()\n"),
+                "parser.py": ("python", "def URL():\n    return 1\n"),
+                "other.py": ("python", "def URL():\n    return 2\n"),
+                "caller.py": ("python", "from parser import *\n\ndef run():\n    return URL()\n"),
             },
         )
         parsed["caller.py"].imports[0].resolved_file = "parser.py"
-        assert "unwrap" not in get_builtin_methods("python")
+        assert "URL" not in get_builtin_methods("python")
         edges = _edges_with_imports(
             parsed,
             tmp_path,
             {"caller.py": {"parser.py"}, "parser.py": set(), "other.py": set()},
         )
         assert [
-            e for e in edges if e[1] == "parser.py::unwrap" and e[2] == "type_engine"
+            e for e in edges if e[1] == "parser.py::URL" and e[2] == "type_engine"
         ]
 
 

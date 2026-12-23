@@ -16,7 +16,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("export", path, name)``         what that file declares as *name* outside any type
 ``("alias", path, name)``          what an alias of the file stands for, an answer
 ``("bases", type key)``            the type's written bases, and the answer made of them
-``("bounds", owner)``              the bounds of its type parameters
+``("bounds", owner, name)``        the bounds of one of its type parameters
 ``("member", type key, name)``     the members of that name the type itself declares
 ``("declaring", name)``             the types of the repo that declare a member of that name
 ``("callable", name)``              whether the repo has a function or type of that name

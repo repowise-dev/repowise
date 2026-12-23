@@ -69,6 +69,27 @@ class TestCargoWorkspaceIndex:
         ctx = _ctx(tmp_path, [])
         assert get_or_build_cargo_workspace_index(ctx) is None
 
+    def test_a_workspace_below_the_repo_root(self, tmp_path: Path) -> None:
+        _write_member_crate(tmp_path / "native", "crates/foo", "foo")
+        _write_workspace(tmp_path / "native", ["crates/foo"])
+        idx = get_or_build_cargo_workspace_index(
+            _ctx(tmp_path, ["native/crates/foo/tests/t.rs", "native/crates/foo/src/lib.rs"])
+        )
+        assert idx is not None
+        assert idx.lookup("foo") == "native/crates/foo/src"
+
+    def test_a_crate_name_two_workspaces_use_is_no_answer(self, tmp_path: Path) -> None:
+        for name in ("a", "b"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "Cargo.toml").write_text(
+                '[package]\nname = "shared"\n', encoding="utf-8"
+            )
+        idx = get_or_build_cargo_workspace_index(
+            _ctx(tmp_path, ["a/src/lib.rs", "b/src/lib.rs"])
+        )
+        assert idx is not None
+        assert idx.lookup("shared") is None
+
     def test_a_renamed_lib_is_found_by_its_lib_name(self, tmp_path: Path) -> None:
         """``[lib] name`` is the import name Cargo uses (issue #5991)."""
         _write_workspace(tmp_path, ["crates/core"])
@@ -103,10 +124,10 @@ class TestCargoWorkspaceIndex:
         first = idx.lookup("shared")
 
         calls = object.__new__(LanguageStrategiesMixin)
-        calls._rust_crate_src = None
+        calls._cargo_index_built = False
         calls._repo_path = tmp_path
         calls._parsed_files = {p: None for p in paths}
-        assert calls._get_rust_crate_src()["shared"] == first
+        assert calls._rust_crate_source("shared", paths[0]) == first
 
 
 class TestCargoWorkspaceGlobExpansion:

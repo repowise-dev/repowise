@@ -810,7 +810,7 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # reads the head of a go return type (`pkg.T`) to find the package the
     # callee's file imports as `pkg`; its tail comes from the shared helper. The
     # second `go.py` site walks a go receiver (`v.f.g`) the same way, hop by hop.
-    _PREFIX + "call_resolver.py": 3,
+    _PREFIX + "call_resolver.py": 2,
     # A Kotlin `fun` declaration's head, up to its parameters: the function's name.
     _PREFIX + "lang_helpers/jvm_header.py": 1,
     # Symbol IDs: a type node's file and name, and a method's enclosing class.

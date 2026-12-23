@@ -218,7 +218,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
     assert (
-        frozenset({"apex", "cpp", "dart", "go", "java", "rust", "typescript"})
+        frozenset({"apex", "cpp", "dart", "go", "java", "typescript"})
         == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
     )
 

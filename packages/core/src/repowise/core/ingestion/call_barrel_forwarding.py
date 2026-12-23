@@ -75,6 +75,10 @@ class BarrelForwardingMixin:
         When downstream code imports from the barrel, we follow chains to
         find the actual defining file.
         """
+        # An engine without use for the map answers every call its language makes.
+        self._barrel_files = frozenset(
+            path for path in self._parsed_files if self._strategies_for(path).follows_barrels
+        )
         self._record_direct_barrel_origins()
         self._record_own_exports()
         wildcard_sources = self._record_wildcard_barrel_origins()
@@ -102,6 +106,8 @@ class BarrelForwardingMixin:
 
     def _record_direct_barrel_origins(self) -> None:
         for path, name_to_file in self._import_names.items():
+            if path not in self._barrel_files:
+                continue
             file_syms = self._file_symbols.get(path, {})
             for name, source_file in name_to_file.items():
                 # An origin outside the repo names no file a reader of this
@@ -119,6 +125,8 @@ class BarrelForwardingMixin:
         """
         wildcard_sources: dict[str, list[str]] = defaultdict(list)
         for path, parsed in self._parsed_files.items():
+            if path not in self._barrel_files:
+                continue
             file_syms = self._file_symbols.get(path, {})
             for imp in parsed.imports:
                 resolved = _flattened_wildcard_source(imp)
