@@ -207,7 +207,9 @@ def test_a_call_of_an_unknown_receiver_counts_when_the_repo_has_the_name(tmp_pat
 def test_a_type_of_an_unseen_project_does_not_hide_a_namespace(tmp_path: Path) -> None:
     project = '<Project Sdk="Microsoft.NET.Sdk">{}</Project>'
     reference = '<ItemGroup><ProjectReference Include="../ftp/ftp.csproj"/></ItemGroup>'
-    texts = "namespace Store.Texts;\ninternal static class Disk { public static void Title() { } }\n"
+    texts = (
+        "namespace Store.Texts;\ninternal static class Disk { public static void Title() { } }\n"
+    )
     use = "namespace Store;\nclass {0} {{\n  void Go() {{ Texts.{1}(); }}\n}}\n"
     files = {
         "ftp/ftp.csproj": project.format(""),
@@ -241,8 +243,7 @@ def test_a_namespace_of_an_unseen_project_does_not_hide_an_imported_type(
         "other/Late.cs": "namespace Store.Texts;\npublic static class Late { }\n",
         "disk/disk.csproj": project.format(reference),
         "disk/Texts.cs": (
-            "namespace Store.Disk.General;\n"
-            "static class Texts { public static void Title() { } }\n"
+            "namespace Store.Disk.General;\nstatic class Texts { public static void Title() { } }\n"
         ),
         "disk/Disk.cs": (
             "using Store.Disk.General;\nnamespace Store.Disk;\n"

@@ -56,6 +56,7 @@ __all__ = [
     "PRUNED_DIRS_DERIVED",
     "PYTHON_ENV_DIRS",
     "UNITY_STATE_DIR_NAMES",
+    "UnlistableDirectoryError",
     "WalkSnapshot",
     "is_unity_project_root",
     "is_unity_state_dir",
@@ -63,6 +64,15 @@ __all__ = [
     "iter_glob",
     "walk_repo",
 ]
+
+
+class UnlistableDirectoryError(RuntimeError):
+    """A folder the index covers could not be listed, so the walk is not the whole tree.
+
+    Not an ``OSError``: callers skip a single unreadable file on that, and this
+    must end the run before anything reads the missing files as deleted.
+    """
+
 
 # The default skip-directory policy lives here and nowhere else. Two sets:
 #
