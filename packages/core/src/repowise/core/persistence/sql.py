@@ -7,10 +7,12 @@ escaping the CRUD layer uses.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import Connection, String, literal, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
@@ -37,6 +39,12 @@ def lock_schema(connection: Connection) -> None:
         connection.execute(
             text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_SCHEMA_LOCK_KEY}
         )
+
+
+def file_is_read_only(exc: DBAPIError) -> bool:
+    """Whether SQLite refused a write because the file is read-only, not because it is locked."""
+    # The low byte is the primary code; the rest says why the file is read-only.
+    return getattr(exc.orig, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_READONLY
 
 
 def escape_like(value: str) -> str:

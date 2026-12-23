@@ -40,7 +40,7 @@ from . import (
 )
 from .models import Base
 from .page_key import pages_keyed_by_repository, rekey_pages
-from .sql import lock_schema
+from .sql import file_is_read_only, lock_schema
 
 log = structlog.get_logger(__name__)
 
@@ -294,7 +294,8 @@ class ReadOnlyStoreError(RuntimeError):
     """``FullTextSearch.ensure_index`` was called on a store opened read-only.
 
     ``init_db`` keeps its own contract there: a store already on the current
-    schema opens without a write, anything else fails on the write itself.
+    schema opens without a write, one that only lacks the page key or the
+    current full-text index is left as it is, anything else fails on the write.
     """
 
     code = "read_only_store"
@@ -879,12 +880,15 @@ async def hold_schema_lock(conn: Any) -> None:
     await conn.run_sync(lock_schema)
 
 
-async def _move_page_key(engine: AsyncEngine) -> None:
-    """Key pages by repository, in one transaction (see ``page_key``)."""
+async def _move_page_key(engine: AsyncEngine) -> bool:
+    """Key pages by repository, in one transaction (see ``page_key``).
+
+    False when the file is read-only: reads work on either key.
+    """
     sqlite = engine.dialect.name == "sqlite"
     async with engine.connect() as conn:
         if await conn.run_sync(pages_keyed_by_repository):
-            return
+            return True
         enforced = 0
         if sqlite:
             # Off while the tables are rebuilt, so a row that already broke a
@@ -895,9 +899,15 @@ async def _move_page_key(engine: AsyncEngine) -> None:
         try:
             async with conn.begin():
                 await conn.run_sync(rekey_pages)
+        except DBAPIError as exc:
+            if not file_is_read_only(exc):
+                raise
+            log.warning("page_key_not_moved", error=str(exc.orig))
+            return False
         finally:
             if sqlite:
                 await conn.exec_driver_sql(f"PRAGMA foreign_keys = {int(enforced)}")
+    return True
 
 
 async def init_db(engine: AsyncEngine) -> None:
@@ -953,10 +963,10 @@ async def init_db(engine: AsyncEngine) -> None:
 
             await conn.execute(text(PAGE_FTS_DDL))
 
-    await _move_page_key(engine)
+    complete = await _move_page_key(engine)
 
     # After the core schema, each revision in its own transaction.
-    complete = await storage_migrations.apply_pending(engine)
+    complete = await storage_migrations.apply_pending(engine) and complete
     if sqlite:
         from repowise.core.persistence.search import upgrade_page_fts
 

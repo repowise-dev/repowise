@@ -20,17 +20,13 @@ from repowise.core.persistence.database import (
     init_db,
 )
 from repowise.core.persistence.search import PAGE_FTS_COLUMNS, FullTextSearch
-from tests.shared_pages import add_page
+from tests.shared_pages import PAGE_FTS_DDL_065, add_page
 
 _README = "file_page:README.md"
 _BODY = {
     "a": "The alpha service reconciles invoices against the ledger every night.",
     "b": "The beta gateway routes invoices to regional printers on demand.",
 }
-_DDL_065 = (
-    "CREATE VIRTUAL TABLE page_fts USING fts5("
-    "page_id UNINDEXED, title, content, summary, target_path, vocabulary, digest)"
-)
 
 
 async def _execute(engine, sql: str, **params) -> None:
@@ -150,7 +146,7 @@ async def test_writes_deletes_and_listings_need_a_repository(store, call):
 async def _downgrade(engine) -> None:
     """The store 0.65 leaves behind: one row for the id both repositories hold, stamped."""
     await _execute(engine, "DROP TABLE page_fts")
-    await _execute(engine, _DDL_065)
+    await _execute(engine, PAGE_FTS_DDL_065)
     await _execute(
         engine,
         "INSERT INTO page_fts(page_id, title, content) VALUES (:id, 'README', :body)",
@@ -158,7 +154,7 @@ async def _downgrade(engine) -> None:
         body=_BODY["b"],
     )
     with pytest.MonkeyPatch.context() as old:
-        old.setattr(search, "PAGE_FTS_DDL", _DDL_065)
+        old.setattr(search, "PAGE_FTS_DDL", PAGE_FTS_DDL_065)
         database._model_signature.cache_clear()
         async with engine.begin() as conn:
             _, cookie = await database._sqlite_stamp_state(conn)
