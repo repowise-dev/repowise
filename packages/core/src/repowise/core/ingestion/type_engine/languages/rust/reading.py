@@ -904,6 +904,16 @@ class RustReader:
             else:
                 self._answers[site] = Answer((info.symbol_id,) if info.symbol_id else ())
             return
+        if len(callee.picks) == 1:
+            member = callee.picks[0].member
+            symbol = member.decl.symbol_id
+            if member.library:
+                self._answers[site] = OUTSIDE
+            else:
+                self._answers[site] = (
+                    Answer((symbol,)) if symbol is not None else Answer(unknown="no_symbol")
+                )
+            return
         members = [p.member for p in callee.picks]
         if all(m.library for m in members):
             self._answers[site] = OUTSIDE

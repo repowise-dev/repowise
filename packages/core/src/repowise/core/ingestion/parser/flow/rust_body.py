@@ -102,11 +102,12 @@ class BodyReader(SyntaxReader):
             self._depth -= 1
 
     def _form(self, node: Any) -> Expr:
-        reader: Callable[[Any], Expr] | None = getattr(self, f"_{node.type}", None)
+        kind = node.type
+        reader: Callable[[Any], Expr] | None = getattr(self, f"_{kind}", None)
         if reader is not None:
             return reader(node)
-        if node.type in _LITERALS:
-            return ("lit", _LITERALS[node.type])
+        if kind in _LITERALS:
+            return ("lit", _LITERALS[kind])
         return ("seq", tuple(e for e in map(self.read, named(node)) if e not in _NOTHING))
 
     def _all(self, nodes: list[Any]) -> tuple[Expr, ...]:
@@ -455,6 +456,8 @@ class BodyReader(SyntaxReader):
         return tuple(e for e in read if e not in _NOTHING)
 
     def _argument(self, tokens: list[Any]) -> list[Expr]:
+        if is_labelled(tokens) or is_labelled(tokens[0].children[1:3]):
+            return self._loose(tokens)
         found: list[Expr] = []
         start, end = tokens[0].start_byte, tokens[-1].end_byte
         with self.parsed(b"", start, end, b";", tokens[0].start_point[0]) as root:
@@ -553,6 +556,16 @@ def _parser() -> Parser:
         assert language is not None  # the tree being lowered came from it
         _PARSERS.append(Parser(language))
     return _PARSERS[0]
+
+
+def is_labelled(tokens: list[Any]) -> bool:
+    """Whether *tokens* start with ``name:`` or ``"name":``. No item and no expression
+    does, so there is no need to parse them to find that out."""
+    return (
+        len(tokens) > 1
+        and tokens[1].type == ":"
+        and tokens[0].type in ("identifier", "string_literal")
+    )
 
 
 def _separated(tokens: list[Any]) -> Iterator[list[Any]]:

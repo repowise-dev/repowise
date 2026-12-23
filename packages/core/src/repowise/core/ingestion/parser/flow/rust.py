@@ -26,11 +26,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from itertools import pairwise
+from itertools import islice, pairwise
 from typing import Any
 
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
-from .rust_body import ITEMS, BodyReader
+from .rust_body import ITEMS, BodyReader, is_labelled
 from .rust_syntax import SKIPPED, UNIT, future, named
 from .symbols import SymbolIds
 
@@ -99,20 +99,24 @@ _BRANCHES = frozenset({"cfg_if", "cfg_select"})
 _PLAIN_MACROS = frozenset({"lazy_static", "thread_local"})
 
 
-def _identifiers(node: Any) -> list[str]:
+def _identifiers(node: Any) -> Iterator[str]:
     """Every identifier in *node*, in order."""
-    found, pending = [], [node]
+    pending = [node]
     while pending:
         at = pending.pop()
-        if at.type in ("identifier", "type_identifier"):
-            found.append(at.text.decode("utf-8", "replace"))
-        pending += reversed(at.children)
-    return found
+        kind = at.type
+        if kind in ("identifier", "type_identifier"):
+            yield at.text.decode("utf-8", "replace")
+        elif kind != "string_literal":
+            pending += reversed(at.named_children)
 
 
 def _adds(attribute: Any) -> bool:
     """Whether *attribute* may add something to the type it stands on."""
-    names = _identifiers(attribute)
+    names = list(islice(_identifiers(attribute), 1))
+    if names and names[0] in _PLAIN_ATTRIBUTES:
+        return False
+    names = list(_identifiers(attribute))
     if names[:1] == ["cfg_attr"]:
         names = names[names.index("derive") :] if "derive" in names else ["cfg"]
     if names[:1] == ["derive"]:
@@ -199,7 +203,8 @@ class _File:
     def _items_in_braces(self, reader: BodyReader, tree: Any, module: _Module) -> bool:
         """Read the items of ``{ .. }`` in a macro call. False where it holds none."""
         opened = tree.children[0]
-        if opened.type != "{" or len(tree.children) < 3:
+        inside = tree.children[1:-1]
+        if opened.type != "{" or not inside or is_labelled(inside):
             return False
         start, end, row = opened.end_byte, tree.children[-1].start_byte, opened.end_point[0]
         with reader.parsed(b"", start, end, b"", row) as root:

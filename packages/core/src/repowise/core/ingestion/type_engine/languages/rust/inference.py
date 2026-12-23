@@ -64,6 +64,8 @@ class Inference:
 
     def full(self, t: Type) -> Type:
         """*t* with all that is known by now."""
+        if t is None or (t[0] in ("c", "x") and not t[2]):
+            return t
         return self._traits.settled(substitute(t, self._bound))
 
     def known(self, t: Type) -> Type:
@@ -172,6 +174,8 @@ class Inference:
     def coerce(self, given: Type, wanted: Type) -> None:
         """A *given* goes where a *wanted* is asked for: as it is, as what it points to,
         or as a trait object."""
+        if given is None or wanted is None:
+            return
         given, wanted = self._shallow(given), self._shallow(wanted)
         if given is None or wanted is None or given in (NULL, wanted):
             return

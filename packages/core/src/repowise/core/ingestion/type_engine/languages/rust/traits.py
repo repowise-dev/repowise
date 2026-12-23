@@ -185,7 +185,12 @@ class Traits:
 
         def compute() -> tuple[tuple[Impl, tuple[MemberInfo, ...]], ...]:
             found = []
+            holders = self._holders(name)
             for impl in self._impls(t).held:
+                if impl.info.key not in holders and (
+                    not impl.trait or impl.trait[1] not in holders
+                ):
+                    continue
                 held = self._named(impl.info, name)
                 if not held and (info := self._index.info(impl.trait)) is not None:
                     held = self._named(info, name)
@@ -195,8 +200,23 @@ class Traits:
 
         return self._index.answer(("declaring", *kind, name), compute, ())
 
+    def _holders(self, name: str) -> frozenset[str]:
+        """The keys of the impls and traits that declare a *name*, the library's too. A type
+        has many impls for any type, and few of them are asked about."""
+
+        def compute() -> dict[str, frozenset[str]]:
+            found: dict[str, set[str]] = {}
+            for info in self._index.types.values():
+                if info.kind in ("impl", "trait"):
+                    for held in info.members:
+                        found.setdefault(held, set()).add(info.key)
+            return {held: frozenset(keys) for held, keys in found.items()}
+
+        return self._index.answer(("holders",), compute, {}).get(name, frozenset())
+
     def _named(self, info: TypeInfo, name: str) -> tuple[MemberInfo, ...]:
-        return tuple(m for m in self._index.own(info, name) if m.decl.kind != "assoc")
+        held = self._index.own(info, name)
+        return tuple([m for m in held if m.decl.kind != "assoc"]) if held else ()
 
     def _having(self, t: Type, trait: str) -> tuple[Impl, ...]:
         """The impls of *trait* that may be of *t*."""
@@ -265,6 +285,8 @@ class Traits:
             return False
         if pattern[0] == "v":
             return bool(pattern == t)
+        if pattern[0] in ("c", "x") and not pattern[2]:
+            return True
         left, right = tuple(parts(pattern)), tuple(parts(t))
         if len(left) != len(right):
             return pattern[0] in ("c", "x")
@@ -514,7 +536,9 @@ class Traits:
             if fixed is None:
                 continue
             info = self._index.info(impl.trait)
-            trait = self.settled(substitute(self.trait_of(impl.info), fixed))
+            trait = None
+            if impl.trait is not None:
+                trait = self.settled(substitute(self.trait_of(impl.info), fixed))
             if info is not None:
                 fixed = {**fixed, **self._bindings(info, trait, t)}
             picks = [Pick(m, fixed, trait, t) for m in held]
@@ -627,4 +651,10 @@ def _kind(t: Type) -> tuple[str, ...]:
 def _has_projection(t: Type) -> bool:
     if t is None or t[0] == "v" or (t[0] in ("c", "x") and not t[2]):
         return False
-    return t[0] == "p" or any(map(_has_projection, parts(t)))
+    if t[0] == "p":
+        return True
+    # Asked of every type that is made, so without a generator for the plain forms.
+    for part in t[2] if t[0] in ("c", "x") else parts(t):
+        if part is not None and _has_projection(part):
+            return True
+    return False
