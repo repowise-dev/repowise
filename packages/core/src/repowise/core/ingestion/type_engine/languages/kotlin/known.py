@@ -70,8 +70,12 @@ ARRAY = f"{_STUBS}kotlin.Array`1"
 MAP = f"{_STUBS}kotlin.collections.Map`2"
 ENTRY = f"{MAP}.Entry`2"
 
-#: What every value has, with how many arguments it takes.
-UNIVERSAL = {"toString": 0, "equals": 1, "hashCode": 0}
+#: What every value has: how many arguments it takes and what it gives.
+UNIVERSAL: dict[str, tuple[int, Type]] = {
+    "toString": (0, STRING),
+    "equals": (1, BOOLEAN),
+    "hashCode": (0, INT),
+}
 #: The function an operator between two values calls.
 OPERATORS = {
     "+": "plus",

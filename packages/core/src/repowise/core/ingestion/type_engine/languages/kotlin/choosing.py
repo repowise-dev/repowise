@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 #: How an argument stands behind the parentheses.
 TRAILING = "{"
+#: The modifiers of a function declared a second time, without its defaults.
+_REPEATS = frozenset({"override", "actual"})
 SPREAD = "*"
 
 
@@ -110,7 +112,7 @@ class Chooser:
     def _fit(self, target: Target, args: Sequence[Given], targs: tuple[Type, ...]) -> Fit | None:
         member, own = target.member, target.owner
         params = member.decl.params[1:] if target.extends else member.decl.params
-        placed = place(params, args, lenient="override" in member.decl.mods)
+        placed = place(params, args, lenient=not _REPEATS.isdisjoint(member.decl.mods))
         if placed is None:
             return None
         declared: Sequence[Type] = self._index.signature(member).params
@@ -131,7 +133,9 @@ class Chooser:
         if target.extends:
             self._relate.unify(first, target.receiver, own, bound)
             score = self._relate.converts(target.receiver, substitute(first, bound))
-            if score is None or (first is None and target.receiver is not None):
+            if first is None and target.receiver is not None and target.receiver[0] != "x":
+                return None
+            if score is None:
                 return None
             distance = score
         wanted = [declared[i] for i in placed]
@@ -285,7 +289,10 @@ class Chooser:
             return 1
         if up is None and down is None:
             return 1 if near < far else -1
-        return 0 if down is not None and up is not None else -1
+        if up is None or down is None:
+            return -1
+        # Neither says which: two types nobody read. The one that is the argument's wins.
+        return (near < far) - (near > far) if up == down == FREE else 0
 
 
 _LITERALS = frozenset({*NUMBERS, *UNSIGNED})
@@ -293,7 +300,7 @@ _LITERALS = frozenset({*NUMBERS, *UNSIGNED})
 
 def place(params: Sequence[Param], args: Sequence[Given], *, lenient: bool) -> list[int] | None:
     """The parameter each argument goes to, None where the count or a name does not fit.
-    *lenient*: an override does not repeat the defaults of what it overrides."""
+    *lenient*: an override or an ``actual`` does not repeat the defaults of the other."""
     last, at = len(params) - 1, 0
     placed: list[int] = []
     filled: set[int] = set()

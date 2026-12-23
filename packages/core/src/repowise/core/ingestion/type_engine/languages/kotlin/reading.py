@@ -664,14 +664,11 @@ class KotlinReader(Caller):
         done, t = self.run(self.free(name, env), site, args, given, env, wanted)
         if not done:
             self.settle(args)
-            self.answer(site, self._unfound(name, len(args), env))
+            made = next((r for r in env.at.receivers if r is None or r[0] != "o"), None)
+            t = self._unwritten(made, name, site, len(args))
         elif name in _CHECKS and written:
             self._hold(written[0][2], True, env)
         return t
-
-    def _unfound(self, name: str, count: int, env: Env) -> Answer:
-        """No scope has the *name*: something unread does, or something of a package."""
-        return OUTSIDE if self.kt.is_universal(name, count) else Answer(unknown="name")
 
     def _local(self, group: Group, env: Env) -> Iterable[Any]:
         yield self._scoped(group.hits, env)
@@ -782,15 +779,23 @@ class KotlinReader(Caller):
         if done:
             return made
         self.settle(args)
+        return self._unwritten(t, name, site, len(args))
+
+    def _unwritten(self, t: Type, name: str, site: int | None, count: int) -> Type:
+        """A call on a *t* of a function no declaration in sight has: one every value has,
+        one a ``data class`` is given, one of something unread."""
+        universal = self.kt.universal(name, count)
+        if t is None:
+            self.answer(site, Answer(unknown="receiver"))
+            return universal
         info = self.index.info(t)
-        if name == "copy" and info is not None and "data" in info.mods:
-            self.answer(site, OUTSIDE)
-            return t
+        if info is not None and "data" in info.mods and (universal or name == "copy"):
+            self._answer_symbols(site, (info.symbol_id,))
+            return universal or t
         chain = self.index.ancestors(t)
-        read = not chain.unknown or self.kt.is_universal(name, len(args))
-        outside = read and (chain.unseen or t[0] in ("f", "n") or self.kt.is_universal(name))
+        outside = universal or (not chain.unknown and (chain.unseen or t[0] in ("f", "n")))
         self.answer(site, OUTSIDE if outside else Answer(unknown="member"))
-        return None
+        return universal
 
     def _call_on_unknown(
         self,
@@ -803,18 +808,19 @@ class KotlinReader(Caller):
     ) -> Type:
         """A call on something nobody could type. An extension the file imports by name is
         what it runs, where that name is no other's."""
+        values = [r for r in env.at.receivers if r is not None and r[0] != "o"]
+        scopes = [self._extending(self.index.members(r, name).hits, None, env) for r in values]
         for level in self.kt.names.levels(name, env.at, self.index):
             if level.outside is not None:
                 break
-            scope = self._extending([Hit(m, {}, 0) for m in level.members], None, env)
+            scopes.append(self._extending([Hit(m, {}, 0) for m in level.members], None, env))
+        for scope in scopes:
             if len({target.symbol for target in scope.targets}) == 1:
                 done, t = self.run((scope,), site, args, targs, env, wanted)
                 if done:
                     return t
         self.settle(args)
-        universal = self.kt.is_universal(name, len(args))
-        self.answer(site, OUTSIDE if universal else Answer(unknown="receiver"))
-        return None
+        return self._unwritten(None, name, site, len(args))
 
     def _read_super(self, expr: Any, env: Any, _wanted: Type) -> Value:
         """The constructor of the base class, run by the header or a constructor."""

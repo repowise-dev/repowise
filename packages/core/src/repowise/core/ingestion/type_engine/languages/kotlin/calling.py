@@ -153,9 +153,12 @@ class Caller(Evaluator):
                 yield self._scoped(self.index.members(r, name).hits, env)
         yield from self._member_extensions(name, values, env)
         for level in self.kt.names.levels(name, env.at, self.index):
+            if None in receivers:
+                # A lambda with a receiver nobody could type: an extension beside a plain
+                # function of its name is there for it.
+                yield self._extending([Hit(m, {}, 0) for m in level.members], None, env)
             yield from self._made(level, env)
-            # A receiver nobody could type comes last: any extension may be written for it.
-            for r in values + [None] * (None in receivers):
+            for r in values:
                 yield self._extending([Hit(m, {}, 0) for m in level.members], r, env)
 
     def _made(self, level: Level, env: Env) -> Iterator[Scoped]:
@@ -285,7 +288,11 @@ class Caller(Evaluator):
                 if fits:
                     best = self.chooser.best(fits, args, self.path)
                     return True, self._settled(best, site, args, env, wanted)
-                misfits.update((t.symbol, t) for t in scope.targets if not t.member.library)
+                misfits.update(
+                    (t.symbol, t)
+                    for t in scope.targets
+                    if not t.member.library and not t.extends
+                )
             for t in scope.values:
                 done, given = self.invoked(t, site, args, env, wanted)
                 if done:
@@ -295,7 +302,8 @@ class Caller(Evaluator):
             if scope.outside is not None:
                 self.answer(site, OUTSIDE)
                 self.settle(args)
-                return True, None
+                is_type = scope.outside.rpartition(".")[2][:1].isupper()
+                return True, ("x", scope.outside, ()) if is_type else None
         if not misfits:
             return False, None
         self.settle(args)

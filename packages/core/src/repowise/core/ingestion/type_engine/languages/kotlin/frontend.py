@@ -225,8 +225,11 @@ class Kotlin:
     def may_be_function(self, t: Type) -> bool:
         return t is None or t[0] in ("x", "v") or t == ANY
 
-    def is_universal(self, name: str, arguments: int | None = None) -> bool:
-        return name in UNIVERSAL and arguments in (None, UNIVERSAL[name])
+    @staticmethod
+    def universal(name: str, arguments: int) -> Type:
+        """What the function *name* gives that every value has, None where it is another."""
+        count, t = UNIVERSAL.get(name, (-1, None))
+        return t if count == arguments else None
 
     def fits_constant(self, value: int, p: Type, index: Index) -> int | None:
         return None
