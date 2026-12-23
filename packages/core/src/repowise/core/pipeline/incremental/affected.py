@@ -590,8 +590,11 @@ def expand_scope(
     scope |= rerouted
     # What a file passes on through its imports reaches only its importers.
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
-    carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
-    touched = [*plan.import_names, *((p, _passed_on_names(parsed_files, resolutions, targets_of, [p])) for p in passing)]
+    passed_on = [
+        (path, _passed_on_names(parsed_files, resolutions, targets_of, [path])) for path in passing
+    ]
+    carried = carried.union(*(names for _, names in passed_on))
+    touched = [*plan.import_names, *passed_on]
     carried |= _names_typed_through(seed, owners, parsed_files, resolutions, touched)
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
