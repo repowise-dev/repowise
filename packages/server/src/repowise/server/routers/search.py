@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.persistence.search import SearchResult
 from repowise.core.providers.embedding import store_has_semantic_vectors
@@ -72,8 +73,15 @@ async def search(
     """
     if not repo_id and (reachable := await reachable_repo_ids(request)) is not None:
         found: list[SearchResultResponse] = []
+        failed: list[SQLAlchemyError] = []
         for rid in reachable:
-            found += await search(request, query, search_type, limit, rid, fts, vector_store)
+            try:
+                found += await search(request, query, search_type, limit, rid, fts, vector_store)
+            except SQLAlchemyError as exc:  # one broken store must not hide the others' results
+                logging.getLogger(__name__).warning("repo_search_failed: %s", rid, exc_info=True)
+                failed.append(exc)
+        if failed and len(failed) == len(reachable):
+            raise failed[0]
         return sorted(found, key=lambda r: r.score, reverse=True)[:limit]
 
     if search_type == "fulltext" or not store_has_semantic_vectors(vector_store):

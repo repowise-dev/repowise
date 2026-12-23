@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -350,6 +351,37 @@ async def test_search_keeps_to_reachable_repositories(
     assert len(await found(2)) == 2
     grant({})
     assert await found(10) == []
+
+
+@pytest.mark.parametrize(
+    ("broken", "error"),
+    [
+        (["beta"], OperationalError("q", {}, Exception("malformed"))),
+        (["alpha", "beta"], OperationalError("q", {}, Exception("malformed"))),
+        (["beta"], RuntimeError("not a store error")),
+    ],
+    ids=["one store broken", "every store broken", "another error"],
+)
+async def test_search_skips_a_broken_store_but_not_every_error(
+    client, app, repos, grant, monkeypatch, broken, error
+) -> None:
+    await app.state.fts.index(PAGE_A, "a.py", "some long text about routing")
+    real = app.state.fts.search
+    bad = {repos[name] for name in broken}
+
+    async def search(query, limit=10, repository_id=None):
+        if repository_id in bad:
+            raise error
+        return await real(query, limit=limit, repository_id=repository_id)
+
+    monkeypatch.setattr(app.state.fts, "search", search)
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    request = client.get("/api/search", params={"query": "routing", "search_type": "fulltext"})
+    if len(bad) == 1 and isinstance(error, OperationalError):
+        assert [r["page_id"] for r in (await request).json()] == [PAGE_A]
+    else:
+        with pytest.raises(type(error)):
+            await request
 
 
 # -- a repository named only in the request body -------------------------------
