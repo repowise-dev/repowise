@@ -15,7 +15,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from .facts import Header, Member
-from .index import Index
+from .index import Index, head
 from .reads import Key, ReadLog
 
 #: The languages rows are kept for: those with an engine whose changed declarations an
@@ -63,6 +63,12 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
         out.setdefault(("type", info.name), []).append(
             (info.key, [f.decl._replace(line=0, members=()) for f in info.fragments])
         )
+        for fragment in info.fragments:
+            decl = fragment.decl
+            if decl.kind == "impl":
+                out.setdefault(("impl", head(decl.target, decl.tparams)), []).append(info.key)
+            for base in decl.bases:
+                out.setdefault(("derived", head(base, decl.tparams)), []).append(info.key)
     for member in members:
         owner = member.owner
         key = ("export", path) if owner is None else ("member", owner.key)
