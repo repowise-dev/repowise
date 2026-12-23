@@ -179,7 +179,9 @@ def _programs(
 
     Deploy files describe one system several times (a dev and a production compose
     file), so the file that starts the most programs says how many there are, and a
-    workload of another file joins the one it shares a name or a start with.
+    workload of another file joins the one it shares a name or a start with. Where
+    there is one program, a workload under another name (``app`` in one file, ``shop``
+    in the next) is that program.
     """
     by_file: dict[str, dict[tuple[str, str], list[tuple[DeployedWorkload, _Place]]]] = {}
     for row in placed:
