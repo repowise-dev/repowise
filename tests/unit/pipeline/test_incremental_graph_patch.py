@@ -469,7 +469,7 @@ def test_a_top_level_read_of_a_module_form_import_matches_full_build(tmp_path: P
     _assert_equals_full(tree, patched, tmp_path / "module-form-oracle")
 
 
-def test_go_package_clause_change_falls_back(
+def test_go_package_clause_change_reaches_its_importers(
     tmp_path: Path,
 ) -> None:
     tree = tmp_path / "repo"
@@ -491,8 +491,8 @@ def test_go_package_clause_change_falls_back(
 
     patched = _patched(tree, _seed_rows(first))
 
-    assert not patched.patch_plan.eligible
-    assert "dependency surface" in (patched.patch_plan.reason or "")
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ("service/service.go", "util/util.go")
     _assert_equals_full(tree, patched, tmp_path)
 
 

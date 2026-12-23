@@ -64,7 +64,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
 
 
 @dataclass(frozen=True)
@@ -95,6 +95,9 @@ class PatchPlan:
     ``declarations`` are the keys of the declarations a type engine reads that
     the edit changed (:func:`~repowise.core.ingestion.type_engine.stored_reads.changed_keys`):
     they reach the files whose typed calls rest on one, whatever those spell.
+    ``retyped`` are the Go types an edit declared, dropped or embedded
+    differently, with the types they embed: a chain through one spells only its
+    fields, which the saved field records name.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -115,6 +118,7 @@ class PatchPlan:
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
+    retyped: frozenset[str] = frozenset()
     widest_name: str | None = None
 
 
@@ -520,6 +524,7 @@ def plan_patch(
         cross_names=keys.cross_names,
         import_names=keys.import_names,
         switched=keys.switched,
+        retyped=keys.retyped,
         roots_changed=roots_changed,
         declarations=_changed_declarations(surface_edits),
     )

@@ -128,6 +128,20 @@ def _changed_fact_names(
     return {name for name, _fact in (before or frozenset()) ^ (after or frozenset())}
 
 
+def _fields_of(resolutions: dict[str, tuple], types: Collection[str]) -> set[str]:
+    """Every field the saved records give a Go type of one of these names."""
+    if not types:
+        return set()
+    return {
+        name
+        for path, entry in resolutions.items()
+        if path.endswith(".go")
+        for type_id, declared in (entry[2] or {}).items()
+        if type_id.rpartition("::")[2] in types
+        for name in declared
+    }
+
+
 def _resolvable(parsed: Any) -> bool:
     """Whether a build has anything of *parsed* to resolve against other files."""
     return any(
@@ -694,8 +708,9 @@ def expand_scope(
     *resolutions* must cover every file outside ``plan.scope``. *engine_reads*
     is what the same build saved of its typed calls.
     """
+    from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
-    from .surface_names import _with_inherited_members
+    from .surface_names import _class_index, _hierarchy, _with_inherited_members
 
     parsed_files = graph_builder._parsed_files
     scope = set(plan.scope)
@@ -714,6 +729,10 @@ def expand_scope(
     typed = _names_typed_through(seed, owners, graph_builder, set(plan.scope), resolutions, rebound)
     if typed is None:
         return PatchPlan(False, reason="a file a switched import passes through has no field record")
+    if GO_CONTAINER_FIELD in typed:
+        return PatchPlan(False, reason="an import a named container type goes through changed")
+    embedded = _hierarchy(typed, _class_index(parsed_files.values())[1]) if typed else set()
+    carried |= _fields_of(resolutions, plan.retyped | embedded)
     carried |= _with_inherited_members(typed, parsed_files.values()) if typed else typed
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
