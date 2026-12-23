@@ -29,7 +29,6 @@ def _minimal_data() -> EditorFileData:
     return EditorFileData(
         repo_name="test-repo",
         indexed_at="2026-03-28",
-        indexed_commit="a1b2c3d",
         architecture_summary="A test repo.",
     )
 
@@ -108,7 +107,7 @@ def test_a_complete_index_has_no_scope_line(gen):
     )
     result = gen.render(data)
     assert "Scope:" not in result
-    assert "Last indexed: 2026-03-28 (commit a1b2c3d).\n" in result
+    assert "Last indexed: 2026-03-28.\n" in result
 
 
 _KEYLESS_SCOPE = {
