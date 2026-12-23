@@ -67,10 +67,6 @@ GO_PACKAGE_VARIABLES = "<package>"
 #: reaches every variant of a function its own file can be built with.
 GO_BUILD_CONSTRAINT = "<build>"
 
-#: The pseudo-class a Python file's functions are recorded under, each with what
-#: its body returns when that types a call in another file.
-PYTHON_BODY_RETURNS = "<returns>"
-
 
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
@@ -78,14 +74,12 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
     A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`, and
-    its constraint lines are the one field of :data:`GO_BUILD_CONSTRAINT`. A
-    Python file's body-typed functions are fields of :data:`PYTHON_BODY_RETURNS`.
+    its constraint lines are the one field of :data:`GO_BUILD_CONSTRAINT`.
     """
     from repowise.core.ingestion.call_receiver_typing import (
         class_field_types,
         go_named_containers,
     )
-    from repowise.core.ingestion.call_receiver_typing.python import python_body_returns
     from repowise.core.ingestion.languages.go_selector_types import package_variable_types
     from repowise.core.ingestion.resolvers.go_workspace import go_build_lines
 
@@ -100,8 +94,6 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
             out[GO_PACKAGE_VARIABLES] = variables
         if lines := go_build_lines(text):
             out[GO_BUILD_CONSTRAINT] = {GO_BUILD_CONSTRAINT: "\n".join(lines)}
-    if returned := python_body_returns(parsed, text):
-        out[PYTHON_BODY_RETURNS] = returned
     return out
 
 
