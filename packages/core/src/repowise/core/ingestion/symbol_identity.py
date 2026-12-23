@@ -50,6 +50,9 @@ gains a discriminator:
   ``const Theme``. The value keeps the plain id; interfaces that merge keep
   sharing one. Like ``#setter``, it is no payload to split off.
 
+Members of two same-named classes nested in different classes take no suffix
+but a longer path, settled before any of these: see ``nested_identity``.
+
 ``Symbol.name``, ``qualified_name`` and the signature never change, and a name
 declared once keeps its plain id. Discriminators are registered per language
 below, so a language without an entry is untouched by construction.
@@ -535,10 +538,6 @@ _DISCRIMINATORS: dict[str, Callable[[Symbol], str | None]] = {
     "rust": _rust_cfg_predicate,
 }
 
-# Languages where a type may share its name with a sibling of another arity.
-_GENERIC_ARITY_LANGUAGES = frozenset({"csharp"})
-
-
 def has_overload_identity(language: str) -> bool:
     """Does *language* give colliding declarations their own ids?"""
     return language in _DISCRIMINATORS
@@ -662,8 +661,6 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
     discriminator = _DISCRIMINATORS.get(language)
     if discriminator is None:
         return
-    if language in _GENERIC_ARITY_LANGUAGES:
-        _split_generic_types(symbols)
     groups: dict[str, list[Symbol]] = defaultdict(list)
     for symbol in symbols:
         groups[symbol.id].append(symbol)
@@ -974,8 +971,8 @@ def _pair_by_count(
     return pairs
 
 
-def _split_generic_types(symbols: list[Symbol]) -> None:
-    """Suffix a generic type that shares its id with a sibling of another arity.
+def split_generic_types(symbols: list[Symbol]) -> None:
+    """Suffix a C# generic type that shares its id with a sibling of another arity, in place.
 
     The non-generic sibling keeps the plain id. Members declared inside the
     renamed type's span are re-parented onto it, which has to happen before
@@ -1034,6 +1031,7 @@ __all__ = [
     "parameter_type_arity",
     "rust_impl_member_id",
     "settle_rust_owners",
+    "split_generic_types",
     "split_python_property_mutators",
     "split_symbol_id",
     "symbol_discriminator",

@@ -12,6 +12,7 @@ import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.open_calls import OpenCallLog
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
 from repowise.core.ingestion.type_engine.engine import TypeEngine
@@ -440,9 +441,12 @@ public class Use {
     }
     parsed = {path: _parse(path, text) for path, text in files.items()}
     resolver = CallResolver(parsed, {})
-    resolver.resolve_file("A.cs", parsed["A.cs"].calls)
-    (refused,) = resolver.refused_callees.values()
-    assert {s.rpartition("::")[2].partition("#")[0] for s in refused} == {"Open", "Go"}
+    log = OpenCallLog()
+    resolver.resolve_file("A.cs", parsed["A.cs"].calls, undecided=log)
+    named = {c.name: [s.rpartition("::")[2].partition("#")[0] for s in c.candidates] for c in log.rows()}
+    assert named == {"Open": ["Open"], "Go": ["Go"], "Own": []}
+    # The unread type may have a member of the name.
+    assert not any(call.closed for call in log.rows())
 
 
 def test_a_type_of_a_namespace_nobody_imports_loses_to_an_unread_import() -> None:

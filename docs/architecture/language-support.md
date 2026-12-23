@@ -549,8 +549,7 @@ parser lowers each file to compact facts while the tree is open
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 
 A call the engine cannot settle has no edge, and never falls back to a name
-match. The members a refused overload was between are kept on the caller, so dead
-code does not report them as unused.
+match.
 
 Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
@@ -572,6 +571,25 @@ class behind it only through the `@method` lines of its docblock, which name no 
 facade call has no edge. It is left undecided where the repo declares a member of that name.
 For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
 patterns.
+
+### Open calls
+
+Every call ends as one of three things: an edge that is no guess, a call into a
+package, or an open call. This holds for every language, with or without an engine.
+`ingestion/open_calls.py` keeps the open ones on the node of their file: the name,
+the caller, the first line, why there is no answer, and what the call may run where that is
+known. A guessed edge has an open call too. A file whose calls were not read has no
+record, which is not the same as having no open call.
+
+`OpenCalls(graph).reaching(symbol)` lists the open calls that could run a symbol. Dead
+code withholds `safe_to_delete` where there is one, and does not report a member that a
+refused overload may run. It also withholds what a file declares whose own calls could
+not all be read, one that does not parse in full for example. An open call is a reason to
+hold back, never proof of use.
+
+It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
+code the parser gives no call sites (macro bodies, templates), or for a default import
+used under a name of its own.
 
 ### Receiver typing
 

@@ -24,9 +24,14 @@ REBUILT = {"health_file_metrics": "score", "health_snapshots": "hotspot_health"}
 _INDEX = min(str(index.name) for index in Page.__table__.indexes)
 
 
-def _open(path: Path, before_statement, **options) -> None:
+def _open(path: Path, before_statement, failed: list[str] | None = None, **options) -> None:
     async def run() -> None:
         engine = create_engine(f"sqlite+aiosqlite:///{path.as_posix()}", **options)
+
+        @event.listens_for(engine.sync_engine, "handle_error")
+        def _(context) -> None:
+            if failed is not None:
+                failed.append(f"{context.original_exception}: {context.statement}")
 
         @event.listens_for(engine.sync_engine, "before_cursor_execute")
         def _(conn, cursor, statement, *rest) -> None:
@@ -97,8 +102,11 @@ def test_a_second_opener_at_any_step_costs_nothing(old_store: Path, held_before:
                 opened = other.submit(_open, old_store, statements.append, busy_timeout_ms=50)
             second.append(opened.exception())
 
-    _open(old_store, hold)
+    failed: list[str] = []
+    _open(old_store, hold, failed)
 
+    # On Python 3.11 a failed statement can freeze the process (see ``_sqlite_write``).
+    assert not failed
     (error,) = second
     # Kept out by the first opener's write lock, or done.
     assert error is None or (isinstance(error, DBAPIError) and "locked" in str(error))

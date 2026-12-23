@@ -95,10 +95,10 @@ class UnusedInternalPass:
         sym_name = node_data.get("name", "")
         # Any inbound use, not only a call (a subclassed base, a handler
         # named as a value). ``new X(..)`` lands on X's constructor
-        # (``path::X::X``) when X declares one, and constructing X uses it.
-        if self.ctx._has_inbound_use(node) or self.ctx._has_inbound_use(
-            make_symbol_id(file_path, sym_name, sym_name)
-        ):
+        # (``path::X::X``, or ``path::Outer::X::X`` where another X is nested
+        # in the file) when X declares one, and constructing X uses it.
+        constructors = (make_symbol_id(file_path, sym_name, sym_name), make_symbol_id(node, sym_name))
+        if any(map(self.ctx._has_inbound_use, (node, *constructors))):
             return True
         # A closure or local class that its function returns, stores or passes on.
         local_refs = self.graph.nodes.get(file_path, {}).get("local_refs") or ()

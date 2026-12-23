@@ -312,6 +312,152 @@ async def test_a_name_two_repositories_share_is_ambiguous(
     assert len(response.json()["detail"]["candidates"]) == 2
 
 
+# -- a retired page id: its archive, or the overview it leads to ----------------
+
+RETIRED = "module_page:src/old"
+LAYER = "layer_page:layer:analysis"
+
+
+class DenyAuthorizer(GrantAuthorizer):
+    """:class:`GrantAuthorizer` less the repositories denied by id, whatever their name."""
+
+    def __init__(self, grants: dict[str, frozenset[Action]], denied: set[str]) -> None:
+        super().__init__(grants)
+        self.denied = denied
+
+    def can_access_repo(self, principal, identifiers, action=Action.READ):
+        identifiers = tuple(identifiers)
+        return not self.denied.intersection(identifiers) and super().can_access_repo(
+            principal, identifiers, action
+        )
+
+
+async def _add_page(session, repo_id: str, page_id: str) -> None:
+    page_type, target = page_id.split(":", 1)
+    await crud.upsert_page(
+        session,
+        page_id=page_id,
+        repository_id=repo_id,
+        page_type=page_type,
+        title=target,
+        content=target,
+        target_path=target,
+        source_hash="h",
+        model_name="m",
+        provider_name="p",
+    )
+
+
+async def _retire_in(session_factory, *repo_ids: str) -> None:
+    async with session_factory() as session:
+        for repo_id in repo_ids:
+            await _add_page(session, repo_id, RETIRED)
+            await crud.retire_pages(session, repo_id, [RETIRED], "superseded")
+        await session.commit()
+
+
+async def _name_beta_alpha(session_factory, repos) -> None:
+    async with session_factory() as session:
+        (await session.get(Repository, repos["beta"])).name = "alpha"
+        await session.commit()
+
+
+async def _overview_in_each(session_factory, repos) -> None:
+    async with session_factory() as session:
+        for name, repo_id in repos.items():
+            await _add_page(session, repo_id, f"repo_overview:{name}")
+        await session.commit()
+
+
+@pytest.mark.parametrize("restricted", (False, True))
+@pytest.mark.parametrize("route", ("path", "lookup"))
+async def test_retired_page_is_named_to_a_caller_that_gives_the_repository_name(
+    client, session_factory, repos, grant, route, restricted
+) -> None:
+    await _retire_in(session_factory, repos["alpha"])
+    if restricted:
+        grant({"alpha": BOTH})
+    response = await _call(client, route, RETIRED, "alpha")
+    assert response.status_code == 410
+    url = response.json()["detail"]["archive_url"]
+    assert url.startswith(f"/api/repos/{repos['alpha']}/pages/retired/")
+    archive = await client.get(url)
+    assert (archive.status_code, archive.json()["page"]["id"]) == (200, RETIRED)
+
+
+async def test_retired_page_is_not_named_to_a_caller_that_cannot_reach_it(
+    client, session_factory, repos, grant
+) -> None:
+    await _retire_in(session_factory, repos["beta"])
+    grant({"alpha": BOTH})
+    for repo_id in ("beta", repos["beta"]):
+        assert (await _call(client, "lookup", RETIRED, repo_id)).status_code == 403
+    for repo_id in ("alpha", None):
+        response = await _call(client, "lookup", RETIRED, repo_id)
+        assert (response.status_code, response.json()) == (404, {"detail": "Page not found"})
+
+
+async def test_retired_page_under_a_shared_name_keeps_to_reachable_repositories(
+    client, session_factory, repos, grant
+) -> None:
+    await _name_beta_alpha(session_factory, repos)
+    await _retire_in(session_factory, repos["beta"])
+    grant({})
+    auth.set_authorizer(DenyAuthorizer({"alpha": BOTH}, {repos["beta"]}))
+    response = await _call(client, "lookup", RETIRED, "alpha")
+    assert (response.status_code, response.json()) == (404, {"detail": "Page not found"})
+
+    await _retire_in(session_factory, repos["alpha"])
+    response = await _call(client, "lookup", RETIRED, "alpha")
+    assert response.status_code == 410
+    assert repos["alpha"] in response.text and repos["beta"] not in response.text
+
+    grant({"alpha": BOTH})
+    response = await _call(client, "lookup", RETIRED, "alpha")
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert {c["repository_id"] for c in detail["candidates"]} == set(repos.values())
+
+
+@pytest.mark.parametrize("route", ("path", "lookup"))
+async def test_retired_id_that_leads_to_several_overviews_answers_409(
+    client, session_factory, repos, route
+) -> None:
+    await _overview_in_each(session_factory, repos)
+    response = await _call(client, route, LAYER, None)
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert (detail["status"], detail["page_id"]) == ("ambiguous", LAYER)
+    assert {(c["repository_id"], c["name"]) for c in detail["candidates"]} == {
+        (repos["alpha"], "alpha"),
+        (repos["beta"], "beta"),
+    }
+    for name in repos:
+        body = (await _call(client, route, LAYER, name)).json()
+        assert (body["id"], body["repository_id"]) == (f"repo_overview:{name}", repos[name])
+
+
+async def test_overviews_a_caller_cannot_reach_do_not_make_an_id_ambiguous(
+    client, session_factory, repos, grant, tmp_path
+) -> None:
+    async with session_factory() as session:
+        gamma = Repository(name="gamma", url="", local_path=str(tmp_path / "g"))
+        session.add(gamma)
+        await session.commit()
+        repos = {**repos, "gamma": gamma.id}
+    await _overview_in_each(session_factory, repos)
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    response = await _call(client, "lookup", LAYER, None)
+    assert response.status_code == 409
+    assert {c["name"] for c in response.json()["detail"]["candidates"]} == {"alpha", "beta"}
+    assert "gamma" not in response.text and repos["gamma"] not in response.text
+    grant({repos["alpha"]: BOTH})
+    response = await _call(client, "lookup", LAYER, None)
+    assert (response.status_code, response.json()["id"]) == (200, "repo_overview:alpha")
+    grant({"other": BOTH})
+    assert (await _call(client, "lookup", LAYER, None)).status_code == 404
+
+
 async def _add(session_factory, row) -> str:
     async with session_factory() as session:
         session.add(row)

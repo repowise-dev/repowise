@@ -24,6 +24,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.call_receiver_typing._shared import _TYPE_KINDS
+from repowise.core.ingestion.nested_identity import declaring_types
 
 from .written_imports import switched_bindings
 
@@ -68,8 +69,9 @@ def _name_facts(parsed: Any) -> set[tuple]:
     """Everything another file can bind to by name in *parsed*, one hashable fact each."""
     from .surface import _symbol_key
 
+    owners = declaring_types(parsed.symbols)
     facts: set[tuple] = {
-        ("symbol", sym.name, sym.parent_name, sym.language, _symbol_key(sym))
+        ("symbol", sym.name, sym.parent_name, sym.language, (_symbol_key(sym), owners.get(sym.id)))
         for sym in parsed.symbols
     }
     facts.update(("export", name) for name in parsed.exports)

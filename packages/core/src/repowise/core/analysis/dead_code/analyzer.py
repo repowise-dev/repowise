@@ -26,6 +26,7 @@ from ...code_origin import code_origin
 from ...ids import UNREAD_USES_ATTR
 from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
 from ..published_packages import PUBLISHED_ROOTS
@@ -285,8 +286,8 @@ class DeadCodeAnalyzer:
         self._guard_cache: dict[str, list[tuple[str, str, str]]] = {}
         # {base id: overload member ids}, built on first use.
         self._overload_units: dict[str, list[str]] | None = None
-        # {member: callers of a call it may be the target of}, built on first use.
-        self._possible_callers: dict[str, set[str]] | None = None
+        # The calls left open that could run a symbol, built on first use.
+        self._open_calls: OpenCalls | None = None
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -479,7 +480,7 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(findings, self.graph, self._repo_root)
+        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -912,13 +913,14 @@ class DeadCodeAnalyzer:
         return False
 
     def _undecided_callers(self, node: str) -> set[str]:
-        """The callers of a call refused between *node* and others: one of them runs."""
-        if self._possible_callers is None:
-            self._possible_callers = {}
-            for caller, callees in self.graph.nodes(data="refused_callees"):
-                for callee in callees or ():
-                    self._possible_callers.setdefault(callee, set()).add(caller)
-        return self._possible_callers.get(node, set())
+        """The callers of a call left open between *node* and others: one of them runs."""
+        return {call.caller for call in self._open.naming(node)}
+
+    @property
+    def _open(self) -> OpenCalls:
+        if self._open_calls is None:
+            self._open_calls = OpenCalls(self.graph)
+        return self._open_calls
 
     def _callers_of(self, member: str) -> set[str]:
         """Every symbol that calls *member* or may call it."""

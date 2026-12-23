@@ -26,6 +26,7 @@ from repowise.core.ingestion.call_language_strategies import (
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.external_calls import ExternalCallSite
 from repowise.core.ingestion.models import CallSite, FileInfo, ParsedFile
+from repowise.core.ingestion.open_calls import Undecided
 from repowise.core.ingestion.parser import parse_file
 from repowise.core.ingestion.resolved_call import ResolvedCall
 from repowise.core.ingestion.symbol_identity import module_symbol_id
@@ -835,8 +836,7 @@ class TestFieldTypedReceiver:
             "receiver_field_same_package",
         ) in _edges(parsed, tmp_path)
 
-    def test_two_nested_classes_sharing_a_name_type_no_field(self, tmp_path: Path) -> None:
-        """Both ``Holder.run`` bodies mint one id, so which class it is stays open."""
+    def test_two_nested_classes_sharing_a_name_type_their_own_field(self, tmp_path: Path) -> None:
         parsed = _parse_all(
             tmp_path,
             {
@@ -866,7 +866,11 @@ class TestFieldTypedReceiver:
                 ),
             },
         )
-        assert not [e for e in _edges(parsed, tmp_path) if e[3].startswith("receiver_field_")]
+        typed = [e[:2] for e in _edges(parsed, tmp_path) if e[3].startswith("receiver_field_")]
+        assert sorted(typed) == [
+            ("p/Pair.java::First::Holder::run", "p/Finder.java::Finder::find"),
+            ("p/Pair.java::Second::Holder::run", "p/Other.java::Other::find"),
+        ]
 
     def test_a_nested_class_reaches_an_inherited_method(self, tmp_path: Path) -> None:
         """The hierarchy is keyed on the nested class's own id, outer name and all."""
@@ -3678,11 +3682,8 @@ class _StubEngine:
             for callee in self.answers.get(call.target_name, ())
         )
 
-    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
-        return ()
-
-    def undecided(self, file_path: str, call: CallSite) -> bool:
-        return False
+    def undecided(self, file_path: str, call: CallSite) -> Undecided | None:
+        return None
 
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         return ("requests.get",)

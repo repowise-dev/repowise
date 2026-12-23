@@ -780,6 +780,17 @@ async def page_owners(session: AsyncSession, page_id: str) -> list[str]:
     return list(result.scalars().all())
 
 
+async def page_keys_of_type(session: AsyncSession, page_type: str) -> list[tuple[str, str]]:
+    """The ``(repository_id, id)`` of every page of *page_type*, for a caller as in
+    :func:`page_owners`."""
+    result = await session.execute(
+        select(Page.repository_id, Page.id)
+        .where(Page.page_type == page_type)
+        .order_by(Page.repository_id, Page.id)
+    )
+    return [(repository_id, page_id) for repository_id, page_id in result]
+
+
 async def set_page_pinned(
     session: AsyncSession, repository_id: str, page_id: str, pinned: bool
 ) -> Page | None:
