@@ -247,6 +247,28 @@ def test_a_patch_replaces_the_rows_of_what_it_redid(tmp_path: Path) -> None:
     }
 
 
+def test_a_second_edit_rests_on_the_reads_of_the_first(tmp_path: Path) -> None:
+    """The first edit is not committed, so the diff of the next updates reports it again.
+    Only the reads the first update saved lead from ``Bar`` to the caller."""
+    repo = PatchedRepo(tmp_path, _CHAIN)
+    first = {**_CHAIN, "app/deep.py": _CHAIN["app/deep.py"].replace("made = Foo()", "made = Bar()")}
+    assert "app/use.py" in repo.update(first)[2]
+
+    types = _CHAIN["app/types.py"].replace("class Bar:", "class Bar(Foo):").replace(
+        "    def run(self):\n        return 2", "    pass"
+    )
+    second = {**first, "app/types.py": types}
+    plan, wrong, moved = repo.update(second, again=frozenset({"app/deep.py"}))
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "app/use.py" in moved
+
+    plan, wrong, _ = repo.update(second, again=frozenset({"app/deep.py", "app/types.py"}))
+    assert plan.eligible, plan.reason
+    assert plan.scope == ()
+    assert not wrong
+
+
 def test_no_record_of_the_reads_means_a_full_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

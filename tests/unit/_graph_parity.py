@@ -128,8 +128,11 @@ class PatchedRepo:
         self.files = dict(files)
         return set(edits), presence
 
-    def update(self, files: Files) -> tuple[Any, list[str], set[str]]:
-        """Move both trees to *files*.
+    def update(
+        self, files: Files, again: frozenset[str] = frozenset()
+    ) -> tuple[Any, list[str], set[str]]:
+        """Move both trees to *files*. The diff also reports *again*, edits of an earlier
+        update that are not committed yet.
 
         Returns the patch plan, how the updated graph differs from the full
         build, and the unedited files whose edges the edit truly moved.
@@ -142,7 +145,7 @@ class PatchedRepo:
             seed_edges=pickle.loads(self._seed),
             patch_requested=True,
             cache_resolutions=True,
-            changed_paths=changed,
+            changed_paths=changed | again,
             presence_changed=presence,
         )[2]
         full = graph_of(build_repo_graph(self._oracle, [], collect_sources=True)[2])
