@@ -408,15 +408,10 @@ class Traits:
 
     def _projected(self, base: Type, trait: Type, name: str) -> Type:
         """The associated type *name* that the impls for *base* agree on."""
-        key = trait[1] if trait is not None and trait[0] == "c" else None
-        ways = self._having(base, key) if key is not None else self._impls(base).held
         known: Type = None
         first: Impl | None = None
-        for impl in ways:
+        for impl, fixed in self._giving(base, trait, name):
             if first is not None and not impl.rivals(first):
-                continue
-            fixed = self._fits(impl, base) if self._declares(impl.trait, name) else None
-            if fixed is None or not self.match(impl.trait, trait, impl.info.key, fixed):
                 continue
             given = self._associated(impl.trait, None, name) or self._given(impl.info, name)
             found = self.settled(substitute(given, fixed))
@@ -425,6 +420,14 @@ class Traits:
                 return None
             known, first = found, first or impl
         return known
+
+    def _giving(self, base: Type, trait: Type, name: str) -> Iterator[tuple[Impl, Bindings]]:
+        """The impls that give *base* the *trait*, or any, with an associated type *name*."""
+        key = trait[1] if trait is not None and trait[0] == "c" else None
+        for impl in self._having(base, key) if key is not None else self._impls(base).held:
+            fixed = self._fits(impl, base) if self._declares(impl.trait, name) else None
+            if fixed is not None and self.match(impl.trait, trait, impl.info.key, fixed):
+                yield impl, fixed
 
     def _declares(self, trait: Type, name: str) -> bool:
         """Whether *trait* itself has the associated type *name*."""
