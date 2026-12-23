@@ -115,6 +115,9 @@ class CSharp:
 
     # -- Names -------------------------------------------------------------
 
+    def called(self, name: str) -> str:
+        return name
+
     def type_of(self, ref: TRef, at: Place, index: Index) -> Type:
         return None
 

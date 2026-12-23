@@ -70,7 +70,9 @@ class TypeEngine:
         answer = self._answer(file_path, call)
         if answer.candidates or answer.unknown in _UNDECIDED:
             return True
-        return answer.unknown is not None and call.target_name in self._names
+        return (
+            answer.unknown is not None and self.index.lang.called(call.target_name) in self._names
+        )
 
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         """The full names of what *call* runs outside the repo, none where that is not known."""
