@@ -31,7 +31,7 @@ from repowise.core.persistence.models import (
     PerformanceOpportunity,
     SecurityFinding,
 )
-from tests.unit.persistence.helpers import insert_repo, make_wiki_symbol
+from tests.unit.persistence.helpers import add_file_nodes, insert_repo, make_wiki_symbol
 
 ANCHOR = datetime(2026, 9, 28, 12, 0, tzinfo=UTC)
 #: A size finding's deepest nested block: Fix first's first concrete step.
@@ -311,7 +311,7 @@ async def test_coverage_state_reads_the_ingest_record(async_session) -> None:
     async_session.add(
         CoverageIngest(repository_id=rid, ingested_commit_sha="head", mapping_partial=True)
     )
-    await async_session.flush()
+    await add_file_nodes(async_session, rid, "src/core.py")
 
     state = (await _coverage(async_session, rid, "head"))["coverage"]
     # The row's sha sorts after "head", which `max()` over rows would have picked.

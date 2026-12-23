@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from repowise.core.analysis.health.coverage.model import FileCoverage
 from .._shared import _BATCH_SIZE
 from .health.exclude import _filter_excluded_paths, health_exclude_spec
+from .index_presence import on_indexed_file
 
 #: Ingest rows kept per repo for the coverage trend; older ones are pruned on write.
 #: One row per measured commit, so identical figures can repeat; the trend read
@@ -301,7 +302,7 @@ async def load_coverage_for_repo(
     file_paths: list[str] | None = None,
     include_covered_lines: bool = True,
 ) -> list[Any]:
-    """Coverage rows for a repo, optionally scoped to *file_paths*.
+    """Coverage rows of the indexed files, optionally scoped to *file_paths*.
 
     ``include_covered_lines=False`` returns ``Row`` objects carrying every
     column except the per-line blobs. They are attribute-accessed exactly
@@ -313,7 +314,7 @@ async def load_coverage_for_repo(
         select(CoverageFile)
         if include_covered_lines
         else select(*_COVERAGE_SCALAR_COLUMNS)
-    ).where(CoverageFile.repository_id == repository_id)
+    ).where(CoverageFile.repository_id == repository_id, on_indexed_file(CoverageFile))
     if file_paths is not None:
         q = q.where(CoverageFile.file_path.in_(file_paths))
     result = await session.execute(q)
@@ -444,6 +445,7 @@ async def has_branch_lines(session: AsyncSession, repository_id: str) -> bool:
         select(CoverageFile.id)
         .where(
             CoverageFile.repository_id == repository_id,
+            on_indexed_file(CoverageFile),
             CoverageFile.branch_lines_json.is_not(None),
         )
         .limit(1)
@@ -452,7 +454,10 @@ async def has_branch_lines(session: AsyncSession, repository_id: str) -> bool:
 
 
 async def load_coverage_map(session: AsyncSession, repository_id: str) -> dict[str, dict]:
-    """Stored coverage in the shape ``HealthAnalyzer`` takes as ``coverage_map``."""
+    """Stored coverage in the shape ``HealthAnalyzer`` takes as ``coverage_map``.
+
+    Files outside the index too: one that returns this run is scored with it.
+    """
     from repowise.core.analysis.health.coverage.model import coverage_map_entry
 
     # Both line sets: per-function coverage divides covered by executable lines.

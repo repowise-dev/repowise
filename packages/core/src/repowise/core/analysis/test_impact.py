@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
@@ -23,6 +23,7 @@ from repowise.core.analysis.test_reachability import MAX_TESTS_PER_TARGET, rank_
 from repowise.core.analysis.test_selection import expand_test_scopes
 from repowise.core.exclusion import is_excluded
 from repowise.core.persistence.crud.analysis.coverage_map import map_is_truncated
+from repowise.core.persistence.crud.analysis.index_presence import on_indexed_file
 from repowise.core.persistence.models import CoverageFile, Repository
 
 _BASIS_ORDER = {"measured": 0, "inferred": 1}
@@ -166,7 +167,7 @@ async def _read_aggregate(
     A count and the newest row, not the full summary: this is an aside on
     every PR-mode call and needs no figures.
     """
-    scope = CoverageFile.repository_id == repository_id
+    scope = and_(CoverageFile.repository_id == repository_id, on_indexed_file(CoverageFile))
     try:
         count = (
             await session.execute(select(func.count()).select_from(CoverageFile).where(scope))

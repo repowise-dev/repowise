@@ -6,7 +6,10 @@ from any test file without conftest import restrictions.
 
 from __future__ import annotations
 
-from repowise.core.persistence.models import Repository, WikiSymbol
+from sqlalchemy import select
+
+from repowise.core.persistence.crud import save_coverage_files
+from repowise.core.persistence.models import GraphNode, Repository, WikiSymbol
 
 
 def make_wiki_symbol(repo_id: str, file_path: str, name: str, **overrides) -> WikiSymbol:
@@ -116,3 +119,29 @@ async def supersede_pointer(session, repo_id, alias_id, successor_id) -> None:
         )
     )
     await session.flush()
+
+
+async def add_file_nodes(session, repo_id: str, *paths: str) -> None:
+    """Put *paths* in the index: a file is indexed while it has a file node."""
+    known = set(
+        await session.scalars(
+            select(GraphNode.node_id).where(
+                GraphNode.repository_id == repo_id, GraphNode.node_type == "file"
+            )
+        )
+    )
+    session.add_all(
+        GraphNode(repository_id=repo_id, node_id=path, node_type="file")
+        for path in dict.fromkeys(paths)
+        if path not in known
+    )
+    await session.flush()
+
+
+async def save_indexed_coverage(session, repo_id: str, files, **kwargs):
+    """``save_coverage_files`` for files the index holds."""
+    saved = await save_coverage_files(session, repo_id, files, **kwargs)
+    await add_file_nodes(
+        session, repo_id, *(f["file_path"] if isinstance(f, dict) else f.file_path for f in files)
+    )
+    return saved
