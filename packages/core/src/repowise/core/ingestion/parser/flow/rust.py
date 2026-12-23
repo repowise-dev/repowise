@@ -45,16 +45,23 @@ def lower_rust(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
 class _Module:
     """A module or a block while its items are read."""
 
-    def __init__(self, number: int | None) -> None:
+    def __init__(self, number: int | None, twin: _Module | None = None) -> None:
         #: Its place among the types, None for the file's own.
         self.number = number
         self.members: list[Member] = []
-        self._used: dict[str, int] = {}
+        #: Shared with its *twin*, a module of the same path for another build.
+        self._used: dict[str, int] = twin._used if twin is not None else {}
+        self._inner: dict[str, _Module] = twin._inner if twin is not None else {}
 
     def unique(self, name: str) -> str:
         """*name* with a number that no other declaration here has."""
         count = self._used[name] = self._used.get(name, 0) + 1
         return f"{name}#{count}"
+
+    def inner(self, name: str, number: int) -> _Module:
+        """The module *name* in this one."""
+        made = self._inner[name] = _Module(number, self._inner.get(name))
+        return made
 
 
 #: The kind of the declaration that says which type a ``type X = ..`` is another name of.
@@ -83,7 +90,8 @@ class _File:
 
     def _open(self, name: str, module: _Module) -> _Module:
         self._types.append(TypeDecl(name, "module", outer=module.number))
-        made = self._modules[len(self._types) - 1] = _Module(len(self._types) - 1)
+        number = len(self._types) - 1
+        made = self._modules[number] = module.inner(name, number)
         return made
 
     @contextmanager

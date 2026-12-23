@@ -284,6 +284,28 @@ fn a() { let s = Square::/*new*/new(); s./*go*/go(); /*glob*/helper(); crate::/*
     assert "helper@1" not in found["inner"] and "helper@2" not in found["inner"]
 
 
+def test_impls_in_modules_of_one_name_stay_apart(asked: Asked) -> None:
+    found = asked("""pub struct A<T>(T); pub struct B;
+pub trait Go { fn go(&self) { } }
+pub trait Stop { fn stop(&self) { } }
+#[cfg(unix)]
+mod imp { use super::*; impl Go for B {} impl A<u8> { pub fn only(&self) {} } }
+#[cfg(windows)]
+mod imp { use super::*; impl Stop for B {} impl A<B> { pub fn other(&self) {} } }
+fn a(a: A<u8>, c: A<B>, b: B) {
+    b./*go*/go(); b./*stop*/stop();
+    a./*only*/only(); c./*other*/other(); a./*wrong*/other();
+}
+""")
+    assert found == {
+        "go": "Go::go@2",
+        "stop": "Stop::stop@3",
+        "only": "A::only@5",
+        "other": "A::other@7",
+        "wrong": "outside",
+    }
+
+
 # Builder chains and facade crates: the cases of #7869.
 
 _BUILDERS = """pub struct ExternalThing;
