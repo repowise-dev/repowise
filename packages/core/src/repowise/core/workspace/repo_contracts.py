@@ -255,8 +255,9 @@ async def _extract(
     excludes: list[str],
     services: RepoServices,
 ) -> tuple[ContractStore, bool]:
-    """One full read of *repo_path*, matched within itself, and whether wiki.db
-    was read; nothing written."""
+    """The contracts of all of *repo_path*, matched within itself, and whether
+    wiki.db was read. The caller writes them; this saves what each file held
+    (``route_reads.pkl``, ``call_reads.pkl``, ``probe_hits.pkl``) for the next run."""
     from .contracts import _extract_one_repo, _RepoExtraction, link_contracts
     from .extractors import build_message_type_index
     from .extractors.base import make_exclude_predicate
