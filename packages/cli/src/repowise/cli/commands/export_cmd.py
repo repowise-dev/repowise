@@ -151,7 +151,20 @@ def _render_index(pages: list[Any], file_names: dict[str, str], html_page_fn: An
             items.append(_render_item(root))
     for page in ordered:
         if page.id not in visited:
-            items.append(_render_item(page))
+            # Walk up parent links so a child sorting ahead of a cycle member
+            # is nested under its parent instead of emitted at the top level.
+            entry = page
+            seen: set[str] = set()
+            while (
+                entry.parent_page_id
+                and entry.parent_page_id in by_id
+                and entry.parent_page_id not in visited
+            ):
+                if entry.id in seen:
+                    break
+                seen.add(entry.id)
+                entry = by_id[entry.parent_page_id]
+            items.append(_render_item(entry))
 
     return html_page_fn(
         "Wiki Index",

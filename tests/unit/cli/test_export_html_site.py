@@ -473,6 +473,43 @@ def test_html_index_reserves_name_encodes_hrefs_and_renders_wiki_links(tmp_path:
             assert target.is_file(), f"{name} has broken href {href!r} -> {target}"
 
 
+def test_html_index_nests_child_sorting_before_cycle(tmp_path: Path) -> None:
+    pages = [
+        (
+            "file_page",
+            "child_early.py",
+            "Early Child",
+            "Child sorting before cycle.\n",
+            {"parent_page_id": "file_page:cyc_a.py", "display_order": 0},
+        ),
+        (
+            "file_page",
+            "cyc_a.py",
+            "Cycle A",
+            "Cycle node A.\n",
+            {"parent_page_id": "file_page:cyc_b.py", "display_order": 4},
+        ),
+        (
+            "file_page",
+            "cyc_b.py",
+            "Cycle B",
+            "Cycle node B.\n",
+            {"parent_page_id": "file_page:cyc_a.py", "display_order": 5},
+        ),
+    ]
+    repo_path = asyncio.run(_build_repo(tmp_path, pages))
+    files = _read_all(_export(repo_path, tmp_path / "site", "html"))
+
+    index = files["index.html"]
+    assert 'Parent: <a href="cyc_a.py.html">Cycle A</a>' in files["child_early.py.html"]
+    assert re.search(
+        r'<li><a href="cyc_a\.py\.html">Cycle A</a><ul>.*'
+        r'<li><a href="child_early\.py\.html">Early Child</a></li>.*</ul></li>',
+        index,
+    )
+    assert sorted(_hrefs(index)) == ["child_early.py.html", "cyc_a.py.html", "cyc_b.py.html"]
+
+
 def test_markdown_export_keeps_index_md_and_count_unchanged(tmp_path: Path) -> None:
     pages = [
         ("file_page", "Index", "Index Title", "Index body.\n"),
