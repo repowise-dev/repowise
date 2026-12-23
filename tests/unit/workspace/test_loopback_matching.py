@@ -52,6 +52,7 @@ def _served_by(
     declared: str = "/api/hook",
     origin: ContractOrigin = ContractOrigin.ROUTE_REGISTRATION,
     others: Sequence[Contract] = (),
+    roots: dict[str, Path] | None = None,
 ) -> list[str]:
     """Which of *files* (``{path: (service, text)}``) a call from ``runner`` links to."""
     for path, (_service, text) in files.items():
@@ -62,7 +63,9 @@ def _served_by(
         c.origin = origin
     contracts += others
     contracts.append(_http("consumer", called, "runner", "runner/call.ts", host=host))
-    matched = link_contracts(contracts, {}, ServiceNameMap(), {"shop": root})
+    matched = link_contracts(
+        contracts, {}, ServiceNameMap(), {"shop": root} if roots is None else roots
+    )
     return sorted(link.provider_file for link in matched.links)
 
 
@@ -142,6 +145,11 @@ def test_both_runs_read_the_files_they_compare(tmp_path: Path, workspace: bool) 
     assert links() == 0
     (repo / "cli/agent/server.js").write_text(route + "// runs\n", encoding="utf-8")
     assert links() == 2
+
+
+def test_without_a_checkout_to_read_every_link_stays(tmp_path: Path) -> None:
+    assert _served_by(tmp_path, COPIES, roots={}) == sorted(COPIES)
+    assert _served_by(tmp_path, COPIES, roots={"shop": tmp_path / "gone"}) == sorted(COPIES)
 
 
 def test_a_call_with_no_host_is_judged_as_before(tmp_path: Path) -> None:

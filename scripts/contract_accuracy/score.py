@@ -102,8 +102,9 @@ def draw_links(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) 
         systems[name.partition("/")[0]].append(name)
     links = []
     for members in systems.values():
-        names = build_service_name_map({m: repos[m].resolve() for m in members}, root.resolve())
-        links += link_contracts([c for m in members for c in found[m]], {}, names).links
+        paths = {m: repos[m].resolve() for m in members}
+        names = build_service_name_map(paths, root.resolve())
+        links += link_contracts([c for m in members for c in found[m]], {}, names, paths).links
     return links
 
 
