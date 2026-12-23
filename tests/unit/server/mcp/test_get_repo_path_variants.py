@@ -116,7 +116,7 @@ async def _store_at(root: Path, *rows: str):
     ("stored", "lookups"),
     [
         (["."], 0),  # its own checkout: the workspace root's path is never looked up
-        (["moved-from"], 1),  # an index moved here goes through the lookup that adopts it
+        (["moved-from"], 1),  # a row naming another directory still goes through the lookup
         ([".", "copy"], 1),  # a split store is told apart by path
     ],
 )
