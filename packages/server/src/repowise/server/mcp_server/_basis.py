@@ -6,10 +6,10 @@ helpers attach the basis next to the zero: how many call edges the language
 has, and how large a share of them came from a strategy the resolution
 vocabulary ranks as a guess.
 
-For one symbol the basis also says how many functions call its name where the
-resolver could not decide what runs (``open_calls``). That is a count of calls
-nobody could settle, never of callers: names collide. An index that recorded no
-such calls answers None, not zero.
+For one symbol the basis also says in how many places its name is called where the
+resolver could not decide what runs (``open_calls``): functions, and module code as
+one place per file. That counts calls nobody could settle, never callers: names
+collide. An index that recorded no such calls answers None, not zero.
 """
 
 from __future__ import annotations
@@ -152,16 +152,17 @@ async def callers_basis(
     calls = await stored_open_calls(session, repo_id)
     if not calls.recorded:
         return basis
-    count = len({call.caller for call in calls.reaching(node)})
+    # A call from its own body is no caller, as in the list this stands beside.
+    count = len({call.caller for call in calls.reaching(node)} - {node.node_id})
     if count:
-        where = "1 function" if count == 1 else f"{count} functions"
+        where = "1 place" if count == 1 else f"{count} places"
         note = (
             f"Could not decide the calls to this name in {where}, "
             "so an empty list is not proof that nothing calls it."
         )
     elif basis["resolved_call_edges"]:
         note = (
-            "No undecided call has this name. A name built at run time and code outside "
+            "No undecided call could run this symbol. A name built at run time and code outside "
             "the index are not seen."
         )
     else:

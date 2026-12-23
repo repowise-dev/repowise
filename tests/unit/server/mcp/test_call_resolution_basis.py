@@ -204,7 +204,7 @@ async def test_an_empty_callers_list_counts_the_undecided_calls_of_its_name(setu
     await session.commit()
     basis = await _callers_basis_of_lonely()
     assert basis["unresolved_call_sites"] == 0
-    assert "No undecided call has this name" in basis["note"]
+    assert "No undecided call could run this symbol" in basis["note"]
 
     # Two reasons in one function are one place that may call it.
     rows = [
@@ -212,13 +212,15 @@ async def test_an_empty_callers_list_counts_the_undecided_calls_of_its_name(setu
         OpenCall(name, f"{path}::a", 5, "limit"),
         OpenCall(name, f"{path}::b", 9, "receiver"),
         OpenCall("unrelated", f"{path}::c", 12, "receiver"),
+        # Runs one of two other symbols of that name, and nothing else.
+        OpenCall(name, f"{path}::d", 15, "overload", (f"{path}::X", f"{path}::Y"), True),
     ]
     stamp_open_calls(graph, path, rows)
     await replace_open_calls(session, setup_mcp, graph)
     await session.commit()
     basis = await _callers_basis_of_lonely()
     assert basis["unresolved_call_sites"] == 2
-    assert "Could not decide the calls to this name in 2 functions" in basis["note"]
+    assert "Could not decide the calls to this name in 2 places" in basis["note"]
 
 
 @pytest.mark.asyncio
