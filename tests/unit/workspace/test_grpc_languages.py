@@ -12,6 +12,8 @@ So they are pinned here, field by field, against what the deleted modules built.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.grpc import DIALECTS
 
@@ -123,9 +125,49 @@ class TestPythonAndGoKeepTheirOwnRules:
     def test_go_emits_both_roles(self) -> None:
         rows = _extract(
             ".go",
+            'import pb "example.com/auth/genproto"\n'
             "pb.RegisterAuthServiceServer(s, &impl{})\nc := pb.NewAuthServiceClient(conn)\n",
         )
         assert [(r[1], r[3]) for r in rows] == [("provider", 0.85), ("consumer", 0.75)]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'import "google.golang.org/grpc"',
+            '\t"google.golang.org/grpc/credentials/insecure"',
+            '\t"connectrpc.com/connect"',
+            # A connection another file dialled: only the generated package is imported.
+            '\tpb "github.com/acme/shop/src/frontend/genproto"',
+            '\tauthpb "github.com/acme/shop/auth"',
+            '\t"github.com/acme/shop/authpb" // generated',
+            '\tauthv1 "github.com/acme/shop/gen/go/auth/v1"',
+            '\t"github.com/acme/shop/proto/auth/v1"',
+            '\t"github.com/acme/shop/gen/auth/v1/authv1connect"',
+        ],
+    )
+    def test_go_client_is_read_in_a_file_that_imports_grpc(self, line: str) -> None:
+        rows = _extract(".go", f"{line}\nc := x.NewGreeterClient(conn)\n")
+        assert [r[0] for r in rows] == ["grpc::Greeter/*"]
+
+    def test_go_service_client_is_read_whatever_its_package_path(self) -> None:
+        rows = _extract(
+            ".go",
+            '\tcartv1 "github.com/acme/api/cart/v1"\nc := cartv1.NewCartServiceClient(conn)\n',
+        )
+        assert [r[0] for r in rows] == ["grpc::CartService/*"]
+
+    @pytest.mark.parametrize(
+        ("line", "call"),
+        [
+            ('\t"github.com/go-resty/resty/v2"', "resty.NewWithClient(nil)"),
+            ('\t"github.com/acme/shop/httpx"', 'httpx.NewHTTPClient("u")'),
+            ('\tapi "github.com/acme/shop/generated/api"', "api.NewCachedClient(c)"),
+            # Prose that names the runtime is not an import of it.
+            ('var kind = "proto"', "s3.NewReplicaClient()"),
+        ],
+    )
+    def test_go_constructor_without_a_grpc_import_is_no_client(self, line: str, call: str) -> None:
+        assert _extract(".go", f"{line}\nc := {call}\n") == []
 
 
 class TestJavaQualifiedBase:

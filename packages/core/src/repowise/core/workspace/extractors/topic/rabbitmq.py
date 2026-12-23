@@ -57,10 +57,24 @@ RABBITMQ = TopicDialect(
             extensions=JAVA,
             name=Arg(pos=0),
             kind=TOPIC_KIND_EXCHANGE,
-            # `(exchange, routingKey, message)`; in the two-argument form the
-            # second is the message, which does not resolve, so it routes nowhere.
+            # `(exchange, routingKey, message[, postProcessor][, correlationData])`.
             routing_key=Arg(pos=1),
             requires=("rabbitTemplate",),
+            arg_counts=(3, 4, 5),
+        ),
+        # `(routingKey, message)` goes to the default exchange, so to the queue
+        # the key names. `(message)` and `(message, m -> ...)` name nothing.
+        TopicCall(
+            head=re.compile(
+                r"rabbitTemplate\.convertAndSend\s*\((?![^,()]*,\s*(?:[\w$]+|\([^()]*\))\s*->)"
+            ),
+            role="provider",
+            label="rabbitTemplate.convertAndSend",
+            extensions=JAVA,
+            name=Arg(pos=0),
+            kind=TOPIC_KIND_QUEUE,
+            requires=("rabbitTemplate",),
+            arg_counts=(2,),
         ),
         TopicCall(
             head=re.compile(r"\.\s*consume\s*\("),
