@@ -1,0 +1,359 @@
+"""PHPDoc as types: the tags of one docblock and the types they write."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, NamedTuple
+
+from ...type_engine.facts import UNREAD, TRef
+from .php_names import THIS, Names
+
+_FRAME = re.compile(r"^[ \t]*(?:/\*\*|\*(?!/))[ \t]?|\*/[ \t]*$", re.MULTILINE)
+_TAG = re.compile(r"(?m)^[ \t]*@(?:(?P<tool>phpstan|psalm|phan)-)?(?P<tag>[a-z][\w-]*)")
+_TOKEN = re.compile(
+    r"\s*(?:(?P<name>\\?[A-Za-z_][\w]*(?:[\\-][A-Za-z_][\w]*)*)|(?P<var>\$\w+)"
+    r"|(?P<text>'[^'\n]*'|\"[^\"\n]*\"|-?\d[\d_.]*)|(?P<sign>\.\.\.|::|\[\]|[|&?<>(){}\[\],:=*]))"
+)
+_TEMPLATES = frozenset({"template", "template-covariant", "template-contravariant"})
+_USED = _TEMPLATES | frozenset(
+    "param return var property property-read property-write method mixin extends implements use "
+    "template-extends template-implements template-use type import-type".split()
+)
+_MAX_TOKENS = 400
+
+
+class Method(NamedTuple):
+    name: str
+    static: bool
+    ret: TRef
+    params: tuple[tuple[str, TRef], ...]
+
+
+class Doc:
+    """The tags of a docblock that say something of types."""
+
+    __slots__ = ("bases", "methods", "mixins", "params", "properties", "ret", "tparams", "var")
+
+    def __init__(self) -> None:
+        self.params: dict[str, TRef] = {}
+        self.ret: TRef = None
+        #: ``@var`` by the variable it names, "" for none.
+        self.var: dict[str, TRef] = {}
+        self.properties: dict[str, TRef] = {}
+        self.methods: list[Method] = []
+        self.mixins: list[TRef] = []
+        #: Generic forms of bases that are written without arguments in the code.
+        self.bases: list[TRef] = []
+        #: Type parameters with their bounds.
+        self.tparams: dict[str, TRef] = {}
+
+
+_NONE = Doc()
+
+
+def read_doc(comment: str | None, names: Names) -> Doc:
+    """The docblock *comment*. Its type parameters are left in scope in *names*."""
+    if comment is None or "@" not in comment or not comment.startswith("/**"):
+        return _NONE
+    text = _FRAME.sub("", comment)
+    tags = list(_TAG.finditer(text))
+    if not any(m["tag"] in _USED for m in tags):
+        return _NONE
+    ends = [m.start() for m in tags[1:]] + [len(text)]
+    held = [(m["tag"], m["tool"], text[m.end() : end]) for m, end in zip(tags, ends, strict=True)]
+    made = Doc()
+    # What a tag names may be written behind its first use, and a tool's tag says more.
+    for tag, _tool, body in held:
+        if tag in _TEMPLATES:
+            _template(made, body, names)
+    for tag, tool, body in held:
+        if tag == "type" and tool is not None:
+            _alias(body, names)
+        elif tag == "import-type":
+            found = re.match(r"\s*(\w+)\s+from\s+\S+(?:\s+as\s+(\w+))?", body)
+            if found is not None:
+                names.aliases[found[2] or found[1]] = UNREAD
+    for tag, _tool, body in sorted(held, key=lambda one: one[1] is not None):
+        reader = _READERS.get(tag)
+        if reader is not None:
+            reader(made, body, names)
+    return made
+
+
+def _template(made: Doc, body: str, names: Names) -> None:
+    found = re.match(r"\s*(\w+)(?:\s+(?:of|as)\s+(.*))?", body, re.DOTALL)
+    if found is None:
+        return
+    names.tparams |= {found[1]}
+    made.tparams[found[1]] = _Types(found[2], names).read() if found[2] else None
+
+
+def _alias(body: str, names: Names) -> None:
+    found = re.match(r"\s*(\w+)\s*=?\s*(.*)", body, re.DOTALL)
+    if found is not None and found[1] not in names.aliases:
+        names.aliases[found[1]] = UNREAD
+        names.aliases[found[1]] = _Types(found[2], names).read()
+
+
+def _param(made: Doc, body: str, names: Names) -> None:
+    types = _Types(body, names)
+    t = types.read()
+    name = types.variable()
+    if name is not None:
+        made.params[name] = t
+
+
+def _return(made: Doc, body: str, names: Names) -> None:
+    made.ret = _Types(body, names).read()
+
+
+def _var(made: Doc, body: str, names: Names) -> None:
+    types = _Types(body, names)
+    first = None if types.value == "$this" else types.variable()
+    t = types.read()
+    made.var[first or types.variable() or ""] = t
+
+
+def _property(made: Doc, body: str, names: Names) -> None:
+    types = _Types(body, names)
+    t = types.read()
+    name = types.variable()
+    if name is not None:
+        made.properties[name] = t
+
+
+def _method(made: Doc, body: str, names: Names) -> None:
+    types = _Types(body, names)
+    static = types.word("static") and not types.sees("name", "(")
+    if static is False:
+        types.at = 0
+    ret: TRef = None
+    if not types.sees("name", "("):
+        ret = types.read()
+    name = types.name()
+    if name is None or not types.sign("("):
+        return
+    params: list[tuple[str, TRef]] = []
+    while not types.done and not types.sign(")"):
+        t = None if types.kind == "var" else types.read()
+        types.sign("...")
+        var = types.variable()
+        if var is None:
+            break
+        params.append((var, t))
+        while not types.done and types.value not in (",", ")"):
+            types.at += 1
+        types.sign(",")
+    made.methods.append(Method(name, bool(static), ret, tuple(params)))
+
+
+def _mixin(made: Doc, body: str, names: Names) -> None:
+    made.mixins.append(_Types(body, names).read())
+
+
+def _base(made: Doc, body: str, names: Names) -> None:
+    made.bases.append(_Types(body, names).read())
+
+
+_READERS: dict[str, Any] = {
+    "param": _param,
+    "return": _return,
+    "var": _var,
+    "property": _property,
+    "property-read": _property,
+    "property-write": _property,
+    "method": _method,
+    "mixin": _mixin,
+    **dict.fromkeys(
+        "extends implements use template-extends template-implements template-use".split(), _base
+    ),
+}
+
+
+class _Types:
+    """Reads types from the start of *text*, stopping where they end."""
+
+    def __init__(self, text: str, names: Names) -> None:
+        self._names = names
+        self._tokens: list[tuple[str, str, int, int]] = []
+        self.at = at = 0
+        while len(self._tokens) < _MAX_TOKENS and (m := _TOKEN.match(text, at)) is not None:
+            kind = str(m.lastgroup)
+            self._tokens.append((kind, m[kind], m.start(kind), m.end()))
+            at = m.end()
+
+    @property
+    def done(self) -> bool:
+        return self.at >= len(self._tokens)
+
+    @property
+    def kind(self) -> str:
+        return "" if self.done else self._tokens[self.at][0]
+
+    @property
+    def value(self) -> str:
+        return "" if self.done else self._tokens[self.at][1]
+
+    def _touches(self) -> bool:
+        """Whether the next token stands right behind the one before it."""
+        return 0 < self.at < len(self._tokens) and (
+            self._tokens[self.at][2] == self._tokens[self.at - 1][3]
+        )
+
+    def sees(self, *wanted: str) -> bool:
+        ahead = self._tokens[self.at : self.at + len(wanted)]
+        return len(ahead) == len(wanted) and all(
+            w in token[:2] for w, token in zip(wanted, ahead, strict=True)
+        )
+
+    def sign(self, sign: str) -> bool:
+        if self.kind == "sign" and self.value == sign:
+            self.at += 1
+            return True
+        return False
+
+    def word(self, word: str) -> bool:
+        if self.kind == "name" and self.value == word:
+            self.at += 1
+            return True
+        return False
+
+    def name(self) -> str | None:
+        if self.kind != "name":
+            return None
+        self.at += 1
+        return self._tokens[self.at - 1][1]
+
+    def variable(self) -> str | None:
+        """The variable that follows the type, without its ``$``."""
+        while self.kind == "sign" and self.value in ("&", "..."):
+            self.at += 1
+        if self.kind != "var":
+            return None
+        self.at += 1
+        return self._tokens[self.at - 1][1][1:]
+
+    def read(self) -> TRef:
+        arms = [self._both()]
+        while self.sign("|"):
+            arms.append(self._both())
+        return arms[0] if len(arms) == 1 else ("union", tuple(arms))
+
+    def _both(self) -> TRef:
+        arms = [self._suffixed()]
+        # ``Foo &$x`` is a parameter by reference.
+        while self.sees("&") and not self.sees("&", "var") and not self.sees("&", "..."):
+            self.at += 1
+            arms.append(self._suffixed())
+        return arms[0] if len(arms) == 1 else ("both", tuple(arms))
+
+    def _suffixed(self) -> TRef:
+        t = self._one()
+        while self._touches():
+            if self.sign("[]"):
+                t = ("arr", t)
+            elif self.sign("["):  # ``T[K]``
+                self.read()
+                self.sign("]")
+                t = UNREAD
+            else:
+                break
+        return t
+
+    def _one(self) -> TRef:
+        if self.sign("?"):
+            return ("union", (self._suffixed(), ("null",)))
+        if self.sign("("):
+            t = self._condition()
+            self.sign(")")
+            return t
+        if self.kind == "text":
+            self.at += 1
+            quoted = self._tokens[self.at - 1][1][0] in "'\""
+            return ("scalar", "string" if quoted else "int")
+        if self.kind == "var":
+            if self.value != "$this":
+                return UNREAD
+            self.at += 1
+            return THIS
+        name = self.name()
+        if name is None:
+            return UNREAD
+        if self.sign("::"):  # a constant, ``Foo::BAR_*``
+            self.name()
+            self.sign("*")
+            return UNREAD
+        if self.value == "{" and self._touches():
+            return self._shape()
+        if self.value == "(" and self._touches():
+            return self._function()
+        args = self._arguments() if self.sees("<") else ()
+        return self._names.type(name, args)
+
+    def _condition(self) -> TRef:
+        """``(T is X ? A : B)``, which may be either, or a type in parentheses."""
+        start = self.at
+        if self.kind == "var" and self.value != "$this":
+            self.at += 1
+        t = self.read() if self.at == start else None
+        if not self.word("is"):
+            return t
+        self.word("not")
+        self.read()
+        if not self.sign("?"):
+            return UNREAD
+        yes = self._condition()
+        self.sign(":")
+        return ("union", (yes, self._condition()))
+
+    def _arguments(self) -> tuple[TRef, ...]:
+        self.sign("<")
+        read: list[TRef] = []
+        while not self.done and not self.sign(">"):
+            at = self.at
+            read.append(self.read())
+            self.sign(",")
+            if self.at == at:
+                break
+        return tuple(read)
+
+    def _shape(self) -> TRef:
+        """``array{user: User, 1?: int}``"""
+        self.sign("{")
+        keys: list[str] = []
+        types: list[TRef] = []
+        while not self.done and not self.sign("}"):
+            at = self.at
+            if self.sign("..."):
+                continue
+            key = str(len(keys))
+            if self.kind in ("name", "text"):
+                step = 2 if self.sees(self.kind, "?") else 1
+                if self._tokens[self.at + step : self.at + step + 1] and (
+                    self._tokens[self.at + step][1] == ":"
+                ):
+                    key = self.value.strip("'\"")
+                    self.at += step + 1
+            keys.append(key)
+            types.append(self.read())
+            self.sign(",")
+            if self.at == at:
+                break
+        return ("tup", tuple(types), tuple(keys))
+
+    def _function(self) -> TRef:
+        """``callable(Foo, int=): Bar``"""
+        self.sign("(")
+        params: list[TRef] = []
+        while not self.done and not self.sign(")"):
+            at = self.at
+            params.append(self.read())
+            while self.sign("=") or self.sign("...") or self.sign("&"):
+                pass
+            if self.kind == "var":
+                self.at += 1
+            self.sign(",")
+            if self.at == at:
+                break
+        ret = self._suffixed() if self.sign(":") else None
+        return ("fn", tuple(params), ret)

@@ -1,0 +1,705 @@
+"""PHP expressions as the forms :mod:`...type_engine.languages.php.reading` evaluates."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ...type_engine.facts import Expr, TRef
+from ...type_engine.limits import MAX_NESTING
+from .php_doc import read_doc
+from .php_names import Names
+from .python_scope import State, Unit, ref
+
+_CLASS_NAMES = frozenset({"name", "qualified_name", "relative_name", "relative_scope"})
+_MEMBERS = frozenset({"member_access_expression", "nullsafe_member_access_expression"})
+_METHODS = frozenset({"member_call_expression", "nullsafe_member_call_expression"})
+_LITERALS = {
+    "integer": "int",
+    "float": "float",
+    "boolean": "bool",
+    "string": "string",
+    "heredoc": "string",
+    "nowdoc": "string",
+    "encapsed_string": "string",
+    "shell_command_expression": "string",
+}
+_TRUTHS = frozenset("== != === !== < > <= >= <> && || and or xor !".split())
+_CASTS = {"int": "int", "integer": "int", "string": "string", "bool": "bool", "float": "float"}
+#: Array literals with more entries are read as a plain list of one element type.
+_MAX_SHAPE = 24
+
+
+def text(node: Any) -> str:
+    return str(node.text.decode("utf-8", "replace")) if node is not None else ""
+
+
+def named(node: Any) -> list[Any]:
+    return [c for c in node.named_children if c.type != "comment"]
+
+
+def variable(node: Any) -> str | None:
+    """``$x`` of a plain variable, None for ``$$x``."""
+    inner = named(node)
+    return f"${text(inner[0])}" if len(inner) == 1 and inner[0].type == "name" else None
+
+
+def path_of(node: Any) -> str | None:
+    """A variable, or what is read from one with fixed names (``$this.user``,
+    ``self::.cache``, ``$x.name()``): what a test or an assignment can say more of."""
+    kind = node.type
+    if kind == "variable_name":
+        return variable(node)
+    if kind in _MEMBERS or (kind in _METHODS and not named(node.child_by_field_name("arguments"))):
+        name = node.child_by_field_name("name")
+        head = path_of(node.child_by_field_name("object")) if name.type == "name" else None
+        call = "()" if kind in _METHODS else ""
+        return f"{head}.{text(name)}{call}" if head else None
+    if kind == "scoped_property_access_expression":
+        scope, name = node.child_by_field_name("scope"), node.child_by_field_name("name")
+        own = scope.type in _CLASS_NAMES and text(scope).lower() in ("self", "static")
+        held = variable(name) if own and name.type == "variable_name" else None
+        return f"self::.{held}" if held else None
+    if kind == "parenthesized_expression" and len(named(node)) == 1:
+        return path_of(named(node)[0])
+    return None
+
+
+class Function:
+    """The variables of one function, closure or file while it is read."""
+
+    def __init__(self, up: Function | None = None) -> None:
+        self.up = up
+        self.state = State()
+        #: Every definition of each variable, for what may see any of them.
+        self.held: dict[str, list[int]] = {}
+        #: Variables a closure takes by reference, and the definition that is all of theirs.
+        self.shared: dict[str, int] = {}
+        self.returns: list[Expr] = []
+        self.yields: list[Expr] = []
+        self.breaks: list[list[State]] = []
+        self.continues: list[list[State]] = []
+
+
+class ExpressionReader:
+    """Reads expressions where they stand, in the state there."""
+
+    def __init__(self, names: Names, unit: Unit, function: Function) -> None:
+        self.names = names
+        self.unit = unit
+        self.function = function
+
+    @property
+    def state(self) -> State:
+        return self.function.state
+
+    # -- Hooks -------------------------------------------------------------
+
+    def closure_body(self, node: Any) -> None:
+        raise NotImplementedError
+
+    def anonymous_class(self, node: Any) -> Expr:
+        raise NotImplementedError
+
+    def assigned_property(self, owner: Any, name: str, number: int) -> None:
+        """An object's property was assigned."""
+
+    # -- Variables ---------------------------------------------------------
+
+    def bind(self, path: str, value: Expr) -> int:
+        number = self.unit.define(value)
+        if "." not in path:
+            self.function.held.setdefault(path, []).append(number)
+        self.state.bind(path, (number,))
+        return number
+
+    def assign(self, target: Any, value: Expr) -> None:
+        """Give *target*, which may come apart, *value*."""
+        kind = target.type
+        if kind == "variable_name":
+            name = variable(target)
+            if name is not None:
+                self.bind(name, value)
+        elif kind in _MEMBERS or kind == "scoped_property_access_expression":
+            self._assign_property(target, value)
+        elif kind == "subscript_expression":
+            self._assign_element(target, value)
+        elif kind in ("list_literal", "array_creation_expression"):
+            self._assign_parts(target, value)
+        elif kind == "by_ref" or kind == "parenthesized_expression":
+            self.assign(named(target)[0], value)
+        else:
+            self.read(target)
+
+    def _assign_property(self, target: Any, value: Expr) -> None:
+        held = self._declared(target)
+        path = path_of(target)
+        if path is None:
+            return
+        self.bind(path, ("assigned", held, value))
+        name = target.child_by_field_name("name")
+        owner = target.child_by_field_name("object") or target.child_by_field_name("scope")
+        self.assigned_property(owner, f"${text(name).lstrip('$')}", self.unit.define(value))
+
+    def _declared(self, target: Any) -> Expr:
+        """The property *target* as its class declares it."""
+        name = target.child_by_field_name("name")
+        if target.type == "scoped_property_access_expression":
+            scope = self.scope(target.child_by_field_name("scope"))
+            return ("prop", scope, f"${text(name).lstrip('$')}")
+        owner = self.read(target.child_by_field_name("object"))
+        return ("prop", owner, f"${text(name)}") if name.type == "name" else self.read(name)
+
+    def _assign_element(self, target: Any, value: Expr) -> None:
+        """``$a[k] = value``: *$a* is the array it was, with one more element."""
+        inner = named(target)
+        base = inner[0]
+        key = self.read(inner[1]) if len(inner) > 1 else None
+        before = self.read(base)
+        if path_of(base) is not None or base.type == "subscript_expression":
+            self.assign_quietly(base, ("put", before, key, value))
+
+    def assign_quietly(self, target: Any, value: Expr) -> None:
+        """:meth:`assign` where the target was read already, and stays the same object."""
+        path = path_of(target)
+        if path is not None:
+            number = self.unit.define(value)
+            if "." not in path:
+                self.function.held.setdefault(path, []).append(number)
+            self.state.names[path] = (number,)
+        elif target.type == "subscript_expression":
+            inner = named(target)
+            quiet = self._keyed(inner[1]) if len(inner) > 1 else None
+            self.assign_quietly(inner[0], ("put", None, quiet, value))
+
+    def _assign_parts(self, target: Any, value: Expr) -> None:
+        source = ref((self.unit.define(value),))
+        position = 0
+        key: Any = None
+        waiting: Any = None
+        for child in target.children:
+            if child.type == "array_element_initializer":
+                inner = named(child)
+                at = self._keyed(inner[0]) if len(inner) == 2 else ("lit", "int", str(position))
+                self.assign(inner[-1], ("item", source, at))
+            elif child.type == "=>":
+                key, waiting = waiting, None
+            elif child.type in (",", "]", ")"):
+                if waiting is not None:
+                    at = self._keyed(key) if key is not None else ("lit", "int", str(position))
+                    self.assign(waiting, ("item", source, at))
+                position, key, waiting = position + (child.type == ","), None, None
+            elif child.is_named and child.type != "comment":
+                waiting = child
+                continue
+            if child.type == "array_element_initializer":
+                waiting = None
+
+    def _keyed(self, node: Any) -> Expr:
+        """A key that is written out, as what it selects."""
+        if node.type == "integer":
+            return ("lit", "int", text(node))
+        if node.type in ("string", "encapsed_string"):
+            body = named(node)
+            if len(body) == 1 and body[0].type == "string_content":
+                return ("lit", "string", text(body[0]))
+        return self.read(node)
+
+    # -- Expressions -------------------------------------------------------
+
+    def read(self, node: Any) -> Expr:
+        if node is None or self.unit.depth >= MAX_NESTING:
+            return None
+        self.unit.depth += 1
+        try:
+            reader = getattr(self, f"_read_{node.type}", None)
+            if reader is not None:
+                made: Expr = reader(node)
+                return made
+            written = _LITERALS.get(node.type)
+            for child in named(node):
+                self.read(child)
+            return ("lit", written) if written is not None else None
+        finally:
+            self.unit.depth -= 1
+
+    def site(self, name: Any, target: Expr) -> None:
+        """Keep what the call written with *name* runs."""
+        last = named(name)[-1] if name.type in ("qualified_name", "relative_name") else name
+        self.unit.sites.setdefault(last.start_byte, (last.start_point[0] + 1, target))
+
+    def _read_null(self, _node: Any) -> Expr:
+        return ("null",)
+
+    def _read_parenthesized_expression(self, node: Any) -> Expr:
+        inner = named(node)
+        return self.read(inner[0]) if len(inner) == 1 else None
+
+    def _read_variable_name(self, node: Any) -> Expr:
+        name = variable(node)
+        if name == "$this" and name not in self.state.names:
+            return ("this",)
+        if name is None:
+            return None
+        return self._held(name)
+
+    _read_by_ref = _read_parenthesized_expression
+
+    def _held(self, path: str) -> Expr:
+        if path in self.function.shared:
+            return ref((self.function.shared[path],))
+        ids = self.state.names.get(path)
+        return ref(ids) if ids else None
+
+    def _read_member_access_expression(self, node: Any) -> Expr:
+        held = self._declared(node)
+        path = path_of(node)
+        return self._held(path) if path is not None and path in self.state.names else held
+
+    _read_nullsafe_member_access_expression = _read_member_access_expression
+    _read_scoped_property_access_expression = _read_member_access_expression
+
+    def scope(self, node: Any) -> Expr:
+        """What stands before ``::`` or behind ``new``: a class, or an object's class."""
+        if node is None:
+            return None
+        if node.type in _CLASS_NAMES:
+            return ("class", self.names.type(text(node)))
+        return self.read(node)
+
+    def _read_class_constant_access_expression(self, node: Any) -> Expr:
+        inner = named(node)
+        held = self.scope(inner[0])
+        if len(inner) < 2 or inner[1].type != "name":
+            return None
+        name = text(inner[1])
+        return ("classof", held) if name.lower() == "class" else ("const", held, name)
+
+    def _read_subscript_expression(self, node: Any) -> Expr:
+        inner = named(node)
+        held = self.read(inner[0])
+        return ("item", held, self._keyed(inner[1])) if len(inner) > 1 else None
+
+    def _read_array_creation_expression(self, node: Any) -> Expr:
+        entries: list[tuple[Any, Expr]] = []
+        spread = False
+        for item in named(node):
+            inner = named(item)
+            if not inner:
+                continue
+            if inner[0].type == "variadic_unpacking":
+                spread = True
+                entries.append((None, ("each", self.read(named(inner[0])[0]))))
+            elif len(inner) == 2:
+                entries.append((self._keyed(inner[0]), self.read(inner[1])))
+            else:
+                entries.append((None, self.read(inner[0])))
+        plain = all(key is None or key[0] == "lit" and len(key) > 2 for key, _ in entries)
+        if entries and plain and not spread and len(entries) <= _MAX_SHAPE:
+            keys = tuple(str(i) if key is None else key[2] for i, (key, _) in enumerate(entries))
+            return ("shape", keys, tuple(value for _, value in entries))
+        return ("list", tuple(dict.fromkeys(value for _, value in entries)))
+
+    # -- Calls -------------------------------------------------------------
+
+    def _read_function_call_expression(self, node: Any) -> Expr:
+        callee, written = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+        if callee.type in ("name", "qualified_name", "relative_name"):
+            target: Expr = ("func", self.names.functions(text(callee)))
+            self.site(callee, target)
+        else:
+            target = self.read(callee)
+        return self._called(target, written)
+
+    def _read_member_call_expression(self, node: Any) -> Expr:
+        owner = self.read(node.child_by_field_name("object"))
+        made = self._method_call(node, owner)
+        path = path_of(node)
+        return self._held(path) if path is not None and path in self.state.names else made
+
+    _read_nullsafe_member_call_expression = _read_member_call_expression
+
+    def _read_scoped_call_expression(self, node: Any) -> Expr:
+        scope = node.child_by_field_name("scope")
+        parent = scope.type in _CLASS_NAMES and text(scope).lower() == "parent"
+        return self._method_call(node, ("parent", self.scope(scope)) if parent else self.scope(scope))
+
+    def _method_call(self, node: Any, owner: Expr) -> Expr:
+        name, written = node.child_by_field_name("name"), node.child_by_field_name("arguments")
+        target: Expr = None
+        if name.type == "name":
+            target = ("method", owner, f"{text(name).lower()}()")
+            self.site(name, target)
+        else:
+            self.read(name)
+        return self._called(target, written)
+
+    def _read_object_creation_expression(self, node: Any) -> Expr:
+        inner = named(node)
+        if inner[0].type == "anonymous_class":
+            return self.anonymous_class(inner[0])
+        held = self.scope(inner[0])
+        if inner[0].type in _CLASS_NAMES:
+            self.site(inner[0], held)
+        written = next((c for c in inner if c.type == "arguments"), None)
+        return ("new", held, self.arguments(written, held) if written is not None else ())
+
+    def _called(self, target: Expr, written: Any) -> Expr:
+        if any(c.type == "variadic_placeholder" for a in named(written) for c in named(a)):
+            return target  # ``save(...)`` is the function itself
+        return ("call", target, self.arguments(written, target))
+
+    def arguments(self, node: Any, target: Expr) -> tuple[Any, ...]:
+        """``(name or None or "...", expression)`` of each argument of a call of *target*.
+        A closure among them may take its parameter types from it."""
+        read: list[Any] = []
+        closures: list[tuple[int, Any]] = []
+        for arg in named(node):
+            if arg.type != "argument":
+                continue
+            label = arg.child_by_field_name("name")
+            inner = [c for c in named(arg) if c != label]
+            if not inner:
+                continue
+            value = inner[-1]
+            if value.type == "variadic_unpacking":
+                read.append(("...", self.read(named(value)[0])))
+                continue
+            if value.type in ("anonymous_function", "arrow_function"):
+                closures.append((len(read), value))
+                read.append((text(label) or None, None))
+            else:
+                read.append((text(label) or None, self.read(value)))
+        plain = tuple(read)
+        for at, value in closures:
+            read[at] = (read[at][0], self.closure(value, (target, plain, at)))
+        return tuple(read)
+
+    # -- Closures ----------------------------------------------------------
+
+    def _read_anonymous_function(self, node: Any) -> Expr:
+        return self.closure(node, None)
+
+    _read_arrow_function = _read_anonymous_function
+
+    def closure(self, node: Any, given_to: Any) -> Expr:
+        """A closure, read with what the variables it takes hold where it is written.
+        *given_to*: the call it is an argument of, for the types of its parameters."""
+        outer = self.function
+        inner = Function(outer)
+        if node.type == "arrow_function":
+            inner.state = outer.state.copy()
+            inner.shared = dict(outer.shared)
+        else:
+            self._captured(node, outer, inner)
+        self.function = inner
+        doc = read_doc(self.comment(node), self.names)
+        params: list[TRef] = []
+        for i, param in enumerate(named(node.child_by_field_name("parameters") or node)):
+            if node.child_by_field_name("parameters") is None or not param.type.endswith("parameter"):
+                break
+            name = variable(param.child_by_field_name("name")) or ""
+            written = self.param_type(param, doc.params.get(name[1:]))
+            params.append(written)
+            rest = param.type == "variadic_parameter"
+            handed = ("handed", *given_to, i) if given_to is not None and written is None else None
+            self.bind(name, ("given", written, handed, rest))
+        ret = self.written_type(node.child_by_field_name("return_type"), doc.ret)
+        body = node.child_by_field_name("body")
+        if node.type == "arrow_function":
+            value = self.read(body)
+        else:
+            self.closure_body(body)
+            value = returned(inner)
+        self.function = outer
+        return ("closure", tuple(params), ret, value, bool(inner.yields))
+
+    def _captured(self, node: Any, outer: Function, inner: Function) -> None:
+        clause = next((c for c in node.children if c.type == "anonymous_function_use_clause"), None)
+        for used in named(clause) if clause is not None else ():
+            by_ref = used.type == "by_ref"
+            name = variable(named(used)[0] if by_ref else used)
+            if name is None:
+                continue
+            if by_ref and name not in outer.shared:
+                # Either side may assign it at any time.
+                outer.shared[name] = self.unit.define(None)
+            if name in outer.shared:
+                inner.shared[name] = outer.shared[name]
+                inner.held[name] = outer.held.setdefault(name, [])
+            elif name in outer.state.names:
+                inner.state.names[name] = outer.state.names[name]
+        if clause is None:
+            return
+        # What was tested or assigned below a variable it takes still stands.
+        for path, ids in outer.state.names.items():
+            if "." in path and path.partition(".")[0] in inner.state.names:
+                inner.state.names[path] = ids
+
+    def comment(self, node: Any) -> str | None:
+        before = node.prev_sibling
+        while before is not None and before.type == "attribute_list":
+            before = before.prev_sibling
+        return text(before) if before is not None and before.type == "comment" else None
+
+    # -- Types -------------------------------------------------------------
+
+    def param_type(self, param: Any, doc: TRef) -> TRef:
+        return self.written_type(param.child_by_field_name("type"), doc)
+
+    def written_type(self, node: Any, doc: TRef) -> TRef:
+        """The type *node* writes and the docblock's of the same thing."""
+        native = self.type(node) if node is not None else None
+        if doc is None or native is None:
+            return doc if native is None else native
+        return native if doc == native else ("doc", native, doc)
+
+    def type(self, node: Any) -> TRef:
+        kind = node.type
+        if kind in ("named_type", "primitive_type", "name", "qualified_name", "relative_name"):
+            return self.names.type(text(node))
+        inner = [c for c in named(node) if not c.type.endswith("modifier")]
+        if kind == "optional_type":
+            return ("union", (self.type(inner[0]), ("null",))) if inner else ("unread",)
+        if kind in ("union_type", "type_list", "disjunctive_normal_form_type"):
+            return ("union", tuple(map(self.type, inner)))
+        if kind == "intersection_type":
+            return ("both", tuple(map(self.type, inner)))
+        return self.type(inner[0]) if len(inner) == 1 else ("unread",)
+
+    # -- Operators ---------------------------------------------------------
+
+    def _read_assignment_expression(self, node: Any) -> Expr:
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        value = self.read(right)
+        self.assign(left, value)
+        path = path_of(left)
+        return self._held(path) if path is not None and path in self.state.names else value
+
+    _read_reference_assignment_expression = _read_assignment_expression
+
+    def _read_augmented_assignment_expression(self, node: Any) -> Expr:
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        op = text(node.child_by_field_name("operator"))
+        before, value = self.read(left), self.read(right)
+        if op == "??=":
+            made: Expr = ("coalesce", before, value)
+        elif op == "+=":
+            made = ("sum", before, value)
+        else:
+            made = ("lit", "string" if op == ".=" else "int")
+        self.assign_quietly(left, made) if left.type == "subscript_expression" else self.assign(left, made)
+        return made
+
+    def _read_binary_expression(self, node: Any) -> Expr:
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        op = text(node.child_by_field_name("operator")).lower()
+        if op == "instanceof":
+            self.read(left)
+            self.scope(right)
+            return ("lit", "bool")
+        first = self.read(left)
+        if op == "??":
+            before = self.state.copy()
+            second = self.read(right)
+            self.function.state = self.unit.join([before, self.state])
+            return ("coalesce", first, second)
+        if op in ("&&", "and", "||", "or"):
+            before = self.state.copy()
+            self.function.state = self.assume(left, op in ("&&", "and"))
+            self.read(right)
+            self.function.state = self._with_new(before, self.state)
+            return ("lit", "bool")
+        second = self.read(right)
+        if op in _TRUTHS:
+            return ("lit", "bool")
+        return ("sum", first, second) if op == "+" else ("lit", "string" if op == "." else "int")
+
+    def _with_new(self, before: State, after: State) -> State:
+        """*before*, where what was read since may have bound more."""
+        for name, ids in after.names.items():
+            known = before.names.get(name)
+            if known is None and "." not in name:
+                before.names[name] = ids
+            elif known is not None and "." not in name and known != ids:
+                new = tuple(i for i in ids if not self._narrows(i, known))
+                before.names[name] = tuple(sorted({*known, *new}))
+        return before
+
+    def _narrows(self, number: int, known: tuple[int, ...]) -> bool:
+        """Whether definition *number* only says more of what *known* holds."""
+        while (made := self.unit.defs[number]) is not None and made[0] == "narrow":
+            inner = made[1]
+            if inner is None or inner[0] != "use":
+                return False
+            if set(inner[1]) <= set(known):
+                return True
+            if len(inner[1]) != 1:
+                return False
+            number = inner[1][0]
+        return number in known
+
+    def _read_unary_op_expression(self, node: Any) -> Expr:
+        inner = named(node)
+        value = self.read(inner[-1]) if inner else None
+        sign = node.children[0].type
+        return value if sign == "@" else ("lit", "bool" if sign == "!" else "int")
+
+    def _read_error_suppression_expression(self, node: Any) -> Expr:
+        return self.read(named(node)[0])
+
+    _read_clone_expression = _read_error_suppression_expression
+    _read_print_intrinsic = _read_error_suppression_expression
+
+    def _read_cast_expression(self, node: Any) -> Expr:
+        value = self.read(node.child_by_field_name("value"))
+        kind = text(node.child_by_field_name("type")).strip("() ").lower()
+        if kind in _CASTS:
+            return ("lit", _CASTS[kind])
+        return ("toarray", value) if kind == "array" else value if kind == "object" else None
+
+    def _read_conditional_expression(self, node: Any) -> Expr:
+        test = node.child_by_field_name("condition")
+        body, other = node.child_by_field_name("body"), node.child_by_field_name("alternative")
+        value = self.read(test)
+        otherwise = self.assume(test, False)
+        self.function.state = self.assume(test, True)
+        first = self.read(body) if body is not None else value
+        yes = self.state
+        self.function.state = otherwise
+        second = self.read(other)
+        self.function.state = self.unit.join([yes, self.state])
+        return ("coalesce", first, second) if body is None else ("either", (first, second))
+
+    def _read_match_expression(self, node: Any) -> Expr:
+        subject = node.child_by_field_name("condition")
+        self.read(subject)
+        by_truth = text(subject).strip("() ").lower() == "true"
+        values: list[Expr] = []
+        ends: list[State] = []
+        for arm in named(node.child_by_field_name("body")):
+            tests = arm.child_by_field_name("conditional_expressions")
+            before = self.state
+            taken: list[State] = []
+            for test in named(tests) if tests is not None else ():
+                self.read(test)
+                if by_truth:
+                    taken.append(self.assume(test, True))
+                    self.function.state = self.assume(test, False)
+            after = self.state
+            self.function.state = self.unit.join(taken) if taken else before.copy()
+            values.append(self.read(arm.child_by_field_name("return_expression")))
+            ends.append(self.state)
+            self.function.state = after
+        self.function.state = self.unit.join(ends) if ends else self.state
+        return ("either", tuple(values))
+
+    def _read_throw_expression(self, node: Any) -> Expr:
+        for part in named(node):
+            self.read(part)
+        self.end()
+        return ("never",)
+
+    _read_exit_statement = _read_throw_expression
+
+    def end(self) -> None:
+        self.function.state = State(self.state.names, live=False)
+
+    def _read_yield_expression(self, node: Any) -> Expr:
+        inner = named(node)
+        value: Expr = None
+        if inner and inner[0].type == "array_element_initializer":
+            parts = [self.read(part) for part in named(inner[0])]
+            value = parts[-1] if parts else None
+        elif inner:
+            value = self.read(inner[0])
+        if any(c.type == "from" or text(c).lower() == "yield from" for c in node.children):
+            value = ("each", value)
+        self.function.yields.append(value)
+        return None
+
+    def _read_name(self, node: Any) -> Expr:
+        return None  # a constant
+
+    _read_qualified_name = _read_name
+
+    # -- Tests -------------------------------------------------------------
+
+    def assume(self, test: Any, truth: bool) -> State:
+        """The state behind *test*, which was read here and came out as *truth*."""
+        while test.type == "parenthesized_expression" and named(test):
+            test = named(test)[0]
+        if test.type == "unary_op_expression" and test.children[0].type == "!":
+            return self.assume(named(test)[-1], not truth)
+        if test.type == "binary_expression":
+            return self._assume_binary(test, truth)
+        if test.type == "function_call_expression":
+            return self._assume_call(test, truth)
+        if test.type == "assignment_expression":
+            return self.assume(test.child_by_field_name("left"), truth)
+        return self.state.copy()
+
+    def _assume_binary(self, test: Any, truth: bool) -> State:
+        left, right = test.child_by_field_name("left"), test.child_by_field_name("right")
+        op = text(test.child_by_field_name("operator")).lower()
+        if op in ("&&", "and", "||", "or"):
+            both = (op in ("&&", "and")) == truth
+            held = self.state
+            first = self.assume(left, truth)
+            self.function.state = first if both else self.assume(left, not truth)
+            second = self.assume(right, truth)
+            self.function.state = held
+            return second if both else self.unit.join([first, second])
+        if op == "instanceof":
+            subject = named(left)[-1] if left.type == "unary_op_expression" else left
+            if left.type == "unary_op_expression" and left.children[0].type == "!":
+                truth = not truth  # ``!$x instanceof A`` as this grammar may read it
+            return self._narrowed(subject, self.scope(right), truth)
+        if op in ("===", "==", "!==", "!="):
+            same = (op in ("===", "==")) == truth
+            for one, other in ((left, right), (right, left)):
+                subject = _class_asked(one)
+                if subject is not None and same and other.type.startswith("class_constant"):
+                    return self._narrowed(subject, self.read(other), True)
+        return self.state.copy()
+
+    def _assume_call(self, test: Any, truth: bool) -> State:
+        name = text(test.child_by_field_name("function")).lower().lstrip("\\")
+        given = [named(a)[-1] for a in named(test.child_by_field_name("arguments")) if named(a)]
+        if name in ("is_a", "is_subclass_of") and len(given) >= 2:
+            return self._narrowed(given[0], self.read(given[1]), truth)
+        return self.state.copy()
+
+    def _narrowed(self, subject: Any, wanted: Expr, truth: bool) -> State:
+        after = self.state.copy()
+        if subject.type == "assignment_expression":
+            subject = subject.child_by_field_name("left")
+        while subject.type == "parenthesized_expression" and named(subject):
+            subject = named(subject)[0]
+            if subject.type == "assignment_expression":
+                subject = subject.child_by_field_name("left")
+        path = path_of(subject)
+        if path is None or path in self.function.shared:
+            return after
+        value = self._held(path) if path in self.state.names else self.read(subject)
+        # What is known below the name stays: it is the same object.
+        after.names[path] = (self.unit.define(("narrow", value, wanted, truth)),)
+        return after
+
+
+def _class_asked(node: Any) -> Any:
+    """``$x`` of ``$x::class`` and ``get_class($x)``."""
+    if node.type == "class_constant_access_expression":
+        inner = named(node)
+        if inner[0].type not in _CLASS_NAMES and text(inner[-1]).lower() == "class":
+            return inner[0]
+    if node.type == "function_call_expression":
+        if text(node.child_by_field_name("function")).lower().lstrip("\\") == "get_class":
+            given = [named(a)[-1] for a in named(node.child_by_field_name("arguments")) if named(a)]
+            return given[0] if len(given) == 1 else None
+    return None
+
+
+def returned(function: Function) -> Expr:
+    """What a function without a written return type hands back."""
+    ends = [*function.returns, *([("null",)] if function.state.live else [])]
+    return ("either", tuple(dict.fromkeys(ends)))

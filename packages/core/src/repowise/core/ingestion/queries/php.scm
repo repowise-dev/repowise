@@ -120,6 +120,13 @@
   (arguments) @call.arguments
 ) @call.site
 
+;   $obj?->method(args)
+(nullsafe_member_call_expression
+  object: (_) @call.receiver
+  name: (name) @call.target
+  (arguments) @call.arguments
+) @call.site
+
 ; Static call: ClassName::method(args). `scope:` is a `relative_scope` for
 ; self/static/parent and a `name` for an explicit class.
 (scoped_call_expression
@@ -128,16 +135,16 @@
   (arguments) @call.arguments
 ) @call.site
 
-; Constructor: new ClassName(args)
+; Constructor: new ClassName(args), or without its parentheses
 (object_creation_expression
   (qualified_name
     (name) @call.target
   )
-  (arguments) @call.arguments
+  (arguments)? @call.arguments
 ) @call.site
 
 ; Constructor (simple name): new ClassName(args)
 (object_creation_expression
   (name) @call.target
-  (arguments) @call.arguments
+  (arguments)? @call.arguments
 ) @call.site

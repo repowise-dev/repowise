@@ -740,11 +740,11 @@ def _call_names(
         )
         if target_name is None:
             return None
-    # A Perl or Python method named like a builtin (``$self->open()``,
+    # A Perl, PHP or Python method named like a builtin (``$self->open()``,
     # ``loader.all()``) is the receiver's own: only a receiver-less call can
     # mean the builtin. Ceiling: other languages still drop it, until each
     # one's builtin list is checked against its member calls.
-    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
+    if target_name in call_builtins and not (language in ("perl", "php", "python") and receiver_nodes):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function
