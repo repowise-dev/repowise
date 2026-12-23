@@ -1121,6 +1121,7 @@ async def _extract_one_repo(
     """
     from .extractors import merge_openapi_providers
     from .extractors.base import held_source_files, iter_source_files
+    from .extractors.library_calls import resolve_library_calls, with_resolved_calls
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -1165,6 +1166,12 @@ async def _extract_one_repo(
         for c in found:
             c.meta.setdefault(EXTRACTION_LAYER_KEY, LAYER_REGEX)
         contracts.extend(found)
+
+    # Python calls whose URL is built away from the call, read through the stored graph.
+    if extraction.contract_config.detect_http and not extraction.routes_only:
+        sources = {path: content for path, _suffix, content in files}
+        resolved = await resolve_library_calls(alias, repo_index, sources)
+        contracts = with_resolved_calls(contracts, resolved)
 
     # Before binding, so a code provider's pre-set symbol id flows into
     # attach_signature_schemas and its parameter list becomes the schema.

@@ -1,0 +1,194 @@
+"""The repo as value reading sees it: its source files, and the calls stored for it.
+
+A file is lowered when first asked for. Which call reaches which function, and
+which one leaves the repo, comes from the stored graph (``calls`` edges and
+``external_call_sites``), never from matching names here.
+"""
+
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+from collections import defaultdict
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import TYPE_CHECKING, NamedTuple
+
+from .expressions import Call, Expr, Function, Module
+from .python_reader import read_python
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.repo_index import RepoIndex
+
+
+class LibrarySite(NamedTuple):
+    """A stored reference into a library: ``requests.get`` on *line*."""
+
+    line: int
+    symbol: str
+
+
+#: Symbol id -> the symbols at the other end of its calls, with the lines of the calls.
+_Calls = dict[str, list[tuple[str, frozenset[int]]]]
+
+
+@dataclass
+class StoredCalls:
+    """The stored rows value reading joins, Python files only."""
+
+    sites: dict[str, list[LibrarySite]] = field(default_factory=lambda: defaultdict(list))
+    callees: _Calls = field(default_factory=lambda: defaultdict(list))
+    callers: _Calls = field(default_factory=lambda: defaultdict(list))
+    #: File -> the files with a class that extends one of its classes.
+    heirs: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+
+
+async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> StoredCalls | None:
+    """The stored calls of *index*'s repo into *packages*, and between its functions.
+
+    None when the index holds no complete ``external_call_sites``, or no row of *packages*.
+    """
+    from sqlalchemy import select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.external_call_sites import external_call_sites_complete
+    from repowise.core.persistence.models import ExternalCallSiteRow, GraphEdge
+
+    session, stored = index.session, StoredCalls()
+    if session is None:
+        return None
+    row, edge = ExternalCallSiteRow, GraphEdge
+    try:
+        if not await external_call_sites_complete(session, index.repo_id):
+            return None
+        sites = await session.execute(
+            select(row.file_path, row.line, row.module, row.symbol_path).where(
+                row.repository_id == index.repo_id,
+                row.package.in_(sorted(packages)),
+                row.file_path.like("%.py"),
+            )
+        )
+        for path, line, module, symbol in sites:
+            stored.sites[path].append(LibrarySite(line, f"{module}.{symbol}"))
+        if not stored.sites:
+            return None
+        edges = await session.execute(
+            select(
+                edge.source_node_id, edge.target_node_id, edge.edge_type, edge.call_lines_json
+            ).where(
+                edge.repository_id == index.repo_id,
+                edge.edge_type.in_(("calls", "extends")),
+                edge.target_node_id.like("%.py::%"),
+            )
+        )
+    except (SQLAlchemyError, AttributeError, TypeError):
+        return None  # a stand-in session, or an index without these tables
+    for source, target, kind, lines in edges:
+        if kind == "extends":
+            stored.heirs[target.partition("::")[0]].add(source.partition("::")[0])
+            continue
+        at = frozenset(json.loads(lines or "[]"))
+        stored.callees[source].append((target, at))
+        stored.callers[target].append((source, at))
+    # Rows come in the order they were written, which an update changes.
+    for ends in (*stored.callees.values(), *stored.callers.values()):
+        ends.sort(key=lambda end: (end[0], sorted(end[1])))
+    return stored
+
+
+def _on(call: Call, lines: Collection[int]) -> bool:
+    return any(call.lines[0] <= line <= call.lines[1] for line in lines)
+
+
+class Project:
+    """Lookups over *sources* (path -> text) and the *stored* rows of one repo."""
+
+    def __init__(self, sources: Mapping[str, str], index: RepoIndex, stored: StoredCalls) -> None:
+        self.sources = {p: text for p, text in sources.items() if p.endswith(".py")}
+        self.stored = stored
+        self._index = index
+        self._modules: dict[str, Module | None] = {}
+        self._ids: dict[Function, str] = {}
+        self._functions: dict[str, Function] = {}
+        self._config: dict[str, list[tuple[Function, Expr]]] = {}
+
+    # -- Files and functions -----------------------------------------------
+
+    def module(self, path: str) -> Module | None:
+        if path not in self._modules:
+            source = self.sources.get(path)
+            module = self._modules[path] = read_python(path, source) if source else None
+            symbols = {
+                (s.name, s.end_line): s.symbol_id for s in self._index.symbols_for_file(path)
+            }
+            for fn in module.functions if module else ():
+                if symbol_id := symbols.get((fn.name, fn.end)):
+                    self._ids[fn] = symbol_id
+                    self._functions[symbol_id] = fn
+        return self._modules[path]
+
+    def symbol_id(self, fn: Function) -> str | None:
+        return self._ids.get(fn)
+
+    def _function(self, symbol_id: str) -> Function | None:
+        self.module(symbol_id.partition("::")[0])
+        return self._functions.get(symbol_id)
+
+    # -- Calls -------------------------------------------------------------
+
+    def callees(self, fn: Function, call: Call) -> list[Function]:
+        """The repo functions *call*, written in *fn*, reaches."""
+        ends = self.stored.callees.get(self._ids.get(fn, ""), ())
+        found = [self._function(target) for target, lines in ends if _on(call, lines)]
+        return [g for g in found if g is not None and g.name == call.name]
+
+    def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
+        """Each call that reaches *fn*, with the function it is written in."""
+        name, targets = fn.name, [self._ids.get(fn, "")]
+        if name == "__init__" and fn.owner is not None:
+            name = fn.owner.name
+            targets.append(targets[0].rpartition("::")[0])
+        seen: set[Call] = set()
+        for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
+            caller = self._function(source)
+            for call in caller.calls if caller is not None and caller is not fn else ():
+                if call.name == name and call not in seen and _on(call, lines):
+                    seen.add(call)
+                    yield caller, call
+
+    # -- Names from other files --------------------------------------------
+
+    @cached_property
+    def _by_name(self) -> dict[str, list[str]]:
+        """Module paths by the last part of the name they are imported as."""
+        out: dict[str, list[str]] = defaultdict(list)
+        for path in self.sources:
+            named = path.removesuffix("/__init__.py").removesuffix(".py")
+            out[posixpath.basename(named)].append(path)
+        return out
+
+    def imported(self, importer: str, dotted: str) -> Module | None:
+        """The repo file that *dotted* is in the file *importer*, or None when it is a library's.
+
+        The import root is a folder *importer* is under; the nearest one wins.
+        """
+        tail = dotted.replace(".", "/")
+        root, found = "", None
+        for path in self._by_name.get(posixpath.basename(tail), ()):
+            end = f"{tail}/__init__.py" if path.endswith("/__init__.py") else f"{tail}.py"
+            at = path.removesuffix(end)
+            inside = at != path and (not at or at.endswith("/")) and importer.startswith(at)
+            if inside and (found is None or len(at) > len(root)):
+                root, found = at, path
+        return self.module(found) if found is not None else None
+
+    def config_values(self, key: str) -> list[tuple[Function, Expr]]:
+        """What the repo stores as ``app.config["<key>"]``, in whatever file sets it."""
+        if key not in self._config:
+            stores = re.compile(rf"\.config\[\s*['\"]{re.escape(key)}['\"]\s*\]\s*=(?!=)")
+            paths = [p for p, text in self.sources.items() if key in text and stores.search(text)]
+            modules = [m for p in paths if (m := self.module(p)) is not None]
+            self._config[key] = [found for m in modules for found in m.config.get(key, ())]
+        return self._config[key]

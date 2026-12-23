@@ -124,6 +124,8 @@ An OpenAPI 3 operation's route is its path under the path of the document's `ser
 
 A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback.
 
+In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the index, when its URL is written somewhere else: in a constant or setting of another file, a field of the client's class, a function's return value, or the caller of the repo's own request helper. A helper's request then appears at each call that names a path (`_get("projects/all")`), with `hops` in its `meta` for the functions in between. A URL that takes more than 8 values, or that only exists at run time, is not listed, and a call that can send several verbs has the method `*`. This needs a repo indexed with its package calls, which any index made by 0.65 or later stores.
+
 **Database tables:**
 
 | Language | Providers (tables declared) | Consumers (tables queried) |

@@ -1,0 +1,438 @@
+"""Library calls resolved to contracts: the call, the URL it is given, and who gave it.
+
+A stored ``external_call_sites`` row, or a client built at one, says which call
+sends a request. :mod:`.values` reads its URL. While the path is a parameter's,
+the stored ``calls`` edges are climbed to the callers that write it, so a repo's
+own request helper gives one contract at each place it is used.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections import defaultdict, deque
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, NamedTuple
+
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
+
+from ..base import ScanContext
+from ..http.client_calls import VERBS
+from ..http.dialect import build_consumer_contract
+from ..http.paths import (
+    extract_path_from_url,
+    is_unusable_consumer_path,
+    normalize_http_path,
+    strip_leading_base_expr,
+)
+from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
+from .expressions import Call, Expr, Function, Member, Name, Text
+from .project import Project, load_stored_calls
+from .templates import UNSETTLED, Hole, Param, Template, starts_with, url_joined
+from .values import Client, Frame, Library, Values
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.contracts import Contract
+    from repowise.core.workspace.repo_index import RepoIndex
+
+_PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
+#: Functions of a library or a client that take the verb first: ``request("GET", url)``.
+_VERB_FIRST = frozenset({"request", "stream"})
+#: ``meta`` key: how many callers above the library call the contract sits.
+HOPS_KEY = "hops"
+_MAX_HOPS = 5
+# Values a call's arguments can have together before the request counts as unknown.
+_MAX_OPTIONS = 8
+# What a library can send a request to: an ``http`` URL, or one that opens with an unknown part.
+# A rooted path (a browser's ``/user.png``) or a ``data:`` URL is not one.
+_URL_RE = re.compile(r"https?://|\$\{", re.IGNORECASE)
+# The port after a host that is a hole: ``${host}:${port}/users``, ``${host}:8080/users``.
+_HOLE_PORT_RE = re.compile(r"^((?:https?://)?\$\{\w+\}):(?:\$\{\w+\}|\d+)(?=/|\$|$)")
+
+
+@dataclass(frozen=True)
+class ResolvedCall:
+    """One library call as one caller reaches it.
+
+    *contract* sits where the path is written, and is None when no path is
+    known. *caller_id* is the symbol around that place and *lines* the call
+    there. *library_symbol* and *sink* (file, line) are the library call
+    itself, *hops* functions further down.
+    """
+
+    contract: Contract | None
+    library_symbol: str
+    sink: tuple[str, int]
+    file_path: str
+    lines: tuple[int, int]
+    caller_id: str | None
+    hops: int
+
+
+async def resolve_library_calls(
+    repo_alias: str, index: RepoIndex | None, sources: Mapping[str, str]
+) -> list[ResolvedCall]:
+    """The HTTP calls that the stored graph of *index* and *sources* (path -> text) show.
+
+    Empty for an index without complete library rows: the text readers stand alone there.
+    """
+    stored = await load_stored_calls(index, _PACKAGES) if index is not None else None
+    if index is None or stored is None:
+        return []
+    resolver = _Resolver(repo_alias, Project(sources, index, stored))
+    return await asyncio.to_thread(lambda: list(resolver.resolve()))
+
+
+def with_resolved_calls(
+    contracts: Sequence[Contract], resolved: Collection[ResolvedCall]
+) -> list[Contract]:
+    """*contracts* with those of *resolved* at the calls no text reader read.
+
+    A text reader's row stays, except where the same call resolved to a longer
+    path that ends with the row's: the base it could not read holds the rest.
+    """
+    added = {(c.file_path, c.line, c.contract_id): c for r in resolved if (c := r.contract)}
+    at_line: dict[tuple[str, int], list[Contract]] = defaultdict(list)
+    for call in resolved:
+        if call.contract is not None:
+            for line in range(call.lines[0], call.lines[1] + 1):
+                at_line[call.file_path, line].append(call.contract)
+    kept: list[Contract] = []
+    for row in contracts:
+        same = [c for c in at_line.get((row.file_path, row.line or 0), ()) if _same_verb(c, row)]
+        if row.role != "consumer" or row.contract_type != "http" or not same:
+            kept.append(row)
+        elif not all(_completes(c, row) for c in same):
+            kept.append(row)
+            for c in same:
+                added.pop((c.file_path, c.line, c.contract_id), None)
+    return [*kept, *added.values()]
+
+
+def _same_verb(a: Contract, b: Contract) -> bool:
+    """Whether the two can be one request; calls that share a line may not be."""
+    verbs = {c.contract_id.split("::")[1] for c in (a, b)}
+    return len(verbs) == 1 or "*" in verbs
+
+
+def _completes(longer: Contract, row: Contract) -> bool:
+    """Whether *longer* is *row*'s request with the path its base holds in front."""
+    path, whole = (c.contract_id.rpartition("::")[2] for c in (row, longer))
+    return whole != path and whole.endswith(path)
+
+
+class _Sink(NamedTuple):
+    """A library call: what it is, its verb and URL, and the base its client adds."""
+
+    symbol: str
+    verb: Expr
+    url: Expr
+    base: Template = ()
+
+
+class _Request(NamedTuple):
+    """A request as read at one place: *call*, written in *fn*. *base* is what its client adds."""
+
+    verb: Template
+    base: Template
+    path: Template
+    fn: Function
+    call: Call
+    #: The client joins the two as ``urljoin`` does, so a rooted path replaces the base's own.
+    joins: bool = False
+    hops: int = 0
+
+    @property
+    def method(self) -> str:
+        """The verb in upper case, or ``*`` when it is not known."""
+        verb = self.verb[0] if len(self.verb) == 1 else None
+        return verb.upper() if isinstance(verb, str) and verb.lower() in VERBS else "*"
+
+    @property
+    def url(self) -> Template:
+        return _on_base(self.base, self.path, joins=self.joins)
+
+    @property
+    def params(self) -> list[Param]:
+        return [p for p in (*self.verb, *self.base, *self.path) if isinstance(p, Param)]
+
+    def filled(self, given: Mapping[Param, Template]) -> _Request:
+        """This request with what is *given* in the place of its parameters."""
+        verb, base, path = (_filled(t, given) for t in (self.verb, self.base, self.path))
+        return self._replace(verb=verb, base=base, path=path)
+
+
+class _Resolver:
+    def __init__(self, repo_alias: str, project: Project) -> None:
+        self._alias = repo_alias
+        self._project = project
+        self._values = Values(project)
+
+    def resolve(self) -> Iterator[ResolvedCall]:
+        """Every request once. One that can carry several verbs has an unknown one."""
+        found = list(dict.fromkeys(self._requests()))
+        methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
+        for _, _, request in found:
+            methods[request.fn, request.call, _url(request.url)].add(request.method)
+        seen: set[tuple[object, ...]] = set()
+        for sink, at, request in found:
+            method, *others = methods[request.fn, request.call, _url(request.url)]
+            contract = self._contract(request, sink, "*" if others else method)
+            key = (at, request.fn, request.call, contract.contract_id if contract else None)
+            if key in seen:
+                continue
+            seen.add(key)
+            yield ResolvedCall(
+                contract=contract,
+                library_symbol=sink.symbol,
+                sink=at,
+                file_path=request.fn.path,
+                lines=request.call.lines,
+                caller_id=self._project.symbol_id(request.fn),
+                hops=request.hops,
+            )
+
+    def _requests(self) -> Iterator[tuple[_Sink, tuple[str, int], _Request]]:
+        """Each library call with where it is, and its request at each place that writes it."""
+        for path in sorted(self._files()):
+            module = self._project.module(path)
+            for fn in (module.top, *module.functions) if module is not None else ():
+                for call in fn.calls:
+                    for sink, request in self._written(fn, call):
+                        yield sink, (path, call.lines[0]), request
+
+    def _files(self) -> set[str]:
+        """Files with a library row, and those that share a client of theirs.
+
+        A class shares one by extending theirs, a function by calling one that returns it.
+        """
+        found: set[str] = set()
+        waiting = list(self._project.stored.sites)
+        while waiting:
+            path = waiting.pop()
+            if path not in found:
+                found.add(path)
+                waiting += self._project.stored.heirs.get(path, ())
+                module = self._project.module(path)
+                for fn in module.functions if module is not None else ():
+                    returned = [v for r in fn.returns for v in self._values.read(r, Frame(fn))]
+                    if any(isinstance(v, Client) for v in returned):
+                        waiting += [caller.path for caller, _ in self._project.callers(fn)]
+        return found
+
+    # -- Which calls -------------------------------------------------------
+
+    def _sinks(self, fn: Function, call: Call) -> Iterator[_Sink]:
+        """*call* as a request, once for each client and base its receiver can have."""
+        name = self._called(fn, call)
+        at = 1 if name in _VERB_FIRST else 0
+        url = call.keywords.get("url") or (call.args[at] if len(call.args) > at else None)
+        if url is None or name not in VERBS | _VERB_FIRST:
+            return
+        verb: Expr = Text(name)
+        if at:
+            verb = call.keywords.get("method") or (call.args[0] if call.args else Text("*"))
+        if (symbol := self._library_function(fn, call)) is not None:
+            yield _Sink(symbol, verb, url)
+        elif isinstance(call.callee, Member):
+            for client in self._values.read(call.callee.of, Frame(fn, call.lines[0])):
+                if isinstance(client, Client):
+                    for text in self._bases(client):
+                        yield _Sink(f"{client.dotted}.{call.name}", verb, url, text)
+
+    def _called(self, fn: Function, call: Call) -> str:
+        """The name *call*'s function has where it is defined: ``from requests import get as fetch``."""
+        module = self._project.module(fn.path)
+        if isinstance(call.callee, Name) and module is not None:
+            return module.imports.get(call.name, ("", None))[1] or call.name
+        return call.name
+
+    def _bases(self, client: Client) -> list[Template]:
+        """What *client* puts before a relative URL."""
+        if client.call is None or client.frame is None:
+            return [(Hole("base_url"),)]
+        base = client.call.keywords.get("base_url")
+        return self._values.texts(base, client.frame) if base is not None else [()]
+
+    def _library_function(self, fn: Function, call: Call) -> str | None:
+        """The stored library function *call* is (``requests.get``), or None.
+
+        Two calls can share a line, so the callee has to read as the row's name too.
+        """
+        for site in self._project.stored.sites.get(fn.path, ()):
+            library, _, name = site.symbol.rpartition(".")
+            on_line = call.lines[0] <= site.line <= call.lines[1]
+            if on_line and library in _PACKAGES and name == self._called(fn, call):
+                callee = self._values.read(call.callee, Frame(fn, call.lines[0]))
+                if Library(site.symbol) in callee:
+                    return site.symbol
+        return None
+
+    # -- Which URL ---------------------------------------------------------
+
+    def _written(self, fn: Function, call: Call) -> Iterator[tuple[_Sink, _Request]]:
+        frame = Frame(fn, call.lines[0])
+        for sink in self._sinks(fn, call):
+            for verb in self._values.texts(sink.verb, frame):
+                for url in self._values.texts(sink.url, frame):
+                    joins = sink.symbol.startswith("aiohttp.")
+                    for request in self._climb(_Request(verb, sink.base, url, fn, call, joins)):
+                        yield sink, request
+
+    def _climb(self, start: _Request) -> Iterator[_Request]:
+        """*start* where its path is written: at its call, or in the callers that pass it.
+
+        The nearest callers come first, and a request met again leads nowhere new.
+        """
+        waiting = deque([(start, frozenset({start.call}))])
+        seen: set[_Request] = set()
+        while waiting:
+            request, passed = waiting.popleft()
+            request = self._with_fields(request)
+            if (known := request._replace(hops=0)) in seen:
+                continue
+            seen.add(known)
+            above = self._above(request, passed)
+            if not above:
+                yield request
+            for owner, caller, call in above:
+                for given in self._given(request, owner, caller, call):
+                    up = request.filled(given)._replace(fn=caller, call=call, hops=request.hops + 1)
+                    waiting.append((up, passed | {call}))
+
+    def _above(
+        self, request: _Request, passed: frozenset[Call]
+    ) -> list[tuple[Function, Function, Call]]:
+        """The calls that write what *request* takes from its function; none when it is known here."""
+        if not request.params or request.hops == _MAX_HOPS:
+            return []
+        owner = request.params[0].fn
+        above = [(g, call) for g, call in self._project.callers(owner) if call not in passed]
+        written = _names_a_path(request.url) and not any(isinstance(p, Param) for p in request.verb)
+        if written and not self._passes_a_path(request, owner, above):
+            return []
+        return [(owner, caller, call) for caller, call in above]
+
+    def _passed(self, param: Param, caller: Function, call: Call) -> list[Template]:
+        """What *call*, written in *caller*, gives *param*."""
+        given = param.fn.bind(call).get(param.name)
+        if given is not None:
+            return self._values.texts(given, Frame(caller, call.lines[0]))
+        return self._default(param)
+
+    def _default(self, param: Param) -> list[Template]:
+        default = param.fn.params.get(param.name)
+        return self._values.texts(default, Frame(param.fn)) if default else [(Hole(param.name),)]
+
+    def _given(
+        self, request: _Request, owner: Function, caller: Function, call: Call
+    ) -> list[dict[Param, Template]]:
+        """What *call*, written in *caller*, passes for *request*'s parameters of *owner*."""
+        options: list[dict[Param, Template]] = [{}]
+        for p in dict.fromkeys(p for p in request.params if p.fn is owner):
+            texts = self._passed(p, caller, call)
+            options = [{**o, p: t} for o in options for t in texts]
+            if len(options) > _MAX_OPTIONS:
+                return [dict.fromkeys(request.params, (UNSETTLED,))]
+        return options
+
+    def _passes_a_path(
+        self, request: _Request, owner: Function, above: list[tuple[Function, Call]]
+    ) -> bool:
+        """Whether a caller fills a parameter after the base with a path of its own.
+
+        ``f"{base}/v4/{path}"`` given ``"projects/1"`` is written in the caller;
+        ``f"{base}/users/{user_id}"`` is written here.
+        """
+        params = [p for p in request.url[1:] if isinstance(p, Param) and p.fn is owner]
+        for _ in range(_MAX_HOPS):
+            given = {
+                piece
+                for p in params
+                for caller, call in (above if p.fn is owner else self._project.callers(p.fn))
+                for text in self._passed(p, caller, call)
+                for piece in text
+            }
+            if any(isinstance(piece, str) and "/" in piece for piece in given):
+                return True
+            params = [p for p in given if isinstance(p, Param)]
+        return False
+
+    def _with_fields(self, request: _Request) -> _Request:
+        """*request* with the parameters of functions not around its call filled in.
+
+        A client class keeps its base in a field that its constructor is given.
+        The one text every construction passes is that field's; else it is unknown.
+        """
+        around: set[Function] = set()
+        fn: Function | None = request.fn
+        while fn is not None:
+            around.add(fn)
+            fn = fn.outer
+        given: dict[Param, Template] = {}
+        for p in request.params:
+            if p.fn not in around and p not in given:
+                callers = list(self._project.callers(p.fn))
+                texts = {t for g, call in callers for t in self._passed(p, g, call)}
+                texts = texts or set(self._default(p))
+                only = texts.pop() if len(texts) == 1 else ()
+                written = bool(only) and all(isinstance(piece, str) for piece in only)
+                given[p] = only if written else (Hole(p.name),)
+        return request.filled(given)
+
+    def _contract(self, request: _Request, sink: _Sink, method: str) -> Contract | None:
+        url, path = _url(request.url), request.fn.path
+        if UNSETTLED in request.url or not _URL_RE.match(url) or re.search(r"\s", url):
+            return None
+        contract = build_consumer_contract(
+            ScanContext(self._alias, path, ".py", self._project.sources[path]),
+            method=method,
+            url=url,
+            client=sink.symbol.partition(".")[0],
+            line=request.call.lines[0],
+            origin=ContractOrigin.DATAFLOW,
+        )
+        if contract is None:
+            return None
+        meta = {**contract.meta, EXTRACTION_LAYER_KEY: LAYER_INDEX, HOPS_KEY: request.hops}
+        return replace(contract, meta=meta)
+
+
+def _filled(template: Template, given: Mapping[Param, Template]) -> Template:
+    return tuple(
+        x for p in template for x in (given.get(p, (p,)) if isinstance(p, Param) else (p,))
+    )
+
+
+def _on_base(base: Template, url: Template, *, joins: bool) -> Template:
+    """*url* as a client with *base* sends it: an absolute one ignores the base.
+
+    One that opens with an unknown part counts as absolute when the base is unknown too.
+    """
+    start = starts_with(url)
+    unknown = not start and base and not isinstance(base[0], str)
+    if not base or unknown or start.startswith(("http://", "https://")):
+        return url
+    if joins:
+        return url_joined(base, url)
+    if isinstance(base[-1], str):
+        base = (*base[:-1], base[-1].rstrip("/"))
+    return (*base, "/" + start.lstrip("/"), *(url[1:] if start else url))
+
+
+def _url(template: Template) -> str:
+    """*template* as the URL text the shared path rules read, a hole as ``${name}``.
+
+    It ends before a fragment, which is never sent.
+    """
+    text = "".join(p if isinstance(p, str) else f"${{{p.name}}}" for p in template)
+    return _HOLE_PORT_RE.sub(r"\1", text.partition("#")[0])
+
+
+def _names_a_path(url: Template) -> bool:
+    path, _base = strip_leading_base_expr(extract_path_from_url(_url(url)))
+    return not is_unusable_consumer_path(normalize_http_path(path))
+
+
+__all__ = ["ResolvedCall", "resolve_library_calls", "with_resolved_calls"]
