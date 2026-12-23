@@ -395,6 +395,13 @@ async def persist_external_calls(ctx: IncrementalPersist) -> None:
         await persist_external_call_sites(ctx.session, ctx.repo_id, ctx.graph_builder)
 
 
+async def persist_undecided_calls(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import persist_open_calls
+
+    with timed(ctx.timings, "persist.open_calls"):
+        await persist_open_calls(ctx.session, ctx.repo_id, ctx.graph_builder)
+
+
 async def backfill_related(ctx: IncrementalPersist) -> None:
     # Refresh related-pages metadata across the whole wiki. LLM-free, so even
     # index-only updates heal pages generated before the feature shipped (or
@@ -608,6 +615,10 @@ EXTERNAL_CALLS_STEP = Step(
     when=lambda ctx: getattr(ctx.graph_builder, "external_call_sites", None) is not None,
 )
 
+#: Shared with the docs-mode writer. Compares every file's record, so a skipped write
+#: heals itself on the next update.
+OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
+
 # Range-scoped steps are the ones a later run cannot heal on its own; the
 # membership test is in persist_incremental_index's docstring.
 INCREMENTAL_STEPS: tuple[Step, ...] = (
@@ -658,6 +669,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("Related-pages backfill", backfill_related),
     Step(
         "Knowledge-graph persist",

@@ -71,6 +71,7 @@ from .ingestion import (
     persist_build_units,
     persist_external_call_sites,
     persist_ingestion,
+    persist_open_calls,
 )
 from .prune import (
     _PRUNE_CHUNK,
