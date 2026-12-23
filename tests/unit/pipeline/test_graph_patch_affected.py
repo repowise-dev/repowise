@@ -300,7 +300,7 @@ def test_a_missing_field_record_falls_back(tmp_path: Path) -> None:
 
 
 _DISPATCH = {
-    "base.py": "from impl import Impl\n\nclass Base:\n    def render(self):\n        return Impl().render()\n",
+    "base.py": "from impl import Impl\n\nclass Base:\n    def render(self):\n        Impl().render()\n",
     "impl.py": "import base\n\nclass Impl(base.Base):\n    def render(self):\n        return 1\n",
     "noise.py": "def noise():\n    return 0\n",
 }

@@ -984,7 +984,7 @@ def test_registration_edge_survives_a_registrar_body_patch(tmp_path: Path) -> No
 # below, accepted or refused, must leave the same graph as a full rebuild.
 _DOCS_TREE = {
     "util.py": "def helper():\n    return 1\n",
-    "main.py": "from util import helper\n\ndef run():\n    return helper() + orphan()\n",
+    "main.py": "from orphan import orphan\nfrom util import helper\n\ndef run():\n    return helper() + orphan()\n",
     "web/view.ts": (
         "import { fmt } from './fmt';\n"
         "import guide from './guide.md';\n"
@@ -1133,8 +1133,8 @@ def test_changes_that_can_reach_other_files_fall_back(
 @pytest.mark.parametrize(
     ("edit", "reached"),
     [
-        # main.py calls orphan() by bare name: a new definer gives it a call edge.
-        pytest.param(_add("orphan.py", "def orphan():\n    return 2\n"), "main.py", id="new-definer-of-bare-call"),
+        # main.py imports orphan, which no file declared: a new one gives it a call edge.
+        pytest.param(_add("orphan.py", "def orphan():\n    return 2\n"), "main.py", id="new-definer-of-an-import"),
         # view.ts imports './later', unresolved until this file exists.
         pytest.param(_add("web/later.ts", "export const later = () => 1;\n"), "web/view.ts", id="new-import-target"),
         pytest.param(_remove("util.py"), "main.py", id="removed-import-target"),
@@ -1154,7 +1154,7 @@ def test_source_adds_and_removes_re_resolve_the_files_they_reach(
     _assert_equals_full(tree, patched, tmp_path)
 
 
-def test_new_definer_of_a_bare_call_changes_an_unchanged_files_edges(
+def test_new_definer_of_an_imported_name_changes_an_unchanged_files_edges(
     docs_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:
     """Why an added source file widens the scope: it rewires a file it never touched."""

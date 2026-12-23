@@ -117,9 +117,9 @@ class _File:
         owner, name = self.split(place)
         return f"|{owner}::{name}#0" if owner else f"::{name}#0"
 
-    def _keep(self, unit: Unit) -> int | None:
-        if not unit.sites:
-            return None
+    def _keep(self, unit: Unit) -> int:
+        # Kept without a call too: whether a member has a body is seen by other files,
+        # and whether it calls something is not theirs to see.
         starts = sorted(unit.sites)
         sites = tuple((start, unit.sites[start][0]) for start in starts)
         root = (tuple(unit.defs), tuple(unit.sites[start][1] for start in starts))
